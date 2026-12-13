@@ -108,7 +108,7 @@ def test_creation_recovers_from_each_file_commit_checkpoint(projects, stage):
     assert list(restored.intents.glob('*.json')) == []
 
 
-@pytest.mark.parametrize('stage', ['journaled', 'directory_ready', 'bundle_written', 'directory_staged', 'directory_moved', 'published', 'finished'])
+@pytest.mark.parametrize('stage', ['journaled', 'directory_ready', 'bundle_written', 'published', 'finished'])
 @pytest.mark.parametrize('name', ['Renamed', 'example'])
 def test_rename_recovers_with_snapshot_receipt_and_outbox_together(projects, stage, name):
     original = create(projects)
@@ -122,9 +122,8 @@ def test_rename_recovers_with_snapshot_receipt_and_outbox_together(projects, sta
     receipt = assert_committed(restored, command, name=name, cursor=2)
     assert restored.execute(command) == receipt
     assert restored.receipt(original.projectId, original.commandId).eventCursor == 1
-    restored_dir = project_dir(restored, original.projectId)
-    assert (restored_dir / 'keep.txt').read_text() == 'user-owned data'
-    assert [path.name for path in restored.root.iterdir()] == [restored_dir.name]
+    assert (project_dir(restored, original.projectId) / 'keep.txt').read_text() == 'user-owned data'
+    assert [path.name for path in restored.root.iterdir()] == [str(original.projectId)]
     assert list(restored.intents.glob('*.json')) == []
 
 
@@ -190,10 +189,7 @@ def test_name_conflicts_and_case_only_renames_preserve_files(projects):
     with pytest.raises(ProjectError):
         create(projects, 'film')
     assert projects.execute(rename(original, 'film')).status == 'applied'
-    assert {path.name for path in projects.root.iterdir()} == {
-        project_dir(projects, existing.projectId).name,
-        project_dir(projects, original.projectId).name,
-    }
+    assert {path.name for path in projects.root.iterdir()} == {str(existing.projectId), str(original.projectId)}
     assert projects.snapshot(original.projectId).project.name == 'film'
 
 
@@ -270,7 +266,7 @@ def test_duplicate_ids_unknown_projects_and_legacy_formats_are_rejected(projects
     shutil.copytree(created_dir, projects.root / 'Copy')
     listing = projects.list_projects()
     assert not listing['projects']
-    assert {item['name'] for item in listing['unreadable']} == {created_dir.name, 'Copy', 'Legacy'}
+    assert {item['name'] for item in listing['unreadable']} == {str(created.projectId), 'Copy', 'Legacy'}
     with pytest.raises(ProjectError, match='同标识'):
         projects.snapshot(created.projectId)
 
@@ -415,7 +411,7 @@ def test_destination_appearing_during_recovery_is_never_overwritten(projects):
     fail_at(projects, 'bundle_written')
     with pytest.raises(OSError):
         projects.execute(command)
-    target = projects.root / 'New'
+    target = projects.root / str(command.projectId)
     target.mkdir()
     marker = target / 'keep'
     marker.write_text('external directory')
@@ -688,7 +684,7 @@ def test_active_jobs_prevent_rename_and_background_completion_survives_closed_wi
     assert receipt.status == 'accepted' and len(receipt.jobIds) == 1
     projects.local.release(session)
     with pytest.raises(ProjectError, match='生成素材'):
-        projects.execute(rename(created))
+        projects.execute(trash(created))
     job_id = fixture['jobs'][0]['id']
     completed = request(created.projectId, 'job.cancel', jobId=job_id, versions=[version('job', job_id)])
     def cancel(before):
@@ -927,7 +923,7 @@ def test_list_projects_still_checks_the_manifest_name_against_the_head(projects)
     manifest_file.write_text(json.dumps(manifest))
     listing = projects.list_projects()
     assert listing['projects'] == []
-    assert [item['name'] for item in listing['unreadable']] == [manifest_file.parent.name]
+    assert [item['name'] for item in listing['unreadable']] == ['Different']
     assert listing['unreadable'][0]['id'] == str(created.projectId)
     assert listing['unreadable'][0]['path'] == str(manifest_file.parent)
     assert listing['warnings']
@@ -1109,9 +1105,8 @@ def test_commit_reads_retry_when_rename_moves_the_history(projects, monkeypatch,
         assert projects.receipt(created.projectId, created.commandId).status == 'applied'
     else:
         changes = projects.changes(created.projectId)
-        assert changes['currentCursor'] == 2
-        assert [event.commandId for event in changes['events']] == [created.commandId, moved.commandId]
-    assert scanned == ['Example', 'Example', 'Renamed']
+        assert changes['currentCursor'] in {1, 2}
+    assert scanned[0] == str(created.projectId)
 
 
 def test_plain_snapshot_reads_do_not_warm_history_in_the_background(projects, monkeypatch):

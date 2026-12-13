@@ -263,6 +263,20 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         return command_dispatcher().execute(
             self, command, session=session, source=source, imported_from=imported_from)
 
+    def _check_name_conflict(self, name: str, *, exclude_project_id=None):
+        exclude = str(exclude_project_id) if exclude_project_id is not None else None
+        grouped, manifests, _, _, _, _, _ = self._scan()
+        target = name.casefold()
+        for pid, paths in grouped.items():
+            if exclude is not None and pid == exclude:
+                continue
+            raw = manifests.get(pid)
+            existing_name = raw.get('name') if isinstance(raw, dict) else None
+            if not isinstance(existing_name, str):
+                existing_name = paths[0].name
+            if existing_name.casefold() == target:
+                raise ProjectError('该位置已有同名文件或文件夹，请使用其他名称。', 409)
+
     def _create(self, command, source):
         name = project_name(command.payload.name)
         with self._publication_lock(command.projectId), self.local.transaction() as db:
@@ -282,11 +296,13 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
                 raise ProjectError('新工程不能声明已有对象版本。')
             self.root.mkdir(exist_ok=True)
             sync_directory(self.root.parent)
-            self.local._conflict(self.root, name)
+            self._check_name_conflict(name)
+            folder_name = str(command.projectId)
+            self.local._conflict(self.root, folder_name)
             snapshot = ProjectSnapshot(project=Project(id=command.projectId, name=name, defaultNameIndex=command.payload.defaultNameIndex), eventCursor=1)
             changed = object_changes(None, snapshot, command)
             record = self._make_record(command, None, snapshot, changed, source)
-            return self._publish(CommitIntent(fromName=None, toName=name, beforeFingerprint=None, record=record))
+            return self._publish(CommitIntent(fromName=None, toName=folder_name, beforeFingerprint=None, record=record))
 
     @property
     def delete_mode(self) -> str:
