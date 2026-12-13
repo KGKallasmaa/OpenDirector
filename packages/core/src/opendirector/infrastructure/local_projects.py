@@ -169,7 +169,13 @@ class LocalProjects:
                 )
             """)
         with self.lease_db_write() as db:
-            db.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
+            now = time.time()
+            db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
+            db.execute(
+                "UPDATE sessions SET conn_count = 0, detached_at = COALESCE(detached_at, ?) "
+                "WHERE id NOT LIKE ? AND kind='browser'",
+                (now, self._AGENT_SESSION_PREFIX + "%"),
+            )
 
     def _connect_db(self, *, readonly: bool = False) -> sqlite3.Connection:
         def open_connection():
@@ -278,9 +284,11 @@ class LocalProjects:
             return True
         editor = self.editor(db, project["id"], now=now)
         if editor and editor["id"] != session:
+            partition_matches = (
+                bool(client_partition) and editor["client_partition"] == client_partition
+            ) or editor["client_partition"] == ""
             can_self_heal = (
-                bool(client_partition)
-                and editor["client_partition"] == client_partition
+                partition_matches
                 and int(editor["conn_count"] or 0) == 0
                 and editor["detached_at"] is not None
                 and (now - float(editor["detached_at"])) >= 2.0
