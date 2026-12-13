@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import hashlib
 import os
 from pathlib import Path
 import threading
@@ -116,7 +117,8 @@ class ExecutionScheduler:
             if self.state_dir is not None:
                 locks_dir = self.state_dir / "locks"
                 locks_dir.mkdir(parents=True, exist_ok=True)
-                file_lock = FileLock(locks_dir / "gpu.lock", timeout=0, thread_local=False)
+                key_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+                file_lock = FileLock(locks_dir / f"gpu-{key_digest}.lock", timeout=0, thread_local=False)
                 while True:
                     try:
                         file_lock.acquire()

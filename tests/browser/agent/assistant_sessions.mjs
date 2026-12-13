@@ -624,8 +624,8 @@ try {
   await streamingRow.waitFor();
   assert.equal(
     await streamingRow.locator(".cw-assistant-session-row").isDisabled(),
-    true,
-    "The row itself stays closed while its reply runs",
+    false,
+    "Historical session rows stay browsable read-only while a reply runs (P2C-03)",
   );
   await streamingRow.hover();
   await streamingRow.getByRole("button", { name: "重命名", exact: true }).click();

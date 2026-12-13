@@ -136,14 +136,14 @@ try {
   await page.waitForTimeout(1200); // Flush independent viewport preferences.
   // The chat can already be open while its saved draft is still loading.
   const { promise: assistantRead, resolve: resumeRead } = Promise.withResolvers();
-  let heldAssistantGet = false;
-  await page.route(`**/creation/projects/${projectId}/assistant`, async route => {
-    if (route.request().method() === 'GET' && !heldAssistantGet) {
-      heldAssistantGet = true;
+  const assistantRoute = `**/creation/projects/${projectId}/assistant`;
+  const holdAssistantGet = async (route) => {
+    if (route.request().method() === 'GET') {
       await assistantRead;
     }
     await route.continue();
-  });
+  };
+  await page.route(assistantRoute, holdAssistantGet);
   try {
     await page.reload();
     await page.getByText('Saved on this device', { exact: true }).waitFor();
@@ -153,6 +153,7 @@ try {
     assert.equal(await loadingEditor.getAttribute('contenteditable'), 'false');
   } finally {
     resumeRead();
+    await page.unroute(assistantRoute, holdAssistantGet);
   }
   await editor.waitFor();
   assert.ok((await editor.innerText()).includes('保留我的视图和输入焦点'), 'reload must restore the saved draft');
