@@ -214,18 +214,16 @@ try {
   await panel.getByText("已收到创作要求。", { exact: true }).waitFor();
   assert.equal(await create.getAttribute("aria-disabled"), "true");
   await history.click();
-  await picker
-    .getByText("请先停止或等待当前回复结束，再切换会话", { exact: true })
-    .waitFor();
   await until(
     () => picker.locator(".cw-assistant-session-row").count(),
     (value) => value === 2,
     "Two stored sessions must be listed",
   );
+  // P2C-03: historical sessions remain browsable read-only while a reply runs.
   assert.equal(
     await picker.locator(".cw-assistant-session-row:enabled").count(),
-    0,
-    "Switching stays closed while a reply runs",
+    2,
+    "Historical sessions stay browsable read-only while a reply runs",
   );
   assert.ok(
     (await picker

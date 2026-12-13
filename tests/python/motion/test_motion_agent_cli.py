@@ -602,8 +602,25 @@ async def test_motion_edit_recovers_expired_agent_lease_unless_project_moved_or_
             }
         )
     )
-    assert projects.renew_agent_turn_lease(pid, agent_session, project_dir) is False
-    res_after_move = await gateway.call(
+    if project_change == "rename":
+        # P1-08: online rename keeps projects/<uuid>/ in place, so an active turn survives rename.
+        assert projects.renew_agent_turn_lease(pid, agent_session, project_dir) is True
+        res_after_rename = await gateway.call(
+            "c-after-rename",
+            "motion_edit",
+            {
+                "action": "set_theme",
+                "editorId": res.value["editorId"],
+                "expectedRevision": 2,
+                "accentColor": "#FF8844",
+            },
+        )
+        assert res_after_rename.error is None and res_after_rename.value["revision"] == 3
+        with store.transaction() as db:
+            db.execute("DELETE FROM sessions WHERE id=?", (store.agent_session_key(agent_session),))
+    else:
+        assert projects.renew_agent_turn_lease(pid, agent_session, project_dir) is False
+        res_after_move = await gateway.call(
             "c-after-move",
             "motion_edit",
             {
@@ -612,9 +629,9 @@ async def test_motion_edit_recovers_expired_agent_lease_unless_project_moved_or_
                 "expectedRevision": 2,
                 "accentColor": "#FF8844",
             },
-    )
-    assert res_after_move.error is not None
-    assert res_after_move.value.get("code") == ("not_found" if project_change == "trash" else "session_expired")
+        )
+        assert res_after_move.error is not None
+        assert res_after_move.value.get("code") == "not_found"
     await gateway.close()
     assert (await gateway.call("closed-turn", "motion_edit", {"action": "save_files", "html": ""})).error
     with store.transaction() as db:

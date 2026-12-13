@@ -141,11 +141,18 @@ def test_project_rename_waits_for_background_tool_tasks(tool_project):
         try:
             await service.submit(project_id, value, session)
             store.release(session)
+            # P1-08: online rename no longer moves the project directory, so it succeeds while tool tasks run,
+            # whereas project.trash still blocks until background tool tasks settle.
+            snapshot = projects.snapshot(project_id)
+            renamed = projects.execute(parse_command(dict(commandId=uuid4(), projectId=project_id, type='project.rename',
+                expectedVersions=[dict(objectType='project', id=project_id, revision=snapshot.project.revision)],
+                payload=dict(name='Renamed'))))
+            assert renamed.status == 'applied'
             with pytest.raises(ProjectError, match='工具任务'):
                 snapshot = projects.snapshot(project_id)
-                projects.execute(parse_command(dict(commandId=uuid4(), projectId=project_id, type='project.rename',
+                projects.execute(parse_command(dict(commandId=uuid4(), projectId=project_id, type='project.trash',
                     expectedVersions=[dict(objectType='project', id=project_id, revision=snapshot.project.revision)],
-                    payload=dict(name='Renamed'))))
+                    payload=dict())))
         finally:
             service.limit.release()
             await service.close()

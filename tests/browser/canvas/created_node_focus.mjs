@@ -136,10 +136,14 @@ try {
   await page.waitForTimeout(1200); // Flush independent viewport preferences.
   // The chat can already be open while its saved draft is still loading.
   const { promise: assistantRead, resolve: resumeRead } = Promise.withResolvers();
+  let heldAssistantGet = false;
   await page.route(`**/creation/projects/${projectId}/assistant`, async route => {
-    await assistantRead;
+    if (route.request().method() === 'GET' && !heldAssistantGet) {
+      heldAssistantGet = true;
+      await assistantRead;
+    }
     await route.continue();
-  }, { times: 1 });
+  });
   try {
     await page.reload();
     await page.getByText('Saved on this device', { exact: true }).waitFor();

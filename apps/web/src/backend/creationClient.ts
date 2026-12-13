@@ -501,8 +501,9 @@ export class CreationClient {
     void (async () => {
       while (!controller.signal.aborted) {
         try {
+          const after = Math.max(0, Math.trunc(Number(this.snapshot.eventCursor) || 0));
           const response = await fetch(
-            `/api${creationPath(this.id)}/subscribe?after=${this.snapshot.eventCursor}&protocol=2`,
+            `/api${creationPath(this.id)}/subscribe?after=${after}&protocol=2`,
             { headers, signal: controller.signal },
           );
           if (!response.ok || !response.body)
