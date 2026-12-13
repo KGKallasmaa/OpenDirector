@@ -122,8 +122,9 @@ def test_rename_recovers_with_snapshot_receipt_and_outbox_together(projects, sta
     receipt = assert_committed(restored, command, name=name, cursor=2)
     assert restored.execute(command) == receipt
     assert restored.receipt(original.projectId, original.commandId).eventCursor == 1
-    assert (project_dir(restored, original.projectId) / 'keep.txt').read_text() == 'user-owned data'
-    assert [path.name for path in restored.root.iterdir()] == [name]
+    restored_dir = project_dir(restored, original.projectId)
+    assert (restored_dir / 'keep.txt').read_text() == 'user-owned data'
+    assert [path.name for path in restored.root.iterdir()] == [restored_dir.name]
     assert list(restored.intents.glob('*.json')) == []
 
 
@@ -184,12 +185,15 @@ def test_invalid_creation_names_never_write_a_journal_or_project(projects, name)
 
 def test_name_conflicts_and_case_only_renames_preserve_files(projects):
     original = create(projects, 'Film')
-    create(projects, 'Existing')
+    existing = create(projects, 'Existing')
     assert projects.execute(rename(original, 'existing')).status == 'rejected'
     with pytest.raises(ProjectError):
         create(projects, 'film')
     assert projects.execute(rename(original, 'film')).status == 'applied'
-    assert sorted(path.name for path in projects.root.iterdir()) == ['Existing', 'film']
+    assert {path.name for path in projects.root.iterdir()} == {
+        project_dir(projects, existing.projectId).name,
+        project_dir(projects, original.projectId).name,
+    }
     assert projects.snapshot(original.projectId).project.name == 'film'
 
 
@@ -262,10 +266,11 @@ def test_duplicate_ids_unknown_projects_and_legacy_formats_are_rejected(projects
         projects.snapshot(uuid4())
     assert error.value.status == 404
     created = create(projects)
-    shutil.copytree(project_dir(projects, created.projectId), projects.root / 'Copy')
+    created_dir = project_dir(projects, created.projectId)
+    shutil.copytree(created_dir, projects.root / 'Copy')
     listing = projects.list_projects()
     assert not listing['projects']
-    assert {item['name'] for item in listing['unreadable']} == {'Example', 'Copy', 'Legacy'}
+    assert {item['name'] for item in listing['unreadable']} == {created_dir.name, 'Copy', 'Legacy'}
     with pytest.raises(ProjectError, match='同标识'):
         projects.snapshot(created.projectId)
 
@@ -273,7 +278,8 @@ def test_duplicate_ids_unknown_projects_and_legacy_formats_are_rejected(projects
 def test_cleanup_unreadable_removes_only_invalid_project_directories(projects, unrecycled):
     valid = create(projects)
     damaged = create(projects, 'Damaged')
-    (project_dir(projects, damaged.projectId) / 'commits' / f'{damaged.commandId}.json').write_text('{broken')
+    damaged_dir = project_dir(projects, damaged.projectId)
+    (damaged_dir / 'commits' / f'{damaged.commandId}.json').write_text('{broken')
     legacy = legacy_project(projects.local)
     broken = projects.root / 'Broken'
     broken.mkdir()
@@ -287,12 +293,13 @@ def test_cleanup_unreadable_removes_only_invalid_project_directories(projects, u
 
     listing = projects.list_projects()
     assert [item['name'] for item in listing['projects']] == ['Example']
-    assert {item['name'] for item in listing['unreadable']} == {'Broken', 'Damaged', 'Legacy'}
+    assert {item['name'] for item in listing['unreadable']} == {'Broken', damaged_dir.name, 'Legacy'}
     assert next(item for item in listing['unreadable'] if item['name'] == 'Broken')['id'] is None
 
     result = projects.cleanup_unreadable()
-    assert set(result['removed']) == {'Broken', 'Damaged', 'Legacy'}
+    assert set(result['removed']) == {'Broken', damaged_dir.name, 'Legacy'}
     assert result['failed'] == []
+    assert not damaged_dir.exists()
     assert (project_dir(projects, valid.projectId) / 'project.json').exists()
     assert (ordinary / 'keep.txt').read_text() == 'keep'
     assert temporary.is_dir()
@@ -332,6 +339,7 @@ def test_cleanup_unreadable_reports_partial_failures_and_preserves_files(project
 
 def test_cleanup_unreadable_removes_pending_recovery_journal(projects, unrecycled):
     created = create(projects)
+    created_dir = project_dir(projects, created.projectId)
     command = rename(created)
     fail_at(projects, 'journaled')
     with pytest.raises(OSError):
@@ -339,10 +347,10 @@ def test_cleanup_unreadable_removes_pending_recovery_journal(projects, unrecycle
     journal = projects.intents / f'{created.projectId}.json'
     journal.write_text('{broken')
     restored = restarted(projects)
-    assert [item['name'] for item in restored.list_projects()['unreadable']] == ['Example']
+    assert [item['name'] for item in restored.list_projects()['unreadable']] == [created_dir.name]
 
     result = restored.cleanup_unreadable()
-    assert result == dict(removed=['Example'], failed=[])
+    assert result == dict(removed=[created_dir.name], failed=[])
     assert not journal.exists()
     final = restored.list_projects()
     assert final['projects'] == [] and final['unreadable'] == [] and final['warnings'] == []
@@ -919,8 +927,9 @@ def test_list_projects_still_checks_the_manifest_name_against_the_head(projects)
     manifest_file.write_text(json.dumps(manifest))
     listing = projects.list_projects()
     assert listing['projects'] == []
-    assert [item['name'] for item in listing['unreadable']] == ['Example']
+    assert [item['name'] for item in listing['unreadable']] == [manifest_file.parent.name]
     assert listing['unreadable'][0]['id'] == str(created.projectId)
+    assert listing['unreadable'][0]['path'] == str(manifest_file.parent)
     assert listing['warnings']
 
 

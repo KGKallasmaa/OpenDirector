@@ -13,7 +13,7 @@ def project_dir(source, project_id: UUID | str) -> Path:
     target = str(project_id)
     if root.is_dir():
         for entry in sorted(root.iterdir()):
-            if not entry.is_dir():
+            if entry.name.startswith('.opendirector-') or entry.is_symlink() or not entry.is_dir():
                 continue
             manifest = entry / 'project.json'
             try:
