@@ -383,12 +383,14 @@ async function completeWelcome(window) {
     ['.cw-welcome-intro .cw-welcome-primary', null, 'Welcome did not offer Get started'],
     ['.cw-welcome-connection-options > button:first-child', null, 'Welcome did not offer a language model'],
     ['.cw-welcome-options > button', 'desktop-smoke-agent', 'Saved language model was not available in Welcome'],
+    ['.cw-welcome-actions > .cw-welcome-primary', 'Continue', 'Welcome did not offer Continue after connecting the built-in agent'],
     ['.cw-welcome-mode-canvas', null, 'Welcome did not offer Canvas mode after connecting the built-in agent'],
   ]) {
     await waitFor(() => webContents.executeJavaScript(`(() => {
       const label = ${JSON.stringify(label)};
       const buttons = document.querySelectorAll(${JSON.stringify(`dialog.cw-welcome[open] ${selector}`)});
-      const button = [...buttons].find(item => !item.matches(':disabled') && (!label || item.querySelector('strong')?.textContent === label));
+      const button = [...buttons].find(item => !item.matches(':disabled') &&
+        (!label || item.querySelector('strong')?.textContent === label || item.textContent?.trim() === label));
       if (!button) return false;
       button.click();
       return true;

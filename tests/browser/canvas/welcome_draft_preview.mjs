@@ -67,6 +67,8 @@ try {
     assert.equal(receipt.status(), 200, await receipt.text());
     const payload = receipt.request().postDataJSON();
     for (const field of ["revision", "messages", "activeTurnId"]) assert.equal(field in payload, false);
+    await welcome.getByRole("heading", { name: zh ? "选择已有 Harness" : "Choose an existing harness", exact: true }).waitFor();
+    await welcome.getByRole("button", { name: zh ? "继续" : "Continue", exact: true }).click();
     await welcome.getByRole("heading", { name: zh ? "选择创作方式" : "Choose how to create", exact: true }).waitFor();
     assert.equal(await welcome.getByRole("alert").count(), 0);
     const persisted = await api(projectPath + "/assistant");
