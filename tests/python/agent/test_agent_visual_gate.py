@@ -23,6 +23,7 @@ from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector.integrations.chat_completions import ChatCompletions
 from opendirector_api.main import create_app
+from project_paths import project_dir
 from test_native_runtime import real_opencode_worker
 from visual_model_fixture import anthropic_stream, image_bytes, latest_tool_output, responses_stream, serve_model
 
@@ -286,7 +287,7 @@ def test_harness_native_visual_input(runtime, tmp_path, monkeypatch, bounded_run
         with TestClient(create_app(local), headers={
                 'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4())}) as client:
             base, assets = prepare_project(client, still, clip)
-            directory = local.root / 'Visual input gate'
+            directory = project_dir(local, base.rsplit('/', 1)[-1])
             work = directory / 'agent-runs' / turn / 'work'
             frame = work / 'gate-frame.png'
             paths = {asset['kind']: directory / asset['path'] for asset in client.get(base).json()['assets']}
@@ -317,8 +318,8 @@ def test_real_opencode_native_visual_input(vision, tmp_path, monkeypatch, real_o
     request_count = 0
     reply_text = 'Visual input received.' if vision else 'The selected model does not accept image input.'
     turn = str(uuid4())
-    directory = local.root / 'Visual input gate'
-    frame = directory / 'agent-runs' / turn / 'work' / 'frame.png'
+    directory = None
+    frame = None
 
     gateway_requests = {}
     gateway_trace = ModelGateway.trace
@@ -386,6 +387,8 @@ def test_real_opencode_native_visual_input(vision, tmp_path, monkeypatch, real_o
     with TestClient(create_app(local, chat_provider=provider), headers={
             'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4())}) as client:
         base, assets = prepare_project(client, still, clip)
+        directory = project_dir(local, base.rsplit('/', 1)[-1])
+        frame = directory / 'agent-runs' / turn / 'work' / 'frame.png'
         paths = {asset['kind']: directory / asset['path'] for asset in client.get(base).json()['assets']}
         choices = [('read', {'filePath': str(paths['image'])})]
         if vision:

@@ -20,6 +20,7 @@ from process_helpers import project_heartbeat
 from opendirector.agent import jiuwenswarm as swarm
 from opendirector_api.main import create_app
 from opendirector.infrastructure.local_projects import LocalProjects
+from project_paths import project_dir
 
 
 pytestmark = [pytest.mark.cpu, *[
@@ -105,8 +106,8 @@ def test_native_skill_media_publication_and_project_reopen(tmp_path, monkeypatch
     original_hash = sha256(source_file.read_bytes()).hexdigest()
     pid, turn, session = str(uuid4()), str(uuid4()), str(uuid4())
     root = '/api/creation/projects/' + pid
-    directory = local.root / 'Media loop'
-    work = directory / 'agent-runs' / turn / 'work'
+    directory = None
+    work = None
     requests, failures, steps = [], [], []
     published = {}
 
@@ -219,6 +220,8 @@ def test_native_skill_media_publication_and_project_reopen(tmp_path, monkeypatch
         with TestClient(create_app(local), headers=headers) as client:
             assert client.post(root + '/commands', json=dict(type='project.create', projectId=pid,
                 commandId=str(uuid4()), payload={'name':'Media loop'})).status_code == 200
+            directory = project_dir(local, pid)
+            work = directory / 'agent-runs' / turn / 'work'
             assert client.post(root + '/open').status_code == 200
             handle = str(uuid4())
             upload = client.put(root + '/uploads/' + handle, content=source_file.read_bytes(), headers={'X-Asset-Name':'source.mp4'})

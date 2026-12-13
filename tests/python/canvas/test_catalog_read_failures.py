@@ -9,6 +9,7 @@ import pytest
 from opendirector.infrastructure import creation_catalog
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector_api.main import create_app
+from project_paths import project_dir
 
 
 pytestmark = pytest.mark.cpu
@@ -25,7 +26,7 @@ def catalog_client(tmp_path):
             projectId=pid, type='project.create', payload={'name': 'Readable project'}))
         assert response.status_code == 200 and response.json()['status'] == 'applied'
         assert client.post(prefix + '/open').status_code == 200
-        manifest = tmp_path / 'projects' / 'Readable project' / 'project.json'
+        manifest = project_dir(tmp_path, pid) / 'project.json'
         yield client, prefix, manifest
 
 
