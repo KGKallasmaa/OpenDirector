@@ -327,15 +327,17 @@ class CommitPublication:
             pass
 
     def _recover(self):
-        self._blocked, self._warnings = {}, []
+        blocked, warnings = {}, []
         directory(self.intents)
         if not self.intents.exists():
+            with self._state_lock:
+                self._blocked, self._warnings = blocked, warnings
             return
         for file in sorted(self.intents.glob('*.json')):
             try:
                 project_id = identifier(file.stem)
             except ProjectError:
-                self._warnings.append('发现无法识别的提交日志，文件已保留。')
+                warnings.append('发现无法识别的提交日志，文件已保留。')
                 continue
             try:
                 # An active writer owns only its project. Never wait for it
@@ -350,5 +352,7 @@ class CommitPublication:
             except Timeout:
                 continue
             except (OSError, ValueError, TypeError, KeyError, ProjectError):
-                self._blocked[project_id] = True
-                self._warnings.append(f'工程 {project_id} 的提交需要恢复，相关文件已保留。')
+                blocked[project_id] = True
+                warnings.append(f'工程 {project_id} 的提交需要恢复，相关文件已保留。')
+        with self._state_lock:
+            self._blocked, self._warnings = blocked, warnings

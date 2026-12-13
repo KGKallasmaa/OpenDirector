@@ -148,6 +148,13 @@ class LocalProjects:
                 )
             """)
             db.execute("CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id)")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS project_fences (
+                    project_id TEXT PRIMARY KEY,
+                    fence INTEGER NOT NULL DEFAULT 1,
+                    path TEXT NOT NULL DEFAULT ''
+                )
+            """)
             db.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
 
     def _connect_db(self, *, readonly: bool = False) -> sqlite3.Connection:
@@ -295,3 +302,20 @@ class LocalProjects:
     def release(self, session: str):
         with self.lease_db_write() as db:
             db.execute("DELETE FROM sessions WHERE id=?", (session,))
+
+    def bump_project_fence(self, db: sqlite3.Connection, project_id, path: str = "") -> int:
+        key = str(project_id)
+        db.execute(
+            "INSERT INTO project_fences(project_id, fence, path) VALUES (?, 1, ?) "
+            "ON CONFLICT(project_id) DO UPDATE SET fence = project_fences.fence + 1, path = excluded.path",
+            (key, path),
+        )
+        row = db.execute("SELECT fence FROM project_fences WHERE project_id=?", (key,)).fetchone()
+        return int(row["fence"]) if row else 1
+
+    def project_fence(self, db: sqlite3.Connection, project_id) -> int:
+        row = db.execute("SELECT fence FROM project_fences WHERE project_id=?", (str(project_id),)).fetchone()
+        return int(row["fence"]) if row else 0
+
+    def remove_project_fence(self, db: sqlite3.Connection, project_id) -> None:
+        db.execute("DELETE FROM project_fences WHERE project_id=?", (str(project_id),))
