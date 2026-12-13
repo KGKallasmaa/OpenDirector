@@ -237,8 +237,10 @@ class LegacyMigration:
             return pending
         if (state / 'catalog.sqlite3-wal').exists() or (state / 'catalog.sqlite3-journal').exists():
             raise MigrationProblem('source_busy')
-        connection = sqlite3.connect(database.as_uri() + '?mode=ro&immutable=1', uri=True)
+        connection = sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=5)
         try:
+            connection.execute('PRAGMA busy_timeout = 5000')
+            connection.execute('PRAGMA query_only = ON')
             sessions = connection.execute('SELECT project_id, expires FROM sessions WHERE expires>?', (time.time(),)).fetchall()
         finally:
             connection.close()
