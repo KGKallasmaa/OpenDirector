@@ -5,8 +5,23 @@ import errno
 import os
 from pathlib import Path
 import platform
+import time
 
 from opendirector.domain.projects import ProjectError
+
+
+def replace_file_atomic(source: Path, target: Path, *, timeout: float = 0.5) -> None:
+    """Atomically replace target with source, retrying transient Windows sharing errors."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.replace(source, target)
+            return
+        except OSError as error:
+            remaining = deadline - time.monotonic()
+            if os.name != "nt" or getattr(error, "winerror", None) not in {5, 32, 33} or remaining <= 0:
+                raise
+            time.sleep(min(0.01, remaining))
 
 
 def rename_path(source: Path, target: Path) -> None:

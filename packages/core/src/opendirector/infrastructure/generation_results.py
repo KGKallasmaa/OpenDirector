@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from opendirector.domain.library.assets import MAX_ASSET_BYTES
 from opendirector.domain.projects import ProjectError, identifier
 from opendirector.infrastructure.local_projects import child, read_json, write_json
+from opendirector.infrastructure.rename import replace_file_atomic
 
 
 def _submission_digest(value):
@@ -90,6 +91,42 @@ class GenerationResults:
     def save_submission(self, value):
         self._prepare()
         write_json(child(self.directory, 'submission.json'), {'submission': value, 'sha256': _submission_digest(value)})
+
+    def save_staging(self, suffix, data):
+        """Write primary bytes to output.staging until extras are complete."""
+        self._prepare()
+        staging = child(self.directory, 'output.staging')
+        fd, temporary = tempfile.mkstemp(prefix='.opendirector-out-', suffix='.tmp', dir=self.directory)
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                if isinstance(data, (bytes, bytearray, memoryview)):
+                    raw = bytes(data)
+                    digest.update(raw)
+                    size = len(raw)
+                    stream.write(raw)
+                else:
+                    for chunk in data:
+                        digest.update(chunk)
+                        size += len(chunk)
+                        stream.write(chunk)
+                stream.flush()
+                os.fsync(stream.fileno())
+            replace_file_atomic(Path(temporary), staging)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        meta = self.metadata() or {}
+        write_json(child(self.directory, 'result.json'), {
+            **meta, 'suffix': suffix, 'sha256': digest.hexdigest(), 'size': size,
+        })
+        return staging
+
+    def commit_staging(self):
+        staging = child(self.directory, 'output.staging')
+        if staging.is_file():
+            replace_file_atomic(staging, child(self.directory, 'output'))
 
     def data(self):
         metadata = self.metadata()

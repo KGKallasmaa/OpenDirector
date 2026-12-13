@@ -27,7 +27,9 @@ from opendirector.application.motion.motion_generation import MotionGeneration
 from opendirector.application.motion.motion_web_render import motion_web_render_manager
 from opendirector.application.media_tools.tool_tasks import ToolTasks
 from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
+from opendirector.infrastructure.execution_scheduler import ExecutionScheduler
 from opendirector.infrastructure.local_projects import LocalProjects, is_transient_sqlite_error
+from opendirector.ports.execution import configure_execution
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector.integrations.chat_completions import ChatCompletions
@@ -115,6 +117,8 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     app = FastAPI(title="OpenDirector Local API", version="0.1.8", lifespan=lifespan)
     event_hub = ProjectEventHub()
     app.state.event_hub = event_hub
+    configure_execution(ExecutionScheduler(store.state_dir))
+    creation_generation.add_phase_listener(event_hub.publish_job_phase)
     app.include_router(update_routes(store.state_dir, desktop_updates))
     app.include_router(creation_routes(creation_projects, creation_generation,
         PromptOptimization(creation_projects, model_configs, chat_provider or ChatCompletions(),

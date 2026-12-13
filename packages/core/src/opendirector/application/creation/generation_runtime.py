@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import anyio
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.generation import GenerationError, GenerationFailure
+from opendirector.ports.execution import execution_scheduler
 from opendirector.ports.gateway import gateway
 from opendirector.integrations.http_settings import MODEL_JOB_CONTEXT
 from opendirector.integrations.generation_errors import transport_failure
@@ -37,8 +38,35 @@ class GenerationRuntime(ABC):
         self.accepting: dict[tuple[str, str], asyncio.Task] = {}
         self.cancelled = set()
         self.committing = set()
-        self.limit = asyncio.Semaphore(2)
+        self.limit = asyncio.Semaphore(3)
         self.remote_limits: dict[str, asyncio.Lock] = {}
+        self.live_phases: dict[str, str] = {}
+        self._job_events: dict[str, asyncio.Event] = {}
+        self._phase_listeners: list = []
+
+    def add_phase_listener(self, listener) -> None:
+        self._phase_listeners.append(listener)
+
+    def _set_live_phase(self, project_id, job_id: str, phase: str | None) -> None:
+        if phase is None:
+            self.live_phases.pop(job_id, None)
+        else:
+            self.live_phases[job_id] = phase
+        for listener in self._phase_listeners:
+            try:
+                listener(project_id, job_id, phase)
+            except Exception:
+                pass
+
+    async def wait_job_done(self, job_id: str, timeout: float = 5.0) -> bool:
+        event = self._job_events.get(str(job_id))
+        if event is None:
+            return True
+        try:
+            await asyncio.wait_for(event.wait(), timeout=timeout)
+            return True
+        except asyncio.TimeoutError:
+            return False
 
     @abstractmethod
     def checkpoint(self, project_id, task, pinned):
@@ -56,11 +84,17 @@ class GenerationRuntime(ABC):
         old = self.jobs.get(task['id'])
         if old and not old.future.done():
             return
+        done_event = asyncio.Event()
+        self._job_events[task['id']] = done_event
         future = asyncio.create_task(self._run(dict(task), pinned, config, mode))
         self.jobs[task["id"]] = GenerationJob(future, task["projectId"], pinned)
         def done(completed):
             if self.jobs.get(task['id']) and self.jobs[task['id']].future is completed:
                 self.jobs.pop(task['id'], None)
+            self._set_live_phase(task['projectId'], task['id'], None)
+            done_event.set()
+            if self._job_events.get(task['id']) is done_event:
+                self._job_events.pop(task['id'], None)
             if not completed.cancelled():
                 completed.exception()
         future.add_done_callback(done)
@@ -124,6 +158,11 @@ class GenerationRuntime(ABC):
         records = await asyncio.to_thread(cache.artifact_locators)
         if not records:
             return ()
+        if config is None and hasattr(self, 'configs') and task.get('modelConfigId'):
+            try:
+                config = self.configs.resolve(task['modelConfigId'], 'agent' if task.get('kind') == 'text' else task['kind'])
+            except ProjectError:
+                pass
         return await self.provider.resume_artifacts(config, task, records, primary=primary)
 
     async def _run(self, task, pinned, config, mode='submit'):
@@ -170,16 +209,20 @@ class GenerationRuntime(ABC):
             nonlocal stage
             stage = 'save'
             task['phase'] = 'download'
+            self._set_live_phase(task['projectId'], task['id'], 'download')
             await asyncio.to_thread(cache.locator, suffix, url)
-            await save()
             stage = 'download'
 
         try:
-            remote_limit = (self.remote_limits.setdefault(task['baseURL'].rstrip('/'), asyncio.Lock())
-                            if _self_hosted_video(task) else nullcontext())
-            # Wait outside the global worker limit and execution timeout. A
-            # queued task remains a proven checkpoint before remote submission.
-            async with remote_limit, self.limit, asyncio.timeout(_execution_timeout(task)):
+            scheduler = execution_scheduler()
+            provider_key = task.get('baseURL', '').rstrip('/') or task.get('protocol') or 'default'
+            if _self_hosted_video(task):
+                slot_cm = scheduler.gpu_slot(provider_key) if scheduler is not None else self.remote_limits.setdefault(provider_key, asyncio.Lock())
+            elif scheduler is not None:
+                slot_cm = scheduler.cloud_slot(provider_key)
+            else:
+                slot_cm = self.limit
+            async with slot_cm, asyncio.timeout(_execution_timeout(task)):
                 task.update(status="running", resumeAllowed=False, error=None, errorDetails=None)
                 await save()
                 asset = await asyncio.to_thread(self._result_asset, task, pinned)
@@ -190,12 +233,17 @@ class GenerationRuntime(ABC):
                         raise ProjectError('本地结果缺失，请保留任务并核对；不会重新生成。', 409)
                     if mode == 'download':
                         stage = 'download'
+                        self._set_live_phase(task['projectId'], task['id'], 'download')
                         metadata = cache.metadata()
-                        suffix, data = await self.provider.resume_result(config, metadata['suffix'], metadata['url'])
-                        extras = await self._resume_artifacts(config, task, cache, GeneratedArtifact(suffix, data))
+                        resolved_config = config or (self.configs.resolve(task['modelConfigId'], task['kind']) if hasattr(self, 'configs') else None)
+                        dl_cm = scheduler.download_slot() if scheduler is not None else nullcontext()
+                        async with dl_cm:
+                            suffix, data = await self.provider.resume_result(resolved_config, metadata['suffix'], metadata['url'])
+                            extras = await self._resume_artifacts(resolved_config, task, cache, GeneratedArtifact(suffix, data))
                     else:
                         stage = 'poll' if task.get('externalTaskId') else 'submit'
                         task['phase'] = stage
+                        self._set_live_phase(task['projectId'], task['id'], stage)
                         await save()  # Mark submission before entering any provider call.
                         produced = await self._produce(config, task, submitted, result_ready, cache)
                         suffix, data = produced[0].suffix, produced[0].data
@@ -212,13 +260,14 @@ class GenerationRuntime(ABC):
                     stage = 'save'
                     if asset is None and (cached is None or extras):
                         task['phase'] = 'save'
+                        self._set_live_phase(task['projectId'], task['id'], 'save')
                         if extras:
                             await asyncio.to_thread(cache.save_artifacts, [
                                 {'role': item.role, 'variant': item.variant, 'track': item.track,
                                  'suffix': item.suffix, 'data': item.data} for item in extras])
                         if cached is None:
-                            await asyncio.to_thread(cache.save, suffix, data)
-                        await save()
+                            await asyncio.to_thread(cache.save_staging, suffix, data)
+                            await asyncio.to_thread(cache.commit_staging)
                     try:
                         asset = await asyncio.to_thread(self._commit_output, task, pinned, suffix if asset is None else None, data if asset is None else None)
                     except BaseException:
@@ -226,6 +275,8 @@ class GenerationRuntime(ABC):
                             stage = 'adopt'
                         raise
                     task.update(status="succeeded", assetId=asset["id"], phase='complete', recovery='done')
+                    if scheduler is not None and not _self_hosted_video(task):
+                        scheduler.record_success(provider_key)
         except asyncio.CancelledError:
             task["status"] = "cancelled" if task["id"] in self.cancelled else "interrupted"
             task['resumeAllowed'] = False

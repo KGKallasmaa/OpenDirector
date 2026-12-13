@@ -59,6 +59,8 @@ class ToolTasks(ToolTaskLifecycle):
         self.transport, self.poll_interval = transport, poll_interval
         self.jobs: dict[tuple[str, str], asyncio.Task] = {}
         self.limit = asyncio.Semaphore(concurrency)
+        self.preview_limit = asyncio.Semaphore(2)
+        self.local_limit = asyncio.Semaphore(concurrency)
         self.projects = projects
         self.availability = availability or ModelAvailability(configs)
         self.accepting = set()

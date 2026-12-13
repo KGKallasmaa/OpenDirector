@@ -468,7 +468,7 @@ class PipelineExecutor:
                     if latest.errorDetails is not None:
                         raise ProjectError(latest.errorDetails.message, 409, code=latest.errorDetails.category)
                 raise ProjectError('生成任务异常中止。', 409, code='pipeline_job_failed')
-            await asyncio.sleep(0.05)
+            await self.generation.wait_job_done(str(job_id), timeout=1.0)
 
     async def _execute_step(self, record: dict, step: dict, semaphore: asyncio.Semaphore):
         project_id = UUID(record['projectId'])
