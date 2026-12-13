@@ -18,6 +18,7 @@ from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.creation_uploads import CreationUploads
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector_api.main import create_app
+from project_paths import project_dir
 
 
 pytestmark = pytest.mark.cpu
@@ -203,7 +204,7 @@ def test_canvas_import_is_a_backup_not_a_reference(app, client, store):
     assert item['origin']['projectId'] == str(project_id)
 
     # Remove the canvas-side file entirely, then prove the library still serves it.
-    canvas_file = tmp_path / 'projects' / 'Library source' / 'assets' / str(asset_id)
+    canvas_file = project_dir(tmp_path, project_id) / 'assets' / str(asset_id)
     assert canvas_file.exists()
     canvas_blob = item['blob']
     canvas_file.unlink()
@@ -227,12 +228,12 @@ def test_subject_and_asset_payloads_stay_separate(client):
 def test_trash_writes_nothing_inside_projects(client, tmp_path, store):
     """L4: the library never mutates canvas directories."""
     project_id, _ = seed_canvas_asset(store)
-    project_dir = tmp_path / 'projects' / 'Library source'
-    before = {p.name: p.stat().st_mtime_ns for p in project_dir.rglob('*') if p.is_file()}
+    directory = project_dir(tmp_path, project_id)
+    before = {p.name: p.stat().st_mtime_ns for p in directory.rglob('*') if p.is_file()}
 
     item = upload(client).json()
     client.post('/api/library/items/trash', json={'itemIds': [item['id']]})
     client.delete('/api/library/trash')
 
-    after = {p.name: p.stat().st_mtime_ns for p in project_dir.rglob('*') if p.is_file()}
+    after = {p.name: p.stat().st_mtime_ns for p in directory.rglob('*') if p.is_file()}
     assert before == after

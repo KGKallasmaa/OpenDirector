@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import time
 from legacy_fixtures import legacy_project
+from project_paths import project_dir
 from uuid import uuid4
 
 import pytest
@@ -112,7 +113,7 @@ def test_creation_recovers_from_each_file_commit_checkpoint(projects, stage):
 def test_rename_recovers_with_snapshot_receipt_and_outbox_together(projects, stage, name):
     original = create(projects)
     command = rename(original, name)
-    marker = projects.root / 'Example' / 'keep.txt'
+    marker = project_dir(projects, original.projectId) / 'keep.txt'
     marker.write_text('user-owned data')
     fail_at(projects, stage)
     with pytest.raises(OSError):
@@ -121,7 +122,7 @@ def test_rename_recovers_with_snapshot_receipt_and_outbox_together(projects, sta
     receipt = assert_committed(restored, command, name=name, cursor=2)
     assert restored.execute(command) == receipt
     assert restored.receipt(original.projectId, original.commandId).eventCursor == 1
-    assert (restored.root / name / 'keep.txt').read_text() == 'user-owned data'
+    assert (project_dir(restored, original.projectId) / 'keep.txt').read_text() == 'user-owned data'
     assert [path.name for path in restored.root.iterdir()] == [name]
     assert list(restored.intents.glob('*.json')) == []
 
@@ -133,7 +134,7 @@ def test_query_finishes_pending_publication_before_exposing_a_result(projects):
     with pytest.raises(OSError):
         projects.execute(command)
     # Immutable receipt bytes exist, but the old manifest still points at C1.
-    manifest = read_json(projects.root / 'Example' / 'project.json')
+    manifest = read_json(project_dir(projects, created.projectId) / 'project.json')
     assert manifest['head'] == str(created.commandId)
     projects._checkpoint = lambda stage: None
     receipt = assert_committed(projects, command, name='Renamed', cursor=2)
@@ -202,7 +203,7 @@ def test_leases_expiry_external_moves_and_closed_rename_guards(projects):
     assert busy.value.code == 'project_open_elsewhere'
     with pytest.raises(ProjectError, match='关闭'):
         projects.execute(rename(created))
-    (projects.root / 'Example').rename(projects.root / 'Moved outside app')
+    project_dir(projects, created.projectId).rename(projects.root / 'Moved outside app')
     with pytest.raises(ProjectError, match='应用外改名'):
         projects.heartbeat(session, created.projectId)
     projects.local.release(session)
@@ -218,7 +219,7 @@ def test_reopening_a_persistent_editor_reuses_the_lease(projects):
     session = str(uuid4())
     projects.open(created.projectId, session, persistent=True)
     with projects.local.transaction() as db:
-        project = dict(id=str(created.projectId), path=str(projects.root / 'Example'))
+        project = dict(id=str(created.projectId), path=str(project_dir(projects, created.projectId)))
         assert projects.local.acquire_edit_lease(db, project, session, persistent=True)
         assert db.total_changes == 0
     _, state = projects.open_canvas(created.projectId, str(uuid4()), allow_preview=True)
@@ -242,7 +243,7 @@ def test_navigation_reuses_index_and_rechecks_external_directory_changes(project
     assert opened.project.id == created.projectId and scans == []
     copy = projects.root / 'External copy'
     copy.mkdir()
-    shutil.copyfile(projects.root / 'Indexed' / 'project.json', copy / 'project.json')
+    shutil.copyfile(project_dir(projects, created.projectId) / 'project.json', copy / 'project.json')
     with pytest.raises(ProjectError) as conflict:
         projects.open_canvas(created.projectId, session, allow_preview=True)
     assert conflict.value.status == 409 and scans
@@ -261,7 +262,7 @@ def test_duplicate_ids_unknown_projects_and_legacy_formats_are_rejected(projects
         projects.snapshot(uuid4())
     assert error.value.status == 404
     created = create(projects)
-    shutil.copytree(projects.root / 'Example', projects.root / 'Copy')
+    shutil.copytree(project_dir(projects, created.projectId), projects.root / 'Copy')
     listing = projects.list_projects()
     assert not listing['projects']
     assert {item['name'] for item in listing['unreadable']} == {'Example', 'Copy', 'Legacy'}
@@ -270,9 +271,9 @@ def test_duplicate_ids_unknown_projects_and_legacy_formats_are_rejected(projects
 
 
 def test_cleanup_unreadable_removes_only_invalid_project_directories(projects, unrecycled):
-    create(projects)
+    valid = create(projects)
     damaged = create(projects, 'Damaged')
-    (projects.root / 'Damaged' / 'commits' / f'{damaged.commandId}.json').write_text('{broken')
+    (project_dir(projects, damaged.projectId) / 'commits' / f'{damaged.commandId}.json').write_text('{broken')
     legacy = legacy_project(projects.local)
     broken = projects.root / 'Broken'
     broken.mkdir()
@@ -292,7 +293,7 @@ def test_cleanup_unreadable_removes_only_invalid_project_directories(projects, u
     result = projects.cleanup_unreadable()
     assert set(result['removed']) == {'Broken', 'Damaged', 'Legacy'}
     assert result['failed'] == []
-    assert (projects.root / 'Example' / 'project.json').exists()
+    assert (project_dir(projects, valid.projectId) / 'project.json').exists()
     assert (ordinary / 'keep.txt').read_text() == 'keep'
     assert temporary.is_dir()
     assert not broken.exists() and not Path(legacy['path']).exists()
@@ -302,8 +303,8 @@ def test_cleanup_unreadable_removes_only_invalid_project_directories(projects, u
 
 
 def test_cleanup_unreadable_reports_partial_failures_and_preserves_files(projects, monkeypatch):
-    legacy_project(projects.local, 'Disposable')
-    legacy_project(projects.local, 'Recycle failure')
+    disposable = legacy_project(projects.local, 'Disposable')
+    recycle_failure = legacy_project(projects.local, 'Recycle failure')
     blocked = Path(legacy_project(projects.local, 'Blocked')['path'])
     tasks = blocked / 'tool-tasks'
     tasks.mkdir()
@@ -322,8 +323,8 @@ def test_cleanup_unreadable_reports_partial_failures_and_preserves_files(project
     result = projects.cleanup_unreadable()
     assert result['removed'] == ['Disposable']
     assert {item['name'] for item in result['failed']} == {'Blocked', 'Open', 'Recycle failure'}
-    assert not (projects.root / 'Disposable').exists()
-    assert (projects.root / 'Recycle failure' / 'project.json').exists()
+    assert not Path(disposable['path']).exists()
+    assert (Path(recycle_failure['path']) / 'project.json').exists()
     assert Path(opened['path']).is_dir()
     assert (tasks / 'running.json').exists()
     assert {item['name'] for item in projects.list_projects()['unreadable']} == {'Blocked', 'Open', 'Recycle failure'}
@@ -349,7 +350,7 @@ def test_cleanup_unreadable_removes_pending_recovery_journal(projects, unrecycle
 
 def test_future_format_is_not_overwritten_or_read_as_an_empty_project(projects):
     created = create(projects)
-    file = projects.root / 'Example' / 'project.json'
+    file = project_dir(projects, created.projectId) / 'project.json'
     raw = read_json(file)
     raw['formatVersion'] = 99
     file.write_text(json.dumps(raw))
@@ -368,7 +369,7 @@ def test_unrecoverable_commit_blocks_queries_but_preserves_other_projects(projec
     with pytest.raises(OSError):
         projects.execute(command)
     # External modification after the durable intent must never be overwritten.
-    head = projects.root / 'Example' / 'commits' / f'{created.commandId}.json'
+    head = project_dir(projects, created.projectId) / 'commits' / f'{created.commandId}.json'
     data = read_json(head)
     data['snapshot']['project']['revision'] = 2
     head.write_text(json.dumps(data))
@@ -398,7 +399,7 @@ def test_corrupt_journal_is_retained_without_exposing_a_partial_snapshot(project
     with pytest.raises(ProjectError):
         restored.snapshot(created.projectId)
     assert journal.read_text() == '{broken'
-    assert (projects.root / 'Example').is_dir()
+    assert project_dir(projects, created.projectId).is_dir()
 
 
 def test_destination_appearing_during_recovery_is_never_overwritten(projects):
@@ -423,7 +424,7 @@ def test_destination_appearing_during_recovery_is_never_overwritten(projects):
 def test_symlinks_and_missing_commit_records_are_not_followed_or_replaced(projects, tmp_path):
     from process_helpers import directory_link
     created = create(projects)
-    commits = projects.root / 'Example' / 'commits'
+    commits = project_dir(projects, created.projectId) / 'commits'
     file = commits / f'{created.commandId}.json'
     outside = tmp_path / 'outside.json'
     outside.write_bytes(file.read_bytes())
@@ -464,7 +465,7 @@ def test_cached_history_still_detects_changed_ancestor_with_same_size_and_mtime(
     monkeypatch.setattr(module, 'read_json', reading)
     assert projects.changes(created.projectId)['currentCursor'] == 2
     assert reads == []  # Validated records are reused, but every file is still checked.
-    ancestor = projects.root / 'Renamed' / 'commits' / f'{created.commandId}.json'
+    ancestor = project_dir(projects, created.projectId) / 'commits' / f'{created.commandId}.json'
     stat = ancestor.stat()
     if change == 'missing':
         ancestor.unlink()
@@ -524,7 +525,7 @@ def test_byte_verified_cache_detects_rewrites_with_unchanged_file_signature(proj
     renamed = rename(created)
     projects.execute(renamed)
     key = renamed.commandId if victim == 'head' else created.commandId
-    file = projects.root / 'Renamed' / 'commits' / f'{key}.json'
+    file = project_dir(projects, created.projectId) / 'commits' / f'{key}.json'
     from opendirector.infrastructure import creation_commit_log
     signature = creation_commit_log._file_signature(file)
     original_signature = creation_commit_log._file_signature
@@ -696,17 +697,18 @@ def test_active_jobs_prevent_rename_and_background_completion_survives_closed_wi
 
 def test_delete_requires_a_closed_project_and_removes_it_from_the_list(projects, unrecycled):
     created = create(projects)
+    directory = project_dir(projects, created.projectId)
     removal = trash(created)
     session = str(uuid4())
     projects.open(created.projectId, session)
     with pytest.raises(ProjectError, match='关闭工程后再删除'):
         projects.execute(removal)
-    assert (projects.root / 'Example' / 'project.json').exists()
+    assert (directory / 'project.json').exists()
     projects.local.release(session)
 
     receipt = projects.execute(removal)
     assert receipt.status == 'noop'
-    assert not (projects.root / 'Example').exists()
+    assert not directory.exists()
     assert projects.list_projects()['projects'] == []
     assert restarted(projects).list_projects()['projects'] == []
     with pytest.raises(ProjectError) as missing:
@@ -744,10 +746,11 @@ def test_a_deletion_that_cannot_reach_the_recycle_bin_keeps_the_project(projects
     assert seen['recoverable'] is True
     # Nothing was deleted, the project stays openable and a retry can succeed.
     assert projects.snapshot(created.projectId).project.name == 'Example'
+    directory = project_dir(projects, created.projectId)
     monkeypatch.setattr(creation_projects.recycle, 'remove',
                         lambda path, *, recoverable: shutil.rmtree(path))
     assert projects.execute(trash(created)).status == 'noop'
-    assert not (projects.root / 'Example').exists()
+    assert not directory.exists()
 
 
 def test_restore_from_trash_is_not_offered(projects, unrecycled):
@@ -769,7 +772,7 @@ def test_unversioned_internal_writes_and_unknown_schema_versions_preserve_prior_
     rejected = projects.commit(command, wrong_scope, source='background')
     assert rejected.status == 'rejected' and rejected.issues[0].code == 'revision_conflict'
     assert projects.snapshot(created.projectId).project.revision == 1
-    file = projects.root / 'Example' / 'commits' / f'{command.commandId}.json'
+    file = project_dir(projects, created.projectId) / 'commits' / f'{command.commandId}.json'
     raw = read_json(file)
     raw['schemaVersion'] = 99
     file.write_text(json.dumps(raw))
@@ -888,7 +891,7 @@ def test_publication_pause_allows_another_process_to_open_and_save(projects, mon
         try:
             assert journaled.wait(5)
             assert not change.done()
-            assert other._manifest(projects.root / 'Writing').head == writing.commandId
+            assert other._manifest(project_dir(projects, writing.projectId)).head == writing.commandId
             opened, state = other.open_canvas(reading.projectId, session_b, allow_preview=True)
             assert state['mode'] == 'edit' and opened.eventCursor == 1
             assert other.execute(command_b, session=session_b).status == 'applied'
@@ -910,9 +913,10 @@ def test_publication_pause_allows_another_process_to_open_and_save(projects, mon
 
 def test_list_projects_still_checks_the_manifest_name_against_the_head(projects):
     created = create(projects)
-    manifest = read_json(projects.root / 'Example' / 'project.json')
+    manifest_file = project_dir(projects, created.projectId) / 'project.json'
+    manifest = read_json(manifest_file)
     manifest['name'] = 'Different'
-    (projects.root / 'Example' / 'project.json').write_text(json.dumps(manifest))
+    manifest_file.write_text(json.dumps(manifest))
     listing = projects.list_projects()
     assert listing['projects'] == []
     assert [item['name'] for item in listing['unreadable']] == ['Example']
@@ -951,7 +955,7 @@ def test_trash_removes_without_replaying_history_or_writing_a_commit(projects, m
     created = create(projects)
     for revision in range(1, 12):
         assert projects.execute(rename(created, f'Renamed {revision}', revision)).status == 'applied'
-    directory = projects.root / 'Renamed 11'
+    directory = project_dir(projects, created.projectId)
     cold = restarted(projects)
     monkeypatch.setattr(cold, '_schedule_warm', lambda *arguments: None)
     monkeypatch.setattr(cold, '_history', lambda *arguments: pytest.fail('history replayed for a delete'))
@@ -1006,7 +1010,8 @@ def test_rejected_trash_on_a_corrupt_chain_publishes_nothing_and_still_allows_de
         projects, monkeypatch, unrecycled):
     created = create(projects)
     projects.execute(rename(created))
-    ancestor = projects.root / 'Renamed' / 'commits' / f'{created.commandId}.json'
+    directory = project_dir(projects, created.projectId)
+    ancestor = directory / 'commits' / f'{created.commandId}.json'
     ancestor.write_bytes(ancestor.read_bytes().replace(b'Example', b'Corrupt', 1))
     cold = restarted(projects)
     monkeypatch.setattr(cold, '_schedule_warm', lambda *arguments: None)
@@ -1021,7 +1026,7 @@ def test_rejected_trash_on_a_corrupt_chain_publishes_nothing_and_still_allows_de
         cold.records(created.projectId)
     receipt = cold.execute(trash(created, revision=2))
     assert receipt.status == 'noop'
-    assert not (projects.root / 'Renamed').exists()
+    assert not directory.exists()
 
 
 def test_first_autosave_after_a_cold_open_reuses_the_warmed_chain(projects, monkeypatch):
@@ -1244,7 +1249,7 @@ def test_caught_up_changes_validates_a_cold_head_chain(projects, monkeypatch):
     cold = restarted(projects)
     monkeypatch.setattr(cold, '_schedule_warm', lambda *arguments: None)
     opened = cold.snapshot(created.projectId)  # Head-only fast path.
-    ancestor = projects.root / 'Renamed' / 'commits' / f'{created.commandId}.json'
+    ancestor = project_dir(cold, created.projectId) / 'commits' / f'{created.commandId}.json'
     ancestor.write_bytes(ancestor.read_bytes().replace(b'Example', b'Corrupt', 1))
     with pytest.raises(ProjectError, match='缺失或损坏'):
         cold.changes(created.projectId, after=opened.eventCursor)
@@ -1288,7 +1293,8 @@ def test_corrupt_ancestor_blocks_writes_but_the_broken_canvas_can_still_be_delet
     # directory, not a commit on top of it, so it must still be possible.
     created = create(projects)
     projects.execute(rename(created))
-    ancestor = projects.root / 'Renamed' / 'commits' / f'{created.commandId}.json'
+    directory = project_dir(projects, created.projectId)
+    ancestor = directory / 'commits' / f'{created.commandId}.json'
     ancestor.write_bytes(ancestor.read_bytes().replace(b'Example', b'Corrupt', 1))
     cold = restarted(projects)
     monkeypatch.setattr(cold, '_schedule_warm', lambda *arguments: None)
@@ -1301,7 +1307,7 @@ def test_corrupt_ancestor_blocks_writes_but_the_broken_canvas_can_still_be_delet
     assert blocked.value.code == 'storage_unavailable'
     receipt = cold.execute(trash(created, revision=2))
     assert receipt.status == 'noop'
-    assert not (projects.root / 'Renamed').exists()
+    assert not directory.exists()
     assert cold.list_projects()['projects'] == []
 
 
@@ -1403,7 +1409,7 @@ def test_snapshot_if_changed_finishes_a_pending_publication_like_snapshot(projec
 def test_snapshot_if_changed_rejects_a_rewritten_head_like_snapshot(projects):
     created = create(projects)
     head, _ = projects.snapshot_if_changed(created.projectId, None)
-    file = projects.root / 'Example' / 'commits' / f'{head}.json'
+    file = project_dir(projects, created.projectId) / 'commits' / f'{head}.json'
     file.write_bytes(file.read_bytes().replace(b'Example', b'Corrupt'))
     with pytest.raises(ProjectError) as gated:
         projects.snapshot_if_changed(created.projectId, head)

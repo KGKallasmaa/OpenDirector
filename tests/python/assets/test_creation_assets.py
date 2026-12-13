@@ -22,6 +22,7 @@ from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.creation_uploads import CreationUploads, inspect_file, upload_asset_id
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector_api.main import create_app
+from project_paths import project_dir
 
 
 pytestmark = pytest.mark.cpu
@@ -159,7 +160,7 @@ def test_install_failure_leaves_no_partial_asset_and_can_retry_from_journal(stor
     monkeypatch.setattr(creation_files, 'rename_path', fail)
     with pytest.raises(OSError):
         projects.execute(operation, session=session)
-    assert list((projects.root / 'Assets/assets').iterdir()) == []
+    assert list((project_dir(projects, project_id) / 'assets').iterdir()) == []
     assert (projects.intents / f'{project_id}.json').exists()
     monkeypatch.setattr(creation_files, 'rename_path', original)
     assert len(projects.snapshot(project_id).assets) == 1
@@ -288,7 +289,7 @@ def test_missing_and_changed_files_never_return_empty_or_wrong_content(storage):
     service = CreationAssets(projects)
     stream, _ = service.open_media(project_id, asset.id)
     stream.close()  # populate verification cache
-    file = projects.root / 'Assets' / asset.path
+    file = project_dir(projects, project_id) / asset.path
     file.write_bytes(b'x' * asset.metadata.size)
     with pytest.raises(ProjectError, match='内容已变化'):
         service.open_media(project_id, asset.id)
@@ -436,7 +437,7 @@ def test_large_project_file_is_not_restricted_by_chat_attachment_limit(storage):
     assert info.metadata.size == 51 * 1024 * 1024
     operation = import_command(project_id, info)
     assert projects.execute(operation, session=session).status == 'applied'
-    assert (projects.root / 'Assets/assets' / str(upload_asset_id(project_id, handle))).stat().st_size == info.metadata.size
+    assert (project_dir(projects, project_id) / 'assets' / str(upload_asset_id(project_id, handle))).stat().st_size == info.metadata.size
 
 
 @pytest.fixture
@@ -633,7 +634,7 @@ def test_thumbnail_is_bounded_cached_and_revalidates_source(storage):
     with Image.open(BytesIO(preview)) as image:
         assert image.format == 'WEBP' and image.size == (480, 320)
     assert service.thumbnail(pid, asset.id)[0] is preview
-    (projects.root / 'Assets' / asset.path).write_bytes(b'tampered')
+    (project_dir(projects, pid) / asset.path).write_bytes(b'tampered')
     with pytest.raises(ProjectError, match='内容已变化'):
         service.thumbnail(pid, asset.id)
 
@@ -705,8 +706,9 @@ def test_media_reads_replay_a_chain_once_and_keep_rejecting_a_damaged_ancestor(s
         stream, _asset = reader.open_media(project_id, asset.id)
         stream.close()
     assert len(replays) == 1
-    root = projects.root / 'Assets' / 'commits'
-    head = json.loads((projects.root / 'Assets' / 'project.json').read_text())['head']
+    directory = project_dir(projects, project_id)
+    root = directory / 'commits'
+    head = json.loads((directory / 'project.json').read_text())['head']
     ancestor = next(path for path in root.iterdir() if path.stem != head)
     ancestor.write_bytes(ancestor.read_bytes().replace(b'Assets', b'Corrupt', 1))
     cold = CreationProjects(LocalProjects(projects.local.repository))

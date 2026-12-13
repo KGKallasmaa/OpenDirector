@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 
 from opendirector.infrastructure import local_projects as local
+from project_paths import project_dir
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.creation.commands import parse_command
 from opendirector.infrastructure.creation_projects import CreationProjects
@@ -119,7 +120,7 @@ def test_project_commit_and_reopen_with_metadata_path_beyond_max_path(tmp_path, 
     command = parse_command(dict(type='project.create', projectId=uuid4(), commandId=uuid4(),
         payload={'name': '中文 metadata'}))
     assert store.execute(command).status == 'applied'
-    directory = store.local.root / '中文 metadata'
+    directory = project_dir(store.local, command.projectId)
     commit = directory / 'commits' / (str(command.commandId) + '.json')
     assert any(len(target) > 260 for target in targets)
     assert local.read_json(commit)['command']['commandId'] == str(command.commandId)
