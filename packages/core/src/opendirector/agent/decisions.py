@@ -86,15 +86,21 @@ class DecisionStore:
         self, project_id: UUID, *, session: str | None = None,
         open_project: bool = False, include_snapshot: bool = False,
     ):
-        with self.projects.local.transaction() as db:
-            self.projects._recover()
-            directory, manifest = self.projects._find(db, project_id)
+        pub_lock = self.projects._publication_lock(project_id)
+        timeout = 0 if self.projects._journal(project_id).exists() else pub_lock.timeout
+        with pub_lock.acquire(timeout=timeout), self.projects._conv_lock(project_id):
+            self.projects._recover_project(project_id)
+            directory, manifest = self.projects._find(None, project_id)
             if session is not None:
-                self.projects._lease(db, project_id, directory, session, browser_only=open_project)
                 if open_project:
-                    self.projects.local.acquire_edit_lease(db, {'id': str(project_id), 'path': str(directory)}, session)
-            snapshot = self.projects._current(db, project_id, directory, manifest).snapshot if include_snapshot else None
-            yield db, directory, snapshot, self._read_raw(directory)
+                    with self.projects.local.lease_db_write() as db:
+                        self.projects._lease(db, project_id, directory, session, browser_only=True)
+                        self.projects.local.acquire_edit_lease(db, {'id': str(project_id), 'path': str(directory)}, session)
+                else:
+                    with self.projects.local.lease_db_read() as db:
+                        self.projects._lease(db, project_id, directory, session, browser_only=False)
+            snapshot = self.projects._current(None, project_id, directory, manifest).snapshot if include_snapshot else None
+            yield None, directory, snapshot, self._read_raw(directory)
 
     @staticmethod
     def _lazy_auto_task(directory: Path, data: dict, project_id: UUID, turn_id: UUID) -> dict | None:
@@ -271,9 +277,8 @@ class DecisionStore:
             return task
 
     def get_task(self, project_id: UUID, task_id: UUID | str) -> dict | None:
-        with self.projects.local.transaction():
-            self.projects._recover()
-            directory, _ = self.projects._find(None, project_id)
+        with self.projects._conv_lock(project_id):
+            directory, _ = self.projects._published_manifest(project_id)
             if not self._file(directory).is_file():
                 return None
             data = self._read_raw(directory)
@@ -281,9 +286,8 @@ class DecisionStore:
 
     def task_for_turn(self, project_id: UUID, turn_id: UUID | str) -> dict | None:
         try:
-            with self.projects.local.transaction():
-                self.projects._recover()
-                directory, _ = self.projects._find(None, project_id)
+            with self.projects._conv_lock(project_id):
+                directory, _ = self.projects._published_manifest(project_id)
                 if not self._file(directory).is_file():
                     return None
                 return self._find_task(self._read_raw(directory), turn_id)
@@ -692,11 +696,10 @@ class DecisionStore:
         never guesses whether a segment, remote job or pending write finished.
         """
         cid = str(conversation_id)
-        with self.projects.local.transaction() as db:
-            self.projects._recover()
-            directory, manifest = self.projects._find(None, project_id)
+
+        def evaluate(directory, manifest):
             if not self._file(directory).is_file():
-                return {'tasks': [], 'decisions': []}
+                return None, False, {'tasks': [], 'decisions': []}
             data = self._read_raw(directory)
             decisions = [decision for decision in data['decisions'].values() if decision['conversationId'] == cid]
             snapshot = None
@@ -712,14 +715,22 @@ class DecisionStore:
                     continue
                 if self._invalidate_decision(decision, task):
                     changed = True
-            if changed:
-                try:
-                    self.projects._find(db, project_id)
-                except Timeout:
-                    pass
-                else:
-                    self._write_raw(directory, data)
-            return {
+            return data, changed, {
                 'tasks': [task for task in data['tasks'].values() if task['conversationId'] == cid],
                 'decisions': decisions,
             }
+
+        with self.projects._conv_lock(project_id):
+            directory, manifest = self.projects._published_manifest(project_id)
+            _, changed, state = evaluate(directory, manifest)
+        if changed:
+            try:
+                with self.projects._publication_lock(project_id).acquire(timeout=0), self.projects._conv_lock(project_id):
+                    self.projects._recover_project(project_id)
+                    directory, manifest = self.projects._find(None, project_id)
+                    data, still_changed, state = evaluate(directory, manifest)
+                    if still_changed and data is not None:
+                        self._write_raw(directory, data)
+            except Timeout:
+                pass
+        return state

@@ -101,12 +101,12 @@ def test_conversation_reads_remain_available_during_canvas_publication(assistant
             assert response.status_code == 200, response.text
             assert response.json() == saved
             assert client.get(path + '/conversations').json()['activeId'] == saved['conversationId']
-            refused = client.put(path + '/draft', json={'draft': 'Concurrent edit'})
-            assert refused.status_code == 409 and refused.json()['code'] == 'storage_busy'
+            draft_saved = client.put(path + '/draft', json={'draft': 'Concurrent edit'})
+            assert draft_saved.status_code == 200 and draft_saved.json()['draft'] == 'Concurrent edit'
         finally:
             resume.set()
         assert publication.result(timeout=5).json()['status'] == 'applied'
-    assert client.get(path).json() == saved
+    assert client.get(path).json() == draft_saved.json()
 
 
 
