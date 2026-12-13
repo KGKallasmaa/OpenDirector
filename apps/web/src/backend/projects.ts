@@ -27,7 +27,7 @@ let opening: Promise<unknown> | null = null;
 let pagehideInstalled = false;
 
 function installPagehideRelease() {
-  if (pagehideInstalled || typeof window === "undefined") return;
+  if (pagehideInstalled || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
   pagehideInstalled = true;
   window.addEventListener("pagehide", () => {
     if (!active) return;

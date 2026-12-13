@@ -178,7 +178,11 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                     client_partition=x_opendirector_client_partition)
                 editing['editing'] = state
             else:
-                snapshot = projects.open(project_id, session, client_partition=x_opendirector_client_partition)
+                snapshot = (
+                    projects.open(project_id, session, client_partition=x_opendirector_client_partition)
+                    if x_opendirector_client_partition
+                    else projects.open(project_id, session)
+                )
             defer_checks = x_opendirector_defer_reference_checks and any(ref.active for ref in snapshot.references)
             edges = ([{'referenceId': ref.id, 'state': 'unknown'} for ref in snapshot.references if ref.active]
                      if defer_checks else canvas.reference_edges(project_id, snapshot))

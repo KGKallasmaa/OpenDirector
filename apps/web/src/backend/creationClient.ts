@@ -424,12 +424,12 @@ export class CreationClient {
         ? (() => {
             const p = payload as {
               specId: string;
-              expectedSpecRevision?: number;
               adoptionPolicy?: string;
               batchId?: string;
-              originItemId?: string;
             };
-            return `${type}:${p.specId}:${p.expectedSpecRevision ?? ""}:${p.adoptionPolicy ?? ""}:${p.batchId ?? ""}:${p.originItemId ?? ""}`;
+            return p.batchId || p.adoptionPolicy
+              ? `${type}:${p.specId}:${p.batchId ?? ""}:${p.adoptionPolicy ?? ""}`
+              : `${type}:${p.specId}`;
           })()
         : JSON.stringify({ type, payload });
     // Archive provenance is delivered as a header, not a payload field: the
