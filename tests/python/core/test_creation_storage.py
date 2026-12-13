@@ -289,11 +289,11 @@ def test_cleanup_unreadable_removes_only_invalid_project_directories(projects, u
 
     listing = projects.list_projects()
     assert [item['name'] for item in listing['projects']] == ['Example']
-    assert {item['name'] for item in listing['unreadable']} == {'Broken', damaged_dir.name, 'Legacy'}
+    assert {item['name'] for item in listing['unreadable']} == {'Broken', 'Damaged', 'Legacy'}
     assert next(item for item in listing['unreadable'] if item['name'] == 'Broken')['id'] is None
 
     result = projects.cleanup_unreadable()
-    assert set(result['removed']) == {'Broken', damaged_dir.name, 'Legacy'}
+    assert set(result['removed']) == {'Broken', 'Damaged', 'Legacy'}
     assert result['failed'] == []
     assert not damaged_dir.exists()
     assert (project_dir(projects, valid.projectId) / 'project.json').exists()
@@ -343,10 +343,10 @@ def test_cleanup_unreadable_removes_pending_recovery_journal(projects, unrecycle
     journal = projects.intents / f'{created.projectId}.json'
     journal.write_text('{broken')
     restored = restarted(projects)
-    assert [item['name'] for item in restored.list_projects()['unreadable']] == [created_dir.name]
+    assert [item['name'] for item in restored.list_projects()['unreadable']] == ['Example']
 
     result = restored.cleanup_unreadable()
-    assert result == dict(removed=[created_dir.name], failed=[])
+    assert result == dict(removed=['Example'], failed=[])
     assert not journal.exists()
     final = restored.list_projects()
     assert final['projects'] == [] and final['unreadable'] == [] and final['warnings'] == []

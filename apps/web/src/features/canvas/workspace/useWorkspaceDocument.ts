@@ -568,7 +568,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
             projection.baseline.nodes,
             projection.baseline.edges,
           ]);
-      if (editorSaving.current) return;
+      if (editorSaving.current || historyRef.current.transaction) return;
       if (!clean) {
         if (projection.baseline && client.snapshot !== projection.basis) {
           const snapshot = client.snapshot;
@@ -579,6 +579,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
                 !active ||
                 ticket !== token ||
                 editorSaving.current ||
+                historyRef.current.transaction ||
                 client.snapshot !== snapshot ||
                 !projection.baseline
               )
@@ -588,6 +589,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
                 !active ||
                 ticket !== token ||
                 editorSaving.current ||
+                historyRef.current.transaction ||
                 client.snapshot !== snapshot ||
                 !projection.baseline
               )
@@ -682,7 +684,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
       active = false;
       unsubscribe();
     };
-  }, [doc.id, ready, notify, historyRenderVersion, readOnly]);
+  }, [doc.id, ready, notify, historyRenderVersion, readOnly, rt.history.transaction]);
   useEffect(() => {
     if (!ready) return;
     const projection = workspaceProjection(doc.id);

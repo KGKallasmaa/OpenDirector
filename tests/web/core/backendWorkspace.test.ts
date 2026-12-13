@@ -569,7 +569,7 @@ test("a heartbeat fired while a canvas loads cannot renew the old lease", async 
     release();
     const opened = await opening;
     assert.equal(opened.id, id);
-    // Once the read adopted the lease, renewals target the new project.
+    // Once the read adopted the lease, P2A-02 keeps ownership stream-backed without PUT heartbeats.
     assert.notEqual(first.id, id);
     f.heartbeat();
     for (let attempt = 0; attempt < 5; attempt++)
@@ -577,8 +577,7 @@ test("a heartbeat fired while a canvas loads cannot renew the old lease", async 
     const renewals = f.calls.filter(
       (call) => call.method === "PUT" && call.path.includes("/sessions/"),
     );
-    assert.equal(renewals.length, 1);
-    assert.equal(renewals[0]!.body.projectId, id);
+    assert.equal(renewals.length, 0);
   } finally {
     CreationProjection.prototype.open = stub;
   }

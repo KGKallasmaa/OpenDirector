@@ -164,12 +164,11 @@ test("browser editing ownership does not need a heartbeat", async (t) => {
   const f = fixture(t),
     id = crypto.randomUUID();
   await openBackendProject(id, "A");
-  heartbeat();
+  assert.equal(heartbeat, undefined);
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(f.lease(), id);
   assert.equal(f.calls.some((call) => call.method === "PUT"), false);
   await releaseBackendProject();
-  heartbeat();
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(f.lease(), null);
   assert.equal(f.calls.at(-1)!.method, "DELETE");
