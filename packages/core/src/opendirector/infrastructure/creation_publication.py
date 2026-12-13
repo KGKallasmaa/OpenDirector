@@ -91,12 +91,13 @@ class CommitPublication:
         if source not in {'ui', 'agent', 'background', 'external'}:
             raise ProjectError('无效的命令来源。')
         if command.type in {'project.rename', 'project.trash'}:
-            return self._commit(command, apply, session, source, files, deletes, with_history)
+            with self._tool_lock(command.projectId), self._publication_lock(command.projectId), self._conv_lock(command.projectId):
+                return self._commit(command, apply, session, source, files, deletes, with_history, catalog_lock=True)
         with self._publication_lock(command.projectId):
-            return self._commit(command, apply, session, source, files, deletes, with_history)
+            return self._commit(command, apply, session, source, files, deletes, with_history, catalog_lock=False)
 
-    def _commit(self, command, apply, session, source, files, deletes, with_history):
-        with self._write_basis(command.projectId, command.commandId, with_history=with_history) as (db, path, manifest, head, records, duplicate):
+    def _commit(self, command, apply, session, source, files, deletes, with_history, *, catalog_lock=False):
+        with self._write_basis(command.projectId, command.commandId, with_history=with_history, catalog_lock=catalog_lock) as (db, path, manifest, head, records, duplicate):
             if duplicate is not None:
                 return self._replay((duplicate,), command)
             before = head.snapshot
@@ -107,7 +108,11 @@ class CommitPublication:
             elif source not in {'background', 'external'}:
                 # Only trusted server entrypoints select these sources. A
                 # completed job must be able to save after its window closes.
-                self._lease(db, command.projectId, path, session)
+                if db is not None:
+                    self._lease(db, command.projectId, path, session)
+                else:
+                    with self.local.lease_db_read() as lease_db:
+                        self._lease(lease_db, command.projectId, path, session)
             issue, changed, snapshot, placements = None, [], before, ()
             try:
                 validate_command(command, before)
@@ -347,6 +352,28 @@ class CommitPublication:
             # Publication is already durable. Retained staging can be cleaned
             # by explicit upload cancellation without resubmitting the command.
             pass
+
+    def _recover_project(self, project_id):
+        key = identifier(str(project_id))
+        journal = self._journal(key)
+        if not journal.exists():
+            with self._state_lock:
+                self._blocked.pop(key, None)
+            return
+        try:
+            intent = CommitIntent.model_validate(read_json(child(self.intents, journal.name)))
+            if str(intent.record.command.projectId) != key:
+                raise ValueError('Journal filename differs from its project')
+            self._finish(intent)
+        except (OSError, ValueError, TypeError, KeyError, ProjectError):
+            with self._state_lock:
+                self._blocked[key] = True
+                warning = f'工程 {key} 的提交需要恢复，相关文件已保留。'
+                if warning not in self._warnings:
+                    self._warnings.append(warning)
+            raise ProjectError('工程提交需要恢复；请检查磁盘及工程文件后重试。', 409, code='storage_unavailable') from None
+        with self._state_lock:
+            self._blocked.pop(key, None)
 
     def _recover(self):
         blocked, warnings = {}, []

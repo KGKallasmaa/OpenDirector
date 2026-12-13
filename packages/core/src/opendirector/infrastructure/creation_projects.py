@@ -265,10 +265,10 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
 
     def _create(self, command, source):
         name = project_name(command.payload.name)
-        with self.local.transaction() as db:
+        with self._publication_lock(command.projectId), self.local.transaction() as db:
             self._recover()
             grouped, _, _, _, _, _, read_errors = self._scan()
-            if str(command.projectId) in self._blocked:
+            if self._is_blocked(command.projectId):
                 self._find(db, command.projectId)
             if str(command.projectId) in grouped:
                 records = self._load(db, command.projectId)[2]
@@ -319,7 +319,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         """
         if source not in {'ui', 'agent', 'background', 'external'}:
             raise ProjectError('无效的命令来源。')
-        with self.local.transaction() as db:
+        with self._tool_lock(command.projectId), self._publication_lock(command.projectId), self._conv_lock(command.projectId), self.local.transaction() as db:
             self._recover()
             path, manifest = self._find(db, command.projectId)
             commits = directory(child(path, 'commits'))

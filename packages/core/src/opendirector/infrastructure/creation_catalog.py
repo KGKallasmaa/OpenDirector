@@ -241,14 +241,15 @@ class ProjectCatalog:
         if journal.exists() and not self._is_blocked(project_id):
             try:
                 with self._publication_lock(project_id).acquire(timeout=0):
-                    pass
+                    self._recover_project(project_id)
+                    return self._find(None, project_id)
             except Timeout:
                 # Ordinary publication leaves the directory in place. Its
                 # atomic manifest still names a complete immutable commit.
                 return self._find(None, project_id)
-        with self.local.transaction() as db:
-            self._recover()
-            return self._find(db, project_id)
+        with self._publication_lock(project_id):
+            self._recover_project(project_id)
+            return self._find(None, project_id)
 
     @staticmethod
     def _cleanup_blocker(db, project_id, path):
