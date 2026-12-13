@@ -290,7 +290,7 @@ class CreationTimelinePackages:
                     editorId=request.replaceEditorId or uuid5(request.operationId, 'editor'))
             with self.projects.local.transaction() as db:
                 self.projects._recover()
-                project_path, _, _ = self.projects._load(db, project_id)
+                project_path, _ = self.projects._find(db, project_id)
                 self.projects._lease(db, project_id, project_path, session)
             folder = self.imports.folder(project_id, request.operationId)
             archive = gateway().child(folder, 'package.zip')

@@ -31,9 +31,9 @@ def publish_artifact(assets, command, *, execution_directory: Path, session, pro
 
     with projects.local.transaction() as db:
         projects._recover()
-        directory, _, records = projects._load(db, project_id)
+        directory, manifest = projects._find(db, project_id)
         projects._lease(db, project_id, directory, session)
-        canvas_source = validate_sources(records[0].snapshot)
+        canvas_source = validate_sources(projects._current(db, project_id, directory, manifest).snapshot)
     sources = request.sources
     if canvas_source is not None and all(reference.assetId != canvas_source.id for reference in sources):
         sources = (*sources, asset_ref(canvas_source))

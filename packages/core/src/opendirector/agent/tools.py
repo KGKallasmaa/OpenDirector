@@ -434,9 +434,7 @@ class AgentTools:
             from opendirector.application.motion.motion_web_render import inspect_web_motion_frames, motion_web_render_manager
 
             def _resolve_work_dir() -> Path:
-                with self.projects.local.transaction() as db:
-                    project_directory, _, _ = self.projects._load(db, project_id)
-                work_dir = execution_directory or project_directory / 'agent-runs' / str(turn_id) / 'work'
+                work_dir = execution_directory or self.projects._find(None, project_id)[0] / 'agent-runs' / str(turn_id) / 'work'
                 work_dir.mkdir(parents=True, exist_ok=True)
                 return work_dir
 
@@ -591,9 +589,7 @@ class AgentTools:
             work = None
             resolved_out = None
             if target_arg is not None:
-                with self.projects.local.transaction() as db:
-                    project_directory, _, _ = self.projects._load(db, project_id)
-                work = execution_directory or project_directory / 'agent-runs' / str(turn_id) / 'work'
+                work = execution_directory or self.projects._find(None, project_id)[0] / 'agent-runs' / str(turn_id) / 'work'
                 work.mkdir(parents=True, exist_ok=True)
                 work_abs = Path(os.path.abspath(work))
                 candidate = Path(target_arg)
@@ -736,9 +732,7 @@ class AgentTools:
                 'duration': float(doc.data.duration),
             }
         if name in {'timeline_package_export', 'timeline_package_import'}:
-            with self.projects.local.transaction() as db:
-                project_directory, _, _ = self.projects._load(db, project_id)
-            work = execution_directory or project_directory / 'agent-runs' / str(turn_id) / 'work'
+            work = execution_directory or self.projects._find(None, project_id)[0] / 'agent-runs' / str(turn_id) / 'work'
             packages = CreationTimelinePackages(self.projects)
             if name == 'timeline_package_export':
                 request = TimelinePackageExportFile.model_validate(arguments)
@@ -819,9 +813,8 @@ class AgentTools:
                 generation.voices = self.voices
             result = await CreationCanvas(self.projects).query(query, generation=generation, availability=self.availability)
             if query.type == 'asset.preview' and 'preview' in result:
-                with self.projects.local.transaction() as db:
-                    project_directory, _, _ = self.projects._load(db, project_id)
-                target = directory((execution_directory or project_directory / 'agent-runs' / str(turn_id) / 'work') / 'previews')
+                work_root = execution_directory or self.projects._find(None, project_id)[0] / 'agent-runs' / str(turn_id) / 'work'
+                target = directory(work_root / 'previews')
                 target.mkdir(parents=True, exist_ok=True)
                 source = Path(result['preview']['path'])
                 # Asset IDs identify immutable content; repeating the source's
@@ -909,10 +902,9 @@ class AgentTools:
             else:
                 provenance = AssetProvenance(source='agent_written', agentRunId=turn_id, agentRuntime=native_runtime)
             if command.type == 'artifact.publish':
-                with self.projects.local.transaction() as db:
-                    project_directory, _, _ = self.projects._load(db, project_id)
+                work_root = execution_directory or self.projects._find(None, project_id)[0] / 'agent-runs' / str(turn_id) / 'work'
                 receipt = await asyncio.to_thread(publish_artifact, self.assets, command,
-                    execution_directory=execution_directory or project_directory / 'agent-runs' / str(turn_id) / 'work', session=session, provenance=provenance)
+                    execution_directory=work_root, session=session, provenance=provenance)
             else:
                 receipt = await asyncio.to_thread(self.assets.execute, command, session=session, source='agent', provenance=provenance)
         else:
