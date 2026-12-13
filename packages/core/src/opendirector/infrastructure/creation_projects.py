@@ -32,6 +32,7 @@ from opendirector.infrastructure.creation_publication import CommitPublication
 from opendirector.infrastructure.creation_records import CommitIntent, CommitRecord, durable_json, object_changes
 from opendirector.infrastructure.directories import directory, sync_directory
 from opendirector.infrastructure.local_projects import LocalProjects, child, read_json
+from opendirector.infrastructure.rename import rename_path
 from opendirector.ports.dispatch import command_dispatcher
 
 
@@ -70,6 +71,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         self._tool_locks_guard = threading.Lock()
         self._conv_locks = {}
         self._conv_locks_guard = threading.Lock()
+        self._activity_checkers: list[Callable[[UUID], bool]] = []
         self._records_cache = OrderedDict()
         self._history_facts_cache = OrderedDict()
         self._records_cache_bytes = 0
@@ -109,7 +111,11 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         if lease['path'] != str(path):
             raise ProjectError('工程目录已在应用外改名或移动，请复制未保存内容并重新打开。', 409)
 
+    def register_activity_checker(self, checker: Callable[[UUID], bool]) -> None:
+        self._activity_checkers.append(checker)
+
     def _closed(self, db, project_id, snapshot, verb='重命名'):
+        pid = UUID(str(project_id))
         if db.execute('SELECT 1 FROM sessions WHERE project_id=? AND expires>?', (str(project_id), time.time())).fetchone():
             raise ProjectError(f'请先保存并关闭工程后再{verb}。', 409)
         if any(job.status in {'queued', 'running'} for job in snapshot.jobs):
@@ -118,6 +124,18 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         tools = child(path, 'tool-tasks')
         if tools.exists() and any(read_json(child(tools, item.name)).get('status') in {'queued', 'running'} for item in tools.glob('*.json')):
             raise ProjectError(f'工程仍有工具任务，请等待或取消任务后再{verb}。', 409)
+        for checker in self._activity_checkers:
+            if checker(pid):
+                raise ProjectError(f'工程仍有后台任务进行中，请等待或取消后再{verb}。', 409)
+        upload_prefix = f'creation-upload-{pid}-'
+        for entry in self.state_dir.glob(f'{upload_prefix}*.lock'):
+            lock = FileLock(entry, timeout=0, thread_local=False)
+            try:
+                lock.acquire()
+            except Timeout:
+                raise ProjectError(f'工程仍有上传任务进行中，请等待完成后再{verb}。', 409) from None
+            else:
+                lock.release()
 
     def view(self, project_id, client_id, value=None, *, session=None, missing_ok=False, resolved_path=None):
         filename = f'{UUID(str(client_id))}.json'
@@ -368,10 +386,27 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
                     fromName=path.name, toName=path.name, beforeFingerprint=digest(before), record=rejected),
                     validated_history=True)
             receipt = self._make_record(command, manifest.head, before, [], source).receipt
+            tombstone = child(self.root, f'.opendirector-trash-{command.projectId.hex}-{command.commandId.hex}')
+            try:
+                rename_path(path, tombstone)
+            except OSError as error:
+                raise ProjectError(str(error), 409, code='storage_unavailable') from error
+            sync_directory(self.root)
             db.execute('DELETE FROM sessions WHERE project_id=?', (str(command.projectId),))
+            self.local.remove_project_fence(db, command.projectId)
+            with self._state_lock:
+                self._navigation_index = None
         try:
-            recycle.remove(path, recoverable=self.delete_mode == 'recycle_bin')
+            recycle.remove(tombstone, recoverable=self.delete_mode == 'recycle_bin')
         except OSError as error:
+            if tombstone.exists() and not path.exists():
+                try:
+                    rename_path(tombstone, path)
+                    sync_directory(self.root)
+                    with self._state_lock:
+                        self._navigation_index = None
+                except OSError:
+                    pass
             raise ProjectError(str(error), 409, code='storage_unavailable') from error
         sync_directory(self.root)
         return receipt

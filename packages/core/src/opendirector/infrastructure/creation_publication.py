@@ -107,11 +107,13 @@ class CommitPublication:
             before = head.snapshot
             if command.type == 'project.rename':
                 if source not in {'background', 'external'}:
-                    if session is not None:
-                        self._lease(db, command.projectId, path, session)
-                    elif db.execute('SELECT 1 FROM sessions WHERE project_id=? AND expires>?',
-                                    (str(command.projectId), time.time())).fetchone():
-                        raise ProjectError('请先保存并关闭工程后再重命名。', 409)
+                    has_active = db.execute('SELECT 1 FROM sessions WHERE project_id=? AND expires>?',
+                                            (str(command.projectId), time.time())).fetchone()
+                    if has_active:
+                        if session is not None:
+                            self._lease(db, command.projectId, path, session)
+                        else:
+                            raise ProjectError('请先保存并关闭工程后再重命名。', 409)
             elif command.type == 'project.trash':
                 self._closed(db, command.projectId, before, '删除')
             elif source not in {'background', 'external'}:

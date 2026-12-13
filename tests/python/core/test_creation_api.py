@@ -49,7 +49,7 @@ def test_create_open_release_rename_and_reopen_via_typed_commands(api):
     session = client.headers['x-opendirector-session']
     assert client.put('/api/creation/sessions/' + session, json={'projectId': command['projectId']}).status_code == 200
     change = rename(command)
-    assert client.post(path + '/commands', json=change).status_code == 409
+    assert client.post(path + '/commands', json=change, headers={'X-OpenDirector-Session': str(uuid4())}).status_code == 409
     assert client.delete('/api/creation/sessions/' + session).status_code == 200
     response = client.post(path + '/commands', json=change)
     assert response.status_code == 200 and response.json()['status'] == 'applied'
