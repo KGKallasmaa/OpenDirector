@@ -51,6 +51,7 @@ try {
   const chatImageModel = `chat-canvas-image-${projectId.slice(0, 8)}`;
   let failCatalog = true;
   let showBlockedImage = false;
+  let showSearchModels = false;
   let onlyLanguage = false;
   let blockedImage;
   await page.route(/\/api\/model-configs$/, async (route) => {
@@ -62,6 +63,11 @@ try {
     const configs = await response.json();
     const models = configs.filter((item) => item.modelId === languageModel || item.modelId === chatImageModel ||
       (!onlyLanguage && !showBlockedImage && (videoModels.includes(item.modelId) || item.modelId === imageModel)));
+    const savedLanguage = showSearchModels && configs.find((item) => item.modelId === languageModel);
+    if (savedLanguage) models.push(
+      { ...savedLanguage, id: "search-alpha-id", modelId: "search-alpha" },
+      { ...savedLanguage, id: "search-beta-id", modelId: "search-beta" },
+    );
     if (showBlockedImage && !onlyLanguage) {
       const image = configs.find((item) => item.modelId === "fixture-image");
       blockedImage = {
@@ -91,6 +97,11 @@ try {
     await codexButton.waitFor();
     assert.equal(await welcome.getByRole("button", { name: /^Claude Code/ }).isDisabled(), true);
     await codexButton.click();
+    const languageStep = welcome.getByRole("searchbox", { name: "Search language models" });
+    await welcome.getByRole("heading", { name: "Choose how to create" }).or(languageStep).waitFor();
+    if (await languageStep.isVisible()) {
+      await welcome.getByRole("button", { name: new RegExp(`^${languageModel}`) }).click();
+    }
     await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
   };
   await page.goto(`${url}?setup=models`);
@@ -156,6 +167,8 @@ try {
   assert.ok(languageReceipt.ok(), await languageReceipt.text());
   const [savedLanguage] = await languageReceipt.json();
   configuredIds.push(savedLanguage.id);
+  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
+  await welcome.getByRole("button", { name: "Continue", exact: true }).click();
   await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
   assert.ok(await agentMode.isVisible() && await canvasMode.isVisible());
   assert.equal(await welcome.getByRole("checkbox").count(), 0);
@@ -176,6 +189,37 @@ try {
   assert.equal((await languageAssistant.json()).modelSelections.agent, savedLanguage.id);
 
   await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  showSearchModels = true;
+  await page.goto(url + "?setup=welcome&from=onboarding");
+  await getStarted.click();
+  await assistantTitle.waitFor();
+  await configureLanguage.click();
+  const modelSearch = welcome.getByRole("searchbox", { name: "Search language models" });
+  await modelSearch.waitFor();
+  const modelOptions = welcome.locator(".cw-welcome-model-list .cw-welcome-option");
+  assert.equal(await modelOptions.count(), 3);
+  await modelSearch.fill("alpha");
+  assert.equal(await modelOptions.count(), 1);
+  assert.ok(await welcome.getByRole("button", { name: /^search-alpha/ }).isVisible());
+  await modelSearch.fill("zzz");
+  await welcome.getByText("No language models match your search.").waitFor();
+  assert.equal(await modelOptions.count(), 0);
+  await modelSearch.fill("");
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await configureLanguage.click();
+  assert.equal(await modelSearch.inputValue(), "");
+  assert.equal(await modelOptions.count(), 3);
+  await welcome.getByRole("button", { name: new RegExp(`^${languageModel}`) }).click();
+  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
+  await welcome.getByRole("button", { name: "Continue", exact: true }).click();
+  await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await modelSearch.waitFor();
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await assistantTitle.waitFor();
+  showSearchModels = false;
   await chooseHarness();
   probe.resolve();
   assert.equal(await welcome.getByRole("button", { name: "Continue" }).count(), 0);
@@ -311,6 +355,26 @@ try {
   await page.reload();
   await page.locator(".react-flow__node").first().waitFor();
   assert.equal(await welcome.isVisible(), false);
+
+  await page.goto(url + "?setup=welcome&from=onboarding");
+  await getStarted.click();
+  await assistantTitle.waitFor();
+  await welcome.getByRole("button", { name: "Use an existing harness", exact: true }).click();
+  await welcome.getByRole("button", { name: /^Codex/ }).click();
+  const harnessLanguage = welcome.getByRole("searchbox", { name: "Search language models" });
+  await harnessLanguage.waitFor();
+  await welcome.getByRole("button", { name: new RegExp(`^${languageModel}`) }).click();
+  await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
+  const harnessAssistant = await page.request.get(base + projectPath + "/assistant", { headers });
+  assert.ok(harnessAssistant.ok(), await harnessAssistant.text());
+  assert.equal((await harnessAssistant.json()).runtime, "codex");
+  assert.equal((await harnessAssistant.json()).modelSelections.agent, savedLanguage.id);
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await harnessLanguage.waitFor();
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await assistantTitle.waitFor();
 
   showBlockedImage = true;
   await page.goto(url + "?setup=welcome");

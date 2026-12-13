@@ -99,6 +99,10 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
   const [direction, setDirection] = useState<"forward" | "back">("forward");
   const [importReturns, setImportReturns] = useState(0);
   const [editing, setEditing] = useState<ModelEditor | null>(null);
+  const [modelQuery, setModelQuery] = useState("");
+  const [trail, setTrail] = useState<Screen[]>([]);
+  const [harnessTarget, setHarnessTarget] = useState<RuntimeInfo | null>(null);
+  const [languagePicked, setLanguagePicked] = useState(false);
   const [lockedEditor, setLockedEditor] = useState<FirstRunCapability | null>(null);
   const [assistant, setAssistant] = useState<string | null>(null);
   const [tasks, setTasks] = useState<Partial<Record<FirstRunMedia, SelectedTask>>>({});
@@ -126,6 +130,10 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
   };
   const languageModels = findModels("text_response");
   const agents = languageModels.ready;
+  const normalizedModelQuery = modelQuery.trim().toLowerCase();
+  const filteredAgents = normalizedModelQuery
+    ? agents.filter((agent) => agent.modelId.toLowerCase().includes(normalizedModelQuery))
+    : agents;
   const isIntro = screen === "intro";
   const isTaskStep = screen === "tasks";
   const choosingWork = screen === "mode" || isTaskStep;
@@ -218,7 +226,26 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
     setDirection(screenDepth[next] < screenDepth[screen] ? "back" : "forward");
     setAssistantError("");
     setTaskError("");
+    setModelQuery("");
+    if (next !== screen) setTrail((previous) => previous.at(-1) === screen ? previous : [...previous, screen]);
     setScreen(next);
+  }
+
+  function back() {
+    if (savingNow.current || taskRunning.current || lockedEditor) return;
+    const previous = trail[trail.length - 1];
+    if (!previous) return;
+    if (screen === "harness") setHarnessTarget(null);
+    setDirection("back");
+    setAssistantError("");
+    setTaskError("");
+    setTrail(trail.slice(0, -1));
+    setScreen(previous);
+  }
+
+  function chooseHarness(item: RuntimeInfo) {
+    setHarnessTarget(item);
+    navigate("language");
   }
 
   async function connect(label: string, runtime: RuntimeInfo["id"], agent?: ModelConfig) {
@@ -226,8 +253,10 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
     savingNow.current = true;
     setSaving(true);
     setAssistantError("");
+    const target = runtime === "default" ? harnessTarget : null;
+    const effective = target?.id ?? runtime;
     try {
-      const status = await chatRuntimeStatus(projectId, runtime);
+      const status = await chatRuntimeStatus(projectId, effective);
       if (status.status !== "ready" || !status.available || (status.modelSource === "settings" && !agent)) {
         setAssistantError(t("firstRun.assistantUnavailable"));
         return;
@@ -238,23 +267,25 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
         return;
       }
       const selected = restoreAgentSelection(projectId, stored);
-      const runtimeModel = runtime !== "default" && status.modelSource === "cli"
-        ? selected.harnessModels?.[runtime] ?? (selected.runtime === runtime ? selected.runtimeModel : null) ?? null
+      const runtimeModel = effective !== "default" && status.modelSource === "cli"
+        ? selected.harnessModels?.[effective] ?? (selected.runtime === effective ? selected.runtimeModel : null) ?? null
         : null;
       const next: Conversation = {
         ...stored,
-        runtime,
+        runtime: effective,
         runtimeModel,
         harnessModels: {
           ...selected.harnessModels,
-          ...(runtime === "default" ? {} : { [runtime]: agent?.id ?? runtimeModel }),
+          ...(effective === "default" ? {} : { [effective]: agent?.id ?? runtimeModel }),
         },
         modelSelections: { ...stored.modelSelections, agent: agent?.id ?? stored.modelSelections.agent },
       };
       await saveChatDraft(projectId, draftOf(next));
       rememberAgentSelection(projectId, next);
-      setAssistant(label);
-      navigate("mode");
+      if (runtime === "default") setLanguagePicked(true);
+      setHarnessTarget(null);
+      setAssistant(target?.label ?? label);
+      navigate(runtime === "default" && !target ? "harness" : "mode");
     } catch (error) {
       setAssistantError(errorMessage(error));
     } finally {
@@ -402,9 +433,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
     );
     const cancel = editing?.capability ?? activeEditor?.capability ?? openEditors.at(-1)?.capability;
     if (cancel) cancelModelButtons.current.get(cancel)?.click();
-    else if (isTaskStep) navigate("mode");
-    else if (screen === "assistant") navigate("intro");
-    else if (!isIntro) navigate("assistant");
+    else if (!isIntro) back();
   }
 
   return (
@@ -480,14 +509,23 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
                   </button>
                 </div>
                 <div className="cw-welcome-actions">
-                  <button type="button" className="cw-welcome-secondary" onClick={() => navigate("intro")}>{t("firstRun.back")}</button>
+                  <button type="button" className="cw-welcome-secondary" onClick={() => back()}>{t("firstRun.back")}</button>
                 </div>
               </>
             ) : screen === "language" || screen === "harness" ? (
               <>
-                <p className="cw-welcome-description">{t(screen === "language" ? "firstRun.languageListHint" : "firstRun.harnessHint")}</p>
-                <div className="cw-welcome-options">
-                  {screen === "language" ? agents.map((agent) => (
+                <p className="cw-welcome-description">
+                  {screen === "language" && harnessTarget
+                    ? t("firstRun.languageForHarness", { harness: harnessTarget.label })
+                    : t(screen === "language" ? "firstRun.languageListHint" : "firstRun.harnessHint")}
+                </p>
+                {screen === "language" && (
+                  <input type="search" className="cw-welcome-model-search"
+                    aria-label={t("firstRun.searchModels")} placeholder={t("firstRun.searchModels")}
+                    value={modelQuery} onChange={(event) => setModelQuery(event.target.value)} />
+                )}
+                <div className={`cw-welcome-options${screen === "language" ? " cw-welcome-model-list" : ""}`}>
+                  {screen === "language" ? filteredAgents.map((agent) => (
                     <button key={agent.id} className="cw-welcome-option" disabled={saving || !canUseCatalog} onClick={() => void connect(agent.modelId, "default", agent)}>
                       <CanvasIcon name="model" size={20} />
                       <span><strong>{agent.modelId}</strong><small>{t("firstRun.useSavedModel")}</small></span>
@@ -495,15 +533,18 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
                   )) : runtimes.map((item) => {
                     if (item.id === "default") return null;
                     const agent = item.modelSource === "settings" ? agents[0] : undefined;
-                    const needsModel = item.status === "ready" && item.modelSource === "settings" && !agent;
+                    const needsModel = item.status === "ready" && (!languagePicked || !agents.length);
                     return <button key={item.id} className="cw-welcome-option"
-                      disabled={saving || !canUseCatalog || !item.available || item.status !== "ready" || needsModel}
-                      onClick={() => void connect(item.label, item.id, agent)}>
+                      disabled={saving || !canUseCatalog || !item.available || item.status !== "ready"}
+                      onClick={() => needsModel ? chooseHarness(item) : void connect(item.label, item.id, agent)}>
                       <HarnessLogo harness={item.id} />
                       <span><strong>{item.label}</strong><small key={item.status} className="cw-welcome-runtime-status">{t(needsModel ? "firstRun.harnessNeedsModel" : runtimeStatusKeys[item.status])}</small></span>
                     </button>;
                   })}
                 </div>
+                {screen === "language" && agents.length > 0 && filteredAgents.length === 0 && (
+                  <p className="cw-welcome-feedback" role="status">{t("firstRun.noMatchingModels")}</p>
+                )}
                 {screen === "language" && unavailableModels(languageModels.blocked, "text_response")}
                 {screen === "language" && catalog.availabilityError && <p className="cw-welcome-feedback" role="alert">{catalog.availabilityError}</p>}
                 {screen === "harness" && runtimeLoading && <p className="cw-welcome-feedback cw-welcome-pending" role="status">{t("firstRun.harnessLoading")}</p>}
@@ -511,10 +552,12 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
                 {assistantError && <p className="cw-welcome-feedback" role="alert">{assistantError}</p>}
                 {saving && <p className="cw-welcome-feedback cw-welcome-pending" role="status">{t("firstRun.saving")}</p>}
                 <div className="cw-welcome-actions">
-                  <button className="cw-welcome-secondary" disabled={saving} onClick={() => navigate("assistant")}>{t("firstRun.back")}</button>
+                  <button className="cw-welcome-secondary" disabled={saving} onClick={() => back()}>{t("firstRun.back")}</button>
                   {screen === "language"
                     ? <button className="cw-welcome-primary" disabled={saving || !canUseCatalog} onClick={() => editModel({ capability: "text_response" })}>{t("firstRun.addLanguageModel")}</button>
-                    : <button className="cw-welcome-secondary" disabled={saving || runtimeLoading} onClick={() => setRuntimeAttempt((attempt) => attempt + 1)}>{t("modelSetup.retry")}</button>}
+                    : assistant
+                      ? <button className="cw-welcome-primary" disabled={saving} onClick={() => navigate("mode")}>{t("firstRun.continueStep")}</button>
+                      : <button className="cw-welcome-secondary" disabled={saving || runtimeLoading} onClick={() => setRuntimeAttempt((attempt) => attempt + 1)}>{t("modelSetup.retry")}</button>}
                 </div>
               </>
             ) : screen === "mode" ? (
@@ -536,7 +579,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
                   ))}
                 </fieldset>
                 <div className="cw-welcome-actions">
-                  <button type="button" className="cw-welcome-secondary" onClick={() => navigate("assistant")}>{t("firstRun.back")}</button>
+                  <button type="button" className="cw-welcome-secondary" onClick={() => back()}>{t("firstRun.back")}</button>
                 </div>
               </>
             ) : (
@@ -655,7 +698,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
                 })}
                 {selected.length > 0 && catalog.availabilityError && <p className="cw-welcome-feedback" role="alert">{catalog.availabilityError}</p>}
                 <div className="cw-welcome-actions cw-welcome-task-actions">
-                  <button className="cw-welcome-secondary" disabled={Boolean(taskAction) || openEditors.length > 0} onClick={() => navigate("mode")}>
+                  <button className="cw-welcome-secondary" disabled={Boolean(taskAction) || openEditors.length > 0} onClick={() => back()}>
                     {t("firstRun.back")}
                   </button>
                   {selected.length === 0 ? (

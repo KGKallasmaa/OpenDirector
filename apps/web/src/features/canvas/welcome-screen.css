@@ -109,7 +109,23 @@ html[data-desktop-platform="win32"]:not([data-desktop-fullscreen]) .cw-welcome {
   .cw-welcome-intro { grid-template-columns: minmax(0, 1fr); min-height: auto; gap: 24px; padding: clamp(32px, 7vh, 68px) 0 24px; }
 }
 .cw-welcome-description { margin: 12px 0 20px; color: var(--settings-muted); font-size: 14px; line-height: 1.6; }
+.cw-welcome-model-search {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 12px;
+  background: var(--settings-input);
+  border: 1px solid var(--settings-border);
+  border-radius: 8px;
+  color: var(--settings-text);
+  padding: 9px 12px;
+  font: inherit;
+}
 .cw-welcome-options { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.cw-welcome-model-list {
+  max-height: min(46vh, 420px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
 .cw-welcome-mode-connected { margin: 8px 0 28px; color: var(--settings-muted); overflow-wrap: anywhere; }
 .cw-welcome-modes { gap: 10px; }
 .cw-welcome-modes .cw-welcome-option { padding: 16px 20px; }
