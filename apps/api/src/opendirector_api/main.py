@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+import sqlite3
 from urllib.parse import urlparse
 from uuid import UUID
 
@@ -26,7 +27,7 @@ from opendirector.application.motion.motion_generation import MotionGeneration
 from opendirector.application.motion.motion_web_render import motion_web_render_manager
 from opendirector.application.media_tools.tool_tasks import ToolTasks
 from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
-from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector.infrastructure.local_projects import LocalProjects, is_transient_sqlite_error
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector.integrations.chat_completions import ChatCompletions
@@ -204,6 +205,30 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
             },
             status_code=409,
             headers={"Retry-After": "1"},
+        )
+
+    @app.exception_handler(sqlite3.Error)
+    async def sqlite_error(request, error):
+        if is_transient_sqlite_error(error):
+            chinese = "项目存储正忙，请稍后重试。"
+            return JSONResponse(
+                {
+                    "detail": localized_error(
+                        request, chinese=chinese, status=409, code="storage_busy"
+                    ),
+                    "code": "storage_busy",
+                },
+                status_code=409,
+                headers={"Retry-After": "1"},
+            )
+        chinese = "文件操作失败，请检查目录权限、磁盘空间及文件是否被占用；原有项目数据不会自动删除。"
+        return JSONResponse(
+            {
+                "detail": localized_error(
+                    request, chinese=chinese, status=503, code="storage_unavailable"
+                )
+            },
+            status_code=503,
         )
 
     @app.middleware("http")
