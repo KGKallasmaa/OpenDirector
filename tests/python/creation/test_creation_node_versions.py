@@ -10,6 +10,7 @@ from opendirector.application.creation.creation_history import CreationHistory
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.generation import GenerationError, GenerationFailure
 from opendirector.infrastructure.creation_projects import object_index
+from project_paths import project_dir
 from test_creation_canvas_service import project, media, send, text_material, ver
 from test_creation_generation_service import Provider, runtime, configure, anyio_backend
 
@@ -202,7 +203,7 @@ async def test_pin_apply_uses_frozen_assets_and_rejects_tampering_without_partia
     state = store.snapshot(pid)
     assert state.references[0].binding == 'pinned'
     assert resolved_inputs(state, spec.id)[0].asset.assetId == original.id
-    (store.root / 'Unified' / original.path).write_bytes(b'tampered')
+    (project_dir(store, pid) / original.path).write_bytes(b'tampered')
     _, receipt = apply(store, pid, session, target, output, 'pinned')
     assert receipt.status == 'rejected'
     assert store.snapshot(pid) == state
@@ -491,7 +492,7 @@ def test_listing_and_counts_load_history_once_and_recheck_changed_files(project,
     history.version_counts(pid)
     assert len(calls) == 1
     # A warm verification cache cannot hide replacement or missing media.
-    path = store.root / 'Unified' / first.path
+    path = project_dir(store, pid) / first.path
     path.write_bytes(b'changed')
     calls.clear()
     listing = history.node_versions(pid, node.id)

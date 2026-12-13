@@ -18,6 +18,7 @@ from opendirector.media.processing import open_image
 from opendirector.media.thumbnails import preview
 from opendirector.domain.projects import ProjectError
 from opendirector_api.main import create_app
+from project_paths import project_dir
 from test_creation_assets import storage, import_asset
 from test_agent_artifacts import publication
 
@@ -159,7 +160,7 @@ def test_browser_image_revalidation_skips_decode_but_checks_original(storage, mo
         assert unchanged.status_code == 304 and unchanged.content == b''
         assert unchanged.headers['etag'] == display.headers['etag']
         assert unchanged.headers['cache-control'] == 'private, no-cache'
-        (projects.root / 'Assets' / asset.path).write_bytes(b'tampered')
+        (project_dir(projects, pid) / asset.path).write_bytes(b'tampered')
         assert client.get(path, headers=headers).status_code == 409
 
 

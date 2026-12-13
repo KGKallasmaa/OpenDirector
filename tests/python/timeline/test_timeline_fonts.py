@@ -13,6 +13,7 @@ import pytest
 
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_uploads import inspect_file
+from project_paths import project_dir
 
 
 def tiny_font(path, *, characters='A', variable=False):
@@ -123,7 +124,7 @@ def test_editor_creation_rejects_unusable_font_or_text_source(project, tmp_path,
         document['data']['overlays'][0]['text'] = '😀'
     if problem in {'missing_font', 'missing_source'}:
         asset = font if problem == 'missing_font' else source
-        (store.root / 'Unified' / asset.path).unlink()
+        (project_dir(store, pid) / asset.path).unlink()
     before = store.snapshot(pid)
     receipt = send(store, pid, 'editor.create', session=session, document=document)
     assert receipt.status == 'rejected', receipt
@@ -163,7 +164,7 @@ def test_retained_font_and_text_sources_have_usage_and_delete_protection(project
         preview = history.delete_preview(pid, [asset.id], True)
         assert not preview['canDelete']
         assert store.execute(deletion(project, asset, preview), session=session).status == 'rejected'
-        assert (store.root / 'Unified' / asset.path).exists()
+        assert (project_dir(store, pid) / asset.path).exists()
     doc = store.snapshot(pid).editorDocuments[0]
     changed = doc.model_dump(mode='json'); changed['data'].update(fonts=[], overlays=[])
     assert send(store, pid, 'editor.save', session=session, versions=[ver('editor_document', doc)], document=changed).status == 'applied'
