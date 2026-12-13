@@ -122,8 +122,8 @@ export function setLeaseRecovery(recover: LeaseRecovery | undefined) {
 
 const PROJECT_PATH = /^\/creation\/projects\/([^/?]+)\//;
 
-// Leave connection capacity for opening projects and accepting commands.
-const backgroundReads = new PriorityLimiter(2);
+// Leave connection capacity for opening projects and accepting commands (<=3 total read budget).
+const backgroundReads = new PriorityLimiter(3);
 export function backgroundRead<T>(task: () => Promise<T>, signal?: AbortSignal) {
   return backgroundReads.run(task, { signal });
 }

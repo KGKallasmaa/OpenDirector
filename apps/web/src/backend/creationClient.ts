@@ -123,6 +123,8 @@ export class CreationClient {
   private viewState: ViewState | undefined;
   private viewPersisted = false;
   private viewRead: Promise<ViewState> | undefined;
+  private readonly submitLanes = new PriorityLimiter(2);
+  private readonly controlLanes = new PriorityLimiter(2);
   private editSessionListeners = new Set<(state: { mode: "edit" | "preview" }) => void>();
   private assistantRunsListeners = new Set<(runs: unknown) => void>();
   private jobPhaseListeners = new Set<(jobId: string, phase: string | null) => void>();
@@ -419,7 +421,16 @@ export class CreationClient {
   ) {
     const intent =
       type === "generation.submit"
-        ? `${type}:${(payload as { specId: string }).specId}`
+        ? (() => {
+            const p = payload as {
+              specId: string;
+              expectedSpecRevision?: number;
+              adoptionPolicy?: string;
+              batchId?: string;
+              originItemId?: string;
+            };
+            return `${type}:${p.specId}:${p.expectedSpecRevision ?? ""}:${p.adoptionPolicy ?? ""}:${p.batchId ?? ""}:${p.originItemId ?? ""}`;
+          })()
         : JSON.stringify({ type, payload });
     // Archive provenance is delivered as a header, not a payload field: the
     // backend only accepts it on asset.import from a trusted entrypoint.
@@ -456,7 +467,8 @@ export class CreationClient {
         } catch {
           if (
             error instanceof ApiError &&
-            [400, 401, 403, 413, 422].includes(error.status ?? 0)
+            ([400, 401, 403, 413, 422].includes(error.status ?? 0) ||
+              (error.status === 409 && error.code !== "storage_busy"))
           ) {
             clearDelivery();
           }
@@ -956,37 +968,35 @@ export class CreationClient {
     );
   }
   async control(jobId: string, action: "cancel" | "recover") {
-    await this.refresh();
-    const original = this.snapshot.jobs.find((j) => j.id === jobId);
-    if (!original) throw new Error(tNow("errors.backend.taskMissing"));
-    for (let attempt = 0; ; attempt++) {
-      const job = this.snapshot.jobs.find((j) => j.id === jobId);
-      if (!job || job.inputFingerprint !== original.inputFingerprint)
-        throw new Error(tNow("errors.backend.taskBasisChanged"));
-      try {
-        return await this.command(
-          action === "cancel" ? "job.cancel" : "job.recover",
-          { jobId },
-          [objectVersion("job", job)],
-        );
-      } catch (error) {
-        // Only a confirmed stale-version rejection may be reconsidered.
-        // Cancellation is monotonic intent for this SAME immutable execution;
-        // checkpoint progress must not make an immediate cancel unreliable.
-        // Unknown deliveries, recovery and changes to inputs never auto-retry.
-        if (
-          action !== "cancel" ||
-          attempt >= 2 ||
-          !(error instanceof CreationCommandError) ||
-          !error.receipt.issues.length ||
-          error.receipt.issues.some(
-            (issue) => issue.code !== "revision_conflict",
+    return this.controlLanes.run(async () => {
+      if (!this.snapshot?.jobs.some((j) => j.id === jobId)) await this.refresh();
+      const original = this.snapshot.jobs.find((j) => j.id === jobId);
+      if (!original) throw new Error(tNow("errors.backend.taskMissing"));
+      for (let attempt = 0; ; attempt++) {
+        const job = this.snapshot.jobs.find((j) => j.id === jobId);
+        if (!job || job.inputFingerprint !== original.inputFingerprint)
+          throw new Error(tNow("errors.backend.taskBasisChanged"));
+        try {
+          return await this.command(
+            action === "cancel" ? "job.cancel" : "job.recover",
+            { jobId },
+            [objectVersion("job", job)],
+          );
+        } catch (error) {
+          if (
+            action !== "cancel" ||
+            attempt >= 2 ||
+            !(error instanceof CreationCommandError) ||
+            !error.receipt.issues.length ||
+            error.receipt.issues.some(
+              (issue) => issue.code !== "revision_conflict",
+            )
           )
-        )
-          throw error;
-        await this.refresh();
+            throw error;
+          await this.refresh();
+        }
       }
-    }
+    });
   }
   async selectResult(specId: string, resultId: string) {
     const spec = this.snapshot.generationSpecs.find((s) => s.id === specId)!;
@@ -1003,13 +1013,13 @@ export class CreationClient {
     batchId?: string,
     signal?: AbortSignal,
   ) {
-    const run = () => {
-      signal?.throwIfAborted();
-      return this.submitCurrent(itemId, policy, batchId, signal);
-    };
-    const pending = this.submissions.then(run, run);
-    this.submissions = pending;
-    return pending;
+    return this.submitLanes.run(
+      () => {
+        signal?.throwIfAborted();
+        return this.submitCurrent(itemId, policy, batchId, signal);
+      },
+      { signal },
+    );
   }
   private async submitCurrent(
     itemId: string,
@@ -1017,21 +1027,33 @@ export class CreationClient {
     batchId?: string,
     signal?: AbortSignal,
   ) {
-    await this.refresh();
-    signal?.throwIfAborted();
-    const item = this.snapshot.canvasItems.find((i) => i.id === itemId);
-    if (
-      !item ||
-      !("draftSpec" in item.binding || item.binding.role === "generation")
-    )
-      throw new Error(tNow("errors.backend.noGenerationConfig"));
-    const specId =
-      item.binding.role === "generation"
-        ? item.binding.objectRef.id
-        : item.binding.draftSpec?.id;
-    const spec = this.snapshot.generationSpecs.find((s) => s.id === specId);
-    if (!spec) throw new Error(tNow("errors.backend.noGenerationConfig"));
-    return this.command(
+    let item = this.snapshot?.canvasItems.find((i) => i.id === itemId);
+    let specId =
+      item && ("draftSpec" in item.binding || item.binding.role === "generation")
+        ? item.binding.role === "generation"
+          ? item.binding.objectRef.id
+          : item.binding.draftSpec?.id
+        : undefined;
+    let spec = specId
+      ? this.snapshot?.generationSpecs.find((s) => s.id === specId)
+      : undefined;
+    if (!item || !spec) {
+      await this.refresh();
+      signal?.throwIfAborted();
+      item = this.snapshot.canvasItems.find((i) => i.id === itemId);
+      if (
+        !item ||
+        !("draftSpec" in item.binding || item.binding.role === "generation")
+      )
+        throw new Error(tNow("errors.backend.noGenerationConfig"));
+      specId =
+        item.binding.role === "generation"
+          ? item.binding.objectRef.id
+          : item.binding.draftSpec?.id;
+      spec = this.snapshot.generationSpecs.find((s) => s.id === specId);
+      if (!spec) throw new Error(tNow("errors.backend.noGenerationConfig"));
+    }
+    return this.prepareCommand(
       "generation.submit",
       {
         specId: spec.id,
@@ -1045,7 +1067,7 @@ export class CreationClient {
         objectVersion("generation_spec", spec),
         objectVersion("canvas_item", item),
       ],
-    );
+    )();
   }
   history(signal?: AbortSignal) {
     const cursor = this.snapshot.eventCursor;

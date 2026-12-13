@@ -147,7 +147,8 @@ class LocalProjects:
                     path TEXT NOT NULL DEFAULT '',
                     client_partition TEXT NOT NULL DEFAULT '',
                     conn_count INTEGER NOT NULL DEFAULT 0,
-                    detached_at REAL
+                    detached_at REAL,
+                    kind TEXT NOT NULL DEFAULT 'browser'
                 )
             """)
             existing_cols = {row["name"] for row in db.execute("PRAGMA table_info(sessions)").fetchall()}
@@ -157,6 +158,8 @@ class LocalProjects:
                 db.execute("ALTER TABLE sessions ADD COLUMN conn_count INTEGER NOT NULL DEFAULT 0")
             if "detached_at" not in existing_cols:
                 db.execute("ALTER TABLE sessions ADD COLUMN detached_at REAL")
+            if "kind" not in existing_cols:
+                db.execute("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'browser'")
             db.execute("CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id)")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS project_fences (
@@ -257,9 +260,22 @@ class LocalProjects:
 
 
     def acquire_edit_lease(self, db: sqlite3.Connection, project: dict[str, str], session: str, *,
-                           persistent=False, allow_preview=False, client_partition: str = "") -> bool:
+                           persistent=False, allow_preview=False, client_partition: str = "",
+                           kind: str = "browser") -> bool:
         identifier(session)
         now = time.time()
+        session_kind = "cli" if kind == "cli" else "browser"
+        if session_kind == "cli":
+            # Collaborative CLI sessions coexist with an active browser editor without taking over.
+            expires = now + self.LEASE_SECONDS
+            db.execute(
+                "INSERT INTO sessions(id,project_id,expires,path,client_partition,conn_count,detached_at,kind) "
+                "VALUES (?,?,?,?,?,0,NULL,'cli') "
+                "ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,expires=excluded.expires,"
+                "path=excluded.path,kind='cli'",
+                (session, project["id"], expires, project["path"], client_partition),
+            )
+            return True
         editor = self.editor(db, project["id"], now=now)
         if editor and editor["id"] != session:
             can_self_heal = (
@@ -286,20 +302,31 @@ class LocalProjects:
                 return True
         expires = float("inf") if persistent else now + self.LEASE_SECONDS
         db.execute(
-            "INSERT INTO sessions(id,project_id,expires,path,client_partition,conn_count,detached_at) "
-            "VALUES (?,?,?,?,?,0,NULL) "
+            "INSERT INTO sessions(id,project_id,expires,path,client_partition,conn_count,detached_at,kind) "
+            "VALUES (?,?,?,?,?,0,NULL,'browser') "
             "ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,expires=excluded.expires,"
-            "path=excluded.path,client_partition=CASE WHEN excluded.client_partition<>'' THEN excluded.client_partition ELSE sessions.client_partition END",
+            "path=excluded.path,kind='browser',client_partition=CASE WHEN excluded.client_partition<>'' THEN excluded.client_partition ELSE sessions.client_partition END",
             (session, project["id"], expires, project["path"], client_partition),
         )
         return True
 
     def editor(self, db, project_id, *, now=None):
         return db.execute(
-            "SELECT id, path, expires, client_partition, conn_count, detached_at FROM sessions "
-            "WHERE project_id=? AND id NOT LIKE ? AND expires>? LIMIT 1",
+            "SELECT id, path, expires, client_partition, conn_count, detached_at, kind FROM sessions "
+            "WHERE project_id=? AND id NOT LIKE ? AND kind='browser' AND expires>? LIMIT 1",
             (project_id, self._AGENT_SESSION_PREFIX + "%", time.time() if now is None else now),
         ).fetchone()
+
+    def resolve_session_source(self, db, project_id, session: str | None, *, default: str = "ui") -> str:
+        if not session:
+            return default
+        row = db.execute(
+            "SELECT kind FROM sessions WHERE id=? AND project_id=? AND expires>?",
+            (session, str(project_id), time.time()),
+        ).fetchone()
+        if row is not None and row["kind"] == "cli":
+            return "external"
+        return default
 
     def attach_stream(self, session: str, project_id) -> None:
         with self.lease_db_write() as db:

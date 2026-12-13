@@ -25,7 +25,8 @@ export class PriorityLimiter {
         return;
       }
       const cancel = () => {
-        this.queue.splice(this.queue.indexOf(job), 1);
+        const idx = this.queue.indexOf(job);
+        if (idx >= 0) this.queue.splice(idx, 1);
         reject(signal!.reason);
       };
       const job: Job = {
