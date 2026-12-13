@@ -123,7 +123,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     app.include_router(creation_routes(creation_projects, creation_generation,
         PromptOptimization(creation_projects, model_configs, chat_provider or ChatCompletions(),
             cli_rewrite=_cli_prompt_rewrite), event_hub=event_hub))
-    app.include_router(agent_routes(creation_projects, creation_generation, model_configs, chat_provider, active=active_agents))
+    app.include_router(agent_routes(creation_projects, creation_generation, model_configs, chat_provider, active=active_agents, event_hub=event_hub))
     app.include_router(motion_routes(motion_generation, projects=creation_projects))
     app.include_router(library_routes(creation_projects))
     app.include_router(voice_routes(creation_generation.voices))

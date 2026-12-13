@@ -128,7 +128,7 @@ export function backgroundRead<T>(task: () => Promise<T>, signal?: AbortSignal) 
   return backgroundReads.run(task, { signal });
 }
 
-const BACKGROUND_PROJECT_READ = /^\/creation\/projects\/[^/]+\/(?:assistant(?:\/[^?]*)?|reference-catalog(?!\?nodeId=)|reference-evidence|canvas-texts|history|version-counts)(?:\?|$)/;
+const BACKGROUND_PROJECT_READ = /^\/creation\/projects\/[^/]+\/(?:reference-catalog(?!\?nodeId=)|reference-evidence|canvas-texts|history|version-counts)(?:\?|$)/;
 
 export function request<T>(path: string, options: RequestInit = {}, leaseRenewed = false): Promise<T> {
   const run = () => requestNow<T>(path, options, leaseRenewed);

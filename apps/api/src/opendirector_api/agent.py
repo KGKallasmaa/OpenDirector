@@ -735,7 +735,7 @@ class Chain:
     last: dict | None = None
 
 
-def agent_routes(projects, generation, configs, provider=None, *, active=None) -> APIRouter:
+def agent_routes(projects, generation, configs, provider=None, *, active=None, event_hub=None) -> APIRouter:
     router = APIRouter(prefix='/api/creation/projects/{project_id}/assistant')
     conversations = Conversations(projects)
     runtimes = AgentRuntimes(projects, generation, configs, provider)
@@ -819,7 +819,16 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
         active = {}
     admission: dict[UUID, asyncio.Lock] = {}
     deleting: set[tuple[UUID, str]] = set()
-    stop_timeout = 5.0
+    stop_timeout = 1.0
+
+    def publish_runs(project_id: UUID) -> None:
+        if event_hub is None:
+            return
+        running = active.get(project_id)
+        items = []
+        if running is not None and (running.task is None or not running.task.done()):
+            items.append({'turnId': str(running.turn), 'conversationId': str(running.conversation_id) if running.conversation_id else None})
+        event_hub.publish_assistant_runs(project_id, {'active': items})
 
     async def assert_not_deleting(project_id: UUID, value: Turn) -> None:
         removed = {conversation for project, conversation in deleting if project == project_id}
@@ -845,6 +854,20 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None) -
     @router.get('/conversations')
     async def list_conversations(project_id: UUID):
         return await asyncio.to_thread(conversations.list, project_id)
+
+    @router.get('/conversations/{conversation_id}')
+    async def read_conversation(project_id: UUID, conversation_id: UUID):
+        def _read():
+            with projects._conv_lock(project_id):
+                directory, _ = projects._published_manifest(project_id)
+                file = child(child(directory, 'agent-runs'), 'conversation.json')
+                current = conversations._load(file, project_id)
+                archived = current.get('archivedConversations', [])
+                found = conversations._conversation(current, archived, str(conversation_id))
+                if found is None:
+                    raise ProjectError('对话不存在。', 404)
+                return with_trace_sources(public_conversation(found), directory)
+        return await asyncio.to_thread(_read)
 
     async def change_conversation(project_id: UUID, conversation_id: UUID, session: UUID, *, create=False):
         async with admission.setdefault(project_id, asyncio.Lock()):

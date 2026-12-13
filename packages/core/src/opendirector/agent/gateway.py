@@ -1,6 +1,6 @@
 """One turn's tool admission, replay and receipts, independent of transport."""
 import asyncio
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 import json
@@ -178,6 +178,25 @@ def _read_only(name, arguments) -> bool:
     return isinstance(kind, str) and kind in READ_ONLY_QUERIES
 
 
+def _resource_keys(name: str, arguments: dict) -> list[str] | None:
+    """Return lexicographically sorted per-resource lock keys for Class B tools, or None for global barrier."""
+    if name == 'motion_inspect':
+        return ['motion:inspect']
+    if name == 'prompt_optimize':
+        return []
+    if name in {'motion_edit', 'motion_render'}:
+        target = arguments.get('editorId') or arguments.get('itemId') or 'motion'
+        return [f'motion:{target}']
+    if name == 'execute_command':
+        cmd_type = arguments.get('type')
+        payload = arguments.get('payload') if isinstance(arguments.get('payload'), dict) else {}
+        if cmd_type in {'canvas.update', 'canvas.show', 'generation.submit', 'job.cancel', 'asset.writeText'}:
+            target = payload.get('itemId') or (payload.get('item', {}).get('id') if isinstance(payload.get('item'), dict) else None) or payload.get('specId') or payload.get('jobId')
+            if target:
+                return [f'item:{target}']
+    return None
+
+
 class ToolGateway:
     def __init__(self, business: AgentTools, run: RunContext):
         self.business = business
@@ -190,6 +209,9 @@ class ToolGateway:
         self.calls: dict[str, tuple[str, asyncio.Task[ToolResult]]] = {}
         self.lock = asyncio.Lock()
         self.execution_lock = asyncio.Lock()
+        self._key_locks: dict[str, asyncio.Lock] = {}
+        self._renew_lock = asyncio.Lock()
+        self._motion_inspect_lock = asyncio.Lock()
         self.names = {item['function']['name'] for item in tools()}
 
     async def call(self, call_id: str, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
@@ -209,7 +231,14 @@ class ToolGateway:
         return await asyncio.shield(task)
 
     async def execute(self, call_id: str, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
-        async with (nullcontext() if _read_only(name, arguments) else self.execution_lock):
+        async with AsyncExitStack() as stack:
+            if not _read_only(name, arguments):
+                keys = _resource_keys(name, arguments) if isinstance(arguments, dict) else None
+                if keys is None:
+                    await stack.enter_async_context(self.execution_lock)
+                else:
+                    for key in sorted(set(keys)):
+                        await stack.enter_async_context(self._key_locks.setdefault(key, asyncio.Lock()))
             try:
                 if self.closed:
                     raise ProjectError('本轮工具入口已关闭。', 409)
@@ -225,16 +254,19 @@ class ToolGateway:
                     if validated_query is not None else arguments
                 )
                 if _requires_edit_lease(name, arguments):
-                    await asyncio.to_thread(
-                        self.business.projects.renew_agent_turn_lease,
-                        self.run.project_id,
-                        self.run.session,
-                        self.run.directory,
-                        still_active=lambda: not self.closed,
-                    )
-                if name == 'motion_inspect' and self.motion_inspect_session is None:
-                    from opendirector.application.motion.motion_web_render import MotionInspectSession
-                    self.motion_inspect_session = MotionInspectSession()
+                    async with self._renew_lock:
+                        await asyncio.to_thread(
+                            self.business.projects.renew_agent_turn_lease,
+                            self.run.project_id,
+                            self.run.session,
+                            self.run.directory,
+                            still_active=lambda: not self.closed,
+                        )
+                if name == 'motion_inspect':
+                    async with self._motion_inspect_lock:
+                        if self.motion_inspect_session is None:
+                            from opendirector.application.motion.motion_web_render import MotionInspectSession
+                            self.motion_inspect_session = MotionInspectSession()
                 value = await self.business.execute(self.run.project_id, self.run.turn_id, self.run.session,
                     call_id, name, forwarded, self.roots, self.run.config,
                     self.run.runtime if self.run.config is None else None,
