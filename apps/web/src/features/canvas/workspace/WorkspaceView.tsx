@@ -10,7 +10,10 @@ import { Background, BackgroundVariant, MiniMap, SelectionMode, ViewportPortal }
 
 import "@xyflow/react/dist/style.css";
 import { resolveComposite, videoOrigins, videoSelection, type CompositeBinding } from "../../media-tools/videoSelection";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { resolveNodeConflicts, type NodeConflictResolution } from "../../../backend/canvasRebase.ts";
+import { getPendingRebase, setPendingRebase, subscribePendingRebase } from "./canvasConflictStore.ts";
+import { NodeConflictOverlay } from "./NodeConflictOverlay.tsx";
 import type { AssistantModelSelection } from "../../../backend/chat.ts";
 import { createNode, type CanvasNode } from "../../providers/model.ts";
 import { NodeVersionHistory } from "../NodeVersionHistory";
@@ -373,6 +376,43 @@ export function WorkspaceView({ rt, editingState, editSession }: {
   } = rt;
 
   const canvasEntry = useRef<((ready: boolean) => void) | null>(null);
+  const [collabSource, setCollabSource] = useState<"external" | "agent" | null>(null);
+  useEffect(() => {
+    if (!ready) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = creationClient(doc.id).listenExternalActivity((source) => {
+      setCollabSource(source);
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => setCollabSource(null), 8000);
+    });
+    return () => {
+      unsubscribe();
+      if (timer) clearTimeout(timer);
+    };
+  }, [doc.id, ready]);
+  const pendingRebase = useSyncExternalStore(
+    subscribePendingRebase,
+    getPendingRebase,
+    getPendingRebase,
+  );
+  const handleApplyRebaseConflicts = useCallback(
+    (choices: Record<string, NodeConflictResolution>) => {
+      if (!pendingRebase || pendingRebase.projectId !== doc.id) return;
+      const resolved = resolveNodeConflicts(pendingRebase.rebased, choices);
+      const merged = {
+        ...resolved,
+        viewport: doc.viewport,
+        settings: doc.settings,
+      };
+      const projection = workspaceProjection(doc.id);
+      projection.baseline = pendingRebase.remoteDoc;
+      projection.basis = pendingRebase.remoteSnapshot;
+      setPendingRebase(null);
+      setHistory((history) => ({ ...history, present: merged }));
+      void persist(merged, false, false);
+    },
+    [pendingRebase, doc.id, doc.viewport, doc.settings, setHistory, persist],
+  );
   const origins = useMemo(() => videoOrigins(jobs), [jobs]);
   const videoContext = useMemo(() => videoSelection(
     single ? [single] : selectedNodes, doc.nodes, origins,
@@ -876,6 +916,29 @@ export function WorkspaceView({ rt, editingState, editSession }: {
             <i className={saveStatus.state === "saved" ? "saved" : ""} />
             {desktop && desktopSidebarOpen ? saveStatusText : switchingStatus || saveStatusText}
           </span>}
+          {collabSource && (
+            <span
+              className="cw-save-status"
+              role="status"
+              style={{
+                padding: "2px 8px",
+                borderRadius: "999px",
+                background:
+                  collabSource === "agent"
+                    ? "rgba(99, 102, 241, 0.2)"
+                    : "rgba(14, 165, 233, 0.2)",
+                border:
+                  collabSource === "agent"
+                    ? "1px solid rgba(129, 140, 248, 0.45)"
+                    : "1px solid rgba(56, 189, 248, 0.45)",
+                color: collabSource === "agent" ? "#c7d2fe" : "#bae6fd",
+              }}
+            >
+              {collabSource === "agent"
+                ? t("canvas.workspace.collab.agent")
+                : t("canvas.workspace.collab.external")}
+            </span>
+          )}
           {saveStatus.state === "failed" && (
             <div className="cw-save-conflict-actions">
               <button onClick={() => void exportDocument()}>
@@ -3454,6 +3517,13 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           }}
           onImportCanvas={importCanvasSource}
           onInsert={insertLibraryItems}
+        />
+      )}
+      {pendingRebase && pendingRebase.projectId === doc.id && (
+        <NodeConflictOverlay
+          conflicts={pendingRebase.rebased.conflicts}
+          onApply={handleApplyRebaseConflicts}
+          onDismiss={() => setPendingRebase(null)}
         />
       )}
       {!ready && (

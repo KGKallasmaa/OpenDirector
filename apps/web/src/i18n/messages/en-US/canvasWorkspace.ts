@@ -54,6 +54,16 @@ export const canvasWorkspace = {
   "canvas.workspace.save.reloadConfirm":
     "Loading the server version discards unsaved changes on this page. Export a copy first, then continue.",
   "canvas.workspace.save.reload": "Load server version",
+  "canvas.workspace.collab.external": "External tool synced changes",
+  "canvas.workspace.collab.agent": "AI assistant synced changes",
+  "canvas.workspace.conflict.title": "Canvas node conflicts detected",
+  "canvas.workspace.conflict.subtitle":
+    "Remote or external edits modified the same nodes. Choose which version to keep for each node.",
+  "canvas.workspace.conflict.keepMine": "Keep mine",
+  "canvas.workspace.conflict.takeTheirs": "Take theirs",
+  "canvas.workspace.conflict.apply": "Apply resolution",
+  "canvas.workspace.conflict.dismiss": "Dismiss",
+  "canvas.workspace.conflict.autoMerged": "Automatically merged remote canvas changes",
 
   "canvas.workspace.toolbar.assets": "Asset list",
   "canvas.workspace.toolbar.history": "Generation history",

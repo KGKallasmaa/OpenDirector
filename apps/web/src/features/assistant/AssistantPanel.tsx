@@ -132,6 +132,8 @@ export function AssistantPanel({
   const t = useT();
   const chat = useAssistantChat(documentId, catalog, onTurnEnd, t, open, readOnly);
   const { value } = chat;
+  const browsing = chat.browsingWhileRunning;
+  const displayed = chat.browsingConversation ?? value;
   const { results, timelines, snapshot } = useAssistantResults(documentId, open && !collapsible, value.messages);
   const [headingCatalogs, setHeadingCatalogs] = useState<RuntimeCatalogs>({});
   const unusable = chat.runtimes.filter((item) => UNUSABLE_RUNTIME.has(item.status)).map((item) => item.id);
@@ -199,11 +201,12 @@ export function AssistantPanel({
     value.thinking, value.builtinModelThinking, onAgentModel]);
   const locked =
     readOnly ||
+    browsing ||
     !chat.loaded ||
     chat.adding ||
     checkingReferences ||
     (chat.sending && !chat.started);
-  const latestReply = value.messages.at(-1);
+  const latestReply = displayed.messages.at(-1);
   const showSuggestions = open && !locked && !chat.changing && !chat.sending &&
     chat.canSend && !pending && latestReply?.status === "complete";
   const latest = useRef({ value, selectedNodes, open, showSuggestions });
@@ -231,7 +234,8 @@ export function AssistantPanel({
           ? t("assistant.sessions.disabled.adding")
           : "";
   const changeConversation = async (id?: string, create = false) => {
-    if (sessionDisabledReason) return false;
+    if (create ? sessionDisabledReason : sessionActionDisabledReason)
+      return false;
     confirming.current?.abort();
     pendingReferences.cancel();
     const changed = await chat.changeConversation(id, create);
@@ -495,9 +499,9 @@ export function AssistantPanel({
       {open && mediaPreview && hoveredAsset && <AttachmentHover key={hoveredAsset.id} projectId={documentId} asset={resolveAsset(hoveredAsset)} anchor={mediaPreview.anchor} />}
       <AssistantConversations
         key={`${documentId}:${open}`}
-        activeId={value.conversationId}
-        messageCount={value.messages.length}
-        hasDraft={Boolean(value.draft.trim() || value.assets.length || value.skills?.length)}
+        activeId={displayed.conversationId}
+        messageCount={displayed.messages.length}
+        hasDraft={Boolean(displayed.draft.trim() || displayed.assets.length || displayed.skills?.length)}
         projectTitle={documentTitle}
         items={chat.threads}
         loading={chat.threadsLoading}
@@ -529,7 +533,43 @@ export function AssistantPanel({
             el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}
       >
-        {!value.messages.length && (
+        {browsing && (
+          <div
+            role="status"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+              padding: "8px 12px",
+              margin: "0 0 8px",
+              borderRadius: "10px",
+              background: "rgba(99, 102, 241, 0.14)",
+              border: "1px solid rgba(129, 140, 248, 0.35)",
+              fontSize: "12px",
+              color: "#e0e7ff",
+            }}
+          >
+            <span>{t("assistant.sessions.browsingWhileRunning")}</span>
+            <button
+              type="button"
+              onClick={chat.returnToRunningConversation}
+              style={{
+                flexShrink: 0,
+                padding: "4px 10px",
+                borderRadius: "999px",
+                border: "1px solid rgba(165, 180, 252, 0.45)",
+                background: "rgba(99, 102, 241, 0.35)",
+                color: "#fff",
+                fontSize: "12px",
+                cursor: "pointer",
+              }}
+            >
+              {t("assistant.sessions.backToRunning")}
+            </button>
+          </div>
+        )}
+        {!displayed.messages.length && (
           <div className="cw-assistant-welcome">
             <div className="cw-assistant-avatar">
               <img src={openDirectorLogo} alt="" />
@@ -542,18 +582,19 @@ export function AssistantPanel({
             </p>
           </div>
         )}
-        {value.messages.map((message, index) => {
-          const previous = value.messages[index - 1];
-          const next = value.messages[index + 1];
+        {displayed.messages.map((message, index) => {
+          const previous = displayed.messages[index - 1];
+          const next = displayed.messages[index + 1];
           const editable = message.role === "user" &&
             next?.role === "assistant" &&
             (next.status === "stopped" || next.status === "interrupted") &&
-            index === value.messages.length - 2 &&
-            !chat.sending;
+            index === displayed.messages.length - 2 &&
+            !chat.sending &&
+            !browsing;
           const trace = message.role === "assistant" && message !== latestReply && message.status !== "streaming" &&
             previous?.role === "user" && new URLSearchParams({
               traceProject: documentId,
-              ...(value.conversationId ? { conversation: value.conversationId } : {}),
+              ...(displayed.conversationId ? { conversation: displayed.conversationId } : {}),
               turn: previous.id,
               runtime: message.runtime ?? "default",
               ...(message.traceEngine ? { traceEngine: message.traceEngine } : {}),

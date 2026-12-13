@@ -128,6 +128,7 @@ export class CreationClient {
   private editSessionListeners = new Set<(state: { mode: "edit" | "preview" }) => void>();
   private assistantRunsListeners = new Set<(runs: unknown) => void>();
   private jobPhaseListeners = new Set<(jobId: string, phase: string | null) => void>();
+  private externalActivityListeners = new Set<(source: "external" | "agent") => void>();
   readonly id: string;
   listenEditSession(listener: (state: { mode: "edit" | "preview" }) => void) {
     this.editSessionListeners.add(listener);
@@ -553,6 +554,9 @@ export class CreationClient {
     })();
   }
   private async handleProjectEvent(event: ProjectEvent) {
+    if (event.source === "external" || event.source === "agent") {
+      for (const listener of this.externalActivityListeners) listener(event.source);
+    }
     // A snapshot may already contain this or later events. Cursor
     // comparison makes repeated delivery and response races harmless.
     if (event.cursor > this.snapshot.eventCursor) {
@@ -728,6 +732,12 @@ export class CreationClient {
     this.mediaListeners.add(listener);
     return () => {
       this.mediaListeners.delete(listener);
+    };
+  }
+  listenExternalActivity(listener: (source: "external" | "agent") => void) {
+    this.externalActivityListeners.add(listener);
+    return () => {
+      this.externalActivityListeners.delete(listener);
     };
   }
   thumbnailUrl(assetId: string, signal?: AbortSignal, kind: "image" | "video" = "image") {

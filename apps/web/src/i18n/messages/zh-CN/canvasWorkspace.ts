@@ -55,6 +55,16 @@ export const canvasWorkspace = {
   "canvas.workspace.save.reloadConfirm":
     "读取服务端版本会放弃本页未保存的修改。请先导出副本，确认后继续。",
   "canvas.workspace.save.reload": "读取服务端版本",
+  "canvas.workspace.collab.external": "外部工具正在同步修改",
+  "canvas.workspace.collab.agent": "AI 助手正在协作修改",
+  "canvas.workspace.conflict.title": "检测到画布节点冲突",
+  "canvas.workspace.conflict.subtitle":
+    "远端或外部工具同时修改了以下节点，请逐个选择保留版本。",
+  "canvas.workspace.conflict.keepMine": "保留我的",
+  "canvas.workspace.conflict.takeTheirs": "采用远端",
+  "canvas.workspace.conflict.apply": "应用解决",
+  "canvas.workspace.conflict.dismiss": "稍后处理",
+  "canvas.workspace.conflict.autoMerged": "已自动合并远端画布修改",
 
   "canvas.workspace.toolbar.assets": "资产列表",
   "canvas.workspace.toolbar.history": "生成历史",

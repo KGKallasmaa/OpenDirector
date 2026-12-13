@@ -106,7 +106,7 @@ export function AssistantConversations({
   }, [open]);
 
   const choose = async (id?: string, create = false) => {
-    if (disabledReason) return;
+    if (create ? disabledReason : actionDisabledReason) return;
     if (await onChange(id, create)) {
       if (create) setQuery("");
       closeHistory();
@@ -263,9 +263,9 @@ export function AssistantConversations({
               onChange={(event) => setQuery(event.target.value)}
             />
           </label>
-          {disabledReason && (
+          {actionDisabledReason && (
             <p className="cw-assistant-session-notice" role="status">
-              {disabledReason}
+              {actionDisabledReason}
             </p>
           )}
           {cleanupPending > 0 && (
@@ -349,7 +349,7 @@ export function AssistantConversations({
                       type="button"
                       className="cw-assistant-session-row"
                       aria-current={active || undefined}
-                      disabled={!!disabledReason || rowBusy}
+                      disabled={!!actionDisabledReason || rowBusy}
                       title={titleText(item)}
                       onClick={() => void choose(item.id)}
                     >

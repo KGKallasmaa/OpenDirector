@@ -9,6 +9,7 @@ import {
   streamedText,
   conversation,
   conversations,
+  readConversationById,
   activateConversation,
   deleteConversation,
   renameConversation,
@@ -119,6 +120,8 @@ export function useAssistantChat(
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [threadsError, setThreadsError] = useState("");
   const [changing, setChanging] = useState(false);
+  const [browsingConversation, setBrowsingConversation] =
+    useState<Conversation | null>(null);
   const [threadBusy, setThreadBusy] = useState<string | null>(null);
   const [cleanupPending, setCleanupPending] = useState(0);
   const [editing, setEditing] = useState<ChatEditing | null>(null);
@@ -202,6 +205,7 @@ export function useAssistantChat(
     setLoadedMode(null);
     setRuntimes([]);
     setRuntimesLoading(true);
+    setBrowsingConversation(null);
     setError("");
     const discovery = new AbortController();
     void chatRuntimeInventory(projectId, discovery.signal)
@@ -772,17 +776,44 @@ export function useAssistantChat(
     void refreshConversations();
     return true;
   };
+  const returnToRunningConversation = () => setBrowsingConversation(null);
   const changeConversation = async (
     id?: string,
     create = false,
   ): Promise<boolean> => {
-    if (!canWrite.current || !loaded || submitting.current || uploading.current || switching.current)
+    if (!canWrite.current || !loaded || uploading.current || switching.current)
       return false;
+    if (submitting.current) {
+      if (create || !id) return false;
+      if (current.current.conversationId === id) {
+        setBrowsingConversation(null);
+        return true;
+      }
+      switching.current = true;
+      setChanging(true);
+      setError("");
+      try {
+        const snapshot = await readConversationById(projectId, id);
+        if (!alive.current) return false;
+        setBrowsingConversation(snapshot);
+        return true;
+      } catch (reason) {
+        if (alive.current) setError(errorMessage(reason));
+        return false;
+      } finally {
+        switching.current = false;
+        if (alive.current) setChanging(false);
+      }
+    }
     if (create && conversationIsEmpty(current.current)) return true;
-    if (!create && current.current.conversationId === id) return true;
+    if (!create && current.current.conversationId === id) {
+      setBrowsingConversation(null);
+      return true;
+    }
     id ??= crypto.randomUUID();
     switching.current = true;
     setChanging(true);
+    setBrowsingConversation(null);
     setLoadedMode(null);
     setError("");
     let opened = false;
@@ -915,6 +946,9 @@ export function useAssistantChat(
     refreshConversations,
     changing,
     changeConversation,
+    browsingConversation,
+    browsingWhileRunning: browsingConversation !== null,
+    returnToRunningConversation,
     threadBusy,
     cleanupPending,
     renameThread,

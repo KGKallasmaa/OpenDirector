@@ -5,6 +5,8 @@ import { useCallback, useEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { errorMessage } from "../../../backend/api.ts";
 import { creationClient, CreationCommandError, itemSpec } from "../../../backend/creationClient.ts";
+import { rebaseCanvasDocument } from "../../../backend/canvasRebase.ts";
+import { setPendingRebase } from "./canvasConflictStore.ts";
 import { fingerprint } from "../../../backend/generation.ts";
 
 import { getEditingState } from "../../../backend/editSession.ts";
@@ -566,7 +568,62 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
             projection.baseline.nodes,
             projection.baseline.edges,
           ]);
-      if (!clean || editorSaving.current) return; // Keep drafts and their original CAS basis.
+      if (editorSaving.current) return;
+      if (!clean) {
+        if (projection.baseline && client.snapshot !== projection.basis) {
+          const snapshot = client.snapshot;
+          const ticket = ++token;
+          queue.runWhenIdle(async () => {
+            try {
+              if (
+                !active ||
+                ticket !== token ||
+                editorSaving.current ||
+                client.snapshot !== snapshot ||
+                !projection.baseline
+              )
+                return;
+              const next = await projection.read(snapshot);
+              if (
+                !active ||
+                ticket !== token ||
+                editorSaving.current ||
+                client.snapshot !== snapshot ||
+                !projection.baseline
+              )
+                return;
+              const localNow = historyRef.current.present;
+              const rebased = rebaseCanvasDocument(
+                projection.baseline,
+                localNow,
+                next,
+              );
+              if (rebased.conflicts.length === 0) {
+                const merged = {
+                  ...rebased.merged,
+                  viewport: localNow.viewport,
+                  settings: localNow.settings,
+                };
+                projection.baseline = next;
+                projection.basis = snapshot;
+                setPendingRebase(null);
+                setHistory((history) => ({ ...history, present: merged }));
+                notify(t("canvas.workspace.conflict.autoMerged"));
+              } else {
+                setPendingRebase({
+                  projectId: doc.id,
+                  rebased,
+                  remoteDoc: next,
+                  remoteSnapshot: snapshot,
+                });
+              }
+            } catch (error) {
+              if (active) notify(errorMessage(error));
+            }
+          });
+        }
+        return;
+      }
       const ticket = ++token,
         snapshot = client.snapshot;
       void projection

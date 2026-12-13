@@ -48,6 +48,9 @@ export const assistant = {
     "Stop or wait for the current reply before switching conversations",
   "assistant.sessions.disabled.adding":
     "Adding references; wait before switching conversations",
+  "assistant.sessions.browsingWhileRunning":
+    "Viewing a historical conversation (read-only) while reply continues in background",
+  "assistant.sessions.backToRunning": "Back to running chat",
   "assistant.panel.log": "Conversation messages",
   "assistant.panel.welcomeTitle": "Start from an idea",
   "assistant.panel.welcomeLead": "Shape your next work with OpenDirector.",

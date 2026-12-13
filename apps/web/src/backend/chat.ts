@@ -229,6 +229,15 @@ export const conversations = (id: string, signal?: AbortSignal) =>
     path(id) + "/conversations",
     { signal },
   );
+export const readConversationById = (
+  projectId: string,
+  id: string,
+  signal?: AbortSignal,
+) =>
+  request<Conversation>(
+    path(projectId) + `/conversations/${id}`,
+    { signal },
+  ).then(normalizeConversation);
 export const activateConversation = (
   projectId: string,
   id: string,
