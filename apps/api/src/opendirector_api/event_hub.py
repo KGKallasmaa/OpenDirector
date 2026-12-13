@@ -148,10 +148,13 @@ def probe_manifest_stat(manifest_path: Path | None) -> tuple[int, int, int] | No
         return None
 
 
-def probe_db_data_version(local) -> int | None:
-    try:
-        with local.lease_db_read() as db:
-            row = db.execute("PRAGMA data_version").fetchone()
-            return int(row[0]) if row else None
-    except Exception:
+def probe_db_data_version(local) -> tuple[tuple[int, int, int] | None, tuple[int, int, int] | None] | None:
+    """Stat both the SQLite main DB and WAL files to detect cross-process commits/lease updates.
+    Unlike PRAGMA data_version (which always returns 1 on a newly opened connection),
+    mtime_ns + size on the DB/WAL reliably changes across processes."""
+    db_path = getattr(local, "database", None) or getattr(local, "db_path", None)
+    if db_path is None:
         return None
+    db_file = Path(db_path)
+    wal_file = Path(f"{db_file}-wal")
+    return (probe_manifest_stat(db_file), probe_manifest_stat(wal_file))

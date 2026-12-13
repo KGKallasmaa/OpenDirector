@@ -98,7 +98,9 @@ function mergeNode(
       const localData = (local.data ?? {}) as Record<string, unknown>;
       for (const key of keys) {
         if (key in localRaw) mergedNode[key] = structuredClone(localRaw[key]);
+        else delete mergedNode[key];
         if (key in localData) mergedData[key] = structuredClone(localData[key]);
+        else delete mergedData[key];
       }
     }
   }
@@ -198,11 +200,45 @@ export function rebaseCanvasDocument(
     }
   }
 
-  const mergedEdges = equal(base.edges, local.edges)
-    ? structuredClone(remote.edges)
-    : equal(base.edges, remote.edges)
-      ? structuredClone(local.edges)
-      : structuredClone(local.edges);
+  let mergedEdges: CanvasDocument["edges"];
+  if (equal(base.edges, local.edges)) {
+    mergedEdges = structuredClone(remote.edges);
+  } else if (equal(base.edges, remote.edges)) {
+    mergedEdges = structuredClone(local.edges);
+  } else {
+    const baseEdgeById = new Map(base.edges.map((e) => [e.id, e]));
+    const localEdgeById = new Map(local.edges.map((e) => [e.id, e]));
+    const nextEdges: CanvasDocument["edges"] = [];
+    const seenEdges = new Set<string>();
+    for (const remoteEdge of remote.edges) {
+      seenEdges.add(remoteEdge.id);
+      const baseEdge = baseEdgeById.get(remoteEdge.id);
+      const localEdge = localEdgeById.get(remoteEdge.id);
+      if (!localEdge) {
+        // Keep remote edge if newly added remotely or modified remotely after base.
+        if (!baseEdge || !equal(baseEdge, remoteEdge)) {
+          nextEdges.push(structuredClone(remoteEdge));
+        }
+        continue;
+      }
+      if (!baseEdge) {
+        nextEdges.push(structuredClone(localEdge));
+        continue;
+      }
+      nextEdges.push(
+        equal(baseEdge, remoteEdge)
+          ? structuredClone(localEdge)
+          : structuredClone(remoteEdge),
+      );
+    }
+    for (const localEdge of local.edges) {
+      if (seenEdges.has(localEdge.id)) continue;
+      if (!baseEdgeById.has(localEdge.id)) {
+        nextEdges.push(structuredClone(localEdge));
+      }
+    }
+    mergedEdges = nextEdges;
+  }
 
   return {
     merged: {

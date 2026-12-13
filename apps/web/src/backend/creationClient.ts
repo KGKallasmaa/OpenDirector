@@ -568,17 +568,52 @@ export class CreationClient {
     }
   }
   private async handleProtocolFrame(type: string, data: unknown) {
-    switch (type) {
+    type ProtocolV2Frame =
+      | { type: "project_event"; data: ProjectEvent }
+      | {
+          type: "bootstrap";
+          data: {
+            eventCursor?: number;
+            editSession?: { mode: "edit" | "preview" } | null;
+            assistantRuns?: unknown;
+            jobPhases?: Record<string, string | null>;
+          };
+        }
+      | { type: "edit_session"; data: { mode: "edit" | "preview" } }
+      | { type: "assistant_runs"; data: unknown }
+      | { type: "job_phase"; data: { jobId: string; phase: string | null } }
+      | { type: "project_deleted"; data: unknown };
+
+    const parseFrame = (kind: string, payload: unknown): ProtocolV2Frame | null => {
+      switch (kind) {
+        case "project_event":
+          return { type: "project_event", data: payload as ProjectEvent };
+        case "bootstrap":
+          return {
+            type: "bootstrap",
+            data: payload as Extract<ProtocolV2Frame, { type: "bootstrap" }>["data"],
+          };
+        case "edit_session":
+          return { type: "edit_session", data: payload as { mode: "edit" | "preview" } };
+        case "assistant_runs":
+          return { type: "assistant_runs", data: payload };
+        case "job_phase":
+          return { type: "job_phase", data: payload as { jobId: string; phase: string | null } };
+        case "project_deleted":
+          return { type: "project_deleted", data: payload };
+        default:
+          return null;
+      }
+    };
+
+    const frame = parseFrame(type, data);
+    if (!frame) return;
+    switch (frame.type) {
       case "project_event":
-        await this.handleProjectEvent(data as ProjectEvent);
+        await this.handleProjectEvent(frame.data);
         break;
       case "bootstrap": {
-        const payload = data as {
-          eventCursor?: number;
-          editSession?: { mode: "edit" | "preview" } | null;
-          assistantRuns?: unknown;
-          jobPhases?: Record<string, string | null>;
-        };
+        const payload = frame.data;
         if (payload.editSession) {
           for (const listener of this.editSessionListeners) listener(payload.editSession);
         }
@@ -596,23 +631,23 @@ export class CreationClient {
         break;
       }
       case "edit_session":
-        for (const listener of this.editSessionListeners) {
-          listener(data as { mode: "edit" | "preview" });
-        }
+        for (const listener of this.editSessionListeners) listener(frame.data);
         break;
       case "assistant_runs":
-        for (const listener of this.assistantRunsListeners) listener(data);
+        for (const listener of this.assistantRunsListeners) listener(frame.data);
         break;
-      case "job_phase": {
-        const payload = data as { jobId: string; phase: string | null };
-        for (const listener of this.jobPhaseListeners) listener(payload.jobId, payload.phase);
+      case "job_phase":
+        for (const listener of this.jobPhaseListeners) {
+          listener(frame.data.jobId, frame.data.phase);
+        }
         break;
-      }
       case "project_deleted":
         this.subscription?.abort();
         break;
-      default:
-        break;
+      default: {
+        const exhaustive: never = frame;
+        return exhaustive;
+      }
     }
   }
   async blob(

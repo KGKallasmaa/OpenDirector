@@ -19,6 +19,8 @@ from functools import partial
 from pathlib import Path
 from uuid import UUID
 
+from filelock import FileLock, Timeout
+
 from opendirector.domain.creation.base import digest
 from opendirector.domain.creation.commands import Command
 from opendirector.domain.creation.index import object_index

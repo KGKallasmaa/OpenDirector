@@ -1,6 +1,6 @@
 """One turn's tool admission, replay and receipts, independent of transport."""
 import asyncio
-from contextlib import AsyncExitStack, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 import json
@@ -197,6 +197,47 @@ def _resource_keys(name: str, arguments: dict) -> list[str] | None:
     return None
 
 
+class _AsyncRWLock:
+    """Writer-preferring async RWLock: Class B per-key tools share read_lock();
+    global-barrier tools take exclusive write_lock()."""
+    def __init__(self):
+        self._cond = asyncio.Condition()
+        self._readers = 0
+        self._writer = False
+        self._waiting_writers = 0
+
+    @asynccontextmanager
+    async def read_lock(self):
+        async with self._cond:
+            while self._writer or self._waiting_writers > 0:
+                await self._cond.wait()
+            self._readers += 1
+        try:
+            yield
+        finally:
+            async with self._cond:
+                self._readers -= 1
+                if self._readers == 0:
+                    self._cond.notify_all()
+
+    @asynccontextmanager
+    async def write_lock(self):
+        async with self._cond:
+            self._waiting_writers += 1
+            try:
+                while self._writer or self._readers > 0:
+                    await self._cond.wait()
+                self._writer = True
+            finally:
+                self._waiting_writers -= 1
+        try:
+            yield
+        finally:
+            async with self._cond:
+                self._writer = False
+                self._cond.notify_all()
+
+
 class ToolGateway:
     def __init__(self, business: AgentTools, run: RunContext):
         self.business = business
@@ -209,6 +250,7 @@ class ToolGateway:
         self.calls: dict[str, tuple[str, asyncio.Task[ToolResult]]] = {}
         self.lock = asyncio.Lock()
         self.execution_lock = asyncio.Lock()
+        self._rw_lock = _AsyncRWLock()
         self._key_locks: dict[str, asyncio.Lock] = {}
         self._renew_lock = asyncio.Lock()
         self._motion_inspect_lock = asyncio.Lock()
@@ -235,8 +277,9 @@ class ToolGateway:
             if not _read_only(name, arguments):
                 keys = _resource_keys(name, arguments) if isinstance(arguments, dict) else None
                 if keys is None:
-                    await stack.enter_async_context(self.execution_lock)
+                    await stack.enter_async_context(self._rw_lock.write_lock())
                 else:
+                    await stack.enter_async_context(self._rw_lock.read_lock())
                     for key in sorted(set(keys)):
                         await stack.enter_async_context(self._key_locks.setdefault(key, asyncio.Lock()))
             try:

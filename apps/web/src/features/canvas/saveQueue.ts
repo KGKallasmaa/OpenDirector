@@ -6,6 +6,7 @@ export class SaveQueue<T> {
   private tail = Promise.resolve(true);
   private queued = 0;
   private saving = false;
+  private idleMerging = false;
   private consecutiveIdleMerges = 0;
   private readonly maxConsecutiveIdleMerges = 3;
   private pending?: {
@@ -20,22 +21,32 @@ export class SaveQueue<T> {
   }
 
   get busy() {
-    return this.queued > 0;
+    return this.queued > 0 || this.idleMerging;
   }
 
   get inFlight() {
-    return this.saving;
+    return this.saving || this.idleMerging;
   }
 
-  /** Run a non-blocking SSE 3-way merge only while no HTTP save is in flight.
-   * Returns false if deferred (an HTTP save is active or autosave starvation guard tripped). */
-  runWhenIdle(merge: () => void): boolean {
-    if (this.saving) return false;
+  /** Run a serialized SSE 3-way merge only while no HTTP save or prior merge is in flight.
+   * Async merges are chained onto the queue tail so subsequent saves wait for rebase completion.
+   * Returns false if deferred (an HTTP save/merge is active or autosave starvation guard tripped). */
+  runWhenIdle(merge: () => void | Promise<void>): boolean {
+    if (this.saving || this.idleMerging) return false;
     if (this.queued > 0 && this.consecutiveIdleMerges >= this.maxConsecutiveIdleMerges) {
       return false;
     }
     this.consecutiveIdleMerges += 1;
-    merge();
+    this.idleMerging = true;
+    const run = Promise.resolve()
+      .then(() => merge())
+      .finally(() => {
+        this.idleMerging = false;
+      });
+    this.tail = this.tail.then(
+      () => run.then(() => true, () => true),
+      () => run.then(() => true, () => true),
+    );
     return true;
   }
 
