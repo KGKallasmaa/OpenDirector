@@ -197,6 +197,28 @@ class CommitPublication:
                 self._publication_locks[key] = lock
             return lock
 
+    def _tool_lock(self, project_id):
+        key = identifier(str(project_id))
+        with self._tool_locks_guard:
+            lock = self._tool_locks.get(key)
+            if lock is None:
+                folder = directory(child(self.state_dir, 'locks'))
+                folder.mkdir(exist_ok=True)
+                lock = FileLock(child(folder, f'tool-{key}.lock'), timeout=15)
+                self._tool_locks[key] = lock
+            return lock
+
+    def _conv_lock(self, project_id):
+        key = identifier(str(project_id))
+        with self._conv_locks_guard:
+            lock = self._conv_locks.get(key)
+            if lock is None:
+                folder = directory(child(self.state_dir, 'locks'))
+                folder.mkdir(exist_ok=True)
+                lock = FileLock(child(folder, f'conv-{key}.lock'), timeout=15)
+                self._conv_locks[key] = lock
+            return lock
+
     def _temporary(self, intent):
         # Compact UUIDs retain both identities while keeping Windows staging
         # paths short enough for the longer application name.

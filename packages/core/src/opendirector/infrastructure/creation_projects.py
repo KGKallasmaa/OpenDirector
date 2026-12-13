@@ -66,6 +66,10 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         self._navigation_index = None
         self._publication_locks = {}
         self._publication_locks_guard = threading.Lock()
+        self._tool_locks = {}
+        self._tool_locks_guard = threading.Lock()
+        self._conv_locks = {}
+        self._conv_locks_guard = threading.Lock()
         self._records_cache = OrderedDict()
         self._history_facts_cache = OrderedDict()
         self._records_cache_bytes = 0

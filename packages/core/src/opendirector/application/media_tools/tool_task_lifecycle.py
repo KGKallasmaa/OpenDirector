@@ -67,7 +67,7 @@ class ToolTaskLifecycle:
 
     def _change(self, project_id, task_id, changes):
         """All writers merge with the durable control intent under one lock."""
-        with self.store.transaction():
+        with self.projects._tool_lock(project_id):
             directory = self._directory(project_id)
             current = gateway().read_json(gateway().child(self._folder(directory), task_id + '.json'))
             if all(key in current and current[key] == value for key, value in changes.items()):
@@ -78,7 +78,7 @@ class ToolTaskLifecycle:
             return current
 
     def _change_call(self, project_id, task_id, call_id, changes):
-        with self.store.transaction():
+        with self.projects._tool_lock(project_id):
             task = self.get(project_id, task_id)
             calls = task.get('modelCalls', [])
             call = next(value for value in calls if value['id'] == call_id)
@@ -91,7 +91,7 @@ class ToolTaskLifecycle:
             return self._change(project_id, task_id, updates)
 
     def _claim_cancel(self, project_id, task_id, call_id):
-        with self.store.transaction():
+        with self.projects._tool_lock(project_id):
             task = self.get(project_id, task_id)
             call = next(value for value in task['modelCalls'] if value['id'] == call_id)
             claimed = bool(task.get('cancelRequested') and call.get('cancellation') == 'not_requested'
@@ -104,7 +104,7 @@ class ToolTaskLifecycle:
     async def _model_call(self, task, capability, invoke):
         project_id, task_id = task['projectId'], task['id']
         def begin():
-            with self.store.transaction():
+            with self.projects._tool_lock(project_id):
                 current = self.get(project_id, task_id)
                 if self.closing or current.get('cancelRequested'):
                     return None
@@ -207,7 +207,7 @@ class ToolTaskLifecycle:
 
     def _request_cancel(self, project_id, task_id, session):
         from .tool_tasks import _now
-        with self.store.transaction():
+        with self.projects._tool_lock(project_id):
             self._directory(project_id, session)
             task = self.get(project_id, task_id)
             outstanding = any(call['state'] not in {'succeeded', 'failed', 'cancelled'} for call in task.get('modelCalls', []))
@@ -283,7 +283,7 @@ class ToolTaskLifecycle:
         for project in self.projects.list_projects()['projects']:
             pid = str(project['id'])
             try:
-                with self.store.transaction():
+                with self.projects._tool_lock(pid):
                     folder = gateway().child(self._directory(pid), 'tool-tasks')
                     if not folder.exists():
                         continue

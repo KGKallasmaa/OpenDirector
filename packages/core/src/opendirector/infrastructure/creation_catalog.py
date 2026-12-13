@@ -1,4 +1,5 @@
 """Project directory scan, catalog listing, and unreadable-folder cleanup."""
+from contextlib import ExitStack
 import os
 import stat
 import time
@@ -275,37 +276,48 @@ class ProjectCatalog:
             candidates = self._catalog()['unreadable']
         removed, failed = [], []
         for candidate in candidates:
-            with self.local.transaction() as db:
-                self._recover()
-                current = next((item for item in self._catalog()['unreadable']
-                                if item['path'] == candidate['path']), None)
-                if current is None:
+            with ExitStack() as stack:
+                candidate_id = candidate.get('id')
+                if candidate_id:
+                    try:
+                        pid = identifier(str(candidate_id))
+                    except ProjectError:
+                        pid = None
+                    if pid is not None:
+                        stack.enter_context(self._tool_lock(pid))
+                        stack.enter_context(self._publication_lock(pid))
+                with self.local.transaction() as db:
+                    self._recover()
+                    current = next((item for item in self._catalog()['unreadable']
+                                    if item['path'] == candidate['path']), None)
+                    if current is None:
+                        continue
+                    path = Path(current['path'])
+                    blocker = self._cleanup_blocker(db, current['id'], path)
+                if blocker:
+                    failed.append(dict(name=current['name'], message=blocker))
                     continue
-                path = Path(current['path'])
-                blocker = self._cleanup_blocker(db, current['id'], path)
-            if blocker:
-                failed.append(dict(name=current['name'], message=blocker))
-                continue
-            if not path.exists() and not path.is_symlink():
-                continue
-            try:
-                directory(path)
-                recycle.remove(path, recoverable=self.delete_mode == 'recycle_bin')
-            except (OSError, ProjectError) as error:
-                failed.append(dict(name=current['name'], message=str(error)))
-                continue
-            removed.append(current['name'])
-            if current['id']:
-                journal = self._journal(current['id'])
-                if journal.exists():
-                    # The project is gone; its pending recovery must not recreate
-                    # a permanent catalog warning on the next read.
-                    journal.unlink()
-                    sync_directory(self.intents)
-            with self.local.transaction() as db:
-                db.execute('DELETE FROM sessions WHERE path=?', (str(path),))
+                if not path.exists() and not path.is_symlink():
+                    continue
+                try:
+                    directory(path)
+                    recycle.remove(path, recoverable=self.delete_mode == 'recycle_bin')
+                except (OSError, ProjectError) as error:
+                    failed.append(dict(name=current['name'], message=str(error)))
+                    continue
+                removed.append(current['name'])
                 if current['id']:
-                    db.execute('DELETE FROM sessions WHERE project_id=?', (current['id'],))
+                    journal = self._journal(current['id'])
+                    if journal.exists():
+                        # The project is gone; its pending recovery must not recreate
+                        # a permanent catalog warning on the next read.
+                        journal.unlink()
+                        sync_directory(self.intents)
+                with self.local.lease_db_write() as db:
+                    db.execute('DELETE FROM sessions WHERE path=?', (str(path),))
+                    if current['id']:
+                        db.execute('DELETE FROM sessions WHERE project_id=?', (current['id'],))
+                        self.local.remove_project_fence(db, current['id'])
         if removed:
             sync_directory(self.root)
             with self.local.transaction():
