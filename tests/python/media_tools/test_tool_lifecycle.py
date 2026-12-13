@@ -13,6 +13,7 @@ from opendirector.application.media_tools.creation_tool_assets import CreationTo
 from opendirector.integrations.model_adapters import ModelAdapter, VllmOmniVideo
 from opendirector.domain.projects import ProjectError
 from opendirector.media.async_work import blocking
+from project_paths import project_dir
 from test_tool_task_history import tool_project
 from test_creation_tool_drafts import prepared
 from test_tool_tasks import project, configure, upload, png, H3
@@ -30,7 +31,7 @@ async def until(predicate):
 def test_reads_never_create_a_ledger_or_change_a_project(tool_project):
     store, projects, _, pid, _, _, _, factory = tool_project
     service = factory()
-    folder = store.root / 'Tool history' / 'tool-tasks'
+    folder = project_dir(store, pid) / 'tool-tasks'
     before = projects.snapshot(pid)
     assert not folder.exists()
     assert service.list(pid) == []

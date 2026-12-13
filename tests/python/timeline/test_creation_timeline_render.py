@@ -10,6 +10,7 @@ from opendirector.domain.projects import ProjectError
 from opendirector.application.creation.creation_canvas import asset_ref
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
+from project_paths import project_dir
 from test_creation_canvas_service import project, send, ver
 
 
@@ -94,7 +95,7 @@ def test_rejected_render_does_not_publish_or_change_provenance(project, change):
         versions[-1] = ver('asset', output)
     else:
         missing = before.assets[0] if change == 'missing_source' else output
-        (store.root / before.project.name / missing.path).unlink()
+        (project_dir(store, pid) / missing.path).unlink()
     before = store.snapshot(pid)
     receipt = send(store, pid, 'timeline.publishRender', session=session, versions=versions, **payload)
     assert receipt.status == 'rejected', receipt
@@ -196,7 +197,7 @@ def test_text_tail_publication_keeps_exact_input_revision_and_immutable_outputs(
     store, pid, session = project
     media_source, font, text_source, output, versions, payload = prepared_text(project, tmp_path, pure_text=pure_text)
     original = store.snapshot(pid).editorDocuments[0]
-    original_bytes = (store.root / 'Unified' / output.path).read_bytes()
+    original_bytes = (project_dir(store, pid) / output.path).read_bytes()
     command = parse_command(dict(commandId=uuid4(), projectId=pid, type='timeline.publishRender',
                                  expectedVersions=versions, payload=payload))
     receipt = store.execute(command, session=session, source=actor)
@@ -227,7 +228,7 @@ def test_text_tail_publication_keeps_exact_input_revision_and_immutable_outputs(
     query = ObjectQuery(queryId=uuid4(), type='object.get', projectId=pid, objectId=original.id, revision=original.revision)
     assert CreationCanvas(reopened).query_snapshot(query) == original
     assert CreationCanvas(reopened).query_snapshot(ObjectQuery(queryId=uuid4(), type='object.get', projectId=pid, objectId=current.id)) == current
-    assert (store.root / snapshot.project.name / published.path).read_bytes() == original_bytes
+    assert (project_dir(store, pid) / published.path).read_bytes() == original_bytes
     # Even after the accepted basis changes, an identical delivery replays its
     # first receipt; changing the input under that command ID is rejected.
     assert reopened.execute(command, session=session, source=actor) == receipt
@@ -244,7 +245,7 @@ def test_text_render_publish_rechecks_resources_versions_and_parent_lock(project
         output_seconds=2 if change == 'duration' else 3)
     if change in {'missing_font', 'missing_text_source'}:
         missing = font if change == 'missing_font' else text_source
-        (store.root / 'Unified' / missing.path).unlink()
+        (project_dir(store, pid) / missing.path).unlink()
     elif change == 'stale':
         doc = store.snapshot(pid).editorDocuments[0]
         changed = doc.model_dump(mode='json'); changed['data']['overlays'][0]['text'] = 'B'

@@ -6,6 +6,7 @@ from opendirector.application.creation.creation_history import CreationHistory
 from opendirector.domain.creation.commands import parse_command
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
+from project_paths import project_dir
 from test_creation_canvas_service import project, media, send, text_material, ver
 
 
@@ -287,7 +288,7 @@ def test_delete_preview_protects_visible_and_undo_then_clears_only_canvas_undo(p
     assert receipt.status == 'applied', receipt
     snapshot = store.snapshot(pid)
     assert not snapshot.assets and snapshot.canvasItems[0].binding.role == 'empty'
-    assert not (store.root / 'Unified' / asset.path).exists()
+    assert not (project_dir(store, pid) / asset.path).exists()
     assert not history.operations(pid)
     assert store.execute(command, session=session) == receipt
 
@@ -302,7 +303,7 @@ def test_delete_expired_preview_and_restart_after_publication(project):
     hidden = store.snapshot(pid).canvasItems[0]
     assert send(store, pid, 'canvas.update', session=session, versions=[ver('canvas_item', hidden)], itemId=item.id, title='New').status == 'applied'
     assert store.execute(command, session=session).status == 'rejected'
-    assert (store.root / 'Unified' / asset.path).exists()
+    assert (project_dir(store, pid) / asset.path).exists()
     command = deletion(project, asset, history.delete_preview(pid, [asset.id], True))
     def crash(stage):
         if stage == 'published':
@@ -313,7 +314,7 @@ def test_delete_expired_preview_and_restart_after_publication(project):
         store.execute(command, session=session)
     restarted = CreationProjects(LocalProjects(store.local.repository))
     assert not restarted.snapshot(pid).assets
-    assert not (store.root / 'Unified' / asset.path).exists()
+    assert not (project_dir(store, pid) / asset.path).exists()
     assert restarted.execute(command, session=session).status == 'applied'
 
 
@@ -386,7 +387,7 @@ def test_asset_list_batches_history_and_tool_dependencies_without_stale_usage(pr
     snapshot = store.snapshot(pid)
     tool_input, unused = snapshot.assets[-2:]
     task_id = str(uuid4())
-    folder = store.root / 'Unified' / 'tool-tasks'
+    folder = project_dir(store, pid) / 'tool-tasks'
     folder.mkdir()
     ledger = folder / f'{task_id}.json'
     durable_json(ledger, dict(id=task_id, sourceAssetIds=[str(tool_input.id)], outputs=[]))
@@ -570,7 +571,7 @@ def test_node_reference_catalog_reads_only_the_chosen_nodes_media(project, monke
     assert rows == full and len(rows) == 1 and rows[0]['available']
     assert reads == [] and opened == [first_asset.id]
     assert service.reference_catalog(pid, [uuid4()]) == []
-    (store.root / 'Unified' / first_asset.path).write_bytes(b'tampered')
+    (project_dir(store, pid) / first_asset.path).write_bytes(b'tampered')
     assert not service.reference_catalog(pid, [first.id])[0]['available']
 
 

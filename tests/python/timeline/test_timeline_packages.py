@@ -8,6 +8,7 @@ import pytest
 from test_creation_canvas_service import project, send, ver
 from test_timeline_fonts import timeline_document
 from opendirector.domain.projects import ProjectError
+from project_paths import project_dir
 from test_creation_assets import import_asset
 
 
@@ -73,7 +74,7 @@ async def test_agent_package_tools_reject_replaced_execution_root_and_ancestors(
     document, _, _ = timeline_document(project, tmp_path)
     assert send(store, pid, 'editor.create', session=session, document=document).status == 'applied'
     before = store.snapshot(pid)
-    folder, turn = store.root / 'Unified', uuid4()
+    folder, turn = project_dir(store, pid), uuid4()
     work = folder / 'agent-runs' / str(turn) / 'work'
     work.mkdir(parents=True)
     anchor = {'work': work, 'turn': work.parent, 'agent-runs': work.parent.parent}[component]
@@ -293,7 +294,7 @@ async def test_live_agent_gateway_package_roundtrip_scopes_files_without_large_j
     document, _, _ = timeline_document(project, tmp_path, font_bytes=big_font.read_bytes())
     assert send(store, pid, 'editor.create', session=session, document=document).status == 'applied'
     turn = uuid4()
-    directory = store.root / 'Unified'
+    directory = project_dir(store, pid)
     work = directory / 'agent-runs' / str(turn) / 'work'; work.mkdir(parents=True)
     run = RunContext(runtime='codex', project_id=pid, turn_id=turn, session=session,
         directory=directory, config=None, messages=[], selected_skills=[])

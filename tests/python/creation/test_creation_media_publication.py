@@ -11,6 +11,7 @@ from opendirector.domain.creation.assets import AssetProvenance
 from opendirector.domain.creation.commands import parse_command
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
+from project_paths import project_dir
 from test_creation_canvas_service import project, send, ver
 from test_creation_tool_drafts import png
 from test_tool_tasks import mp4
@@ -150,7 +151,7 @@ def test_refusal_keeps_all_outputs_unpublished(project,change):
         versions[0]=ver('canvas_item',store.snapshot(pid).canvasItems[0])
     elif change in {'missing_source','missing_output'}:
         asset=source if change=='missing_source' else outputs[-1]
-        (store.root/store.snapshot(pid).project.name/asset.path).unlink()
+        (project_dir(store, pid) / asset.path).unlink()
     elif change=='used_output':payload['outputs'][-1]['asset']=asset_ref(source);versions.append(ver('asset',source))
     elif change=='duplicate_node':payload['outputs'][-1]['itemId']=payload['itemId']
     elif change=='wrong_tool':payload['document']['data']['tool']='video-trim'

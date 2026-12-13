@@ -15,6 +15,7 @@ from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.creation_records import CommitRecord
 from opendirector.infrastructure.local_projects import LocalProjects
+from project_paths import project_dir
 
 
 pytestmark = pytest.mark.cpu
@@ -129,7 +130,7 @@ def test_projection_reuses_read_basis_checks_each_asset_once_and_rechecks_change
     # the invariant is that a projection never loads the project more than once.
     assert len(loads) <= 1 and checks == [asset.id]
     assert projection['edges'][0]['state'] != 'unavailable'
-    file = store.root / 'Unified' / asset.path
+    file = project_dir(store, pid) / asset.path
     original = file.read_bytes()
     file.write_bytes(b'v2')  # Same length; cached verification must still invalidate.
     assert canvas.projection(pid)['edges'][0]['state'] == 'unavailable'
@@ -358,7 +359,7 @@ def test_missing_and_blank_text_sources_are_unavailable_and_cannot_be_connected(
         reference=dict(id=uuid4(), projectId=pid, targetSpecId=spec.id, binding='follow_current', source=dict(id=source.id)))
     assert receipt.status == 'rejected'
     assert not store.snapshot(pid).references
-    (store.root / 'Unified' / asset.path).unlink()
+    (project_dir(store, pid) / asset.path).unlink()
     assert not CreationCanvas(store).projection(pid)['capabilities'][str(source.id)].canExport
 
 
@@ -533,7 +534,7 @@ def test_create_generation_replay_uses_the_recorded_order_rule(project, batched,
     before = store.snapshot(pid)
     assert [ref.order for ref in before.references] == [7, 0]
     if legacy:
-        path = store.root / 'Unified' / 'commits' / f'{command.commandId}.json'
+        path = project_dir(store, pid) / 'commits' / f'{command.commandId}.json'
         record = json.loads(path.read_text(encoding='utf-8'))
         record['receipt']['inputFingerprint'] = digest(command)
         path.write_text(json.dumps(record), encoding='utf-8')
@@ -598,7 +599,7 @@ def test_rejected_generation_preserves_old_reader_and_strict_replay(project, mon
     assert receipt.eventCursor == before.eventCursor and not receipt.jobIds
     assert store.snapshot(pid) == before
 
-    file = store.root / 'Unified' / 'commits' / f'{command_id}.json'
+    file = project_dir(store, pid) / 'commits' / f'{command_id}.json'
     record = json.loads(file.read_text(encoding='utf-8'))
     assert 'schemaVersion' not in record
     assert receipt.inputFingerprint == digest(parse_command(record['command']), context={'reference_order': 'legacy'})
@@ -873,7 +874,7 @@ def test_open_text_contents_isolate_one_unreadable_body(project):
     store, pid, _ = project
     _, readable = text_material(project, title='Readable', text='\ufeffkept')
     _, broken = text_material(project, title='Broken', text='lost')
-    (store.root / 'Unified' / 'assets' / str(broken.id)).write_text('changed')
+    (project_dir(store, pid) / 'assets' / str(broken.id)).write_text('changed')
     assert CreationCanvas(store).text_contents(store.snapshot(pid)) == {str(readable.id): 'kept'}
 
 

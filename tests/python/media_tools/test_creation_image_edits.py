@@ -13,6 +13,7 @@ from opendirector.domain.creation.commands import parse_command
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
+from project_paths import project_dir
 from test_creation_canvas_service import project, media, send, ver
 from test_creation_generation_service import Provider, anyio_backend
 from test_creation_node_versions import versions
@@ -205,7 +206,7 @@ async def test_direct_edit_requires_document_version_and_available_output(projec
         # Missing output files are rejected without publishing or changing provenance.
         asset = next(a for a in before.assets if a.id == payload.asset.assetId)
         stream, _ = CreationAssets(store).open_media(pid, asset.id)
-        path = store.root / before.project.name / asset.path
+        path = project_dir(store, pid) / asset.path
         stream.close()
         content = path.read_bytes()
         path.unlink()

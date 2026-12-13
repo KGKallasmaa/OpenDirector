@@ -14,6 +14,7 @@ from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector.integrations.generation_errors import transport_failure
+from project_paths import project_dir
 from test_creation_canvas_service import project, media, send, text_material, ver
 from test_creation_generation_service import anyio_backend, Provider, runtime, configure
 
@@ -132,9 +133,10 @@ async def test_full_hidden_reference_version_history_timeline_and_restart_loop(p
     assert reopened.snapshot(pid) == before
     cursors = [event.cursor for event in reopened.changes(pid, after=0, limit=200)['events']]
     assert cursors == list(range(1, before.eventCursor + 1))
-    assert not (store.root / 'Unified' / 'canvas.json').exists()
-    assert not (store.root / 'Unified' / 'opendirector-canvas.json').exists()
-    assert not (store.root / 'Unified' / 'tasks').exists()
+    directory = project_dir(store, pid)
+    assert not (directory / 'canvas.json').exists()
+    assert not (directory / 'opendirector-canvas.json').exists()
+    assert not (directory / 'tasks').exists()
 
 
 @pytest.mark.anyio
@@ -303,7 +305,7 @@ async def test_interrupted_remote_video_resumes_original_external_id_after_resta
     assert final.jobs[0].id == interrupted.id
     assert provider.paid == 1 and len(provider.calls) == 2
     assert final.assets[0].metadata.width == 32
-    assert not (store.root / 'Unified' / 'tasks').exists()
+    assert not (project_dir(store, pid) / 'tasks').exists()
     await second.close()
 
 
@@ -404,7 +406,7 @@ async def test_text_agent_preserves_manual_versions_and_new_handwriting_requires
     snapshot = store.snapshot(pid)
     assert current_asset(snapshot, snapshot.canvasItems[0]).id == result.asset.assetId
     assert len(snapshot.assets) == 3
-    assert (store.root / 'Unified' / original.path).read_text() == 'Original handwritten body'
+    assert (project_dir(store, pid) / original.path).read_text() == 'Original handwritten body'
     await runner.close()
 
 
