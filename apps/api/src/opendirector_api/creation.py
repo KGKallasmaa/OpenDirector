@@ -164,7 +164,8 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                             x_opendirector_allow_preview: bool = Header(default=False),
                             x_opendirector_defer_reference_checks: bool = Header(default=False),
                             x_opendirector_defer_texts: bool = Header(default=False),
-                            x_opendirector_view_client: UUID | None = Header(default=None)):
+                            x_opendirector_view_client: UUID | None = Header(default=None),
+                            x_opendirector_client_partition: str = Header(default='')):
         def open_canvas():
             session = str(x_opendirector_session)
             background = BackgroundTasks()
@@ -173,10 +174,11 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
             if x_opendirector_allow_preview:
                 snapshot, state = projects.open_canvas(
                     project_id, session, allow_preview=True, after_response=background.add_task,
-                    on_resolved=resolved.append, copy_snapshot=False)
+                    on_resolved=resolved.append, copy_snapshot=False,
+                    client_partition=x_opendirector_client_partition)
                 editing['editing'] = state
             else:
-                snapshot = projects.open(project_id, session)
+                snapshot = projects.open(project_id, session, client_partition=x_opendirector_client_partition)
             defer_checks = x_opendirector_defer_reference_checks and any(ref.active for ref in snapshot.references)
             edges = ([{'referenceId': ref.id, 'state': 'unknown'} for ref in snapshot.references if ref.active]
                      if defer_checks else canvas.reference_edges(project_id, snapshot))
@@ -219,8 +221,12 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
 
     @router.post('/projects/{project_id}/edit-session')
     def take_edit_ownership(project_id: UUID, x_opendirector_session: UUID = Header(),
-                            x_opendirector_persistent: bool = Header(default=True)):
-        state = projects.take_edit_ownership(project_id, str(x_opendirector_session), persistent=x_opendirector_persistent)
+                            x_opendirector_persistent: bool = Header(default=True),
+                            x_opendirector_client_partition: str = Header(default='')):
+        state = projects.take_edit_ownership(
+            project_id, str(x_opendirector_session), persistent=x_opendirector_persistent,
+            client_partition=x_opendirector_client_partition,
+        )
         hub.publish_edit_session(project_id)
         return state
 
@@ -442,6 +448,8 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
 
         async def events_v2():
             sub = hub.subscribe(project_id, session_id=session_str)
+            if session_str is not None:
+                await run_in_threadpool(projects.local.attach_stream, session_str, project_id)
             try:
                 cursor = initial['currentCursor']
                 edit_state = (
@@ -517,6 +525,9 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                         yield '\n'
             finally:
                 hub.unsubscribe(sub)
+                if session_str is not None:
+                    await run_in_threadpool(projects.local.detach_stream, session_str, project_id)
+                    hub.publish_edit_session(project_id)
 
         return StreamingResponse(events_v2(), media_type='application/x-ndjson', headers={'Cache-Control': 'no-store'})
 

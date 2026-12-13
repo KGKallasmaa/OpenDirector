@@ -144,9 +144,19 @@ class LocalProjects:
             db.execute("""
                 CREATE TABLE IF NOT EXISTS sessions (
                     id TEXT PRIMARY KEY, project_id TEXT NOT NULL, expires REAL NOT NULL,
-                    path TEXT NOT NULL DEFAULT ''
+                    path TEXT NOT NULL DEFAULT '',
+                    client_partition TEXT NOT NULL DEFAULT '',
+                    conn_count INTEGER NOT NULL DEFAULT 0,
+                    detached_at REAL
                 )
             """)
+            existing_cols = {row["name"] for row in db.execute("PRAGMA table_info(sessions)").fetchall()}
+            if "client_partition" not in existing_cols:
+                db.execute("ALTER TABLE sessions ADD COLUMN client_partition TEXT NOT NULL DEFAULT ''")
+            if "conn_count" not in existing_cols:
+                db.execute("ALTER TABLE sessions ADD COLUMN conn_count INTEGER NOT NULL DEFAULT 0")
+            if "detached_at" not in existing_cols:
+                db.execute("ALTER TABLE sessions ADD COLUMN detached_at REAL")
             db.execute("CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id)")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS project_fences (
@@ -155,6 +165,7 @@ class LocalProjects:
                     path TEXT NOT NULL DEFAULT ''
                 )
             """)
+        with self.lease_db_write() as db:
             db.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
 
     def _connect_db(self, *, readonly: bool = False) -> sqlite3.Connection:
@@ -246,43 +257,76 @@ class LocalProjects:
 
 
     def acquire_edit_lease(self, db: sqlite3.Connection, project: dict[str, str], session: str, *,
-                           persistent=False, allow_preview=False) -> bool:
+                           persistent=False, allow_preview=False, client_partition: str = "") -> bool:
         identifier(session)
         now = time.time()
         editor = self.editor(db, project["id"], now=now)
         if editor and editor["id"] != session:
-            if not allow_preview:
-                raise ProjectError("该项目正在其他窗口中打开，请先关闭后再试。", 409, code="project_open_elsewhere")
-            db.execute("DELETE FROM sessions WHERE id=?", (session,))
-            return False
+            can_self_heal = (
+                bool(client_partition)
+                and editor["client_partition"] == client_partition
+                and int(editor["conn_count"] or 0) == 0
+                and editor["detached_at"] is not None
+                and (now - float(editor["detached_at"])) >= 2.0
+            )
+            if can_self_heal:
+                db.execute("DELETE FROM sessions WHERE id=?", (editor["id"],))
+                editor = None
+            else:
+                if not allow_preview:
+                    raise ProjectError("该项目正在其他窗口中打开，请先关闭后再试。", 409, code="project_open_elsewhere")
+                db.execute("DELETE FROM sessions WHERE id=?", (session,))
+                return False
         if editor:
             if editor["path"] != project["path"]:
                 raise ProjectError("项目目录已在应用外改名或移动，请复制未保存内容并刷新页面。", 409)
             if editor["expires"] == float("inf"):
+                if client_partition and editor["client_partition"] != client_partition:
+                    db.execute("UPDATE sessions SET client_partition=? WHERE id=?", (client_partition, session))
                 return True
         expires = float("inf") if persistent else now + self.LEASE_SECONDS
         db.execute(
-            "INSERT INTO sessions(id,project_id,expires,path) VALUES (?,?,?,?) "
-            "ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,expires=excluded.expires,path=excluded.path",
-            (session, project["id"], expires, project["path"]),
+            "INSERT INTO sessions(id,project_id,expires,path,client_partition,conn_count,detached_at) "
+            "VALUES (?,?,?,?,?,0,NULL) "
+            "ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,expires=excluded.expires,"
+            "path=excluded.path,client_partition=CASE WHEN excluded.client_partition<>'' THEN excluded.client_partition ELSE sessions.client_partition END",
+            (session, project["id"], expires, project["path"], client_partition),
         )
         return True
 
     def editor(self, db, project_id, *, now=None):
         return db.execute(
-            "SELECT id, path, expires FROM sessions WHERE project_id=? AND id NOT LIKE ? AND expires>? LIMIT 1",
+            "SELECT id, path, expires, client_partition, conn_count, detached_at FROM sessions "
+            "WHERE project_id=? AND id NOT LIKE ? AND expires>? LIMIT 1",
             (project_id, self._AGENT_SESSION_PREFIX + "%", time.time() if now is None else now),
         ).fetchone()
+
+    def attach_stream(self, session: str, project_id) -> None:
+        with self.lease_db_write() as db:
+            db.execute(
+                "UPDATE sessions SET conn_count = conn_count + 1, detached_at = NULL WHERE id=? AND project_id=?",
+                (session, str(project_id)),
+            )
+
+    def detach_stream(self, session: str, project_id) -> None:
+        now = time.time()
+        with self.lease_db_write() as db:
+            db.execute(
+                "UPDATE sessions SET conn_count = CASE WHEN conn_count > 0 THEN conn_count - 1 ELSE 0 END, "
+                "detached_at = CASE WHEN conn_count <= 1 THEN ? ELSE detached_at END "
+                "WHERE id=? AND project_id=?",
+                (now, session, str(project_id)),
+            )
 
     def editing_state(self, db, project_id, session):
         editor = self.editor(db, project_id)
         return {'mode': 'edit' if editor and editor['id'] == session else 'preview'}
 
-    def take_edit_ownership(self, db, project, session, *, persistent=True):
+    def take_edit_ownership(self, db, project, session, *, persistent=True, client_partition: str = ""):
         editor = self.editor(db, project['id'])
         if editor and editor['id'] != session:
             db.execute("DELETE FROM sessions WHERE id=?", (editor['id'],))
-        self.acquire_edit_lease(db, project, session, persistent=persistent)
+        self.acquire_edit_lease(db, project, session, persistent=persistent, client_partition=client_partition)
         return self.editing_state(db, project['id'], session)
 
     def agent_session_key(self, session: str) -> str:

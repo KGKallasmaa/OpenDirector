@@ -137,8 +137,10 @@ export async function proxyRequest(request, host, fetcher) {
   const headers = new Headers(request.headers);
   for (const name of ['host', 'origin', 'cookie', 'authorization', 'connection', 'content-length']) headers.delete(name);
   const upload = request.method === 'PUT' && /^\/api\/creation\/projects\/[^/]+\/uploads\/[^/]+$/.test(incoming.pathname);
+  const sessionRelease = request.method === 'DELETE' && /^\/api\/creation\/sessions\/[^/]+$/.test(incoming.pathname);
   const options = {
-    method: request.method, headers, redirect: 'manual', credentials: 'omit', cache: 'no-store', signal: request.signal,
+    method: request.method, headers, redirect: 'manual', credentials: 'omit', cache: 'no-store',
+    ...(sessionRelease ? {} : { signal: request.signal }),
   };
   if (request.body) {
     if (upload) {

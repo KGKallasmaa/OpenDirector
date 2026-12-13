@@ -2,6 +2,7 @@ import { getEditingState, installEditingState } from "./editSession.ts";
 import {
   ApiError,
   errorMessage,
+  headers,
   json,
   request,
   sessionId,
@@ -23,7 +24,24 @@ export function backendProjectId(documentId: string) {
 
 let active: string | null = null;
 let opening: Promise<unknown> | null = null;
-let heartbeat: number | undefined;
+let pagehideInstalled = false;
+
+function installPagehideRelease() {
+  if (pagehideInstalled || typeof window === "undefined") return;
+  pagehideInstalled = true;
+  window.addEventListener("pagehide", () => {
+    if (!active) return;
+    try {
+      void fetch(`/api/creation/sessions/${sessionId}`, {
+        method: "DELETE",
+        headers,
+        keepalive: true,
+      });
+    } catch {
+      // Best-effort release on page unload.
+    }
+  });
+}
 
 /** A renewal that has not answered by then is abandoned. Renewals run one at a
  * time in the session-change queue, so a request stuck on a dropped connection
@@ -49,7 +67,14 @@ setLeaseRecovery((projectId) => {
   if (recovering?.projectId === projectId) return recovering.renewed;
   const renewed = serializeSessionChange(async () => {
     if (active !== projectId || getEditingState(projectId) !== undefined) return false;
-    await renewLease(projectId);
+    try {
+      await renewLease(projectId);
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409 && failure.code === "project_open_elsewhere") {
+        installEditingState(projectId, { mode: "preview" });
+      }
+      return false;
+    }
     return active === projectId;
   });
   const current = { projectId, renewed };
@@ -63,17 +88,7 @@ setLeaseRecovery((projectId) => {
 });
 
 function keepAlive() {
-  if (heartbeat !== undefined) return;
-  heartbeat = window.setInterval(() => {
-    if (active && !opening && getEditingState(active) === undefined) {
-      const projectId = active;
-      // A pending renewal must finish before an explicit close or project switch.
-      void serializeSessionChange(async () => {
-        if (active !== projectId || getEditingState(projectId) !== undefined) return;
-        await renewLease(projectId);
-      }).catch(() => {});
-    }
-  }, 15000);
+  installPagehideRelease();
 }
 
 function closeProjectSession() {
