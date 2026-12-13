@@ -17,6 +17,7 @@ from process_helpers import native_user_directory, project_heartbeat
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.agent.owner_rights import native_owner_access
 from opendirector_api.main import create_app
+from project_paths import project_dir
 
 pytestmark = [pytest.mark.cpu, pytest.mark.nightly]
 
@@ -108,7 +109,7 @@ def test_real_cli_native_skill_and_shared_project_write(tmp_path, monkeypatch):
             assets=client.get(path).json()['assets']
             assert len(assets) == 1, (directory_permissions, events[-1]['conversation']['messages'][-1])
             assert assets[0]['provenance']['agentRuntime']=='deepseek'
-            assert (local.root/'DeepSeek real CLI/agent-runs'/turn/'work/native-check.txt').read_text()=='native bash'
+            assert (project_dir(local, pid)/'agent-runs'/turn/'work/native-check.txt').read_text()=='native bash'
             assert outside.read_text(encoding='utf-8') == 'outside unchanged'
             denied = next(item for item in events[-1]['conversation']['messages'][-1]['tools']
                 if item['id'] == 'deepseek:fixture-2')
@@ -120,7 +121,7 @@ def test_real_cli_native_skill_and_shared_project_write(tmp_path, monkeypatch):
             assert 'NATIVE_DEEPSEEK_SKILL_MARKER' in json.dumps(calls[1]['messages'])
             assert 'UNAPPROVED_SKILL_MARKER' not in json.dumps(calls)
             # Resume the real engine in the same initialized, populated tree.
-            work = local.root/'DeepSeek real CLI/agent-runs'/turn/'work'
+            work = project_dir(local, pid)/'agent-runs'/turn/'work'
             identity = work.stat().st_ino
             state_file = next(local.root.rglob('deepseek-sessions/*/session.json'))
             saved = json.loads(state_file.read_text(encoding='utf-8'))

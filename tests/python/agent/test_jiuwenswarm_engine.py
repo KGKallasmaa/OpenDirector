@@ -12,6 +12,7 @@ import pytest
 from opendirector.agent import jiuwenswarm as swarm
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector_api.main import create_app
+from project_paths import project_dir
 
 pytestmark = [pytest.mark.cpu, pytest.mark.nightly]
 
@@ -96,7 +97,7 @@ def test_real_engine_shared_business_loop(tmp_path, monkeypatch):
             assert len(snapshot['assets']) == 1
             assert snapshot['assets'][0]['provenance']['agentRuntime'] == 'jiuwenswarm'
             assert snapshot['assets'][0]['provenance']['agentRunId'] == turn
-            assert (local.root / 'Real engine' / snapshot['assets'][0]['path']).read_text() == 'Real engine, local model fixture'
+            assert (project_dir(local, pid) / snapshot['assets'][0]['path']).read_text() == 'Real engine, local model fixture'
             assert len(requests) == 4
             assert requests[-1]['messages'][-1]['role'] == 'tool'
     finally:
