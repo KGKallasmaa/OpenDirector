@@ -9,6 +9,7 @@ from uuid import UUID, uuid5
 
 from filelock import Timeout
 
+from opendirector.agent.conversations import ConversationIndex
 from opendirector.agent.decision_models import (
     AnswerItemInput,
     AskUserInput,
@@ -63,7 +64,8 @@ class DecisionStore:
     for question dependency snapshots. Runtime and API imports remain here.
     """
 
-    def __init__(self, projects):
+    def __init__(self, projects, *, is_running_turn=None):
+        self.is_running_turn = is_running_turn
         self.projects = projects
 
     def _file(self, directory: Path) -> Path:
@@ -107,11 +109,12 @@ class DecisionStore:
 
     @staticmethod
     def _lazy_auto_task(directory: Path, data: dict, project_id: UUID, turn_id: UUID) -> dict | None:
-        conv_file = child(child(directory, 'agent-runs'), 'conversation.json')
-        if not conv_file.is_file():
-            return None
-        conv = read_json(conv_file)
+        index = ConversationIndex(directory, project_id)
         tid = str(turn_id)
+        cid = index.data['turnId'].get(tid)
+        if not cid:
+            return None
+        conv = index.get(cid)
         user_msg = next((m for m in conv.get('messages', []) if m.get('role') == 'user' and m.get('id') == tid), None)
         if user_msg is None:
             return None
@@ -152,11 +155,13 @@ class DecisionStore:
             None,
         )
 
-    @staticmethod
-    def _require_current_conversation(directory: Path, task: dict, project_id: UUID) -> None:
-        file = child(child(directory, 'agent-runs'), 'conversation.json')
-        current = read_json(file).get('conversationId') if file.is_file() else None
-        if task['conversationId'] != (current or str(uuid5(project_id, 'assistant'))):
+    def _require_current_conversation(self, directory: Path, task: dict, project_id: UUID, turn_id=None) -> None:
+        index = ConversationIndex(directory, project_id)
+        cid = task['conversationId']
+        if cid != index.active:
+            if (turn_id and cid in index.data['items'] and self.is_running_turn
+                    and self.is_running_turn(project_id, UUID(cid), turn_id)):
+                return
             raise ProjectError('请切回任务所属对话后再继续。', 409, code='task_conversation_changed')
 
     @staticmethod
@@ -308,7 +313,7 @@ class DecisionStore:
             task = self._find_task(data, turn_id) or self._lazy_auto_task(directory, data, project_id, turn_id)
             if task is None:
                 raise ProjectError('找不到当前对话任务上下文。', 404, code='missing_object')
-            self._require_current_conversation(directory, task, project_id)
+            self._require_current_conversation(directory, task, project_id, turn_id)
 
             existing = data['decisions'].get(request_id)
             if existing is not None:
@@ -491,7 +496,7 @@ class DecisionStore:
             task = self._find_task(data, turn_id) or self._lazy_auto_task(directory, data, project_id, turn_id)
             if task is None:
                 raise ProjectError('找不到当前对话任务上下文。', 404, code='missing_object')
-            self._require_current_conversation(directory, task, project_id)
+            self._require_current_conversation(directory, task, project_id, turn_id)
             stage = task['stage']
             plan = task.get('plan') or {}
             tid = str(turn_id)

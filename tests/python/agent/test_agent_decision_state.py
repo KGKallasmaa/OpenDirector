@@ -2088,3 +2088,22 @@ def test_prompt_blocks_include_exact_answers_versions_and_execution_evidence(pro
     assert '"confirmedPlanRevision": 1' in block
     assert operation_id in block and 'already-done' in block
     assert executing['executionContinuationId'] in block
+
+
+def test_background_authority_is_scoped_to_one_running_turn(project, task):
+    projects, pid, session = project
+    _, tid = task
+    cid = uuid5(pid, 'assistant')
+    store = DecisionStore(projects, is_running_turn=lambda p, c, t: (p, c, t) == (pid, cid, tid))
+    with store._open_store(pid) as (_, directory, _, _):
+        durable_json(directory / 'agent-runs' / 'conversation.json', {
+            'conversationId': str(uuid4()), 'messages': [],
+            'archivedConversations': [{'conversationId': str(cid), 'messages': []}]})
+    assert store.save_plan(pid, tid, UpdatePlanInput(summary='Background'))['task']['planRevision'] == 1
+    with pytest.raises(ProjectError) as denied:
+        store.adjust_plan(pid, session, tid, PlanAdjustInput(planRevision=1))
+    assert denied.value.code == 'task_conversation_changed'
+    store.is_running_turn = lambda *_: False
+    with pytest.raises(ProjectError) as stopped:
+        store.save_plan(pid, tid, UpdatePlanInput(summary='Stale'))
+    assert stopped.value.code == 'task_conversation_changed'

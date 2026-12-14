@@ -8,10 +8,10 @@ from uuid import uuid4, uuid5
 from fastapi.testclient import TestClient
 import pytest
 
-import opendirector_api.agent as agent_module
 from opendirector.agent.decisions import (
     AnswerItemInput, AskUserInput, DecisionAnswerSubmit, DecisionStore, PlanAdjustInput, UpdatePlanInput,
 )
+from opendirector.agent import conversations as disk_store
 from opendirector.application.creation.creation_history import CreationHistory
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.projects import ProjectError
@@ -191,18 +191,18 @@ def test_editor_close_before_draft_write_rejects_stale_draft(project_env, monkey
     conversations = Conversations(projects)
     conversations.update(pid, session, draft=Draft(draft='Before close'))
 
-    orig_read_json = agent_module.read_json
+    orig_read_json = disk_store.read_json
     released = False
 
     def release_on_read(path):
         nonlocal released
         data = orig_read_json(path)
-        if not released and path.name == 'conversation.json':
+        if not released and path.parent.name == 'conversations':
             released = True
             projects.local.release(session)
         return data
 
-    monkeypatch.setattr(agent_module, 'read_json', release_on_read)
+    monkeypatch.setattr(disk_store, 'read_json', release_on_read)
 
     with pytest.raises(ProjectError) as exc:
         conversations.update(pid, session, draft=Draft(draft='Stale after close'))
@@ -220,7 +220,7 @@ def test_editor_close_waits_for_inflight_draft_write_to_finish(project_env, monk
     replace = local_projects._replace_json
 
     def pause_replace(temporary, path):
-        if path.name == 'conversation.json':
+        if path.parent.name == 'conversations' and path.name != 'index.json':
             writing.set()
             assert finish_write.wait(10)
         replace(temporary, path)
@@ -340,7 +340,7 @@ def test_close_during_staging_discards_temporary_file(project_env, pending_answe
     conversations = Conversations(projects)
     conversations.update(pid, session, draft=Draft(draft='Before close'))
     folder = conversations.path(pid) / 'agent-runs'
-    before = {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+    before = {p.relative_to(folder): p.read_bytes() for p in folder.rglob('*') if p.is_file()}
     sync = os.fsync
     staged, resume = threading.Event(), threading.Event()
 
@@ -364,7 +364,7 @@ def test_close_during_staging_discards_temporary_file(project_env, pending_answe
         with pytest.raises(ProjectError) as exc:
             save.result(timeout=5)
         assert exc.value.code == 'session_expired'
-    assert {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()} == before
+    assert {p.relative_to(folder): p.read_bytes() for p in folder.rglob('*') if p.is_file()} == before
 
 
 def test_plan_adjustment_rechecks_lease_after_evaluation(project_env, monkeypatch):

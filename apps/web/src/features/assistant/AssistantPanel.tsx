@@ -137,6 +137,8 @@ export function AssistantPanel({
   const t = useT();
   const chat = useAssistantChat(documentId, catalog, onTurnEnd, t, open, readOnly);
   const { value } = chat;
+  const browsing = chat.browsingWhileRunning;
+  const displayed = chat.browsingConversation ?? value;
   const { results, timelines, snapshot } = useAssistantResults(documentId, open && !collapsible, value.messages);
   const [headingCatalogs, setHeadingCatalogs] = useState<RuntimeCatalogs>({});
   const unusable = chat.runtimes.filter((item) => UNUSABLE_RUNTIME.has(item.status)).map((item) => item.id);
@@ -216,11 +218,12 @@ export function AssistantPanel({
     value.thinking, value.builtinModelThinking, onAgentModel]);
   const locked =
     readOnly ||
+    browsing ||
     !chat.loaded ||
     chat.adding ||
     checkingReferences ||
     (chat.sending && !chat.started);
-  const latestReply = value.messages.at(-1);
+  const latestReply = displayed.messages.at(-1);
   const showSuggestions = open && !locked && !chat.changing && !chat.sending &&
     chat.canSend && !pending && latestReply?.status === "complete";
   const latest = useRef({ value, selectedNodes, open, showSuggestions, lockedIds });
@@ -248,7 +251,8 @@ export function AssistantPanel({
           ? t("assistant.sessions.disabled.adding")
           : "";
   const changeConversation = async (id?: string, create = false) => {
-    if (sessionDisabledReason) return false;
+    if (create ? sessionDisabledReason : sessionActionDisabledReason)
+      return false;
     confirming.current?.abort();
     pendingReferences.cancel();
     const changed = await chat.changeConversation(id, create);
@@ -513,7 +517,7 @@ export function AssistantPanel({
         if (event.dataTransfer.types.includes("Files")) {
           event.preventDefault();
           event.stopPropagation();
-          if (!readOnly) setDragOver(true);
+          if (!readOnly && !browsing) setDragOver(true);
         }
       }}
       onDragLeave={(event) => {
@@ -525,18 +529,19 @@ export function AssistantPanel({
           event.preventDefault();
           event.stopPropagation();
           setDragOver(false);
-          void upload([...event.dataTransfer.files]);
+          if (!browsing) void upload([...event.dataTransfer.files]);
         }
       }}
     >
       {open && mediaPreview && hoveredAsset && <AttachmentHover key={hoveredAsset.id} projectId={documentId} asset={resolveAsset(hoveredAsset)} anchor={mediaPreview.anchor} />}
       <AssistantConversations
         key={`${documentId}:${open}`}
-        activeId={value.conversationId}
-        messageCount={value.messages.length}
-        hasDraft={Boolean(value.draft.trim() || value.assets.length || value.skills?.length)}
+        activeId={displayed.conversationId}
+        messageCount={displayed.messages.length}
+        hasDraft={Boolean(displayed.draft.trim() || displayed.assets.length || displayed.skills?.length)}
         projectTitle={documentTitle}
         items={chat.threads}
+        runningIds={chat.runningIds}
         loading={chat.threadsLoading}
         error={chat.threadsError}
         disabledReason={sessionDisabledReason}
@@ -566,7 +571,18 @@ export function AssistantPanel({
             el.scrollHeight - el.scrollTop - el.clientHeight < 80;
         }}
       >
-        {!value.messages.length && (
+        {browsing && (
+          <div role="status" className="cw-assistant-preview">
+            <span>{t("assistant.sessions.browsingWhileRunning")}</span>
+            <button type="button" onClick={chat.returnToRunningConversation}>
+              {t("assistant.sessions.backToRunning")}
+            </button>
+            <button type="button" disabled={chat.changing || readOnly} onClick={() => void chat.editPreview()}>
+              {t("assistant.sessions.editPreview")}
+            </button>
+          </div>
+        )}
+        {!displayed.messages.length && (
           <div className="cw-assistant-welcome">
             <div className="cw-assistant-avatar">
               <img src={openDirectorLogo} alt="" />
@@ -579,18 +595,19 @@ export function AssistantPanel({
             </p>
           </div>
         )}
-        {value.messages.map((message, index) => {
-          const previous = value.messages[index - 1];
-          const next = value.messages[index + 1];
+        {displayed.messages.map((message, index) => {
+          const previous = displayed.messages[index - 1];
+          const next = displayed.messages[index + 1];
           const editable = message.role === "user" &&
             next?.role === "assistant" &&
             (next.status === "stopped" || next.status === "interrupted") &&
-            index === value.messages.length - 2 &&
-            !chat.sending;
+            index === displayed.messages.length - 2 &&
+            !chat.sending &&
+            !browsing;
           const trace = message.role === "assistant" && message !== latestReply && message.status !== "streaming" &&
             previous?.role === "user" && new URLSearchParams({
               traceProject: documentId,
-              ...(value.conversationId ? { conversation: value.conversationId } : {}),
+              ...(displayed.conversationId ? { conversation: displayed.conversationId } : {}),
               turn: previous.id,
               runtime: message.runtime ?? "default",
               ...(message.traceEngine ? { traceEngine: message.traceEngine } : {}),
@@ -616,7 +633,7 @@ export function AssistantPanel({
               {message.role === "assistant" ? (
                 <AssistantReply
                   message={message}
-                  thinking={chat.thinkingNow}
+                  thinking={!browsing && chat.thinkingNow}
                   t={t}
                   onSuggestion={showSuggestions && message === latestReply ? (text) => {
                     if (!latest.current.showSuggestions || latest.current.value !== value) return;
@@ -661,7 +678,7 @@ export function AssistantPanel({
               ) : (
                 (masked ? maskSecrets(message.text) : message.text) ||
                 (message.status === "streaming"
-                  ? chat.thinkingNow
+                  ? !browsing && chat.thinkingNow
                     ? t("assistant.activity.thinking")
                     : t("assistant.activity.replying")
                   : assistantFailureText(message, t) || t("assistant.reply.empty"))
@@ -749,7 +766,7 @@ export function AssistantPanel({
         );
         })}
       </div>
-      <div className={`cw-assistant-composer-area${chat.editing ? " is-editing" : ""}`}>
+      {!browsing && <div className={`cw-assistant-composer-area${chat.editing ? " is-editing" : ""}`}>
         {chat.editing && (
           <div className="cw-assistant-editing" role="status">
             <span>{t("assistant.panel.editingNotice")}</span>
@@ -1081,7 +1098,7 @@ export function AssistantPanel({
             </a>
           )}
         </div>
-      </div>
+      </div>}
       {collapsible && !layout.mobile && !layout.floating && (
         <div
           className="cw-assistant-resizer"

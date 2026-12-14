@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from capabilities import requires_posix
 
 from opendirector.agent.context import RunContext
-from opendirector.agent.gateway import ToolGateway, ToolResult
+from opendirector.agent.gateway import ToolGateway, ToolResult, _AsyncRWLock
 from opendirector.agent.tools import AgentTools
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.projects import ProjectError
@@ -2472,4 +2472,59 @@ async def test_motion_render_keeps_publication_with_occupied_path_bound(gateway,
     assert conflict.value['code'] == 'command_conflict'
     assert output.read_bytes() == b'original'
     motion_renderer.start_job.assert_not_called()
+    await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_writer_barrier_cancellation_releases_waiting_readers():
+    lock = _AsyncRWLock()
+    order = []
+
+    async def enter(context, name):
+        async with context:
+            order.append(name)
+
+    async with lock.read_lock():
+        writer = asyncio.create_task(enter(lock.write_lock(), 'write'))
+        await asyncio.sleep(0)
+        reader = asyncio.create_task(enter(lock.read_lock(), 'read'))
+        await asyncio.sleep(0)
+        assert order == []
+        writer.cancel()
+        await asyncio.gather(writer, return_exceptions=True)
+        await asyncio.wait_for(reader, 1)
+        assert order == ['read']
+    async with lock.write_lock():
+        reader = asyncio.create_task(enter(lock.read_lock(), 'after'))
+        await asyncio.sleep(0)
+        assert order == ['read']
+    await reader
+    assert order == ['read', 'after']
+
+
+@pytest.mark.anyio
+async def test_tool_keys_overlap_but_global_write_waits_for_both(gateway, monkeypatch):
+    entered = asyncio.Queue()
+    release = asyncio.Event()
+
+    async def execute(*args, **kwargs):
+        await entered.put(args[3])
+        await release.wait()
+        return {'status': 'accepted'}
+
+    def update(key, target):
+        return asyncio.create_task(gateway.call(key, 'execute_command', {
+            'type': 'canvas.update', 'payload': {'itemId': target}}))
+
+    monkeypatch.setattr(gateway.business, 'execute', execute)
+    first, second = update('a', 'one'), update('b', 'two')
+    assert {await asyncio.wait_for(entered.get(), 2) for _ in range(2)} == {'a', 'b'}
+    duplicate = update('c', 'one')
+    await asyncio.sleep(0.02)
+    barrier = asyncio.create_task(gateway.call('d', 'execute_command', {'type': 'project.rename', 'payload': {}}))
+    await asyncio.sleep(0.02)
+    assert entered.empty()
+    release.set()
+    await asyncio.gather(first, second, duplicate, barrier)
+    assert [entered.get_nowait(), entered.get_nowait()] == ['c', 'd']
     await gateway.close()

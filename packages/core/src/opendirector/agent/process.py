@@ -20,7 +20,7 @@ def _signal_tree(process: asyncio.subprocess.Process, *, force: bool) -> None:
         if force:
             command.append('/F')
         with suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(command, capture_output=True, check=False, timeout=5)
+            subprocess.run(command, capture_output=True, check=False, timeout=0.25)
         return
     os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
 
@@ -30,15 +30,15 @@ async def terminate(process: asyncio.subprocess.Process, *, group: bool = False)
         return
     with suppress(ProcessLookupError):
         if group:
-            _signal_tree(process, force=False)
+            await asyncio.to_thread(_signal_tree, process, force=False)
         else:
             process.terminate()
     try:
-        await asyncio.wait_for(process.wait(), 5)
+        await asyncio.wait_for(process.wait(), 0.35)
     except TimeoutError:
         with suppress(ProcessLookupError):
             if group:
-                _signal_tree(process, force=True)
+                await asyncio.to_thread(_signal_tree, process, force=True)
             else:
                 process.kill()
         await process.wait()

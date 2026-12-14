@@ -298,6 +298,31 @@ def text_events(runtime: str, raw: dict) -> list[dict]:
     return []
 
 
+class _RunQueue(asyncio.Queue):
+    def __init__(self, maxsize):
+        super().__init__(maxsize)
+        self.closed = False
+        self.space = asyncio.Event()
+
+    async def put(self, item):
+        while not self.closed and self.full():
+            self.space.clear()
+            await self.space.wait()
+        if not self.closed:
+            self.put_nowait(item)
+
+    def get_nowait(self):
+        item = super().get_nowait()
+        self.space.set()
+        return item
+
+    def close(self):
+        self.closed = True
+        while not self.empty():
+            self.get_nowait()
+        self.space.set()
+
+
 class NativeRuntime:
     def __init__(self, provider=None):
         self.transport = provider.transport if isinstance(provider, ChatCompletions) else None
@@ -327,7 +352,7 @@ class NativeRuntime:
             # Retain the validated workspace while rebuilding a missing native
             # conversation from the full authoritative history.
             session_id = None
-        queue = asyncio.Queue(maxsize=128)
+        queue = _RunQueue(maxsize=128)
         pending = set()
         token = secrets.token_urlsafe(32)
         process = pump = stderr_task = None
@@ -553,6 +578,7 @@ class NativeRuntime:
                         pi.finish(pi_state)
             finally:
                 try:
+                    queue.close()
                     await gateway.close()
                     if server:
                         server.close()
@@ -566,19 +592,13 @@ class NativeRuntime:
                         await asyncio.gather(*model.active, return_exceptions=True)
                         model.close()
                     if runtime == 'deepseek' and pump and not pump.done():
-                        while not queue.empty():
-                            queue.get_nowait()
                         pump.cancel()
                         await asyncio.gather(pump, return_exceptions=True)
                     if process is not None:
                         await terminate(process, group=True)
-                    while not queue.empty():
-                        queue.get_nowait()
                     if pump:
                         pump.cancel()
                         await asyncio.gather(pump, return_exceptions=True)
-                    while not queue.empty():
-                        queue.get_nowait()
                     if stderr_task:
                         stderr_task.cancel()
                         await asyncio.gather(stderr_task, return_exceptions=True)

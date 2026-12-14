@@ -13,6 +13,7 @@ import os
 import queue
 import re
 import select
+import signal
 import shutil
 import socket
 import struct
@@ -1018,9 +1019,25 @@ def build_web_motion_render_html(
 _WS_URL_RE = re.compile(r"DevTools listening on (ws://[^\s]+)")
 
 
+def _kill_tree(proc):
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=0.3)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError, AttributeError):
+        pass
+    if proc.poll() is None:
+        proc.kill()
+
+
 class _LoopbackWebSocket:
 
-    def __init__(self, ws_url: str, timeout: float = 30.0) -> None:
+    def __init__(self, ws_url: str, timeout: float = 30.0, check=None) -> None:
+        self._check = check
+        self._timeout = timeout
         parsed = urllib.parse.urlparse(ws_url)
         host = parsed.hostname or "127.0.0.1"
         port = parsed.port or 80
@@ -1043,7 +1060,7 @@ class _LoopbackWebSocket:
 
         buf = bytearray()
         while b"\r\n\r\n" not in buf:
-            chunk = sock.recv(4096)
+            chunk = self._receive(sock, 4096)
             if not chunk:
                 sock.close()
                 raise RuntimeError("Chrome CDP WebSocket handshake closed")
@@ -1066,9 +1083,19 @@ class _LoopbackWebSocket:
         self._sock = sock
         self._buf = leftover
 
+    def _receive(self, sock, count):
+        deadline = time.monotonic() + self._timeout
+        while True:
+            if self._check:
+                self._check()
+            if select.select([sock], [], [], 0.05)[0]:
+                return sock.recv(count)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Chrome CDP WebSocket timeout")
+
     def _read_exact(self, n: int) -> bytes:
         while len(self._buf) < n:
-            chunk = self._sock.recv(max(65536, n - len(self._buf)))
+            chunk = self._receive(self._sock, max(65536, n - len(self._buf)))
             if not chunk:
                 raise RuntimeError("Chrome CDP WebSocket closed unexpectedly")
             self._buf.extend(chunk)
@@ -1128,6 +1155,10 @@ class _LoopbackWebSocket:
                 return b"".join(chunks).decode("utf-8")
 
     def close(self) -> None:
+        try:
+            self._sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         try:
             self._sock.close()
         except Exception:
@@ -1223,6 +1254,7 @@ class _ChromePipeSession:
         )
         self.proc = subprocess.Popen(
             chrome_args,
+            start_new_session=os.name != "nt",
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -1252,7 +1284,7 @@ class _ChromePipeSession:
             raise RuntimeError(f"Headless Chrome did not emit DevTools URL ({tail})")
 
         self._check_cancelled()
-        self._ws = _LoopbackWebSocket(self._ws_url, timeout=30.0)
+        self._ws = _LoopbackWebSocket(self._ws_url, timeout=30.0, check=self._check_cancelled)
 
         targets = self.send("Target.getTargets")
         page = next((t for t in targets.get("targetInfos", []) if t.get("type") == "page"), None)
@@ -1451,8 +1483,8 @@ class _ChromePipeSession:
             ws.close()
         try:
             if proc is not None and proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=3)
+                _kill_tree(proc)
+                proc.wait(timeout=0.2)
         except Exception:
             pass
         shutil.rmtree(self.user_data_dir, ignore_errors=True)
@@ -1905,6 +1937,7 @@ class MotionWebRenderManager:
 
                 ffmpeg_proc = subprocess.Popen(
                     cmd,
+                    start_new_session=os.name != "nt",
                     stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
@@ -2065,7 +2098,7 @@ class MotionWebRenderManager:
                         pass
                     try:
                         if ffmpeg_proc.poll() is None:
-                            ffmpeg_proc.kill()
+                            _kill_tree(ffmpeg_proc)
                             ffmpeg_proc.wait(timeout=3)
                     except Exception:
                         pass
@@ -2129,13 +2162,13 @@ class MotionWebRenderManager:
         if ffmpeg_to_kill is not None:
             try:
                 if ffmpeg_to_kill.poll() is None:
-                    ffmpeg_to_kill.kill()
+                    _kill_tree(ffmpeg_to_kill)
             except Exception:
                 pass
         if chrome_to_close is not None:
             chrome_to_close.close()
         if done_event is not None:
-            done_event.wait(timeout=3.0)
+            done_event.wait(timeout=0.25)
         with self._lock:
             job = self._jobs.get(job_id)
             if job and job["status"] == "running":

@@ -126,7 +126,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
             await pipelines.start()
             yield
         finally:
-            agents = [entry.task for entry in list(active_agents.values()) if entry.task is not None]
+            agents = [entry.task for runs in list(active_agents.values()) for entry in list(runs.values()) if entry.task is not None]
             for agent in agents:
                 agent.cancel()
             await asyncio.gather(*agents, return_exceptions=True)
@@ -154,7 +154,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     app.include_router(creation_routes(creation_projects, creation_generation,
         PromptOptimization(creation_projects, model_configs, chat_provider or ChatCompletions(),
             cli_rewrite=_cli_prompt_rewrite), event_hub=event_hub))
-    app.include_router(agent_routes(creation_projects, creation_generation, model_configs, chat_provider, active=active_agents))
+    app.include_router(agent_routes(creation_projects, creation_generation, model_configs, chat_provider, active=active_agents, event_hub=event_hub))
     app.include_router(motion_routes(motion_generation, projects=creation_projects))
     app.include_router(library_routes(creation_projects))
     app.include_router(voice_routes(creation_generation.voices))
@@ -162,7 +162,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     app.include_router(local_model_routes(local_models, engines, moss))
     app.include_router(example_routes)
     app.state.desktop_activity = lambda: dict(
-        agents=len(active_agents), generations=sum(not job.future.done() for job in creation_generation.jobs.values()),
+        agents=sum(map(len, active_agents.values())), generations=sum(not job.future.done() for job in creation_generation.jobs.values()),
         tools=sum(not job.done() for job in creation_tools.jobs.values()) + motion_web_render_manager.active_job_count() + len(local_models.tasks) + int(comfy.installing) + int(moss.installing))
     app.state.local_engines = engines
     app.state.local_models = local_models

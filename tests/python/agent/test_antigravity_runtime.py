@@ -422,6 +422,11 @@ def test_opendirector_step_seen_by_the_bridge_is_not_shown_twice():
     antigravity.note_bridge({'type': 'tool', 'id': 'cli:2', 'status': 'running'}, state)
     assert native(2, 'DONE', output='Command exited with code 0.') == []
     assert state['bridge'] == 2
+    assert native(9, 'ACTIVE', callId='nine') == []
+    assert native(10, 'ACTIVE', callId='ten') == []
+    antigravity.note_bridge({'type': 'tool', 'id': 'cli:ten', 'status': 'running'}, state)
+    assert native(10, 'DONE') == []
+    assert native(9, 'DONE', output='Command exited with code 2.')[0]['status'] == 'failed'
     assert native(3, 'ACTIVE') == []
     assert [row['status'] for row in native(3, 'DONE', output='Command exited with code 2.')] == ['failed']
     assert native(4, 'ACTIVE') == []

@@ -433,7 +433,7 @@ class AgentTools:
     async def execute(self, project_id: UUID, turn_id: UUID, session: str, call_id: str,
                       name: str, arguments: dict, roots: list[Path], config: dict | None, native_runtime: str | None = None,
                       execution_directory: Path | None = None, *, runtime_model=None, thinking='auto',
-                      motion_inspect_session=None) -> JsonValue:
+                      motion_inspect_session=None, stop_event=None) -> JsonValue:
         if name in {'audio_transcribe', 'video_compress', 'video_matting', 'video_depth_capture', 'video_mask_composite',
                     'video_structure_reference', 'video_blockout', *TASK_TOOLS}:
             try:
@@ -694,6 +694,7 @@ class AgentTools:
                 inspect_res = await asyncio.to_thread(
                     inspect_web_motion_frames,
                     chrome_session=motion_inspect_session,
+                    cancel_event=stop_event,
                     web=web_dump,
                     width=int(doc.data.width),
                     height=int(doc.data.height),
@@ -851,14 +852,19 @@ class AgentTools:
             deadline = _time.monotonic() + timeout_sec
             status = started
             while status.get('status') not in {'done', 'failed', 'cancelled'}:
+                if stop_event is not None and stop_event.is_set():
+                    await asyncio.to_thread(motion_web_render_manager.cancel_job, job_id)
+                    raise asyncio.CancelledError()
                 if _time.monotonic() >= deadline:
                     await asyncio.to_thread(motion_web_render_manager.cancel_job, job_id)
                     raise ProjectError('动效导出等待超时。', 504, code='motion_render_failed')
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(0.05)
                 status = motion_web_render_manager.get_status(job_id)
             if status.get('status') != 'done':
                 err_code = str(status.get('errorCode') or ('motion_render_cancelled' if status.get('status') == 'cancelled' else 'motion_render_failed'))
                 raise ProjectError(str(status.get('error') or 'Web 动效导出失败。'), 500, code=err_code)
+            if stop_event is not None and stop_event.is_set():
+                raise asyncio.CancelledError()
             out_src = motion_web_render_manager.get_video_path(job_id, expected_project_id=str(project_id))
             if work is not None and target_arg is not None:
                 def _write_exec_mp4() -> None:
@@ -872,6 +878,7 @@ class AgentTools:
                         project_id,
                         item_id=publish_item_id,
                         editor_id=doc.id,
+                        expected_editor_revision=doc.revision,
                         mp4_path=out_src,
                         command_id=command_id,
                         title=title,

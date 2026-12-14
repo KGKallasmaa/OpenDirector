@@ -1,4 +1,5 @@
 import asyncio
+from opendirector.agent import conversations as disk_store
 from concurrent.futures import ThreadPoolExecutor
 import json
 import threading
@@ -18,6 +19,11 @@ from opendirector_api import agent
 
 pytestmark = pytest.mark.cpu
 runtime_stream = agent.AgentRuntimes.stream
+
+
+def conversation_file(tmp_path):
+    file = next(tmp_path.rglob('agent-runs/conversations/index.json'))
+    return file.parent / (json.loads(file.read_text(encoding='utf-8'))['activeId'] + '.json')
 
 
 def frames(response):
@@ -75,7 +81,7 @@ def test_a_replaced_reply_streams_and_persists_the_final_text(assistant, monkeyp
     saved = events[-1]['conversation']['messages'][-1]
     assert (saved['text'], saved['status']) == ('Final reply', 'complete')
     assert client.get(path).json()['messages'][-1]['text'] == 'Final reply'
-    disk = next(tmp_path.glob('**/agent-runs/conversation.json'))
+    disk = conversation_file(tmp_path)
     assert json.loads(disk.read_text(encoding='utf-8'))['messages'][-1]['text'] == 'Final reply'
 
 
@@ -115,24 +121,24 @@ def test_http_session_close_serializes_with_draft_save(assistant, monkeypatch):
     session = client.headers['X-OpenDirector-Session']
     saved = client.put(path + '/draft', json={'draft': 'Before close'}).json()
 
-    orig_read_json = agent.read_json
+    orig_read_json = disk_store.read_json
     released = False
 
     def close_on_read(file):
         nonlocal released
         data = orig_read_json(file)
-        if not released and file.name == 'conversation.json':
+        if not released and file.parent.name == 'conversations':
             released = True
             assert client.delete('/api/creation/sessions/' + session).status_code == 200
         return data
 
-    monkeypatch.setattr(agent, 'read_json', close_on_read)
+    monkeypatch.setattr(disk_store, 'read_json', close_on_read)
     rejected = client.put(path + '/draft', json={'draft': 'Stale after close'})
     assert released is True
     assert rejected.status_code == 409
     assert client.get(path).json() == saved
 
-    monkeypatch.setattr(agent, 'read_json', orig_read_json)
+    monkeypatch.setattr(disk_store, 'read_json', orig_read_json)
     project = path.removesuffix('/assistant')
     assert client.post(project + '/open').status_code == 200
 
@@ -140,7 +146,7 @@ def test_http_session_close_serializes_with_draft_save(assistant, monkeypatch):
     replace = local_projects._replace_json
 
     def pause_replace(temporary, path):
-        if path.name == 'conversation.json':
+        if path.parent.name == 'conversations' and path.name != 'index.json':
             writing.set()
             assert finish_write.wait(10)
         replace(temporary, path)
@@ -395,7 +401,7 @@ def test_citation_metadata_streams_and_persists_without_changing_raw_text_or_off
     assert saved['text'] == prefix + suffix + '\nDone'
     assert saved['tools'][0]['textOffset'] == len(prefix + suffix)
     assert client.get(path).json()['messages'][-1] == saved
-    disk = next(tmp_path.glob('**/agent-runs/conversation.json'))
+    disk = conversation_file(tmp_path)
     assert json.loads(disk.read_text(encoding='utf-8'))['messages'][-1] == saved
     # Archiving and restoring the conversation retains metadata too.
     assert client.post(path + '/conversations', json={'id': str(uuid4())}).status_code == 200
@@ -617,7 +623,7 @@ def test_saved_citations_load_trace_sources_on_read_without_rewriting_conversati
     client, path, _ = assistant
     cid = client.get(path).json()['conversationId']
     frames(send(client, path, cid, 'Search'))
-    disk = next(tmp_path.glob('**/agent-runs/conversation.json'))
+    disk = conversation_file(tmp_path)
     value = json.loads(disk.read_text(encoding='utf-8'))
     turn = value['messages'][0]['id']
     reply = value['messages'][-1]
@@ -628,7 +634,7 @@ def test_saved_citations_load_trace_sources_on_read_without_rewriting_conversati
     trace = {'native': {'type': 'item.completed', 'item': {'type': 'mcp_tool_call',
         'tool': 'search_service.web_run', 'status': 'completed', 'result': {
             '_meta': {'raw_messages': [{'content': {'ref_id': source['id'], 'url': source['url'], 'title': source['title']}}]}}}}}
-    (disk.parent / f'{turn}.codex.jsonl').write_text(json.dumps(trace), encoding='utf-8')
+    (disk.parent.parent / f'{turn}.codex.jsonl').write_text(json.dumps(trace), encoding='utf-8')
     original = disk.read_bytes()
     loaded = client.get(path).json()['messages'][-1]
     assert loaded['sources'] == [source] and loaded['text'] == reply['text']
@@ -703,24 +709,41 @@ def test_history_identifies_unsent_drafts_and_replays_creation_without_duplicate
     assert restored['draft'] == '海边短片草稿\n第二行'
 
 
-def test_running_turn_blocks_switch_and_new_thread(assistant, monkeypatch):
+def test_concurrent_turns_are_scoped_to_their_conversation(assistant, monkeypatch):
     client, path, _ = assistant
-    started, release = threading.Event(), threading.Event()
-    async def stream(self, run):
-        started.set()
-        await asyncio.to_thread(release.wait, 10)
-        yield {'type': 'delta', 'text': '完成'}
-    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    started, second, release = threading.Event(), threading.Event(), threading.Event()
     old_id = client.get(path).json()['conversationId']
+    new_id = str(uuid4())
+
+    async def stream(self, run):
+        (started if str(run.conversation_id) == old_id else second).set()
+        await asyncio.to_thread(release.wait, 10)
+        yield {'type': 'delta', 'text': str(run.conversation_id)}
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
     with ThreadPoolExecutor() as pool:
-        pending = pool.submit(send, client, path, old_id, '等待')
+        pending = pool.submit(send, client, path, old_id, 'first')
         try:
             assert started.wait(5)
-            assert client.post(path + '/conversations', json={'id': str(uuid4())}).status_code == 409
-            assert client.post(path + f'/conversations/{old_id}/activate').status_code == 409
+            assert client.post(path + '/conversations', json={'id': new_id}).status_code == 200
+            other = pool.submit(send, client, path, new_id, 'second')
+            assert second.wait(5)
+            active = client.app.state.event_hub.snapshot_assistant_runs(path.split('/')[-2])['active']
+            assert {item['conversationId'] for item in active} == {old_id, new_id}
+            first = client.get(path + f'/conversations/{old_id}').json()
+            turn = first['activeTurnId']
+            assert client.get(path).json()['activeTurnId'] != turn
+            assert client.post(path + f'/turns/{turn}/stop?conversationId={new_id}').status_code == 404
+            assert client.get(path + f'/turns/{turn}/events?conversationId={new_id}').status_code == 404
+            assert client.put(path + '/draft', json={'conversationId': new_id, 'draft': 'keep'}).status_code == 200
         finally:
             release.set()
-        assert frames(pending.result())[-1]['error'] is None
+        for future, cid in [(pending, old_id), (other, new_id)]:
+            result = frames(future.result())[-1]
+            assert result['error'] is None
+            assert result['conversation']['messages'][-1]['text'] == cid
+    assert client.get(path).json()['draft'] == 'keep'
+    assert client.get(path + f'/conversations/{old_id}').json()['draft'] == ''
 
 
 def test_inline_skill_position_survives_conversation_switch(assistant):
@@ -788,8 +811,11 @@ def test_stop_releases_project_after_saving_partial_reply(assistant, monkeypatch
         pending = pool.submit(client.post, path + '/turns', json={
             'id': turn_id, 'runtime': 'default', 'text': '等待'})
         assert started.wait(5)
-        assert client.post(path + f'/turns/{turn_id}/stop').status_code == 200
+        before = time.monotonic()
+        stopped = client.post(path + f'/turns/{turn_id}/stop')
+        assert stopped.status_code == 200 and not stopped.json()['pending']
         assert pending.result(timeout=5).status_code == 200
+        assert time.monotonic() - before < 1
     saved = client.get(path).json()['messages'][-1]
     assert saved['status'] == 'stopped'
     assert saved['text'] == '保留部分回复'
@@ -830,7 +856,9 @@ def test_sse_disconnect_keeps_the_run_and_a_new_stream_resumes_it(assistant, mon
     current = client.get(path).json()
     assert current['activeTurnId'] == turn_id
     assert current['messages'][-1]['status'] == 'streaming'
-    assert client.post(path + '/conversations', json={'id': str(uuid4())}).status_code == 409
+    assert client.post(path + '/conversations', json={'id': str(uuid4())}).status_code == 200
+    assert 'activeTurnId' not in client.get(path).json()
+    assert client.post(path + f"/conversations/{current['conversationId']}/activate").json()['activeTurnId'] == turn_id
     with ThreadPoolExecutor() as pool:
         pending = pool.submit(client.get, path + f'/turns/{turn_id}/events')
         try:
@@ -938,7 +966,7 @@ def test_a_turn_writes_its_timing_beside_its_runtime_state(assistant, monkeypatc
     # Measurement stays out of the turn the user and the next run read back.
     saved = client.get(path).json()['messages'][-1]
     assert 'timing' not in json.dumps(saved['tools'])
-    assert json.loads(next(tmp_path.glob('**/agent-runs/conversation.json')).read_text(encoding='utf-8'))['messages'][-1] == saved
+    assert json.loads(conversation_file(tmp_path).read_text(encoding='utf-8'))['messages'][-1] == saved
 
 
 @pytest.mark.parametrize('browser_state', ['closed', 'expired', 'edited'])
@@ -1562,11 +1590,11 @@ def test_deleting_a_conversation_keeps_its_traces_and_project_assets(assistant, 
     asset_id = imported.json()['changed'][0]['id']
     cid = client.get(path).json()['conversationId']
     frames(send(client, path, cid, '留证据'))
-    disk = next(tmp_path.glob('**/agent-runs/conversation.json'))
+    disk = conversation_file(tmp_path)
     turn = json.loads(disk.read_text(encoding='utf-8'))['messages'][0]['id']
-    trace = disk.parent / f'{turn}.codex.jsonl'
+    trace = disk.parent.parent / f'{turn}.codex.jsonl'
     trace.write_text(json.dumps({'native': {'type': 'item.completed'}}), encoding='utf-8')
-    harness = disk.parent / 'codex-sessions' / cid
+    harness = disk.parent.parent / 'codex-sessions' / cid
     harness.mkdir(parents=True)
     (harness / 'session.json').write_text('{}', encoding='utf-8')
 
@@ -1588,8 +1616,8 @@ def test_a_busy_harness_directory_is_reported_and_retried(assistant, tmp_path, m
     cid = client.get(path).json()['conversationId']
     assert client.put(path + '/draft', json={'conversationId': cid,
         'draft': '留下清理失败'}).status_code == 200
-    disk = next(tmp_path.glob('**/agent-runs/conversation.json'))
-    harness = disk.parent / 'codex-sessions' / cid
+    disk = conversation_file(tmp_path)
+    harness = disk.parent.parent / 'codex-sessions' / cid
     harness.mkdir(parents=True)
     (harness / 'session.json').write_text('{}', encoding='utf-8')
     real = shutil.rmtree
@@ -1687,7 +1715,7 @@ def test_a_message_sent_while_the_delete_waits_after_the_chain_retired_is_refuse
         started.set()
         await asyncio.Event().wait()
 
-    def held_cancel_queued(self, project_id, session=None):
+    def held_cancel_queued(self, project_id, session=None, conversation_id=None):
         waiting.set()
         assert release.wait(5)
         return []
@@ -1713,3 +1741,43 @@ def test_a_message_sent_while_the_delete_waits_after_the_chain_retired_is_refuse
     assert deleted.status_code == 200, deleted.text
     assert cid not in {item['id'] for item in deleted.json()['items']}
     assert client.get(path).json()['messages'] == []
+
+
+def test_split_index_retains_v1_and_recovers_interrupted_write_and_deletion(tmp_path, monkeypatch):
+    runs = tmp_path / 'agent-runs'
+    runs.mkdir()
+    root, other, alias = (str(uuid4()) for _ in range(3))
+    pid = uuid4()
+    old = runs / 'conversation.json'
+    old.write_text(json.dumps({'conversationId': root, 'messages': [], 'reusedCreateIds': [alias],
+                               'archivedConversations': [{'conversationId': other, 'messages': []}]}))
+    original = old.read_bytes()
+    index = disk_store.ConversationIndex(tmp_path, pid)
+    assert index.get(alias)['conversationId'] == root and not index.file.exists()
+    index.save(index.get(other), activate=True)
+    assert old.read_bytes() == original
+    index = disk_store.ConversationIndex(tmp_path, pid)
+    replace = local_projects._replace_json
+    turn = str(uuid4())
+
+    def fail_final(temporary, path):
+        if path == index.file and 'pending' not in json.loads(Path(temporary).read_text(encoding='utf-8')):
+            raise OSError('crash before publishing index')
+        replace(temporary, path)
+
+    monkeypatch.setattr(local_projects, '_replace_json', fail_final)
+    index.save({**index.get(root), 'messages': [{'id': turn, 'role': 'user', 'text': 'started'}]})
+    assert json.loads(index.file.read_text())['pending'] == root
+    monkeypatch.setattr(local_projects, '_replace_json', replace)
+    recovered = disk_store.ConversationIndex(tmp_path, pid)
+    assert recovered.data['turnId'][turn] == root and recovered.active == other
+    recovered.save(remove=root)
+    assert (index.root / f'{root}.json').exists()
+    reopened = disk_store.ConversationIndex(tmp_path, pid)
+    for cid in (root, alias):
+        with pytest.raises(agent.ProjectError):
+            reopened.get(cid)
+        assert cid in reopened.data['deletingIds']
+    assert not reopened.cleanup()
+    assert not (index.root / f'{root}.json').exists()
+    assert old.read_bytes() == original

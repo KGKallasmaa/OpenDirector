@@ -1,9 +1,10 @@
 """One turn's tool admission, replay and receipts, independent of transport."""
 import asyncio
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 import json
+import threading
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
@@ -176,9 +177,78 @@ def _query_type(name, arguments) -> str | None:
 
 def _read_only(name, arguments) -> bool:
     return (
-        name in {'motion_skills', 'motion_skill_read', 'motion_scene'} and isinstance(arguments, dict)
+        name in {'motion_skills', 'motion_skill_read', 'motion_scene', 'read_project', 'voice_list'} and isinstance(arguments, dict)
         or _query_type(name, arguments) in READ_ONLY_QUERIES
     )
+
+
+def _resource_keys(name: str, arguments: dict) -> list[str] | None:
+    """Return lexicographically sorted per-resource lock keys for Class B tools, or None for global barrier."""
+    if name == 'motion_inspect':
+        return ['motion:inspect']
+    if name == 'prompt_optimize':
+        return []
+    if name in {'asset_download', 'timeline_package_export'} and arguments.get('path'):
+        return [f"file:{arguments['path']}"]
+    if name in {'motion_edit', 'motion_render'}:
+        keys = [f"motion:{arguments['editorId']}"] if arguments.get('editorId') else []
+        keys.extend(f'item:{arguments[key]}' for key in ('itemId', 'publishItemId') if arguments.get(key))
+        if arguments.get('path'):
+            keys.append(f"file:{arguments['path']}")
+        return keys or None
+    if name == 'execute_command':
+        cmd_type = arguments.get('type')
+        payload = arguments.get('payload') if isinstance(arguments.get('payload'), dict) else {}
+        if payload.get('autoLayout') or payload.get('materialize'):
+            return None
+        if isinstance(cmd_type, str) and cmd_type in {'canvas.update', 'canvas.show', 'generation.submit', 'job.cancel', 'asset.writeText'}:
+            keys = [f'item:{payload[k]}' for k in ('itemId', 'originItemId', 'specId', 'jobId', 'assetId') if payload.get(k)]
+            if isinstance(payload.get('item'), dict) and payload['item'].get('id'):
+                keys.append(f"item:{payload['item']['id']}")
+            return keys or None
+    return None
+
+
+class _AsyncRWLock:
+    """Writer-preferring async RWLock: Class B per-key tools share read_lock();
+    global-barrier tools take exclusive write_lock()."""
+    def __init__(self):
+        self._cond = asyncio.Condition()
+        self._readers = 0
+        self._writer = False
+        self._waiting_writers = 0
+
+    @asynccontextmanager
+    async def read_lock(self):
+        async with self._cond:
+            while self._writer or self._waiting_writers > 0:
+                await self._cond.wait()
+            self._readers += 1
+        try:
+            yield
+        finally:
+            async with self._cond:
+                self._readers -= 1
+                if self._readers == 0:
+                    self._cond.notify_all()
+
+    @asynccontextmanager
+    async def write_lock(self):
+        async with self._cond:
+            self._waiting_writers += 1
+            try:
+                while self._writer or self._readers > 0:
+                    await self._cond.wait()
+                self._writer = True
+            finally:
+                self._waiting_writers -= 1
+                self._cond.notify_all()
+        try:
+            yield
+        finally:
+            async with self._cond:
+                self._writer = False
+                self._cond.notify_all()
 
 
 class ToolGateway:
@@ -189,10 +259,13 @@ class ToolGateway:
         self.execution_directory: Path | None = None
         self.roots: list[Path] = []
         self.closed = False
+        self.stop_event = threading.Event()
         self.motion_inspect_session = None
         self.calls: dict[str, tuple[str, asyncio.Task[ToolResult]]] = {}
         self.lock = asyncio.Lock()
-        self.execution_lock = asyncio.Lock()
+        self._rw_lock = _AsyncRWLock()
+        self._key_locks: dict[str, asyncio.Lock] = {}
+        self._renewal = None
         self.names = {item['function']['name'] for item in tools()}
 
     async def call(self, call_id: str, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
@@ -220,7 +293,15 @@ class ToolGateway:
         return outcome
 
     async def execute(self, call_id: str, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
-        async with (nullcontext() if _read_only(name, arguments) else self.execution_lock):
+        async with AsyncExitStack() as stack:
+            if not _read_only(name, arguments):
+                keys = _resource_keys(name, arguments) if isinstance(arguments, dict) else None
+                if keys is None:
+                    await stack.enter_async_context(self._rw_lock.write_lock())
+                else:
+                    await stack.enter_async_context(self._rw_lock.read_lock())
+                    for key in sorted(set(keys)):
+                        await stack.enter_async_context(self._key_locks.setdefault(key, asyncio.Lock()))
             try:
                 if self.closed:
                     raise ProjectError('本轮工具入口已关闭。', 409)
@@ -251,13 +332,11 @@ class ToolGateway:
                     failure._invalid_tool_input = True
                     raise
                 if requires_edit_lease:
-                    renewed = await asyncio.to_thread(
-                        self.business.projects.renew_agent_turn_lease,
-                        self.run.project_id,
-                        self.run.session,
-                        self.run.directory,
-                        still_active=lambda: not self.closed,
-                    )
+                    if self._renewal is None or self._renewal.done():
+                        self._renewal = asyncio.create_task(asyncio.to_thread(
+                            self.business.projects.renew_agent_turn_lease, self.run.project_id,
+                            self.run.session, self.run.directory, still_active=lambda: not self.closed))
+                    renewed = await asyncio.shield(self._renewal)
                     if name == 'local_model_control' and not renewed:
                         raise ProjectError(contract_text('session_expired'), 409, code='session_expired')
                 if name == 'motion_inspect' and self.motion_inspect_session is None:
@@ -268,6 +347,7 @@ class ToolGateway:
                     self.run.runtime if self.run.config is None else None,
                     self.execution_directory, **({'runtime_model': self.run.runtime_model, 'thinking': self.run.thinking}
                         if name == 'prompt_optimize' else {}),
+                    **({'stop_event': self.stop_event} if name in {'motion_inspect', 'motion_render'} else {}),
                     **({'motion_inspect_session': self.motion_inspect_session} if name == 'motion_inspect' else {}))
                 if name in {'execute_command', 'timeline_package_import', 'motion_edit'} and isinstance(value, dict):
                     receipt = value.get('receipt') if name == 'timeline_package_import' else value
@@ -316,9 +396,10 @@ class ToolGateway:
 
     async def close(self) -> None:
         self.closed = True
+        self.stop_event.set()
         for identity, task in self.calls.values():
             name, arguments = json.loads(identity)
-            if _query_type(name, arguments) in WAITING_QUERIES:
+            if name == 'prompt_optimize' or _query_type(name, arguments) in WAITING_QUERIES:
                 task.cancel()
         await asyncio.gather(*(task for _, task in self.calls.values()), return_exceptions=True)
         if self.motion_inspect_session is not None:

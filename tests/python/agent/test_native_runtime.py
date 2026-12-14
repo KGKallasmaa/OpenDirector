@@ -553,7 +553,7 @@ def test_real_opencode_default_hello_saves_direct_reply(tmp_path, monkeypatch, r
         assistant = saved['messages'][-1]
         assert assistant['text'] == reply and assistant['status'] == 'complete'
         assert assistant.get('tools', []) == []
-        disk = json.loads(next(local.root.rglob('conversation.json')).read_text(encoding='utf-8'))
+        disk = json.loads(next(file for file in local.root.glob('**/agent-runs/conversations/*.json') if file.name != 'index.json').read_text(encoding='utf-8'))
         assert disk['messages'] == saved['messages']
         snapshot = client.get(path).json()
         assert snapshot['assets'] == [] and snapshot['jobs'] == []
@@ -1234,3 +1234,17 @@ def test_a_cli_default_turn_keeps_the_model_the_cli_reported(tmp_path, monkeypat
     reply = client.get(path + '/assistant').json()['messages'][-1]
     assert reply['modelIsCliDefault'] is (runtime_model is None)
     assert reply.get('reportedModel') == stored
+
+
+def test_native_stop_drains_full_queue_and_releases_blocked_producers():
+    async def run():
+        queue = native._RunQueue(128)
+        for item in range(128):
+            await queue.put(item)
+        producers = [asyncio.create_task(queue.put(item)) for item in range(150)]
+        await asyncio.sleep(0)
+        assert not any(task.done() for task in producers)
+        queue.close()
+        await asyncio.wait_for(asyncio.gather(*producers), 1)
+        assert queue.empty()
+    asyncio.run(run())

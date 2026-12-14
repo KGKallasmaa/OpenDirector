@@ -208,7 +208,7 @@ export interface ChatRequest {
   skills?: string[];
 }
 
-function normalizeConversation(value: Conversation): Conversation {
+function normalizeConversation<T extends Conversation>(value: T): T {
   const messages = value.messages.map((message, index) => {
     const previous = value.messages[index - 1];
     // Older replies stored the fallback label before the API exposed its source.
@@ -229,12 +229,21 @@ export const conversations = (id: string, signal?: AbortSignal) =>
     path(id) + "/conversations",
     { signal },
   );
+export const readConversationById = (
+  projectId: string,
+  id: string,
+  signal?: AbortSignal,
+) =>
+  request<Conversation>(
+    path(projectId) + `/conversations/${id}`,
+    { signal },
+  ).then(normalizeConversation);
 export const activateConversation = (
   projectId: string,
   id: string,
   create = false,
 ) =>
-  request<Conversation>(
+  request<Conversation & { activeTurnId?: string }>(
     path(projectId) +
       (create ? "/conversations" : `/conversations/${id}/activate`),
     create ? json("POST", { id }) : json("POST", {}),
@@ -281,8 +290,10 @@ export const saveChatDraft = (id: string, draft: ChatDraft) =>
   storageRequest(path(id) + "/draft", json("PUT", draft));
 export const chatSkills = (id: string, signal?: AbortSignal) =>
   request<ChatSkill[]>(path(id) + "/skills", { signal });
-export const stopChat = (id: string, turn: string) =>
-  request(path(id) + `/turns/${turn}/stop`, json("POST", {}));
+const threadQuery = (conversationId?: string) =>
+  conversationId ? '?conversationId=' + encodeURIComponent(conversationId) : '';
+export const stopChat = (id: string, turn: string, conversationId?: string) =>
+  request(path(id) + `/turns/${turn}/stop` + threadQuery(conversationId), json("POST", {}));
 export async function streamChat(
   id: string,
   value: ChatRequest,
@@ -312,8 +323,9 @@ export async function attachChat(
   signal: AbortSignal,
   onEvent: (event: ChatEvent) => void,
   t: Translate = defaultTranslate,
+  conversationId?: string,
 ) {
-  const response = await fetch("/api" + path(id) + `/turns/${turn}/events`, {
+  const response = await fetch("/api" + path(id) + `/turns/${turn}/events` + threadQuery(conversationId), {
     headers,
     signal,
   });

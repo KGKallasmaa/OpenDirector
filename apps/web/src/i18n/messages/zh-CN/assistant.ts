@@ -47,6 +47,10 @@ export const assistant = {
   "assistant.sessions.disabled.sending":
     "请先停止或等待当前回复结束，再切换会话",
   "assistant.sessions.disabled.adding": "正在添加参考，请稍候再切换会话",
+  "assistant.sessions.browsingWhileRunning": "会话预览",
+  "assistant.sessions.backToRunning": "返回原会话",
+  "assistant.sessions.editPreview": "切换到此会话",
+  "assistant.sessions.running": "回复中",
   "assistant.panel.log": "对话消息",
   "assistant.panel.welcomeTitle": "从一个想法开始",
   "assistant.panel.welcomeLead": "和 OpenDirector 一起构思你的下一部作品。",

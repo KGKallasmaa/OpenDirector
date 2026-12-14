@@ -1,4 +1,5 @@
 import asyncio
+from opendirector.agent import conversations as disk_store
 from concurrent.futures import ThreadPoolExecutor
 import json
 import threading
@@ -9,14 +10,10 @@ import pytest
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector_api import agent
-from test_assistant_conversations import assistant, frames, send  # noqa: F401
+from test_assistant_conversations import assistant, conversation_file, frames, send  # noqa: F401
 
 
 pytestmark = pytest.mark.cpu
-
-
-def conversation_file(tmp_path):
-    return next(tmp_path.rglob('agent-runs/conversation.json'))
 
 
 def test_trace_lists_executed_turns_in_order_with_their_own_runtime(assistant, tmp_path):
@@ -102,10 +99,11 @@ def test_trace_resolves_archived_and_aliased_conversations_without_activating(as
     assert conversation_file(tmp_path).read_bytes() == before
     assert client.get(path + '/conversations').json()['activeId'] == second
 
-    saved = json.loads(before)
-    saved['reusedCreateIds'] = [str(uuid4())]
-    alias = saved['reusedCreateIds'][0]
-    conversation_file(tmp_path).write_text(json.dumps(saved))
+    alias = str(uuid4())
+    index = conversation_file(tmp_path).with_name('index.json')
+    saved = json.loads(index.read_text())
+    saved['aliases'][alias] = second
+    index.write_text(json.dumps(saved))
     assert client.get(f'{path}/conversations/{alias}/trace').json()['conversationId'] == second
 
 
@@ -138,7 +136,7 @@ def test_trace_cursor_reads_appended_bytes_and_preserves_original_export(assista
     send(client, path, conversation, '轨迹')
     turn = client.get(f'{path}/conversations/{conversation}/trace').json()['turns'][0]['id']
     url = f'{path}/traces/{turn}/{source}'
-    file = conversation_file(tmp_path).parent / f'{turn}.{source}.jsonl'
+    file = conversation_file(tmp_path).parent.parent / f'{turn}.{source}.jsonl'
     first = '{"text":"第一条"}\n'.encode()
     second = '{"text":"第二条"}\n'.encode()
     file.write_bytes(first)
@@ -170,7 +168,7 @@ def test_trace_rejects_symlink(assistant, tmp_path, params):
     target = tmp_path / 'outside.jsonl'
     target.write_text('{"text":"outside"}\n')
     turn = uuid4()
-    folder = conversation_file(tmp_path).parent
+    folder = conversation_file(tmp_path).parent.parent
     try:
         (folder / f'{turn}.deepseek.jsonl').symlink_to(target)
     except OSError:
@@ -366,7 +364,7 @@ def test_failed_begin_write_drops_the_monotonic_entry(assistant, tmp_path, monke
     conversations = agent.Conversations(CreationProjects(LocalProjects(tmp_path)))
     def fail(*args, **kwargs):
         raise OSError('disk full')
-    monkeypatch.setattr(agent, 'durable_json', fail)
+    monkeypatch.setattr(disk_store, 'staged_json', fail)
     with pytest.raises(OSError):
         conversations.update(project, begin=begin_message(str(uuid4())))
     assert conversations._started == {}
@@ -392,13 +390,15 @@ def manual(monkeypatch):
 
 
 def slow_writes(monkeypatch, manual, delays):
-    """Make durable_json cost `delays[n]` ms of clock time on its n-th call (later calls cost 0)."""
-    real, calls = agent.durable_json, []
-    def write(file, value, **kwargs):
+    """Make staged_json cost `delays[n]` ms of clock time on its n-th call (later calls cost 0)."""
+    real, calls = disk_store.staged_json, []
+    def write(file, value):
+        if file.name == 'index.json':
+            return real(file, value)
         calls.append(file)
         manual.advance(delays[len(calls) - 1] if len(calls) <= len(delays) else 0)
-        return real(file, value, **kwargs)
-    monkeypatch.setattr(agent, 'durable_json', write)
+        return real(file, value)
+    monkeypatch.setattr(disk_store, 'staged_json', write)
     return calls
 
 
@@ -460,16 +460,16 @@ def test_startedat_is_acceptance_time_and_duration_uses_the_monotonic_clock(assi
 
 def test_failed_begin_write_is_not_an_accepted_turn(assistant, manual, tmp_path, monkeypatch):
     project, conversations = new_conversations(assistant, tmp_path)
-    real = agent.durable_json
+    real = disk_store.staged_json
     def fail(*args, **kwargs):
         manual.advance(2000)
         raise OSError('disk full')
-    monkeypatch.setattr(agent, 'durable_json', fail)
+    monkeypatch.setattr(disk_store, 'staged_json', fail)
     turn = str(uuid4())
     with pytest.raises(OSError):
         conversations.update(project, begin=begin_message(turn))
     assert conversations._started == {}
-    monkeypatch.setattr(agent, 'durable_json', real)
+    monkeypatch.setattr(disk_store, 'staged_json', real)
     assert all(message['id'] != turn for message in conversations.update(project)['messages'])
     # Finishing a never-accepted turn invents no duration, and a later retry of the same begin is accepted fresh.
     done = conversations.update(project, finish=finish_message(turn))['messages']
@@ -482,13 +482,13 @@ def test_failed_begin_write_is_not_an_accepted_turn(assistant, manual, tmp_path,
 def test_start_is_not_recorded_until_the_begin_write_returns(assistant, manual, tmp_path, monkeypatch):
     project, conversations = new_conversations(assistant, tmp_path)
     during = []
-    real = agent.durable_json
-    def spy(file, value, **kwargs):
+    real = disk_store.staged_json
+    def spy(file, value):
         during.append(dict(conversations._started))
-        return real(file, value, **kwargs)
-    monkeypatch.setattr(agent, 'durable_json', spy)
+        return real(file, value)
+    monkeypatch.setattr(disk_store, 'staged_json', spy)
     conversations.update(project, begin=begin_message(str(uuid4())))
-    assert during == [{}] and len(conversations._started) == 1
+    assert during and not any(during) and len(conversations._started) == 1
 
 
 def test_duplicate_begin_does_not_reset_the_running_start(assistant, manual, tmp_path, monkeypatch):
@@ -507,12 +507,12 @@ def test_failed_finish_write_keeps_the_start_for_a_retry(assistant, manual, tmp_
     project, conversations = new_conversations(assistant, tmp_path)
     turn = str(uuid4())
     conversations.update(project, begin=begin_message(turn))
-    real = agent.durable_json
-    monkeypatch.setattr(agent, 'durable_json', lambda *a, **k: (_ for _ in ()).throw(OSError('disk full')))
+    real = disk_store.staged_json
+    monkeypatch.setattr(disk_store, 'staged_json', lambda *a, **k: (_ for _ in ()).throw(OSError('disk full')))
     manual.advance(250)
     with pytest.raises(OSError):
         conversations.update(project, finish=finish_message(turn))
-    monkeypatch.setattr(agent, 'durable_json', real)
+    monkeypatch.setattr(disk_store, 'staged_json', real)
     assert conversations.update(project, finish=finish_message(turn))['messages'][-1]['durationMs'] == 250
 
 
@@ -582,15 +582,15 @@ def test_dispatch_starts_the_clock_after_its_write_and_a_failed_write_leaves_no_
     turn = str(uuid4())
     queued = conversations.queue(project, assistant[0].headers['X-OpenDirector-Session'], begin_message(turn))
     assert queued['status'] == 'queued'
-    real = agent.durable_json
+    real = disk_store.staged_json
     def fail(*args, **kwargs):
         manual.advance(2000)
         raise OSError('disk full')
-    monkeypatch.setattr(agent, 'durable_json', fail)
+    monkeypatch.setattr(disk_store, 'staged_json', fail)
     with pytest.raises(OSError):
         conversations.dispatch(project)
     assert conversations._started == {}
-    monkeypatch.setattr(agent, 'durable_json', real)
+    monkeypatch.setattr(disk_store, 'staged_json', real)
     # The message is still queued, so a retry dispatches it; the write itself costs 400 ms and is not counted.
     slow_writes(monkeypatch, manual, [400])
     dispatched = conversations.dispatch(project)

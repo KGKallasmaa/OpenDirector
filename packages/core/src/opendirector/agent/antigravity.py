@@ -89,6 +89,7 @@ def note_bridge(event: dict, state: dict) -> None:
     key = event.get('id')
     if event.get('type') == 'tool' and event.get('status') == 'running' and str(key).startswith('cli:'):
         state['bridge'] = state.get('bridge', 0) + 1
+        state.setdefault('callIds', set()).add(str(event.get('callId') or key).removeprefix('cli:'))
 
 
 def _exit_code(output: str) -> int | None:
@@ -119,9 +120,18 @@ def _tool(step: dict, state: dict) -> list[dict]:
     opened = state.setdefault('opened', {})
     if isinstance(command, str) and 'opendirector' in command:
         if status == 'running':
-            opened[index] = state.get('bridge', 0)
+            if opened and index not in opened:
+                state.setdefault('overlapping', set()).update([*opened, index])
+            opened[index] = (state.get('bridge', 0), info.get('callId') or step.get('callId'))
             return []
-        if state.get('bridge', 0) > opened.pop(index, state.get('bridge', 0)):
+        overlap = index in state.get('overlapping', set())
+        if overlap:
+            state['overlapping'].discard(index)
+        start, saved_id = opened.pop(index, (state.get('bridge', 0), None))
+        call_id = info.get('callId') or step.get('callId') or saved_id
+        if call_id is not None and str(call_id).removeprefix('cli:') in state.get('callIds', set()):
+            return []
+        if call_id is None and not overlap and state.get('bridge', 0) > start:
             return []
     output = clean(info.get('output')) if isinstance(info.get('output'), str) else ''
     event = {'type': 'tool', 'id': f'antigravity:{step.get("conversation_id") or state.get("session", "")}:{index}',

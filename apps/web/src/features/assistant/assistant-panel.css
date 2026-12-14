@@ -1071,3 +1071,33 @@
   opacity: 0.55;
   cursor: default;
 }
+
+.cw-assistant-preview {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  background: var(--chat-surface);
+  border: 1px solid var(--chat-border);
+  border-radius: 10px;
+  font-size: 12px;
+}
+.cw-assistant-preview span {
+  margin-right: auto;
+}
+.cw-assistant-preview button {
+  color: var(--chat-text);
+  background: var(--chat-hover);
+  border: 1px solid var(--chat-border);
+  border-radius: 8px;
+  cursor: pointer;
+  padding: 5px 8px;
+}
+.cw-assistant-preview button:hover {
+  border-color: var(--chat-muted);
+}

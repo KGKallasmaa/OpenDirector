@@ -214,9 +214,6 @@ try {
   await panel.getByText("已收到创作要求。", { exact: true }).waitFor();
   assert.equal(await create.getAttribute("aria-disabled"), "true");
   await history.click();
-  await picker
-    .getByText("请先停止或等待当前回复结束，再切换会话", { exact: true })
-    .waitFor();
   await until(
     () => picker.locator(".cw-assistant-session-row").count(),
     (value) => value === 2,
@@ -224,8 +221,8 @@ try {
   );
   assert.equal(
     await picker.locator(".cw-assistant-session-row:enabled").count(),
-    0,
-    "Switching stays closed while a reply runs",
+    2,
+    "Historical sessions stay browsable read-only while a reply runs",
   );
   assert.ok(
     (await picker
@@ -233,7 +230,15 @@ try {
       .count()) > 0,
     "Rename and delete stay available while a reply runs",
   );
-  await page.keyboard.press("Escape");
+  await picker.getByRole("button", { name: /海边短片/ }).click();
+  await panel.getByText("会话预览", { exact: true }).waitFor();
+  assert.equal((await api(path)).conversationId, second.conversationId);
+  await panel.getByRole("button", { name: "切换到此会话" }).click();
+  await until(editorText, (value) => value.includes("海边草稿"), "Draft restored while another reply runs");
+  assert.ok((await api(path + "/conversations/" + second.conversationId)).activeTurnId);
+  await history.click();
+  await picker.getByRole("button", { name: /森林短片/ }).click();
+  await panel.getByRole("button", { name: "停止回复", exact: true }).waitFor();
   assert.ok(await panel.isVisible());
   assert.equal(await picker.count(), 0);
   await panel.getByRole("button", { name: "停止回复", exact: true }).click();
@@ -626,8 +631,8 @@ try {
   await streamingRow.waitFor();
   assert.equal(
     await streamingRow.locator(".cw-assistant-session-row").isDisabled(),
-    true,
-    "The row itself stays closed while its reply runs",
+    false,
+    "Historical session rows stay browsable read-only while a reply runs (P2C-03)",
   );
   await streamingRow.hover();
   await streamingRow.getByRole("button", { name: "重命名", exact: true }).click();
