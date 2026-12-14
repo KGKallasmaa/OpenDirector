@@ -109,6 +109,59 @@ def test_conversation_reads_remain_available_during_canvas_publication(assistant
     assert client.get(path).json() == draft_saved.json()
 
 
+def test_http_session_close_serializes_with_draft_save(assistant, monkeypatch):
+    client, path, _ = assistant
+    session = client.headers['X-OpenDirector-Session']
+    saved = client.put(path + '/draft', json={'draft': 'Before close'}).json()
+
+    orig_read_json = agent.read_json
+    released = False
+
+    def close_on_read(file):
+        nonlocal released
+        data = orig_read_json(file)
+        if not released and file.name == 'conversation.json':
+            released = True
+            assert client.delete('/api/creation/sessions/' + session).status_code == 200
+        return data
+
+    monkeypatch.setattr(agent, 'read_json', close_on_read)
+    rejected = client.put(path + '/draft', json={'draft': 'Stale after close'})
+    assert released is True
+    assert rejected.status_code == 409
+    assert client.get(path).json() == saved
+
+    monkeypatch.setattr(agent, 'read_json', orig_read_json)
+    project = path.removesuffix('/assistant')
+    assert client.post(project + '/open').status_code == 200
+
+    writing, finish_write = threading.Event(), threading.Event()
+    orig_durable_json = agent.durable_json
+
+    def paused_durable_json(file, payload):
+        if file.name == 'conversation.json':
+            writing.set()
+            assert finish_write.wait(10)
+        return orig_durable_json(file, payload)
+
+    monkeypatch.setattr(agent, 'durable_json', paused_durable_json)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        draft_future = pool.submit(client.put, path + '/draft', json={'draft': 'Committed before close'})
+        try:
+            assert writing.wait(5)
+            close_future = pool.submit(client.delete, '/api/creation/sessions/' + session)
+            with pytest.raises(TimeoutError):
+                close_future.result(timeout=0.15)
+        finally:
+            finish_write.set()
+        draft_response = draft_future.result(timeout=5)
+        close_response = close_future.result(timeout=5)
+
+    assert draft_response.status_code == 200
+    assert close_response.status_code == 200
+    assert client.get(path).json()['draft'] == 'Committed before close'
+
+
 
 @pytest.mark.parametrize('lease_state', ['current', 'expired', 'swept'])
 def test_timeline_edit_finishes_in_its_original_conversation_after_switching_projects(assistant, monkeypatch, tmp_path, lease_state):

@@ -68,7 +68,6 @@ def _delete_asset(projects: CreationProjects, pid, session: str, asset):
 
 
 def test_conversations_and_decision_store_bypass_catalog_lock(project_env):
-    """L3 _conv_lock operations and DecisionStore must not contend on global catalog.lock (L4)."""
     projects, pid, session = project_env
     conversations = Conversations(projects)
     store = DecisionStore(projects)
@@ -119,7 +118,6 @@ def test_conversations_and_decision_store_bypass_catalog_lock(project_env):
 
 
 def test_narrowed_decision_1_allows_draft_under_l2_and_serializes_snapshot_reads(project_env):
-    """Ordinary draft/list run on L3 alone while revisionOf/finish_turn_id acquire L2 -> L3."""
     projects, pid, session = project_env
     conversations = Conversations(projects)
 
@@ -184,7 +182,6 @@ def test_narrowed_decision_1_allows_draft_under_l2_and_serializes_snapshot_reads
 
 
 def test_editor_close_before_draft_write_rejects_stale_draft(project_env, monkeypatch):
-    """Closing the editor after the initial lease read must reject the pending draft write."""
     projects, pid, session = project_env
     conversations = Conversations(projects)
     conversations.update(pid, session, draft=Draft(draft='Before close'))
@@ -210,7 +207,6 @@ def test_editor_close_before_draft_write_rejects_stale_draft(project_env, monkey
 
 
 def test_editor_close_waits_for_inflight_draft_write_to_finish(project_env, monkeypatch):
-    """Editor close must not return before an in-flight draft write finishes persisting."""
     projects, pid, session = project_env
     conversations = Conversations(projects)
 
@@ -244,7 +240,6 @@ def test_editor_close_waits_for_inflight_draft_write_to_finish(project_env, monk
 
 
 def test_l3_never_inverts_into_l2_even_on_missing_project(project_env, monkeypatch):
-    """Calling L3 entrypoints must never acquire L2 _publication_lock while holding L3 _conv_lock."""
     projects, pid, _ = project_env
     conversations = Conversations(projects)
     store = DecisionStore(projects)
@@ -306,7 +301,6 @@ def test_l3_never_inverts_into_l2_even_on_missing_project(project_env, monkeypat
 
 
 def test_public_state_reevaluates_under_l2_l3_without_clobbering_concurrent_write(project_env, monkeypatch):
-    """public_state() must re-read & re-evaluate under L2->L3 so a concurrent writer is never clobbered."""
     projects, pid, session = project_env
     store = DecisionStore(projects)
     cid = uuid5(pid, 'assistant')
