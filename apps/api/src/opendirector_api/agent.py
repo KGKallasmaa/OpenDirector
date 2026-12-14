@@ -650,6 +650,7 @@ class Chain:
     conversation_id: UUID | None = None
     task: asyncio.Task | None = None
     stopped: bool = False
+    interruptible: bool = False
     last: dict | None = None
 
 
@@ -821,7 +822,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             if chain is not None:
                 chain.stopped = True
                 if chain.task is not None:
-                    if not chain.task.cancelling():
+                    if chain.interruptible and not chain.task.cancelling():
                         chain.task.cancel()
                     await asyncio.wait([chain.task], timeout=stop_timeout)
                 async with admission.setdefault(project_id, asyncio.Lock()):
@@ -1011,6 +1012,9 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             saved = plan['start']
             chain.conversation_id = UUID(saved['conversationId'])
             chain.events.put({'type': 'start', 'conversation': saved})
+            if chain.stopped:
+                raise asyncio.CancelledError
+            chain.interruptible = True
             renewal = asyncio.create_task(renew_session())
             active = active_messages(saved['messages'])
             previous_sources = {source['id']: source for reply in active[:-2]
@@ -1099,6 +1103,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                     status=500, code='operation_rejected')
             logger.exception(f'agent.turn.failed project_id={project_id} turn_id={turn_id}')
         finally:
+            chain.interruptible = False
             for activity in activities:
                 if activity['status'] == 'running':
                     activity['status'] = 'interrupted'
@@ -1191,7 +1196,12 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                 publish_runs(project_id)
                 chain.events.put({'type': 'end', 'turnId': str(turn_id), 'nextTurnId': str(chain.turn),
                                   'conversation': dispatched['conversation'], 'error': None})
-                plan = await plan_for(project_id, dispatched['message'], chain.session, plan['directory'], None)
+                if chain.stopped:
+                    message = dispatched['message']
+                    plan = {'message': message, 'directory': plan['directory'],
+                            'model': message.get('model'), 'thinking': message.get('thinking')}
+                else:
+                    plan = await plan_for(project_id, dispatched['message'], chain.session, plan['directory'], None)
                 plan['start'] = dispatched['conversation']
                 plan['run_session'] = run_session
                 saved = None
@@ -1257,7 +1267,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         stopping.add(gate)
         chain.stopped = True
         try:
-            if chain.task is not None and not chain.task.cancelling():
+            if chain.task is not None and chain.interruptible and not chain.task.cancelling():
                 chain.task.cancel()
             async with admission.setdefault(project_id, asyncio.Lock()):
                 if (project_id, str(chain.conversation_id)) not in deleting:

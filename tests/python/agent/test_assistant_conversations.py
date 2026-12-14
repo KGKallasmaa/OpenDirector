@@ -1407,6 +1407,59 @@ def test_stop_during_blocked_dispatch_renewal_cannot_resurrect_session(assistant
     assert renamed.status_code == 200 and renamed.json()['status'] == 'applied', renamed.text
 
 
+def test_stop_during_committed_dispatch_settles_queued_turn(assistant, monkeypatch, tmp_path):
+    client, path, _ = assistant
+    cid = client.get(path).json()['conversationId']
+    first, second = str(uuid4()), str(uuid4())
+    finish, committed, release, stopped = (threading.Event() for _ in range(4))
+    dispatch = agent.Conversations.dispatch
+    assign = agent.Chain.__setattr__
+    started = []
+
+    def mark_stop(chain, key, value):
+        assign(chain, key, value)
+        if key == 'stopped' and value:
+            stopped.set()
+
+    def hold_dispatch(*args, **kwargs):
+        result = dispatch(*args, **kwargs)
+        if result and result['message']['id'] == second:
+            committed.set()
+            assert release.wait(5)
+        return result
+
+    async def stream(self, run):
+        started.append(run.session)
+        yield {'type': 'delta', 'text': 'First reply'}
+        assert await asyncio.to_thread(finish.wait, 5)
+
+    monkeypatch.setattr(agent.Chain, '__setattr__', mark_stop)
+    monkeypatch.setattr(agent.Conversations, 'dispatch', hold_dispatch)
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    disconnect_turn(client, path, first, conversation_id=cid)
+    replies = []
+    try:
+        assert client.post(path + '/messages', json={
+            'id': second, 'runtime': 'default', 'conversationId': cid,
+            'text': 'Queued prompt', 'modelId': str(uuid4()),
+        }).status_code == 202
+        finish.set()
+        assert committed.wait(5)
+        stop = threading.Thread(target=lambda: replies.append(
+            client.post(path + f'/turns/{first}/stop?conversationId={cid}')))
+        stop.start()
+        assert stopped.wait(5)
+    finally:
+        finish.set()
+        release.set()
+    stop.join(5)
+    assert replies[0].json()['pending'] is False
+    assert len(started) == 1
+    assert client.get(path).json()['messages'][-1]['status'] == 'stopped'
+    with LocalProjects(tmp_path).transaction() as db:
+        assert not db.execute("SELECT id FROM sessions WHERE id LIKE 'agent:%'").fetchall()
+
+
 def test_queued_followup_dispatches_after_swept_lease_without_write_tool(assistant, monkeypatch, tmp_path):
     client, path, _ = assistant
     project = path.removesuffix('/assistant')
