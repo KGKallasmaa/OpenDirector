@@ -484,6 +484,9 @@ export class CreationClient {
       ? this.command("creation.batch", { operations }, versions)
       : Promise.resolve(undefined);
   }
+  stopSubscription() {
+    this.subscription?.abort();
+  }
   restartSubscription() {
     if (this.snapshot) this.subscribe();
   }

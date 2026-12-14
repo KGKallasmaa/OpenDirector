@@ -7,6 +7,8 @@ import {
   rememberChat,
 } from "../../../apps/web/src/backend/chatDrafts.ts";
 import { getEditingState } from "../../../apps/web/src/backend/editSession.ts";
+import { creationClient } from "../../../apps/web/src/backend/creationClient.ts";
+import type { ProjectSnapshot } from "../../../apps/web/src/contracts/generated.ts";
 import { request } from "../../../apps/web/src/backend/api.ts";
 import {
   openBackendProject,
@@ -284,4 +286,21 @@ test("pagehide sends keepalive DELETE without waiting for the session queue", as
   const requestHeaders = new Headers(release?.headers);
   assert.ok(requestHeaders.get("X-OpenDirector-Page"));
   assert.ok(requestHeaders.get("X-OpenDirector-Client-Partition"));
+});
+
+test("releasing a reopened project aborts the live subscription", async (t) => {
+  const f = fixture(t);
+  const id = crypto.randomUUID();
+  creationClient(id).snapshot = { eventCursor: 1 } as ProjectSnapshot;
+  let signal: AbortSignal | undefined;
+  f.intercept(async (path, options) => {
+    if (!path.includes("/subscribe?")) return;
+    signal = options.signal!;
+    return new Promise<Response>((_, reject) =>
+      signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }));
+  });
+  await openBackendProject(id, "Reopened");
+  assert.equal(signal?.aborted, false);
+  await releaseBackendProject();
+  assert.equal(signal?.aborted, true);
 });

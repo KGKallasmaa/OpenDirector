@@ -206,6 +206,7 @@ export function openBackendProjectCanvas<T>(
 export function releaseBackendProject() {
   return serializeSessionChange(async () => {
     await closeProjectSession();
+    if (active) creationClient(active).stopSubscription();
     active = null;
   });
 }
