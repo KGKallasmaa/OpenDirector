@@ -81,6 +81,15 @@ export class CreationEditorSession {
       /* Do not invalidate a business operation on preference failure. */
     }
   }
+  rebaseBasis(latestDocument: CanvasDocument, latestSnapshot: ProjectSnapshot = this.projection.client.snapshot) {
+    if (this.pending || this.active) throw new Error(tNow("errors.backend.editSaving"));
+    const hidden = latestDocument.hiddenNodes?.find(node => node.id === this.itemId);
+    this.projection.baseline = hidden ? {
+      ...latestDocument, nodes: [...latestDocument.nodes, hidden],
+      hiddenNodes: latestDocument.hiddenNodes!.filter(node => node.id !== this.itemId),
+    } : latestDocument;
+    this.projection.basis = latestSnapshot;
+  }
   async apply(data: Partial<CanvasNodeData>) {
     if (this.active) throw new Error(tNow("errors.backend.editSaving"));
     const key = JSON.stringify(data);
@@ -101,12 +110,18 @@ export class CreationEditorSession {
             : []),
           ...("editors" in item ? item.editors.map((ref) => ref.id) : []),
         ]);
-        for (const version of [
-          objectVersion("canvas_item", item),
+        const touchesCanvasItem =
+          !plan.operations.length ||
+          plan.operations.some(
+            (op) => op.type !== "editor.save" && op.type !== "editor.create",
+          );
+        const extraVersions = [
+          ...(touchesCanvasItem ? [objectVersion("canvas_item", item)] : []),
           ...this.projection.basis.editorDocuments
             .filter((doc) => editorIds.has(doc.id))
             .map((doc) => objectVersion("editor_document", doc)),
-        ]) {
+        ];
+        for (const version of extraVersions) {
           if (
             !plan.versions.some(
               (v) => v.objectType === version.objectType && v.id === version.id,

@@ -1,4 +1,5 @@
 """Authoritative project endpoints for the canvas creation workflow."""
+from typing import Literal
 from uuid import UUID
 from pathlib import Path
 from base64 import b64encode
@@ -159,7 +160,10 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
     def open_project(project_id: UUID, x_opendirector_session: UUID = Header(),
                      x_opendirector_persistent: bool = Header(default=False),
                      x_opendirector_client_partition: str = Header(default='', max_length=64),
-                     x_opendirector_page: str = Header(default='', max_length=64)):
+                     x_opendirector_page: str = Header(default='', max_length=64),
+                     x_opendirector_client_kind: Literal['browser', 'cli'] = Header(default='browser')):
+        if x_opendirector_client_kind == 'cli':
+            return projects.open(project_id, str(x_opendirector_session), kind='cli')
         if x_opendirector_client_partition:
             return projects.open(project_id, str(x_opendirector_session), persistent=x_opendirector_persistent,
                                  client_partition=x_opendirector_client_partition, page_id=x_opendirector_page)

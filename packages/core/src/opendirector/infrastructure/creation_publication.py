@@ -104,6 +104,7 @@ class CommitPublication:
         with self._write_basis(command.projectId, command.commandId, with_history=with_history, catalog_lock=catalog_lock) as (db, path, manifest, head, records, duplicate):
             if duplicate is not None:
                 return self._replay((duplicate,), command)
+            lease_kind = None
             before = head.snapshot
             if command.type == 'project.rename':
                 if source not in {'background', 'external'}:
@@ -111,7 +112,7 @@ class CommitPublication:
                                             (str(command.projectId), time.time())).fetchone()
                     if has_active:
                         if session is not None:
-                            self._lease(db, command.projectId, path, session)
+                            lease_kind = self._lease(db, command.projectId, path, session)
                         else:
                             raise ProjectError('请先保存并关闭工程后再重命名。', 409)
             elif command.type == 'project.trash':
@@ -120,10 +121,10 @@ class CommitPublication:
                 # Only trusted server entrypoints select these sources. A
                 # completed job must be able to save after its window closes.
                 if db is not None:
-                    self._lease(db, command.projectId, path, session)
+                    lease_kind = self._lease(db, command.projectId, path, session)
                 else:
                     with self.local.lease_db_read() as lease_db:
-                        self._lease(lease_db, command.projectId, path, session)
+                        lease_kind = self._lease(lease_db, command.projectId, path, session)
             issue, changed, snapshot, placements = None, [], before, ()
             try:
                 validate_command(command, before)
@@ -162,7 +163,8 @@ class CommitPublication:
                 snapshot, changed, placements = before, [], ()
             elif changed:
                 snapshot = ProjectSnapshot.model_validate({**snapshot.model_dump(), 'eventCursor': before.eventCursor + 1})
-            record = self._make_record(command, manifest.head, snapshot, changed, source, issue, placements=placements)
+            event_source = 'external' if source == 'ui' and lease_kind == 'cli' else source
+            record = self._make_record(command, manifest.head, snapshot, changed, event_source, issue, placements=placements)
             intent = CommitIntent(
                 schemaVersion=2 if record.legacy_compatible_rejection else 1,
                 fromName=path.name, toName=path.name, beforeFingerprint=digest(before),

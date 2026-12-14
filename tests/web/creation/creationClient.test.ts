@@ -464,12 +464,12 @@ test("an accepted command whose snapshot refresh fails retains its original deli
         changed: [],
         jobIds: [crypto.randomUUID()],
         issues: [],
-        eventCursor: 1,
+        eventCursor: snapshot.eventCursor + 1,
       });
     }
     if (++refreshes === 1)
       throw new TypeError("connection lost after accepted reply");
-    return Response.json({ snapshot, edges: [] });
+    return Response.json({ ...snapshot, eventCursor: snapshot.eventCursor + 1 });
   };
   const specId = crypto.randomUUID();
   try {
@@ -2522,3 +2522,79 @@ for (const [type, failedStream] of [
     }
   });
 }
+
+test("a definitive 409 retires a submission while unknown retries stay scoped to the batch", async (t) => {
+  const snapshot = empty(), client = new CreationClient(snapshot.project.id);
+  client.install(snapshot);
+  const ids: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    if (!url.endsWith("/commands")) return new Response(null, { status: 404 });
+    ids.push(JSON.parse(options.body as string).commandId);
+    if (ids.length === 1) return Response.json({ code: "revision_conflict" }, { status: 409 });
+    throw new TypeError("offline");
+  });
+  for (const batchId of ["first", "first", "first", "second"]) {
+    await assert.rejects(client.command("generation.submit", { specId: "spec", expectedSpecRevision: 1, batchId }));
+  }
+  assert.notEqual(ids[0], ids[1]);
+  assert.equal(ids[1], ids[2]);
+  assert.notEqual(ids[2], ids[3]);
+});
+
+test("two submit lanes pin upstream versions without blocking cancellation or rereading an installed cursor", async (t) => {
+  const snapshot = {
+    ...empty(),
+    canvasItems: [
+      { id: "target", revision: 2, binding: { role: "generation", objectRef: { id: "spec" } } },
+      { id: "source", revision: 3, binding: { role: "material", objectRef: { assetId: "asset" } } },
+    ],
+    assets: [{ id: "asset", revision: 4 }],
+    references: [{ id: "ref", revision: 5, targetSpecId: "spec", binding: "follow_current", active: true, source: { id: "source" } }],
+    generationSpecs: [{ id: "spec", revision: 6, kind: "image" }],
+    jobs: [{ id: "job", revision: 7, inputFingerprint: "x" }],
+  } as unknown as ProjectSnapshot;
+  const client = new CreationClient(snapshot.project.id);
+  client.install(snapshot);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const sent: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    assert.ok(url.endsWith("/commands"));
+    const body = JSON.parse(options.body as string);
+    sent.push(body.type);
+    if (body.type === "generation.submit") {
+      assert.deepEqual(body.expectedVersions.map((v: ObjectVersion) => [v.id, v.revision]),
+        [["spec", 6], ["target", 2], ["ref", 5], ["source", 3], ["asset", 4]]);
+      await gate;
+    }
+    return Response.json({ status: "accepted", eventCursor: snapshot.eventCursor });
+  });
+  const jobs = ["one", "two", "three"].map((id) => client.submit("target", "if_current", id));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  try {
+    await client.control("job", "cancel");
+    assert.deepEqual(sent, ["generation.submit", "generation.submit", "job.cancel"]);
+  } finally {
+    release();
+    await Promise.all(jobs);
+  }
+  assert.equal(sent.length, 4);
+});
+
+test("deferred refresh invalidates only changed reference evidence", async (t) => {
+  const snapshot = {
+    ...empty(),
+    canvasItems: ["a", "b"].map((id) => ({ id, revision: 1, binding: { role: "empty" } })),
+    references: ["a", "b"].map((id) => ({ id, revision: 1, active: true, targetSpecId: "target",
+      binding: "follow_current", source: { id } })),
+  } as unknown as ProjectSnapshot;
+  const client = new CreationClient(snapshot.project.id);
+  client.install(snapshot);
+  client.referenceStates = new Map([["a", "used"], ["b", "pending"]]);
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    ...snapshot, eventCursor: 2, canvasItems: [{ ...snapshot.canvasItems[0], revision: 2 }, snapshot.canvasItems[1]],
+  }));
+  await client.refresh(2, true);
+  assert.deepEqual([...client.referenceStates], [["a", "unknown"], ["b", "pending"]]);
+  client.close();
+});

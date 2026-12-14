@@ -64,6 +64,7 @@ test("an open editor retains its version basis after another writer changes the 
     ),
   });
   client.command = async (_type, _payload, versions) => {
+    assert.equal(versions?.some((v) => v.objectType === "canvas_item"), false);
     assert.equal(
       versions!.find((v) => v.id === editorId)!.revision,
       original.revision,
@@ -95,6 +96,7 @@ test("unknown editor delivery reuses exact command, new IDs and inputs across re
     return { status: "applied" } as CommandReceipt;
   };
   await assert.rejects(session.apply({ timeline }), /offline/);
+  assert.throws(() => session.rebaseBasis(document));
   await session.apply({ timeline });
   assert.deepEqual(calls[0], calls[1]);
   assert.equal(

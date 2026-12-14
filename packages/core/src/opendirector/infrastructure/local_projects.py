@@ -166,7 +166,8 @@ class LocalProjects:
                     path TEXT NOT NULL DEFAULT '',
                     client_partition TEXT NOT NULL DEFAULT '',
                     conn_count INTEGER NOT NULL DEFAULT 0,
-                    detached_at REAL
+                    detached_at REAL,
+                    kind TEXT NOT NULL DEFAULT 'browser'
                 )
             """)
             existing_cols = {row["name"] for row in db.execute("PRAGMA table_info(sessions)").fetchall()}
@@ -176,6 +177,8 @@ class LocalProjects:
                 db.execute("ALTER TABLE sessions ADD COLUMN conn_count INTEGER NOT NULL DEFAULT 0")
             if "detached_at" not in existing_cols:
                 db.execute("ALTER TABLE sessions ADD COLUMN detached_at REAL")
+            if "kind" not in existing_cols:
+                db.execute("ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'browser'")
             db.execute("CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id)")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS project_fences (
@@ -312,9 +315,18 @@ class LocalProjects:
         return row["page_id"] if row else None
 
     def acquire_edit_lease(self, db: sqlite3.Connection, project: dict[str, str], session: str, *,
-                           persistent=False, allow_preview=False, client_partition: str = "", page_id: str = "") -> bool:
+                           persistent=False, allow_preview=False, client_partition: str = "", page_id: str = "", kind: str = "browser") -> bool:
         identifier(session)
         now = time.time()
+        previous = db.execute("SELECT kind FROM sessions WHERE id=? AND expires>?", (session, now)).fetchone()
+        if previous and previous['kind'] != kind:
+            raise ProjectError('工程已关闭或会话已过期，请重新打开后保存。', 409, code='session_expired')
+        if kind == 'cli':
+            db.execute("DELETE FROM sessions WHERE kind='cli' AND expires<=?", (now,))
+            db.execute("INSERT INTO sessions(id,project_id,expires,path,kind) VALUES (?,?,?,?,'cli') "
+                       "ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,expires=excluded.expires,"
+                       "path=excluded.path,kind='cli'", (session, project['id'], now + self.LEASE_SECONDS, project['path']))
+            return True
         editor = self.editor(db, project["id"], now=now)
         if editor and editor["id"] != session:
             can_self_heal = (
@@ -353,7 +365,7 @@ class LocalProjects:
             "INSERT INTO sessions(id,project_id,expires,path,client_partition,conn_count,detached_at) "
             "VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,"
             "expires=excluded.expires,path=excluded.path,client_partition=excluded.client_partition,"
-            "conn_count=excluded.conn_count,detached_at=excluded.detached_at",
+            "conn_count=excluded.conn_count,detached_at=excluded.detached_at,kind='browser'",
             (session, project["id"], expires, project["path"], client_partition, count, None if count else now),
         )
         return True
@@ -361,7 +373,7 @@ class LocalProjects:
     def editor(self, db, project_id, *, now=None):
         return db.execute(
             "SELECT id, path, expires, client_partition, conn_count, detached_at FROM sessions "
-            "WHERE project_id=? AND id NOT LIKE ? AND expires>? LIMIT 1",
+            "WHERE project_id=? AND id NOT LIKE ? AND kind='browser' AND expires>? LIMIT 1",
             (project_id, self._AGENT_SESSION_PREFIX + "%", time.time() if now is None else now),
         ).fetchone()
 
@@ -443,6 +455,7 @@ class LocalProjects:
         return {'mode': 'edit' if editor and editor['id'] == session else 'preview'}
 
     def take_edit_ownership(self, db, project, session, *, persistent=True, client_partition: str = "", page_id: str = ""):
+        db.execute("DELETE FROM sessions WHERE id=? AND kind='cli'", (session,))
         editor = self.editor(db, project['id'])
         if editor and editor['id'] != session:
             db.execute("DELETE FROM sessions WHERE id=?", (editor['id'],))

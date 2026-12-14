@@ -593,3 +593,21 @@ def test_reference_catalog_checks_files_against_its_one_snapshot(project, monkey
     assert loads == []
     assert deep_copies == []
     assert len(resolves) == 1
+
+
+def test_cli_edit_history_preserves_source_and_browser_ownership(project):
+    store, pid, session = project
+    item, _ = media(project)
+    cli = str(uuid4())
+    store.open(pid, cli, kind='cli')
+    receipt = send(store, pid, 'canvas.update', session=cli,
+                   versions=[ver('canvas_item', item)], itemId=item.id, title='CLI')
+    assert receipt.status == 'applied'
+    history = CreationHistory(store)
+    assert history.operations(pid)[0]['source'] == 'external'
+    current = store.snapshot(pid).canvasItems[0]
+    assert send(store, pid, 'history.undo', session=session, versions=[ver('canvas_item', current)],
+                targetCommandId=receipt.commandId).status == 'applied'
+    assert store.snapshot(pid).canvasItems[0].title == item.title
+    assert history.operations(pid)[0]['source'] == 'external'
+    assert history.operations(pid)[0]['state'] == 'undone'

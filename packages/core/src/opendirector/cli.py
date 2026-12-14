@@ -1179,13 +1179,6 @@ def blockout_task(ctx: typer.Context, task_id: Annotated[UUID, typer.Argument()]
     tool_task_command(ctx, 'blockout_task', 'video-blockout', 'Select a video blockout task.', task_id, action)
 
 
-TAKE_OVER_HINT = {
-    "en": ("Or, with the user's agreement, run the command again with --take-over before the subcommand; that window "
-           "then switches to preview and can take editing back with \u201cEdit in this window\u201d."),
-    "zh": "或经用户同意后，在子命令前加 --take-over 重新执行；该窗口会转为预览，可用\u201c在此编辑\u201d收回编辑权。",
-}
-
-
 class _CliCallError(ProjectError):
     def __init__(self, message: str, status: int = 400, *, code: str | None = None,
                  guidance: str | None = None, receipt_command: str | None = None):
@@ -1297,13 +1290,7 @@ class Client:
             if self.take_over:
                 self.request("POST", self.path("/edit-session"), headers={"X-OpenDirector-Persistent": "false"})
             else:
-                try:
-                    self.request("POST", self.path("/open"))
-                except ProjectError as error:
-                    if error.code != "project_open_elsewhere":
-                        raise
-                    language = "zh" if os.environ.get("OPENDIRECTOR_LANGUAGE", "en-US").lower().startswith("zh") else "en"
-                    raise ProjectError(f"{error} {TAKE_OVER_HINT[language]}", 409, code=error.code) from None
+                self.request("POST", self.path("/open"), headers={"X-OpenDirector-Client-Kind": "cli"})
             self.opened = True
 
     def execute(self, kind, payload, versions=(), preview=None, *, identity=None):
@@ -1313,7 +1300,7 @@ class Client:
             value = self.call("execute_command", arguments, identity=operation)
         else:
             command = parse_command({**arguments, "commandId": operation, "projectId": self.project})
-            if kind not in {'project.create', 'project.rename', 'project.trash', 'project.restore'}:
+            if kind not in {'project.create', 'project.trash', 'project.restore'}:
                 self.open()
             # An accepted project.trash removes the directory and stores no
             # receipt, so repeating it (including with the same --operation-id)
@@ -1376,7 +1363,7 @@ def options(ctx: typer.Context,
             session: Annotated[UUID | None, typer.Option(envvar="OPENDIRECTOR_SESSION", help="Existing authorized edit session.")] = None,
             operation_id: Annotated[UUID | None, typer.Option(help="Stable write identity for safe replay.")] = None,
             take_over: Annotated[bool, typer.Option("--take-over",
-                help="Take editing over from a window that holds the project instead of failing; that window switches to preview. Agents: ask the user first.")] = False):
+                help="Switch the editing window to preview. Normal writes can collaborate without takeover. Agents need user consent.")] = False):
     from opendirector.infrastructure.server_discovery import workspace_server_url
     if ctx.invoked_subcommand in {"update", "version"}:
         if ctx.get_parameter_source("url") != ParameterSource.COMMANDLINE:

@@ -108,13 +108,16 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             raise ProjectError('修改工程需要已打开的会话。', 409)
         identifier(session)
         agent_key = session if browser_only else self.local.agent_session_key(session)
-        lease = db.execute('SELECT path FROM sessions WHERE id IN (?,?) AND project_id=? AND expires>?',
+        lease = db.execute('SELECT path, kind FROM sessions WHERE id IN (?,?) AND project_id=? AND expires>?',
                            (session, agent_key, str(project_id), time.time())).fetchone()
         if lease is None:
             # A stable code lets the page renew its lease and resend instead of failing every save.
             raise ProjectError('工程已关闭或会话已过期，请重新打开后保存。', 409, code='session_expired')
+        if browser_only and lease['kind'] != 'browser':
+            raise ProjectError('该操作需要浏览器编辑会话。', 409, code='session_expired')
         if lease['path'] != str(path):
             raise ProjectError('工程目录已在应用外改名或移动，请复制未保存内容并重新打开。', 409)
+        return lease['kind']
 
     def _settle_stale_trashing_fence(self, project_id) -> bool:
         key = identifier(str(project_id))
@@ -270,7 +273,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         after_response: Callable[[Callable[[], None]], None] | None = None,
         on_resolved: Callable[[Path], None] | None = None,
         copy_snapshot: bool = True,
-        client_partition: str = '', page_id: str = '',
+        client_partition: str = '', page_id: str = '', kind: str = 'browser',
     ) -> tuple[ProjectSnapshot, dict[str, str | None]]:
         if page_id:
             with self.local.lease_db_read() as db:
@@ -301,7 +304,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             project = dict(id=str(project_id), path=str(path))
             editing = self.local.acquire_edit_lease(
                 db, project, session, persistent=allow_preview or persistent,
-                allow_preview=allow_preview, client_partition=client_partition, page_id=page_id,
+                allow_preview=allow_preview, client_partition=client_partition, page_id=page_id, kind=kind,
             )
             return path, manifest, record, validated, {"mode": "edit" if editing else "preview"}
 
@@ -319,9 +322,9 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         snapshot = record.snapshot.model_copy(deep=True) if copy_snapshot else record.snapshot
         return snapshot, state
 
-    def open(self, project_id: UUID | str, session: str, *, persistent=False, client_partition='', page_id='') -> ProjectSnapshot:
+    def open(self, project_id: UUID | str, session: str, *, persistent=False, client_partition='', page_id='', kind='browser') -> ProjectSnapshot:
         snapshot, _ = self.open_canvas(project_id, session, allow_preview=False, persistent=persistent,
-                                       client_partition=client_partition, page_id=page_id)
+                                       client_partition=client_partition, page_id=page_id, kind=kind)
         return snapshot
 
     def editing_state(self, project_id, session):

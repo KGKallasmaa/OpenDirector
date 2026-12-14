@@ -5,6 +5,8 @@ import { useCallback, useEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { errorMessage } from "../../../backend/api.ts";
 import { creationClient, CreationCommandError, itemSpec } from "../../../backend/creationClient.ts";
+import { rebaseCanvasDocument } from "../../../backend/canvasRebase.ts";
+import { getPendingRebase, setPendingRebase } from "./canvasConflictStore.ts";
 import { fingerprint } from "../../../backend/generation.ts";
 
 import { getEditingState } from "../../../backend/editSession.ts";
@@ -201,6 +203,8 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
     saveQueue.current = new SaveQueue(async ({ snapshot, saveView }) => {
       try {
         if (getEditingState(snapshot.id)?.mode === "preview") return false;
+        const pending = getPendingRebase();
+        if (pending?.projectId === snapshot.id && pending.rebased.merged !== snapshot) return false;
         const projection = workspaceProjection(snapshot.id);
         // Business saves share a barrier with navigation. View saves carry
         // tab preferences and can finish independently of that barrier.
@@ -522,6 +526,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
     // moved the item's binding and re-rendered the field, which dropped the
     // caret and split IME composition. finishTextEdit flushes when the edit ends.
     if (historyRef.current.transaction) return;
+    if (getPendingRebase()?.projectId === doc.id) return;
     const baseline = workspaceProjection(doc.id).baseline;
     const contentChanged = !baseline || !sameCanvasContent(doc, baseline);
     const epoch = autosaveEpoch.current;
@@ -559,14 +564,36 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
         return;
       }
       const current = historyRef.current.present;
-      const clean =
-        projection.baseline &&
-        JSON.stringify([current.nodes, current.edges]) ===
-          JSON.stringify([
-            projection.baseline.nodes,
-            projection.baseline.edges,
-          ]);
-      if (!clean || editorSaving.current) return; // Keep drafts and their original CAS basis.
+      if (editorSaving.current || historyRef.current.transaction || getPendingRebase()?.projectId === doc.id) return;
+      const baseline = projection.baseline;
+      if (baseline && !sameCanvasContent(current, baseline)) {
+        const snapshot = client.snapshot;
+        if (!snapshot || snapshot === projection.basis || readOnly) return;
+        const ticket = ++token;
+        queue.runWhenIdle(async () => {
+          try {
+            const next = await projection.read(snapshot);
+            if (!active || ticket !== token || queue.hasQueuedSave || editorSaving.current ||
+              historyRef.current.transaction || historyWriteVersion.current !== historyRenderVersion ||
+              current !== historyRef.current.present || client.snapshot !== snapshot ||
+              projection.baseline !== baseline) return;
+            const rebased = rebaseCanvasDocument(baseline, current, next);
+            invalidateScheduledAutosave();
+            projection.baseline = next;
+            projection.basis = snapshot;
+            if (rebased.conflicts.length) {
+              setPendingRebase({ projectId: doc.id, rebased });
+              if (!sameCanvasContent(rebased.merged, next)) void persist(rebased.merged, false);
+            } else if (!sameCanvasContent(current, rebased.merged)) {
+              notify(t("canvas.workspace.conflict.autoMerged"));
+            }
+            setHistory((history) => ({ ...history, present: rebased.merged }));
+          } catch (error) {
+            if (active) notify(errorMessage(error));
+          }
+        });
+        return;
+      }
       const ticket = ++token,
         snapshot = client.snapshot;
       void projection
@@ -588,11 +615,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
             historyRef.current.present !== current
           )
             return;
-          if (
-            next.title === current.title &&
-            JSON.stringify([next.nodes, next.edges]) ===
-              JSON.stringify([current.nodes, current.edges])
-          ) {
+          if (next.title === current.title && sameCanvasContent(next, current)) {
             projection.baseline = current;
             projection.basis = snapshot;
             return;
@@ -625,7 +648,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
       active = false;
       unsubscribe();
     };
-  }, [doc.id, ready, notify, historyRenderVersion, readOnly]);
+  }, [doc.id, ready, notify, historyRenderVersion, readOnly, rt.history.transaction]);
   useEffect(() => {
     if (!ready) return;
     const projection = workspaceProjection(doc.id);
@@ -662,9 +685,10 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
           .then((entries) => {
             if (active && sequence === ticket) {
               loaded = true;
+              const undo = entries.find((entry) => entry.state === "applied");
+              const redo = entries.find((entry) => entry.state === "undone");
               setBusinessHistory({
-                undo: entries.some((entry) => entry.state === "applied"),
-                redo: entries.some((entry) => entry.state === "undone"),
+                undo: !!undo, redo: !!redo, undoSource: undo?.source, redoSource: redo?.source,
               });
             }
           })

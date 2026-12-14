@@ -292,10 +292,9 @@ def test_cli_project_write_replay_and_lock(tmp_path, monkeypatch):
     other_session = str(uuid4())
     assert api.post(f"/api/creation/projects/{project}/open",
                     headers={"X-OpenDirector-Session": other_session}).status_code == 200
-    blocked = runner.invoke(cli.app, prefix + ["asset", "write-text", "--name", "blocked.txt", "--text", "Blocked"])
-    # app exceptions are formatted by main in a real process. The lock remains authoritative.
-    assert blocked.exit_code != 0
-    assert len(invoke(["project", "show"])["assets"]) == 2
+    shared = invoke(["asset", "write-text", "--name", "shared.txt", "--text", "Shared"])
+    assert shared["status"] == "applied"
+    assert len(invoke(["project", "show"])["assets"]) == 3
 
 
 def test_cli_repeated_trash_reports_the_missing_project(tmp_path, monkeypatch):
@@ -352,7 +351,7 @@ def plain_help(value):
     return re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', value)
 
 
-def test_cli_write_explains_and_takes_over_a_project_another_window_edits(tmp_path, monkeypatch):
+def test_cli_can_collaborate_or_explicitly_take_over_a_project_another_window_edits(tmp_path, monkeypatch):
     api = TestClient(create_app(LocalProjects(tmp_path)), headers={"X-OpenDirector-Request": "1"})
     original_client = httpx.Client
 
@@ -369,9 +368,11 @@ def test_cli_write_explains_and_takes_over_a_project_another_window_edits(tmp_pa
     assert api.post(path + "/open", headers={**window, "X-OpenDirector-Persistent": "true"}).is_success
     write = ["asset", "write-text", "--name", "plan.txt", "--text", "Plan"]
 
-    refused = runner.invoke(cli.app, ["--project", project, *write])
-    assert refused.exit_code == 1
-    assert "--take-over" in str(refused.exception) and refused.exception.code == "project_open_elsewhere"
+    together = runner.invoke(cli.app, ["--project", project, *write])
+    assert together.exit_code == 0, together.output
+    assert json.loads(together.output)['status'] == 'applied'
+    events = api.get(path + '/changes').json()['events']
+    assert events[-1]['source'] == 'external'
     assert api.get(path + "/edit-session", headers=window).json() == {"mode": "edit"}
 
     taken = runner.invoke(cli.app, ["--project", project, "--take-over", *write])
@@ -384,9 +385,8 @@ def test_cli_write_explains_and_takes_over_a_project_another_window_edits(tmp_pa
 
     monkeypatch.setenv("OPENDIRECTOR_LANGUAGE", "zh-CN")
     chinese = runner.invoke(cli.app, ["--project", project, *write])
-    assert chinese.exit_code == 1
-    assert str(chinese.exception).startswith("该项目正在其他窗口中打开")
-    assert "--take-over" in str(chinese.exception) and "在此编辑" in str(chinese.exception)
+    assert chinese.exit_code == 0, chinese.output
+    assert api.get(path + '/edit-session', headers=window).json() == {'mode': 'edit'}
     monkeypatch.delenv("OPENDIRECTOR_LANGUAGE")
 
     kept = str(uuid4())

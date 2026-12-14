@@ -123,7 +123,7 @@ export type WorkspaceState = {
   rename: { id: string; value: string } | null;
   help: boolean;
   settingsOpen: boolean;
-  businessHistory: { undo: boolean; redo: boolean };
+  businessHistory: { undo: boolean; redo: boolean; undoSource?: string; redoSource?: string };
   settingsCategory: "general" | "models";
   settingsModelKind: SettingsModelKind | null;
   welcomeOpen: boolean;

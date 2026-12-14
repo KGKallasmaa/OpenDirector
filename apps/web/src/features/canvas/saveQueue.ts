@@ -3,6 +3,8 @@
 export class SaveQueue<T> {
   private tail = Promise.resolve(true);
   private queued = 0;
+  private saving = false;
+  private idleMerging = false;
   private pending?: {
     value: T;
     key?: string;
@@ -15,7 +17,24 @@ export class SaveQueue<T> {
   }
 
   get busy() {
+    return this.queued > 0 || this.idleMerging;
+  }
+
+  get inFlight() {
+    return this.saving || this.idleMerging;
+  }
+
+  get hasQueuedSave() {
     return this.queued > 0;
+  }
+
+  runWhenIdle(merge: () => void | Promise<void>): boolean {
+    if (this.busy) return false;
+    this.idleMerging = true;
+    this.tail = this.tail.then(merge)
+      .then(() => true, () => false)
+      .finally(() => { this.idleMerging = false; });
+    return true;
   }
 
   enqueue(value: T, key?: string): Promise<boolean> {
@@ -28,9 +47,14 @@ export class SaveQueue<T> {
       value,
       key,
       promise: this.tail
-        .then(() => {
+        .then(async () => {
           if (this.pending === task) this.pending = undefined;
-          return this.save(task.value);
+          this.saving = true;
+          try {
+            return await this.save(task.value);
+          } finally {
+            this.saving = false;
+          }
         })
         .finally(() => {
           this.queued -= 1;
