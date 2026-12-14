@@ -2408,3 +2408,42 @@ test("subscribe stays backward compatible with bare protocol=1 ProjectEvent line
     globalThis.fetch = original;
   }
 });
+
+test("a failed bootstrap refresh closes the stream before subscribing again", async () => {
+  const original = globalThis.fetch;
+  const snapshot = empty();
+  const attempts: AbortSignal[] = [];
+  const cancelled: number[] = [];
+  const activeAtStart: number[] = [];
+  globalThis.fetch = async (url, options = {}) => {
+    const path = String(url);
+    if (path.endsWith("/open-canvas")) return Response.json({ snapshot, edges: [] });
+    if (path.includes("/views/")) return new Response(null, { status: 204 });
+    if (path.endsWith("/canvas")) return new Response(null, { status: 400 });
+    if (!path.includes("/subscribe")) throw new Error(path);
+    const attempt = attempts.length;
+    activeAtStart.push(attempts.filter((signal) => !signal.aborted).length);
+    attempts.push(options.signal!);
+    options.signal!.addEventListener("abort", () => cancelled.push(attempt));
+    return new Response(new ReadableStream({
+      start(controller) {
+        const frame = { type: "bootstrap", projectId: snapshot.project.id, data: { eventCursor: snapshot.eventCursor + 1 } };
+        controller.enqueue(new TextEncoder().encode(JSON.stringify(frame) + "\n"));
+      },
+    }));
+  };
+  const client = new CreationClient(snapshot.project.id);
+  try {
+    await client.open();
+    for (let i = 0; i < 80 && attempts.length < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(attempts.length, 2);
+    assert.deepEqual(activeAtStart, [0, 0]);
+    assert.equal(cancelled[0], 0);
+    assert.ok(attempts[0].aborted);
+  } finally {
+    client.close();
+    globalThis.fetch = original;
+  }
+});

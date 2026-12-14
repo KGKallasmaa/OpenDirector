@@ -18,6 +18,7 @@ class ProjectSubscription:
     loop: asyncio.AbstractEventLoop
     session_id: str | None = None
     wake: asyncio.Event = field(default_factory=asyncio.Event)
+    wake_pending: bool = False
     commit_dirty: bool = False
     edit_session_dirty: bool = False
     assistant_runs: Any = _UNSET
@@ -25,7 +26,8 @@ class ProjectSubscription:
     project_deleted: bool = False
 
     def notify(self) -> None:
-        if not self.loop.is_closed():
+        if not self.wake_pending and not self.loop.is_closed():
+            self.wake_pending = True
             try:
                 self.loop.call_soon_threadsafe(self.wake.set)
             except RuntimeError:
@@ -71,30 +73,24 @@ class ProjectEventHub:
     def publish_commit(self, project_id: UUID | str) -> None:
         key = self._key(project_id)
         with self._lock:
-            targets = list(self._subscribers.get(key, ()))
-            for sub in targets:
+            for sub in self._subscribers.get(key, ()):
                 sub.commit_dirty = True
-        for sub in targets:
-            sub.notify()
+                sub.notify()
 
     def publish_edit_session(self, project_id: UUID | str) -> None:
         key = self._key(project_id)
         with self._lock:
-            targets = list(self._subscribers.get(key, ()))
-            for sub in targets:
+            for sub in self._subscribers.get(key, ()):
                 sub.edit_session_dirty = True
-        for sub in targets:
-            sub.notify()
+                sub.notify()
 
     def publish_assistant_runs(self, project_id: UUID | str, payload: dict[str, Any]) -> None:
         key = self._key(project_id)
         with self._lock:
             self._assistant_runs[key] = dict(payload)
-            targets = list(self._subscribers.get(key, ()))
-            for sub in targets:
+            for sub in self._subscribers.get(key, ()):
                 sub.assistant_runs = dict(payload)
-        for sub in targets:
-            sub.notify()
+                sub.notify()
 
     def publish_job_phase(self, project_id: UUID | str, job_id: UUID | str, phase: str | None) -> None:
         key = self._key(project_id)
@@ -105,22 +101,18 @@ class ProjectEventHub:
                 phases.pop(jid, None)
             else:
                 phases[jid] = phase
-            targets = list(self._subscribers.get(key, ()))
-            for sub in targets:
+            for sub in self._subscribers.get(key, ()):
                 sub.job_phases[jid] = phase
-        for sub in targets:
-            sub.notify()
+                sub.notify()
 
     def publish_project_deleted(self, project_id: UUID | str) -> None:
         key = self._key(project_id)
         with self._lock:
             self._job_phases.pop(key, None)
             self._assistant_runs.pop(key, None)
-            targets = list(self._subscribers.get(key, ()))
-            for sub in targets:
+            for sub in self._subscribers.get(key, ()):
                 sub.project_deleted = True
-        for sub in targets:
-            sub.notify()
+                sub.notify()
 
     def drain(self, sub: ProjectSubscription) -> tuple[bool, bool, Any, dict[str, str | None], bool]:
         with self._lock:
@@ -134,6 +126,7 @@ class ProjectEventHub:
             sub.assistant_runs = _UNSET
             sub.job_phases.clear()
             sub.project_deleted = False
+            sub.wake_pending = False
             sub.wake.clear()
         return commit_dirty, edit_session_dirty, assistant_runs, job_phases, project_deleted
 
