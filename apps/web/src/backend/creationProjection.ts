@@ -40,6 +40,7 @@ import { RULE_FACTS } from "../contracts/ruleFacts.generated.ts";
 import { canvasReferenceFrameTime, canvasReferenceRole, MUSIC_SECONDS } from "./rules.ts";
 import {
   assetReference,
+  committedEventCursor,
   CreationClient,
   CreationCommandError,
   currentAsset,
@@ -2386,7 +2387,7 @@ export class CreationProjection {
     for (let attempt = 0; ; attempt++) {
       try {
         const receipt = await this.client.batch(operations, expected);
-        committedCursor = receipt?.eventCursor ?? undefined;
+        committedCursor = committedEventCursor(receipt);
         break;
       } catch (error) {
         // command() refreshes after a definitive receipt. A lost response or
@@ -2406,8 +2407,7 @@ export class CreationProjection {
       }
     }
     // Business acknowledgement cannot be undone by a view preference failure.
-    if (operations.length && (committedCursor === undefined ||
-        this.client.coversCanvasSave(this.basis.eventCursor, committedCursor)))
+    if (committedCursor !== undefined && this.client.coversCanvasSave(this.basis.eventCursor, committedCursor))
       this.basis = this.client.snapshot;
     this.baseline = this.withMediaAvailability(document);
     this.pendingSpecIds.clear();

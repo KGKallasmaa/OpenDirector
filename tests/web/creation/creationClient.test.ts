@@ -697,7 +697,7 @@ function presentationFixture() {
   return { client, projection, document, basis, item, node, conflict };
 }
 
-test("a rejected move rebases over generated dimensions and preserves the generated result", async () => {
+test("a rejected move rebases over generated dimensions and preserves the generated result", async (t) => {
   const { client, projection, document, basis, item, node, conflict } =
     presentationFixture();
   const latest = {
@@ -726,10 +726,7 @@ test("a rejected move rebases over generated dimensions and preserves the genera
     expectedVersions: ObjectVersion[];
     payload: { operations: CreationOperation[] };
   }[] = [];
-  client.batch = async (operations, versions) => {
-    await CreationClient.prototype.batch.call(client, operations, versions);
-    return undefined;
-  };
+  t.mock.method(client, "batch", CreationClient.prototype.batch);
   globalThis.fetch = async (url, options) => {
     if (String(url).endsWith("/commands")) {
       const body = JSON.parse(options!.body as string);
@@ -745,7 +742,7 @@ test("a rejected move rebases over generated dimensions and preserves the genera
         commandId: body.commandId,
         status: "applied",
         issues: [],
-        changed: [],
+        changed: [{ objectType: "canvas_item", id: item.id, revision: 2 }],
         eventCursor: 2,
       });
     }
@@ -2609,7 +2606,8 @@ test("a save advances over local asset receipts but never an intervening unseen 
   });
   t.mock.method(client, "batch", async () => {
     client.install({ ...basis, eventCursor: ++cursor, canvasItems: [{ ...item, revision: cursor }] });
-    return { status: "applied", eventCursor: cursor, changed: [] };
+    return { status: "applied", eventCursor: cursor,
+      changed: [{ objectType: "canvas_item", id: item.id, revision: cursor }] };
   });
   const write = () => client.command("asset.writeText", { name: "note.md", text: "draft" });
   const move = (x: number) => projection.save({
@@ -2628,6 +2626,27 @@ test("a save advances over local asset receipts but never an intervening unseen 
   assert.notEqual(projection.basis, client.snapshot);
   client.close();
 });
+
+for (const noop of ["asset.import", "creation.batch"]) {
+  test(`a noop ${noop} cannot claim an external event as a local save`, async (t) => {
+    const { client, projection, document, basis, item, node } = presentationFixture();
+    const remote = { ...basis, eventCursor: 2, canvasItems: [{ ...item, title: "External", revision: 2 }] };
+    client.install(remote);
+    t.mock.method(globalThis, "fetch", async () => Response.json({ status: "noop", eventCursor: 2, changed: [] }));
+    if (noop === "asset.import")
+      await client.command("asset.import", { uploadHandle: crypto.randomUUID(), name: "note.md", expectedKind: "text" });
+    t.mock.method(client, "batch", async () => {
+      if (noop === "creation.batch") return { status: "noop", eventCursor: 2, changed: [] };
+      client.install({ ...remote, eventCursor: 3 });
+      return { status: "applied", eventCursor: 3,
+        changed: [{ objectType: "canvas_item", id: item.id, revision: 3 }] };
+    });
+    await projection.save({ ...document, nodes: [{ ...node, position: { x: 40, y: 30 } }] }, { saveView: false });
+    assert.equal(projection.basis, basis);
+    assert.notEqual(projection.basis, client.snapshot);
+    client.close();
+  });
+}
 
 test("a partial save cannot adopt an unseen revision as the basis for conflict resolution", async (t) => {
   const { client, projection, document, basis, item, node } = presentationFixture();

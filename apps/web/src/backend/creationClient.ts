@@ -72,6 +72,12 @@ const viewClientId = (() => {
   }
 })();
 
+export function committedEventCursor(receipt?: CommandReceipt) {
+  if (!receipt || (receipt.status !== "applied" && receipt.status !== "accepted") ||
+      !receipt.changed?.length) return undefined;
+  return receipt.eventCursor ?? undefined;
+}
+
 /** A confirmed rejection is distinct from an unknown delivery outcome. */
 export class CreationCommandError extends Error {
   readonly receipt: CommandReceipt;
@@ -499,7 +505,7 @@ export class CreationClient {
         await this.refresh().catch(() => {});
         throw new CreationCommandError(receipt);
       }
-      const cursor = receipt.eventCursor;
+      const cursor = committedEventCursor(receipt);
       if ((type === "asset.writeText" || type === "asset.import") && cursor != null &&
           receipt.changed.every((change) => change.objectType === "asset")) {
         const previous = this.assetEvents;
