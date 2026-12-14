@@ -266,6 +266,19 @@ class Conversations:
             directory, manifest = self.projects._find(None, project_id)
             yield directory, manifest
 
+    @contextmanager
+    def _lease_write_guard(self, project_id: UUID, directory: Path, session: str | None, *,
+                           browser_only: bool = True, agent_session: str | None = None):
+        if session is None and agent_session is None:
+            yield
+            return
+        with self.projects.local.lease_db_write() as db:
+            if session is not None:
+                self.projects._lease(db, project_id, directory, session, browser_only=browser_only)
+            if agent_session is not None:
+                self.projects.local.start_agent_session(db, project_id, directory, agent_session)
+            yield
+
     def path(self, project_id: UUID, session: str | None = None) -> Path:
         directory, _ = self.projects._published_manifest(project_id)
         if session:
@@ -318,11 +331,6 @@ class Conversations:
                         self.projects._current(None, project_id, directory, manifest).snapshot.jobs)
                 if before_begin is not None:
                     before_begin()
-                if agent_session is not None:
-                    with self.projects.local.lease_db_write() as db:
-                        if session:
-                            self.projects._lease(db, project_id, directory, session, browser_only=True)
-                        self.projects.local.start_agent_session(db, project_id, directory, agent_session)
                 value['messages'].append(begin)
                 reply_id = str(uuid5(UUID(begin['id']), 'assistant'))
                 value['messages'].append(_streaming_reply(reply_id, begin))
@@ -369,8 +377,10 @@ class Conversations:
                 changed = True
             if changed:
                 try:
-                    folder.mkdir(exist_ok=True)
-                    durable_json(file, value)
+                    with self._lease_write_guard(project_id, directory, session,
+                                                 browser_only=True, agent_session=agent_session if begin is not None else None):
+                        folder.mkdir(exist_ok=True)
+                        durable_json(file, value)
                 except BaseException:
                     if started is not None:
                         # The finish write failed: the message is still streaming on disk, so keep its start.
@@ -422,7 +432,8 @@ class Conversations:
             value['_queueSeq'] = value.get('_queueSeq', 0) + 1
             queued = {**message, 'status': 'queued', 'queueSeq': value['_queueSeq']}
             value['messages'].append(queued)
-            durable_json(file, value)
+            with self._lease_write_guard(project_id, directory, session, browser_only=True):
+                durable_json(file, value)
         return queued
 
     def dispatch(self, project_id: UUID, session: str | None = None,
@@ -445,18 +456,15 @@ class Conversations:
             pending = next((item for item in value['messages'] if item.get('status') == 'queued'), None)
             if pending is None:
                 return None
-            if agent_session is not None:
-                with self.projects.local.lease_db_write() as db:
-                    if session:
-                        self.projects._lease(db, project_id, directory, session)
-                    self.projects.local.start_agent_session(db, project_id, directory, agent_session)
             index = value['messages'].index(pending)
             pending['status'] = 'complete'
             reply_id = str(uuid5(UUID(pending['id']), 'assistant'))
             value['messages'].insert(index + 1, _streaming_reply(reply_id, pending))
             value.update(draft='', draftContent=None, assets=[], skills=[],
                          revision=value.get('revision', 0) + 1)
-            durable_json(file, value)
+            with self._lease_write_guard(project_id, directory, session,
+                                         browser_only=False, agent_session=agent_session):
+                durable_json(file, value)
             # Same boundary as update(begin): the clock starts once the write succeeded, inside the transaction.
             with self._started_lock:
                 self._started[reply_id] = _monotonic()
@@ -478,7 +486,8 @@ class Conversations:
                 return []
             for item in cancelled:
                 item['status'] = 'cancelled'
-            durable_json(file, value)
+            with self._lease_write_guard(project_id, directory, session, browser_only=False):
+                durable_json(file, value)
         return cancelled
 
     def _load(self, file: Path, project_id: UUID) -> dict:
@@ -543,7 +552,8 @@ class Conversations:
                 else:
                     current = {'messages': [], **Draft().model_dump(mode='json'),
                                'conversationId': str(uuid4())}
-            self._publish(file, current, remaining)
+            with self._lease_write_guard(project_id, directory, session, browser_only=True):
+                self._publish(file, current, remaining)
         live = {item['conversationId'] for item in [current, *remaining]}
         live.update(alias for item in [current, *remaining] for alias in reused_ids(item))
         pending = self._cleanup_sessions(runs, live)
@@ -565,7 +575,8 @@ class Conversations:
                 found['title'] = title.strip()
             else:
                 found.pop('title', None)
-            self._publish(file, current, archived)
+            with self._lease_write_guard(project_id, directory, session, browser_only=True):
+                self._publish(file, current, archived)
         return conversation_summary(found)
 
     def trace(self, project_id: UUID, conversation_id: UUID, running: UUID | None = None) -> dict:
@@ -645,13 +656,15 @@ class Conversations:
                     if requested not in aliases:
                         aliases.append(requested)
                     current['reusedCreateIds'] = aliases
-                    self._publish(file, current, archives)
+                    with self._lease_write_guard(project_id, directory, session, browser_only=True):
+                        self._publish(file, current, archives)
                     return with_trace_sources(public_conversation(current), directory)
                 target = {'messages': [], **Draft().model_dump(mode='json'),
                           **{key: current[key] for key in ('runtime', 'runtimeModel', 'harnessModels', 'thinking', 'builtinModelThinking', 'modelSelections') if key in current},
                           'conversationId': requested}
             archives = [item for item in archives if item['conversationId'] != target['conversationId']]
-            self._publish(file, target, [current, *archives])
+            with self._lease_write_guard(project_id, directory, session, browser_only=True):
+                self._publish(file, target, [current, *archives])
         return with_trace_sources(public_conversation(target), directory)
 
 

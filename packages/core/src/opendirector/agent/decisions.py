@@ -92,15 +92,15 @@ class DecisionStore:
             self.projects._recover_project(project_id)
             directory, manifest = self.projects._find(None, project_id)
             if session is not None:
-                if open_project:
-                    with self.projects.local.lease_db_write() as db:
-                        self.projects._lease(db, project_id, directory, session, browser_only=True)
+                with self.projects.local.lease_db_write() as db:
+                    self.projects._lease(db, project_id, directory, session, browser_only=open_project)
+                    if open_project:
                         self.projects.local.acquire_edit_lease(db, {'id': str(project_id), 'path': str(directory)}, session)
-                else:
-                    with self.projects.local.lease_db_read() as db:
-                        self.projects._lease(db, project_id, directory, session, browser_only=False)
-            snapshot = self.projects._current(None, project_id, directory, manifest).snapshot if include_snapshot else None
-            yield None, directory, snapshot, self._read_raw(directory)
+                    snapshot = self.projects._current(None, project_id, directory, manifest).snapshot if include_snapshot else None
+                    yield db, directory, snapshot, self._read_raw(directory)
+            else:
+                snapshot = self.projects._current(None, project_id, directory, manifest).snapshot if include_snapshot else None
+                yield None, directory, snapshot, self._read_raw(directory)
 
     @staticmethod
     def _lazy_auto_task(directory: Path, data: dict, project_id: UUID, turn_id: UUID) -> dict | None:
