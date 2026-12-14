@@ -706,3 +706,26 @@ test("renaming the active project keeps its editing session", async (t) => {
   assert.equal(f.calls.filter(({ body }) => body?.type === "project.rename").length, 1);
   assert.ok(!f.calls.some(({ method, path }) => method === "DELETE" || path.endsWith("/open")));
 });
+
+test("a refused trash reconnects the restored editor to its new lease", async (t) => {
+  const f = fixture(t);
+  const document = await initializeWorkspace();
+  const project = f.projects.get(document.id)!;
+  const client = creationClient(document.id);
+  const restart = t.mock.method(client, "restartSubscription", () => {});
+  const plain = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    if (String(url).endsWith("/commands") && JSON.parse(String(options.body)).type === "project.trash")
+      return Response.json({ code: "project_busy", detail: "busy" }, { status: 409 });
+    return plain(url, options);
+  };
+  try {
+    await assert.rejects(trashWorkspaceProject(project, {
+      project: { id: document.id, name: document.title, revision: 7 },
+    } as ProjectSnapshot), { code: "project_busy" });
+    assert.equal(activeBackendProjectId(), document.id);
+    assert.equal(restart.mock.callCount(), 1);
+  } finally {
+    globalThis.fetch = plain;
+  }
+});

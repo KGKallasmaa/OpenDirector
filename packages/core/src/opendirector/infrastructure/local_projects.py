@@ -191,10 +191,11 @@ class LocalProjects:
             END""")
             now = time.time()
             db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
-            self._reap_streams(db)
             db.execute("""UPDATE sessions SET detached_at=?
                 WHERE conn_count=0 AND detached_at IS NULL AND id NOT LIKE ?""",
                 (now, self._AGENT_SESSION_PREFIX + "%"))
+
+        self.reap_streams()
 
     def _connect_db(self, *, readonly: bool = False, timeout: float = SQLITE_WAIT_TIMEOUT_SECONDS) -> sqlite3.Connection:
         step_timeout = max(0.01, min(timeout, 0.25))
@@ -301,9 +302,6 @@ class LocalProjects:
         now = time.time()
         editor = self.editor(db, project["id"], now=now)
         if editor and editor["id"] != session:
-            if editor["conn_count"] and client_partition and editor["client_partition"] == client_partition:
-                self._reap_streams(db)
-                editor = self.editor(db, project["id"], now=now)
             can_self_heal = (
                 bool(client_partition)
                 and editor["client_partition"] == client_partition
@@ -353,11 +351,21 @@ class LocalProjects:
             (project_id, self._AGENT_SESSION_PREFIX + "%", time.time() if now is None else now),
         ).fetchone()
 
-    def _reap_streams(self, db):
-        for row in db.execute("SELECT DISTINCT pid FROM session_streams").fetchall():
-            if not pid_alive(row["pid"]):
-                for stream in db.execute("SELECT conn_id FROM session_streams WHERE pid=?", (row["pid"],)).fetchall():
-                    self._detach(db, stream["conn_id"])
+    def reap_streams(self, project_id=None, partition=None):
+        with self.lease_db_read() as db:
+            if project_id is None:
+                streams = db.execute("SELECT conn_id,pid FROM session_streams").fetchall()
+            else:
+                streams = db.execute(
+                    "SELECT conn_id,pid FROM session_streams JOIN sessions ON sessions.id=session_streams.session_id "
+                    "WHERE sessions.project_id=? AND sessions.client_partition=?", (str(project_id), partition),
+                ).fetchall()
+        dead = {pid for pid in {row["pid"] for row in streams} if not pid_alive(pid)}
+        if dead:
+            with self.lease_db_write() as db:
+                for row in streams:
+                    if row["pid"] in dead:
+                        self._detach(db, row["conn_id"])
 
     def attach_stream(self, session: str, project_id, page_id: str = "") -> str | None:
         with self.lease_db_write() as db:

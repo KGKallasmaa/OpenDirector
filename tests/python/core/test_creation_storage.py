@@ -1576,3 +1576,34 @@ def test_restart_reaps_dead_connections_only_and_handles_legacy_sessions(tmp_pat
         row = restarted.editor(db, pid)
         assert row['conn_count'] == 0 and row['detached_at'] is not None
         assert row['expires'] == float('inf')
+
+
+def test_pid_probe_runs_outside_write_lock_and_cannot_remove_a_new_connection(projects, monkeypatch):
+    pid, owner = create(projects).projectId, str(uuid4())
+    local = projects.local
+    projects.open_canvas(pid, owner, allow_preview=True, client_partition='profile')
+    stale = local.attach_stream(owner, pid)
+    assert stale
+
+    seen = []
+
+    def probe(process):
+        seen.append(process)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(reconnect).result(timeout=2)
+        return len(seen) == 2
+
+    def reconnect():
+        with local.lease_db_write(timeout=0.5):
+            pass
+        if len(seen) == 1:
+            local.detach_stream(stale)
+            assert local.attach_stream(owner, pid)
+
+    monkeypatch.setattr('opendirector.infrastructure.local_projects.pid_alive', probe)
+    LocalProjects(local.repository)
+    _, state = projects.open_canvas(pid, str(uuid4()), allow_preview=True, client_partition='profile')
+    assert state == {'mode': 'preview'}
+    with local.transaction() as db:
+        assert local.editor(db, str(pid))['conn_count'] == 1
+    assert seen == [os.getpid(), os.getpid()]

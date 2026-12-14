@@ -41,7 +41,6 @@ function installPagehideRelease() {
   });
 }
 
-/** Timeout for one-shot recovery of non-canvas leases. */
 export const RENEWAL_TIMEOUT_MS = 10_000;
 
 function renewLease(projectId: string) {
@@ -143,6 +142,7 @@ function activateBackendProject<T>(
       throw failure;
     }
     active = id;
+    if (previous !== id) creationClient(id).restartSubscription();
     if (previous && previous !== id) creationClient(previous).close();
     installPagehideRelease();
     return value;
@@ -165,8 +165,6 @@ export function openBackendProject(documentId: string, _title: string) {
   });
 }
 
-/** The canvas read moves this window’s lease. Adopt it in the session queue
- * without reopening the project or reading a second snapshot. */
 export function openBackendProjectCanvas<T>(
   documentId: string,
   read: () => Promise<T>,
@@ -179,10 +177,6 @@ export function openBackendProjectCanvas<T>(
     try {
       value = await read();
     } catch (failure) {
-      // read() moves this window's session before it finishes the view. A
-      // failure after that acceptance would leave the lease on `id` while
-      // `active` is still `previous`, so the old canvas's next save is
-      // rejected. Restore ownership and attach a new stream to that lease.
       if (previous && previous !== id && previousMode?.mode === "preview") {
         await closeProjectSession();
         installEditingState(previous, previousMode);
@@ -209,7 +203,6 @@ export function openBackendProjectCanvas<T>(
   });
 }
 
-/** Release the lease when leaving the workspace. */
 export function releaseBackendProject() {
   return serializeSessionChange(async () => {
     await closeProjectSession();

@@ -282,6 +282,8 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             )
             return path, manifest, record, validated, {"mode": "edit" if editing else "preview"}
 
+        if client_partition:
+            self.local.reap_streams(project_id, client_partition)
         path, manifest, record, validated, state = self._with_project_fence(project_id, resolve, acquire, write=True)
         if on_resolved is not None:
             on_resolved(path)
