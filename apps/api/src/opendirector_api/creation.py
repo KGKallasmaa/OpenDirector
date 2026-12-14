@@ -408,6 +408,10 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         protocol: int = Query(default=1, ge=1, le=2),
         x_opendirector_session: UUID | None = Header(default=None),
     ):
+        if protocol == 2:
+            path, _ = await run_in_threadpool(projects._published_manifest, project_id)
+            manifest_path = path / 'project.json'
+            initial_stat = probe_manifest_stat(manifest_path)
         initial = await run_in_threadpool(projects.changes, project_id, after=after)
         if protocol == 1:
             async def events_v1():
@@ -435,22 +439,18 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         def frame(kind: str, data) -> str:
             return json.dumps({'type': kind, 'projectId': pid_str, 'data': data}, ensure_ascii=False) + '\n'
 
-        def resolve_manifest_path() -> Path | None:
-            try:
-                return projects._published_manifest(project_id)[0] / 'project.json'
-            except ProjectError:
-                return None
-
         async def events_v2():
             sub = hub.subscribe(project_id, session_id=session_str)
             try:
-                cursor = initial['currentCursor']
+                cursor = after
+                last_stat = initial_stat
+                last_db_ver = probe_db_data_version(projects.local)
                 edit_state = (
                     await run_in_threadpool(projects.editing_state, project_id, session_str)
                     if session_str is not None else None
                 )
                 yield frame('bootstrap', {
-                    'eventCursor': cursor,
+                    'eventCursor': initial['currentCursor'],
                     'editSession': edit_state,
                     'assistantRuns': hub.snapshot_assistant_runs(project_id),
                     'jobPhases': hub.snapshot_job_phases(project_id),
@@ -458,61 +458,56 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                 for event in initial['events']:
                     yield frame('project_event', event.model_dump(mode='json'))
                     cursor = event.cursor
-                manifest_path = await run_in_threadpool(resolve_manifest_path)
-                last_stat = probe_manifest_stat(manifest_path)
-                last_db_ver = await run_in_threadpool(probe_db_data_version, projects.local)
                 last_edit_state = edit_state
+                loop = asyncio.get_running_loop()
+                probe_at = loop.time() + 2.5
+                more = initial['hasMore']
+                retry_commit = retry_edit = False
                 while not await request.is_disconnected():
-                    timed_out = False
-                    try:
-                        await asyncio.wait_for(sub.wake.wait(), timeout=2.5)
-                    except asyncio.TimeoutError:
-                        timed_out = True
+                    if not more:
+                        try:
+                            await asyncio.wait_for(sub.wake.wait(), timeout=max(0, probe_at - loop.time()))
+                        except asyncio.TimeoutError:
+                            pass
                     commit_dirty, edit_dirty, assistant_runs, job_phases, deleted = hub.drain(sub)
                     if deleted:
                         yield frame('project_deleted', {})
                         return
-                    if timed_out:
-                        cur_stat = probe_manifest_stat(manifest_path)
-                        if cur_stat is None:
-                            manifest_path = await run_in_threadpool(resolve_manifest_path)
-                            cur_stat = probe_manifest_stat(manifest_path)
-                        if cur_stat != last_stat:
-                            last_stat = cur_stat
-                            commit_dirty = True
-                        cur_db_ver = await run_in_threadpool(probe_db_data_version, projects.local)
-                        if cur_db_ver is not None and cur_db_ver != last_db_ver:
-                            last_db_ver = cur_db_ver
-                            edit_dirty = True
+                    if loop.time() >= probe_at:
+                        probe_at = loop.time() + 2.5
+                        stat = probe_manifest_stat(manifest_path)
+                        db_ver = probe_db_data_version(projects.local)
+                        commit_dirty |= stat is None or stat != last_stat or retry_commit
+                        edit_dirty |= db_ver != last_db_ver or retry_edit
+                        last_stat, last_db_ver = stat, db_ver
                     emitted = False
-                    if commit_dirty:
+                    if commit_dirty or more:
+                        more = False
                         try:
                             changes = await run_in_threadpool(projects.changes, project_id, after=cursor)
-                        except ProjectError as err:
-                            if err.status == 404:
+                        except (ProjectError, Timeout) as error:
+                            if isinstance(error, ProjectError) and error.status == 404:
                                 yield frame('project_deleted', {})
                                 return
-                            changes = None
-                        except Timeout:
-                            changes = None
-                        if changes and changes['events']:
+                            retry_commit = True
+                        else:
+                            retry_commit = False
+                            more = changes['hasMore']
                             for event in changes['events']:
                                 yield frame('project_event', event.model_dump(mode='json'))
                                 cursor = event.cursor
-                            emitted = True
-                            last_stat = probe_manifest_stat(manifest_path)
+                                emitted = True
                     if edit_dirty and session_str is not None:
                         try:
                             next_edit = await run_in_threadpool(projects.editing_state, project_id, session_str)
-                        except ProjectError as err:
-                            if err.status == 404:
-                                yield frame('project_deleted', {})
-                                return
-                            next_edit = last_edit_state
-                        if next_edit != last_edit_state:
-                            last_edit_state = next_edit
-                            yield frame('edit_session', next_edit)
-                            emitted = True
+                        except (ProjectError, Timeout):
+                            retry_edit = True
+                        else:
+                            retry_edit = False
+                            if next_edit != last_edit_state:
+                                last_edit_state = next_edit
+                                yield frame('edit_session', next_edit)
+                                emitted = True
                     if assistant_runs is not _UNSET:
                         yield frame('assistant_runs', assistant_runs)
                         emitted = True

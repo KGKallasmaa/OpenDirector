@@ -125,6 +125,7 @@ export class CreationClient {
   private viewRead: Promise<ViewState> | undefined;
   private editSessionListeners = new Set<(state: { mode: "edit" | "preview" }) => void>();
   private assistantRunsListeners = new Set<(runs: unknown) => void>();
+  private activePhaseIds = new Set<string>();
   private jobPhaseListeners = new Set<(jobId: string, phase: string | null) => void>();
   readonly id: string;
   listenEditSession(listener: (state: { mode: "edit" | "preview" }) => void) {
@@ -504,6 +505,7 @@ export class CreationClient {
             buffer += value;
             let newline: number;
             while ((newline = buffer.indexOf("\n")) >= 0) {
+              if (controller.signal.aborted) return;
               const line = buffer.slice(0, newline);
               buffer = buffer.slice(newline + 1);
               if (!line.trim()) continue;
@@ -514,10 +516,7 @@ export class CreationClient {
                 await this.handleProtocolFrame(raw.type, raw.data);
                 continue;
               }
-              const event = raw as unknown as ProjectEvent;
-              if (event.projectId !== this.id)
-                throw new Error(tNow("errors.backend.eventMismatch"));
-              await this.handleProjectEvent(event);
+              await this.handleProjectEvent(raw as unknown as ProjectEvent);
             }
           }
         } catch {
@@ -526,6 +525,7 @@ export class CreationClient {
           // snapshot; an interrupted stream resumes from that snapshot's cursor.
           await this.refresh().catch(() => {});
         }
+        if (controller.signal.aborted) return;
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, 1000);
           controller.signal.addEventListener(
@@ -541,8 +541,7 @@ export class CreationClient {
     })();
   }
   private async handleProjectEvent(event: ProjectEvent) {
-    // A snapshot may already contain this or later events. Cursor
-    // comparison makes repeated delivery and response races harmless.
+    if (event.projectId !== this.id) throw new Error(tNow("errors.backend.eventMismatch"));
     if (event.cursor > this.snapshot.eventCursor) {
       const applyingVersion = [...this.deliveries.values()].some(
         (command) => command.commandId === event.commandId &&
@@ -570,7 +569,14 @@ export class CreationClient {
           for (const listener of this.assistantRunsListeners) listener(payload.assistantRuns);
         }
         if (payload.jobPhases) {
+          for (const id of this.activePhaseIds) {
+            if (!Object.hasOwn(payload.jobPhases, id)) {
+              for (const listener of this.jobPhaseListeners) listener(id, null);
+            }
+          }
+          this.activePhaseIds.clear();
           for (const [jobId, phase] of Object.entries(payload.jobPhases)) {
+            if (phase !== null) this.activePhaseIds.add(jobId);
             for (const listener of this.jobPhaseListeners) listener(jobId, phase);
           }
         }
@@ -589,6 +595,8 @@ export class CreationClient {
         break;
       case "job_phase": {
         const payload = data as { jobId: string; phase: string | null };
+        if (payload.phase === null) this.activePhaseIds.delete(payload.jobId);
+        else this.activePhaseIds.add(payload.jobId);
         for (const listener of this.jobPhaseListeners) listener(payload.jobId, payload.phase);
         break;
       }
