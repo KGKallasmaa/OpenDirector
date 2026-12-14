@@ -123,7 +123,28 @@ export class CreationClient {
   private viewState: ViewState | undefined;
   private viewPersisted = false;
   private viewRead: Promise<ViewState> | undefined;
+  private editSessionListeners = new Set<(state: { mode: "edit" | "preview" }) => void>();
+  private assistantRunsListeners = new Set<(runs: unknown) => void>();
+  private jobPhaseListeners = new Set<(jobId: string, phase: string | null) => void>();
   readonly id: string;
+  listenEditSession(listener: (state: { mode: "edit" | "preview" }) => void) {
+    this.editSessionListeners.add(listener);
+    return () => {
+      this.editSessionListeners.delete(listener);
+    };
+  }
+  listenAssistantRuns(listener: (runs: unknown) => void) {
+    this.assistantRunsListeners.add(listener);
+    return () => {
+      this.assistantRunsListeners.delete(listener);
+    };
+  }
+  listenJobPhase(listener: (jobId: string, phase: string | null) => void) {
+    this.jobPhaseListeners.add(listener);
+    return () => {
+      this.jobPhaseListeners.delete(listener);
+    };
+  }
   constructor(id: string) {
     this.id = id;
     // This is a transport outbox, not a second job store. A page reload must
@@ -468,7 +489,7 @@ export class CreationClient {
       while (!controller.signal.aborted) {
         try {
           const response = await fetch(
-            `/api${creationPath(this.id)}/subscribe?after=${this.snapshot.eventCursor}`,
+            `/api${creationPath(this.id)}/subscribe?after=${this.snapshot.eventCursor}&protocol=2`,
             { headers, signal: controller.signal },
           );
           if (!response.ok || !response.body)
@@ -486,18 +507,17 @@ export class CreationClient {
               const line = buffer.slice(0, newline);
               buffer = buffer.slice(newline + 1);
               if (!line.trim()) continue;
-              const event = JSON.parse(line) as ProjectEvent;
+              const raw = JSON.parse(line) as Record<string, unknown>;
+              if (typeof raw.type === "string" && "data" in raw) {
+                if (raw.projectId !== this.id)
+                  throw new Error(tNow("errors.backend.eventMismatch"));
+                await this.handleProtocolFrame(raw.type, raw.data);
+                continue;
+              }
+              const event = raw as unknown as ProjectEvent;
               if (event.projectId !== this.id)
                 throw new Error(tNow("errors.backend.eventMismatch"));
-              // A snapshot may already contain this or later events. Cursor
-              // comparison makes repeated delivery and response races harmless.
-              if (event.cursor > this.snapshot.eventCursor) {
-                const applyingVersion = [...this.deliveries.values()].some(
-                  (command) => command.commandId === event.commandId &&
-                    (command.type === "canvas.applyVersion" || command.type === "canvas.exportVersion"),
-                );
-                await this.refresh(event.cursor, applyingVersion);
-              }
+              await this.handleProjectEvent(event);
             }
           }
         } catch {
@@ -519,6 +539,65 @@ export class CreationClient {
         });
       }
     })();
+  }
+  private async handleProjectEvent(event: ProjectEvent) {
+    // A snapshot may already contain this or later events. Cursor
+    // comparison makes repeated delivery and response races harmless.
+    if (event.cursor > this.snapshot.eventCursor) {
+      const applyingVersion = [...this.deliveries.values()].some(
+        (command) => command.commandId === event.commandId &&
+          (command.type === "canvas.applyVersion" || command.type === "canvas.exportVersion"),
+      );
+      await this.refresh(event.cursor, applyingVersion);
+    }
+  }
+  private async handleProtocolFrame(type: string, data: unknown) {
+    switch (type) {
+      case "project_event":
+        await this.handleProjectEvent(data as ProjectEvent);
+        break;
+      case "bootstrap": {
+        const payload = data as {
+          eventCursor?: number;
+          editSession?: { mode: "edit" | "preview" } | null;
+          assistantRuns?: unknown;
+          jobPhases?: Record<string, string | null>;
+        };
+        if (payload.editSession) {
+          for (const listener of this.editSessionListeners) listener(payload.editSession);
+        }
+        if (payload.assistantRuns !== undefined) {
+          for (const listener of this.assistantRunsListeners) listener(payload.assistantRuns);
+        }
+        if (payload.jobPhases) {
+          for (const [jobId, phase] of Object.entries(payload.jobPhases)) {
+            for (const listener of this.jobPhaseListeners) listener(jobId, phase);
+          }
+        }
+        if (typeof payload.eventCursor === "number" && payload.eventCursor > this.snapshot.eventCursor) {
+          await this.refresh(payload.eventCursor);
+        }
+        break;
+      }
+      case "edit_session":
+        for (const listener of this.editSessionListeners) {
+          listener(data as { mode: "edit" | "preview" });
+        }
+        break;
+      case "assistant_runs":
+        for (const listener of this.assistantRunsListeners) listener(data);
+        break;
+      case "job_phase": {
+        const payload = data as { jobId: string; phase: string | null };
+        for (const listener of this.jobPhaseListeners) listener(payload.jobId, payload.phase);
+        break;
+      }
+      case "project_deleted":
+        this.subscription?.abort();
+        break;
+      default:
+        break;
+    }
   }
   async blob(
     assetId: string,
