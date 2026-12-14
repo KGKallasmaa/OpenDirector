@@ -47,8 +47,10 @@ def download_target(pool, sink):
         _pool.reset(pool_token)
 
 
-def download_client(**options):
+def download_client(*, pinned=False, **options):
     pool = _pool.get()
+    if pinned:
+        return httpx.AsyncClient(**options, limits=httpx.Limits(max_keepalive_connections=0))
     if pool is None or options.get('transport') is not None:
         return httpx.AsyncClient(**options)
     return pool.client(options)

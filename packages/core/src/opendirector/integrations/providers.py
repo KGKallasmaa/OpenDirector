@@ -161,7 +161,7 @@ class GenerationProviders(VolcengineGeneration):
         try:
             base, target = urlsplit(config['url']), urlsplit(url)
             same_origin = (base.scheme, base.netloc) == (target.scheme, target.netloc)
-            async with download_client(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15)) as client:
+            async with download_client(pinned=not same_origin, event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15)) as client:
                 if not same_origin:
                     return suffix, await self._download(client, url, secrets=(config.get('apiKey', ''),), public_only=True)
                 async with client.stream('GET', url, headers=auth_headers(config), follow_redirects=False) as response:

@@ -12,7 +12,7 @@ from opendirector.infrastructure.execution_scheduler import ExecutionScheduler
 from opendirector.integrations.downloads import DownloadPool, download_client, download_target
 from opendirector.integrations.generation_errors import provider_failure
 from opendirector.integrations.volcengine import bounded
-from opendirector.ports.execution import live_snapshot
+from opendirector.ports.execution import live_snapshot, provider_slot
 from uuid import UUID, uuid4, uuid5
 
 import httpx
@@ -210,6 +210,7 @@ def test_image_download_recovers_from_private_locator_without_resubmitting(conte
         await settled(generation)
         snapshot = store.snapshot(project['id'])
         assert snapshot.jobs[0].recovery == 'download'
+        assert snapshot.jobs[0].phase == 'submit' and snapshot.jobs[0].errorDetails.stage == 'download'
         assert 'private-download-token' not in snapshot.model_dump_json()
         cache = GenerationResults(pinned, task['id'])
         if os.name == 'posix': assert (cache.directory / 'result.json').stat().st_mode & 0o777 == 0o600
@@ -404,6 +405,9 @@ def test_download_pool_reuses_connections_without_carrying_cookies():
             async with download_client(trust_env=False) as second:
                 assert first is second
                 assert not second.cookies
+            async with download_client(pinned=True, trust_env=False) as pinned:
+                assert pinned is not first
+            assert pinned.is_closed
         await pool.close()
         assert first.is_closed
     asyncio.run(run())
@@ -480,6 +484,10 @@ def test_capacity_recovers_after_throttling_and_local_locks_are_service_scoped(t
                 async with one.cloud_slot(code):
                     pass
             assert bucket.limit == 3
+        for protocol in ('vllm_omni', 'vllm_omni_score', 'vllm_omni_segmentation', 'vllm_omni_music',
+                         'vllm_omni_asr', 'vllm_omni_depth', 'vllm_omni_bodies', 'comfyui', 'openai'):
+            async with provider_slot(one, dict(url='service-a/', protocol=protocol, connectionType='self_hosted')):
+                assert one.local['service-a'].locked()
         async with one.gpu_slot('service-a/'):
             async with asyncio.timeout(1), two.gpu_slot('service-b'):
                 pass

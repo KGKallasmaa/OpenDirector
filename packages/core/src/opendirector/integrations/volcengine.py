@@ -81,7 +81,7 @@ class VolcengineGeneration:
     async def resume_result(self, config, suffix, url, *, public_only=False):
         secrets = (config['apiKey'],) if config else ()
         try:
-            async with download_client(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15)) as client:
+            async with download_client(pinned=public_only, event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15)) as client:
                 return suffix, await self._download(client, url, secrets=secrets, public_only=public_only)
         except httpx.TimeoutException:
             raise transport_failure('download', timeout=True) from None

@@ -512,7 +512,7 @@ def test_busy_preview_times_out_before_invoking_model(tool_project):
 
     async def run():
         service = factory()
-        config = {'url': 'http://model.test', 'protocol': 'vllm_omni'}
+        config = {'url': 'http://model.test', 'protocol': 'vllm_omni_segmentation'}
         async with service.projects.execution.gpu_slot(config['url']):
             with pytest.raises(ProjectError) as caught:
                 await service._preview_call(config, lambda: pytest.fail('preview bypassed GPU queue'))

@@ -198,7 +198,6 @@ class GenerationRuntime(ABC):
         async def result_ready(suffix, url):
             nonlocal stage
             stage = 'save'
-            task['phase'] = 'download'
             await asyncio.to_thread(cache.locator, suffix, url)
             stage = 'download'
             if task['kind'] == 'video':
@@ -211,13 +210,18 @@ class GenerationRuntime(ABC):
             async with AsyncExitStack() as slots:
                 if mode in {'submit', 'remote'}:
                     params = task.get('parameters', {})
-                    if params.get('score_model') and isinstance(self.provider, GenerationProviders):
+                    if mode == 'submit' and params.get('score_model') and isinstance(self.provider, GenerationProviders):
                         async with provider_slot(scheduler, params['score_model']), asyncio.timeout(_execution_timeout(task)):
+                            task.update(status='running', phase='submit', resumeAllowed=False, error=None, errorDetails=None)
+                            await save()
+                            stage = 'submit'
                             prepared_score = await self.provider.prepare_score(task, params)
                     slot = (scheduler.gpu_slot(task['baseURL']) if _self_hosted_video(task)
                             else provider_slot(scheduler, config or task))
                     await slots.enter_async_context(slot)
                 async with asyncio.timeout(_execution_timeout(task)):
+                    if task.get('phase') in {'download', 'save'}:
+                        task['phase'] = 'poll' if task.get('externalTaskId') else 'submit'
                     task.update(status="running", resumeAllowed=False, error=None, errorDetails=None)
                     await save()
                     asset = await asyncio.to_thread(self._result_asset, task, pinned)
@@ -255,7 +259,6 @@ class GenerationRuntime(ABC):
                     self.committing.add(task["id"])
                     stage = 'save'
                     if asset is None and (cached is None or extras):
-                        task['phase'] = 'save'
                         self._phase(task, 'save')
                         if extras:
                             await asyncio.to_thread(cache.save_artifacts, [

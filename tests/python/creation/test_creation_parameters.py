@@ -626,3 +626,33 @@ async def test_generic_video_rejects_fractional_duration_before_submission(proje
         assert not project[0].snapshot(project[1]).jobs
     finally:
         await runner.close()
+
+
+@pytest.mark.anyio
+async def test_score_preparation_is_checkpointed_before_post_and_not_replayed(project):
+    store, pid, _ = project
+    calls = []
+
+    def handler(request):
+        calls.append((request.url.path, store.snapshot(pid).jobs[-1].phase))
+        raise httpx.ReadTimeout('lost score response', request=request)
+
+    runner, target, spec_id = setup(project, 'audio', dict(creationType='music'), handler,
+                                    protocol='vllm_omni_music', model='m-a-p/YuE2-3B')
+    score_model(project)
+    try:
+        target, _ = follow_recording(project, target, spec_id, recording())
+        _, receipt = await submit(project, runner, target, spec_id)
+        assert receipt.status == 'accepted'
+        await done(runner)
+        assert store.snapshot(pid).jobs[-1].recovery == 'review'
+    finally:
+        await runner.close()
+    restarted = CreationGeneration(store, ModelConfigs(store.local.repository))
+    restarted.provider = GenerationProviders(restarted.store, transport=httpx.MockTransport(handler))
+    try:
+        await restarted.start()
+        await done(restarted)
+        assert calls == [('/v1/audio/transcriptions', 'submit')]
+    finally:
+        await restarted.close()

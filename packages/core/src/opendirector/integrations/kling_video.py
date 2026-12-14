@@ -218,7 +218,7 @@ class KlingVideoGeneration:
             self._result_url(url)
             pinned, headers, extensions = await _public_result_url(url)
             extensions['model_secrets'] = (config.get('apiKey', ''),)
-            async with download_client(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport,
+            async with download_client(pinned=True, event_hooks=MODEL_HTTP_HOOKS, transport=self.transport,
                     trust_env=trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15), follow_redirects=False) as client:
                 async with client.stream('GET', pinned, headers=headers, extensions=extensions) as response:
                     return suffix, await bounded(response, stage='download', secrets=(config.get('apiKey', ''),))

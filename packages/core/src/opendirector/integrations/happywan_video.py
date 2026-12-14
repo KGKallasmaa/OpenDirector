@@ -268,7 +268,7 @@ class HappyWanVideoGeneration:
         self._validate_result_url(url)
         try:
             pinned, headers, extensions = await _public_result_url(url)
-            async with download_client(transport=self.transport, event_hooks=MODEL_HTTP_HOOKS,
+            async with download_client(pinned=True, transport=self.transport, event_hooks=MODEL_HTTP_HOOKS,
                     trust_env=trust_environment(config['url'], config=config), timeout=httpx.Timeout(240, connect=15)) as client:
                 async with client.stream('GET', pinned, headers=headers, extensions=extensions) as response:
                     return suffix, await bounded(response, stage='download', secrets=(config.get('apiKey', ''),))

@@ -269,7 +269,7 @@ class HiggsfieldOpenGeneration(VolcengineGeneration):
     async def resume_result(self, config, suffix, url):
         try:
             _https_url(url, 'download')
-            async with download_client(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport,
+            async with download_client(pinned=True, event_hooks=MODEL_HTTP_HOOKS, transport=self.transport,
                     trust_env=trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15)) as client:
                 return suffix, await self._download(client, url, secrets=_credentials(config), public_only=True)
         except httpx.TimeoutException:
