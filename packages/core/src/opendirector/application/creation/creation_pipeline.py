@@ -138,9 +138,7 @@ class PipelineExecutor:
                 raise
 
     def _check_lease(self, project_id, session):
-        with self.projects.local.transaction() as db:
-            path, _ = self.projects._find(db, project_id)
-            self.projects._lease(db, project_id, path, str(session) if session is not None else None)
+        self.projects.verify_session(project_id, str(session) if session is not None else None)
 
     def _executions(self, project_id):
         records = [

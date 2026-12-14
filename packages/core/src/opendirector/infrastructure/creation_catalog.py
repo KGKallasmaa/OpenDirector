@@ -49,12 +49,22 @@ class ProjectCatalog:
                     raise
                 time.sleep(.01 * (attempt + 1))
 
+    def _is_blocked(self, project_id) -> bool:
+        with self._state_lock:
+            return str(project_id) in self._blocked
+
+    def _has_warnings(self) -> bool:
+        with self._state_lock:
+            return bool(self._warnings)
+
     def _scan(self):
         self.local._check_root()
-        grouped, manifests, unsupported, warnings = {}, {}, set(), list(self._warnings)
+        with self._state_lock:
+            warnings = list(self._warnings)
+            previous = dict(self._manifest_cache)
+        grouped, manifests, unsupported = {}, {}, set()
         invalid = []
         read_errors = []
-        previous = self._manifest_cache
         scanned = {}
         try:
             with os.scandir(self.root) as entries:
@@ -90,7 +100,8 @@ class ProjectCatalog:
         conflicts = {key for key, paths in grouped.items() if len(paths) > 1}
         for key in sorted(conflicts):
             warnings.append(f'工程标识重复：{key}；请移走重复目录后重试。')
-        self._manifest_cache = scanned
+        with self._state_lock:
+            self._manifest_cache = scanned
         return grouped, manifests, unsupported, conflicts, warnings, invalid, read_errors
 
     def _directory_version(self):
@@ -104,28 +115,32 @@ class ProjectCatalog:
         key = identifier(str(project_id))
         while True:
             version = self._directory_version()
-            index = self._navigation_index
+            with self._state_lock:
+                index = self._navigation_index
             if index is None or index[0] != version or time.monotonic() - index[1] > 10:
                 grouped, _, _, _, _, _, _ = self._scan()
                 if self._directory_version() != version:
                     continue
                 index = (version, time.monotonic(), grouped)
-                self._navigation_index = index
+                with self._state_lock:
+                    self._navigation_index = index
             paths = index[2].get(key, ())
             if len(paths) != 1:
                 return self._find(None, key), version
             try:
                 manifest = self._manifest(paths[0])
             except (OSError, ProjectError):
-                self._navigation_index = None
+                with self._state_lock:
+                    self._navigation_index = None
                 return self._find(None, key), version
             if str(manifest.id) == key:
                 return (paths[0], manifest), version
-            self._navigation_index = None
+            with self._state_lock:
+                self._navigation_index = None
 
     def _find(self, db, project_id):
         project_id = identifier(str(project_id))
-        if project_id in self._blocked:
+        if self._is_blocked(project_id):
             raise ProjectError('工程提交需要恢复；请检查磁盘及工程文件后重试。', 409, code='storage_unavailable')
         if db is not None and self._journal(project_id).exists():
             # An incomplete intent cannot be used as a writable basis.
@@ -158,7 +173,8 @@ class ProjectCatalog:
         version = self._directory_version()
         grouped, manifests, unsupported, conflicts, warnings, invalid, _ = self._scan()
         if version == self._directory_version():
-            self._navigation_index = (version, time.monotonic(), grouped)
+            with self._state_lock:
+                self._navigation_index = (version, time.monotonic(), grouped)
         projects = []
         unreadable = [self._unreadable_item(path, reason) for path, reason in invalid]
         for project_id in sorted(grouped):
@@ -173,7 +189,7 @@ class ProjectCatalog:
                 unreadable.extend(self._unreadable_item(path, reason, project_id) for path in paths)
                 continue
             try:
-                if project_id in self._blocked:
+                if self._is_blocked(project_id):
                     raise ProjectError('工程提交需要恢复；请检查磁盘及工程文件后重试。',
                                        409, code='storage_unavailable')
                 path = paths[0]
@@ -205,7 +221,7 @@ class ProjectCatalog:
         # Head records are immutable. Catalogue validation must not hold storage
         # coordination for the time it takes to decode every project's head.
         directory(self.intents)
-        if not navigation and (self._warnings or next(self.intents.glob('*.json'), None) is not None):
+        if not navigation and (self._has_warnings() or next(self.intents.glob('*.json'), None) is not None):
             with self.local.transaction():
                 self._recover()
         return self._catalog(navigation=navigation)
@@ -213,7 +229,7 @@ class ProjectCatalog:
     def _published_manifest(self, project_id):
         project_id = identifier(str(project_id))
         journal = self._journal(project_id)
-        if not journal.exists() and project_id not in self._blocked:
+        if not journal.exists() and not self._is_blocked(project_id):
             try:
                 current = self._find(None, project_id)
             except ProjectError as error:
@@ -223,7 +239,7 @@ class ProjectCatalog:
             else:
                 if not journal.exists():
                     return current
-        if journal.exists() and project_id not in self._blocked:
+        if journal.exists() and not self._is_blocked(project_id):
             try:
                 with self._publication_lock(project_id).acquire(timeout=0):
                     pass
@@ -288,10 +304,11 @@ class ProjectCatalog:
                     # a permanent catalog warning on the next read.
                     journal.unlink()
                     sync_directory(self.intents)
-            with self.local.transaction() as db:
+            with self.local.lease_db_write() as db:
                 db.execute('DELETE FROM sessions WHERE path=?', (str(path),))
                 if current['id']:
                     db.execute('DELETE FROM sessions WHERE project_id=?', (current['id'],))
+                    self.local.bump_project_fence(db, current['id'], '')
         if removed:
             sync_directory(self.root)
             with self.local.transaction():

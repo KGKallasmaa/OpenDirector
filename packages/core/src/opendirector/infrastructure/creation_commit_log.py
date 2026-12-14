@@ -409,8 +409,7 @@ class CommitLog:
         It skips the journal recovery that snapshot() runs: a caller only uses
         this to notice that a cached read is stale.
         """
-        with self.local.transaction() as db:
-            return self._find(db, project_id)[1].head
+        return self._find(None, project_id)[1].head
 
     def _read_manifest(self, project_id):
         """Resolve the current head under the catalog lock.

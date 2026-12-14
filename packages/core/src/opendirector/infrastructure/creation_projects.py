@@ -59,6 +59,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         self.root = local.root
         self.state_dir = directory(local.state_dir)
         self.intents = directory(child(self.state_dir, 'creation-commits'))
+        self._state_lock = threading.RLock()
         self._blocked = {}
         self._warnings = []
         self._manifest_cache = {}
@@ -104,6 +105,19 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         if lease['path'] != str(path):
             raise ProjectError('工程目录已在应用外改名或移动，请复制未保存内容并重新打开。', 409)
 
+    def verify_session(self, project_id, session, *, browser_only=False):
+        while True:
+            with self.local.lease_db_read() as db:
+                fence_before = self.local.project_fence(db, project_id)
+            path, manifest = self._published_manifest(project_id)
+            with self.local.lease_db_read() as db:
+                if self.local.project_fence(db, project_id) != fence_before:
+                    with self._state_lock:
+                        self._navigation_index = None
+                    continue
+                self._lease(db, project_id, path, session, browser_only=browser_only)
+            return path, manifest
+
     def _closed(self, db, project_id, snapshot, verb='重命名'):
         if db.execute('SELECT 1 FROM sessions WHERE project_id=? AND expires>?', (str(project_id), time.time())).fetchone():
             raise ProjectError(f'请先保存并关闭工程后再{verb}。', 409)
@@ -132,28 +146,39 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         value = ViewState.model_validate(value)
         if str(value.projectId) != str(project_id) or str(value.clientId) != str(client_id):
             raise ProjectError('视图不属于当前工程或客户端。')
-        if self._journal(project_id).exists() or str(project_id) in self._blocked:
+        if self._journal(project_id).exists() or self._is_blocked(project_id):
             with self.local.transaction():
                 self._recover()
         while True:
+            with self.local.lease_db_read() as db:
+                fence_before = self.local.project_fence(db, project_id)
             (path, manifest), version = self._navigation_basis(project_id)
-            with self.local.transaction() as db:
-                self._recover()
-                if version != self._directory_version() or self._manifest(path) != manifest:
+            if self._is_blocked(project_id) or self._journal(project_id).exists():
+                with self._publication_lock(project_id).acquire(timeout=0):
+                    if self._is_blocked(project_id):
+                        raise ProjectError('工程提交需要恢复；请检查磁盘及工程文件后重试。', 409, code='storage_unavailable')
+            if version != self._directory_version() or self._manifest(path) != manifest:
+                with self._state_lock:
                     self._navigation_index = None
+                continue
+            with self.local.lease_db_read() as db:
+                if self.local.project_fence(db, project_id) != fence_before:
+                    with self._state_lock:
+                        self._navigation_index = None
                     continue
-                if str(project_id) in self._blocked or self._journal(project_id).exists():
-                    path, _ = self._find(db, project_id)
                 self._lease(db, project_id, path, session)
+            try:
                 folder = directory(child(path, 'views'))
                 folder.mkdir(exist_ok=True)
                 durable_json(child(folder, filename), value.model_dump(mode='json'))
-                return value
+            except FileNotFoundError:
+                raise ProjectError('工程不在 projects 中或清单无法读取，请刷新工程列表。', 404) from None
+            return value
 
     def canvas_read_basis(self, project_id):
         # A background canvas read uses the same published project identity
         # as navigation. Pending recovery still follows the normal read path.
-        if self._journal(project_id).exists() or str(project_id) in self._blocked:
+        if self._journal(project_id).exists() or self._is_blocked(project_id):
             path, manifest = self._published_manifest(project_id)
         else:
             (path, manifest), _ = self._navigation_basis(project_id)
@@ -166,21 +191,26 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         on_resolved: Callable[[Path], None] | None = None,
         copy_snapshot: bool = True,
     ) -> tuple[ProjectSnapshot, dict[str, str | None]]:
-        if self._journal(project_id).exists():
+        if self._journal(project_id).exists() or self._is_blocked(project_id):
             with self.local.transaction():
                 self._recover()
         while True:
+            with self.local.lease_db_read() as db:
+                fence_before = self.local.project_fence(db, project_id)
             (path, manifest), version = self._navigation_basis(project_id)
-            with self.local.transaction() as db:
-                self._recover()
-                if version != self._directory_version():
-                    continue
-                if str(project_id) in self._blocked or self._journal(project_id).exists():
-                    with self._publication_lock(project_id).acquire(timeout=0):
-                        if str(project_id) in self._blocked:
-                            raise ProjectError('工程提交需要恢复；请检查磁盘及工程文件后重试。', 409, code='storage_unavailable')
-                if self._manifest(path) != manifest:
+            if self._is_blocked(project_id) or self._journal(project_id).exists():
+                with self._publication_lock(project_id).acquire(timeout=0):
+                    if self._is_blocked(project_id):
+                        raise ProjectError('工程提交需要恢复；请检查磁盘及工程文件后重试。', 409, code='storage_unavailable')
+            if version != self._directory_version() or self._manifest(path) != manifest:
+                with self._state_lock:
                     self._navigation_index = None
+                continue
+            record, validated = self._current_record(None, project_id, path, manifest)
+            with self.local.lease_db_write() as db:
+                if self.local.project_fence(db, project_id) != fence_before:
+                    with self._state_lock:
+                        self._navigation_index = None
                     continue
                 project = dict(id=str(project_id), path=str(path))
                 editing = self.local.acquire_edit_lease(
@@ -188,7 +218,6 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
                     allow_preview=allow_preview,
                 )
                 state = {"mode": "edit" if editing else "preview"}
-                record, validated = self._current_record(db, project_id, path, manifest)
             break
         if on_resolved is not None:
             on_resolved(path)
@@ -210,9 +239,16 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             return self.local.editing_state(db, str(project_id), session)
 
     def take_edit_ownership(self, project_id, session, *, persistent=True):
-        with self.local.transaction() as db:
-            path, _ = self._find(db, project_id)
-            return self.local.take_edit_ownership(db, dict(id=str(project_id), path=str(path)), session, persistent=persistent)
+        while True:
+            with self.local.lease_db_read() as db:
+                fence_before = self.local.project_fence(db, project_id)
+            path, _ = self._published_manifest(project_id)
+            with self.local.lease_db_write() as db:
+                if self.local.project_fence(db, project_id) != fence_before:
+                    with self._state_lock:
+                        self._navigation_index = None
+                    continue
+                return self.local.take_edit_ownership(db, dict(id=str(project_id), path=str(path)), session, persistent=persistent)
 
     def heartbeat(self, session, project_id):
         self.open(project_id, session)
@@ -226,7 +262,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         still_active: Callable[[], bool] | None = None,
     ) -> bool:
         key = self.local.agent_session_key(session)
-        with self.local.transaction() as db:
+        with self.local.lease_db_write() as db:
             if still_active is not None and not still_active():
                 return False
             now = time.time()
@@ -235,15 +271,19 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
                 (now + self.local.LEASE_SECONDS, key, str(project_id), str(expected_path), now),
             ).rowcount:
                 return True
-            self._recover()
-            try:
-                current_path, _ = self._find(db, project_id)
-            except ProjectError:
-                return False
-            if current_path != expected_path:
-                return False
+            fence_before = self.local.project_fence(db, project_id)
+        try:
+            current_path, _ = self._published_manifest(project_id)
+        except ProjectError:
+            return False
+        if current_path != expected_path:
+            return False
+        with self.local.lease_db_write() as db:
             if still_active is not None and not still_active():
                 return False
+            if self.local.project_fence(db, project_id) != fence_before:
+                return False
+            now = time.time()
             db.execute(
                 "INSERT INTO sessions(id,project_id,expires,path) VALUES (?,?,?,?) "
                 "ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,expires=excluded.expires,path=excluded.path",
@@ -260,7 +300,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         with self.local.transaction() as db:
             self._recover()
             grouped, _, _, _, _, _, read_errors = self._scan()
-            if str(command.projectId) in self._blocked:
+            if self._is_blocked(command.projectId):
                 self._find(db, command.projectId)
             if str(command.projectId) in grouped:
                 records = self._load(db, command.projectId)[2]
@@ -278,7 +318,9 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             snapshot = ProjectSnapshot(project=Project(id=command.projectId, name=name, defaultNameIndex=command.payload.defaultNameIndex), eventCursor=1)
             changed = object_changes(None, snapshot, command)
             record = self._make_record(command, None, snapshot, changed, source)
-            return self._publish(CommitIntent(fromName=None, toName=name, beforeFingerprint=None, record=record))
+            receipt = self._publish(CommitIntent(fromName=None, toName=name, beforeFingerprint=None, record=record))
+            self.local.bump_project_fence(db, command.projectId, child(self.root, name))
+            return receipt
 
     @property
     def delete_mode(self) -> str:
@@ -345,6 +387,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
                     validated_history=True)
             receipt = self._make_record(command, manifest.head, before, [], source).receipt
             db.execute('DELETE FROM sessions WHERE project_id=?', (str(command.projectId),))
+            self.local.bump_project_fence(db, command.projectId, '')
         try:
             recycle.remove(path, recoverable=self.delete_mode == 'recycle_bin')
         except OSError as error:

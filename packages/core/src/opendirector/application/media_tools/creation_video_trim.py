@@ -38,9 +38,7 @@ class CreationVideoTrim:
     def _execute(self, command, session, source):
         project_id, request = command.projectId, command.payload
         if source in {'ui', 'agent'}:
-            with self.projects.local.transaction() as db:
-                path, _ = self.projects._find(db, project_id)
-                self.projects._lease(db, project_id, path, session)
+            self.projects.verify_session(project_id, session)
         snapshot = self.projects.snapshot(project_id)
         try:
             validate_command(command, snapshot)

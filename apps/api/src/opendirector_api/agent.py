@@ -377,7 +377,7 @@ class Conversations:
         """
         with self.projects.local.transaction() as db:
             self.projects._recover()
-            directory, _, _ = self.projects._load(db, project_id)
+            directory, _ = self.projects._find(db, project_id)
             self.projects._lease(db, project_id, directory, session, browser_only=True)
             folder = child(directory, 'agent-runs')
             folder.mkdir(exist_ok=True)
@@ -418,7 +418,7 @@ class Conversations:
         """
         with self.projects.local.transaction() as db:
             self.projects._recover()
-            directory, _, _ = self.projects._load(db, project_id)
+            directory, _ = self.projects._find(db, project_id)
             if session:
                 self.projects._lease(db, project_id, directory, session)
             folder = child(directory, 'agent-runs')
@@ -448,7 +448,7 @@ class Conversations:
         """Mark messages that will not run as cancelled, keeping them readable."""
         with self.projects.local.transaction() as db:
             self.projects._recover()
-            directory, _, _ = self.projects._load(db, project_id)
+            directory, _ = self.projects._find(db, project_id)
             if session:
                 self.projects._lease(db, project_id, directory, session)
             file = child(child(directory, 'agent-runs'), 'conversation.json')

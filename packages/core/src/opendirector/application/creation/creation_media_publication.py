@@ -182,9 +182,7 @@ def prepare_motion_publication(
     if replayed is not None:
         return True, replayed
     if source in {'ui', 'agent'}:
-        with projects.local.transaction() as db:
-            path, _ = projects._find(db, project_id)
-            projects._lease(db, project_id, path, session)
+        projects.verify_session(project_id, session)
     snapshot = projects.snapshot(project_id)
     owner, original = resolve_motion_publication_target(snapshot, item_id, editor_id)
     try:
@@ -222,9 +220,7 @@ def publish_rendered_motion_mp4(
             if replayed is not None:
                 return replayed
             if source in {'ui', 'agent'}:
-                with projects.local.transaction() as db:
-                    path, _ = projects._find(db, project_id)
-                    projects._lease(db, project_id, path, session)
+                projects.verify_session(project_id, session)
             snapshot = projects.snapshot(project_id)
             owner, original = resolve_motion_publication_target(snapshot, item_id, editor_id)
             canvas = CreationCanvas(projects)
