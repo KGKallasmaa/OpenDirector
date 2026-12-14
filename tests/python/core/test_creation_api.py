@@ -139,15 +139,20 @@ def test_lock_timeout_has_a_retryable_code_without_hiding_other_conflicts(api, m
     command = dict(type='project.create', commandId=str(uuid4()), projectId=project_id,
                    payload=dict(name='Read during publication'))
     assert client.post(project + '/commands', json=command).is_success
+    other_id = str(uuid4())
+    other_project = f'/api/creation/projects/{other_id}'
+    blocked_create = dict(type='project.create', commandId=str(uuid4()), projectId=other_id,
+                          payload=dict(name='Blocked during catalog lock'))
     with FileLock(path):
         assert client.get('/api/creation/projects').status_code == 200
         assert client.get(project).json()['project']['id'] == project_id
         assert client.get(project + f'/views/{uuid4()}').status_code == 204
-        response = client.post(project + '/open-canvas')
+        assert client.post(project + '/open-canvas').status_code == 200
+        response = client.post(other_project + '/commands', json=blocked_create)
     assert response.status_code == 409
     assert response.json()['code'] == 'storage_busy'
     assert response.headers['retry-after'] == '1'
-    assert client.post(project + '/open-canvas').status_code == 200
+    assert client.post(other_project + '/commands', json=blocked_create).status_code == 200
 
 
 def test_unknown_and_legacy_projects_are_not_reinitialized(api):
