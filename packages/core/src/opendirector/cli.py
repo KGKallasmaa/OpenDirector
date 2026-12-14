@@ -1289,7 +1289,7 @@ class Client:
         if not self.live and not self.opened:
             if self.take_over:
                 self.request("POST", self.path("/edit-session"), headers={"X-OpenDirector-Persistent": "false"})
-            else:
+            elif self.owns_session or self.request("GET", self.path("/edit-session"))["mode"] != "edit":
                 self.request("POST", self.path("/open"), headers={"X-OpenDirector-Client-Kind": "cli"})
             self.opened = True
 

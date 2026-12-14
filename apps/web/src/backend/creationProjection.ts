@@ -2406,8 +2406,8 @@ export class CreationProjection {
       }
     }
     // Business acknowledgement cannot be undone by a view preference failure.
-    if (committedCursor === undefined ||
-        (committedCursor === this.client.snapshot.eventCursor && committedCursor === this.basis.eventCursor + 1))
+    if (operations.length && (committedCursor === undefined ||
+        this.client.coversCanvasSave(this.basis.eventCursor, committedCursor)))
       this.basis = this.client.snapshot;
     this.baseline = this.withMediaAvailability(document);
     this.pendingSpecIds.clear();

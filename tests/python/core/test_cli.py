@@ -368,6 +368,11 @@ def test_cli_can_collaborate_or_explicitly_take_over_a_project_another_window_ed
     assert api.post(path + "/open", headers={**window, "X-OpenDirector-Persistent": "true"}).is_success
     write = ["asset", "write-text", "--name", "plan.txt", "--text", "Plan"]
 
+    joined = runner.invoke(cli.app, ["--project", project, "--session", window["X-OpenDirector-Session"], *write])
+    assert joined.exit_code == 0, joined.output
+    assert json.loads(joined.output)["status"] == "applied"
+    assert api.get(path + "/edit-session", headers=window).json() == {"mode": "edit"}
+
     together = runner.invoke(cli.app, ["--project", project, *write])
     assert together.exit_code == 0, together.output
     assert json.loads(together.output)['status'] == 'applied'

@@ -2599,6 +2599,36 @@ test("deferred refresh invalidates only changed reference evidence", async (t) =
   client.close();
 });
 
+test("a save advances over local asset receipts but never an intervening unseen event", async (t) => {
+  const { client, projection, document, basis, item, node } = presentationFixture();
+  let cursor = basis.eventCursor;
+  t.mock.method(globalThis, "fetch", async () => {
+    client.install({ ...basis, eventCursor: ++cursor });
+    return Response.json({ status: "applied", eventCursor: cursor,
+      changed: [{ objectType: "asset", id: crypto.randomUUID(), revision: 1 }] });
+  });
+  t.mock.method(client, "batch", async () => {
+    client.install({ ...basis, eventCursor: ++cursor, canvasItems: [{ ...item, revision: cursor }] });
+    return { status: "applied", eventCursor: cursor, changed: [] };
+  });
+  const write = () => client.command("asset.writeText", { name: "note.md", text: "draft" });
+  const move = (x: number) => projection.save({
+    ...document, nodes: [{ ...node, position: { x, y: 30 } }],
+  }, { saveView: false });
+  await write();
+  await write();
+  await move(40);
+  const saved = client.snapshot;
+  assert.equal(projection.basis, saved);
+  await write();
+  cursor++;
+  await write();
+  await move(50);
+  assert.equal(projection.basis, saved);
+  assert.notEqual(projection.basis, client.snapshot);
+  client.close();
+});
+
 test("a partial save cannot adopt an unseen revision as the basis for conflict resolution", async (t) => {
   const { client, projection, document, basis, item, node } = presentationFixture();
   t.mock.method(client, "batch", async () => {

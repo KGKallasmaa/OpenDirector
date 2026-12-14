@@ -95,6 +95,12 @@ export class CreationClient {
     string,
     "used" | "pending" | "unknown" | "unavailable"
   >();
+  private assetEvents?: { first: number; last: number };
+  coversCanvasSave(basis: number, committed: number) {
+    if (this.snapshot.eventCursor !== committed || committed <= basis) return false;
+    return committed === basis + 1 || (this.assetEvents?.last === committed - 1 &&
+      this.assetEvents.first <= basis + 1);
+  }
   private queue: Promise<unknown> = Promise.resolve();
   private historyRead?: {
     cursor: number;
@@ -492,6 +498,13 @@ export class CreationClient {
         clearDelivery();
         await this.refresh().catch(() => {});
         throw new CreationCommandError(receipt);
+      }
+      const cursor = receipt.eventCursor;
+      if ((type === "asset.writeText" || type === "asset.import") && cursor != null &&
+          receipt.changed.every((change) => change.objectType === "asset")) {
+        const previous = this.assetEvents;
+        if (!previous || cursor > previous.last)
+          this.assetEvents = { first: previous?.last === cursor - 1 ? previous.first : cursor, last: cursor };
       }
       await this.refresh(receipt.eventCursor ?? undefined,
         receipt.eventCursor != null && deferredCommands.has(type));
