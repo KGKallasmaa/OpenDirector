@@ -90,11 +90,14 @@ class CommitPublication:
                session=None, source='ui', files=(), deletes=(), with_history=False):
         if source not in {'ui', 'agent', 'background', 'external'}:
             raise ProjectError('无效的命令来源。')
+        if command.type in {'project.rename', 'project.trash'}:
+            with self._tool_lock(command.projectId), self._publication_lock(command.projectId), self._conv_lock(command.projectId):
+                return self._commit(command, apply, session, source, files, deletes, with_history, catalog_lock=True)
         with self._publication_lock(command.projectId):
-            return self._commit(command, apply, session, source, files, deletes, with_history)
+            return self._commit(command, apply, session, source, files, deletes, with_history, catalog_lock=False)
 
-    def _commit(self, command, apply, session, source, files, deletes, with_history):
-        with self._write_basis(command.projectId, command.commandId, with_history=with_history) as (db, path, manifest, head, records, duplicate):
+    def _commit(self, command, apply, session, source, files, deletes, with_history, *, catalog_lock=False):
+        with self._write_basis(command.projectId, command.commandId, with_history=with_history, catalog_lock=catalog_lock) as (db, path, manifest, head, records, duplicate):
             if duplicate is not None:
                 return self._replay((duplicate,), command)
             before = head.snapshot
@@ -105,7 +108,11 @@ class CommitPublication:
             elif source not in {'background', 'external'}:
                 # Only trusted server entrypoints select these sources. A
                 # completed job must be able to save after its window closes.
-                self._lease(db, command.projectId, path, session)
+                if db is not None:
+                    self._lease(db, command.projectId, path, session)
+                else:
+                    with self.local.lease_db_read() as lease_db:
+                        self._lease(lease_db, command.projectId, path, session)
             issue, changed, snapshot, placements = None, [], before, ()
             try:
                 validate_command(command, before)
@@ -196,6 +203,28 @@ class CommitPublication:
                 folder.mkdir(exist_ok=True)
                 lock = FileLock(child(folder, f'{key}.lock'), timeout=15)
                 self._publication_locks[key] = lock
+            return lock
+
+    def _tool_lock(self, project_id):
+        key = identifier(str(project_id))
+        with self._tool_locks_guard:
+            lock = self._tool_locks.get(key)
+            if lock is None:
+                folder = directory(child(self.state_dir, 'locks'))
+                folder.mkdir(exist_ok=True)
+                lock = FileLock(child(folder, f'tool-{key}.lock'), timeout=15)
+                self._tool_locks[key] = lock
+            return lock
+
+    def _conv_lock(self, project_id):
+        key = identifier(str(project_id))
+        with self._conv_locks_guard:
+            lock = self._conv_locks.get(key)
+            if lock is None:
+                folder = directory(child(self.state_dir, 'locks'))
+                folder.mkdir(exist_ok=True)
+                lock = FileLock(child(folder, f'conv-{key}.lock'), timeout=15)
+                self._conv_locks[key] = lock
             return lock
 
     def _temporary(self, intent):
@@ -326,6 +355,36 @@ class CommitPublication:
             # Publication is already durable. Retained staging can be cleaned
             # by explicit upload cancellation without resubmitting the command.
             pass
+
+    def _recover_project(self, project_id):
+        key = identifier(str(project_id))
+        journal = self._journal(key)
+        warning = f'工程 {key} 的提交需要恢复，相关文件已保留。'
+        if not journal.exists():
+            with self._state_lock:
+                self._blocked.pop(key, None)
+                if warning in self._warnings:
+                    self._warnings.remove(warning)
+            return
+        try:
+            intent = CommitIntent.model_validate(read_json(child(self.intents, journal.name)))
+            if str(intent.record.command.projectId) != key:
+                raise ValueError('Journal filename differs from its project')
+            if intent.fromName != intent.toName:
+                with self.local.transaction():
+                    self._finish(intent)
+            else:
+                self._finish(intent)
+        except (OSError, ValueError, TypeError, KeyError, ProjectError):
+            with self._state_lock:
+                self._blocked[key] = True
+                if warning not in self._warnings:
+                    self._warnings.append(warning)
+            raise ProjectError('工程提交需要恢复；请检查磁盘及工程文件后重试。', 409, code='storage_unavailable') from None
+        with self._state_lock:
+            self._blocked.pop(key, None)
+            if warning in self._warnings:
+                self._warnings.remove(warning)
 
     def _recover(self):
         blocked, warnings = {}, []

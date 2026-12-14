@@ -446,7 +446,7 @@ class LegacyMigration:
                     raise MigrationProblem('source_changed')
                 self._check_host()
                 _cancelled(stop)
-                with local.transaction():
+                with projects._publication_lock(key), local.transaction():
                     _cancelled(stop)
                     result = self._publish(entry, stage, head, projects)
             finally:
@@ -483,7 +483,7 @@ class LegacyMigration:
         if not _same_tree(_tree(entry.path), original_tree):
             raise MigrationProblem('source_changed')
         self._check_host()
-        with local.transaction():
+        with projects._publication_lock(entry.id), local.transaction():
             current = [target for target in _entries(self.root) if target.id == entry.id]
             if (len(current) != 1 or current[0].path != peer.path or current[0].manifest != peer.manifest
                     or not _same_tree(_tree(peer.path), compared)):

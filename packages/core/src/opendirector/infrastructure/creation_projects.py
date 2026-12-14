@@ -68,6 +68,10 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         self._navigation_index = None
         self._publication_locks = {}
         self._publication_locks_guard = threading.Lock()
+        self._tool_locks = {}
+        self._tool_locks_guard = threading.Lock()
+        self._conv_locks = {}
+        self._conv_locks_guard = threading.Lock()
         self._records_cache = OrderedDict()
         self._history_facts_cache = OrderedDict()
         self._records_cache_bytes = 0
@@ -184,10 +188,9 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         value = ViewState.model_validate(value)
         if str(value.projectId) != str(project_id) or str(value.clientId) != str(client_id):
             raise ProjectError('视图不属于当前工程或客户端。')
-        if self._journal(project_id).exists() or self._is_blocked(project_id):
-            with self.local.transaction():
-                self._recover()
         with self._publication_lock(project_id):
+            if self._journal(project_id).exists() or self._is_blocked(project_id):
+                self._recover_project(project_id)
             def resolve():
                 (path, manifest), version = self._navigation_basis(project_id)
                 if self._is_blocked(project_id):
@@ -233,8 +236,8 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         copy_snapshot: bool = True,
     ) -> tuple[ProjectSnapshot, dict[str, str | None]]:
         if self._journal(project_id).exists() or self._is_blocked(project_id):
-            with self.local.transaction():
-                self._recover()
+            with self._publication_lock(project_id).acquire(timeout=0):
+                self._recover_project(project_id)
 
         def resolve():
             (path, manifest), version = self._navigation_basis(project_id)
@@ -336,7 +339,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
 
     def _create(self, command, source):
         name = project_name(command.payload.name)
-        with self.local.transaction() as db:
+        with self._publication_lock(command.projectId), self.local.transaction() as db:
             self._recover()
             grouped, _, _, _, _, _, read_errors = self._scan()
             if self._is_blocked(command.projectId):
@@ -392,7 +395,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         """
         if source not in {'ui', 'agent', 'background', 'external'}:
             raise ProjectError('无效的命令来源。')
-        with self._publication_lock(command.projectId):
+        with self._tool_lock(command.projectId), self._publication_lock(command.projectId), self._conv_lock(command.projectId):
             with self.local.transaction() as db:
                 self._recover()
                 path, manifest = self._find(db, command.projectId)
