@@ -430,6 +430,72 @@ def test_close_and_ordinary_save_serialize_around_durable_intent(tmp_path, monke
     assert projects.snapshot(pid).eventCursor == 2
 
 
+def test_close_and_tool_ledger_writes_serialize_under_l5_lease_check(tmp_path, monkeypatch):
+    projects = _make_projects(tmp_path)
+    pid = _create_project(projects, "Close vs Tool Ledger").projectId
+    session = str(uuid4())
+    projects.open_canvas(pid, session, allow_preview=False)
+    project_path, _ = projects._published_manifest(pid)
+
+    tasks = ToolTasks(projects.local, configs=None, assets=None, projects=projects, availability=object())
+    cancel_task_id = str(uuid4())
+    tasks._write(project_path, {
+        "schemaVersion": 1,
+        "id": cancel_task_id,
+        "projectId": str(pid),
+        "tool": "upscale",
+        "status": "running",
+        "cancelRequested": False,
+        "modelCalls": [],
+        "placement": "pending",
+        "revision": 1,
+        "createdAt": "2026-12-14T00:00:00Z",
+    })
+
+    orig_get = tasks.get
+
+    def get_then_close(*args, **kwargs):
+        result = orig_get(*args, **kwargs)
+        projects.local.release(session)
+        return result
+
+    monkeypatch.setattr(tasks, "get", get_then_close)
+    with pytest.raises(ProjectError) as cancel_err:
+        tasks._request_cancel(str(pid), cancel_task_id, session)
+    assert cancel_err.value.code == "session_expired"
+    monkeypatch.setattr(tasks, "get", orig_get)
+    assert tasks.get(str(pid), cancel_task_id)["cancelRequested"] is False
+
+    session2 = str(uuid4())
+    projects.open_canvas(pid, session2, allow_preview=False)
+    place_task_id = str(uuid4())
+    tasks._write(project_path, {
+        "schemaVersion": 1,
+        "id": place_task_id,
+        "projectId": str(pid),
+        "tool": "upscale",
+        "status": "succeeded",
+        "outputs": [],
+        "cancelRequested": False,
+        "modelCalls": [],
+        "placement": "pending",
+        "revision": 1,
+        "createdAt": "2026-12-14T00:00:00Z",
+    })
+
+    def get_then_close_2(*args, **kwargs):
+        result = orig_get(*args, **kwargs)
+        projects.local.release(session2)
+        return result
+
+    monkeypatch.setattr(tasks, "get", get_then_close_2)
+    with pytest.raises(ProjectError) as place_err:
+        tasks.placement(str(pid), place_task_id, "unplaced", session2)
+    assert place_err.value.code == "session_expired"
+    monkeypatch.setattr(tasks, "get", orig_get)
+    assert tasks.get(str(pid), place_task_id)["placement"] == "pending"
+
+
 def test_api_ordinary_commit_succeeds_while_catalog_lock_held(tmp_path):
     local = LocalProjects(tmp_path)
     app = create_app(local)

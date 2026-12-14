@@ -422,40 +422,38 @@ class CommitLog:
             self._recover()
             return self._find(db, project_id)
 
+    def _load_write_basis(self, path, manifest, command_id, *, with_history):
+        signature = _head_signature(path, manifest.head, self._verify_record_bytes)
+        if with_history != 'facts':
+            records = self._history(path, manifest)
+            head = records[0]
+            duplicate = next((r for r in records if r.command.commandId == command_id), None)
+        else:
+            head = self._record(path, manifest.head)
+            facts = self._history_facts(path, manifest)
+            records = facts
+            duplicate = self._record(path, command_id) if any(f.command_id == command_id for f in facts) else None
+        return signature, head, records, duplicate
+
+    def _assert_head_signature(self, path, manifest, signature):
+        if signature is None or signature != _head_signature(path, manifest.head, self._verify_record_bytes):
+            raise ProjectError('工程提交身份不一致，原文件已保留。', 409, code='storage_unavailable')
+
     @contextmanager
     def _write_basis(self, project_id, command_id, *, with_history, catalog_lock=False):
         if not catalog_lock:
             self._recover_project(project_id)
             path, manifest = self._find(None, project_id)
             self._await_warm(project_id, manifest.head)
-            signature = _head_signature(path, manifest.head, self._verify_record_bytes)
-            if with_history != 'facts':
-                records = self._history(path, manifest)
-                head = records[0]
-                duplicate = next((r for r in records if r.command.commandId == command_id), None)
-            else:
-                head = self._record(path, manifest.head)
-                facts = self._history_facts(path, manifest)
-                records = facts
-                duplicate = self._record(path, command_id) if any(f.command_id == command_id for f in facts) else None
-            if signature is None or signature != _head_signature(path, manifest.head, self._verify_record_bytes):
-                raise ProjectError('工程提交身份不一致，原文件已保留。', 409, code='storage_unavailable')
+            signature, head, records, duplicate = self._load_write_basis(path, manifest, command_id, with_history=with_history)
+            self._assert_head_signature(path, manifest, signature)
             yield None, path, manifest, head, records, duplicate
             return
         while True:
             path, manifest = self._read_manifest(project_id)
             self._await_warm(project_id, manifest.head)
-            signature = _head_signature(path, manifest.head, self._verify_record_bytes)
             try:
-                if with_history != 'facts':
-                    records = self._history(path, manifest)
-                    head = records[0]
-                    duplicate = next((r for r in records if r.command.commandId == command_id), None)
-                else:
-                    head = self._record(path, manifest.head)
-                    facts = self._history_facts(path, manifest)
-                    records = facts
-                    duplicate = self._record(path, command_id) if any(f.command_id == command_id for f in facts) else None
+                signature, head, records, duplicate = self._load_write_basis(path, manifest, command_id, with_history=with_history)
             except (OSError, ProjectError):
                 if (path, manifest) != self._read_manifest(project_id):
                     continue
@@ -464,8 +462,7 @@ class CommitLog:
                 self._recover()
                 if (path, manifest) != self._find(db, project_id):
                     continue
-                if signature is None or signature != _head_signature(path, manifest.head, self._verify_record_bytes):
-                    raise ProjectError('工程提交身份不一致，原文件已保留。', 409, code='storage_unavailable')
+                self._assert_head_signature(path, manifest, signature)
                 yield db, path, manifest, head, records, duplicate
                 return
 

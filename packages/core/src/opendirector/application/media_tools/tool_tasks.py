@@ -214,7 +214,7 @@ class ToolTasks(ToolTaskLifecycle):
             if state == 'placed':
                 from .creation_tool_drafts import publish_outputs
                 state = publish_outputs(self, task, session, policy)
-            return self._change(project_id, task_id, {'placement': state, 'outputs': task['outputs']})
+            return self._change(project_id, task_id, {'placement': state, 'outputs': task['outputs']}, session=session)
 
     def _settle_terminal(self, project_id, task_id, session=None):
         # An accepted tool's canvas target remains visible as the place where
@@ -223,11 +223,19 @@ class ToolTasks(ToolTaskLifecycle):
             directory = self._directory(project_id, session)
             task = gateway().read_json(gateway().child(self._folder(directory), task_id + '.json'))
             if task['status'] in {'failed', 'cancelled', 'interrupted'} and task.get('placement') == 'pending':
-                task = self._change(project_id, task_id, {'placement': 'unplaced'})
+                task = self._change(project_id, task_id, {'placement': 'unplaced'}, session=session)
             return task
 
     def _write(self, directory, task):
         gateway().write_json(gateway().child(self._folder(directory), task['id'] + '.json'), task)
+
+    def _write_with_lease(self, directory, task, session=None):
+        if session is not None:
+            with self.store.lease_db_write() as db:
+                self.projects._lease(db, task['projectId'], directory, session)
+                self._write(directory, task)
+            return
+        self._write(directory, task)
 
     def get(self, project_id, task_id, session=None):
         identifier(project_id)
@@ -416,7 +424,7 @@ class ToolTasks(ToolTaskLifecycle):
             task.update(imageExecutionPolicy=image_policy, imageExecution=image_plan)
         if video_plan is not None:
             task['videoExecution'] = video_plan
-        self._write(directory, task)
+        self._write_with_lease(directory, task, session=session)
         return task, directory, records
 
     async def submit(self, project_id, value, session):

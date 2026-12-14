@@ -65,7 +65,7 @@ class ToolTaskLifecycle:
         lock.release()
         return False
 
-    def _change(self, project_id, task_id, changes):
+    def _change(self, project_id, task_id, changes, session=None):
         """All writers merge with the durable control intent under one lock."""
         with self.projects._tool_lock(project_id):
             directory = self._directory(project_id)
@@ -74,7 +74,7 @@ class ToolTaskLifecycle:
                 return current
             current.update(deepcopy(changes))
             current['revision'] = current.get('revision', 0) + 1
-            self._write(directory, current)
+            self._write_with_lease(directory, current, session=session)
             return current
 
     def _change_call(self, project_id, task_id, call_id, changes):
@@ -215,7 +215,7 @@ class ToolTaskLifecycle:
                 return task
             return self._change(project_id, task_id, dict(cancelRequested=True,
                 cancelOperationId=str(uuid5(UUID(task_id), 'cancel')), cancelRequestedAt=_now(),
-                localState='stopping', phase='停止处理中'))
+                localState='stopping', phase='停止处理中'), session=session)
 
     async def cancel(self, project_id, task_id, session, *, wait=True):
         # Accepted intent survives HTTP disconnection; one controller per task.
