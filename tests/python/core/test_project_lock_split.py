@@ -10,6 +10,7 @@ from filelock import FileLock
 import pytest
 
 from opendirector.application.creation.creation_history import CreationHistory
+from opendirector.application.media_tools import creation_tool_drafts as tool_drafts
 from opendirector.application.media_tools.tool_tasks import ToolTasks
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.projects import ProjectError
@@ -126,7 +127,7 @@ def test_ordinary_commit_skips_catalog_lock_and_runs_concurrently_across_project
         try:
             receipt = projects.execute(_create_text_node_command(pid, key), session=sess)
             results[key] = receipt.status
-        except Exception as exc:  # pragma: no cover
+        except Exception as exc:
             errors.append(exc)
 
     t1 = threading.Thread(target=worker, args=(p1, s1, "p1"))
@@ -305,7 +306,7 @@ def test_tool_prepare_holds_l1_then_l2_during_final_acceptance_and_blocks_concur
         try:
             task, _, _ = tasks._prepare(str(pid), {"id": str(uuid4()), "tool": "upscale"}, session)
             prepare_result.append(task)
-        except Exception as exc:  # pragma: no cover
+        except Exception as exc:
             errors.append(exc)
 
     prep_thread = threading.Thread(target=run_prepare)
@@ -321,7 +322,7 @@ def test_tool_prepare_holds_l1_then_l2_during_final_acceptance_and_blocks_concur
             receipt = projects.execute(_create_text_node_command(pid, "Concurrent Update"), session=session)
             assert receipt.status == "applied"
             order.append("canvas_committed")
-        except Exception as exc:  # pragma: no cover
+        except Exception as exc:
             errors.append(exc)
         finally:
             commit_done.set()
@@ -399,7 +400,7 @@ def test_close_and_ordinary_save_serialize_around_durable_intent(tmp_path, monke
             receipt = projects.execute(_create_text_node_command(pid, "Before Close"), session=session2)
             assert receipt.status == "applied"
             order.append("save_applied")
-        except Exception as exc:  # pragma: no cover
+        except Exception as exc:
             errors.append(exc)
 
     save_thread = threading.Thread(target=run_committed_save)
@@ -412,7 +413,7 @@ def test_close_and_ordinary_save_serialize_around_durable_intent(tmp_path, monke
         try:
             projects.local.release(session2)
             order.append("close_done")
-        except Exception as exc:  # pragma: no cover
+        except Exception as exc:
             errors.append(exc)
         finally:
             close_done.set()
@@ -494,6 +495,35 @@ def test_close_and_tool_ledger_writes_serialize_under_l5_lease_check(tmp_path, m
     assert place_err.value.code == "session_expired"
     monkeypatch.setattr(tasks, "get", orig_get)
     assert tasks.get(str(pid), place_task_id)["placement"] == "pending"
+
+    session3 = str(uuid4())
+    projects.open_canvas(pid, session3, allow_preview=False)
+    placed_task_id = str(uuid4())
+    tasks._write(project_path, {
+        "schemaVersion": 1,
+        "id": placed_task_id,
+        "projectId": str(pid),
+        "tool": "upscale",
+        "status": "succeeded",
+        "outputs": [],
+        "cancelRequested": False,
+        "modelCalls": [],
+        "placement": "pending",
+        "revision": 1,
+        "createdAt": "2026-12-14T00:00:00Z",
+    })
+
+    def publish_then_close(service, task, sess, policy):
+        receipt = projects.execute(_create_text_node_command(pid, "Published Output"), session=sess)
+        assert receipt.status == "applied"
+        projects.local.release(sess)
+        return "placed"
+
+    monkeypatch.setattr(tool_drafts, "publish_outputs", publish_then_close)
+    settled = tasks.placement(str(pid), placed_task_id, "placed", session3)
+    assert settled["placement"] == "placed"
+    assert tasks.get(str(pid), placed_task_id)["placement"] == "placed"
+    assert len(projects.snapshot(pid).canvasItems) == 1
 
 
 def test_api_ordinary_commit_succeeds_while_catalog_lock_held(tmp_path):

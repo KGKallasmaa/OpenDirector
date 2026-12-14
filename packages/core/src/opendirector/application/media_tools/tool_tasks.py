@@ -214,6 +214,7 @@ class ToolTasks(ToolTaskLifecycle):
             if state == 'placed':
                 from .creation_tool_drafts import publish_outputs
                 state = publish_outputs(self, task, session, policy)
+                return self._change(project_id, task_id, {'placement': state, 'outputs': task['outputs']})
             return self._change(project_id, task_id, {'placement': state, 'outputs': task['outputs']}, session=session)
 
     def _settle_terminal(self, project_id, task_id, session=None):

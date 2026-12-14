@@ -313,8 +313,6 @@ class ProjectCatalog:
                 if current['id']:
                     journal = self._journal(current['id'])
                     if journal.exists():
-                        # The project is gone; its pending recovery must not recreate
-                        # a permanent catalog warning on the next read.
                         journal.unlink()
                         sync_directory(self.intents)
                 with self.local.lease_db_write() as db:
