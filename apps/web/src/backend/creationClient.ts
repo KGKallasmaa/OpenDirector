@@ -130,7 +130,7 @@ export class CreationClient {
   private lastEditingState?: { mode: "edit" | "preview" };
   private editSessionListeners = new Set<(state: { mode: "edit" | "preview" }) => void>();
   private assistantRunsListeners = new Set<(runs: unknown) => void>();
-  private activePhaseIds = new Set<string>();
+  private livePhases = new Map<string, string>();
   private jobPhaseListeners = new Set<(jobId: string, phase: string | null) => void>();
   readonly id: string;
   listenEditSession(listener: (state: { mode: "edit" | "preview" }) => void) {
@@ -145,6 +145,16 @@ export class CreationClient {
     return () => {
       this.assistantRunsListeners.delete(listener);
     };
+  }
+  generationSnapshot() {
+    const snapshot = this.snapshot;
+    if (!snapshot || !this.livePhases.size) return snapshot;
+    const jobs = snapshot.jobs.map((job) => {
+      const phase = this.livePhases.get(job.id);
+      if (job.status !== "running" || (phase !== "download" && phase !== "save")) return job;
+      return { ...job, phase } satisfies Job;
+    });
+    return { ...snapshot, jobs };
   }
   listenJobPhase(listener: (jobId: string, phase: string | null) => void) {
     this.jobPhaseListeners.add(listener);
@@ -587,14 +597,15 @@ export class CreationClient {
           for (const listener of this.assistantRunsListeners) listener(payload.assistantRuns);
         }
         if (payload.jobPhases) {
-          for (const id of this.activePhaseIds) {
+          const oldIds = [...this.livePhases.keys()];
+          this.livePhases.clear();
+          for (const id of oldIds) {
             if (!Object.hasOwn(payload.jobPhases, id)) {
               for (const listener of this.jobPhaseListeners) listener(id, null);
             }
           }
-          this.activePhaseIds.clear();
           for (const [jobId, phase] of Object.entries(payload.jobPhases)) {
-            if (phase !== null) this.activePhaseIds.add(jobId);
+            if (phase !== null) this.livePhases.set(jobId, phase);
             for (const listener of this.jobPhaseListeners) listener(jobId, phase);
           }
         }
@@ -612,8 +623,8 @@ export class CreationClient {
         break;
       case "job_phase": {
         const payload = data as { jobId: string; phase: string | null };
-        if (payload.phase === null) this.activePhaseIds.delete(payload.jobId);
-        else this.activePhaseIds.add(payload.jobId);
+        if (payload.phase === null) this.livePhases.delete(payload.jobId);
+        else this.livePhases.set(payload.jobId, payload.phase);
         for (const listener of this.jobPhaseListeners) listener(payload.jobId, payload.phase);
         break;
       }
@@ -1208,6 +1219,7 @@ export class CreationClient {
   close() {
     this.stopSubscription();
     this.subscription = undefined;
+    this.livePhases.clear();
     this.textRead?.abort();
     this.deferredTexts = undefined;
     this.referenceCheck?.abort();

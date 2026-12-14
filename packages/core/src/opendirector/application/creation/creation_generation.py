@@ -6,7 +6,6 @@ GenerationRuntime; every business write publishes a creation commit.
 import asyncio
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
-import hashlib
 import hmac
 import re
 import secrets
@@ -18,7 +17,7 @@ from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.application.creation.creation_canvas import CreationCanvas, asset_ref, current_generation_inputs, visible_item_ids
 from opendirector.application.library.voice_library import VoiceLibrary
 from opendirector.application.providers.model_availability import ModelAvailability, generation_request
-from opendirector.application.creation.generation_runtime import GenerationRuntime, _self_hosted_video
+from opendirector.application.creation.generation_runtime import GenerationRuntime
 from opendirector.domain.creation.assets import AssetProvenance
 from opendirector.domain.creation.canvas import TextCanvasItem, ImageCanvasItem, VideoCanvasItem, AudioCanvasItem
 from opendirector.domain.creation.base import ObjectVersion
@@ -135,6 +134,7 @@ class CreationGeneration(GenerationRuntime):
     def __init__(self, projects, configs, provider=None, *, availability=None):
         super().__init__()
         self.projects, self.configs = projects, configs
+        self.live_phases = projects.execution.phases
         self.local_engines = None
         self.assets = CreationAssets(projects)
         self.store = ProviderMedia(self)
@@ -428,22 +428,12 @@ class CreationGeneration(GenerationRuntime):
         folder = gateway().directory(gateway().child(self.projects.state_dir, 'creation-job-locks'))
         folder.mkdir(exist_ok=True)
         claim = FileLock(gateway().child(folder, f"{task['projectId']}-{task['id']}.lock"), timeout=0, thread_local=False)
-        remote = None
         try:
             claim.acquire()
         except Timeout:
             return
         token = None
         try:
-            if _self_hosted_video(task):
-                endpoint = hashlib.sha256(task['baseURL'].rstrip('/').encode()).hexdigest()
-                remote = FileLock(gateway().child(folder, f'service-{endpoint}.lock'), timeout=0, thread_local=False)
-                while True:
-                    try:
-                        remote.acquire()
-                        break
-                    except Timeout:
-                        await asyncio.sleep(.1)  # Outside worker capacity and execution timeout.
             latest = self.get_job(task['projectId'], task['id'])
             if latest is None or latest.status == 'succeeded':
                 return
@@ -453,13 +443,13 @@ class CreationGeneration(GenerationRuntime):
                 return
             if mode in {'submit', 'remote'} and config is None:
                 config = self.configs.resolve(task['modelConfigId'], 'agent' if task['kind'] == 'text' else task['kind'], require_running=True)
+            if config is None:
+                config = {**latest.inputSnapshot.model.model_dump(mode='json'), 'apiKey': '', 'authMode': 'none'}
             token = _INPUTS.set(latest)
             await super()._run(task, pinned, config, mode)
         finally:
             if token is not None:
                 _INPUTS.reset(token)
-            if remote is not None:
-                remote.release()
             claim.release()
 
     def _validate_spec_submission(
@@ -992,7 +982,8 @@ class CreationGeneration(GenerationRuntime):
         # the provider request or reusing an obsolete adoption decision.
         for attempt in range(16):
             try:
-                return self._register_output(task, pinned, suffix, handle, name, staged, primary_kind)
+                with self.projects.execution.registration((str(job.projectId), str(job.inputSnapshot.spec.id))):
+                    return self._register_output(task, pinned, suffix, handle, name, staged, primary_kind)
             except ProjectError as error:
                 if error.code != 'revision_conflict' or attempt == 15:
                     raise
@@ -1212,3 +1203,4 @@ class CreationGeneration(GenerationRuntime):
             if not any(key in self.committing and value is worker for key, value in self.jobs.items()):
                 worker.future.cancel()
         await asyncio.gather(*(w.future for w in workers), return_exceptions=True)
+        await self.downloads.close()

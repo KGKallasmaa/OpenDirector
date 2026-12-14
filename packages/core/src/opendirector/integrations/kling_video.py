@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import httpx
 from PIL import Image, UnidentifiedImageError
 
+from opendirector.integrations.downloads import PendingDownload, download_client
 from opendirector.domain.generation import GenerationError
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.providers.kling_models import kling_capabilities, kling_operation, kling_parameters, validate_kling_prompt
@@ -192,7 +193,9 @@ class KlingVideoGeneration:
                         url = outputs[0]['url']
                         self._result_url(url)
                         if result_ready:
-                            await result_ready('mp4', url)
+                            pending = await result_ready('mp4', url)
+                            if isinstance(pending, PendingDownload):
+                                return 'mp4', pending
                         stage = 'download'
                         return await self.resume_result(config, 'mp4', url)
                     if remote['status'] not in {'submitted', 'processing'}:
@@ -215,7 +218,7 @@ class KlingVideoGeneration:
             self._result_url(url)
             pinned, headers, extensions = await _public_result_url(url)
             extensions['model_secrets'] = (config.get('apiKey', ''),)
-            async with httpx.AsyncClient(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport,
+            async with download_client(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport,
                     trust_env=trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15), follow_redirects=False) as client:
                 async with client.stream('GET', pinned, headers=headers, extensions=extensions) as response:
                     return suffix, await bounded(response, stage='download', secrets=(config.get('apiKey', ''),))

@@ -8,6 +8,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 from PIL import Image, UnidentifiedImageError
 
+from opendirector.integrations.downloads import PendingDownload
 from opendirector.domain.providers.bigmodel_video import COGVIDEO_SIZES, cogvideo_capabilities
 from opendirector.domain.projects import ProjectError
 from opendirector.integrations.generation_errors import checked, protocol_failure, provider_failure, transport_failure
@@ -143,7 +144,9 @@ class BigModelVideoGeneration(VolcengineGeneration):
                         url = outputs[0]['url']
                         self._result_url(url, config)
                         if result_ready:
-                            await result_ready('mp4', url)
+                            pending = await result_ready('mp4', url)
+                            if isinstance(pending, PendingDownload):
+                                return 'mp4', pending
                         stage = 'download'
                         return await self.resume_result(config, 'mp4', url)
                     if value.get('task_status') != 'PROCESSING':

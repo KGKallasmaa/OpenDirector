@@ -24,6 +24,7 @@ from opendirector.domain.input_rules import input_rules
 from opendirector.domain.rule_facts import FRAME_IMAGE_LIMIT
 from opendirector.domain.projects import ProjectError
 from opendirector.ports.gateway import gateway
+from opendirector.ports.execution import live_snapshot
 
 DELIVERY_GUIDANCE = ('Inspect this existing asset directly. Local copies and extracted inspection frames do not need '
     'publishing or new canvas items. Publish only new deliverables; create another display only when requested.')
@@ -826,8 +827,8 @@ class CreationCanvas:
     def item_status(self, project_id: UUID, item_id: UUID) -> dict:
         return self._item_view(self.projects.snapshot(project_id), item_id)
 
-    @staticmethod
-    def _item_view(snapshot, item_id: UUID) -> dict:
+    def _item_view(self, snapshot, item_id: UUID) -> dict:
+        snapshot = live_snapshot(self.projects, snapshot)
         item = next((item for item in snapshot.canvasItems if item.id == item_id), None)
         if item is None:
             raise ProjectError('画布组件不在当前工程中。', 404)
@@ -859,6 +860,7 @@ class CreationCanvas:
         return self._job_views(self.projects.snapshot(project_id), object_ids)
 
     def _job_views(self, snapshot, object_ids: tuple[UUID, ...] = ()) -> dict:
+        snapshot = live_snapshot(self.projects, snapshot)
         jobs = {job.id: job for job in snapshot.jobs}
         if object_ids:
             missing = [str(identity) for identity in object_ids if identity not in jobs]
@@ -1025,6 +1027,7 @@ class CreationCanvas:
 
     def projection(self, project_id, snapshot=None):
         snapshot = self.projects.snapshot(project_id) if snapshot is None else snapshot
+        snapshot = live_snapshot(self.projects, snapshot)
         check_asset = self._asset_checker(snapshot)
         visible = visible_item_ids(snapshot)
         edges = self.reference_edges(project_id, snapshot, check_asset)
@@ -1075,6 +1078,7 @@ class CreationCanvas:
                     hiddenItemIds=[i.id for i in snapshot.canvasItems if i.id not in visible], edges=edges, capabilities=capabilities)
 
     def project_view(self, snapshot: ProjectSnapshot, *, view: str = 'full', item_ids: tuple[UUID, ...] = (), availability=None):
+        snapshot = live_snapshot(self.projects, snapshot)
         if view == 'full' and not item_ids:
             return snapshot
         items_by_id = {item.id: item for item in snapshot.canvasItems}

@@ -76,7 +76,7 @@ def provider_failure(value, *, stage, headers=None, http_status=None, secrets=()
     elif name.startswith(('quotaexceeded', 'insufficientquota', 'insufficient_quota', 'insufficientbalance', 'accountoverdue',
                           'billinghardlimit', 'billing_hard_limit', 'organizationquota', 'organization_quota')):
         category = 'quota'
-    elif name.startswith(('ratelimit', 'rate_limit', 'throttl')):
+    elif name.startswith(('ratelimit', 'rate_limit', 'throttl')) or code == '1302':
         category = 'rate_limit'
     elif name.startswith(('moderation_blocked', 'moderationblocked', 'content_policy', 'contentpolicy', 'safety_system', 'safetysystem')):
         # OpenAI Images reports refused prompts or pictures as a moderation block.

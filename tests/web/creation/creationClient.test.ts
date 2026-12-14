@@ -2323,7 +2323,15 @@ test("subscribe requests protocol=2 and routes bootstrap, live frames, and proje
       projectId: snapshot.project.id,
       data: { jobId: "job-1", phase: null },
     });
-    push({ type: "job_phase", projectId: snapshot.project.id, data: { jobId: "gap", phase: "running" } });
+    const originalJobs = client.snapshot.jobs;
+    client.snapshot = { ...client.snapshot, jobs: [
+      { id: "gap", phase: "poll", status: "running" } as ProjectSnapshot["jobs"][number],
+    ] };
+    push({ type: "job_phase", projectId: snapshot.project.id, data: { jobId: "gap", phase: "download" } });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(client.generationSnapshot().jobs[0]!.phase, "download");
+    assert.equal(client.snapshot.jobs[0]!.phase, "poll");
+    client.snapshot = { ...client.snapshot, jobs: originalJobs };
     push({ type: "bootstrap", projectId: snapshot.project.id, data: { jobPhases: {} } });
     push({
       type: "project_event",
@@ -2350,7 +2358,7 @@ test("subscribe requests protocol=2 and routes bootstrap, live frames, and proje
     assert.deepEqual(jobPhases, [
       ["job-1", "running"],
       ["job-1", null],
-      ["gap", "running"],
+      ["gap", "download"],
       ["gap", null],
     ]);
     assert.equal(client.snapshot.eventCursor, nextSnapshot.eventCursor);

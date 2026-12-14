@@ -1,8 +1,11 @@
 """Provider execution, recovery decisions and concurrency without canvas storage."""
 import asyncio
 from abc import ABC, abstractmethod
-from contextlib import nullcontext
-from dataclasses import dataclass
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
+from functools import partial
+from opendirector.ports.execution import provider_slot
+from opendirector.integrations.downloads import PendingDownload, DownloadPool, download_target
 
 import anyio
 from opendirector.domain.projects import ProjectError
@@ -10,7 +13,7 @@ from opendirector.domain.generation import GenerationError, GenerationFailure
 from opendirector.ports.gateway import gateway
 from opendirector.integrations.http_settings import MODEL_JOB_CONTEXT
 from opendirector.integrations.generation_errors import transport_failure
-from opendirector.integrations.providers import GeneratedArtifact
+from opendirector.integrations.providers import GeneratedArtifact, GenerationProviders
 
 def _self_hosted_video(task):
     profile = (task.get('referenceInputs') or {}).get('profile', '')
@@ -30,6 +33,7 @@ class GenerationJob:
     project_id: str
     directory: str
     model_config_id: str | None = None
+    finished: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class GenerationRuntime(ABC):
@@ -38,8 +42,17 @@ class GenerationRuntime(ABC):
         self.accepting: dict[tuple[str, str], asyncio.Task] = {}
         self.cancelled = set()
         self.committing = set()
-        self.limit = asyncio.Semaphore(2)
-        self.remote_limits: dict[str, asyncio.Lock] = {}
+        self.downloads = DownloadPool()
+        self.publish_phase = None
+
+    def _phase(self, task, phase):
+        key = (str(task['projectId']), str(task['id']))
+        if phase is None:
+            self.live_phases.pop(key, None)
+        else:
+            self.live_phases[key] = phase
+        if self.publish_phase:
+            self.publish_phase(*key, phase)
 
     @abstractmethod
     def checkpoint(self, project_id, task, pinned):
@@ -59,9 +72,12 @@ class GenerationRuntime(ABC):
             return
         future = asyncio.create_task(self._run(dict(task), pinned, config, mode))
         self.jobs[task["id"]] = GenerationJob(future, task["projectId"], pinned, task.get('modelConfigId'))
+        worker = self.jobs[task["id"]]
         def done(completed):
+            worker.finished.set()
             if self.jobs.get(task['id']) and self.jobs[task['id']].future is completed:
                 self.jobs.pop(task['id'], None)
+                self._phase(task, None)
             if not completed.cancelled():
                 completed.exception()
         future.add_done_callback(done)
@@ -116,6 +132,12 @@ class GenerationRuntime(ABC):
             suffix, data = await self.provider.generate(config, task, submitted)
         return (GeneratedArtifact(suffix, data),)
 
+    async def _download(self, config, cache, pending, artifact=None):
+        sink = (partial(cache.stream, pending.suffix, artifact=artifact)
+                if pending.suffix in {'mp4', 'mov', 'webm'} or artifact else None)
+        with download_target(self.downloads, sink):
+            return await self.provider.resume_result(config, pending.suffix, pending.url)
+
     async def _resume_artifacts(self, config, task, cache, primary):
         if not hasattr(self.provider, 'resume_artifacts'):
             return ()
@@ -124,6 +146,13 @@ class GenerationRuntime(ABC):
         records = await asyncio.to_thread(cache.artifact_locators)
         if not records:
             return ()
+        if task['kind'] == 'video' and isinstance(self.provider, GenerationProviders) and config.get('protocol') == 'happywan_video':
+            extras = []
+            for record in records:
+                pending = PendingDownload(record['suffix'], record['url'])
+                suffix, data = await self._download(config, cache, pending, artifact=record)
+                extras.append(GeneratedArtifact(suffix, data, record['role'], record.get('variant'), record.get('track')))
+            return extras
         return await self.provider.resume_artifacts(config, task, records, primary=primary)
 
     async def _run(self, task, pinned, config, mode='submit'):
@@ -171,38 +200,53 @@ class GenerationRuntime(ABC):
             stage = 'save'
             task['phase'] = 'download'
             await asyncio.to_thread(cache.locator, suffix, url)
-            await save()
             stage = 'download'
+            if task['kind'] == 'video':
+                return PendingDownload(suffix, url)
+            self._phase(task, 'download')
 
+        scheduler = self.projects.execution
         try:
-            remote_limit = (self.remote_limits.setdefault(task['baseURL'].rstrip('/'), asyncio.Lock())
-                            if _self_hosted_video(task) else nullcontext())
-            # Wait outside the global worker limit and execution timeout. A
-            # queued task remains a proven checkpoint before remote submission.
-            async with remote_limit, self.limit, asyncio.timeout(_execution_timeout(task)):
-                task.update(status="running", resumeAllowed=False, error=None, errorDetails=None)
-                await save()
-                asset = await asyncio.to_thread(self._result_asset, task, pinned)
-                cached = await asyncio.to_thread(cache.data) if asset is None else None
-                extras = ()
-                if asset is None and cached is None:
-                    if mode == 'local':
-                        raise ProjectError('本地结果缺失，请保留任务并核对；不会重新生成。', 409)
-                    if mode == 'download':
+            prepared_score = None
+            async with AsyncExitStack() as slots:
+                if mode in {'submit', 'remote'}:
+                    params = task.get('parameters', {})
+                    if params.get('score_model') and isinstance(self.provider, GenerationProviders):
+                        async with provider_slot(scheduler, params['score_model']), asyncio.timeout(_execution_timeout(task)):
+                            prepared_score = await self.provider.prepare_score(task, params)
+                    slot = (scheduler.gpu_slot(task['baseURL']) if _self_hosted_video(task)
+                            else provider_slot(scheduler, config or task))
+                    await slots.enter_async_context(slot)
+                async with asyncio.timeout(_execution_timeout(task)):
+                    task.update(status="running", resumeAllowed=False, error=None, errorDetails=None)
+                    await save()
+                    asset = await asyncio.to_thread(self._result_asset, task, pinned)
+                    cached = await asyncio.to_thread(cache.data, load=task['kind'] != 'video') if asset is None else None
+                    extras = ()
+                    if asset is None and cached is None:
+                        if mode == 'local':
+                            raise ProjectError('本地结果缺失，请保留任务并核对；不会重新生成。', 409)
+                        if mode == 'download':
+                            metadata = cache.metadata()
+                            data = PendingDownload(metadata['suffix'], metadata['url'])
+                        else:
+                            stage = 'poll' if task.get('externalTaskId') else 'submit'
+                            task['phase'] = stage
+                            await save()
+                            inputs = task if prepared_score is None else dict(task, preparedScore=prepared_score)
+                            produced = await self._produce(config, inputs, submitted, result_ready, cache)
+                            suffix, data = produced[0].suffix, produced[0].data
+                            extras = produced[1:]
+                    elif cached:
+                        suffix, data = cached
+                    await slots.aclose()
+                    if asset is None and (isinstance(data, PendingDownload) or cached):
                         stage = 'download'
-                        metadata = cache.metadata()
-                        suffix, data = await self.provider.resume_result(config, metadata['suffix'], metadata['url'])
-                        extras = await self._resume_artifacts(config, task, cache, GeneratedArtifact(suffix, data))
-                    else:
-                        stage = 'poll' if task.get('externalTaskId') else 'submit'
-                        task['phase'] = stage
-                        await save()  # Mark submission before entering any provider call.
-                        produced = await self._produce(config, task, submitted, result_ready, cache)
-                        suffix, data = produced[0].suffix, produced[0].data
-                        extras = produced[1:]
-                elif cached:
-                    suffix, data = cached
-                    extras = await self._resume_artifacts(config, task, cache, GeneratedArtifact(suffix, data))
+                        async with scheduler.download_slot():
+                            if isinstance(data, PendingDownload):
+                                self._phase(task, 'download')
+                                suffix, data = await self._download(config, cache, data)
+                            extras = await self._resume_artifacts(config, task, cache, GeneratedArtifact(suffix, data))
                 # Preserve complete bytes before catalog/link writes. Cancellation
                 # waits for local commit; recovery reconciles partial commits.
                 with anyio.CancelScope(shield=True):
@@ -212,13 +256,13 @@ class GenerationRuntime(ABC):
                     stage = 'save'
                     if asset is None and (cached is None or extras):
                         task['phase'] = 'save'
+                        self._phase(task, 'save')
                         if extras:
                             await asyncio.to_thread(cache.save_artifacts, [
                                 {'role': item.role, 'variant': item.variant, 'track': item.track,
                                  'suffix': item.suffix, 'data': item.data} for item in extras])
-                        if cached is None:
+                        if cached is None and data is not None:
                             await asyncio.to_thread(cache.save, suffix, data)
-                        await save()
                     try:
                         asset = await asyncio.to_thread(self._commit_output, task, pinned, suffix if asset is None else None, data if asset is None else None)
                     except BaseException:

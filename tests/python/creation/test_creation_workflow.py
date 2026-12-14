@@ -1,5 +1,6 @@
 """Acceptance: current/hidden sources, immutable provenance and independent history."""
 import asyncio
+from contextlib import AsyncExitStack
 from io import BytesIO
 from uuid import UUID, uuid4
 
@@ -332,13 +333,13 @@ async def test_real_agent_adapter_uses_frozen_reference_names_and_ignores_presen
     spec = store.snapshot(pid).generationSpecs[-1]
     assert send(store, pid, 'generationSpec.setPrompt', session=session, versions=[ver('generation_spec', spec)], specId=spec.id,
         prompt='Use @A', promptContent=[dict(type='text', text='Use '), dict(type='reference', referenceId=ref_id)]).status == 'applied'
-    await runner.limit.acquire(); await runner.limit.acquire()
-    try:
+    async with AsyncExitStack() as slots:
+        scheduler = runner.projects.execution
+        for _ in range(scheduler.ceiling):
+            await slots.enter_async_context(scheduler.cloud_slot(config['url'].rstrip('/')))
         await submit(runner, project, spec.id, target.id)
         assert send(store, pid, 'canvas.update', session=session, versions=[ver('canvas_item', source)], itemId=source.id, title='Renamed node').status == 'applied'
         assert send(store, pid, 'asset.updateMetadata', session=session, versions=[ver('asset', asset)], assetId=asset.id, name='Renamed-file.md').status == 'applied'
-    finally:
-        runner.limit.release(); runner.limit.release()
     await drain(runner)
     snapshot = store.snapshot(pid)
     assert snapshot.jobs[0].status == 'succeeded', snapshot.jobs[0]

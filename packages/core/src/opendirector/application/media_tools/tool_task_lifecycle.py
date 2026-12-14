@@ -9,6 +9,7 @@ from filelock import FileLock, Timeout
 from opendirector.domain.generation import GenerationError
 from opendirector.domain.projects import ProjectError
 from opendirector.ports.gateway import gateway
+from opendirector.ports.execution import provider_slot
 from opendirector.integrations.model_adapters import adapter_for
 from opendirector.media.async_work import blocking
 
@@ -102,6 +103,11 @@ class ToolTaskLifecycle:
             return task, call, claimed
 
     async def _model_call(self, task, capability, invoke):
+        frozen = task.get('modelSnapshots', {}).get(capability, {})
+        async with provider_slot(self.projects.execution, frozen):
+            return await self._call_with_slot(task, capability, invoke)
+
+    async def _call_with_slot(self, task, capability, invoke):
         project_id, task_id = task['projectId'], task['id']
         def begin():
             with self.projects._tool_lock(project_id):

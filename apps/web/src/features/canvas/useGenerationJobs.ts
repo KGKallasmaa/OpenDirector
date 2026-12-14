@@ -37,7 +37,7 @@ export function useGenerationJobs(
       if (!connected) return cache.current.get(documentId) ?? [];
       const token = (reads.current.get(documentId) ?? 0) + 1;
       reads.current.set(documentId, token);
-      const snapshot = creationClient(documentId).snapshot;
+      const snapshot = creationClient(documentId).generationSnapshot();
       const publish = (next: GenerationJob[]) => {
         cache.current.set(documentId, next);
         setRevision((n) => n + 1);
@@ -118,6 +118,16 @@ export function useGenerationJobs(
         (reason) => active && error.current(String(reason)),
       );
     });
+    const stopPhases = creationClient(documentId).listenJobPhase(() => {
+      const snapshot = creationClient(documentId).generationSnapshot();
+      if (!active || !connected || !snapshot) return;
+      const current = cache.current.get(documentId) ?? [];
+      cache.current.set(documentId, [
+        ...creationJobs(snapshot, current),
+        ...current.filter((job) => job.tool),
+      ]);
+      setRevision((n) => n + 1);
+    });
     const poll = async () => {
       try {
         await readJobs(controller.signal);
@@ -132,6 +142,7 @@ export function useGenerationJobs(
       controller.abort();
       clearTimeout(timer);
       unsubscribe?.();
+      stopPhases();
     };
   }, [readJobs, connected]);
   const setJobs = useCallback(

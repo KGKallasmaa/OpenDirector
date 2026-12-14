@@ -96,8 +96,8 @@ def test_queued_cancel_has_a_terminal_cancelled_record(tool_project):
     _, _, _, project_id, session, _, value, factory = tool_project
     async def run():
         service = factory()
-        service.limit = asyncio.Semaphore(1)
-        await service.limit.acquire()
+        service.media = asyncio.Semaphore(1)
+        await service.media.acquire()
         try:
             await service.submit(project_id, value, session)
             task = await service.cancel(project_id, value['id'], session)
@@ -106,7 +106,7 @@ def test_queued_cancel_has_a_terminal_cancelled_record(tool_project):
             with pytest.raises(ProjectError, match='尚未完成'):
                 service.placement(project_id, value['id'], 'placed', session)
         finally:
-            service.limit.release()
+            service.media.release()
             await service.close()
     asyncio.run(run())
 
@@ -137,7 +137,7 @@ def test_background_tool_tasks_allow_rename_and_block_trash(tool_project):
     store, projects, _, project_id, session, _, value, factory = tool_project
     async def run():
         service = factory()
-        await service.limit.acquire()
+        await service.media.acquire()
         try:
             await service.submit(project_id, value, session)
             store.release(session)
@@ -152,7 +152,7 @@ def test_background_tool_tasks_allow_rename_and_block_trash(tool_project):
                     expectedVersions=[dict(objectType='project', id=project_id, revision=snapshot.project.revision)],
                     payload=dict())))
         finally:
-            service.limit.release()
+            service.media.release()
             await service.close()
     asyncio.run(run())
 

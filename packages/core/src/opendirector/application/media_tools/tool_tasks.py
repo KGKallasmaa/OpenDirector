@@ -6,6 +6,8 @@ Results are stored as project assets; the canvas places them as linked nodes.
 """
 
 import asyncio
+from contextlib import AsyncExitStack
+from opendirector.ports.execution import provider_slot
 import base64
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -62,6 +64,8 @@ class ToolTasks(ToolTaskLifecycle):
         self.jobs: dict[tuple[str, str], asyncio.Task] = {}
         self.model_jobs = {}
         self.limit = asyncio.Semaphore(concurrency)
+        self.previews = asyncio.Semaphore(2)
+        self.media = asyncio.Semaphore(concurrency)
         self.projects = projects
         self.availability = availability or ModelAvailability(configs)
         self.accepting = set()
@@ -147,7 +151,26 @@ class ToolTasks(ToolTaskLifecycle):
         config = self.configs.resolve(public['id'], public['kind'], require_running=True)
         return config, adapter_for(config, self.transport, self.poll_interval)
 
+    async def _preview_call(self, config, call):
+        async with AsyncExitStack() as slots:
+            try:
+                async with asyncio.timeout(3):
+                    await slots.enter_async_context(provider_slot(self.projects.execution, config))
+            except TimeoutError:
+                raise ProjectError('模型正在处理其他请求，请稍后重试。', 409, code='model_busy') from None
+            return await call()
+
     async def selection_preview(self, project_id, value, session):
+        try:
+            await asyncio.wait_for(self.previews.acquire(), timeout=3)
+        except TimeoutError:
+            raise ProjectError('模型正在处理其他请求，请稍后重试。', 409, code='model_busy') from None
+        try:
+            return await self._selection_preview(project_id, value, session)
+        finally:
+            self.previews.release()
+
+    async def _selection_preview(self, project_id, value, session):
         """Transient masks for one owned source asset; never creates tasks or output assets."""
         source_id = identifier(str(value['sourceAssetId']))
 
@@ -162,7 +185,7 @@ class ToolTasks(ToolTaskLifecycle):
         config, adapter = self._model('image.segment', value.get('modelConfigId'))
 
         async def segment(request):
-            return await adapter.segment(config, request)
+            return await self._preview_call(config, lambda: adapter.segment(config, request))
 
         async def progress(_):
             pass
@@ -174,12 +197,11 @@ class ToolTasks(ToolTaskLifecycle):
                 prepared = await asyncio.to_thread(self.availability.prepare, chat_config)
                 current, _ = self._model('text.chat', chat_config['id'])
                 self.availability.require(current, tool_request(current, 'text.chat', actual=True), prepared)
-                return await chat_adapter.chat(chat_config, request)
+                return await self._preview_call(chat_config, lambda: chat_adapter.chat(chat_config, request))
 
         context = ToolContext(sources=[], mask=None, boxes=[], parameters={}, image_model=None, video_model=None,
                               progress=progress, segment_model=segment, chat_model=chat)
-        async with self.limit:
-            instances = await select_image_objects(context, image, value.get('prompt', ''), value.get('boxes') or [])
+        instances = await select_image_objects(context, image, value.get('prompt', ''), value.get('boxes') or [])
 
         def encode():
             result = []
@@ -497,7 +519,7 @@ class ToolTasks(ToolTaskLifecycle):
         spec = TOOLS[task['tool']]
         trace_token = MODEL_JOB_CONTEXT.set((str(task['projectId']), str(task['id'])))
         try:
-            async with self.limit:
+            async with self.limit if task['modelConfigIds'] else self.media:
                 current = self.get(task['projectId'], task['id'])
                 if self.closing or current.get('cancelRequested') or current['status'] not in ACTIVE:
                     raise asyncio.CancelledError()

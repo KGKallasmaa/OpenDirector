@@ -149,6 +149,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     app = FastAPI(title="OpenDirector Local API", version="0.1.8", lifespan=lifespan)
     event_hub = ProjectEventHub()
     app.state.event_hub = event_hub
+    creation_generation.publish_phase = event_hub.publish_job_phase
     app.include_router(update_routes(store.state_dir, desktop_updates))
     app.include_router(creation_routes(creation_projects, creation_generation,
         PromptOptimization(creation_projects, model_configs, chat_provider or ChatCompletions(),

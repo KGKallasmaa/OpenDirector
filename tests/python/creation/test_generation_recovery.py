@@ -6,6 +6,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tracemalloc
+from opendirector.domain.projects import ProjectError
+from opendirector.infrastructure.execution_scheduler import ExecutionScheduler
+from opendirector.integrations.downloads import DownloadPool, download_client, download_target
+from opendirector.integrations.generation_errors import provider_failure
+from opendirector.integrations.volcengine import bounded
+from opendirector.ports.execution import live_snapshot
 from uuid import UUID, uuid4, uuid5
 
 import httpx
@@ -386,3 +393,129 @@ def test_recovery_api_checks_session_and_keeps_unknown_request_read_only(context
         snapshot = store.snapshot(project['id'])
         assert snapshot.assets == () and len(snapshot.jobs) == 1
         assert snapshot.jobs[0].recovery == 'review' and not snapshot.jobs[0].resumeAllowed
+
+
+def test_download_pool_reuses_connections_without_carrying_cookies():
+    async def run():
+        pool = DownloadPool()
+        with download_target(pool, None):
+            async with download_client(trust_env=False) as first:
+                first.cookies.set('test', 'sensitive')
+            async with download_client(trust_env=False) as second:
+                assert first is second
+                assert not second.cookies
+        await pool.close()
+        assert first.is_closed
+    asyncio.run(run())
+
+
+def test_staging_failure_preserves_primary_and_sibling(tmp_path):
+    cache = GenerationResults(tmp_path, str(uuid4()))
+    cache.save('mp4', b'original')
+    sibling = dict(role='last_frame', suffix='jpg')
+    cache.save_artifacts([{**sibling, 'data': b'frame'}])
+
+    async def broken():
+        yield b'partial'
+        raise OSError('interrupted download')
+
+    async def run():
+        with pytest.raises(OSError):
+            await cache.stream('mp4', broken())
+        with pytest.raises(ProjectError) as error:
+            await cache.stream('jpg', broken(), 4, artifact=sibling)
+        assert error.value.status == 413
+        assert cache.data() == ('mp4', b'original')
+        assert cache.artifact_file(sibling).read_bytes() == b'frame'
+        assert not list(cache.directory.glob('*.staging-*'))
+    asyncio.run(run())
+
+
+def test_eight_streams_bound_memory_and_publish_complete_files(tmp_path):
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(64):
+                yield b'x' * (128 * 1024)
+
+    async def stream_one():
+        cache = GenerationResults(tmp_path, str(uuid4()))
+        async def sink(chunks, limit):
+            await cache.stream('mp4', chunks, limit)
+
+        response = httpx.Response(200, stream=Stream())
+        with download_target(None, sink):
+            assert await bounded(response, stage='download') is None
+        assert (cache.directory / 'output').stat().st_size == 8 * 1024 * 1024
+
+    async def run():
+        tracing = tracemalloc.is_tracing()
+        if not tracing:
+            tracemalloc.start()
+        try:
+            before, _ = tracemalloc.get_traced_memory()
+            tracemalloc.reset_peak()
+            await asyncio.gather(*(stream_one() for _ in range(8)))
+            peak = tracemalloc.get_traced_memory()[1] - before
+            print('Eight synthetic streams, peak Python allocation delta:', peak)
+            assert peak < 32 * 1024 * 1024
+        finally:
+            if not tracing:
+                tracemalloc.stop()
+    asyncio.run(run())
+
+
+def test_capacity_recovers_after_throttling_and_local_locks_are_service_scoped(tmp_path):
+    async def run():
+        one, two = ExecutionScheduler(tmp_path, cloud=4), ExecutionScheduler(tmp_path)
+        for status, code in ((429, 'TooManyRequests'), (400, '1302')):
+            error = provider_failure({'error': {'code': code}}, stage='submit', http_status=status)
+            assert error.details.category == 'rate_limit'
+            with pytest.raises(type(error)):
+                async with one.cloud_slot(code):
+                    raise error
+            bucket = one.buckets[code]
+            assert bucket.limit == 2 and bucket.resume_at > 0 and bucket.active == 0
+            bucket.resume_at = 0
+            for _ in range(3):
+                async with one.cloud_slot(code):
+                    pass
+            assert bucket.limit == 3
+        async with one.gpu_slot('service-a/'):
+            async with asyncio.timeout(1), two.gpu_slot('service-b'):
+                pass
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(.15), two.gpu_slot('service-a'):
+                    pytest.fail('second scheduler entered the same GPU service')
+        async with asyncio.timeout(1), two.gpu_slot('service-a'):
+            pass
+    asyncio.run(run())
+
+
+def test_video_releases_provider_during_stream_and_never_persists_transient_phases(context, video):
+    store, session, project, configs = context
+    config = configs.save('video', 'https://ark.test', 'video', 'private')
+    phases = []
+    checked_download = []
+
+    async def handle(request):
+        if request.method == 'POST':
+            return httpx.Response(200, json={'id': 'known-task'})
+        if request.url.host == 'cdn.test':
+            snapshot = store.snapshot(project['id'])
+            checked_download.append((store.execution.buckets['https://ark.test'].active,
+                                     live_snapshot(store, snapshot).jobs[0].phase, snapshot.jobs[0].phase))
+            return httpx.Response(200, content=video)
+        return httpx.Response(200, json={'status': 'succeeded', 'content': {'video_url': 'https://cdn.test/result'}})
+
+    async def run():
+        provider = VolcengineGeneration(store, httpx.MockTransport(handle), poll_interval=0)
+        generation = CreationGeneration(store, configs, provider)
+        generation.publish_phase = lambda pid, jid, phase: phases.append(phase)
+        task, pinned, private = prepared(generation, project, session, config, 'video')
+        generation._launch(task, pinned, private)
+        await settled(generation)
+        await generation.close()
+        assert store.snapshot(project['id']).jobs[0].status == 'succeeded'
+        assert checked_download == [(0, 'download', 'poll')]
+        assert 'save' in phases and phases[-1] is None and not store.execution.phases
+    asyncio.run(run())

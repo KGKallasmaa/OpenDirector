@@ -333,6 +333,7 @@ ENGLISH_BY_CODE = {
     "model_list_http_error": "Could not load the model list from the service.",
     "operation_rejected": "The operation was rejected. Reload the item and try again.",
     "storage_busy": "Project storage is busy. Try again shortly.",
+    "model_busy": "The model is busy. Try again shortly.",
     "project_open_elsewhere": "This project is open in another window. Close it there and try again.",
     "session_expired": "This project was closed or its session expired. Reopen it and save again.",
     "local_only": "Only this computer can access the project service.",

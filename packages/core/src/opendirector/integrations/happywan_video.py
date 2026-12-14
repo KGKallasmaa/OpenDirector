@@ -10,6 +10,7 @@ from uuid import uuid4
 import httpx
 from PIL import Image, UnidentifiedImageError
 
+from opendirector.integrations.downloads import PendingDownload, download_client
 from opendirector.domain.providers.happywan import AUDIO_BYTES, IMAGE_BYTES, VIDEO_BYTES, validate_connection, validate_intent
 from opendirector.domain.projects import ProjectError
 from opendirector.integrations.generation_errors import protocol_failure, provider_failure, transport_failure
@@ -248,7 +249,9 @@ class HappyWanVideoGeneration:
                             self._validate_result_url(tail)
                             await extra_ready('last_frame', None, None, 'jpg', tail)
                         if result_ready:
-                            await result_ready(suffix, url)
+                            pending = await result_ready(suffix, url)
+                            if isinstance(pending, PendingDownload):
+                                return suffix, pending
                         return await self.resume_result(config, suffix, url)
                     if status not in {'PENDING', 'RUNNING'}:
                         raise protocol_failure(stage)
@@ -265,7 +268,8 @@ class HappyWanVideoGeneration:
         self._validate_result_url(url)
         try:
             pinned, headers, extensions = await _public_result_url(url)
-            async with self._client(config) as client:
+            async with download_client(transport=self.transport, event_hooks=MODEL_HTTP_HOOKS,
+                    trust_env=trust_environment(config['url'], config=config), timeout=httpx.Timeout(240, connect=15)) as client:
                 async with client.stream('GET', pinned, headers=headers, extensions=extensions) as response:
                     return suffix, await bounded(response, stage='download', secrets=(config.get('apiKey', ''),))
         except httpx.TimeoutException:

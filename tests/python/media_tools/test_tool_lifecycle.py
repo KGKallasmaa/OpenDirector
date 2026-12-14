@@ -12,6 +12,7 @@ from opendirector.application.media_tools.tool_tasks import ToolTasks
 from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
 from opendirector.integrations.model_adapters import ModelAdapter, VllmOmniVideo
 from opendirector.domain.projects import ProjectError
+from opendirector_api.localization import localized_error_for_language
 from opendirector.media.async_work import blocking
 from project_paths import project_dir
 from test_tool_task_history import tool_project
@@ -75,14 +76,14 @@ def test_another_live_worker_is_not_marked_interrupted(tool_project):
     _, _, _, pid, session, _, value, factory = tool_project
     async def run():
         owner, peer = factory(concurrency=1), factory()
-        await owner.limit.acquire()
+        await owner.media.acquire()
         try:
             await owner.submit(pid, value, session)
             await peer.recover()
             assert peer.get(pid, value['id'])['status'] == 'queued'
             assert not peer.get(pid, value['id']).get('cancelRequested')
         finally:
-            owner.limit.release()
+            owner.media.release()
             await owner.close()
             await peer.close()
     asyncio.run(run())
@@ -92,8 +93,8 @@ def test_queued_cancellation_is_durable_idempotent_and_never_submits(tool_projec
     _, _, _, pid, session, _, value, factory = tool_project
     async def run():
         service = factory()
-        service.limit = asyncio.Semaphore(1)
-        await service.limit.acquire()
+        service.media = asyncio.Semaphore(1)
+        await service.media.acquire()
         try:
             await service.submit(pid, value, session)
             first, second = await asyncio.gather(service.cancel(pid, value['id'], session), service.cancel(pid, value['id'], session))
@@ -105,7 +106,7 @@ def test_queued_cancellation_is_durable_idempotent_and_never_submits(tool_projec
             replay = await service.submit(pid, value, session)
             assert replay['cancelOperationId'] == final['cancelOperationId'] and not service.jobs
         finally:
-            service.limit.release()
+            service.media.release()
             await service.close()
     asyncio.run(run())
 
@@ -349,7 +350,7 @@ def test_disconnected_submission_still_starts_its_accepted_execution(tool_projec
 def test_disconnected_cancel_keeps_the_durable_stop_request(tool_project, monkeypatch):
     _, _, _, pid, session, _, value, factory = tool_project
     service = factory()
-    service.limit = asyncio.Semaphore(1)
+    service.media = asyncio.Semaphore(1)
     entered, release = threading.Event(), threading.Event()
     original = service._request_cancel
     def request(*args):
@@ -359,7 +360,7 @@ def test_disconnected_cancel_keeps_the_durable_stop_request(tool_project, monkey
         return result
     monkeypatch.setattr(service, '_request_cancel', request)
     async def run():
-        await service.limit.acquire()
+        await service.media.acquire()
         try:
             await service.submit(pid, value, session)
             cancelled = asyncio.create_task(service.cancel(pid, value['id'], session))
@@ -372,7 +373,7 @@ def test_disconnected_cancel_keeps_the_durable_stop_request(tool_project, monkey
             assert service.get(pid, value['id'])['status'] == 'cancelled'
         finally:
             release.set()
-            service.limit.release()
+            service.media.release()
             await service.close()
     asyncio.run(run())
 
@@ -504,3 +505,20 @@ def test_cancel_api_returns_accepted_intent_while_local_work_is_still_stopping(t
             assert client.get(path + '/' + value['id']).json()['localState'] == 'stopping'
         finally:
             release.set()
+
+
+def test_busy_preview_times_out_before_invoking_model(tool_project):
+    _, _, _, _, _, _, _, factory = tool_project
+
+    async def run():
+        service = factory()
+        config = {'url': 'http://model.test', 'protocol': 'vllm_omni'}
+        async with service.projects.execution.gpu_slot(config['url']):
+            with pytest.raises(ProjectError) as caught:
+                await service._preview_call(config, lambda: pytest.fail('preview bypassed GPU queue'))
+            assert caught.value.code == 'model_busy'
+            error = dict(chinese=str(caught.value), status=caught.value.status, code=caught.value.code)
+            assert '模型' in localized_error_for_language('zh-CN', **error)
+            assert 'busy' in localized_error_for_language('en-US', **error)
+        await service.close()
+    asyncio.run(run())

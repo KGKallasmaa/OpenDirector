@@ -7,6 +7,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from opendirector.integrations.downloads import PendingDownload, download_client
 from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_headers, trust_environment
 
 from opendirector.domain.library.assets import MAX_ASSET_BYTES
@@ -37,7 +38,7 @@ from opendirector.media.probe import require_ffprobe
 class GeneratedArtifact(NamedTuple):
 
     suffix: str
-    data: bytes
+    data: bytes | PendingDownload | None
     role: str = 'primary'
     variant: str | None = None
     track: str | None = None
@@ -160,7 +161,7 @@ class GenerationProviders(VolcengineGeneration):
         try:
             base, target = urlsplit(config['url']), urlsplit(url)
             same_origin = (base.scheme, base.netloc) == (target.scheme, target.netloc)
-            async with httpx.AsyncClient(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15)) as client:
+            async with download_client(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15)) as client:
                 if not same_origin:
                     return suffix, await self._download(client, url, secrets=(config.get('apiKey', ''),), public_only=True)
                 async with client.stream('GET', url, headers=auth_headers(config), follow_redirects=False) as response:
@@ -280,7 +281,9 @@ class GenerationProviders(VolcengineGeneration):
                             stage = 'download'
                             content_url = task_url + '/content'
                             if result_ready:
-                                await result_ready('mp4', content_url)
+                                pending = await result_ready('mp4', content_url)
+                                if isinstance(pending, PendingDownload):
+                                    return 'mp4', pending
                             return await self.resume_result(config, 'mp4', content_url)
                         if value.get('status') in {'failed', 'cancelled', 'expired'}:
                             if value.get('status') == 'failed' and task.get('videoMode') == 'continuation' and _missing_latents(value):
@@ -291,9 +294,9 @@ class GenerationProviders(VolcengineGeneration):
                         await asyncio.sleep(self.poll_interval)
                 if kind == 'audio' and task['parameters'].get('creation_type') == 'music':
                     params = task['parameters']
-                    score = ''
-                    if params.get('score_model'):
-                        score = await self._score(task, params)
+                    score = task.get('preparedScore', '')
+                    if params.get('score_model') and 'preparedScore' not in task:
+                        score = await self.prepare_score(task, params)
                     result = await VllmOmniMusic(self.transport).music(config, MusicRequest(
                         task['prompt'], params.get('lyrics', ''), params['duration'], score=score,
                         score_mode=params.get('score_mode', 'melody'), seed=params.get('seed')))
@@ -344,7 +347,7 @@ class GenerationProviders(VolcengineGeneration):
         except (ValueError, KeyError, TypeError, IndexError, AttributeError):
             raise protocol_failure(stage) from None
 
-    async def _score(self, task, params):
+    async def prepare_score(self, task, params):
         """Transcribe the job's one reference recording with the transcription model it froze."""
         config = await asyncio.to_thread(self.store.frozen_model, params['score_model'])
         loaded = await asyncio.to_thread(lambda: list(references(self.store, task['projectId'], task['referenceIds'])))

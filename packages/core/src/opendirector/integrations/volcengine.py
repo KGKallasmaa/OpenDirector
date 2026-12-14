@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import httpx
 
+from opendirector.integrations.downloads import PendingDownload, download_client, download_sink
 from opendirector.integrations.ark_parameters import normalize_ark_parameters
 from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, public_target, trust_environment
 
@@ -34,6 +35,8 @@ def endpoint(base, suffix):
 
 async def bounded(response, *, stage, secrets=(), limit=MAX_ASSET_BYTES):
     await checked(response, stage=stage, secrets=secrets)
+    if stage == 'download' and (sink := download_sink()) is not None:
+        return await sink(response.aiter_bytes(chunk_size=128 * 1024), limit)
     data = bytearray()
     async for chunk in response.aiter_bytes():
         data.extend(chunk)
@@ -78,7 +81,7 @@ class VolcengineGeneration:
     async def resume_result(self, config, suffix, url, *, public_only=False):
         secrets = (config['apiKey'],) if config else ()
         try:
-            async with httpx.AsyncClient(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15)) as client:
+            async with download_client(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15)) as client:
                 return suffix, await self._download(client, url, secrets=secrets, public_only=public_only)
         except httpx.TimeoutException:
             raise transport_failure('download', timeout=True) from None
@@ -170,7 +173,7 @@ class VolcengineGeneration:
 
         suffix, data = await self.generate(config, task, submitted, result_ready=result_ready,
                                           extra_ready=extra_ready)
-        if not extras:
+        if not extras or isinstance(data, PendingDownload):
             return (GeneratedArtifact(suffix, data, track=task.get('primaryTrack')),)
         produced = [GeneratedArtifact(suffix, data, track=task.get('primaryTrack'))]
         produced.extend(await self._download_artifacts(config, extras))
@@ -280,7 +283,9 @@ class VolcengineGeneration:
                         if value.get("status") == "succeeded":
                             stage = 'download'
                             if result_ready:
-                                await result_ready('mp4', value['content']['video_url'])
+                                pending = await result_ready('mp4', value['content']['video_url'])
+                                if isinstance(pending, PendingDownload):
+                                    return 'mp4', pending
                             return "mp4", await self._download(client, value["content"]["video_url"], secrets=secrets)
                         if value.get("status") in {"failed", "cancelled", "expired"}:
                             raise provider_failure(value, stage=stage, headers=response_headers,

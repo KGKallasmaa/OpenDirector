@@ -34,6 +34,7 @@ from opendirector.domain.projects import ProjectError
 from opendirector.application.prompt_optimization import PromptOptimizationInput
 from opendirector.domain.timeline_errors import timeline_error, timeline_error_message
 from opendirector.infrastructure.creation_projects import CreationProjects
+from opendirector.ports.execution import live_snapshot
 from opendirector.media.fonts import MAX_FONT_BYTES, inspect_font
 from opendirector.media.system_fonts import list_local_system_fonts
 from opendirector_api.event_hub import ProjectEventHub, _UNSET, probe_db_data_version, probe_manifest_stat
@@ -152,7 +153,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
 
     @router.get('/projects/{project_id}', response_model=ProjectSnapshot)
     def snapshot(project_id: UUID):
-        return projects.snapshot(project_id)
+        return live_snapshot(projects, projects.snapshot(project_id))
 
     @router.post('/projects/{project_id}/open', response_model=ProjectSnapshot)
     def open_project(project_id: UUID, x_opendirector_session: UUID = Header(),
@@ -191,6 +192,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                     if x_opendirector_client_partition
                     else projects.open(project_id, session)
                 )
+            snapshot = live_snapshot(projects, snapshot)
             defer_checks = x_opendirector_defer_reference_checks and any(ref.active for ref in snapshot.references)
             edges = ([{'referenceId': ref.id, 'state': 'unknown'} for ref in snapshot.references if ref.active]
                      if defer_checks else canvas.reference_edges(project_id, snapshot))

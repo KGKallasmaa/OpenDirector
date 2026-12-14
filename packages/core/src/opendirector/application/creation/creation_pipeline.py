@@ -469,7 +469,7 @@ class PipelineExecutor:
                     if latest.errorDetails is not None:
                         raise ProjectError(latest.errorDetails.message, 409, code=latest.errorDetails.category)
                 raise ProjectError('生成任务异常中止。', 409, code='pipeline_job_failed')
-            await asyncio.sleep(0.05)
+            await worker.finished.wait()
 
     async def _replay_or_check_cancelled(self, record, command):
         receipt = await asyncio.to_thread(self.projects.replay, command)
