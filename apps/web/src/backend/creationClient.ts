@@ -488,10 +488,11 @@ export class CreationClient {
     this.subscription = controller;
     void (async () => {
       while (!controller.signal.aborted) {
+        const attempt = new AbortController();
         try {
           const response = await fetch(
             `/api${creationPath(this.id)}/subscribe?after=${this.snapshot.eventCursor}&protocol=2`,
-            { headers, signal: controller.signal },
+            { headers, signal: AbortSignal.any([controller.signal, attempt.signal]) },
           );
           if (!response.ok || !response.body)
             throw new Error(tNow("errors.backend.subscribeFailed"));
@@ -520,6 +521,7 @@ export class CreationClient {
             }
           }
         } catch {
+          attempt.abort();
           if (controller.signal.aborted) return;
           // Cursor rejection/server replacement falls back to an authoritative
           // snapshot; an interrupted stream resumes from that snapshot's cursor.
@@ -527,15 +529,13 @@ export class CreationClient {
         }
         if (controller.signal.aborted) return;
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 1000);
-          controller.signal.addEventListener(
-            "abort",
-            () => {
-              clearTimeout(timer);
-              resolve();
-            },
-            { once: true },
-          );
+          const finish = () => {
+            clearTimeout(timer);
+            controller.signal.removeEventListener("abort", finish);
+            resolve();
+          };
+          const timer = setTimeout(finish, 1000);
+          controller.signal.addEventListener("abort", finish, { once: true });
         });
       }
     })();

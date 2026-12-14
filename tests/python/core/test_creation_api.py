@@ -925,3 +925,22 @@ async def test_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_
         finally:
             disconnect.set()
             await asyncio.wait_for(stream_task, timeout=5)
+
+
+@pytest.mark.anyio
+async def test_notification_burst_queues_one_wakeup_until_drain(monkeypatch):
+    hub = ProjectEventHub()
+    pid = uuid4()
+    sub = hub.subscribe(pid)
+    callbacks = []
+    with monkeypatch.context() as patch:
+        patch.setattr(sub.loop, 'call_soon_threadsafe', callbacks.append)
+        for _ in range(1000):
+            hub.publish_job_phase(pid, 'job', 'running')
+        hub.publish_job_phase(pid, 'job', None)
+        assert len(callbacks) == 1
+        callbacks.pop()()
+        assert hub.drain(sub)[3] == {'job': None}
+        hub.publish_commit(pid)
+        assert len(callbacks) == 1
+    hub.unsubscribe(sub)
