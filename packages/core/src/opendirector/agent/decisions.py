@@ -84,7 +84,7 @@ class DecisionStore:
     @contextmanager
     def _open_store(
         self, project_id: UUID, *, session: str | None = None,
-        open_project: bool = False, include_snapshot: bool = False,
+        include_snapshot: bool = False,
     ):
         pub_lock = self.projects._publication_lock(project_id)
         timeout = 0 if self.projects._journal(project_id).exists() else pub_lock.timeout
@@ -92,15 +92,18 @@ class DecisionStore:
             self.projects._recover_project(project_id)
             directory, manifest = self.projects._find(None, project_id)
             if session is not None:
-                with self.projects.local.lease_db_write() as db:
-                    self.projects._lease(db, project_id, directory, session, browser_only=open_project)
-                    if open_project:
-                        self.projects.local.acquire_edit_lease(db, {'id': str(project_id), 'path': str(directory)}, session)
-                    snapshot = self.projects._current(None, project_id, directory, manifest).snapshot if include_snapshot else None
-                    yield db, directory, snapshot, self._read_raw(directory)
-            else:
-                snapshot = self.projects._current(None, project_id, directory, manifest).snapshot if include_snapshot else None
-                yield None, directory, snapshot, self._read_raw(directory)
+                with self.projects.local.lease_db_read() as db:
+                    self.projects._lease(db, project_id, directory, session, browser_only=True)
+            snapshot = self.projects._current(None, project_id, directory, manifest).snapshot if include_snapshot else None
+            data = self._read_raw(directory)
+            yield self._lease_write_guard(project_id, directory, session), directory, snapshot, data
+
+    @contextmanager
+    def _lease_write_guard(self, project_id: UUID, directory: Path, session: str | None):
+        with self.projects.local.lease_db_write() as db:
+            self.projects._lease(db, project_id, directory, session, browser_only=True)
+            self.projects.local.acquire_edit_lease(db, {'id': str(project_id), 'path': str(directory)}, session)
+            yield
 
     @staticmethod
     def _lazy_auto_task(directory: Path, data: dict, project_id: UUID, turn_id: UUID) -> dict | None:
@@ -566,7 +569,7 @@ class DecisionStore:
         submission: DecisionAnswerSubmit,
     ) -> dict:
         req_id = str(request_id)
-        with self._open_store(project_id, session=session, open_project=True, include_snapshot=True) as (_, directory, snapshot, data):
+        with self._open_store(project_id, session=session, include_snapshot=True) as (lease_write, directory, snapshot, data):
             decision = data['decisions'].get(req_id)
             if decision is None:
                 raise ProjectError('待回答的问题不存在。', 404, code='missing_object')
@@ -582,20 +585,23 @@ class DecisionStore:
                 status in _PENDING_DECISION_STATUSES
                 and not self._decision_is_current(snapshot.model_dump(mode='json'), task, decision)
             ):
-                if self._invalidate_decision(decision, task):
-                    self._write_raw(directory, data)
-                raise ProjectError('该问题已失效。请查看当前任务状态后再继续。', 409, code='decision_version_invalidated')
+                changed = self._invalidate_decision(decision, task)
+                with lease_write:
+                    if changed:
+                        self._write_raw(directory, data)
+                    raise ProjectError('该问题已失效。请查看当前任务状态后再继续。', 409, code='decision_version_invalidated')
 
             if decision.get('answers') is not None:
                 if decision.get('answerFingerprint') == fingerprint:
-                    return {
-                        'replayed': True,
-                        'requestId': req_id,
-                        'status': decision['status'],
-                        'continuationId': decision['continuationId'],
-                        'decision': decision,
-                        'task': task,
-                    }
+                    with lease_write:
+                        return {
+                            'replayed': True,
+                            'requestId': req_id,
+                            'status': decision['status'],
+                            'continuationId': decision['continuationId'],
+                            'decision': decision,
+                            'task': task,
+                        }
                 raise ProjectError('该问题已在其他页面提交了不同答案，已展示当前保存的结果。', 409, code='decision_answer_conflict')
 
             continuation_id = str(uuid5(UUID(req_id), 'continuation'))
@@ -612,7 +618,8 @@ class DecisionStore:
             if continuation_id not in task['segmentTurnIds']:
                 task['segmentTurnIds'].append(continuation_id)
 
-            self._write_raw(directory, data)
+            with lease_write:
+                self._write_raw(directory, data)
             return {
                 'replayed': False,
                 'requestId': req_id,
@@ -626,8 +633,8 @@ class DecisionStore:
         tid = str(task_id)
         explicit_selection = payload.retainStepIds is not None
         with self._open_store(
-            project_id, session=session, open_project=True, include_snapshot=explicit_selection,
-        ) as (_, directory, snapshot, data):
+            project_id, session=session, include_snapshot=explicit_selection,
+        ) as (lease_write, directory, snapshot, data):
             task = data['tasks'].get(tid)
             if task is None:
                 raise ProjectError('对话任务不存在。', 404, code='missing_object')
@@ -688,7 +695,8 @@ class DecisionStore:
                     task.pop('pendingModelTurnId')
             adjusted['modelAuthored'] = False
             task['stage'] = 'running' if running_auto else 'waiting_confirmation'
-            self._write_raw(directory, data)
+            with lease_write:
+                self._write_raw(directory, data)
             return task
 
     def public_state(self, project_id: UUID, conversation_id: UUID | str, active_turn_id: UUID | None = None) -> dict:

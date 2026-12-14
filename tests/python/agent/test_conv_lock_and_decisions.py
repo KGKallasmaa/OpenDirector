@@ -8,7 +8,9 @@ from uuid import uuid4, uuid5
 import pytest
 
 import opendirector_api.agent as agent_module
-from opendirector.agent.decisions import AskUserInput, DecisionStore, UpdatePlanInput
+from opendirector.agent.decisions import (
+    AnswerItemInput, AskUserInput, DecisionAnswerSubmit, DecisionStore, PlanAdjustInput, UpdatePlanInput,
+)
 from opendirector.application.creation.creation_history import CreationHistory
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.projects import ProjectError
@@ -237,6 +239,101 @@ def test_editor_close_waits_for_inflight_draft_write_to_finish(project_env, monk
 
     assert saved['draft'] == 'Committed before close'
     assert conversations.update(pid)['draft'] == 'Committed before close'
+
+
+@pytest.fixture
+def pending_answer(project_env):
+    projects, pid, session = project_env
+    store = DecisionStore(projects)
+    tid = uuid4()
+    store.begin_task(pid, uuid5(pid, 'assistant'), tid, mode='ask', runtime='default', referenced_asset_ids=[])
+    question = store.record_question(pid, tid, 'question', AskUserInput(questions=[SAMPLE_QUESTION]))
+    submission = DecisionAnswerSubmit(answers=[
+        AnswerItemInput(questionId='duration', source='options', selectedOptionIds=['8s']),
+    ])
+    return store, tid, (pid, session, question['decision']['requestId'], submission)
+
+
+@pytest.mark.parametrize('pause_at', ['_current', '_read_raw', '_decision_is_current'])
+def test_decision_preparation_allows_other_project_draft(project_env, pending_answer, monkeypatch, pause_at):
+    projects, pid, _ = project_env
+    store, tid, args = pending_answer
+    other_pid, other_session = uuid4(), str(uuid4())
+    assert projects.execute(parse_command({
+        'type': 'project.create', 'commandId': uuid4(), 'projectId': other_pid, 'payload': {'name': 'Other'},
+    })).status == 'applied'
+    projects.open(other_pid, other_session)
+    conversations = Conversations(projects)
+    paused, resume = threading.Event(), threading.Event()
+    owner = projects if pause_at == '_current' else store
+    original = getattr(owner, pause_at)
+
+    def pause(*args, **kwargs):
+        paused.set()
+        assert resume.wait(15)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(owner, pause_at, pause)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        answer = pool.submit(store.submit_answer, *args)
+        try:
+            assert paused.wait(5)
+            draft = pool.submit(conversations.update, other_pid, other_session, draft=Draft(draft='Independent'))
+            assert draft.result(timeout=5)['draft'] == 'Independent'
+            assert conversations.update(other_pid)['draft'] == 'Independent'
+        finally:
+            resume.set()
+        assert answer.result(timeout=5)['status'] == 'answer_saved'
+    assert store.get_task(pid, tid)['stage'] == 'answer_saved'
+
+
+def test_plan_adjustment_rechecks_lease_after_evaluation(project_env, monkeypatch):
+    projects, pid, session = project_env
+    store = DecisionStore(projects)
+    tid = uuid4()
+    store.begin_task(pid, uuid5(pid, 'assistant'), tid, mode='ask', runtime='default', referenced_asset_ids=[])
+    original = store.save_plan(pid, tid, UpdatePlanInput(summary='Original'))['task']
+    apply_update = store._apply_plan_update_locked
+
+    def close_after_update(*args, **kwargs):
+        adjusted = apply_update(*args, **kwargs)
+        projects.local.release(session)
+        return adjusted
+
+    monkeypatch.setattr(store, '_apply_plan_update_locked', close_after_update)
+    with pytest.raises(ProjectError) as exc:
+        store.adjust_plan(pid, session, tid, PlanAdjustInput(planRevision=1, prompt='Closed'))
+    assert exc.value.code == 'session_expired'
+    assert store.get_task(pid, tid) == original
+
+
+def test_session_close_waits_for_answer_publication(project_env, pending_answer, monkeypatch):
+    projects, pid, session = project_env
+    store, tid, args = pending_answer
+    writing, resume = threading.Event(), threading.Event()
+    write = store._write_raw
+
+    def pause_write(directory, data):
+        writing.set()
+        assert resume.wait(10)
+        write(directory, data)
+
+    monkeypatch.setattr(store, '_write_raw', pause_write)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        answer = pool.submit(store.submit_answer, *args)
+        try:
+            assert writing.wait(5)
+            close = pool.submit(projects.local.release, session)
+            with pytest.raises(FuturesTimeoutError):
+                close.result(timeout=0.15)
+        finally:
+            resume.set()
+        assert answer.result(timeout=5)['status'] == 'answer_saved'
+        close.result(timeout=5)
+    assert store.get_task(pid, tid)['stage'] == 'answer_saved'
+    with pytest.raises(ProjectError) as exc:
+        store.submit_answer(*args)
+    assert exc.value.code == 'session_expired'
 
 
 def test_l3_never_inverts_into_l2_even_on_missing_project(project_env, monkeypatch):
