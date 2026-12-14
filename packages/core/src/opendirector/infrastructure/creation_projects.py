@@ -19,7 +19,7 @@ from functools import partial
 from pathlib import Path
 from uuid import UUID
 
-from filelock import Timeout
+from filelock import FileLock, Timeout
 
 from opendirector.domain.creation.base import digest
 from opendirector.domain.creation.commands import Command
@@ -34,6 +34,7 @@ from opendirector.infrastructure.creation_publication import CommitPublication
 from opendirector.infrastructure.creation_records import CommitIntent, CommitRecord, durable_json, object_changes
 from opendirector.infrastructure.directories import directory, sync_directory
 from opendirector.infrastructure.local_projects import LocalProjects, child, read_json
+from opendirector.infrastructure.rename import rename_path
 from opendirector.ports.dispatch import command_dispatcher
 
 
@@ -72,6 +73,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         self._tool_locks_guard = threading.Lock()
         self._conv_locks = {}
         self._conv_locks_guard = threading.Lock()
+        self._activity_checkers: list[Callable[[UUID], bool]] = []
         self._records_cache = OrderedDict()
         self._history_facts_cache = OrderedDict()
         self._records_cache_bytes = 0
@@ -160,7 +162,11 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
 
         return self._with_project_fence(project_id, lambda: self._published_manifest(project_id), check)
 
-    def _closed(self, db, project_id, snapshot, verb='重命名'):
+    def register_activity_checker(self, checker: Callable[[UUID], bool]) -> None:
+        self._activity_checkers.append(checker)
+
+    def _closed(self, db, project_id, snapshot, verb):
+        pid = UUID(str(project_id))
         if db.execute('SELECT 1 FROM sessions WHERE project_id=? AND expires>?', (str(project_id), time.time())).fetchone():
             raise ProjectError(f'请先保存并关闭工程后再{verb}。', 409)
         if any(job.status in {'queued', 'running'} for job in snapshot.jobs):
@@ -169,6 +175,20 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         tools = child(path, 'tool-tasks')
         if tools.exists() and any(read_json(child(tools, item.name)).get('status') in {'queued', 'running'} for item in tools.glob('*.json')):
             raise ProjectError(f'工程仍有工具任务，请等待或取消任务后再{verb}。', 409)
+        pipelines = directory(child(self.state_dir, 'pipeline-executions'))
+        conversions = directory(child(directory(child(self.state_dir, 'video-conversions')), str(pid)))
+        for folder, pattern in ((pipelines, f'{pid}-*.json'), (conversions, '*.json')):
+            for entry in folder.glob(pattern):
+                if read_json(child(folder, entry.name)).get('status') in {'queued', 'running', 'pausing'}:
+                    raise ProjectError(f'工程仍有工具任务，请等待或取消任务后再{verb}。', 409, code='storage_busy')
+        if any(check(pid) for check in self._activity_checkers):
+            raise ProjectError(f'请先保存并关闭工程后再{verb}。', 409, code='storage_busy')
+        for entry in self.state_dir.glob(f'creation-upload-{pid}-*.lock'):
+            try:
+                with FileLock(entry, timeout=0, thread_local=False):
+                    pass
+            except Timeout:
+                raise ProjectError(f'工程仍有工具任务，请等待或取消任务后再{verb}。', 409, code='storage_busy') from None
 
     def view(self, project_id, client_id, value=None, *, session=None, missing_ok=False, resolved_path=None):
         filename = f'{UUID(str(client_id))}.json'
@@ -337,11 +357,26 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         return command_dispatcher().execute(
             self, command, session=session, source=source, imported_from=imported_from)
 
+    @staticmethod
+    def _check_name_conflict(name, scan, *, exclude_project_id=None):
+        grouped, manifests, _, _, _, _, read_errors = scan
+        if read_errors:
+            raise read_errors[0]
+        for pid, paths in grouped.items():
+            if pid == str(exclude_project_id):
+                continue
+            existing = manifests.get(pid, {}).get('name')
+            if not isinstance(existing, str):
+                existing = paths[0].name
+            if existing.casefold() == name.casefold():
+                raise ProjectError('该位置已有同名文件或文件夹，请使用其他名称。', 409)
+
     def _create(self, command, source):
         name = project_name(command.payload.name)
         with self._publication_lock(command.projectId), self.local.transaction() as db:
             self._recover()
-            grouped, _, _, _, _, _, read_errors = self._scan()
+            scan = self._scan()
+            grouped = scan[0]
             if self._is_blocked(command.projectId):
                 self._find(db, command.projectId)
             if str(command.projectId) in grouped:
@@ -350,18 +385,18 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
                 if replay:
                     return replay
                 raise ProjectError('该工程标识已经使用。', 409, code='command_conflict')
-            if read_errors:
-                raise read_errors[0]
+            self._check_name_conflict(name, scan)
             if command.expectedVersions:
                 raise ProjectError('新工程不能声明已有对象版本。')
             self.root.mkdir(exist_ok=True)
             sync_directory(self.root.parent)
-            self.local._conflict(self.root, name)
+            folder = str(command.projectId)
+            self.local._conflict(self.root, folder)
             snapshot = ProjectSnapshot(project=Project(id=command.projectId, name=name, defaultNameIndex=command.payload.defaultNameIndex), eventCursor=1)
             changed = object_changes(None, snapshot, command)
             record = self._make_record(command, None, snapshot, changed, source)
-            receipt = self._publish(CommitIntent(fromName=None, toName=name, beforeFingerprint=None, record=record))
-            self.local.bump_project_fence(db, command.projectId, child(self.root, name))
+            receipt = self._publish(CommitIntent(fromName=None, toName=folder, beforeFingerprint=None, record=record))
+            self.local.bump_project_fence(db, command.projectId, child(self.root, folder))
             return receipt
 
     @property
@@ -431,13 +466,24 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
                 receipt = self._make_record(command, manifest.head, before, [], source).receipt
                 db.execute('DELETE FROM sessions WHERE project_id=?', (str(command.projectId),))
                 self.local.bump_project_fence(db, command.projectId, '', state='trashing')
+            tombstone = child(self.root, f'.opendirector-trash-{command.projectId.hex}')
+            recoverable = self.delete_mode == 'recycle_bin'
+            moved = False
+            removing = False
             try:
-                recycle.remove(path, recoverable=self.delete_mode == 'recycle_bin')
-            except OSError as error:
+                rename_path(path, tombstone)
+                moved = True
+                sync_directory(self.root)
+                removing = True
+                recycle.remove(tombstone, recoverable=recoverable)
+                sync_directory(self.root)
+            except (OSError, ProjectError) as error:
+                if moved and (recoverable or not removing) and tombstone.exists():
+                    rename_path(tombstone, path)
+                    sync_directory(self.root)
                 with self.local.lease_db_write() as db:
-                    self.local.bump_project_fence(db, command.projectId, path, state='active')
+                    self.local.bump_project_fence(db, command.projectId, path if path.exists() else '')
                 raise ProjectError(str(error), 409, code='storage_unavailable') from error
             with self.local.lease_db_write() as db:
                 self.local.bump_project_fence(db, command.projectId, '', state='active')
-            sync_directory(self.root)
             return receipt

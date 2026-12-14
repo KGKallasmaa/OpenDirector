@@ -14,6 +14,7 @@ import {
   openExampleWorkspaceProject,
   openWorkspaceProject,
   primeRoutedWorkspace,
+  renameWorkspaceProject,
   saveWorkspaceDocument,
   trashWorkspaceProject,
   type WorkspaceProject,
@@ -695,4 +696,15 @@ test("a read that fails after the lease moves restores the previous project", as
   } finally {
     CreationProjection.prototype.open = stub;
   }
+});
+
+test("renaming the active project keeps its editing session", async (t) => {
+  const f = fixture(t);
+  const initial = await initializeWorkspace();
+  f.calls.length = 0;
+  const renamed = await renameWorkspaceProject(f.projects.get(initial.id)!, "New title");
+  assert.equal(renamed.name, "New title");
+  assert.equal(activeBackendProjectId(), initial.id);
+  assert.equal(f.calls.filter(({ body }) => body?.type === "project.rename").length, 1);
+  assert.ok(!f.calls.some(({ method, path }) => method === "DELETE" || path.endsWith("/open")));
 });

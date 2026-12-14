@@ -103,6 +103,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     engines = LocalEngines(comfy, OmniEngine(local_models))
     creation_generation.local_engines = engines
     active_agents = {}
+    creation_projects.register_activity_checker(active_agents.__contains__)
 
     @asynccontextmanager
     async def lifespan(app):

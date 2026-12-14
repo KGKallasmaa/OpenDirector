@@ -9,6 +9,7 @@ from legacy_fixtures import legacy_project
 from project_paths import project_dir
 from uuid import uuid4
 
+from filelock import FileLock
 import pytest
 
 from capabilities import requires_posix
@@ -108,7 +109,7 @@ def test_creation_recovers_from_each_file_commit_checkpoint(projects, stage):
     assert list(restored.intents.glob('*.json')) == []
 
 
-@pytest.mark.parametrize('stage', ['journaled', 'directory_ready', 'bundle_written', 'directory_staged', 'directory_moved', 'published', 'finished'])
+@pytest.mark.parametrize('stage', ['journaled', 'directory_ready', 'bundle_written', 'directory_moved', 'published', 'finished'])
 @pytest.mark.parametrize('name', ['Renamed', 'example'])
 def test_rename_recovers_with_snapshot_receipt_and_outbox_together(projects, stage, name):
     original = create(projects)
@@ -122,9 +123,8 @@ def test_rename_recovers_with_snapshot_receipt_and_outbox_together(projects, sta
     receipt = assert_committed(restored, command, name=name, cursor=2)
     assert restored.execute(command) == receipt
     assert restored.receipt(original.projectId, original.commandId).eventCursor == 1
-    restored_dir = project_dir(restored, original.projectId)
-    assert (restored_dir / 'keep.txt').read_text() == 'user-owned data'
-    assert [path.name for path in restored.root.iterdir()] == [restored_dir.name]
+    assert (project_dir(restored, original.projectId) / 'keep.txt').read_text() == 'user-owned data'
+    assert [path.name for path in restored.root.iterdir()] == [str(original.projectId)]
     assert list(restored.intents.glob('*.json')) == []
 
 
@@ -190,10 +190,7 @@ def test_name_conflicts_and_case_only_renames_preserve_files(projects):
     with pytest.raises(ProjectError):
         create(projects, 'film')
     assert projects.execute(rename(original, 'film')).status == 'applied'
-    assert {path.name for path in projects.root.iterdir()} == {
-        project_dir(projects, existing.projectId).name,
-        project_dir(projects, original.projectId).name,
-    }
+    assert {path.name for path in projects.root.iterdir()} == {str(existing.projectId), str(original.projectId)}
     assert projects.snapshot(original.projectId).project.name == 'film'
 
 
@@ -270,7 +267,7 @@ def test_duplicate_ids_unknown_projects_and_legacy_formats_are_rejected(projects
     shutil.copytree(created_dir, projects.root / 'Copy')
     listing = projects.list_projects()
     assert not listing['projects']
-    assert {item['name'] for item in listing['unreadable']} == {created_dir.name, 'Copy', 'Legacy'}
+    assert {item['name'] for item in listing['unreadable']} == {str(created.projectId), 'Copy', 'Legacy'}
     with pytest.raises(ProjectError, match='同标识'):
         projects.snapshot(created.projectId)
 
@@ -293,11 +290,11 @@ def test_cleanup_unreadable_removes_only_invalid_project_directories(projects, u
 
     listing = projects.list_projects()
     assert [item['name'] for item in listing['projects']] == ['Example']
-    assert {item['name'] for item in listing['unreadable']} == {'Broken', damaged_dir.name, 'Legacy'}
+    assert {item['name'] for item in listing['unreadable']} == {'Broken', 'Damaged', 'Legacy'}
     assert next(item for item in listing['unreadable'] if item['name'] == 'Broken')['id'] is None
 
     result = projects.cleanup_unreadable()
-    assert set(result['removed']) == {'Broken', damaged_dir.name, 'Legacy'}
+    assert set(result['removed']) == {'Broken', 'Damaged', 'Legacy'}
     assert result['failed'] == []
     assert not damaged_dir.exists()
     assert (project_dir(projects, valid.projectId) / 'project.json').exists()
@@ -347,10 +344,10 @@ def test_cleanup_unreadable_removes_pending_recovery_journal(projects, unrecycle
     journal = projects.intents / f'{created.projectId}.json'
     journal.write_text('{broken')
     restored = restarted(projects)
-    assert [item['name'] for item in restored.list_projects()['unreadable']] == [created_dir.name]
+    assert [item['name'] for item in restored.list_projects()['unreadable']] == ['Example']
 
     result = restored.cleanup_unreadable()
-    assert result == dict(removed=[created_dir.name], failed=[])
+    assert result == dict(removed=['Example'], failed=[])
     assert not journal.exists()
     final = restored.list_projects()
     assert final['projects'] == [] and final['unreadable'] == [] and final['warnings'] == []
@@ -415,7 +412,7 @@ def test_destination_appearing_during_recovery_is_never_overwritten(projects):
     fail_at(projects, 'bundle_written')
     with pytest.raises(OSError):
         projects.execute(command)
-    target = projects.root / 'New'
+    target = projects.root / str(command.projectId)
     target.mkdir()
     marker = target / 'keep'
     marker.write_text('external directory')
@@ -672,7 +669,7 @@ def test_real_file_write_failure_preserves_recoverable_intent(projects, monkeypa
     assert restored.execute(command).status == 'applied'
 
 
-def test_active_jobs_prevent_rename_and_background_completion_survives_closed_window(projects):
+def test_active_jobs_prevent_trash_and_background_completion_survives_closed_window(projects):
     fixture = json.loads((Path(__file__).resolve().parents[2] / 'fixtures/creation-project.json').read_text())
     created = request(fixture['project']['id'], name=fixture['project']['name'])
     projects.execute(created)
@@ -688,7 +685,7 @@ def test_active_jobs_prevent_rename_and_background_completion_survives_closed_wi
     assert receipt.status == 'accepted' and len(receipt.jobIds) == 1
     projects.local.release(session)
     with pytest.raises(ProjectError, match='生成素材'):
-        projects.execute(rename(created))
+        projects.execute(trash(created))
     job_id = fixture['jobs'][0]['id']
     completed = request(created.projectId, 'job.cancel', jobId=job_id, versions=[version('job', job_id)])
     def cancel(before):
@@ -927,7 +924,7 @@ def test_list_projects_still_checks_the_manifest_name_against_the_head(projects)
     manifest_file.write_text(json.dumps(manifest))
     listing = projects.list_projects()
     assert listing['projects'] == []
-    assert [item['name'] for item in listing['unreadable']] == [manifest_file.parent.name]
+    assert [item['name'] for item in listing['unreadable']] == ['Different']
     assert listing['unreadable'][0]['id'] == str(created.projectId)
     assert listing['unreadable'][0]['path'] == str(manifest_file.parent)
     assert listing['warnings']
@@ -1092,7 +1089,7 @@ def test_write_replays_outside_catalog_lock_and_rechecks_changed_head(projects, 
 
 
 @pytest.mark.parametrize('read', ['receipt', 'changes'])
-def test_commit_reads_retry_when_rename_moves_the_history(projects, monkeypatch, read):
+def test_commit_reads_keep_their_original_basis_during_online_rename(projects, monkeypatch, read):
     created = create(projects)
     moved = rename(created)
     history = projects._history
@@ -1109,9 +1106,11 @@ def test_commit_reads_retry_when_rename_moves_the_history(projects, monkeypatch,
         assert projects.receipt(created.projectId, created.commandId).status == 'applied'
     else:
         changes = projects.changes(created.projectId)
-        assert changes['currentCursor'] == 2
-        assert [event.commandId for event in changes['events']] == [created.commandId, moved.commandId]
-    assert scanned == ['Example', 'Example', 'Renamed']
+        assert changes['currentCursor'] == 1
+        assert [event.commandId for event in changes['events']] == [created.commandId]
+    assert set(scanned) == {str(created.projectId)}
+    latest = projects.changes(created.projectId, after=1)
+    assert [event.commandId for event in latest['events']] == [moved.commandId]
 
 
 def test_plain_snapshot_reads_do_not_warm_history_in_the_background(projects, monkeypatch):
@@ -1426,3 +1425,78 @@ def test_snapshot_if_changed_rejects_a_rewritten_head_like_snapshot(projects):
         projects.snapshot(created.projectId)
     assert gated.value.code == full.value.code == 'storage_unavailable'
     assert str(gated.value) == str(full.value)
+
+
+def test_rename_keeps_the_lease_and_the_directory_open(projects):
+    created = create(projects)
+    pid = created.projectId
+    folder = projects.root / str(pid)
+    session = str(uuid4())
+    projects.open(pid, session, persistent=True)
+    with (folder / 'keep.txt').open('w') as handle:
+        assert projects.execute(rename(created), session=session).status == 'applied'
+        handle.write('still open')
+    assert (folder / 'keep.txt').read_text() == 'still open'
+    assert projects.open(pid, session).project.name == 'Renamed'
+    assert restarted(projects).snapshot(pid).project.name == 'Renamed'
+    assert projects.editing_state(pid, session) == {'mode': 'edit'}
+
+
+@pytest.mark.parametrize('source', ['upload', 'agent', 'pipeline', 'conversion'])
+def test_trash_refuses_background_activity(projects, source, unrecycled):
+    created = create(projects)
+    pid = created.projectId
+    if source == 'agent':
+        projects.register_activity_checker(lambda key: key == pid)
+    elif source == 'upload':
+        lock = FileLock(projects.state_dir / f'creation-upload-{pid}-{uuid4()}.lock')
+        lock.acquire()
+    else:
+        folder = projects.state_dir / ('pipeline-executions' if source == 'pipeline' else f'video-conversions/{pid}')
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f'{pid}-{uuid4()}.json').write_text(json.dumps({'status': 'running'}))
+    try:
+        with pytest.raises(ProjectError) as busy:
+            projects.execute(trash(created))
+        assert busy.value.status == 409
+        assert projects.snapshot(pid).project.name == 'Example'
+    finally:
+        if source == 'upload':
+            lock.release()
+    if source == 'upload':
+        assert projects.execute(trash(created)).status == 'noop'
+
+
+def test_trash_refused_by_filesystem_preserves_directory_and_fence(projects, monkeypatch):
+    created = create(projects)
+    pid = created.projectId
+    folder = projects.root / str(pid)
+
+    def refuse(source, target):
+        assert source == folder and target.parent == folder.parent
+        raise PermissionError('busy')
+
+    monkeypatch.setattr(creation_projects, 'rename_path', refuse)
+    with pytest.raises(ProjectError) as error:
+        projects.execute(trash(created))
+    assert error.value.code == 'storage_unavailable'
+    assert list(projects.root.iterdir()) == [folder]
+    assert projects.open(pid, str(uuid4())).project.name == 'Example'
+
+
+def test_partial_permanent_removal_never_republishes_damaged_project(projects, monkeypatch):
+    created = create(projects)
+
+    def fail_after_partial_removal(path, *, recoverable):
+        assert not recoverable
+        (path / 'project.json').unlink()
+        raise OSError('interrupted')
+
+    monkeypatch.setattr(creation_projects.recycle, 'recyclable', lambda path: False)
+    monkeypatch.setattr(creation_projects.recycle, 'remove', fail_after_partial_removal)
+    with pytest.raises(ProjectError) as error:
+        projects.execute(trash(created))
+    assert error.value.code == 'storage_unavailable'
+    assert not (projects.root / str(created.projectId)).exists()
+    assert restarted(projects).list_projects()['projects'] == []
+    assert len(list(projects.root.glob('.opendirector-trash-*'))) == 1

@@ -165,8 +165,8 @@ class ProjectCatalog:
         return path, self._parse_manifest(raw)
 
     @staticmethod
-    def _unreadable_item(path, reason, project_id=None):
-        return dict(id=project_id, name=path.name, path=str(path), reason=reason)
+    def _unreadable_item(path, reason, project_id=None, name=None):
+        return dict(id=project_id, name=name or path.name, path=str(path), reason=reason)
 
     def _catalog(self, *, navigation=False):
         # One directory scan for the whole listing: resolving each project with
@@ -213,7 +213,9 @@ class ProjectCatalog:
             except (ProjectError, OSError):
                 reason = f'工程 {project_id} 需要恢复，原文件已保留。'
                 warnings.append(reason)
-                unreadable.append(self._unreadable_item(paths[0], reason, project_id))
+                raw = manifests.get(project_id)
+                display_name = raw.get('name') if isinstance(raw, dict) and isinstance(raw.get('name'), str) else None
+                unreadable.append(self._unreadable_item(paths[0], reason, project_id, name=display_name))
         projects.sort(key=lambda item: (item['name'].casefold(), item['name']))
         unreadable.sort(key=lambda item: (item['name'].casefold(), item['name']))
         return dict(projects=projects, unreadable=unreadable, warnings=warnings)

@@ -117,6 +117,7 @@ def test_copies_an_editable_media_project_and_keeps_old_history_and_conversation
     result = migration.run(stop=Event(), report=lambda _: None)
     assert result['results'][0]['status'] == 'copied', result
     current = CreationProjects(LocalProjects(target))
+    assert project_dir(current, key) == current.root / str(key)
     assert current.snapshot(key) == previous
     assert current.records(key) == old.records(key)
     assert (project_dir(current, key) / 'agent-runs' / 'conversation.json').read_bytes() == (path / 'agent-runs' / 'conversation.json').read_bytes()

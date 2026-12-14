@@ -133,7 +133,7 @@ def test_tool_task_routes_use_unified_project_authority(tool_project):
         assert client.post(path, json=malformed).status_code == 422
 
 
-def test_project_rename_waits_for_background_tool_tasks(tool_project):
+def test_background_tool_tasks_allow_rename_and_block_trash(tool_project):
     store, projects, _, project_id, session, _, value, factory = tool_project
     async def run():
         service = factory()
@@ -141,11 +141,16 @@ def test_project_rename_waits_for_background_tool_tasks(tool_project):
         try:
             await service.submit(project_id, value, session)
             store.release(session)
+            snapshot = projects.snapshot(project_id)
+            renamed = projects.execute(parse_command(dict(commandId=uuid4(), projectId=project_id, type='project.rename',
+                expectedVersions=[dict(objectType='project', id=project_id, revision=snapshot.project.revision)],
+                payload=dict(name='Renamed'))))
+            assert renamed.status == 'applied'
             with pytest.raises(ProjectError, match='工具任务'):
                 snapshot = projects.snapshot(project_id)
-                projects.execute(parse_command(dict(commandId=uuid4(), projectId=project_id, type='project.rename',
+                projects.execute(parse_command(dict(commandId=uuid4(), projectId=project_id, type='project.trash',
                     expectedVersions=[dict(objectType='project', id=project_id, revision=snapshot.project.revision)],
-                    payload=dict(name='Renamed'))))
+                    payload=dict())))
         finally:
             service.limit.release()
             await service.close()

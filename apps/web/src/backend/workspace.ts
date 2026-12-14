@@ -316,18 +316,10 @@ export async function renameWorkspaceProject(
   project: WorkspaceProject,
   name: string,
 ) {
-  // Reading the project is enough to check its version; only the project this
-  // window holds needs its editing lease paused for the rename.
   const snapshot = await request<ProjectSnapshot>(creationPath(project.id));
-  const current = activeBackendProjectId() === project.id;
-  if (current) await releaseBackendProject();
-  try {
-    await creationClient(project.id).command("project.rename", { name }, [
-      objectVersion("project", snapshot.project),
-    ]);
-  } finally {
-    if (current) await openBackendProject(project.id, name).catch(() => {});
-  }
+  await creationClient(project.id).command("project.rename", { name }, [
+    objectVersion("project", snapshot.project),
+  ]);
   invalidateWorkspaceProjects();
   return (await listWorkspaceProjects()).projects.find(
     (item) => item.id === project.id,

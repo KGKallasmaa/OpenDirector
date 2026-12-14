@@ -1020,7 +1020,7 @@ def test_project_setup_and_motion_save_against_fastapi_app(tmp_path):
         assert prep.json()["duration"] == 30.0
         resolved_dir = bench.resolve_project_dir(store.root, project_id)
         assert (resolved_dir / "project.json").is_file()
-        assert resolved_dir.name == "bench-test"
+        assert resolved_dir.name == project_id
         reopened = bench.load_reopened_disk_snapshot(resolved_dir, project_id)
         assert reopened is not None
         assert reopened["editorDocuments"][0]["data"]["duration"] == 30.0

@@ -6,6 +6,7 @@ abandoned intents, and directory-changing commands keep catalog coordination.
 """
 from collections.abc import Callable
 import os
+import time
 from uuid import UUID
 
 from filelock import FileLock, Timeout
@@ -90,7 +91,10 @@ class CommitPublication:
                session=None, source='ui', files=(), deletes=(), with_history=False):
         if source not in {'ui', 'agent', 'background', 'external'}:
             raise ProjectError('无效的命令来源。')
-        if command.type in {'project.rename', 'project.trash'}:
+        if command.type == 'project.rename':
+            with self._publication_lock(command.projectId):
+                return self._commit(command, apply, session, source, files, deletes, with_history, catalog_lock=True)
+        if command.type == 'project.trash':
             with self._tool_lock(command.projectId), self._publication_lock(command.projectId), self._conv_lock(command.projectId):
                 return self._commit(command, apply, session, source, files, deletes, with_history, catalog_lock=True)
         with self._publication_lock(command.projectId):
@@ -102,7 +106,14 @@ class CommitPublication:
                 return self._replay((duplicate,), command)
             before = head.snapshot
             if command.type == 'project.rename':
-                self._closed(db, command.projectId, before)
+                if source not in {'background', 'external'}:
+                    has_active = db.execute('SELECT 1 FROM sessions WHERE project_id=? AND expires>?',
+                                            (str(command.projectId), time.time())).fetchone()
+                    if has_active:
+                        if session is not None:
+                            self._lease(db, command.projectId, path, session)
+                        else:
+                            raise ProjectError('请先保存并关闭工程后再重命名。', 409)
             elif command.type == 'project.trash':
                 self._closed(db, command.projectId, before, '删除')
             elif source not in {'background', 'external'}:
@@ -136,7 +147,7 @@ class CommitPublication:
                         changed = object_changes(before, snapshot, command, derived_canvas=derived)
                 placements = _canvas_placements(command, snapshot)
                 if command.type == 'project.rename':
-                    self.local._conflict(self.root, snapshot.project.name, path)
+                    self._check_name_conflict(snapshot.project.name, self._scan(), exclude_project_id=command.projectId)
             except ContractError as error:
                 issue = error.issue
             except ValidationError as error:
@@ -152,16 +163,15 @@ class CommitPublication:
             elif changed:
                 snapshot = ProjectSnapshot.model_validate({**snapshot.model_dump(), 'eventCursor': before.eventCursor + 1})
             record = self._make_record(command, manifest.head, snapshot, changed, source, issue, placements=placements)
-            to_name = snapshot.project.name if command.type == 'project.rename' and changed else path.name
             intent = CommitIntent(
                 schemaVersion=2 if record.legacy_compatible_rejection else 1,
-                fromName=path.name, toName=to_name, beforeFingerprint=digest(before),
+                fromName=path.name, toName=path.name, beforeFingerprint=digest(before),
                 record=record, files=files if changed and issue is None else (),
                 deletes=deletes if changed and issue is None else ())
             if command.type in {'project.rename', 'project.trash'}:
                 receipt = self._publish(intent, validated_history=True)
                 if command.type == 'project.rename' and changed:
-                    self.local.bump_project_fence(db, command.projectId, child(self.root, to_name))
+                    self.local.bump_project_fence(db, command.projectId, path)
                 return receipt
             # The current version and editor were checked while coordination
             # was held. The durable intent fences further work on this project.
@@ -375,7 +385,7 @@ class CommitPublication:
             intent = CommitIntent.model_validate(read_json(child(self.intents, journal.name)))
             if str(intent.record.command.projectId) != key:
                 raise ValueError('Journal filename differs from its project')
-            if intent.fromName != intent.toName:
+            if intent.fromName != intent.toName or intent.record.command.type == 'project.rename':
                 with self.local.transaction():
                     self._finish(intent)
             else:
