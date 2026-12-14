@@ -5,6 +5,30 @@ import type { Locale } from "../i18n/types.ts";
 import { tNow } from "../i18n/messages.ts";
 
 const SESSION_KEY = "opendirector.session.v1";
+const CLIENT_PARTITION_KEY = "opendirector.clientPartition.v1";
+
+function localStore(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveClientPartitionId(): string {
+  const store = localStore();
+  try {
+    const existing = store?.getItem(CLIENT_PARTITION_KEY);
+    if (existing && /^[a-f0-9-]{36}$/i.test(existing)) return existing;
+    const created = crypto.randomUUID();
+    store?.setItem(CLIENT_PARTITION_KEY, created);
+    return created;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+
+export const clientPartitionId = resolveClientPartitionId();
 
 function tabStorage(): Storage | null {
   try {
@@ -63,6 +87,8 @@ export class ApiError extends Error {
 export const headers: Record<string, string> = {
   "X-OpenDirector-Request": "1",
   "X-OpenDirector-Session": sessionId,
+  "X-OpenDirector-Client-Partition": clientPartitionId,
+  "X-OpenDirector-Page": crypto.randomUUID(),
   "Accept-Language": detectLocale(),
 };
 

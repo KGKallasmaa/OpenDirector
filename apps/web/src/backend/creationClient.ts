@@ -123,6 +123,7 @@ export class CreationClient {
   private viewState: ViewState | undefined;
   private viewPersisted = false;
   private viewRead: Promise<ViewState> | undefined;
+  private lastEditingState?: { mode: "edit" | "preview" };
   private editSessionListeners = new Set<(state: { mode: "edit" | "preview" }) => void>();
   private assistantRunsListeners = new Set<(runs: unknown) => void>();
   private activePhaseIds = new Set<string>();
@@ -130,6 +131,7 @@ export class CreationClient {
   readonly id: string;
   listenEditSession(listener: (state: { mode: "edit" | "preview" }) => void) {
     this.editSessionListeners.add(listener);
+    if (this.lastEditingState) listener(this.lastEditingState);
     return () => {
       this.editSessionListeners.delete(listener);
     };
@@ -482,7 +484,11 @@ export class CreationClient {
       ? this.command("creation.batch", { operations }, versions)
       : Promise.resolve(undefined);
   }
+  restartSubscription() {
+    if (this.snapshot) this.subscribe();
+  }
   private subscribe() {
+    this.lastEditingState = undefined;
     this.subscription?.abort();
     const controller = new AbortController();
     this.subscription = controller;
@@ -563,7 +569,8 @@ export class CreationClient {
           jobPhases?: Record<string, string | null>;
         };
         if (payload.editSession) {
-          for (const listener of this.editSessionListeners) listener(payload.editSession);
+          this.lastEditingState = parseEditingState(payload.editSession);
+          for (const listener of this.editSessionListeners) listener(this.lastEditingState);
         }
         if (payload.assistantRuns !== undefined) {
           for (const listener of this.assistantRunsListeners) listener(payload.assistantRuns);
@@ -586,9 +593,8 @@ export class CreationClient {
         break;
       }
       case "edit_session":
-        for (const listener of this.editSessionListeners) {
-          listener(data as { mode: "edit" | "preview" });
-        }
+        this.lastEditingState = parseEditingState(data);
+        for (const listener of this.editSessionListeners) listener(this.lastEditingState);
         break;
       case "assistant_runs":
         for (const listener of this.assistantRunsListeners) listener(data);

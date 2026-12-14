@@ -33,6 +33,13 @@ try {
     const page = await context.newPage();
     page.setDefaultTimeout(20000);
     const openStatuses = [];
+    const releases = [];
+    const polls = [];
+    context.on("request", request => {
+      if (request.method() === "DELETE" && request.url().includes("/sessions/")) releases.push(request.url());
+      if ((request.method() === "PUT" && request.url().includes("/sessions/")) ||
+          (request.method() === "GET" && request.url().endsWith("/edit-session"))) polls.push(request.url());
+    });
     page.on("console", (m) => { if (process.env.DEBUG && m.type() === "error") console.log("console:", m.text()); });
     page.on("response", (response) => {
       if (process.env.DEBUG && response.url().includes("/api/creation/") && !response.url().includes("/assets/")) console.log(response.request().method(), response.status(), response.url().slice(-60));
@@ -46,6 +53,7 @@ try {
     await page.reload();
     await page.getByText(saved[locale], { exact: true }).waitFor({ state: "attached" });
     assert.equal(await page.evaluate(() => sessionStorage.getItem("opendirector.session.v1")), session);
+    assert.ok(releases.some(url => url.endsWith(`/sessions/${session}`)));
     const elapsed = Date.now() - started;
     assert.ok(elapsed < 15000, `reload reopened after ${elapsed} ms`);
     assert.deepEqual(openStatuses.filter((status) => status === 409), [], `${locale}: reload must not be refused`);
@@ -174,6 +182,8 @@ try {
 
     await oldPreview.getByRole("button", { name: copy.request }).click();
     await page.locator('[data-testid="canvas-workspace"][data-edit-mode="edit"]').waitFor();
+    await newEditor.waitFor({ state: "hidden" });
+    assert.deepEqual(polls, []);
     const reacquired = await page.evaluate(() => sessionStorage.getItem("opendirector.session.v1"));
     assert.notEqual(reacquired, oldSession);
     const current = await call(`/api/creation/projects/${id}`);

@@ -120,3 +120,13 @@ test('Proxy can forward the first upload chunk before the producer finishes', as
     await forwarded;
   }
 });
+
+test('session release survives renderer teardown without disabling other request cancellation', async () => {
+  for (const method of ['DELETE', 'PUT']) {
+    const request = new Request('opendirector://app/api/creation/sessions/id', { method });
+    await proxyRequest(request, { url: 'http://127.0.0.1:18000' }, async (_, options) => {
+      assert.equal(options.signal, method === 'DELETE' ? undefined : request.signal);
+      return new Response('{}');
+    });
+  }
+});

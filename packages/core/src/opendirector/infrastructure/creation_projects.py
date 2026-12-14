@@ -254,6 +254,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         after_response: Callable[[Callable[[], None]], None] | None = None,
         on_resolved: Callable[[Path], None] | None = None,
         copy_snapshot: bool = True,
+        client_partition: str = '', page_id: str = '',
     ) -> tuple[ProjectSnapshot, dict[str, str | None]]:
         if self._journal(project_id).exists() or self._is_blocked(project_id):
             with self._publication_lock(project_id).acquire(timeout=0):
@@ -277,7 +278,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             project = dict(id=str(project_id), path=str(path))
             editing = self.local.acquire_edit_lease(
                 db, project, session, persistent=allow_preview or persistent,
-                allow_preview=allow_preview,
+                allow_preview=allow_preview, client_partition=client_partition, page_id=page_id,
             )
             return path, manifest, record, validated, {"mode": "edit" if editing else "preview"}
 
@@ -293,19 +294,21 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         snapshot = record.snapshot.model_copy(deep=True) if copy_snapshot else record.snapshot
         return snapshot, state
 
-    def open(self, project_id: UUID | str, session: str, *, persistent=False) -> ProjectSnapshot:
-        snapshot, _ = self.open_canvas(project_id, session, allow_preview=False, persistent=persistent)
+    def open(self, project_id: UUID | str, session: str, *, persistent=False, client_partition='', page_id='') -> ProjectSnapshot:
+        snapshot, _ = self.open_canvas(project_id, session, allow_preview=False, persistent=persistent,
+                                       client_partition=client_partition, page_id=page_id)
         return snapshot
 
     def editing_state(self, project_id, session):
         with self.local.lease_db_read() as db:
             return self.local.editing_state(db, str(project_id), session)
 
-    def take_edit_ownership(self, project_id, session, *, persistent=True):
+    def take_edit_ownership(self, project_id, session, *, persistent=True, client_partition='', page_id=''):
         with self._publication_lock(project_id):
             def take(db, resolved):
                 path, _ = resolved
-                return self.local.take_edit_ownership(db, dict(id=str(project_id), path=str(path)), session, persistent=persistent)
+                return self.local.take_edit_ownership(db, dict(id=str(project_id), path=str(path)), session,
+                                                      persistent=persistent, client_partition=client_partition, page_id=page_id)
 
             return self._with_project_fence(project_id, lambda: self._published_manifest(project_id), take, write=True)
 

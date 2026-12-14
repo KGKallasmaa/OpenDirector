@@ -2,6 +2,7 @@ import { getEditingState, installEditingState } from "./editSession.ts";
 import {
   ApiError,
   errorMessage,
+  headers,
   json,
   request,
   sessionId,
@@ -23,11 +24,24 @@ export function backendProjectId(documentId: string) {
 
 let active: string | null = null;
 let opening: Promise<unknown> | null = null;
-let heartbeat: number | undefined;
+let pagehideInstalled = false;
 
-/** A renewal that has not answered by then is abandoned. Renewals run one at a
- * time in the session-change queue, so a request stuck on a dropped connection
- * would otherwise hold back every later renewal until the 60 s lease lapsed. */
+function installPagehideRelease() {
+  if (pagehideInstalled || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+  pagehideInstalled = true;
+  window.addEventListener("pagehide", () => {
+    if (!active) return;
+    try {
+      void fetch(`/api/creation/sessions/${sessionId}`, {
+        method: "DELETE",
+        headers,
+        keepalive: true,
+      }).catch(() => {});
+    } catch {}
+  });
+}
+
+/** Timeout for one-shot recovery of non-canvas leases. */
 export const RENEWAL_TIMEOUT_MS = 10_000;
 
 function renewLease(projectId: string) {
@@ -37,19 +51,23 @@ function renewLease(projectId: string) {
   });
 }
 
-// A write rejected for a lapsed lease renews the visible project's lease and is
-// resent once. Only the active project is renewed: a stale editor must never
-// move the lease back to a project this page has left. The renewal runs in the
-// session-change queue, like the heartbeat, so it cannot land after a queued
-// close or switch has released the project. Writes rejected together share one
-// renewal. No queued operation issues a lease-checked write, so this cannot
-// wait on itself.
 let recovering: { projectId: string; renewed: Promise<boolean> } | null = null;
 setLeaseRecovery((projectId) => {
+  if (active === projectId && getEditingState(projectId)) {
+    installEditingState(projectId, { mode: "preview" });
+    return Promise.resolve(false);
+  }
   if (recovering?.projectId === projectId) return recovering.renewed;
   const renewed = serializeSessionChange(async () => {
     if (active !== projectId || getEditingState(projectId) !== undefined) return false;
-    await renewLease(projectId);
+    try {
+      await renewLease(projectId);
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409 && failure.code === "project_open_elsewhere") {
+        installEditingState(projectId, { mode: "preview" });
+      }
+      return false;
+    }
     return active === projectId;
   });
   const current = { projectId, renewed };
@@ -61,20 +79,6 @@ setLeaseRecovery((projectId) => {
     .catch(() => {});
   return renewed;
 });
-
-function keepAlive() {
-  if (heartbeat !== undefined) return;
-  heartbeat = window.setInterval(() => {
-    if (active && !opening && getEditingState(active) === undefined) {
-      const projectId = active;
-      // A pending renewal must finish before an explicit close or project switch.
-      void serializeSessionChange(async () => {
-        if (active !== projectId || getEditingState(projectId) !== undefined) return;
-        await renewLease(projectId);
-      }).catch(() => {});
-    }
-  }, 15000);
-}
 
 function closeProjectSession() {
   return request(`/creation/sessions/${sessionId}`, { method: "DELETE" });
@@ -125,6 +129,7 @@ function activateBackendProject<T>(
       if (switching && previousMode?.mode !== "preview") {
         try {
           await openEditingProject(previous);
+          creationClient(previous).restartSubscription();
           active = previous;
         } catch (restoreFailure) {
           throw new Error(
@@ -139,7 +144,7 @@ function activateBackendProject<T>(
     }
     active = id;
     if (previous && previous !== id) creationClient(previous).close();
-    keepAlive();
+    installPagehideRelease();
     return value;
   });
 }
@@ -160,15 +165,8 @@ export function openBackendProject(documentId: string, _title: string) {
   });
 }
 
-/** Read a canvas and adopt the session lease that read acquires.
- *
- * `CreationClient.open()` reads through POST /open-canvas, which moves this
- * window's single session lease to the project. Releasing the session and
- * opening it again would transfer and validate the same snapshot a second time
- * for no lease benefit. The read runs inside the session-change queue so a
- * pending heartbeat renewal cannot move the lease back while a large canvas is
- * still loading. Callers that have not read a snapshot must keep using
- * openBackendProject. */
+/** The canvas read moves this window’s lease. Adopt it in the session queue
+ * without reopening the project or reading a second snapshot. */
 export function openBackendProjectCanvas<T>(
   documentId: string,
   read: () => Promise<T>,
@@ -184,15 +182,14 @@ export function openBackendProjectCanvas<T>(
       // read() moves this window's session before it finishes the view. A
       // failure after that acceptance would leave the lease on `id` while
       // `active` is still `previous`, so the old canvas's next save is
-      // rejected until a heartbeat. Move the session back, as a failed switch
-      // does. A renewal rejected because another window took `id` restores
-      // `previous` without taking `id` back.
+      // rejected. Restore ownership and attach a new stream to that lease.
       if (previous && previous !== id && previousMode?.mode === "preview") {
         await closeProjectSession();
         installEditingState(previous, previousMode);
       } else if (previous && previous !== id) {
         try {
           await openEditingProject(previous);
+          creationClient(previous).restartSubscription();
         } catch (restoreFailure) {
           throw new Error(
             tNow("errors.backend.openFailed", {
@@ -207,12 +204,12 @@ export function openBackendProjectCanvas<T>(
     // The successful read already holds the lease for `id`.
     active = id;
     if (previous && previous !== id) creationClient(previous).close();
-    keepAlive();
+    installPagehideRelease();
     return value;
   });
 }
 
-/** Pause lease renewal while the current project directory is renamed. */
+/** Release the lease when leaving the workspace. */
 export function releaseBackendProject() {
   return serializeSessionChange(async () => {
     await closeProjectSession();

@@ -9,9 +9,11 @@ import sys
 import tempfile
 import threading
 import time
+from uuid import uuid4
 
 from filelock import FileLock
 from opendirector.domain.projects import ProjectError, identifier
+from opendirector.infrastructure.process import pid_alive
 
 class _DatabaseCoordinator:
     def __init__(self):
@@ -151,9 +153,19 @@ class LocalProjects:
             db.execute("""
                 CREATE TABLE IF NOT EXISTS sessions (
                     id TEXT PRIMARY KEY, project_id TEXT NOT NULL, expires REAL NOT NULL,
-                    path TEXT NOT NULL DEFAULT ''
+                    path TEXT NOT NULL DEFAULT '',
+                    client_partition TEXT NOT NULL DEFAULT '',
+                    conn_count INTEGER NOT NULL DEFAULT 0,
+                    detached_at REAL
                 )
             """)
+            existing_cols = {row["name"] for row in db.execute("PRAGMA table_info(sessions)").fetchall()}
+            if "client_partition" not in existing_cols:
+                db.execute("ALTER TABLE sessions ADD COLUMN client_partition TEXT NOT NULL DEFAULT ''")
+            if "conn_count" not in existing_cols:
+                db.execute("ALTER TABLE sessions ADD COLUMN conn_count INTEGER NOT NULL DEFAULT 0")
+            if "detached_at" not in existing_cols:
+                db.execute("ALTER TABLE sessions ADD COLUMN detached_at REAL")
             db.execute("CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id)")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS project_fences (
@@ -166,7 +178,23 @@ class LocalProjects:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(project_fences)").fetchall()}
             if "state" not in columns:
                 db.execute("ALTER TABLE project_fences ADD COLUMN state TEXT NOT NULL DEFAULT 'active'")
-            db.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
+            db.execute("""CREATE TABLE IF NOT EXISTS session_pages (
+                session_id TEXT PRIMARY KEY, page_id TEXT NOT NULL
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS session_streams (
+                conn_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, project_id TEXT NOT NULL, pid INTEGER NOT NULL
+            )""")
+            db.execute("CREATE INDEX IF NOT EXISTS stream_session ON session_streams(session_id, project_id)")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS clear_session AFTER DELETE ON sessions BEGIN
+                DELETE FROM session_streams WHERE session_id=OLD.id;
+                DELETE FROM session_pages WHERE session_id=OLD.id;
+            END""")
+            now = time.time()
+            db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
+            self._reap_streams(db)
+            db.execute("""UPDATE sessions SET detached_at=?
+                WHERE conn_count=0 AND detached_at IS NULL AND id NOT LIKE ?""",
+                (now, self._AGENT_SESSION_PREFIX + "%"))
 
     def _connect_db(self, *, readonly: bool = False, timeout: float = SQLITE_WAIT_TIMEOUT_SECONDS) -> sqlite3.Connection:
         step_timeout = max(0.01, min(timeout, 0.25))
@@ -268,43 +296,105 @@ class LocalProjects:
 
 
     def acquire_edit_lease(self, db: sqlite3.Connection, project: dict[str, str], session: str, *,
-                           persistent=False, allow_preview=False) -> bool:
+                           persistent=False, allow_preview=False, client_partition: str = "", page_id: str = "") -> bool:
         identifier(session)
         now = time.time()
         editor = self.editor(db, project["id"], now=now)
         if editor and editor["id"] != session:
-            if not allow_preview:
-                raise ProjectError("该项目正在其他窗口中打开，请先关闭后再试。", 409, code="project_open_elsewhere")
-            db.execute("DELETE FROM sessions WHERE id=?", (session,))
-            return False
+            if editor["conn_count"] and client_partition and editor["client_partition"] == client_partition:
+                self._reap_streams(db)
+                editor = self.editor(db, project["id"], now=now)
+            can_self_heal = (
+                bool(client_partition)
+                and editor["client_partition"] == client_partition
+                and int(editor["conn_count"] or 0) == 0
+                and editor["detached_at"] is not None
+                and (now - float(editor["detached_at"])) >= 2.0
+            )
+            if can_self_heal:
+                db.execute("DELETE FROM sessions WHERE id=?", (editor["id"],))
+                editor = None
+            else:
+                if not allow_preview:
+                    raise ProjectError("该项目正在其他窗口中打开，请先关闭后再试。", 409, code="project_open_elsewhere")
+                db.execute("DELETE FROM sessions WHERE id=?", (session,))
+                return False
         if editor:
             if editor["path"] != project["path"]:
                 raise ProjectError("项目目录已在应用外改名或移动，请复制未保存内容并刷新页面。", 409)
-            if editor["expires"] == float("inf"):
-                return True
+            persistent |= editor["expires"] == float("inf")
+            client_partition = client_partition or editor["client_partition"]
         expires = float("inf") if persistent else now + self.LEASE_SECONDS
+        previous_page = db.execute("SELECT page_id FROM session_pages WHERE session_id=?", (session,)).fetchone()
+        same_page = previous_page is not None and previous_page["page_id"] == page_id
+        if (editor and editor["expires"] == float("inf") and (not page_id or same_page)
+                and client_partition == editor["client_partition"]):
+            return True
+        if not editor or (page_id and not same_page):
+            db.execute("DELETE FROM session_streams WHERE session_id=?", (session,))
+            db.execute("DELETE FROM session_pages WHERE session_id=?", (session,))
+        if page_id:
+            db.execute("INSERT OR REPLACE INTO session_pages VALUES (?,?)", (session, page_id))
+        count = db.execute("SELECT count(*) FROM session_streams WHERE session_id=? AND project_id=?",
+                           (session, project["id"])).fetchone()[0]
         db.execute(
-            "INSERT INTO sessions(id,project_id,expires,path) VALUES (?,?,?,?) "
-            "ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,expires=excluded.expires,path=excluded.path",
-            (session, project["id"], expires, project["path"]),
+            "INSERT INTO sessions(id,project_id,expires,path,client_partition,conn_count,detached_at) "
+            "VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,"
+            "expires=excluded.expires,path=excluded.path,client_partition=excluded.client_partition,"
+            "conn_count=excluded.conn_count,detached_at=excluded.detached_at",
+            (session, project["id"], expires, project["path"], client_partition, count, None if count else now),
         )
         return True
 
     def editor(self, db, project_id, *, now=None):
         return db.execute(
-            "SELECT id, path, expires FROM sessions WHERE project_id=? AND id NOT LIKE ? AND expires>? LIMIT 1",
+            "SELECT id, path, expires, client_partition, conn_count, detached_at FROM sessions "
+            "WHERE project_id=? AND id NOT LIKE ? AND expires>? LIMIT 1",
             (project_id, self._AGENT_SESSION_PREFIX + "%", time.time() if now is None else now),
         ).fetchone()
+
+    def _reap_streams(self, db):
+        for row in db.execute("SELECT DISTINCT pid FROM session_streams").fetchall():
+            if not pid_alive(row["pid"]):
+                for stream in db.execute("SELECT conn_id FROM session_streams WHERE pid=?", (row["pid"],)).fetchall():
+                    self._detach(db, stream["conn_id"])
+
+    def attach_stream(self, session: str, project_id, page_id: str = "") -> str | None:
+        with self.lease_db_write() as db:
+            if page_id and not db.execute("SELECT 1 FROM session_pages WHERE session_id=? AND page_id=?",
+                                          (session, page_id)).fetchone():
+                return None
+            updated = db.execute("UPDATE sessions SET conn_count=conn_count+1, detached_at=NULL "
+                                 "WHERE id=? AND project_id=?", (session, str(project_id)))
+            if not updated.rowcount:
+                return None
+            conn_id = str(uuid4())
+            db.execute("INSERT INTO session_streams VALUES (?,?,?,?)", (conn_id, session, str(project_id), os.getpid()))
+            return conn_id
+
+    @staticmethod
+    def _detach(db, conn_id):
+        stream = db.execute("SELECT * FROM session_streams WHERE conn_id=?", (conn_id,)).fetchone()
+        if stream is None:
+            return
+        db.execute("DELETE FROM session_streams WHERE conn_id=?", (conn_id,))
+        db.execute("UPDATE sessions SET conn_count=max(0,conn_count-1), "
+                   "detached_at=CASE WHEN conn_count<=1 THEN ? ELSE NULL END WHERE id=? AND project_id=?",
+                   (time.time(), stream["session_id"], stream["project_id"]))
+
+    def detach_stream(self, conn_id: str):
+        with self.lease_db_write() as db:
+            self._detach(db, conn_id)
 
     def editing_state(self, db, project_id, session):
         editor = self.editor(db, project_id)
         return {'mode': 'edit' if editor and editor['id'] == session else 'preview'}
 
-    def take_edit_ownership(self, db, project, session, *, persistent=True):
+    def take_edit_ownership(self, db, project, session, *, persistent=True, client_partition: str = "", page_id: str = ""):
         editor = self.editor(db, project['id'])
         if editor and editor['id'] != session:
             db.execute("DELETE FROM sessions WHERE id=?", (editor['id'],))
-        self.acquire_edit_lease(db, project, session, persistent=persistent)
+        self.acquire_edit_lease(db, project, session, persistent=persistent, client_partition=client_partition, page_id=page_id)
         return self.editing_state(db, project['id'], session)
 
     def agent_session_key(self, session: str) -> str:
@@ -321,9 +411,14 @@ class LocalProjects:
     def release_agent_session(self, session: str):
         self.release(self.agent_session_key(session))
 
-    def release(self, session: str):
+    def release(self, session: str, *, page_id: str = ""):
         with self.lease_db_write() as db:
+            if page_id and not db.execute("SELECT 1 FROM session_pages WHERE session_id=? AND page_id=?",
+                                          (session, page_id)).fetchone():
+                return None
+            row = db.execute("SELECT project_id FROM sessions WHERE id=?", (session,)).fetchone()
             db.execute("DELETE FROM sessions WHERE id=?", (session,))
+            return row["project_id"] if row else None
 
     def project_fence(self, db: sqlite3.Connection, project_id) -> int:
         return self.project_fence_state(db, project_id)[0]

@@ -4,6 +4,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
+import sqlite3
 import time
 from legacy_fixtures import legacy_project
 from project_paths import project_dir
@@ -1521,3 +1522,57 @@ def test_os_recycle_restore_returns_a_visible_project(projects, tmp_path, monkey
     assert not projects.list_projects()['projects']
     recycled.rename(original)
     assert restarted(projects).snapshot(created.projectId).project.name == 'Example'
+
+
+def test_stream_ownership_survives_another_instance_and_recovers_only_in_partition(projects):
+    pid = create(projects).projectId
+    owner, other = str(uuid4()), str(uuid4())
+    local = projects.local
+
+    def claim(session, partition='browser'):
+        return projects.open_canvas(pid, session, allow_preview=True, client_partition=partition)[1]['mode']
+
+    assert claim(owner) == 'edit'
+    first = local.attach_stream(owner, pid)
+    second = local.attach_stream(owner, pid)
+    assert first and second and first != second
+    restarted = LocalProjects(local.repository)
+    restarted.detach_stream(first)
+    restarted.detach_stream(first)
+    with local.transaction() as db:
+        row = local.editor(db, str(pid))
+        assert row['conn_count'] == 1 and row['detached_at'] is None
+        assert row['expires'] == float('inf')
+    assert claim(other) == 'preview'
+    local.detach_stream(second)
+    assert claim(other) == 'preview'
+    with local.transaction() as db:
+        assert local.editor(db, str(pid))['detached_at'] is not None
+        db.execute('UPDATE sessions SET detached_at=?', (time.time() - 3,))
+    assert claim(other, 'another browser') == 'preview'
+    assert claim(other) == 'edit'
+    assert projects.editing_state(pid, owner) == {'mode': 'preview'}
+
+
+def test_restart_reaps_dead_connections_only_and_handles_legacy_sessions(tmp_path):
+    local = LocalProjects(tmp_path)
+    owner, pid = str(uuid4()), str(uuid4())
+    with sqlite3.connect(local.database) as db:
+        db.execute('DROP TABLE sessions')
+        db.execute('CREATE TABLE sessions(id TEXT PRIMARY KEY, project_id TEXT, expires REAL, path TEXT)')
+        db.execute("INSERT INTO sessions VALUES (?,?,?,?)", (owner, pid, float('inf'), 'path'))
+    migrated = LocalProjects(tmp_path)
+    with migrated.transaction() as db:
+        row = migrated.editor(db, pid)
+        assert row['detached_at'] is not None and row['client_partition'] == ''
+        db.execute('UPDATE sessions SET detached_at=0')
+        assert not migrated.acquire_edit_lease(db, dict(id=pid, path='path'), str(uuid4()),
+                                               allow_preview=True, client_partition='another browser')
+    assert migrated.attach_stream(owner, pid)
+    with migrated.transaction() as db:
+        db.execute('UPDATE session_streams SET pid=-1')
+    restarted = LocalProjects(tmp_path)
+    with restarted.transaction() as db:
+        row = restarted.editor(db, pid)
+        assert row['conn_count'] == 0 and row['detached_at'] is not None
+        assert row['expires'] == float('inf')

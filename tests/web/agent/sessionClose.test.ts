@@ -6,6 +6,7 @@ import {
   flushChatDraft,
   rememberChat,
 } from "../../../apps/web/src/backend/chatDrafts.ts";
+import { getEditingState } from "../../../apps/web/src/backend/editSession.ts";
 import { request } from "../../../apps/web/src/backend/api.ts";
 import {
   openBackendProject,
@@ -164,12 +165,11 @@ test("browser editing ownership does not need a heartbeat", async (t) => {
   const f = fixture(t),
     id = crypto.randomUUID();
   await openBackendProject(id, "A");
-  heartbeat();
+  assert.equal(heartbeat, undefined);
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(f.lease(), id);
   assert.equal(f.calls.some((call) => call.method === "PUT"), false);
   await releaseBackendProject();
-  heartbeat();
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(f.lease(), null);
   assert.equal(f.calls.at(-1)!.method, "DELETE");
@@ -208,7 +208,7 @@ test("switching projects releases only the project being left", async (t) => {
 const expired = () =>
   Response.json({ detail: "会话已过期", code: "session_expired" }, { status: 409 });
 
-test("a lapsed-lease recovery waits for a pending switch and never reacquires the project left", async (t) => {
+test("a rejected save during a pending switch never reacquires the project left", async (t) => {
   const f = fixture(t),
     id = crypto.randomUUID(),
     next = crypto.randomUUID();
@@ -231,11 +231,12 @@ test("a lapsed-lease recovery waits for a pending switch and never reacquires th
   const switching = openBackendProject(next, "B");
   await closing;
   // A save from the editor being left is rejected while the close is in flight.
-  const save = request(`/creation/projects/${id}/commands`, { method: "POST", body: "{}" });
+  const rejected = assert.rejects(request(`/creation/projects/${id}/commands`, { method: "POST", body: "{}" }),
+    { code: "session_expired" });
   await new Promise<void>((resolve) => setImmediate(resolve));
   release();
   await switching;
-  await assert.rejects(save, { code: "session_expired" });
+  await rejected;
   assert.equal(f.lease(), next);
   assert.equal(
     f.calls.some((call) => call.method === "PUT" && call.value.projectId === id),
@@ -260,5 +261,27 @@ test("rejected writes cannot renew a lost browser editing session", async (t) =>
   );
   await Promise.all(saves.map((save) => assert.rejects(save, { code: "session_expired" })));
   assert.equal(f.calls.some((call) => call.method === "PUT"), false);
+  assert.equal(getEditingState(id)?.mode, "preview");
   assert.equal(f.lease(), null);
+});
+
+test("pagehide sends keepalive DELETE without waiting for the session queue", async (t) => {
+  const f = fixture(t);
+  let hide: (() => void) | undefined;
+  Object.assign(window, { addEventListener(type: string, callback: () => void) {
+    if (type === "pagehide") hide = callback;
+  } });
+  await openBackendProject(crypto.randomUUID(), "A");
+  let release: RequestInit | undefined;
+  f.intercept(async (_, options) => {
+    release = options;
+    return undefined;
+  });
+  assert.ok(hide);
+  hide();
+  assert.equal(release?.method, "DELETE");
+  assert.equal(release?.keepalive, true);
+  const requestHeaders = new Headers(release?.headers);
+  assert.ok(requestHeaders.get("X-OpenDirector-Page"));
+  assert.ok(requestHeaders.get("X-OpenDirector-Client-Partition"));
 });
