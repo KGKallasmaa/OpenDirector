@@ -109,7 +109,7 @@ def test_staging_does_not_publish_and_import_survives_restart_and_project_rename
     stream, actual = CreationAssets(restored).open_media(project_id, asset.id)
     assert stream.read() == png() and actual == asset
     stream.close()
-    assert not (projects.root / 'Assets').exists()
+    assert project_dir(restored, project_id) == projects.root / str(project_id)
 
 
 def test_same_handle_does_not_register_twice_and_conflicting_command_identity_is_rejected(storage):
@@ -663,12 +663,13 @@ def test_canvas_thumbnail_uses_the_committed_head_but_checks_asset_bytes(storage
         service.canvas_thumbnail(pid, uuid4())
     assert missing.value.status == 404
 
-    (projects.root / 'Assets' / asset.path).write_bytes(b'wrong asset bytes')
+    (project_dir(projects, pid) / asset.path).write_bytes(b'wrong asset bytes')
     with pytest.raises(ProjectError, match='内容已变化'):
         service.canvas_thumbnail(pid, asset.id)
 
 
-def test_canvas_thumbnail_retries_when_the_project_moves_between_lookup_and_pin(storage, monkeypatch):
+@pytest.mark.parametrize('external_move', [True, False])
+def test_canvas_thumbnail_pins_across_rename_and_retries_external_move(storage, monkeypatch, external_move):
     projects, pid, session = storage
     asset, _, _ = import_asset(storage)
     revision = projects.snapshot(pid).project.revision
@@ -681,18 +682,26 @@ def test_canvas_thumbnail_retries_when_the_project_moves_between_lookup_and_pin(
     def move_then_pin(path, asset):
         checked.append(path)
         if len(checked) == 1:
-            rename = parse_command(dict(projectId=pid, commandId=uuid4(), type='project.rename',
-                payload={'name': 'Moved Assets'},
-                expectedVersions=[{'objectType': 'project', 'id': pid, 'revision': revision}]))
-            assert projects.execute(rename).status == 'applied'
+            if external_move:
+                path.rename(path.with_name('Moved Assets'))
+            else:
+                rename = parse_command(dict(projectId=pid, commandId=uuid4(), type='project.rename',
+                    payload={'name': 'Moved Assets'},
+                    expectedVersions=[{'objectType': 'project', 'id': pid, 'revision': revision}]))
+                assert projects.execute(rename).status == 'applied'
         return pin(path, asset)
 
     monkeypatch.setattr(service, '_pin_asset_file', move_then_pin)
     _, returned = service.canvas_thumbnail(pid, asset.id)
     current_path, _ = service.projects._published_manifest(pid)
     assert returned.fingerprint == asset.fingerprint
-    assert old_path != current_path
-    assert checked == [old_path, current_path]
+    if external_move:
+        assert old_path != current_path
+        assert checked == [old_path, current_path]
+    else:
+        assert projects.snapshot(pid).project.name == 'Moved Assets'
+        assert old_path == current_path == projects.root / str(pid)
+        assert checked == [old_path]
 
 
 def test_canvas_thumbnail_does_not_authorize_reading_originals_or_writes_on_a_broken_chain(storage):
