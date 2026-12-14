@@ -1,4 +1,6 @@
+import asyncio
 from itertools import combinations
+import json
 from legacy_fixtures import legacy_project
 from project_paths import project_dir
 from uuid import uuid4
@@ -11,6 +13,7 @@ import pytest
 from opendirector.infrastructure import creation_projects
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector_api.event_hub import ProjectEventHub, probe_db_data_version, probe_manifest_stat
 from opendirector_api.main import create_app
 
 
@@ -744,3 +747,162 @@ def test_uploads_can_be_staged_during_project_publication(api, monkeypatch):
         finally:
             resume.set()
         assert pending.result(timeout=5).json()['status'] == 'applied'
+
+
+@pytest.mark.anyio
+async def test_event_hub_coalesces_dirty_flags_and_preserves_terminal_phase():
+    hub = ProjectEventHub()
+    pid = uuid4()
+    sub = hub.subscribe(pid, session_id='sess-1')
+    hub.publish_commit(pid)
+    hub.publish_commit(pid)
+    hub.publish_edit_session(pid)
+    hub.publish_job_phase(pid, 'job-1', 'running')
+    hub.publish_job_phase(pid, 'job-1', None)
+    hub.publish_job_phase(pid, 'job-2', 'finishing')
+    hub.publish_assistant_runs(pid, {'active': ['conv-1']})
+    commit, edit, runs, phases, deleted = hub.drain(sub)
+    assert commit is True
+    assert edit is True
+    assert runs == {'active': ['conv-1']}
+    assert phases == {'job-1': None, 'job-2': 'finishing'}
+    assert deleted is False
+    assert hub.snapshot_job_phases(pid) == {'job-2': 'finishing'}
+    assert hub.snapshot_assistant_runs(pid) == {'active': ['conv-1']}
+
+    hub.publish_project_deleted(pid)
+    commit, edit, runs, phases, deleted = hub.drain(sub)
+    assert deleted is True
+    assert hub.snapshot_job_phases(pid) == {}
+    assert hub.snapshot_assistant_runs(pid) == {'active': []}
+    hub.unsubscribe(sub)
+
+
+def test_probe_db_data_version_and_manifest_stat_detect_cross_process_mutations(tmp_path):
+    store = LocalProjects(tmp_path)
+    pid = str(uuid4())
+    before_db = probe_db_data_version(store)
+    with store.transaction() as db:
+        store.acquire_edit_lease(db, {'id': pid, 'path': ''}, str(uuid4()), persistent=True)
+    after_db = probe_db_data_version(store)
+    assert after_db is not None
+    assert after_db != before_db
+
+    manifest = tmp_path / 'project.json'
+    assert probe_manifest_stat(manifest) is None
+    manifest.write_text('{"head": "a"}', encoding='utf-8')
+    first_stat = probe_manifest_stat(manifest)
+    assert first_stat is not None
+    manifest.write_text('{"head": "b", "cursor": 2}', encoding='utf-8')
+    second_stat = probe_manifest_stat(manifest)
+    assert second_stat != first_stat
+
+
+@pytest.mark.anyio
+async def test_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_path):
+    local = LocalProjects(tmp_path)
+    app = create_app(local)
+    hub: ProjectEventHub = app.state.event_hub
+    owner = str(uuid4())
+    other = str(uuid4())
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': owner}
+    with TestClient(app, headers=headers) as client:
+        path, command, _ = create(client, name='Hub Project')
+        project_id = command['projectId']
+        opened = client.post(path + '/open-canvas', headers={'X-OpenDirector-Allow-Preview': 'true'})
+        assert opened.status_code == 200
+        hub.publish_job_phase(project_id, 'job-boot', 'running')
+        hub.publish_assistant_runs(project_id, {'active': ['conv-boot']})
+
+        chunks: asyncio.Queue[bytes | None] = asyncio.Queue()
+        disconnect = asyncio.Event()
+        status_code: list[int] = []
+
+        async def receive():
+            await disconnect.wait()
+            return {'type': 'http.disconnect'}
+
+        async def send(message):
+            if message['type'] == 'http.response.start':
+                status_code.append(message['status'])
+            elif message['type'] == 'http.response.body':
+                body = message.get('body', b'')
+                if body:
+                    await chunks.put(body)
+                if not message.get('more_body', False):
+                    await chunks.put(None)
+
+        scope = {
+            'type': 'http',
+            'asgi': {'version': '3.0'},
+            'http_version': '1.1',
+            'method': 'GET',
+            'scheme': 'http',
+            'server': ('127.0.0.1', 80),
+            'client': ('127.0.0.1', 12345),
+            'path': f'{path}/subscribe',
+            'raw_path': f'{path}/subscribe'.encode('ascii'),
+            'query_string': b'after=0&protocol=2',
+            'headers': [
+                (b'host', b'127.0.0.1'),
+                (b'x-opendirector-request', b'1'),
+                (b'x-opendirector-session', owner.encode('ascii')),
+            ],
+        }
+
+        stream_task = asyncio.create_task(app(scope, receive, send))
+        buf = ''
+
+        async def next_frame() -> dict:
+            nonlocal buf
+            while True:
+                while '\n' in buf:
+                    line, buf = buf.split('\n', 1)
+                    if line.strip():
+                        return json.loads(line)
+                part = await asyncio.wait_for(chunks.get(), timeout=5)
+                assert part is not None, 'stream ended unexpectedly'
+                buf += part.decode('utf-8')
+
+        try:
+            first = await next_frame()
+            assert status_code == [200]
+            assert first['type'] == 'bootstrap'
+            assert first['projectId'] == project_id
+            assert first['data']['editSession'] == {'mode': 'edit'}
+            assert first['data']['jobPhases'] == {'job-boot': 'running'}
+            assert first['data']['assistantRuns'] == {'active': ['conv-boot']}
+
+            initial_event = await next_frame()
+            assert initial_event['type'] == 'project_event'
+            assert initial_event['data']['cursor'] == 1
+
+            hub.publish_job_phase(project_id, 'job-boot', None)
+            hub.publish_assistant_runs(project_id, {'active': []})
+            takeover = await asyncio.to_thread(
+                client.post,
+                path + '/edit-session',
+                headers={'X-OpenDirector-Session': other},
+            )
+            assert takeover.status_code == 200
+
+            frames: list[dict] = []
+            seen_types: set[str] = set()
+            for _ in range(10):
+                msg = await next_frame()
+                frames.append(msg)
+                seen_types.add(msg['type'])
+                if {'edit_session', 'assistant_runs', 'job_phase'} <= seen_types:
+                    break
+            assert {'edit_session', 'assistant_runs', 'job_phase'} <= seen_types
+            assert [f for f in frames if f['type'] == 'edit_session'][-1]['data'] == {'mode': 'preview'}
+            assert [f for f in frames if f['type'] == 'job_phase'][-1]['data'] == {'jobId': 'job-boot', 'phase': None}
+
+            hub.publish_project_deleted(project_id)
+            deleted_frame = await next_frame()
+            assert deleted_frame == {'type': 'project_deleted', 'projectId': project_id, 'data': {}}
+            end_marker = await asyncio.wait_for(chunks.get(), timeout=5)
+            assert end_marker is None
+        finally:
+            disconnect.set()
+            await asyncio.wait_for(stream_task, timeout=5)

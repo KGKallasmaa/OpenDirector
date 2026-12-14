@@ -35,6 +35,7 @@ from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector.infrastructure.local_inference import LocalInferenceBackend
 from opendirector.integrations.chat_completions import ChatCompletions
 from opendirector_api.creation import creation_routes, preview_until_disconnect
+from opendirector_api.event_hub import ProjectEventHub
 from opendirector_api.agent import agent_routes
 from opendirector_api.motion import motion_routes
 from opendirector_api.library import library_routes
@@ -131,10 +132,12 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
                         await asyncio.to_thread(local_h3.shutdown)
 
     app = FastAPI(title="OpenDirector Local API", version="0.1.8", lifespan=lifespan)
+    event_hub = ProjectEventHub()
+    app.state.event_hub = event_hub
     app.include_router(update_routes(store.state_dir, desktop_updates))
     app.include_router(creation_routes(creation_projects, creation_generation,
         PromptOptimization(creation_projects, model_configs, chat_provider or ChatCompletions(),
-            cli_rewrite=_cli_prompt_rewrite)))
+            cli_rewrite=_cli_prompt_rewrite), event_hub=event_hub))
     app.include_router(agent_routes(creation_projects, creation_generation, model_configs, chat_provider, active=active_agents))
     app.include_router(motion_routes(motion_generation, projects=creation_projects))
     app.include_router(library_routes(creation_projects))
