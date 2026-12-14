@@ -333,6 +333,10 @@ class CommitPublication:
         if not self.intents.exists():
             with self._state_lock:
                 self._blocked, self._warnings = blocked, warnings
+            with self.local.lease_db_read() as db:
+                trashing_ids = self.local.trashing_project_fences(db)
+            for project_id in trashing_ids:
+                self._settle_stale_trashing_fence(project_id)
             return
         for file in sorted(self.intents.glob('*.json')):
             try:
@@ -357,3 +361,7 @@ class CommitPublication:
                 warnings.append(f'工程 {project_id} 的提交需要恢复，相关文件已保留。')
         with self._state_lock:
             self._blocked, self._warnings = blocked, warnings
+        with self.local.lease_db_read() as db:
+            trashing_ids = self.local.trashing_project_fences(db)
+        for project_id in trashing_ids:
+            self._settle_stale_trashing_fence(project_id)

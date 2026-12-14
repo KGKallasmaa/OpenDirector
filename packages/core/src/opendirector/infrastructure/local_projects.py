@@ -346,3 +346,7 @@ class LocalProjects:
 
     def remove_project_fence(self, db: sqlite3.Connection, project_id) -> None:
         db.execute("DELETE FROM project_fences WHERE project_id=?", (str(project_id),))
+
+    def trashing_project_fences(self, db: sqlite3.Connection) -> tuple[str, ...]:
+        rows = db.execute("SELECT project_id FROM project_fences WHERE state='trashing'").fetchall()
+        return tuple(str(row["project_id"]) for row in rows)

@@ -531,3 +531,55 @@ def test_open_canvas_blocked_while_trash_removes_directory(tmp_path, monkeypatch
     with pytest.raises(ProjectError) as missing_exc:
         projects.open_canvas(project_id, str(uuid4()), allow_preview=True)
     assert missing_exc.value.status == 404
+
+
+def test_startup_recovery_settles_stale_trashing_fence_after_crash(tmp_path, monkeypatch):
+    projects = _make_projects(tmp_path)
+    surviving = _create_project(projects, "Surviving Project")
+    removed = _create_project(projects, "Removed Project")
+
+    def crash_before_remove(path, *, recoverable):
+        raise RuntimeError("simulated process exit before removal")
+
+    monkeypatch.setattr(recycle, "remove", crash_before_remove)
+    trash_surviving = parse_command({
+        "type": "project.trash",
+        "projectId": str(surviving.projectId),
+        "commandId": str(uuid4()),
+        "expectedVersions": [{"objectType": "project", "id": str(surviving.projectId), "revision": 1}],
+        "payload": {},
+    })
+    with pytest.raises(RuntimeError, match="simulated process exit"):
+        projects.execute(trash_surviving)
+
+    with projects.local.lease_db_read() as db:
+        _, state = projects.local.project_fence_state(db, surviving.projectId)
+        assert state == "trashing"
+
+    removed_dir, _ = projects._published_manifest(removed.projectId)
+    shutil.rmtree(removed_dir)
+    with projects.local.lease_db_write() as db:
+        projects.local.bump_project_fence(db, removed.projectId, "", state="trashing")
+
+    restarted = _make_projects(tmp_path)
+    with restarted.local.lease_db_read() as db:
+        assert restarted.local.project_fence_state(db, surviving.projectId)[1] == "active"
+        assert restarted.local.project_fence_state(db, removed.projectId)[1] == "active"
+
+    session = str(uuid4())
+    snapshot, edit_state = restarted.open_canvas(surviving.projectId, session, allow_preview=True)
+    assert snapshot.project.id == surviving.projectId
+    assert edit_state == {"mode": "edit"}
+
+    client_id = uuid4()
+    saved = restarted.view(
+        surviving.projectId,
+        client_id,
+        ViewState(projectId=surviving.projectId, clientId=client_id),
+        session=session,
+    )
+    assert saved.projectId == surviving.projectId
+
+    with pytest.raises(ProjectError) as missing_exc:
+        restarted.open_canvas(removed.projectId, str(uuid4()), allow_preview=True)
+    assert missing_exc.value.status == 404

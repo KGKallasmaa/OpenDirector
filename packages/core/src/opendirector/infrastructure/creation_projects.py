@@ -19,6 +19,8 @@ from functools import partial
 from pathlib import Path
 from uuid import UUID
 
+from filelock import Timeout
+
 from opendirector.domain.creation.base import digest
 from opendirector.domain.creation.commands import Command
 from opendirector.domain.creation.index import object_index
@@ -105,12 +107,33 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         if lease['path'] != str(path):
             raise ProjectError('工程目录已在应用外改名或移动，请复制未保存内容并重新打开。', 409)
 
+    def _settle_stale_trashing_fence(self, project_id) -> bool:
+        key = identifier(str(project_id))
+        try:
+            with self._publication_lock(key).acquire(timeout=0):
+                try:
+                    path, _ = self._find(None, key)
+                except ProjectError as error:
+                    if error.status != 404:
+                        return False
+                    path = ''
+                with self.local.lease_db_write() as db:
+                    _, state = self.local.project_fence_state(db, key)
+                    if state != 'trashing':
+                        return True
+                    self.local.bump_project_fence(db, key, path, state='active')
+                    return True
+        except Timeout:
+            return False
+
     def _with_project_fence(self, project_id, resolve, apply_db, *, write=False):
         db_context = self.local.lease_db_write if write else self.local.lease_db_read
         while True:
             with self.local.lease_db_read() as db:
                 fence_before, fence_state = self.local.project_fence_state(db, project_id)
             if fence_state == 'trashing':
+                if self._settle_stale_trashing_fence(project_id):
+                    continue
                 raise ProjectError('工程正在删除中，请稍后刷新工程列表。', 409, code='storage_busy')
             resolved = resolve()
             if resolved is None:
