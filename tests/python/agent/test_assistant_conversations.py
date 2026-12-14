@@ -1407,7 +1407,8 @@ def test_stop_during_blocked_dispatch_renewal_cannot_resurrect_session(assistant
     assert renamed.status_code == 200 and renamed.json()['status'] == 'applied', renamed.text
 
 
-def test_stop_during_committed_dispatch_settles_queued_turn(assistant, monkeypatch, tmp_path):
+@pytest.mark.parametrize('slow', [False, True])
+def test_stop_during_committed_dispatch_settles_queued_turn(assistant, monkeypatch, tmp_path, slow):
     client, path, _ = assistant
     cid = client.get(path).json()['conversationId']
     first, second = str(uuid4()), str(uuid4())
@@ -1449,11 +1450,16 @@ def test_stop_during_committed_dispatch_settles_queued_turn(assistant, monkeypat
             client.post(path + f'/turns/{first}/stop?conversationId={cid}')))
         stop.start()
         assert stopped.wait(5)
+        if slow:
+            stop.join(1.3)
+            assert not stop.is_alive()
     finally:
         finish.set()
         release.set()
     stop.join(5)
-    assert replies[0].json()['pending'] is False
+    assert replies[0].json()['pending'] is slow
+    if slow:
+        assert client.get(path + f'/turns/{second}/events').status_code in (200, 404)
     assert len(started) == 1
     assert client.get(path).json()['messages'][-1]['status'] == 'stopped'
     with LocalProjects(tmp_path).transaction() as db:

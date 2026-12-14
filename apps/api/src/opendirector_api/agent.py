@@ -761,7 +761,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         active = {}
     admission: dict[UUID, asyncio.Lock] = {}
     deleting: set[tuple[UUID, str]] = set()
-    stopping: set[tuple[UUID, UUID]] = set()
+    stopping: dict[tuple[UUID, UUID], asyncio.Task] = {}
     stop_timeout = 1.0
 
     async def target_id(project_id: UUID, value: Turn):
@@ -1251,6 +1251,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
 
     @router.post('/turns/{turn_id}/stop')
     async def stop(project_id: UUID, turn_id: UUID, x_opendirector_session: UUID = Header(), conversationId: UUID | None = None):
+        deadline = time.monotonic() + 0.85
         session = str(x_opendirector_session)
         await asyncio.to_thread(conversations.path, project_id, session)
         chains = active.get(project_id, {})
@@ -1264,19 +1265,29 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         gate = (project_id, chain.conversation_id)
         if gate in stopping:
             return {'ok': True, 'pending': True}
-        stopping.add(gate)
         chain.stopped = True
-        try:
-            if chain.task is not None and chain.interruptible and not chain.task.cancelling():
-                chain.task.cancel()
-            async with admission.setdefault(project_id, asyncio.Lock()):
-                if (project_id, str(chain.conversation_id)) not in deleting:
-                    await asyncio.to_thread(conversations.cancel_queued, project_id, session, chain.conversation_id)
-            if chain.task:
-                await asyncio.wait([chain.task], timeout=stop_timeout)
-            return {'ok': True, 'pending': bool(chain.task and not chain.task.done())}
-        finally:
-            stopping.discard(gate)
+        if chain.task is not None and chain.interruptible and not chain.task.cancelling():
+            chain.task.cancel()
+
+        async def drain():
+            try:
+                async with admission.setdefault(project_id, asyncio.Lock()):
+                    if (project_id, str(chain.conversation_id)) not in deleting:
+                        await asyncio.to_thread(conversations.cancel_queued, project_id, session, chain.conversation_id)
+                if chain.task:
+                    await asyncio.wait([chain.task])
+            except Exception:
+                logger.exception('Could not drain stopped Agent turn %s', turn_id)
+                raise
+            finally:
+                stopping.pop(gate, None)
+
+        pending = stopping[gate] = asyncio.create_task(drain())
+        pending.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+        await asyncio.wait([pending], timeout=max(0, deadline - time.monotonic()))
+        if pending.done():
+            pending.result()
+        return {'ok': True, 'pending': not pending.done()}
 
     @router.get('/turns/{turn_id}/events')
     async def turn_events(project_id: UUID, turn_id: UUID, after: int = 0, conversationId: UUID | None = None):
