@@ -33,10 +33,8 @@ try {
     const page = await context.newPage();
     page.setDefaultTimeout(20000);
     const openStatuses = [];
-    const releases = [];
     const polls = [];
     context.on("request", request => {
-      if (request.method() === "DELETE" && request.url().includes("/sessions/")) releases.push(request.url());
       if ((request.method() === "PUT" && request.url().includes("/sessions/")) ||
           (request.method() === "GET" && request.url().endsWith("/edit-session"))) polls.push(request.url());
     });
@@ -53,7 +51,6 @@ try {
     await page.reload();
     await page.getByText(saved[locale], { exact: true }).waitFor({ state: "attached" });
     assert.equal(await page.evaluate(() => sessionStorage.getItem("opendirector.session.v1")), session);
-    assert.ok(releases.some(url => url.endsWith(`/sessions/${session}`)));
     const elapsed = Date.now() - started;
     assert.ok(elapsed < 15000, `reload reopened after ${elapsed} ms`);
     assert.deepEqual(openStatuses.filter((status) => status === 409), [], `${locale}: reload must not be refused`);
@@ -192,7 +189,12 @@ try {
     const stale = await issue(oldSession, "canvas.update", { itemId, title: "Stale A" }, currentBasis);
     assert.equal(stale.status, 409);
     assert.equal((await stale.json()).code, "session_expired");
-    await fetch(`${api}/api/creation/sessions/${reacquired}`, { method: "DELETE", headers });
+    const released = page.waitForResponse(response => response.request().method() === "DELETE"
+      && response.url().endsWith(`/sessions/${reacquired}`));
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    assert.ok((await released).ok());
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await oldPreview.getByText(copy.mode, { exact: true }).waitFor();
     console.log(`PASS ${locale}: reload, live preview, direct takeover and stale write protection`);
     await context.close();
   }
