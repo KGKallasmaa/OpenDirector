@@ -184,6 +184,7 @@ def _entries(root):
             projects.append(ProjectEntry(path, None, key, reason=migration_reason(error)))
         else:
             projects.append(ProjectEntry(path, manifest, str(manifest.id)))
+    projects.sort(key=lambda entry: (entry.name.casefold(), entry.name, entry.path.name))
     return projects
 
 
@@ -521,7 +522,7 @@ class LegacyMigration:
         targets = _entries(self.root)
         if any(target.id == entry.id for target in targets):
             raise MigrationProblem('diverged')
-        taken = {path.name.casefold() for path in self.root.iterdir()}
+        taken = {target.name.casefold() for target in targets}
         name = entry.name
         if name.casefold() in taken:
             index = 1
@@ -536,7 +537,7 @@ class LegacyMigration:
         status = 'renamed' if name != entry.name else 'copied'
         receipt = self._receipt_value(entry, status, name)
         durable_json(child(stage, MARKER), receipt)
-        rename_path(stage, child(self.root, name))
+        rename_path(stage, child(self.root, str(entry.id)))
         sync_directory(self.root)
         sync_directory(self.staging)
         try:

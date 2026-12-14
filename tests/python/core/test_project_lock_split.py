@@ -175,7 +175,7 @@ def test_single_project_recovery_skips_catalog_lock_for_ordinary_journal(tmp_pat
     assert "L2" in events
 
 
-def test_directory_changing_recovery_acquires_catalog_lock_under_publication_lock(tmp_path, monkeypatch):
+def test_rename_recovery_acquires_catalog_lock_under_publication_lock(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     pid = _create_project(projects, "Before Rename").projectId
 
@@ -222,7 +222,7 @@ def test_lock_order_invariants_for_create_rename_trash_and_cleanup(tmp_path, mon
         "payload": {"name": "Order Check Renamed"},
     })
     assert projects.execute(rename_cmd).status == "applied"
-    assert events[:4] == ["L1", "L2", "L3", "L4"]
+    assert events == ["L2", "L4", "L4"]
 
     events.clear()
     trash_cmd = parse_command({

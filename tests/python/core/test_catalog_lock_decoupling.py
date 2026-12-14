@@ -11,7 +11,7 @@ from opendirector.agent.tools import AgentTools
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.creation.project import ViewState
 from opendirector.domain.projects import ProjectError
-from opendirector.infrastructure import recycle
+from opendirector.infrastructure import creation_projects, recycle
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.creation_uploads import CreationUploads
 from opendirector.infrastructure.local_projects import LocalProjects
@@ -403,7 +403,7 @@ def test_view_write_serializes_with_concurrent_rename_and_never_writes_into_reus
     assert saved_a is not None
     assert saved_a.projectId == project_a
     assert projects.view(project_b, client_id, missing_ok=True) is None
-    assert not (tmp_path / "projects" / "Shared Name" / "views" / f"{client_id}.json").exists()
+    assert not (projects.root / str(project_b) / "views" / f"{client_id}.json").exists()
 
 
 def test_view_write_serializes_with_concurrent_take_edit_ownership(tmp_path, monkeypatch):
@@ -492,6 +492,9 @@ def test_open_canvas_blocked_while_trash_removes_directory(tmp_path, monkeypatch
     original_remove = recycle.remove
 
     def paused_remove(path, *, recoverable):
+        assert path.parent == projects.root
+        assert path.name.startswith(".opendirector-trash-")
+        assert not (projects.root / str(project_id)).exists()
         remove_entered.set()
         assert allow_remove.wait(timeout=5)
         return original_remove(path, recoverable=recoverable)
@@ -538,10 +541,10 @@ def test_startup_recovery_settles_stale_trashing_fence_after_crash(tmp_path, mon
     surviving = _create_project(projects, "Surviving Project")
     removed = _create_project(projects, "Removed Project")
 
-    def crash_before_remove(path, *, recoverable):
+    def crash_before_move(path, target):
         raise RuntimeError("simulated process exit before removal")
 
-    monkeypatch.setattr(recycle, "remove", crash_before_remove)
+    monkeypatch.setattr(creation_projects, "rename_path", crash_before_move)
     trash_surviving = parse_command({
         "type": "project.trash",
         "projectId": str(surviving.projectId),

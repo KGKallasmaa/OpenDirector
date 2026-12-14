@@ -662,16 +662,30 @@ async def test_active_turn_recovers_expired_agent_lease_unless_project_moved_or_
         'expectedVersions': [{'objectType': 'project', 'id': str(pid), 'revision': proj_rev}],
         'payload': {'name': 'RenamedProject'} if project_change == 'rename' else {},
     }))
-    assert projects.renew_agent_turn_lease(pid, agent_session, project_dir) is False
-    refused = await gw.call('after-move', 'execute_command', {
-        'type': 'generationSpec.create',
-        'payload': {'spec': {
-            'id': str(uuid4()), 'projectId': str(pid), 'kind': 'image',
-            'purpose': 'generation', 'modelConfigId': str(uuid4()),
-        }},
-    })
-    assert refused.error is not None
-    assert refused.value.get('code') == ('not_found' if project_change == 'trash' else 'session_expired')
+    if project_change == 'rename':
+        assert projects.renew_agent_turn_lease(pid, agent_session, project_dir) is True
+        after_rename = await gw.call('after-rename', 'execute_command', {
+            'type': 'generationSpec.create',
+            'payload': {'spec': {
+                'id': str(uuid4()), 'projectId': str(pid), 'kind': 'image',
+                'purpose': 'generation', 'modelConfigId': str(uuid4()),
+            }},
+        })
+        assert after_rename.error is None, after_rename.value
+        assert after_rename.value['status'] == 'applied'
+        with store.transaction() as db:
+            db.execute('DELETE FROM sessions WHERE id=?', (store.agent_session_key(agent_session),))
+    else:
+        assert projects.renew_agent_turn_lease(pid, agent_session, project_dir) is False
+        refused = await gw.call('after-move', 'execute_command', {
+            'type': 'generationSpec.create',
+            'payload': {'spec': {
+                'id': str(uuid4()), 'projectId': str(pid), 'kind': 'image',
+                'purpose': 'generation', 'modelConfigId': str(uuid4()),
+            }},
+        })
+        assert refused.error is not None
+        assert refused.value.get('code') == 'not_found'
     await gw.close()
     assert (await gw.call('closed-turn', 'execute_command', {
         'type': 'generationSpec.create',
