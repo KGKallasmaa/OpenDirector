@@ -758,7 +758,7 @@ try {
   const sourcePath = join(
     root,
     "projects",
-    sourceState.project.name,
+    sourceState.project.id,
     sourceAsset.path,
   );
   await rename(sourcePath, sourcePath + ".held");
