@@ -8,6 +8,7 @@ import shutil
 import subprocess
 
 from fastapi.testclient import TestClient
+from filelock import Timeout
 import pytest
 
 from opendirector.infrastructure import creation_projects
@@ -799,7 +800,7 @@ def test_probe_db_data_version_and_manifest_stat_detect_cross_process_mutations(
 
 
 @pytest.mark.anyio
-async def test_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_path):
+async def test_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_path, monkeypatch):
     local = LocalProjects(tmp_path)
     app = create_app(local)
     hub: ProjectEventHub = app.state.event_hub
@@ -809,6 +810,18 @@ async def test_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_
     with TestClient(app, headers=headers) as client:
         path, command, _ = create(client, name='Hub Project')
         project_id = command['projectId']
+        change = rename(command)
+        assert client.post(path + '/commands', json=change).json()['status'] == 'applied'
+        read_changes = CreationProjects.changes
+        calls = []
+
+        def paged(projects, pid, *, after):
+            calls.append(after)
+            if calls == [0, 1]:
+                raise Timeout('test contention')
+            return read_changes(projects, pid, after=after, limit=1)
+
+        monkeypatch.setattr(CreationProjects, 'changes', paged)
         opened = client.post(path + '/open-canvas', headers={'X-OpenDirector-Allow-Preview': 'true'})
         assert opened.status_code == 200
         hub.publish_job_phase(project_id, 'job-boot', 'running')
@@ -876,6 +889,12 @@ async def test_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_
             initial_event = await next_frame()
             assert initial_event['type'] == 'project_event'
             assert initial_event['data']['cursor'] == 1
+
+            replay = await asyncio.wait_for(next_frame(), timeout=4)
+            assert replay['type'] == 'project_event'
+            assert replay['data']['cursor'] == 2
+            assert replay['data']['commandId'] == change['commandId']
+            assert calls[:3] == [0, 1, 1]
 
             hub.publish_job_phase(project_id, 'job-boot', None)
             hub.publish_assistant_runs(project_id, {'active': []})

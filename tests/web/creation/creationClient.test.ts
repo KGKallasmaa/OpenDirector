@@ -2324,6 +2324,8 @@ test("subscribe requests protocol=2 and routes bootstrap, live frames, and proje
       projectId: snapshot.project.id,
       data: { jobId: "job-1", phase: null },
     });
+    push({ type: "job_phase", projectId: snapshot.project.id, data: { jobId: "gap", phase: "running" } });
+    push({ type: "bootstrap", projectId: snapshot.project.id, data: { jobPhases: {} } });
     push({
       type: "project_event",
       projectId: snapshot.project.id,
@@ -2349,6 +2351,8 @@ test("subscribe requests protocol=2 and routes bootstrap, live frames, and proje
     assert.deepEqual(jobPhases, [
       ["job-1", "running"],
       ["job-1", null],
+      ["gap", "running"],
+      ["gap", null],
     ]);
     assert.equal(client.snapshot.eventCursor, nextSnapshot.eventCursor);
     assert.equal(aborted, true);
