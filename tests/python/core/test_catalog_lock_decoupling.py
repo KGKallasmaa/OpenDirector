@@ -325,3 +325,80 @@ def test_conversations_queue_dispatch_cancel_and_agent_tools_workdir_skip_histor
 
     assert tx_calls == []
     assert history_calls == []
+
+
+def test_view_write_serializes_with_concurrent_rename_and_never_writes_into_reused_name(tmp_path, monkeypatch):
+    projects = _make_projects(tmp_path)
+    created_a = _create_project(projects, "Shared Name")
+    project_a = created_a.projectId
+    session = str(uuid4())
+    projects.open_canvas(project_a, session, allow_preview=True)
+    client_id = uuid4()
+
+    lease_checked = threading.Event()
+    allow_write = threading.Event()
+    rename_started = threading.Event()
+    rename_finished = threading.Event()
+    errors: list[BaseException] = []
+
+    original_lease = projects._lease
+
+    def paused_lease(db, pid, path, sess, *, browser_only=False):
+        original_lease(db, pid, path, sess, browser_only=browser_only)
+        if str(pid) == str(project_a):
+            lease_checked.set()
+            allow_write.wait(timeout=5)
+
+    monkeypatch.setattr(projects, "_lease", paused_lease)
+
+    def run_view():
+        try:
+            projects.view(
+                project_a,
+                client_id,
+                ViewState(projectId=project_a, clientId=client_id),
+                session=session,
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    def run_rename_and_reuse():
+        try:
+            assert lease_checked.wait(timeout=5)
+            projects.local.release(session)
+            rename_started.set()
+            rename_cmd = parse_command({
+                "type": "project.rename",
+                "projectId": str(project_a),
+                "commandId": str(uuid4()),
+                "expectedVersions": [{"objectType": "project", "id": str(project_a), "revision": 1}],
+                "payload": {"name": "Renamed A"},
+            })
+            projects.execute(rename_cmd)
+            rename_finished.set()
+        except BaseException as exc:
+            errors.append(exc)
+
+    view_thread = threading.Thread(target=run_view)
+    rename_thread = threading.Thread(target=run_rename_and_reuse)
+    view_thread.start()
+    rename_thread.start()
+
+    assert rename_started.wait(timeout=5)
+    assert not rename_finished.wait(timeout=0.15)
+    allow_write.set()
+
+    view_thread.join(timeout=5)
+    rename_thread.join(timeout=5)
+    assert errors == []
+    assert rename_finished.is_set()
+
+    created_b = _create_project(projects, "Shared Name")
+    project_b = created_b.projectId
+
+    saved_a = projects.view(project_a, client_id, missing_ok=True)
+    assert saved_a is not None
+    assert saved_a.projectId == project_a
+    assert projects.view(project_b, client_id, missing_ok=True) is None
+    assert not (tmp_path / "projects" / "Shared Name" / "views" / f"{client_id}.json").exists()
+

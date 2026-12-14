@@ -90,8 +90,6 @@ class CommitPublication:
                session=None, source='ui', files=(), deletes=(), with_history=False):
         if source not in {'ui', 'agent', 'background', 'external'}:
             raise ProjectError('无效的命令来源。')
-        if command.type in {'project.rename', 'project.trash'}:
-            return self._commit(command, apply, session, source, files, deletes, with_history)
         with self._publication_lock(command.projectId):
             return self._commit(command, apply, session, source, files, deletes, with_history)
 

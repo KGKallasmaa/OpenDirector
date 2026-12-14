@@ -149,31 +149,34 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         if self._journal(project_id).exists() or self._is_blocked(project_id):
             with self.local.transaction():
                 self._recover()
-        while True:
-            with self.local.lease_db_read() as db:
-                fence_before = self.local.project_fence(db, project_id)
-            (path, manifest), version = self._navigation_basis(project_id)
-            if self._is_blocked(project_id) or self._journal(project_id).exists():
-                with self._publication_lock(project_id).acquire(timeout=0):
-                    if self._is_blocked(project_id):
-                        raise ProjectError('工程提交需要恢复；请检查磁盘及工程文件后重试。', 409, code='storage_unavailable')
-            if version != self._directory_version() or self._manifest(path) != manifest:
-                with self._state_lock:
-                    self._navigation_index = None
-                continue
-            with self.local.lease_db_read() as db:
-                if self.local.project_fence(db, project_id) != fence_before:
+        with self._publication_lock(project_id):
+            while True:
+                with self.local.lease_db_read() as db:
+                    fence_before = self.local.project_fence(db, project_id)
+                (path, manifest), version = self._navigation_basis(project_id)
+                if self._is_blocked(project_id):
+                    raise ProjectError('工程提交需要恢复；请检查磁盘及工程文件后重试。', 409, code='storage_unavailable')
+                if version != self._directory_version() or self._manifest(path) != manifest:
                     with self._state_lock:
                         self._navigation_index = None
                     continue
-                self._lease(db, project_id, path, session)
-            try:
-                folder = directory(child(path, 'views'))
-                folder.mkdir(exist_ok=True)
-                durable_json(child(folder, filename), value.model_dump(mode='json'))
-            except FileNotFoundError:
-                raise ProjectError('工程不在 projects 中或清单无法读取，请刷新工程列表。', 404) from None
-            return value
+                with self.local.lease_db_read() as db:
+                    if self.local.project_fence(db, project_id) != fence_before:
+                        with self._state_lock:
+                            self._navigation_index = None
+                        continue
+                    self._lease(db, project_id, path, session)
+                try:
+                    if self._manifest(path).id != UUID(str(project_id)):
+                        with self._state_lock:
+                            self._navigation_index = None
+                        continue
+                    folder = directory(child(path, 'views'))
+                    folder.mkdir(exist_ok=True)
+                    durable_json(child(folder, filename), value.model_dump(mode='json'))
+                except FileNotFoundError:
+                    raise ProjectError('工程不在 projects 中或清单无法读取，请刷新工程列表。', 404) from None
+                return value
 
     def canvas_read_basis(self, project_id):
         # A background canvas read uses the same published project identity
@@ -353,44 +356,45 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         """
         if source not in {'ui', 'agent', 'background', 'external'}:
             raise ProjectError('无效的命令来源。')
-        with self.local.transaction() as db:
-            self._recover()
-            path, manifest = self._find(db, command.projectId)
-            commits = directory(child(path, 'commits'))
-            # Command IDs are unique per project; an existing commit file is the
-            # idempotent replay, so this needs no chain replay.
-            existing = child(commits, f'{command.commandId}.json')
-            if existing.exists():
-                replay = self._replay((self._record(path, command.commandId),), command)
-                if replay:
-                    return replay
-                raise ProjectError('该 commandId 已用于不同输入，请使用新的命令标识。', 409, code='command_conflict')
-            record, _ = self._current_record(db, command.projectId, path, manifest)
-            before = record.snapshot
-            self._closed(db, command.projectId, before, '删除')
-            issue = None
+        with self._publication_lock(command.projectId):
+            with self.local.transaction() as db:
+                self._recover()
+                path, manifest = self._find(db, command.projectId)
+                commits = directory(child(path, 'commits'))
+                # Command IDs are unique per project; an existing commit file is the
+                # idempotent replay, so this needs no chain replay.
+                existing = child(commits, f'{command.commandId}.json')
+                if existing.exists():
+                    replay = self._replay((self._record(path, command.commandId),), command)
+                    if replay:
+                        return replay
+                    raise ProjectError('该 commandId 已用于不同输入，请使用新的命令标识。', 409, code='command_conflict')
+                record, _ = self._current_record(db, command.projectId, path, manifest)
+                before = record.snapshot
+                self._closed(db, command.projectId, before, '删除')
+                issue = None
+                try:
+                    validate_command(command, before)
+                except ContractError as error:
+                    issue = error.issue
+                except (ValueError, ProjectError) as error:
+                    issue = ContractError.from_error(error).issue.model_copy(update={'message': str(error)[:500]})
+                if issue is not None:
+                    # Publishing a rejected receipt moves the head and marks it
+                    # validated, and a journal left by a failed publication would
+                    # block later deletions. Prove the ancestry this head-only read
+                    # did not inspect before writing anything.
+                    self._history(path, manifest)
+                    rejected = self._make_record(command, manifest.head, before, [], source, issue)
+                    return self._publish(CommitIntent(
+                        fromName=path.name, toName=path.name, beforeFingerprint=digest(before), record=rejected),
+                        validated_history=True)
+                receipt = self._make_record(command, manifest.head, before, [], source).receipt
+                db.execute('DELETE FROM sessions WHERE project_id=?', (str(command.projectId),))
+                self.local.bump_project_fence(db, command.projectId, '')
             try:
-                validate_command(command, before)
-            except ContractError as error:
-                issue = error.issue
-            except (ValueError, ProjectError) as error:
-                issue = ContractError.from_error(error).issue.model_copy(update={'message': str(error)[:500]})
-            if issue is not None:
-                # Publishing a rejected receipt moves the head and marks it
-                # validated, and a journal left by a failed publication would
-                # block later deletions. Prove the ancestry this head-only read
-                # did not inspect before writing anything.
-                self._history(path, manifest)
-                rejected = self._make_record(command, manifest.head, before, [], source, issue)
-                return self._publish(CommitIntent(
-                    fromName=path.name, toName=path.name, beforeFingerprint=digest(before), record=rejected),
-                    validated_history=True)
-            receipt = self._make_record(command, manifest.head, before, [], source).receipt
-            db.execute('DELETE FROM sessions WHERE project_id=?', (str(command.projectId),))
-            self.local.bump_project_fence(db, command.projectId, '')
-        try:
-            recycle.remove(path, recoverable=self.delete_mode == 'recycle_bin')
-        except OSError as error:
-            raise ProjectError(str(error), 409, code='storage_unavailable') from error
-        sync_directory(self.root)
-        return receipt
+                recycle.remove(path, recoverable=self.delete_mode == 'recycle_bin')
+            except OSError as error:
+                raise ProjectError(str(error), 409, code='storage_unavailable') from error
+            sync_directory(self.root)
+            return receipt
