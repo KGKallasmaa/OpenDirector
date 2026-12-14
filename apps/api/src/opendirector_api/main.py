@@ -238,12 +238,13 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
                 status_code=409,
                 headers={"Retry-After": "1"},
             )
-        chinese = "文件操作失败，请检查目录权限、磁盘空间及文件是否被占用；原有项目数据不会自动删除。"
+        chinese = "项目目录数据库操作失败，请检查目录权限、磁盘空间及文件是否被占用；原有项目数据不会自动删除。"
         return JSONResponse(
             {
                 "detail": localized_error(
-                    request, chinese=chinese, status=503, code="storage_unavailable"
-                )
+                    request, chinese=chinese, status=503, code="catalog_storage_error"
+                ),
+                "code": "catalog_storage_error",
             },
             status_code=503,
         )

@@ -43,10 +43,17 @@ def is_transient_sqlite_error(error: sqlite3.Error) -> bool:
     return any(token in message for token in ("locked", "busy", "disk i/o error"))
 
 
-def _retry_sqlite(operation, *, timeout: float = 2.0):
+SQLITE_WAIT_TIMEOUT_SECONDS = 2.0
+
+
+def _retry_sqlite(operation, *, timeout: float = SQLITE_WAIT_TIMEOUT_SECONDS, db: sqlite3.Connection | None = None):
     deadline = time.monotonic() + timeout
     delay = 0.01
     while True:
+        remaining = deadline - time.monotonic()
+        if db is not None:
+            wait_ms = max(1, min(250, int(max(remaining, 0.001) * 1000)))
+            db.execute(f"PRAGMA busy_timeout = {wait_ms}")
         try:
             return operation()
         except sqlite3.Error as error:
@@ -150,12 +157,15 @@ class LocalProjects:
             db.execute("CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project_id)")
             db.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
 
-    def _connect_db(self, *, readonly: bool = False) -> sqlite3.Connection:
+    def _connect_db(self, *, readonly: bool = False, timeout: float = SQLITE_WAIT_TIMEOUT_SECONDS) -> sqlite3.Connection:
+        step_timeout = max(0.01, min(timeout, 0.25))
+        step_ms = max(1, int(step_timeout * 1000))
+
         def open_connection():
-            db = sqlite3.connect(self.database, timeout=15, isolation_level=None)
+            db = sqlite3.connect(self.database, timeout=step_timeout, isolation_level=None)
             try:
                 db.row_factory = sqlite3.Row
-                db.execute("PRAGMA busy_timeout = 15000")
+                db.execute(f"PRAGMA busy_timeout = {step_ms}")
                 if readonly:
                     db.execute("PRAGMA query_only = ON")
                 return db
@@ -163,18 +173,18 @@ class LocalProjects:
                 db.close()
                 raise
 
-        return _retry_sqlite(open_connection)
+        return _retry_sqlite(open_connection, timeout=timeout)
 
     @contextmanager
-    def lease_db_read(self):
-        db = self._connect_db(readonly=True)
+    def lease_db_read(self, *, timeout: float = SQLITE_WAIT_TIMEOUT_SECONDS):
+        db = self._connect_db(readonly=True, timeout=timeout)
         try:
             yield db
         finally:
             db.close()
 
     @contextmanager
-    def lease_db_write(self):
+    def lease_db_write(self, *, timeout: float = SQLITE_WAIT_TIMEOUT_SECONDS):
         coordinator = self._db_coordinator
         with coordinator.lock:
             existing = getattr(coordinator.local, "conn", None)
@@ -197,14 +207,14 @@ class LocalProjects:
                     coordinator.local.depth = depth
                 return
 
-            db = self._connect_db(readonly=False)
+            db = self._connect_db(readonly=False, timeout=timeout)
             try:
-                _retry_sqlite(lambda: db.execute("BEGIN IMMEDIATE"))
+                _retry_sqlite(lambda: db.execute("BEGIN IMMEDIATE"), timeout=timeout, db=db)
                 coordinator.local.conn = db
                 coordinator.local.depth = 1
                 yield db
                 if db.in_transaction:
-                    _retry_sqlite(lambda: db.execute("COMMIT"))
+                    _retry_sqlite(lambda: db.execute("COMMIT"), timeout=timeout, db=db)
             except BaseException:
                 if db.in_transaction:
                     try:

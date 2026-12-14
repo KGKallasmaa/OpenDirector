@@ -307,6 +307,7 @@ ENGLISH_BY_CODE = {
     "canvas_run_layout_conflict": "Locked Run areas overlap. Unlock one of the groups and try again.",
     "canvas_run_layout_shared_object": "Two Runs use the same editable object. Copy the configuration or editor document and try again.",
     "storage_unavailable": "A stored file is missing or has changed. Restore the file and try again.",
+    "catalog_storage_error": "Project catalog database error. Check directory permissions, disk space, and file locks; existing project data will not be removed.",
     "capability_unsupported": "This capability is not supported yet.",
     "tool_adapter_conflict": "The saved model adapter does not support this capability. Check the adapter in Settings.",
     "tool_connection_invalid": "Choose a compatible saved service or enter a new service URL.",
