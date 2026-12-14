@@ -1,8 +1,19 @@
-import type { CanvasRebaseResult } from "../../../backend/canvasRebase.ts";
+import type { CanvasDocument } from "../../providers/model.ts";
+import { rebaseCanvasDocument, resolveNodeConflicts, type CanvasRebaseResult, type NodeConflictResolution } from "../../../backend/canvasRebase.ts";
 
 export interface PendingCanvasRebase {
   projectId: string;
   rebased: CanvasRebaseResult;
+  partial?: Promise<boolean>;
+}
+
+export async function checkConflictChoices(
+  { rebased, partial }: PendingCanvasRebase,
+  choices: Record<string, NodeConflictResolution>,
+  latest: CanvasDocument,
+) {
+  const base = await partial ? rebased.merged : rebased.remote;
+  return rebaseCanvasDocument(base, resolveNodeConflicts(rebased, choices), latest);
 }
 
 let pending: PendingCanvasRebase | null = null;

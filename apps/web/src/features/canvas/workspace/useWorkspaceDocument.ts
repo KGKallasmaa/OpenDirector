@@ -582,8 +582,9 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
             projection.baseline = next;
             projection.basis = snapshot;
             if (rebased.conflicts.length) {
-              setPendingRebase({ projectId: doc.id, rebased });
-              if (!sameCanvasContent(rebased.merged, next)) void persist(rebased.merged, false);
+              const partial = sameCanvasContent(rebased.merged, next)
+                ? undefined : persist(rebased.merged, false);
+              setPendingRebase({ projectId: doc.id, rebased, partial });
             } else if (!sameCanvasContent(current, rebased.merged)) {
               notify(t("canvas.workspace.conflict.autoMerged"));
             }

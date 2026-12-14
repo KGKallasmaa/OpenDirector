@@ -4,6 +4,7 @@ import {
   rebaseCanvasDocument,
   resolveNodeConflicts,
 } from "../../../apps/web/src/backend/canvasRebase.ts";
+import { checkConflictChoices } from "../../../apps/web/src/features/canvas/workspace/canvasConflictStore.ts";
 import { SaveQueue } from "../../../apps/web/src/features/canvas/saveQueue.ts";
 import type { CanvasDocument, CanvasNode } from "../../../apps/web/src/features/providers/model.ts";
 
@@ -169,4 +170,23 @@ test("idle merge never overtakes a queued save and a failed merge leaves the que
   assert.equal(queue.runWhenIdle(async () => { throw new Error("unavailable"); }), true);
   assert.equal(await queue.wait(), false);
   assert.equal(await queue.enqueue(2), true);
+});
+
+test("a second decision keeps choices on other nodes without borrowing a previous partial receipt", async () => {
+  const titles = (a: string, b: string) => makeDoc([
+    makeNode("a", {}, { title: a }), makeNode("b", {}, { title: b }),
+  ]);
+  const rebased = rebaseCanvasDocument(titles("a", "b"), titles("mine-a", "mine-b"),
+    titles("theirs-a", "theirs-b"));
+  const latest = titles("third-a", "theirs-b");
+  const projectId = latest.id;
+  const checked = await checkConflictChoices({ projectId, rebased, partial: Promise.resolve(true) },
+    { a: "keepMine", b: "keepMine" }, latest);
+  assert.deepEqual(checked.conflicts.map((entry) => entry.nodeId), ["a"]);
+  assert.equal(checked.merged.nodes[1]!.data.title, "mine-b");
+  for (const partial of [undefined, Promise.resolve(false)]) {
+    const result = await checkConflictChoices({ projectId, rebased: checked, partial }, { a: "keepMine" }, latest);
+    assert.deepEqual(result.merged.nodes.map((node) => node.data.title), ["mine-a", "mine-b"]);
+    assert.equal(result.conflicts.length, 0);
+  }
 });

@@ -88,6 +88,7 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 - **Motion skill discovery and reads / Motion 技能发现与读取**
   An unreadable manifest for another skill in the same source [blocked a listed exact match](https://github.com/ThinkFlowLab/OpenDirector/pull/762#pullrequestreview-6303783916). Verify the listed skill remains readable by its exact name. An unreadable higher-priority source, an uncertain case-insensitive match, or a file or metadata read failure cannot establish absence. [Restore access and retry](../../tests/python/agent/test_agent_gateway.py) with the original ID to replay the first error and a new ID to read again. / 同一来源中，另一个技能的清单不可读，曾导致按完整名称也无法读取列表中的技能。检查使用与列表完全一致的名称能否读取该技能。更高优先级的来源不可读、忽略大小写后无法确定匹配项、文件或元数据读取失败时，都不能判定目标不存在。恢复访问后，检查用原 ID 重试是否返回首次错误，用新 ID 是否会重新读取。
 - Turn shutdown can see a query before its arguments are validated. Exercise a pending query with a list or object as its type and verify that tasks drain and the inspector closes. For Motion edits, verify that a malformed submitted field can be corrected under the same call ID and that stored source and validator failures with the same error code retain their original result. [Gateway regressions](../../tests/python/agent/test_agent_gateway.py) / 对话关闭时可能遇到尚未校验参数的请求。用数组或对象作为查询类型，验证网关仍会等待任务收尾并关闭检查器。Motion 编辑应区分可用原 ID 纠正的输入错误与错误码相同的已存脚本或校验进程失败，后两者保留原结果。
+- **Batch delivery / 批次提交** — In `3285062a`, concurrent candidates shared an operation ID when the UI dropped their execution slots. Submit four candidates from one batch, verify four distinct IDs and retry one slot with the same ID. / 同批多个候选在界面丢失执行序号后共用了命令 ID。测试同一批次的四个候选，检查四个 ID 互异，重试单个候选时复用原 ID。
 
 - **Manifest-read follow-up:** Investigating [PR #726](https://github.com/ThinkFlowLab/OpenDirector/pull/726), a local Windows browser run hit `PermissionError` while scanning `project.json`. The scan omitted the still-existing project and a negative lookup returned 404. Retry permission denials within a fixed bound and preserve terminal I/O failures when the catalog cannot prove absence; incomplete scans must not authorize a duplicate project. [HTTP regressions](../../tests/test_catalog_read_failures.py) cover recovery, persistent failures, real missing IDs, creation and readable neighboring projects. / **清单读取补充：** 扫描时短暂拒读不能等同于工程不存在；有限重试后仍失败，应报告存储问题。目录未读全时不能据此创建重复标识的工程，同时保留真实缺失和其他可读工程的正常行为。
 
@@ -244,6 +245,8 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 
 
 ## An acknowledged editor save invalidates earlier automatic callbacks
+
+- **Conflict resolution / 冲突处理** — In `3285062a` a partial save could adopt an unseen edit as its basis. Hold the receipt while a third edit arrives, then confirm two node choices in successive rounds. Only a matching save receipt can establish that round's persisted base. / 局部保存期间可能把用户未见的第三版当作编辑基线。延迟回执并插入第三次编辑，分两轮确认两个节点的选择。只用本轮保存回执判断本轮哪些内容已落盘。
 
 - **Trigger:** A workspace timer retains its document while an editor commit installs a newer authoritative baseline.
 - **Lesson:** A timer may run after the editor's saving flag clears but before React installs the new document. Comparing that old closure against the new baseline can turn a view-only save into a business rollback, invalidating a previously captured publication version.
