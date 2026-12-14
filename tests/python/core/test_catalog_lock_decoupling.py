@@ -11,6 +11,7 @@ from opendirector.agent.tools import AgentTools
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.creation.project import ViewState
 from opendirector.domain.projects import ProjectError
+from opendirector.infrastructure import recycle
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.creation_uploads import CreationUploads
 from opendirector.infrastructure.local_projects import LocalProjects
@@ -222,7 +223,9 @@ def test_project_fence_retries_open_canvas_on_concurrent_bump(tmp_path, monkeypa
     })
     projects.execute(trash_cmd)
     with projects.local.lease_db_read() as db:
-        assert projects.local.project_fence(db, project_id) == 4
+        fence, state = projects.local.project_fence_state(db, project_id)
+        assert fence == 5
+        assert state == "active"
 
 
 def test_recover_atomically_swaps_blocked_state_under_concurrency(tmp_path, monkeypatch):
@@ -401,3 +404,130 @@ def test_view_write_serializes_with_concurrent_rename_and_never_writes_into_reus
     assert saved_a.projectId == project_a
     assert projects.view(project_b, client_id, missing_ok=True) is None
     assert not (tmp_path / "projects" / "Shared Name" / "views" / f"{client_id}.json").exists()
+
+
+def test_view_write_serializes_with_concurrent_take_edit_ownership(tmp_path, monkeypatch):
+    projects = _make_projects(tmp_path)
+    created = _create_project(projects, "Takeover View")
+    project_id = created.projectId
+    session_a = str(uuid4())
+    session_b = str(uuid4())
+    projects.open_canvas(project_id, session_a, allow_preview=True)
+    client_id = uuid4()
+
+    lease_checked = threading.Event()
+    allow_write = threading.Event()
+    takeover_started = threading.Event()
+    takeover_finished = threading.Event()
+    errors: list[BaseException] = []
+
+    original_lease = projects._lease
+
+    def paused_lease(db, pid, path, sess, *, browser_only=False):
+        original_lease(db, pid, path, sess, browser_only=browser_only)
+        if str(pid) == str(project_id) and sess == session_a and not lease_checked.is_set():
+            lease_checked.set()
+            allow_write.wait(timeout=5)
+
+    monkeypatch.setattr(projects, "_lease", paused_lease)
+
+    def run_view():
+        try:
+            projects.view(
+                project_id,
+                client_id,
+                ViewState(projectId=project_id, clientId=client_id, viewport={"x": 10, "y": 20, "zoom": 1.0}),
+                session=session_a,
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    def run_takeover():
+        try:
+            assert lease_checked.wait(timeout=5)
+            takeover_started.set()
+            state = projects.take_edit_ownership(project_id, session_b)
+            assert state == {"mode": "edit"}
+            takeover_finished.set()
+        except BaseException as exc:
+            errors.append(exc)
+
+    view_thread = threading.Thread(target=run_view)
+    takeover_thread = threading.Thread(target=run_takeover)
+    view_thread.start()
+    takeover_thread.start()
+
+    assert takeover_started.wait(timeout=5)
+    assert not takeover_finished.wait(timeout=0.15)
+    allow_write.set()
+
+    view_thread.join(timeout=5)
+    takeover_thread.join(timeout=5)
+    assert errors == []
+    assert takeover_finished.is_set()
+    assert projects.editing_state(project_id, session_b) == {"mode": "edit"}
+
+    with pytest.raises(ProjectError) as exc_info:
+        projects.view(
+            project_id,
+            client_id,
+            ViewState(projectId=project_id, clientId=client_id, viewport={"x": 99, "y": 99, "zoom": 2.0}),
+            session=session_a,
+        )
+    assert exc_info.value.status == 409
+    assert exc_info.value.code == "session_expired"
+    saved = projects.view(project_id, client_id, missing_ok=True)
+    assert saved is not None
+    assert saved.viewport.x == 10
+
+
+def test_open_canvas_blocked_while_trash_removes_directory(tmp_path, monkeypatch):
+    projects = _make_projects(tmp_path)
+    created = _create_project(projects, "Departing Project")
+    project_id = created.projectId
+
+    remove_entered = threading.Event()
+    allow_remove = threading.Event()
+    errors: list[BaseException] = []
+    original_remove = recycle.remove
+
+    def paused_remove(path, *, recoverable):
+        remove_entered.set()
+        assert allow_remove.wait(timeout=5)
+        return original_remove(path, recoverable=recoverable)
+
+    monkeypatch.setattr(recycle, "remove", paused_remove)
+
+    def run_trash():
+        try:
+            trash_cmd = parse_command({
+                "type": "project.trash",
+                "projectId": str(project_id),
+                "commandId": str(uuid4()),
+                "expectedVersions": [{"objectType": "project", "id": str(project_id), "revision": 1}],
+                "payload": {},
+            })
+            projects.execute(trash_cmd)
+        except BaseException as exc:
+            errors.append(exc)
+
+    trash_thread = threading.Thread(target=run_trash)
+    trash_thread.start()
+    assert remove_entered.wait(timeout=5)
+
+    try:
+        with pytest.raises(ProjectError) as busy_exc:
+            projects.open_canvas(project_id, str(uuid4()), allow_preview=True)
+        assert busy_exc.value.status == 409
+        assert busy_exc.value.code == "storage_busy"
+        with projects.local.lease_db_read() as db:
+            rows = db.execute("SELECT id FROM sessions WHERE project_id=?", (str(project_id),)).fetchall()
+            assert rows == []
+    finally:
+        allow_remove.set()
+        trash_thread.join(timeout=5)
+
+    assert errors == []
+    with pytest.raises(ProjectError) as missing_exc:
+        projects.open_canvas(project_id, str(uuid4()), allow_preview=True)
+    assert missing_exc.value.status == 404

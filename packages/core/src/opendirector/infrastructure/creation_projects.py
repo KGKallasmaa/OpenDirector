@@ -105,18 +105,33 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         if lease['path'] != str(path):
             raise ProjectError('工程目录已在应用外改名或移动，请复制未保存内容并重新打开。', 409)
 
-    def verify_session(self, project_id, session, *, browser_only=False):
+    def _with_project_fence(self, project_id, resolve, apply_db, *, write=False):
+        db_context = self.local.lease_db_write if write else self.local.lease_db_read
         while True:
             with self.local.lease_db_read() as db:
-                fence_before = self.local.project_fence(db, project_id)
-            path, manifest = self._published_manifest(project_id)
-            with self.local.lease_db_read() as db:
-                if self.local.project_fence(db, project_id) != fence_before:
+                fence_before, fence_state = self.local.project_fence_state(db, project_id)
+            if fence_state == 'trashing':
+                raise ProjectError('工程正在删除中，请稍后刷新工程列表。', 409, code='storage_busy')
+            resolved = resolve()
+            if resolved is None:
+                continue
+            with db_context() as db:
+                fence_after, fence_state = self.local.project_fence_state(db, project_id)
+                if fence_state == 'trashing':
+                    raise ProjectError('工程正在删除中，请稍后刷新工程列表。', 409, code='storage_busy')
+                if fence_after != fence_before:
                     with self._state_lock:
                         self._navigation_index = None
                     continue
-                self._lease(db, project_id, path, session, browser_only=browser_only)
+                return apply_db(db, resolved)
+
+    def verify_session(self, project_id, session, *, browser_only=False):
+        def check(db, resolved):
+            path, manifest = resolved
+            self._lease(db, project_id, path, session, browser_only=browser_only)
             return path, manifest
+
+        return self._with_project_fence(project_id, lambda: self._published_manifest(project_id), check)
 
     def _closed(self, db, project_id, snapshot, verb='重命名'):
         if db.execute('SELECT 1 FROM sessions WHERE project_id=? AND expires>?', (str(project_id), time.time())).fetchone():
@@ -150,22 +165,22 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             with self.local.transaction():
                 self._recover()
         with self._publication_lock(project_id):
-            while True:
-                with self.local.lease_db_read() as db:
-                    fence_before = self.local.project_fence(db, project_id)
+            def resolve():
                 (path, manifest), version = self._navigation_basis(project_id)
                 if self._is_blocked(project_id):
                     raise ProjectError('工程提交需要恢复；请检查磁盘及工程文件后重试。', 409, code='storage_unavailable')
                 if version != self._directory_version() or self._manifest(path) != manifest:
                     with self._state_lock:
                         self._navigation_index = None
-                    continue
-                with self.local.lease_db_read() as db:
-                    if self.local.project_fence(db, project_id) != fence_before:
-                        with self._state_lock:
-                            self._navigation_index = None
-                        continue
-                    self._lease(db, project_id, path, session)
+                    return None
+                return path
+
+            def check_lease(db, path):
+                self._lease(db, project_id, path, session)
+                return path
+
+            while True:
+                path = self._with_project_fence(project_id, resolve, check_lease)
                 try:
                     if self._manifest(path).id != UUID(str(project_id)):
                         with self._state_lock:
@@ -197,9 +212,8 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         if self._journal(project_id).exists() or self._is_blocked(project_id):
             with self.local.transaction():
                 self._recover()
-        while True:
-            with self.local.lease_db_read() as db:
-                fence_before = self.local.project_fence(db, project_id)
+
+        def resolve():
             (path, manifest), version = self._navigation_basis(project_id)
             if self._is_blocked(project_id) or self._journal(project_id).exists():
                 with self._publication_lock(project_id).acquire(timeout=0):
@@ -208,20 +222,20 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             if version != self._directory_version() or self._manifest(path) != manifest:
                 with self._state_lock:
                     self._navigation_index = None
-                continue
+                return None
             record, validated = self._current_record(None, project_id, path, manifest)
-            with self.local.lease_db_write() as db:
-                if self.local.project_fence(db, project_id) != fence_before:
-                    with self._state_lock:
-                        self._navigation_index = None
-                    continue
-                project = dict(id=str(project_id), path=str(path))
-                editing = self.local.acquire_edit_lease(
-                    db, project, session, persistent=allow_preview or persistent,
-                    allow_preview=allow_preview,
-                )
-                state = {"mode": "edit" if editing else "preview"}
-            break
+            return path, manifest, record, validated
+
+        def acquire(db, resolved):
+            path, manifest, record, validated = resolved
+            project = dict(id=str(project_id), path=str(path))
+            editing = self.local.acquire_edit_lease(
+                db, project, session, persistent=allow_preview or persistent,
+                allow_preview=allow_preview,
+            )
+            return path, manifest, record, validated, {"mode": "edit" if editing else "preview"}
+
+        path, manifest, record, validated, state = self._with_project_fence(project_id, resolve, acquire, write=True)
         if on_resolved is not None:
             on_resolved(path)
         if not validated:
@@ -242,16 +256,12 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             return self.local.editing_state(db, str(project_id), session)
 
     def take_edit_ownership(self, project_id, session, *, persistent=True):
-        while True:
-            with self.local.lease_db_read() as db:
-                fence_before = self.local.project_fence(db, project_id)
-            path, _ = self._published_manifest(project_id)
-            with self.local.lease_db_write() as db:
-                if self.local.project_fence(db, project_id) != fence_before:
-                    with self._state_lock:
-                        self._navigation_index = None
-                    continue
+        with self._publication_lock(project_id):
+            def take(db, resolved):
+                path, _ = resolved
                 return self.local.take_edit_ownership(db, dict(id=str(project_id), path=str(path)), session, persistent=persistent)
+
+            return self._with_project_fence(project_id, lambda: self._published_manifest(project_id), take, write=True)
 
     def heartbeat(self, session, project_id):
         self.open(project_id, session)
@@ -268,13 +278,15 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         with self.local.lease_db_write() as db:
             if still_active is not None and not still_active():
                 return False
+            fence_before, fence_state = self.local.project_fence_state(db, project_id)
+            if fence_state == 'trashing':
+                return False
             now = time.time()
             if db.execute(
                 "UPDATE sessions SET expires=? WHERE id=? AND project_id=? AND path=? AND expires>?",
                 (now + self.local.LEASE_SECONDS, key, str(project_id), str(expected_path), now),
             ).rowcount:
                 return True
-            fence_before = self.local.project_fence(db, project_id)
         try:
             current_path, _ = self._published_manifest(project_id)
         except ProjectError:
@@ -284,7 +296,8 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         with self.local.lease_db_write() as db:
             if still_active is not None and not still_active():
                 return False
-            if self.local.project_fence(db, project_id) != fence_before:
+            fence_after, fence_state = self.local.project_fence_state(db, project_id)
+            if fence_state == 'trashing' or fence_after != fence_before:
                 return False
             now = time.time()
             db.execute(
@@ -391,10 +404,14 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
                         validated_history=True)
                 receipt = self._make_record(command, manifest.head, before, [], source).receipt
                 db.execute('DELETE FROM sessions WHERE project_id=?', (str(command.projectId),))
-                self.local.bump_project_fence(db, command.projectId, '')
+                self.local.bump_project_fence(db, command.projectId, '', state='trashing')
             try:
                 recycle.remove(path, recoverable=self.delete_mode == 'recycle_bin')
             except OSError as error:
+                with self.local.lease_db_write() as db:
+                    self.local.bump_project_fence(db, command.projectId, path, state='active')
                 raise ProjectError(str(error), 409, code='storage_unavailable') from error
+            with self.local.lease_db_write() as db:
+                self.local.bump_project_fence(db, command.projectId, '', state='active')
             sync_directory(self.root)
             return receipt
