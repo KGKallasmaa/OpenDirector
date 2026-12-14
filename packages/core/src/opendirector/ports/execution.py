@@ -15,7 +15,8 @@ def provider_slot(scheduler: Execution, config: dict):
     key = (config.get('baseURL') or config.get('url') or config.get('protocol') or 'default').rstrip('/')
     protocol = config.get('protocol') or ''
     if (protocol in {'vllm_omni', 'comfyui'} or protocol.startswith('vllm_omni_')
-            or (protocol == 'openai' and config.get('connectionType') == 'self_hosted')):
+            or (protocol == 'openai' and config.get('kind') in {'image', 'audio'}
+                and config.get('connectionType') == 'self_hosted')):
         return scheduler.gpu_slot(key)
     return scheduler.cloud_slot(key)
 

@@ -486,7 +486,7 @@ def test_capacity_recovers_after_throttling_and_local_locks_are_service_scoped(t
             assert bucket.limit == 3
         for protocol in ('vllm_omni', 'vllm_omni_score', 'vllm_omni_segmentation', 'vllm_omni_music',
                          'vllm_omni_asr', 'vllm_omni_depth', 'vllm_omni_bodies', 'comfyui', 'openai'):
-            async with provider_slot(one, dict(url='service-a/', protocol=protocol, connectionType='self_hosted')):
+            async with provider_slot(one, dict(kind='audio', url='service-a/', protocol=protocol, connectionType='self_hosted')):
                 assert one.local['service-a'].locked()
         async with one.gpu_slot('service-a/'):
             async with asyncio.timeout(1), two.gpu_slot('service-b'):
