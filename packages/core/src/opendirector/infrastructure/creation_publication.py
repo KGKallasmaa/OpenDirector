@@ -165,7 +165,12 @@ class CommitPublication:
                 return receipt
             # The current version and editor were checked while coordination
             # was held. The durable intent fences further work on this project.
-            self._write_intent(intent)
+            if db is None and source not in {'background', 'external'}:
+                with self.local.lease_db_write() as lease_db:
+                    self._lease(lease_db, command.projectId, path, session)
+                    self._write_intent(intent)
+            else:
+                self._write_intent(intent)
         return self._publish_intent(intent, validated_history=True)
 
     @staticmethod

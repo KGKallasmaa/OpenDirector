@@ -278,7 +278,7 @@ class ToolTasks(ToolTaskLifecycle):
         selected = {capability: config for capability, config in initial.items()
                     if tool_request(config, capability) is not None}
         prepared = dict(zip(selected, self.availability.prepare_many(selected.values()), strict=True))
-        with self.projects._tool_lock(project_id):
+        with self.projects._tool_lock(project_id), self.projects._publication_lock(project_id):
             return self._prepare_locked(project_id, value, session, prepared=prepared)
 
     def _prepare_locked(self, project_id, value, session, *, inspect=False, prepared=None):

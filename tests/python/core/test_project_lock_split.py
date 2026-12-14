@@ -1,4 +1,3 @@
-"""Concurrency and lock-order tests for RFC #833 P1-04 and P1-05."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -11,6 +10,7 @@ from filelock import FileLock
 import pytest
 
 from opendirector.application.creation.creation_history import CreationHistory
+from opendirector.application.media_tools.tool_tasks import ToolTasks
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_projects import CreationProjects
@@ -97,7 +97,6 @@ def test_ordinary_commit_skips_catalog_lock_and_runs_concurrently_across_project
     events = _track_lock_order(monkeypatch, projects)
     projects.local.lock.timeout = 0.05
 
-    # Hold catalog.lock externally (L4); ordinary commits on both projects must succeed without L4.
     external = FileLock(projects.local.lock.lock_file, timeout=1, thread_local=False)
     external.acquire()
     try:
@@ -111,7 +110,6 @@ def test_ordinary_commit_skips_catalog_lock_and_runs_concurrently_across_project
     assert "L4" not in events
     assert events.count("L2") >= 2
 
-    # Prove two different projects can execute ordinary commits concurrently (not serialized on a global lock).
     entered = threading.Barrier(2, timeout=5)
     orig_checkpoint = projects._checkpoint
 
@@ -203,20 +201,17 @@ def test_directory_changing_recovery_acquires_catalog_lock_under_publication_loc
 
     assert not projects._journal(pid).exists()
     assert snapshot.project.name == "After Rename"
-    # L2 must be acquired before L4 during directory-changing recovery.
     assert events.index("L2") < events.index("L4")
 
 
 def test_lock_order_invariants_for_create_rename_trash_and_cleanup(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
 
-    # 1. project.create -> L2 -> L4
     events = _track_lock_order(monkeypatch, projects)
     created = _create_project(projects, "Order Check")
     pid = created.projectId
     assert events == ["L2", "L4"]
 
-    # 2. project.rename -> L1 -> L2 -> L3 -> L4
     events.clear()
     rename_cmd = parse_command({
         "type": "project.rename",
@@ -228,7 +223,6 @@ def test_lock_order_invariants_for_create_rename_trash_and_cleanup(tmp_path, mon
     assert projects.execute(rename_cmd).status == "applied"
     assert events[:4] == ["L1", "L2", "L3", "L4"]
 
-    # 3. project.trash -> L1 -> L2 -> L3 -> L4
     events.clear()
     trash_cmd = parse_command({
         "type": "project.trash",
@@ -240,17 +234,14 @@ def test_lock_order_invariants_for_create_rename_trash_and_cleanup(tmp_path, mon
     assert projects.execute(trash_cmd).status == "noop"
     assert events[:4] == ["L1", "L2", "L3", "L4"]
 
-    # 4. cleanup_unreadable -> L1 -> L2 -> L3 -> L4 for a corrupt project with a known ID
     corrupt_pid = _create_project(projects, "Corrupt Me").projectId
     corrupt_path, _ = projects._published_manifest(corrupt_pid)
-    # Break head commit file so catalog marks it unreadable while preserving project.json id.
     for commit_file in (corrupt_path / "commits").glob("*.json"):
         commit_file.write_text("{corrupt", encoding="utf-8")
 
     events.clear()
     result = projects.cleanup_unreadable()
     assert result["removed"] == ["Corrupt Me"]
-    # Initial catalog scan uses L4; then per-candidate cleanup acquires L1 -> L2 -> L3 -> L4.
     assert ["L1", "L2", "L3", "L4"] == events[1:5]
 
 
@@ -275,6 +266,168 @@ def test_asset_delete_acquires_tool_lock_before_publication_lock_without_catalog
     assert receipt.status == "rejected"
     assert "L4" not in events
     assert events.index("L1") < events.index("L2")
+
+
+def test_tool_prepare_holds_l1_then_l2_during_final_acceptance_and_blocks_concurrent_canvas_commit(tmp_path, monkeypatch):
+    projects = _make_projects(tmp_path)
+    pid = _create_project(projects, "Tool Prepare Serialization").projectId
+    session = str(uuid4())
+    projects.open_canvas(pid, session, allow_preview=False)
+
+    class _StubAvailability:
+        def prepare_many(self, configs):
+            return [None for _ in configs]
+
+    tasks = ToolTasks(projects.local, configs=None, assets=None, projects=projects, availability=_StubAvailability())
+    events = _track_lock_order(monkeypatch, projects)
+
+    in_final_accept = threading.Event()
+    release_final_accept = threading.Event()
+    order: list[str] = []
+
+    def fake_prepare_locked(project_id, value, sess, *, inspect=False, prepared=None):
+        if inspect:
+            return {}
+        cursor_before = projects.snapshot(project_id).eventCursor
+        in_final_accept.set()
+        assert release_final_accept.wait(timeout=5)
+        cursor_after = projects.snapshot(project_id).eventCursor
+        assert cursor_after == cursor_before
+        order.append("tool_accepted")
+        return {"id": value["id"], "status": "queued"}, tmp_path, {}
+
+    monkeypatch.setattr(tasks, "_prepare_locked", fake_prepare_locked)
+
+    prepare_result: list[dict] = []
+    errors: list[Exception] = []
+
+    def run_prepare():
+        try:
+            task, _, _ = tasks._prepare(str(pid), {"id": str(uuid4()), "tool": "upscale"}, session)
+            prepare_result.append(task)
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    prep_thread = threading.Thread(target=run_prepare)
+    prep_thread.start()
+    assert in_final_accept.wait(timeout=5)
+
+    commit_started = threading.Event()
+    commit_done = threading.Event()
+
+    def run_canvas_commit():
+        try:
+            commit_started.set()
+            receipt = projects.execute(_create_text_node_command(pid, "Concurrent Update"), session=session)
+            assert receipt.status == "applied"
+            order.append("canvas_committed")
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+        finally:
+            commit_done.set()
+
+    commit_thread = threading.Thread(target=run_canvas_commit)
+    commit_thread.start()
+    assert commit_started.wait(timeout=5)
+    assert not commit_done.wait(timeout=0.15)
+
+    release_final_accept.set()
+    prep_thread.join(timeout=5)
+    commit_thread.join(timeout=5)
+
+    assert not errors
+    assert len(prepare_result) == 1
+    assert order == ["tool_accepted", "canvas_committed"]
+    assert "L4" not in events
+    assert events[:3] == ["L1", "L1", "L2"]
+
+
+def test_close_and_ordinary_save_serialize_around_durable_intent(tmp_path, monkeypatch):
+    projects = _make_projects(tmp_path)
+    pid = _create_project(projects, "Close vs Save").projectId
+    session = str(uuid4())
+    projects.open_canvas(pid, session, allow_preview=False)
+
+    apply_entered = threading.Event()
+    allow_apply_finish = threading.Event()
+    save_error: list[Exception] = []
+
+    def slow_apply(snapshot):
+        apply_entered.set()
+        assert allow_apply_finish.wait(timeout=5)
+        return snapshot
+
+    cmd_rejected = _create_text_node_command(pid, "After Close")
+
+    def run_save_before_close():
+        try:
+            projects.commit(cmd_rejected, slow_apply, session=session, source="ui")
+        except Exception as exc:
+            save_error.append(exc)
+
+    t1 = threading.Thread(target=run_save_before_close)
+    t1.start()
+    assert apply_entered.wait(timeout=5)
+
+    projects.local.release(session)
+    allow_apply_finish.set()
+    t1.join(timeout=5)
+
+    assert len(save_error) == 1
+    assert isinstance(save_error[0], ProjectError)
+    assert save_error[0].code == "session_expired"
+    assert not projects._journal(pid).exists()
+    assert projects.snapshot(pid).eventCursor == 1
+
+    session2 = str(uuid4())
+    projects.open_canvas(pid, session2, allow_preview=False)
+    intent_entered = threading.Event()
+    allow_intent_finish = threading.Event()
+    orig_write_intent = projects._write_intent
+
+    def paused_write_intent(intent):
+        orig_write_intent(intent)
+        intent_entered.set()
+        assert allow_intent_finish.wait(timeout=5)
+
+    monkeypatch.setattr(projects, "_write_intent", paused_write_intent)
+    order: list[str] = []
+    errors: list[Exception] = []
+
+    def run_committed_save():
+        try:
+            receipt = projects.execute(_create_text_node_command(pid, "Before Close"), session=session2)
+            assert receipt.status == "applied"
+            order.append("save_applied")
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    save_thread = threading.Thread(target=run_committed_save)
+    save_thread.start()
+    assert intent_entered.wait(timeout=5)
+
+    close_done = threading.Event()
+
+    def run_close():
+        try:
+            projects.local.release(session2)
+            order.append("close_done")
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+        finally:
+            close_done.set()
+
+    close_thread = threading.Thread(target=run_close)
+    close_thread.start()
+    assert not close_done.wait(timeout=0.15)
+    assert projects._journal(pid).exists()
+
+    allow_intent_finish.set()
+    save_thread.join(timeout=5)
+    close_thread.join(timeout=5)
+
+    assert not errors
+    assert projects.snapshot(pid).eventCursor == 2
 
 
 def test_api_ordinary_commit_succeeds_while_catalog_lock_held(tmp_path):
@@ -304,7 +457,6 @@ def test_api_ordinary_commit_succeeds_while_catalog_lock_held(tmp_path):
         external = FileLock(local.lock.lock_file, timeout=1, thread_local=False)
         external.acquire()
         try:
-            # Ordinary canvas commit runs on L2 and must succeed while L4 catalog.lock is held.
             cmd_resp = client.post(
                 f"/api/creation/projects/{pid}/commands",
                 headers={"X-OpenDirector-Session": session},
@@ -326,7 +478,6 @@ def test_api_ordinary_commit_succeeds_while_catalog_lock_held(tmp_path):
             assert cmd_resp.status_code == 200, cmd_resp.text
             assert cmd_resp.json()["status"] == "applied"
 
-            # Catalog-level create still contends on L4 catalog.lock -> 409 storage_busy.
             other_pid = str(uuid4())
             blocked_create = client.post(
                 f"/api/creation/projects/{other_pid}/commands",
