@@ -11,7 +11,7 @@ import { Background, BackgroundVariant, MiniMap, SelectionMode, ViewportPortal }
 import "@xyflow/react/dist/style.css";
 import { resolveComposite, videoOrigins, videoSelection, type CompositeBinding } from "../../media-tools/videoSelection";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
-import { resolveNodeConflicts, type NodeConflictResolution } from "../../../backend/canvasRebase.ts";
+import { rebaseCanvasDocument, resolveNodeConflicts, type NodeConflictResolution } from "../../../backend/canvasRebase.ts";
 import { getPendingRebase, setPendingRebase, subscribePendingRebase } from "./canvasConflictStore.ts";
 import { NodeConflictOverlay } from "./NodeConflictOverlay.tsx";
 import type { AssistantModelSelection } from "../../../backend/chat.ts";
@@ -404,15 +404,33 @@ export function WorkspaceView({ rt, editingState, editSession }: {
   const handleApplyRebaseConflicts = useCallback(
     async (choices: Record<string, NodeConflictResolution>) => {
       if (!pendingRebase || pendingRebase.projectId !== doc.id) return;
-      await saveQueue.current!.wait();
-      if (getPendingRebase() !== pendingRebase || historyRef.current.present.id !== doc.id) return;
-      const resolved = resolveNodeConflicts(pendingRebase.rebased, choices);
-      setPendingRebase(null);
-      setHistory((history) => ({ ...history, present: {
-        ...resolved, viewport: history.present.viewport, settings: history.present.settings,
-      } }));
+      const partialSaved = await saveQueue.current!.wait();
+      const current = () => getPendingRebase() === pendingRebase && historyRef.current.present.id === doc.id;
+      if (!current()) return;
+      const projection = workspaceProjection(doc.id);
+      const { rebased } = pendingRebase;
+      const resolved = resolveNodeConflicts(rebased, choices);
+      const base = partialSaved ? rebased.merged : rebased.remote;
+      try {
+        const latest = await projection.client.refresh();
+        const remote = await projection.read(latest);
+        if (!current()) return;
+        if (projection.client.snapshot !== latest) {
+          notify(t("errors.backend.saveConflict"));
+          return;
+        }
+        const checked = rebaseCanvasDocument(base, resolved, remote);
+        projection.baseline = remote;
+        projection.basis = latest;
+        setPendingRebase(checked.conflicts.length ? { projectId: doc.id, rebased: checked } : null);
+        setHistory((history) => ({ ...history, present: {
+          ...checked.merged, viewport: history.present.viewport, settings: history.present.settings,
+        } }));
+      } catch (error) {
+        if (current()) notify(errorMessage(error));
+      }
     },
-    [pendingRebase, doc.id, historyRef, saveQueue, setHistory],
+    [pendingRebase, doc.id, historyRef, notify, saveQueue, setHistory, t],
   );
   const origins = useMemo(() => videoOrigins(jobs), [jobs]);
   const videoContext = useMemo(() => videoSelection(

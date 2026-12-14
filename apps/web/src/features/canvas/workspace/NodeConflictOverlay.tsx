@@ -11,6 +11,7 @@ export function NodeConflictOverlay({ conflicts, onApply }: {
   const t = useT();
   const dialog = useRef<HTMLDialogElement>(null);
   const [choices, setChoices] = useState<Record<string, NodeConflictResolution>>({});
+  useEffect(() => setChoices({}), [conflicts]);
   useEffect(() => {
     const element = dialog.current!;
     element.showModal();
@@ -22,7 +23,15 @@ export function NodeConflictOverlay({ conflicts, onApply }: {
     if (node.data.title !== other.data.title) return node.data.title;
     if (node.data.prompt !== other.data.prompt) return node.data.prompt;
     if (node.data.text !== other.data.text) return node.data.text;
-    if (node.data.settings?.model !== other.data.settings?.model) return node.data.settings?.model;
+    const settings = Object.entries(node.data.settings ?? {}).flatMap(([key, value]) => {
+      const previous = other.data.settings?.[key as keyof typeof other.data.settings];
+      if (JSON.stringify(value) === JSON.stringify(previous)) return [];
+      if (typeof value === "boolean") return [value ? "✓" : "–"];
+      if (typeof value === "object") return [JSON.stringify(value)];
+      return [String(value)];
+    });
+    if (settings.length) return settings.join(" · ");
+    if (node.width !== other.width || node.height !== other.height) return node.width + " × " + node.height;
     if (node.position.x !== other.position.x || node.position.y !== other.position.y)
       return Math.round(node.position.x) + ", " + Math.round(node.position.y);
     return node.data.title;

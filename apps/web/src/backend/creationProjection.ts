@@ -2382,9 +2382,11 @@ export class CreationProjection {
     }
     const { operations, versions } = await this.prepare(document);
     let expected = versions;
+    let committedCursor: number | undefined;
     for (let attempt = 0; ; attempt++) {
       try {
-        await this.client.batch(operations, expected);
+        const receipt = await this.client.batch(operations, expected);
+        committedCursor = receipt?.eventCursor ?? undefined;
         break;
       } catch (error) {
         // command() refreshes after a definitive receipt. A lost response or
@@ -2404,7 +2406,9 @@ export class CreationProjection {
       }
     }
     // Business acknowledgement cannot be undone by a view preference failure.
-    this.basis = this.client.snapshot;
+    if (committedCursor === undefined ||
+        (committedCursor === this.client.snapshot.eventCursor && committedCursor === this.basis.eventCursor + 1))
+      this.basis = this.client.snapshot;
     this.baseline = this.withMediaAvailability(document);
     this.pendingSpecIds.clear();
     if (options.saveView === false) return true;

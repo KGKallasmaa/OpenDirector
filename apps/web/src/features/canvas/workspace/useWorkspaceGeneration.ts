@@ -270,6 +270,7 @@ export function useWorkspaceGeneration(
         resultMode === "additional" ? "candidate_only" : "if_current",
         request.batchId,
         run.controller.signal,
+        request.executionSlot,
       );
       if (run.controller.signal.aborted) {
         // Once sent, await the original receipt before cancelling its jobs.

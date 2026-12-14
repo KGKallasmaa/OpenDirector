@@ -2598,3 +2598,37 @@ test("deferred refresh invalidates only changed reference evidence", async (t) =
   assert.deepEqual([...client.referenceStates], [["a", "unknown"], ["b", "pending"]]);
   client.close();
 });
+
+test("a partial save cannot adopt an unseen revision as the basis for conflict resolution", async (t) => {
+  const { client, projection, document, basis, item, node } = presentationFixture();
+  t.mock.method(client, "batch", async () => {
+    client.install({ ...basis, eventCursor: 4,
+      canvasItems: [{ ...item, title: "Third version", revision: 4 }] });
+    return { status: "applied", eventCursor: 3, changed: [{ objectType: "canvas_item", id: item.id, revision: 3 }] };
+  });
+  await projection.save({ ...document, nodes: [{ ...node, position: { x: 40, y: 30 } }] }, { saveView: false });
+  assert.equal(projection.basis, basis);
+  assert.notEqual(projection.basis, client.snapshot);
+});
+
+test("same batch candidate slots keep independent replay identities without changing the payload", async (t) => {
+  const snapshot = empty();
+  const client = new CreationClient(snapshot.project.id);
+  client.install({ ...snapshot,
+    canvasItems: [{ id: "target", revision: 1, binding: { role: "generation", objectRef: { id: "spec" } } } as CanvasItem],
+    generationSpecs: [{ id: "spec", revision: 2, kind: "image" } as ImageGenerationSpec],
+  });
+  const ids: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    if (!url.endsWith("/commands")) return new Response(null, { status: 404 });
+    const body = JSON.parse(options.body as string);
+    assert.equal("executionSlot" in body.payload, false);
+    ids.push(body.commandId);
+    throw new TypeError("offline");
+  });
+  const submit = (slot: number) => client.submit("target", slot ? "candidate_only" : "if_current", "batch", undefined, slot);
+  await Promise.all([0, 1, 2, 3].map((slot) => assert.rejects(submit(slot))));
+  assert.equal(new Set(ids).size, 4);
+  await assert.rejects(submit(2));
+  assert.equal(ids[4], ids[2]);
+});

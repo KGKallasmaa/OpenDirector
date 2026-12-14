@@ -430,14 +430,16 @@ export class CreationClient {
     expectedPreview?: string,
     commandId?: string,
     importedFrom?: "generated" | "edited",
+    executionSlot?: number,
   ) {
     const intent =
       type === "generation.submit"
         ? (() => {
             const p = payload as GenerationSubmitInput;
             if (p.sourceDraftJobId) return `${type}:${p.specId}:draft:${p.sourceDraftJobId}`;
-            return p.batchId || p.adoptionPolicy
-              ? `${type}:${p.specId}:${p.batchId ?? ""}:${p.adoptionPolicy ?? ""}`
+            const slot = executionSlot === undefined ? "" : ":" + executionSlot;
+            return p.batchId || p.adoptionPolicy || slot
+              ? `${type}:${p.specId}:${p.batchId ?? ""}:${p.adoptionPolicy ?? ""}${slot}`
               : `${type}:${p.specId}`;
           })()
         : JSON.stringify({ type, payload });
@@ -1064,12 +1066,13 @@ export class CreationClient {
     policy: "if_current" | "candidate_only" = "if_current",
     batchId?: string,
     signal?: AbortSignal,
+    executionSlot?: number,
   ) {
     const basis = this.snapshot;
     return this.submitLanes.run(
       () => {
         signal?.throwIfAborted();
-        return this.submitCurrent(basis, itemId, policy, batchId, signal);
+        return this.submitCurrent(basis, itemId, policy, batchId, signal, executionSlot);
       },
       { signal },
     );
@@ -1080,6 +1083,7 @@ export class CreationClient {
     policy: "if_current" | "candidate_only",
     batchId?: string,
     signal?: AbortSignal,
+    executionSlot?: number,
   ) {
     let item = basis?.canvasItems.find((i) => i.id === itemId);
     let specId =
@@ -1133,6 +1137,7 @@ export class CreationClient {
         showAdditionalResult: spec.kind !== "video" && policy === "candidate_only",
       },
       [...versions.values()],
+      undefined, undefined, undefined, executionSlot,
     )();
   }
   history(signal?: AbortSignal) {
