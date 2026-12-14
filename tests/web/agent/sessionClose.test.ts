@@ -299,8 +299,12 @@ test("releasing a reopened project aborts the live subscription", async (t) => {
     return new Promise<Response>((_, reject) =>
       signal!.addEventListener("abort", () => reject(signal!.reason), { once: true }));
   });
-  await openBackendProject(id, "Reopened");
-  assert.equal(signal?.aborted, false);
+  await openBackendProject(id, "Tool only");
+  assert.equal(signal, undefined);
+  creationClient(id).resumeDisplayReads();
   await releaseBackendProject();
-  assert.equal(signal?.aborted, true);
+  await openBackendProject(id, "Reopened");
+  assert.equal((signal as AbortSignal | undefined)?.aborted, false);
+  await releaseBackendProject();
+  assert.equal((signal as AbortSignal | undefined)?.aborted, true);
 });

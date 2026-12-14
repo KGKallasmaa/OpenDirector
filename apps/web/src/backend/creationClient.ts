@@ -488,7 +488,7 @@ export class CreationClient {
     this.subscription?.abort();
   }
   restartSubscription() {
-    if (this.snapshot) this.subscribe();
+    if (this.snapshot && this.subscription) this.subscribe();
   }
   private subscribe() {
     this.lastEditingState = undefined;
@@ -1175,10 +1175,11 @@ export class CreationClient {
     }
   }
   close() {
+    this.stopSubscription();
+    this.subscription = undefined;
     this.textRead?.abort();
     this.deferredTexts = undefined;
     this.referenceCheck?.abort();
-    this.subscription?.abort();
     for (const read of this.mediaReads.values()) read.controller.abort();
     this.mediaReads.clear();
     for (const pending of this.media.values())
