@@ -401,4 +401,3 @@ def test_view_write_serializes_with_concurrent_rename_and_never_writes_into_reus
     assert saved_a.projectId == project_a
     assert projects.view(project_b, client_id, missing_ok=True) is None
     assert not (tmp_path / "projects" / "Shared Name" / "views" / f"{client_id}.json").exists()
-
