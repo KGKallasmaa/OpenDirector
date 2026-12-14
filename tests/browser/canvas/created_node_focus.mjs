@@ -153,7 +153,7 @@ try {
     assert.equal(await loadingEditor.getAttribute('contenteditable'), 'false');
   } finally {
     resumeRead();
-    await page.unroute(assistantRoute, holdAssistantGet);
+    await page.unrouteAll({ behavior: 'wait' });
   }
   await editor.waitFor();
   assert.ok((await editor.innerText()).includes('保留我的视图和输入焦点'), 'reload must restore the saved draft');
