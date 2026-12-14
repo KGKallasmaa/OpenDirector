@@ -206,7 +206,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         return snapshot
 
     def editing_state(self, project_id, session):
-        with self.local.transaction() as db:
+        with self.local.lease_db_read() as db:
             return self.local.editing_state(db, str(project_id), session)
 
     def take_edit_ownership(self, project_id, session, *, persistent=True):

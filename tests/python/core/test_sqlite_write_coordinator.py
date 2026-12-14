@@ -13,6 +13,35 @@ from opendirector.infrastructure.local_projects import LocalProjects, is_transie
 from opendirector_api.main import create_app
 
 
+def _api_headers(session: str, language: str = "en-US") -> dict[str, str]:
+    return {
+        "X-OpenDirector-Request": "1",
+        "X-OpenDirector-Session": session,
+        "Accept-Language": language,
+    }
+
+
+def _create_and_open_project(client: TestClient, session: str) -> str:
+    pid = str(uuid4())
+    created = client.post(
+        f"/api/creation/projects/{pid}/commands",
+        headers=_api_headers(session),
+        json={
+            "type": "project.create",
+            "projectId": pid,
+            "commandId": str(uuid4()),
+            "payload": {"name": f"Coord-{pid[:8]}"},
+        },
+    )
+    assert created.status_code == 200, created.text
+    opened = client.post(
+        f"/api/creation/projects/{pid}/open",
+        headers=_api_headers(session),
+    )
+    assert opened.status_code == 200, opened.text
+    return pid
+
+
 def test_reentrant_savepoint_commits_and_rolls_back_inner_only(tmp_path):
     store = LocalProjects(tmp_path)
     outer_sid = str(uuid4())
@@ -75,6 +104,30 @@ def test_concurrent_multithreaded_writes_serialize_without_database_locked(tmp_p
     assert count == 80
 
 
+def test_coordinator_lock_wait_is_bounded_by_timeout(tmp_path):
+    store = LocalProjects(tmp_path)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def holder():
+        with store.lease_db_write():
+            entered.set()
+            release.wait(timeout=5.0)
+
+    thread = threading.Thread(target=holder, daemon=True)
+    thread.start()
+    assert entered.wait(timeout=2.0)
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            with store.lease_db_write(timeout=0.3):
+                pass
+        assert time.monotonic() - t0 < 1.5
+    finally:
+        release.set()
+        thread.join(timeout=2.0)
+
+
 def test_lease_db_read_enforces_query_only(tmp_path):
     store = LocalProjects(tmp_path)
     with store.lease_db_read() as db:
@@ -93,27 +146,44 @@ def test_is_transient_sqlite_error_classification():
     assert is_transient_sqlite_error(sqlite3.IntegrityError("UNIQUE constraint failed")) is False
 
 
-def test_external_sqlite_lock_respects_bounded_wait_and_maps_to_bilingual_409(tmp_path):
+def test_real_edit_session_get_succeeds_during_external_write_reservation(tmp_path):
     store = LocalProjects(tmp_path)
     app = create_app(store=store)
+    session = str(uuid4())
 
-    @app.post("/_test_write_under_lock")
-    def _write_under_lock():
-        with store.lease_db_write(timeout=0.4) as db:
-            db.execute(
-                "INSERT INTO sessions(id, project_id, expires, path) VALUES (?, ?, ?, ?)",
-                (str(uuid4()), str(uuid4()), 9_999_999_999.0, ""),
+    with TestClient(app, raise_server_exceptions=False) as client:
+        pid = _create_and_open_project(client, session)
+        blocker = sqlite3.connect(store.database, isolation_level=None)
+        blocker.execute("BEGIN IMMEDIATE")
+        try:
+            response = client.get(
+                f"/api/creation/projects/{pid}/edit-session",
+                headers=_api_headers(session, "en-US"),
             )
-        return {"ok": True}
+            assert response.status_code == 200
+            assert response.json()["mode"] == "edit"
+        finally:
+            blocker.execute("ROLLBACK")
+            blocker.close()
 
-    blocker = sqlite3.connect(store.database, isolation_level=None)
-    blocker.execute("BEGIN EXCLUSIVE")
-    try:
-        with TestClient(app, raise_server_exceptions=False) as client:
+
+def test_real_session_release_returns_bilingual_409_under_lock_and_releases_on_retry(tmp_path):
+    store = LocalProjects(tmp_path)
+    app = create_app(store=store)
+    session = str(uuid4())
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        _create_and_open_project(client, session)
+        blocker = sqlite3.connect(store.database, isolation_level=None)
+        blocker.execute("BEGIN EXCLUSIVE")
+        try:
             t0 = time.monotonic()
-            r_en = client.post("/_test_write_under_lock", headers={"Accept-Language": "en-US"})
+            r_en = client.delete(
+                f"/api/creation/sessions/{session}",
+                headers=_api_headers(session, "en-US"),
+            )
             elapsed_en = time.monotonic() - t0
-            assert elapsed_en < 2.0
+            assert elapsed_en < 4.0
             assert r_en.status_code == 409
             assert r_en.headers.get("retry-after") == "1"
             assert r_en.json() == {
@@ -121,15 +191,33 @@ def test_external_sqlite_lock_respects_bounded_wait_and_maps_to_bilingual_409(tm
                 "code": "storage_busy",
             }
 
-            r_zh = client.post("/_test_write_under_lock", headers={"Accept-Language": "zh-CN"})
+            r_zh = client.delete(
+                f"/api/creation/sessions/{session}",
+                headers=_api_headers(session, "zh-CN"),
+            )
             assert r_zh.status_code == 409
             assert r_zh.json() == {
                 "detail": "项目存储正忙，请稍后重试。",
                 "code": "storage_busy",
             }
-    finally:
-        blocker.execute("ROLLBACK")
-        blocker.close()
+        finally:
+            blocker.execute("ROLLBACK")
+            blocker.close()
+
+        with store.lease_db_read() as db:
+            still_held = db.execute("SELECT id FROM sessions WHERE id=?", (session,)).fetchone()
+        assert still_held is not None
+
+        retried = client.delete(
+            f"/api/creation/sessions/{session}",
+            headers=_api_headers(session, "en-US"),
+        )
+        assert retried.status_code == 200
+        assert retried.json() == {"ok": True}
+
+        with store.lease_db_read() as db:
+            after_retry = db.execute("SELECT id FROM sessions WHERE id=?", (session,)).fetchone()
+        assert after_retry is None
 
 
 def test_fastapi_sqlite_fatal_error_returns_bilingual_503(tmp_path):

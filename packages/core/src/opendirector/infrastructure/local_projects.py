@@ -186,7 +186,10 @@ class LocalProjects:
     @contextmanager
     def lease_db_write(self, *, timeout: float = SQLITE_WAIT_TIMEOUT_SECONDS):
         coordinator = self._db_coordinator
-        with coordinator.lock:
+        deadline = time.monotonic() + timeout
+        if not coordinator.lock.acquire(timeout=timeout):
+            raise sqlite3.OperationalError("database is locked")
+        try:
             existing = getattr(coordinator.local, "conn", None)
             if existing is not None:
                 depth = getattr(coordinator.local, "depth", 1)
@@ -207,14 +210,17 @@ class LocalProjects:
                     coordinator.local.depth = depth
                 return
 
-            db = self._connect_db(readonly=False, timeout=timeout)
+            remaining = max(0.01, deadline - time.monotonic())
+            db = self._connect_db(readonly=False, timeout=remaining)
             try:
-                _retry_sqlite(lambda: db.execute("BEGIN IMMEDIATE"), timeout=timeout, db=db)
+                remaining = max(0.01, deadline - time.monotonic())
+                _retry_sqlite(lambda: db.execute("BEGIN IMMEDIATE"), timeout=remaining, db=db)
                 coordinator.local.conn = db
                 coordinator.local.depth = 1
                 yield db
                 if db.in_transaction:
-                    _retry_sqlite(lambda: db.execute("COMMIT"), timeout=timeout, db=db)
+                    remaining = max(0.01, deadline - time.monotonic())
+                    _retry_sqlite(lambda: db.execute("COMMIT"), timeout=remaining, db=db)
             except BaseException:
                 if db.in_transaction:
                     try:
@@ -226,6 +232,8 @@ class LocalProjects:
                 coordinator.local.conn = None
                 coordinator.local.depth = 0
                 db.close()
+        finally:
+            coordinator.lock.release()
 
     @contextmanager
     def transaction(self):
