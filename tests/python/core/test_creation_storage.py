@@ -740,6 +740,9 @@ def test_a_deletion_that_cannot_reach_the_recycle_bin_keeps_the_project(projects
     created = create(projects)
     seen = {}
     def refuse(path, *, recoverable):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with pytest.raises(ProjectError, match='同名'):
+                pool.submit(create, projects, 'example').result(timeout=3)
         seen['recoverable'] = recoverable
         raise OSError('项目未能移入回收站（Shell 返回 124），工程文件已保留。')
     monkeypatch.setattr(creation_projects.recycle, 'recyclable', lambda path: True)
@@ -1476,6 +1479,7 @@ def test_trash_refused_by_filesystem_preserves_directory_and_fence(projects, mon
         assert source == folder and target.parent == folder.parent
         raise PermissionError('busy')
 
+    monkeypatch.setattr(creation_projects.recycle, 'recyclable', lambda path: False)
     monkeypatch.setattr(creation_projects, 'rename_path', refuse)
     with pytest.raises(ProjectError) as error:
         projects.execute(trash(created))
@@ -1500,3 +1504,20 @@ def test_partial_permanent_removal_never_republishes_damaged_project(projects, m
     assert not (projects.root / str(created.projectId)).exists()
     assert restarted(projects).list_projects()['projects'] == []
     assert len(list(projects.root.glob('.opendirector-trash-*'))) == 1
+
+
+def test_os_recycle_restore_returns_a_visible_project(projects, tmp_path, monkeypatch):
+    created = create(projects)
+    original = projects.root / str(created.projectId)
+    recycled = tmp_path / 'mock-bin'
+
+    def move_to_bin(path, *, recoverable):
+        assert recoverable and path == original
+        path.rename(recycled)
+
+    monkeypatch.setattr(creation_projects.recycle, 'recyclable', lambda path: True)
+    monkeypatch.setattr(creation_projects.recycle, 'remove', move_to_bin)
+    assert projects.execute(trash(created)).status == 'noop'
+    assert not projects.list_projects()['projects']
+    recycled.rename(original)
+    assert restarted(projects).snapshot(created.projectId).project.name == 'Example'

@@ -489,6 +489,7 @@ def test_open_canvas_blocked_while_trash_removes_directory(tmp_path, monkeypatch
     remove_entered = threading.Event()
     allow_remove = threading.Event()
     errors: list[BaseException] = []
+    monkeypatch.setattr(recycle, "recyclable", lambda path: False)
     original_remove = recycle.remove
 
     def paused_remove(path, *, recoverable):
@@ -544,6 +545,7 @@ def test_startup_recovery_settles_stale_trashing_fence_after_crash(tmp_path, mon
     def crash_before_move(path, target):
         raise RuntimeError("simulated process exit before removal")
 
+    monkeypatch.setattr(recycle, "recyclable", lambda path: False)
     monkeypatch.setattr(creation_projects, "rename_path", crash_before_move)
     trash_surviving = parse_command({
         "type": "project.trash",

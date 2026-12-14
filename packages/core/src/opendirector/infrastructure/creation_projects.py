@@ -466,21 +466,16 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
                 receipt = self._make_record(command, manifest.head, before, [], source).receipt
                 db.execute('DELETE FROM sessions WHERE project_id=?', (str(command.projectId),))
                 self.local.bump_project_fence(db, command.projectId, '', state='trashing')
-            tombstone = child(self.root, f'.opendirector-trash-{command.projectId.hex}')
-            recoverable = self.delete_mode == 'recycle_bin'
-            moved = False
-            removing = False
             try:
-                rename_path(path, tombstone)
-                moved = True
-                sync_directory(self.root)
-                removing = True
-                recycle.remove(tombstone, recoverable=recoverable)
+                if self.delete_mode == 'recycle_bin':
+                    recycle.remove(path, recoverable=True)
+                else:
+                    tombstone = child(self.root, f'.opendirector-trash-{command.projectId.hex}-{command.commandId.hex}')
+                    rename_path(path, tombstone)
+                    sync_directory(self.root)
+                    recycle.remove(tombstone, recoverable=False)
                 sync_directory(self.root)
             except (OSError, ProjectError) as error:
-                if moved and (recoverable or not removing) and tombstone.exists():
-                    rename_path(tombstone, path)
-                    sync_directory(self.root)
                 with self.local.lease_db_write() as db:
                     self.local.bump_project_fence(db, command.projectId, path if path.exists() else '')
                 raise ProjectError(str(error), 409, code='storage_unavailable') from error
