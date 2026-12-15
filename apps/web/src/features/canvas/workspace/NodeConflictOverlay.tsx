@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { errorMessage } from "../../../backend/api.ts";
 import type { NodeConflictResolution, NodeRebaseConflict } from "../../../backend/canvasRebase.ts";
 import type { CanvasNode } from "../../providers/model.ts";
 import { useT } from "../../../i18n/I18nProvider.tsx";
@@ -11,7 +12,27 @@ export function NodeConflictOverlay({ conflicts, onApply }: {
   const t = useT();
   const dialog = useRef<HTMLDialogElement>(null);
   const [choices, setChoices] = useState<Record<string, NodeConflictResolution>>({});
-  useEffect(() => setChoices({}), [conflicts]);
+  const applying = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  useEffect(() => {
+    setChoices({});
+    setFailure("");
+  }, [conflicts]);
+  async function apply() {
+    if (applying.current) return;
+    applying.current = true;
+    setBusy(true);
+    setFailure("");
+    try {
+      await onApply(choices);
+    } catch (error) {
+      setFailure(errorMessage(error));
+    } finally {
+      applying.current = false;
+      setBusy(false);
+    }
+  }
   useEffect(() => {
     const element = dialog.current!;
     element.showModal();
@@ -43,7 +64,7 @@ export function NodeConflictOverlay({ conflicts, onApply }: {
       <p>{t("canvas.workspace.conflict.subtitle")}</p>
       <div className="cw-conflict-list">
         {conflicts.map(({ nodeId, label, localNode, remoteNode, groups }) => (
-          <fieldset key={nodeId}>
+          <fieldset key={nodeId} disabled={busy}>
             <legend>{label}</legend>
             {localNode && remoteNode && <small>{groups.length
               ? groups.map((key) => t(`canvas.workspace.conflict.${key}`)).join(" · ")
@@ -61,8 +82,9 @@ export function NodeConflictOverlay({ conflicts, onApply }: {
           </fieldset>
         ))}
       </div>
-      <button type="button" disabled={conflicts.some(({ nodeId }) => !choices[nodeId])}
-        onClick={() => void onApply(choices)}>{t("canvas.workspace.conflict.apply")}</button>
+      {failure && <p role="alert">{failure}</p>}
+      <button type="button" aria-busy={busy} disabled={busy || conflicts.some(({ nodeId }) => !choices[nodeId])}
+        onClick={() => void apply()}>{t("canvas.workspace.conflict.apply")}</button>
     </dialog>
   );
 }

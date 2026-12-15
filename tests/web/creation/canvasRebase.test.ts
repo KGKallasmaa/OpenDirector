@@ -214,6 +214,21 @@ test("moving a parent and editing a relative child position preserves the chosen
   assert.equal(resolveNodeConflicts(reverse, { a: "keepMine" }).nodes[1]!.position.x, 20);
 });
 
+test("separately valid moves cannot install a cyclic or orphaned group tree", () => {
+  const group = (id: string, parentId?: string) => makeNode(id, { type: "group", ...(parentId ? { parentId } : {}) });
+  const base = makeDoc([group("a"), group("b")]);
+  const left = makeDoc([group("a", "b"), group("b")]);
+  const right = makeDoc([group("a"), group("b", "a")]);
+  assert.throws(() => rebaseCanvasDocument(base, left, right), /循环|cycle/);
+  assert.throws(() => rebaseCanvasDocument(base, left, makeDoc([group("a")])), /父|parent/i);
+  const other = makeDoc([group("a"), group("b"), group("c")]);
+  const local = makeDoc([group("a", "b"), group("b", "c"), group("c")]);
+  const remote = makeDoc([group("a", "c"), group("b", "a"), group("c")]);
+  const result = rebaseCanvasDocument(other, local, remote);
+  assert.throws(() => resolveNodeConflicts(result, { a: "keepMine", b: "takeTheirs" }), /循环|cycle/);
+  assert.deepEqual(resolveNodeConflicts(result, { a: "keepMine", b: "keepMine" }).nodes, local.nodes);
+});
+
 test("idle merge never overtakes a queued save and a failed merge leaves the queue usable", async () => {
   const queue = new SaveQueue<number>(async () => true);
   const first = queue.enqueue(1);

@@ -17,6 +17,7 @@ export function referenceSnapshot(
 export function referencePresentation(
   document: Pick<CanvasDocument, "nodes">,
   edge: CanvasEdge,
+  referenceState = edge.referenceState,
 ) {
   const source = document.nodes.find((n) => n.id === edge.source);
   const target = document.nodes.find((n) => n.id === edge.target);
@@ -41,16 +42,16 @@ export function referencePresentation(
   const state =
     material && used === material ? ("current" as const) : ("pending" as const);
   const name = `${source?.data.title ?? tNow("errors.refEvidence.referenceSource")} → ${target?.data.title ?? tNow("errors.refEvidence.targetNode")}`;
-  if (edge.referenceState) {
-    const current = edge.referenceState === "used";
+  if (referenceState) {
+    const current = referenceState === "used";
     return {
       state: current ? ("current" as const) : ("pending" as const),
       description: `${name}${tNow("errors.refEvidence.separator")}${
         current
           ? tNow("errors.refEvidence.currentUsed")
-          : edge.referenceState === "unknown"
+          : referenceState === "unknown"
             ? tNow("errors.refEvidence.unknownInput")
-            : edge.referenceState === "unavailable"
+            : referenceState === "unavailable"
               ? tNow("errors.refEvidence.missing")
               : edge.referenceBinding === "pinned"
                 ? tNow("errors.refEvidence.pinnedDiff")

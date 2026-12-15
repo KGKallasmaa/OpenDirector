@@ -143,6 +143,18 @@ try {
   await page.unroute(bootstrap);
   await page.goto(`${base}/ai-tool/ai-canvas/${fixture.id}`);
   await page.getByText("已保存到本机", { exact: true }).waitFor();
+  const evidence = page.locator(".react-flow__edge title").first();
+  await evidence.waitFor({ state: "attached" });
+  const changeEvidence = state => page.evaluate(async ({ id, state }) => {
+    const { creationClient } = await import("/src/backend/creationClient.ts");
+    const client = creationClient(id);
+    client.referenceStates = new Map(client.snapshot.references.map(ref => [ref.id, state]));
+    client.install(client.snapshot);
+  }, { id: fixture.id, state });
+  await changeEvidence("unknown");
+  await page.locator(".react-flow__edge title").filter({ hasText: "未记录生成输入" }).first().waitFor({ state: "attached" });
+  await changeEvidence("used");
+  await page.locator(".react-flow__edge title").filter({ hasText: "当前结果已使用该参考" }).first().waitFor({ state: "attached" });
   const target = page.locator(`.react-flow__node[data-id="${fixture.target}"]`);
   const source = page.locator(`.react-flow__node[data-id="${fixture.source}"]`);
   assert.equal(await page.locator(".cw-node-reference-button").count(), 0);

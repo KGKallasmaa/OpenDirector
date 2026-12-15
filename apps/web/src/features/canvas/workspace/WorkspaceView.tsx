@@ -408,26 +408,21 @@ export function WorkspaceView({ rt, editingState, editSession }: {
       const current = () => getPendingRebase() === pendingRebase && historyRef.current.present.id === doc.id;
       if (!current()) return;
       const projection = workspaceProjection(doc.id);
-      try {
-        const latest = await projection.client.refresh();
-        const remote = await projection.read(latest);
-        const checked = await checkConflictChoices(pendingRebase, choices, remote);
-        if (!current()) return;
-        if (projection.client.snapshot !== latest) {
-          notify(t("errors.backend.saveConflict"));
-          return;
-        }
-        projection.baseline = remote;
-        projection.basis = latest;
-        setPendingRebase(checked.conflicts.length ? { projectId: doc.id, rebased: checked } : null);
-        setHistory((history) => ({ ...history, present: {
-          ...checked.merged, viewport: history.present.viewport, settings: history.present.settings,
-        } }));
-      } catch (error) {
-        if (current()) notify(errorMessage(error));
+      const latest = await projection.client.refresh();
+      const remote = await projection.read(latest);
+      const checked = await checkConflictChoices(pendingRebase, choices, remote);
+      if (!current()) return;
+      if (projection.client.snapshot !== latest) {
+        throw new Error(t("errors.backend.saveConflict"));
       }
+      projection.baseline = remote;
+      projection.basis = latest;
+      setPendingRebase(checked.conflicts.length ? { projectId: doc.id, rebased: checked } : null);
+      setHistory((history) => ({ ...history, present: {
+        ...checked.merged, viewport: history.present.viewport, settings: history.present.settings,
+      } }));
     },
-    [pendingRebase, doc.id, historyRef, notify, saveQueue, setHistory, t],
+    [pendingRebase, doc.id, historyRef, saveQueue, setHistory, t],
   );
   const origins = useMemo(() => videoOrigins(jobs), [jobs]);
   const videoContext = useMemo(() => videoSelection(

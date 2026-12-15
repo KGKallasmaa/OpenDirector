@@ -19,6 +19,7 @@ import {
   assetReference,
   type CreationOperation,
 } from "../../../apps/web/src/backend/creationClient.ts";
+import { rebaseCanvasDocument } from "../../../apps/web/src/backend/canvasRebase.ts";
 import { CreationProjection } from "../../../apps/web/src/backend/creationProjection.ts";
 import {
   DEFAULT_SETTINGS,
@@ -1141,6 +1142,23 @@ test("reference replacement and hiding preserve the intended project relationshi
     ["canvas.hide"],
   );
   assert.equal(client.snapshot.references[0]!.id, ref.id);
+  const hiddenTarget = {
+    ...basis,
+    eventCursor: 2,
+    canvasItems: basis.canvasItems.map(item => item.id === target.id ? { ...item, visible: false } : item),
+  };
+  client.install(hiddenTarget);
+  const original = await projection.read();
+  const moved = { ...original, nodes: [{ ...original.nodes[0]!, position: { x: 50, y: 60 } }] };
+  const renamed = { ...original, nodes: [{ ...original.nodes[0]!, data: { ...original.nodes[0]!.data, title: "CLI" } }] };
+  const result = rebaseCanvasDocument(original, moved, renamed);
+  projection.baseline = renamed;
+  projection.basis = hiddenTarget;
+  assert.equal(result.conflicts.length, 0);
+  assert.deepEqual((await projection.prepare(result.merged)).operations.map(op => op.type), ["canvas.move"]);
+  assert.deepEqual(result.merged.edges, original.edges);
+  const removed = rebaseCanvasDocument(original, { ...moved, edges: [] }, renamed);
+  assert.ok((await projection.prepare(removed.merged)).operations.some(op => op.type === "reference.remove"));
   // Display hiding must preserve every active business reference in the prompt.
   for (const binding of ["follow_current", "pinned", "pinned_source"] as const) {
     const reference: Reference =

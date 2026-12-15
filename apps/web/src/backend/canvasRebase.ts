@@ -1,3 +1,4 @@
+import { ancestors } from "../features/canvas/hierarchy.ts";
 import { sameCanvasEdge } from "../features/canvas/history.ts";
 import type { CanvasDocument, CanvasEdge, CanvasNode } from "../features/providers/model.ts";
 
@@ -102,12 +103,17 @@ function sameEdges(left: CanvasEdge[], right: CanvasEdge[]) {
 }
 
 function install(document: CanvasDocument, nodes: Map<string, CanvasNode>, edges: Map<string, CanvasEdge>) {
+  for (const node of nodes.values()) {
+    if (node.parentId) ancestors(node, nodes);
+  }
+  const hiddenNodes = document.hiddenNodes?.filter((node) => !nodes.has(node.id));
+  const hidden = new Set(hiddenNodes?.map(node => node.id));
+  const exists = (id: string) => nodes.has(id) || hidden.has(id);
   return {
     ...document,
     nodes: [...nodes.values()],
-    hiddenNodes: document.hiddenNodes?.filter((node) => !nodes.has(node.id)),
-    edges: [...edges.values()].filter((edge) => nodes.has(edge.target) &&
-      (nodes.has(edge.source) || document.hiddenNodes?.some((node) => node.id === edge.source))),
+    hiddenNodes,
+    edges: [...edges.values()].filter(edge => exists(edge.source) && exists(edge.target)),
   };
 }
 

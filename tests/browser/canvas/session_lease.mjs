@@ -151,6 +151,38 @@ try {
     await other.getByTestId("canvas-workspace").evaluate((element) => {
       element.dataset.handoffProbe = "same-workspace";
     });
+    await page.locator(".cw-node-title").filter({ hasText: "Synced from A" }).waitFor();
+    await page.evaluate(async (projectId) => {
+      const { workspaceProjection } = await import("/src/backend/workspace.ts");
+      const { rebaseCanvasDocument } = await import("/src/backend/canvasRebase.ts");
+      const { setPendingRebase } = await import("/src/features/canvas/workspace/canvasConflictStore.ts");
+      const remote = workspaceProjection(projectId).baseline;
+      const renamed = title => ({ ...remote, nodes: remote.nodes.map(n => ({ ...n, data: { ...n.data, title } })) });
+      setPendingRebase({ projectId, rebased: rebaseCanvasDocument(renamed("Base"), renamed("Local"), remote) });
+    }, id);
+    const dialog = page.locator("dialog.cw-conflicts[open]");
+    const choices = dialog.getByRole("radio");
+    const apply = dialog.getByRole("button");
+    const release = Promise.withResolvers();
+    const canvas = `**/creation/projects/${id}/canvas`;
+    await page.route(canvas, async route => {
+      await release.promise;
+      await route.abort();
+    }, { times: 1 });
+    await choices.first().check();
+    try {
+      await Promise.all([page.waitForRequest(canvas), apply.click()]);
+      assert.ok(await choices.first().isDisabled());
+      assert.ok(await choices.last().isDisabled());
+      assert.ok(await apply.isDisabled());
+    } finally {
+      release.resolve();
+    }
+    await dialog.getByRole("alert").waitFor();
+    assert.ok(await choices.first().isChecked());
+    await choices.last().check();
+    await apply.click();
+    await dialog.waitFor({ state: "hidden" });
     await page.locator(".cw-node-title").filter({ hasText: "Synced from A" }).dblclick();
     const title = page.locator(".cw-node-title-input");
     await title.fill("Renamed in A");

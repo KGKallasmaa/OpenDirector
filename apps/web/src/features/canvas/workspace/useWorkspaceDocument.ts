@@ -577,8 +577,15 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
               historyRef.current.transaction || historyWriteVersion.current !== historyRenderVersion ||
               current !== historyRef.current.present || client.snapshot !== snapshot ||
               projection.baseline !== baseline) return;
-            const rebased = rebaseCanvasDocument(baseline, current, next);
             invalidateScheduledAutosave();
+            let rebased;
+            try {
+              rebased = rebaseCanvasDocument(baseline, current, next);
+            } catch (error) {
+              saveError.current = errorMessage(error);
+              setSaveStatus({ state: "failed", error: saveError.current });
+              return;
+            }
             projection.baseline = next;
             projection.basis = snapshot;
             if (rebased.conflicts.length) {
