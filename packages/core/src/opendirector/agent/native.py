@@ -323,6 +323,17 @@ class _RunQueue(asyncio.Queue):
         self.space.set()
 
 
+async def _close_process(process, pump, stderr_task, pending):
+    try:
+        if process is not None:
+            await terminate(process, group=True)
+    finally:
+        readers = [task for task in (pump, stderr_task) if task is not None]
+        for task in readers:
+            task.cancel()
+        await asyncio.gather(*readers, *pending, return_exceptions=True)
+
+
 class NativeRuntime:
     def __init__(self, provider=None):
         self.transport = provider.transport if isinstance(provider, ChatCompletions) else None
@@ -582,31 +593,22 @@ class NativeRuntime:
                     await gateway.close()
                     if server:
                         server.close()
+                        for task in pending:
+                            task.cancel()
                         await server.wait_closed()
                     if model_server:
                         model.closed = True
                         model_server.close()
-                        await model_server.wait_closed()
                         for task in model.active:
                             task.cancel()
                         await asyncio.gather(*model.active, return_exceptions=True)
+                        await model_server.wait_closed()
                         model.close()
                     if runtime == 'deepseek' and pump and not pump.done():
                         pump.cancel()
                         await asyncio.gather(pump, return_exceptions=True)
-                    if process is not None:
-                        await terminate(process, group=True)
-                    if pump:
-                        pump.cancel()
-                        await asyncio.gather(pump, return_exceptions=True)
-                    if stderr_task:
-                        stderr_task.cancel()
-                        await asyncio.gather(stderr_task, return_exceptions=True)
-                    if pending:
-                        await asyncio.gather(*pending, return_exceptions=True)
                 finally:
                     try:
-                        if process is not None and process.returncode is None:
-                            await terminate(process, group=True)
+                        await _close_process(process, pump, stderr_task, pending)
                     finally:
                         await permissions.__aexit__(*sys.exc_info())

@@ -120,9 +120,9 @@ main push、手动运行和 nightly 保持完整检查；`merge_group` 已接入
 
 Main pushes, manual runs and nightly retain full checks. Merge groups use the same full gate; Python ready selection remains disabled. When heavy checks are required, Python (imports, contracts, full pytest and bundled OpenCode), frontend/build/wheel and browser jobs run in parallel with browser fail-fast disabled; one failure does not cancel other journeys.
 
-`windows-cli` 在 Windows 和 Python 3.14 上安装锁定依赖，运行 `python -m pytest tests/python/desktop/test_launcher.py -q`（限时 15 分钟）。它启动安装后的 `opendirector.exe serve`，检查首页和健康接口，并单独验证父进程管道打开时 API 能启动、管道关闭后能退出。该检查独立于桌面安装包的路径筛选。
+`windows-cli` 在 Windows 和 Python 3.14 上安装锁定依赖，运行 `python -m pytest tests/python/desktop/test_launcher.py -q`（限时 15 分钟）。它启动安装后的 `opendirector.exe serve`，检查首页和健康接口，并单独验证父进程管道打开时 API 能启动、管道关闭后能退出。同一任务还用真实子进程模拟 `taskkill` 超时、非零退出和未能终止进程，验证停止后可继续使用会话。该检查独立于桌面安装包的路径筛选。
 
-The `windows-cli` job installs locked dependencies on Windows with Python 3.14 and runs `python -m pytest tests/python/desktop/test_launcher.py -q` with a 15-minute job timeout. It launches the installed `opendirector.exe serve`, checks the home page and health endpoint, and separately verifies API readiness with the parent pipe open and shutdown on EOF. Desktop installer path filters do not affect this job.
+The `windows-cli` job installs locked dependencies on Windows with Python 3.14 and runs `python -m pytest tests/python/desktop/test_launcher.py -q` with a 15-minute job timeout. It launches the installed `opendirector.exe serve`, checks the home page and health endpoint, and separately verifies API readiness with the parent pipe open and shutdown on EOF. It also starts a real child and simulates a taskkill timeout, a nonzero exit and an ineffective success to verify that the conversation can resume. Desktop installer path filters do not affect this job.
 
 最终 `checks` 汇总保留现有必需检查名称并始终执行。只有 static 成功且提供明确的 `docs_only`、正数变更路径数、PR / merge-group 事件和跳过决定时，才接受重检查线的 skipped；汇总会报告依据。任何失败、取消、意外跳过、无效决定或缺失回执仍失败。只有调用方显式关闭静态检查时，static 自身才允许 skipped，且此时必须跑重检查。静态失败造成的依赖跳过不能通过汇总。
 

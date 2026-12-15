@@ -172,6 +172,8 @@ export const assistant = {
   "assistant.reply.empty": "本次回复未生成内容。",
   "assistant.failure.login":
     "Agent 命令行未登录或凭据被拒绝：先用该命令行登录，或在助手面板改用其他运行时。",
+  "assistant.failure.cleanup":
+    "无法确认 Agent CLI 进程树已退出，可能仍有进程在运行。请检查系统进程后再重试。",
   "assistant.failure.exit":
     "Agent 命令行在本轮结束前退出：请检查其登录与配置，原始输出见本轮轨迹。",
   "assistant.failure.output":

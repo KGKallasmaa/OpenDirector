@@ -173,6 +173,8 @@ export const assistant = {
   "assistant.reply.empty": "This reply produced no content.",
   "assistant.failure.login":
     "The Agent CLI is not signed in, or its credential was rejected. Sign in with that CLI, or choose another runtime in the Agent panel.",
+  "assistant.failure.cleanup":
+    "The Agent CLI process tree may still be running. Check system processes before retrying.",
   "assistant.failure.exit":
     "The Agent CLI exited before this turn finished. Check its sign-in and configuration; this turn keeps its output in the trace.",
   "assistant.failure.output":

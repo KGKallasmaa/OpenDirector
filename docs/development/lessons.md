@@ -209,6 +209,11 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 - **Evidence / 证据：** [PR #759](https://github.com/ThinkFlowLab/OpenDirector/pull/759) switched weights to the shared cache while `device().freeBytes` and the setup page still reported the application directory's capacity. / 权重切换到共享缓存后，设备信息和部署页仍展示应用目录的空间。
 - **Check / 检查：** Report runtime and weight capacity separately, resolve symlinks and missing directories to the actual destination filesystem, and refresh capacity with status reads. The [mounted-volume regression](../../tests/python/providers/test_local_model_space.py) checks cold deployment in both directions without downloading model payloads. / 分别展示两处容量，按实际目标文件系统处理链接和尚未创建的目录，并随状态读取刷新；挂载卷回归覆盖两种空间不足方向，不下载模型数据。
 
+## A stop acknowledgement does not prove process cleanup
+
+- **Evidence:** [PR #904](https://github.com/ThinkFlowLab/OpenDirector/pull/904#discussion_r4933392533) reproduced a stop that returned while an unbounded final wait kept the conversation busy after a failed Windows tree termination.
+- **Check:** Bound the wait after escalation too. Simulate a timeout, an error exit and a success with a live child. Test an incomplete CLI request too, since waiting for connections to close before cancelling readers can prevent process cleanup from starting. Verify the terminal stream event, persisted partial reply and cleanup error, and admission of a new turn in the same conversation.
+
 ## A process exit and ownership of its descendants are separate facts
 
 - **Trigger:** Adapting browser fixture cleanup or sampled process memory to Windows.

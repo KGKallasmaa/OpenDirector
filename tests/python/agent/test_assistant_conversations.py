@@ -796,6 +796,83 @@ def test_image_reference_reaches_runtime_with_media_metadata(assistant):
     assert contexts[-1][0]['content'].split('\nReferenced project assets: ', 1)[1].split('\n', 1)[0] == json.dumps(references, ensure_ascii=False)
 
 
+@pytest.mark.parametrize('failure', ['timeout', 'nonzero', 'still_running', 'bridge_open'])
+def test_windows_stop_bounds_failed_taskkill(assistant, monkeypatch, tmp_path, failure):
+    import os
+    import subprocess
+    import sys
+    from opendirector.agent import native, process
+
+    client, path, _ = assistant
+    started = threading.Event()
+    put = agent.RunEvents.put
+    def observe(self, event):
+        put(self, event)
+        if event.get('type') == 'delta':
+            started.set()
+
+    script = tmp_path / 'stalled.py'
+    script.write_text("""import os, socket, sys, time
+if len(sys.argv) > 1:
+    if 'OPENDIRECTOR_AGENT_PORT' in os.environ:
+        bridge = socket.create_connection(('127.0.0.1', int(os.environ['OPENDIRECTOR_AGENT_PORT'])))
+    else:
+        bridge = socket.socket(socket.AF_UNIX)
+        bridge.connect(sys.argv[1])
+    bridge.sendall(b'{')
+sys.stdin.read()
+print('{"type":"assistant","message":{"content":[{"type":"text","text":"partial"}]}}', flush=True)
+time.sleep(6)
+""", encoding='utf-8')
+    signals = []
+    original_run = subprocess.run
+    def taskkill(args, **kwargs):
+        if args[0] != 'taskkill':
+            return original_run(args, **kwargs)
+        signals.append(args)
+        if failure == 'timeout':
+            raise subprocess.TimeoutExpired(args, kwargs['timeout'])
+        if failure == 'still_running':
+            time.sleep(0.2)
+        result = subprocess.CompletedProcess(args, 1 if failure == 'nonzero' else 0)
+        if kwargs.get('check'):
+            result.check_returncode()
+        return result
+
+    def command(runtime, work, endpoint, *args, bridge_env, **kwargs):
+        argv = [sys.executable, str(script)]
+        if failure == 'bridge_open':
+            argv.append(endpoint)
+        return argv, {**os.environ, **(bridge_env or {})}
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor() as pool:
+        patch.setattr(agent.AgentRuntimes, 'stream', runtime_stream)
+        patch.setattr(agent.RunEvents, 'put', observe)
+        patch.setattr(native, 'command', command)
+        patch.setattr(process, 'WINDOWS', True)
+        patch.setattr(subprocess, 'run', taskkill)
+        cid = client.get(path).json()['conversationId']
+        turn_id = str(uuid4())
+        pending = pool.submit(client.post, path + '/turns', headers={'Accept-Language': 'en-US'},
+            json={'id': turn_id, 'runtime': 'claude', 'text': 'wait', 'conversationId': cid})
+        assert started.wait(5)
+        before = time.monotonic()
+        stop = client.post(path + f'/turns/{turn_id}/stop?conversationId={cid}')
+        assert stop.status_code == 200 and stop.json()['ok']
+        assert time.monotonic() - before < 1.5
+        if failure == 'still_running':
+            assert stop.json()['pending']
+        end = frames(pending.result(timeout=3))[-1]
+        assert end['type'] == 'end' and 'may still be running' in end['error']
+        assert [('/T' in cmd, '/F' in cmd) for cmd in signals] == [(True, False), (True, True)]
+    saved = client.get(path).json()
+    assert not saved.get('activeTurnId')
+    reply = saved['messages'][-1]
+    assert reply['status'] == 'interrupted' and reply['text'] == 'partial'
+    assert reply['errorCode'] == 'agent_cli_cleanup_failed' and reply['error'] == end['error']
+    assert frames(send(client, path, cid, 'continue'))[-1]['conversation']['messages'][-1]['status'] == 'complete'
+
+
 def test_stop_releases_project_after_saving_partial_reply(assistant, monkeypatch, tmp_path):
     client, path, _ = assistant
     started = threading.Event()

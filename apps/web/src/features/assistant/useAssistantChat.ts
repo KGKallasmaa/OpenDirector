@@ -761,7 +761,9 @@ export function useAssistantChat(
             const messages = event.conversation?.messages;
             // The reply can finish before the next draft reaches autosave.
             if (messages) setValue((previous) => ({ ...previous, messages }));
-            if (event.error) setError(displayError(event.error));
+            if (event.error && messages?.at(-1)?.errorCode !== "agent_cli_cleanup_failed") {
+              setError(displayError(event.error));
+            }
           }
         },
       );

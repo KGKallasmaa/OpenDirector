@@ -72,6 +72,7 @@ ENGLISH_BY_CODE = {
     'keyframe_time': 'Each keyframe needs its own time, earlier than the end of the video and at least 1/24 second from the others.',
     'keyframe_image': 'A keyframe must be a PNG, JPEG or WebP image within the size limit.',
     'agent_cli_login': 'The Agent CLI is not signed in, or its credential was rejected. Sign in with that CLI, or choose another runtime in the Agent panel.',
+    'agent_cli_cleanup_failed': 'The Agent CLI process tree may still be running. Check system processes before retrying.',
     'agent_cli_exit': 'The Agent CLI exited before this turn finished. Check its sign-in and configuration; this turn\'s trace keeps its output.',
     'agent_cli_output_invalid': 'The Agent CLI produced no usable output. Check its sign-in and configuration; this turn\'s trace keeps its output.',
     'higgsfield_model': 'Choose MAGI-2 with the official Higgsfield Open API address.',

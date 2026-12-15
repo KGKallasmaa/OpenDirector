@@ -878,6 +878,34 @@ try {
   assert.equal(afterStop.draft, "留给第三镜的草稿");
   assert.deepEqual(afterStop.messages.map((message) => message.status), ["complete", "complete", "complete", "stopped"]);
 
+  await create.click();
+  await until(editorText, (text) => text === "", "Open a chat for the cleanup failure");
+  await editor.fill("测试停止后的进程清理");
+  await send.click();
+  await panel.getByText("已收到创作要求。", { exact: true }).waitFor();
+  await panel.getByRole("button", { name: "停止回复", exact: true }).click();
+  const warning = panel.getByText(/无法确认 Agent CLI 进程树已退出/);
+  await warning.waitFor();
+  const interrupted = await api(path);
+  assert.equal(interrupted.messages.at(-1).errorCode, "agent_cli_cleanup_failed");
+  assert.equal(interrupted.messages.at(-1).status, "interrupted");
+  await page.reload();
+  await page.getByText("已保存到本机", { exact: true }).waitFor();
+  await show();
+  await warning.waitFor();
+  await panel.getByText("已收到创作要求。", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "EN", exact: true }).click();
+  await page.getByText(/The Agent CLI process tree may still be running/).waitFor();
+  await page.getByRole("button", { name: "中文", exact: true }).click();
+  await warning.waitFor();
+  await api("/creation-test-assistant-gate", { open: true });
+  await editor.fill("继续整理下一镜");
+  await send.click();
+  await panel.getByText("已收到创作要求。这是隔离测试回复。", { exact: true }).waitFor();
+  const resumed = await until(() => api(path),
+    (chat) => !chat.activeTurnId && chat.messages.at(-1)?.status === "complete", "Complete another turn after cleanup failure");
+  assert.equal(resumed.conversationId, interrupted.conversationId);
+
   assert.deepEqual(errors, []);
   console.log(
     "Assistant sessions: create, switch, rename, delete, reopen, drafts, attachments, model context, streaming guard, retry, undo isolation, narrow layout and screenplay review passed.",

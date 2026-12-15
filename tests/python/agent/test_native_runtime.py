@@ -470,7 +470,7 @@ def real_opencode_worker(tmp_path, monkeypatch, request):
                         process.kill()
                 except ProcessLookupError:
                     pass
-                except OSError as error:
+                except (OSError, subprocess.SubprocessError) as error:
                     print(f'Could not stop CLI process {process.pid}: {error}', file=sys.stderr, flush=True)
         for process, loop in pending:
             if not loop.is_running():

@@ -6,7 +6,14 @@ import signal
 import subprocess
 import sys
 
+from opendirector.domain.projects import ProjectError
+
 WINDOWS = sys.platform == 'win32'
+
+
+class ProcessCleanupError(ProjectError):
+    def __init__(self):
+        super().__init__('无法确认 Agent CLI 进程树已退出，可能仍有进程在运行。请检查系统进程后再重试。', 503, code='agent_cli_cleanup_failed')
 
 
 def _signal_tree(process: asyncio.subprocess.Process, *, force: bool) -> None:
@@ -19,8 +26,7 @@ def _signal_tree(process: asyncio.subprocess.Process, *, force: bool) -> None:
         command = ['taskkill', '/PID', str(process.pid), '/T']
         if force:
             command.append('/F')
-        with suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(command, capture_output=True, check=False, timeout=0.25)
+        subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=0.25)
         return
     os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
 
@@ -28,17 +34,24 @@ def _signal_tree(process: asyncio.subprocess.Process, *, force: bool) -> None:
 async def terminate(process: asyncio.subprocess.Process, *, group: bool = False) -> None:
     if process.returncode is not None:
         return
-    with suppress(ProcessLookupError):
-        if group:
-            await asyncio.to_thread(_signal_tree, process, force=False)
-        else:
-            process.terminate()
-    try:
-        await asyncio.wait_for(process.wait(), 0.35)
-    except TimeoutError:
-        with suppress(ProcessLookupError):
-            if group:
-                await asyncio.to_thread(_signal_tree, process, force=True)
-            else:
-                process.kill()
-        await process.wait()
+    for force in (False, True):
+        try:
+            with suppress(ProcessLookupError):
+                if group:
+                    await asyncio.to_thread(_signal_tree, process, force=force)
+                elif force:
+                    process.kill()
+                else:
+                    process.terminate()
+            await asyncio.wait_for(process.wait(), 0.35)
+            return
+        except (OSError, subprocess.SubprocessError) as failure:
+            if not force:
+                if process.returncode is not None and (WINDOWS or not group):
+                    return
+                continue
+            if WINDOWS and group and process.returncode is None:
+                with suppress(OSError):
+                    process.kill()
+                    await asyncio.wait_for(process.wait(), 0.25)
+            raise ProcessCleanupError() from failure

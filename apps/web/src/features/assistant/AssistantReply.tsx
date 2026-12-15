@@ -178,7 +178,7 @@ export const AssistantReply = memo(function AssistantReply({
         </div>
       )}
       {timing && <small className="cw-assistant-message-status cw-assistant-turn-timing">{timing}</small>}
-      {!message.text &&
+      {(!message.text || message.errorCode === "agent_cli_cleanup_failed") &&
         (!message.tools?.length || !!message.error) &&
         message.status !== "streaming" && (
           <p className={message.error ? "cw-chat-progress is-failed" : "cw-chat-progress"}>
