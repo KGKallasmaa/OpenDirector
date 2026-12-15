@@ -376,13 +376,14 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             if journal.stem == str(exclude_project_id):
                 continue
             try:
-                record = read_json(child(self.intents, journal.name))['record']
-                if record['command']['type'] in {'project.create', 'project.rename'} and record['receipt']['status'] == 'applied':
-                    names.add(project_name(record['snapshot']['project']['name']).casefold())
-            except FileNotFoundError:
+                raw = read_json(child(self.intents, journal.name))
+                if raw['record']['command']['type'] not in {'project.create', 'project.rename'}:
+                    continue
+                record = CommitIntent.model_validate(raw).record
+                if str(record.command.projectId) == journal.stem and record.receipt.status == 'applied':
+                    names.add(record.snapshot.project.name.casefold())
+            except (FileNotFoundError, KeyError, ValueError, TypeError, ProjectError):
                 continue
-            except (KeyError, ValueError, TypeError) as error:
-                raise ProjectError('工程提交需要恢复；请检查磁盘及工程文件后重试。', 409, code='storage_unavailable') from error
         return names
 
     def _check_name_conflict(self, name, scan, *, exclude_project_id=None):

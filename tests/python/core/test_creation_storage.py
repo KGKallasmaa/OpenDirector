@@ -452,6 +452,29 @@ def test_corrupt_journal_is_retained_without_exposing_a_partial_snapshot(project
     assert project_dir(projects, created.projectId).is_dir()
 
 
+@pytest.mark.parametrize('damage', ['{broken', '{"record": {}}', 'wrong_project'])
+def test_bad_journal_does_not_block_another_projects_recovery(projects, damage):
+    broken = create(projects, 'Broken')
+    healthy = create(projects, 'Healthy')
+    pending = rename(healthy, 'Recovered')
+    fail_at(projects, 'journaled')
+    with pytest.raises(OSError, match='injected crash'):
+        projects.execute(pending)
+    if damage == 'wrong_project':
+        damage = projects._journal(healthy.projectId).read_text()
+    journal = projects._journal(broken.projectId)
+    journal.write_text(damage)
+
+    restored = restarted(projects)
+    assert_committed(restored, pending, name='Recovered', cursor=2)
+    assert [item['id'] for item in restored.list_projects()['unreadable']] == [str(broken.projectId)]
+    other = create(restored, 'Other')
+    assert restored.execute(rename(other, 'Another')).status == 'applied'
+    with pytest.raises(ProjectError):
+        restored.snapshot(broken.projectId)
+    assert journal.read_text() == damage
+
+
 def test_destination_appearing_during_recovery_is_never_overwritten(projects):
     command = request(uuid4(), name='New')
     fail_at(projects, 'bundle_written')
