@@ -26,20 +26,21 @@ def project(tmp_path):
     return store, pid, session
 
 
-def _capabilities():
+@pytest.fixture(scope="module")
+def capabilities_by_type():
     result = CliRunner().invoke(cli.app, ['capabilities', '--compact'])
     assert result.exit_code == 0, result.output
     return {entry['type']: entry for entry in json.loads(result.output)['commands'] if entry.get('type')}
 
 
 @pytest.mark.parametrize('kind', sorted(COMMANDS))
-def test_help_example_capabilities_and_parser_agree(kind):
+def test_help_example_capabilities_and_parser_agree(kind, capabilities_by_type):
     project_id = uuid4()
     example = command_help(COMMANDS[kind].model_json_schema(), '', project_id)['example']
     command = parse_command({**example, 'commandId': str(uuid4()), 'projectId': str(project_id)})
     stated = [(version['objectType'], version['id']) for version in example.get('expectedVersions', [])]
     assert stated == [(kind_, str(identity)) for kind_, identity in dict.fromkeys(command.required_versions())]
-    entry = _capabilities()[kind]
+    entry = capabilities_by_type[kind]
     assert entry.get('expectedVersions', []) == [object_type for object_type, _ in stated]
     if 'branches' not in entry:
         assert set(entry['required']) <= set(example['payload'])

@@ -13,6 +13,7 @@ import {
   parseVideoSeconds,
   videoOutputDrafts,
 } from "../../../apps/web/src/backend/videoCapabilities.ts";
+import { createNode } from "../../../apps/web/src/features/providers/model.ts";
 import { generationDefaults } from "../../../apps/web/src/features/canvas/generationCatalog.ts";
 
 const caps: VideoCapabilities = {
@@ -129,4 +130,29 @@ test("declared durations outside H3 range are available for other adapters", () 
     backendBlocker({ ...settings, durationSeconds: 30 }, [], [extended]),
     null,
   );
+});
+
+test("RunningHub accepts a last frame alone with no prompt and keeps text generation explicit", () => {
+  const model: ModelConfig = {
+    ...config, protocol: "runninghub", modelId: "kling-v4.5-preview",
+    inputRules: {
+      ...config.inputRules, profile: "runninghub", maxImages: 2,
+      frameRoles: ["first_frame", "last_frame"], outputResolutions: ["480P", "1080P"],
+      videoCapabilities: {
+        ...caps, defaultResolution: "1080P", defaultDuration: 5,
+        outputs: [{ resolution: "480P", durations: [3, 5, 45] }, { resolution: "1080P", durations: [3, 5, 45] }],
+      },
+    },
+  };
+  const frame = createNode("image", undefined, { src: "data:image/png;base64,AA==", assetState: "ready" });
+  const video = serviceVideoSettings({ ...settings, prompt: "", durationSeconds: 45 }, model, [], true);
+  assert.equal(video.videoMode, "first-last");
+  assert.equal(video.resolution, "1080P");
+  assert.notEqual(backendBlocker(video, [], [model]), null);
+  assert.equal(backendBlocker({ ...video, prompt: "Dawn" }, [], [model]), null);
+  assert.notEqual(backendBlocker({ ...video, prompt: "Dawn" }, [frame], [model]), null);
+  const last = { ...video, lastFrameNodeId: frame.id };
+  assert.equal(backendBlocker(last, [frame], [model]), null);
+  assert.notEqual(backendBlocker({ ...last, durationSeconds: 46 }, [frame], [model]), null);
+  assert.notEqual(backendBlocker({ ...last, resolution: "720P" }, [frame], [model]), null);
 });

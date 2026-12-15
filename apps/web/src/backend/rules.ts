@@ -79,7 +79,7 @@ export interface InputRules {
 }
 
 export interface ModelConfig {
-  localDeployment?: { id: string; state: import("./localModels.ts").DeploymentState; operation: "image" | "tts" | "asr" } | null;
+  localDeployment?: { id: string; state: import("./localModels.ts").DeploymentState; operation: "image" | "tts" | "asr" | "music" } | null;
   capabilityAutoCheck?: boolean | null;
   availability?: ModelAvailability | null;
   storageReady?: boolean;
@@ -97,6 +97,7 @@ export interface ModelConfig {
     | "minimax_video_v2"
     | "happywan_video"
     | "kling_video"
+    | "runninghub"
     | "bigmodel_video"
     | "vllm_omni"
     | "vllm_omni_segmentation"
@@ -110,7 +111,7 @@ export interface ModelConfig {
   authMode: "none" | "bearer" | null;
   proxyMode?: "system" | "direct";
   inputRules: InputRules;
-  localCapabilities?: ("t2v" | "i2v" | "flf2v" | "r2v")[] | null;
+  localCapabilities?: ("t2i" | "accelerated" | "int8" | "int8-lowvram" | "t2v" | "i2v" | "flf2v" | "r2v")[] | null;
   localRuntimeRunning?: boolean | null;
   inputModalities?: ("text" | "image" | "video" | "audio")[] | null;
   videoAdapter?: VideoAdapter;
@@ -715,6 +716,11 @@ export function backendBlocker(
   if (dubbing && !settings.targetLanguage)
     return tNow("generation.issue.audioTaskTarget");
   const references = backendReferences(settings, [...incoming, ...pinned], config);
+  if (
+    config.protocol === "runninghub" &&
+    !settings.firstFrameNodeId && !settings.lastFrameNodeId &&
+    incoming.some((node) => node.data.kind === "image")
+  ) return tNow("generation.runninghub.chooseFrame");
   const connectedVideo = references.some(
     (ref) => ref.node.data.kind === "video",
   );

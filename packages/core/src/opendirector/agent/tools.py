@@ -1,12 +1,14 @@
 """Business commands shared by every agent runtime."""
 import asyncio
+from contextlib import contextmanager
 import difflib
 import errno
 from hashlib import sha256
 import os
 import shutil
+import stat
 from pathlib import Path
-from typing import get_args
+from typing import Literal, get_args
 from uuid import UUID, uuid5
 
 from pydantic import JsonValue, TypeAdapter, ValidationError
@@ -18,12 +20,16 @@ from opendirector.domain.creation.base import agent_command_id
 from opendirector.application.creation.creation_artifacts import publish_artifact
 from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.application.timeline.creation_timeline_packages import CreationTimelinePackages
+from opendirector.application.providers.model_availability import AvailabilityRefreshInputError, ModelAvailability
+from opendirector.application.media_tools.tool_video_compression import compression_preset
 from opendirector.domain.creation.timeline_packages import TimelinePackageExportFile, TimelinePackageImportFile
 from opendirector.application.creation.creation_canvas import CreationCanvas
-from opendirector.application.prompt_optimization import AssistantModel, PromptOptimization, PromptOptimizationInput
+from opendirector.application.prompt_optimization import (
+    AssistantModel, PromptOptimization, PromptOptimizationInput, PromptOptimizationInputError,
+)
 from opendirector.integrations.chat_completions import ChatCompletions
-from opendirector.application.library.voice_library import VoiceLibrary
-from opendirector.domain.creation.assets import AssetDownloadFile, AssetProvenance
+from opendirector.application.library.voice_library import VoiceInputError, VoiceLibrary
+from opendirector.domain.creation.assets import AssetDownloadFile, AssetInputError, AssetProvenance
 from opendirector.domain.creation.base import ObjectVersion
 from opendirector.domain.creation.commands import Query, COMMAND_MODELS, parse_command
 from opendirector.domain.creation.models import ModelSnapshot
@@ -32,12 +38,14 @@ from opendirector.domain.providers.local_models import local_error
 from opendirector.domain.voices import VOICE_CREATE_TEXT_LIMITS
 from opendirector.infrastructure.creation_projects import directory
 from opendirector.infrastructure.local_projects import child
-from opendirector.infrastructure.execution_files import execution_file, validate_execution_subdir
+from opendirector.infrastructure.execution_files import ExecutionFileInputError, execution_file, validate_execution_subdir
 
 from opendirector.installation import SOURCE_ROOT, BUNDLED
 
 ROOT = SOURCE_ROOT or BUNDLED
 
+TOOL_UUID = TypeAdapter(UUID)
+TASK_ACTION = TypeAdapter(Literal['get', 'cancel', 'publish'])
 QUERY_MODELS = get_args(get_args(Query)[0])
 #: The legal `type` values, read from the union itself. A new query type cannot
 #: leave the tool description or the error guidance behind.
@@ -65,7 +73,9 @@ def query_guidance(failure):
 
 def parse_query(project_id: UUID, turn_id: UUID, call_id: str, arguments: dict[str, JsonValue]):
     if {'projectId', 'queryId'} & arguments.keys():
-        raise ProjectError('查询身份与工程范围由宿主提供。')
+        err = ProjectError('查询身份与工程范围由宿主提供。')
+        err._invalid_tool_input = True
+        raise err
     try:
         return TypeAdapter(Query).validate_python({
             **arguments,
@@ -73,7 +83,9 @@ def parse_query(project_id: UUID, turn_id: UUID, call_id: str, arguments: dict[s
             'queryId': uuid5(turn_id, call_id),
         })
     except ValidationError as failure:
-        raise ProjectError(query_guidance(failure)) from None
+        err = ProjectError(query_guidance(failure))
+        err._invalid_tool_input = True
+        raise err from None
 CLI_DISCOVERY_RULE = (
     'Run opendirector capabilities once, and inspect a command with opendirector COMMAND --help-field payload '
     'only when one field\'s shape is unclear. Do not run --help for each command.'
@@ -208,7 +220,7 @@ def tools() -> list[dict]:
         'Inspect, request cancellation, or publish a successful transcript and any available segments to the canvas. '
         'Reuse the original task ID.',
         {'type': 'object', 'properties': {'taskId': {'type': 'string', 'format': 'uuid'},
-         'action': {'type': 'string', 'enum': ['get', 'cancel', 'publish']}},
+         'action': TASK_ACTION.json_schema()},
          'required': ['taskId', 'action'], 'additionalProperties': False}))
     result.append(tool_schema('video_compress',
         'Start local MP4 compression without overwriting the source. Returns a durable task; inspect with compression_task and publish explicitly after success.',
@@ -219,7 +231,7 @@ def tools() -> list[dict]:
     result.append(tool_schema('compression_task',
         'Inspect, request cancellation, or publish a successful compression result as a new canvas node. Reuse the original task ID.',
         {'type': 'object', 'properties': {'taskId': {'type': 'string', 'format': 'uuid'},
-         'action': {'type': 'string', 'enum': ['get', 'cancel', 'publish']}},
+         'action': TASK_ACTION.json_schema()},
          'required': ['taskId', 'action'], 'additionalProperties': False}))
     result.append(tool_schema('video_matting',
         'Start video matting or produce a black and white tracked mask. Uses the same video-matting submission validation as the UI; the source remains unchanged. '
@@ -232,7 +244,7 @@ def tools() -> list[dict]:
     result.append(tool_schema('matting_task',
         'Inspect, request cancellation, or publish a successful matting result as a new canvas node. Reuse the original task ID.',
         {'type': 'object', 'properties': {'taskId': {'type': 'string', 'format': 'uuid'},
-         'action': {'type': 'string', 'enum': ['get', 'cancel', 'publish']}},
+         'action': TASK_ACTION.json_schema()},
          'required': ['taskId', 'action'], 'additionalProperties': False}))
     result.append(tool_schema('video_depth_capture',
         'Start a grayscale depth video through the same model and media validation as the UI. The source remains unchanged. '
@@ -244,7 +256,7 @@ def tools() -> list[dict]:
     result.append(tool_schema('depth_capture_task',
         'Inspect, request cancellation, or publish a successful depth video as a new canvas node. Reuse the original task ID.',
         {'type': 'object', 'properties': {'taskId': {'type': 'string', 'format': 'uuid'},
-         'action': {'type': 'string', 'enum': ['get', 'cancel', 'publish']}},
+         'action': TASK_ACTION.json_schema()},
          'required': ['taskId', 'action'], 'additionalProperties': False}))
     result.append(tool_schema('video_mask_composite',
         'Locally apply a black and white mask to a content video, preserving content only in white regions. '
@@ -256,7 +268,7 @@ def tools() -> list[dict]:
     result.append(tool_schema('mask_composite_task',
         'Inspect, request cancellation, or publish a successful mask composite as a new canvas node. Reuse the original task ID.',
         {'type': 'object', 'properties': {'taskId': {'type': 'string', 'format': 'uuid'},
-         'action': {'type': 'string', 'enum': ['get', 'cancel', 'publish']}},
+         'action': TASK_ACTION.json_schema()},
          'required': ['taskId', 'action'], 'additionalProperties': False}))
     result.append(tool_schema('video_structure_reference',
         'Start a structure reference of a video (gray relief scene and one solid color per tracked subject) or a subject-depth video '
@@ -271,7 +283,7 @@ def tools() -> list[dict]:
     result.append(tool_schema('structure_reference_task',
         'Inspect, request cancellation, or publish a successful structure reference as a new canvas node. Reuse the original task ID.',
         {'type': 'object', 'properties': {'taskId': {'type': 'string', 'format': 'uuid'},
-         'action': {'type': 'string', 'enum': ['get', 'cancel', 'publish']}},
+         'action': TASK_ACTION.json_schema()},
          'required': ['taskId', 'action'], 'additionalProperties': False}))
     result.append(tool_schema('video_blockout',
         'Start a 3D blockout of a video (gray scene and one colored body model per person, rendered from the source camera, '
@@ -284,7 +296,7 @@ def tools() -> list[dict]:
         'Inspect, request cancellation, or publish a successful video blockout (its video and layout file) as new canvas nodes. '
         'Reuse the original task ID.',
         {'type': 'object', 'properties': {'taskId': {'type': 'string', 'format': 'uuid'},
-         'action': {'type': 'string', 'enum': ['get', 'cancel', 'publish']}},
+         'action': TASK_ACTION.json_schema()},
          'required': ['taskId', 'action'], 'additionalProperties': False}))
     result.append(tool_schema('prompt_optimize',
         'Rewrite an image or video draft with its saved references and the configured text model. '
@@ -346,7 +358,7 @@ def tools() -> list[dict]:
           'pageSize': {'type': 'integer', 'minimum': 1, 'maximum': 150, 'description': 'MOSS voices per page. Omit to read the full library.'},
           'after': {'type': 'string', 'minLength': 1, 'maxLength': 2048, 'description': 'Opaque nextCursor from the previous page. Supply pageSize and connectionId.'},
           'connectionId': {'type': 'string', 'minLength': 1, 'maxLength': 200, 'description': 'Connection identity from the previous page.'}}, ['modelConfigId']),
-        ('voice_create', 'Register an authorized local recording as a reusable provider voice. For vLLM-Omni, supply the consent recording ID. Check voice_list for adapter requirements.',
+        ('voice_create', 'Register an authorized local recording as a reusable provider voice. Check voice_list. For vLLM-Omni, supply the consent recording ID unless autoRecordingId is true, in which case omission generates a local tracking ID.',
          {'modelConfigId': {'type': 'string', 'format': 'uuid'}, 'connectionId': {'type': 'string'},
           'path': {'type': 'string'}, 'name': {'type': 'string'}, 'consent': {'type': 'string', 'minLength': 1, 'description': 'Consent recording ID for vLLM-Omni.'},
           **{field: {'type': 'string', 'maxLength': limit} for field, (limit, _) in VOICE_CREATE_TEXT_LIMITS.items()}},
@@ -374,6 +386,33 @@ TASK_TOOLS = {'transcription_task': ('audio-transcribe', 'Select a transcription
               'blockout_task': ('video-blockout', 'Select a video blockout task.')}
 
 
+def _model_config_id(arguments: dict) -> str:
+    try:
+        return str(TOOL_UUID.validate_python(arguments['modelConfigId']))
+    except (KeyError, ValidationError) as err:
+        err._invalid_tool_input = True
+        raise
+
+
+def _motion_operation_id(turn_id: UUID, call_id: str, arguments: dict) -> UUID:
+    if 'operationId' in arguments:
+        return TOOL_UUID.validate_python(arguments['operationId'])
+    return agent_command_id(turn_id, call_id)
+
+
+@contextmanager
+def _execution_file_input():
+    try:
+        yield
+    except ExecutionFileInputError as err:
+        err._invalid_tool_input = True
+        raise
+    except FileNotFoundError as err:
+        if getattr(err, 'missing_execution_path', False):
+            err._invalid_tool_input = True
+        raise
+
+
 class AgentTools:
     def __init__(self, projects, generation, configs, chat_provider=None):
         self.prompt_optimization = PromptOptimization(projects, configs, chat_provider or ChatCompletions(),
@@ -397,60 +436,96 @@ class AgentTools:
                       motion_inspect_session=None) -> JsonValue:
         if name in {'audio_transcribe', 'video_compress', 'video_matting', 'video_depth_capture', 'video_mask_composite',
                     'video_structure_reference', 'video_blockout', *TASK_TOOLS}:
-            service = self.generation.tool_tasks
-            task_id = str(UUID(arguments['taskId']))
-            pid = str(project_id)
-            if name == 'audio_transcribe':
-                selected = {'audio.transcribe': str(UUID(arguments['modelConfigId']))} if arguments.get('modelConfigId') else {}
-                return await service.submit(pid, dict(id=task_id, tool='audio-transcribe',
-                    sourceAssetIds=[str(UUID(arguments['sourceAssetId']))], parameters={}, modelConfigIds=selected), session)
+            try:
+                task_id = str(TOOL_UUID.validate_python(arguments['taskId']))
+                if name == 'audio_transcribe':
+                    selected = (
+                        {'audio.transcribe': str(TOOL_UUID.validate_python(arguments['modelConfigId']))}
+                        if 'modelConfigId' in arguments else {}
+                    )
+                    request = dict(id=task_id, tool='audio-transcribe',
+                        sourceAssetIds=[str(TOOL_UUID.validate_python(arguments['sourceAssetId']))],
+                        parameters={}, modelConfigIds=selected)
+                elif name == 'video_compress':
+                    request = dict(id=task_id, tool='video-compress',
+                        sourceAssetIds=[str(TOOL_UUID.validate_python(arguments['sourceAssetId']))],
+                        parameters={'preset': arguments['preset']})
+                elif name == 'video_matting':
+                    request = dict(id=task_id, tool='video-matting',
+                        sourceAssetIds=[str(TOOL_UUID.validate_python(arguments['sourceAssetId']))],
+                        parameters={'background': arguments.get('background', 'black'),
+                                    'prompt': arguments.get('prompt', '')})
+                elif name == 'video_depth_capture':
+                    request = dict(id=task_id, tool='video-depth-capture',
+                        sourceAssetIds=[str(TOOL_UUID.validate_python(arguments['sourceAssetId']))],
+                        parameters={'resolution': arguments.get('resolution', '480P')})
+                elif name == 'video_mask_composite':
+                    sources = TypeAdapter(tuple[UUID, UUID]).validate_python(arguments['sourceAssetIds'])
+                    request = dict(id=task_id, tool='video-mask-composite',
+                        sourceAssetIds=[str(source_id) for source_id in sources],
+                        parameters={'stretch': arguments.get('stretch', False)})
+                elif name == 'video_structure_reference':
+                    request = dict(id=task_id, tool='video-structure-reference',
+                        sourceAssetIds=[str(TOOL_UUID.validate_python(arguments['sourceAssetId']))],
+                        parameters={'resolution': arguments['resolution'], 'prompt': arguments.get('subjects', ''),
+                                    'output': arguments.get('output', 'structure')})
+                elif name == 'video_blockout':
+                    request = dict(id=task_id, tool='video-blockout',
+                        sourceAssetIds=[str(TOOL_UUID.validate_python(arguments['sourceAssetId']))], parameters={})
+                else:
+                    action = TASK_ACTION.validate_python(arguments['action'])
+            except (KeyError, ValueError) as err:
+                err._invalid_tool_input = True
+                raise
             if name == 'video_compress':
-                return await service.submit(pid, dict(id=task_id, tool='video-compress',
-                    sourceAssetIds=[str(UUID(arguments['sourceAssetId']))],
-                    parameters={'preset': arguments['preset']}), session)
-            if name == 'video_matting':
-                return await service.submit(pid, dict(id=task_id, tool='video-matting',
-                    sourceAssetIds=[str(UUID(arguments['sourceAssetId']))],
-                    parameters={'background': arguments.get('background', 'black'),
-                                'prompt': arguments.get('prompt', '')}), session)
-            if name == 'video_depth_capture':
-                return await service.submit(pid, dict(id=task_id, tool='video-depth-capture',
-                    sourceAssetIds=[str(UUID(arguments['sourceAssetId']))],
-                    parameters={'resolution': arguments.get('resolution', '480P')}), session)
-            if name == 'video_mask_composite':
-                return await service.submit(pid, dict(id=task_id, tool='video-mask-composite',
-                    sourceAssetIds=[str(UUID(source_id)) for source_id in arguments['sourceAssetIds']],
-                    parameters={'stretch': arguments.get('stretch', False)}), session)
-            if name == 'video_structure_reference':
-                return await service.submit(pid, dict(id=task_id, tool='video-structure-reference',
-                    sourceAssetIds=[str(UUID(arguments['sourceAssetId']))],
-                    parameters={'resolution': arguments['resolution'], 'prompt': arguments.get('subjects', ''),
-                                'output': arguments.get('output', 'structure')}), session)
-            if name == 'video_blockout':
-                return await service.submit(pid, dict(id=task_id, tool='video-blockout',
-                    sourceAssetIds=[str(UUID(arguments['sourceAssetId']))], parameters={}), session)
+                try:
+                    compression_preset(request['parameters'])
+                except ProjectError as err:
+                    err._invalid_tool_input = True
+                    raise
+            pid = str(project_id)
+            service = self.generation.tool_tasks
+            if name not in TASK_TOOLS:
+                return await service.submit(pid, request, session)
             tool, refusal = TASK_TOOLS[name]
             task = await asyncio.to_thread(service.get, pid, task_id)
             if task['tool'] != tool:
                 raise ProjectError(refusal, 422, code='invalid_input')
-            if arguments['action'] == 'cancel':
+            if action == 'cancel':
                 return await service.cancel(pid, task_id, session, wait=False)
-            if arguments['action'] == 'publish':
+            if action == 'publish':
                 return await asyncio.to_thread(service.placement, pid, task_id, 'placed', session, policy='explicit')
             return task
         if name == 'prompt_optimize':
-            item_id = UUID(arguments['itemId'])
-            value = PromptOptimizationInput.model_validate({k: v for k, v in arguments.items() if k != 'itemId'})
+            try:
+                item_id = UUID(TypeAdapter(str).validate_python(arguments['itemId'], strict=True))
+                value = PromptOptimizationInput.model_validate({k: v for k, v in arguments.items() if k != 'itemId'})
+            except ValueError as err:
+                err._invalid_tool_input = True
+                raise
             selection = AssistantModel(runtime=native_runtime or 'default', modelId=(config or {}).get('id'),
                 runtimeModel=runtime_model, thinking=thinking) if native_runtime or config else None
-            return await self.prompt_optimization.rewrite(project_id, item_id, value.prompt,
-                value.inlineReferences, value.preferredModelId, selection)
+            try:
+                return await self.prompt_optimization.rewrite(project_id, item_id, value.prompt,
+                    value.inlineReferences, value.preferredModelId, selection)
+            except PromptOptimizationInputError as err:
+                err._invalid_tool_input = True
+                raise
         if name == 'asset_download':
             if execution_directory is None:
                 raise ProjectError('素材下载需要当前轮次的执行目录。', 403, code='asset_download_workdir_required')
-            request = AssetDownloadFile.model_validate(arguments)
-            return await asyncio.to_thread(self.assets.download_execution_file, project_id, request,
-                                           execution_directory=execution_directory)
+            try:
+                request = AssetDownloadFile.model_validate(arguments)
+            except ValidationError as err:
+                err._invalid_tool_input = True
+                raise
+            with _execution_file_input():
+                try:
+                    return await asyncio.to_thread(self.assets.download_execution_file, project_id, request,
+                                                   execution_directory=execution_directory)
+                except AssetInputError as err:
+                    err._invalid_tool_input = True
+                    raise
         if name in {'motion_skills', 'motion_skill_read', 'motion_scene', 'motion_edit', 'motion_inspect', 'motion_render'}:
             import json as _json
             import time as _time
@@ -460,11 +535,14 @@ class AgentTools:
             )
             from opendirector.application.motion.motion_composition import (
                 MotionEditInput,
+                MotionEditInputError,
                 edit_motion_document,
                 inspect_motion_document_scene,
                 write_motion_inspect_sheets,
             )
-            from opendirector.application.motion.motion_skills import get_motion_skill_or_raise, motion_skills_catalog
+            from opendirector.application.motion.motion_skills import (
+                MotionSkillInputError, get_motion_skill_or_raise, motion_skills_catalog,
+            )
             from opendirector.application.motion.motion_web_render import inspect_web_motion_frames, motion_web_render_manager
 
             def _resolve_work_dir() -> Path:
@@ -473,69 +551,116 @@ class AgentTools:
                 return work_dir
 
             def _read_exec_text(work_dir: Path, raw_path: str, *, max_bytes: int = 524288, allow_empty: bool = False) -> str:
-                with execution_file(work_dir, raw_path, create=False, allow_empty=allow_empty) as stream:
-                    raw = stream.read(max_bytes + 1)
+                with _execution_file_input():
+                    with execution_file(work_dir, raw_path, create=False, allow_empty=allow_empty) as stream:
+                        raw = stream.read(max_bytes + 1)
                 if len(raw) > max_bytes:
-                    raise ProjectError('执行文件超过大小上限。', 413, code='invalid_input')
-                return raw.decode('utf-8-sig')
+                    err = ProjectError('执行文件超过大小上限。', 413, code='invalid_input')
+                    err._invalid_tool_input = True
+                    raise err
+                try:
+                    return raw.decode('utf-8-sig')
+                except UnicodeDecodeError as err:
+                    err._invalid_tool_input = True
+                    raise
 
             if name == 'motion_skills':
                 return motion_skills_catalog()
             if name == 'motion_skill_read':
-                return await asyncio.to_thread(
-                    get_motion_skill_or_raise,
-                    str(arguments['name']),
-                    str(arguments['file']) if arguments.get('file') is not None else None,
-                )
+                try:
+                    return await asyncio.to_thread(
+                        get_motion_skill_or_raise,
+                        str(arguments['name']),
+                        str(arguments['file']) if arguments.get('file') is not None else None,
+                    )
+                except MotionSkillInputError as err:
+                    err._invalid_tool_input = True
+                    raise
             if name == 'motion_scene':
-                editor_id = UUID(str(arguments['editorId']))
-                rev_arg = int(arguments['revision']) if arguments.get('revision') is not None else None
-                obj_query = TypeAdapter(Query).validate_python(
-                    {
-                        'type': 'object.get',
-                        'projectId': project_id,
-                        'queryId': uuid5(turn_id, call_id),
-                        'objectId': editor_id,
-                        **({'revision': rev_arg} if rev_arg is not None else {}),
-                    }
-                )
+                try:
+                    editor_id = TOOL_UUID.validate_python(arguments['editorId'])
+                    obj_query = TypeAdapter(Query).validate_python(
+                        {
+                            'type': 'object.get',
+                            'projectId': project_id,
+                            'queryId': uuid5(turn_id, call_id),
+                            'objectId': editor_id,
+                            'revision': arguments.get('revision'),
+                        }
+                    )
+                    script_offset = TypeAdapter(int).validate_python(arguments.get('scriptOffset', 0), strict=True)
+                    script_limit = TypeAdapter(int).validate_python(arguments.get('scriptLimit', 65536), strict=True)
+                    sections = TypeAdapter(list[str] | None).validate_python(arguments.get('sections'), strict=True)
+                except (KeyError, ValueError) as err:
+                    err._invalid_tool_input = True
+                    raise
                 doc_dict = await CreationCanvas(self.projects).query(obj_query)
                 return inspect_motion_document_scene(
                     doc_dict,
                     include_source=bool(arguments.get('includeSource', False)),
                     clip_id=str(arguments['clipId']) if arguments.get('clipId') is not None else None,
-                    sections=list(arguments['sections']) if arguments.get('sections') is not None else None,
-                    script_offset=int(arguments.get('scriptOffset') or 0),
-                    script_limit=int(arguments.get('scriptLimit') or 65536),
+                    sections=sections,
+                    script_offset=script_offset,
+                    script_limit=script_limit,
                 )
             if name == 'motion_edit':
-                raw_op = arguments.get('operationId')
-                command_id = UUID(str(raw_op)) if raw_op else agent_command_id(turn_id, call_id)
                 params = dict(arguments)
-                needs_work = any(params.get(k) is not None for k in ('htmlPath', 'cssPath', 'scriptPath', 'patchesPath'))
-                if needs_work:
+                try:
+                    command_id = _motion_operation_id(turn_id, call_id, arguments)
+                    paths = TypeAdapter(dict[str, str | None]).validate_python(
+                        {field: params.pop(f'{field}Path', None) for field in ('html', 'css', 'script', 'patches')},
+                        strict=True,
+                    )
+                except (KeyError, ValueError) as err:
+                    err._invalid_tool_input = True
+                    raise
+                params.pop('operationId', None)
+                if any(path is not None for path in paths.values()):
                     work_dir = await asyncio.to_thread(_resolve_work_dir)
-                    if params.get('htmlPath') is not None:
-                        params['html'] = await asyncio.to_thread(_read_exec_text, work_dir, str(params['htmlPath']))
-                    if params.get('cssPath') is not None:
-                        params['css'] = await asyncio.to_thread(_read_exec_text, work_dir, str(params['cssPath']), allow_empty=True)
-                    if params.get('scriptPath') is not None:
-                        params['script'] = await asyncio.to_thread(_read_exec_text, work_dir, str(params['scriptPath']), allow_empty=True)
-                    if params.get('patchesPath') is not None:
-                        raw_patches = _json.loads(await asyncio.to_thread(_read_exec_text, work_dir, str(params['patchesPath'])))
-                        if not isinstance(raw_patches, list):
-                            raise ProjectError('patches 文件必须是 JSON 数组。', 422, code='invalid_input')
-                        params['patches'] = raw_patches
-
-                for key in ('htmlPath', 'cssPath', 'scriptPath', 'patchesPath', 'operationId'):
-                    params.pop(key, None)
-                return await edit_motion_document(
-                    self.projects, project_id, command_id, MotionEditInput.model_validate(params),
-                    session=session, source='agent',
-                )
+                    for field, path in paths.items():
+                        if path is None:
+                            continue
+                        content = await asyncio.to_thread(
+                            _read_exec_text, work_dir, path, allow_empty=field in {'css', 'script'}
+                        )
+                        if field == 'patches':
+                            try:
+                                content = _json.loads(content)
+                            except ValueError as err:
+                                err._invalid_tool_input = True
+                                raise
+                            if not isinstance(content, list):
+                                err = ProjectError('patches 文件必须是 JSON 数组。', 422, code='invalid_input')
+                                err._invalid_tool_input = True
+                                raise err
+                        params[field] = content
+                try:
+                    edit = MotionEditInput.model_validate(params)
+                except ValidationError as err:
+                    err._invalid_tool_input = True
+                    raise
+                try:
+                    return await edit_motion_document(
+                        self.projects, project_id, command_id, edit,
+                        session=session, source='agent',
+                    )
+                except MotionEditInputError as err:
+                    err._invalid_tool_input = True
+                    raise
 
             if name == 'motion_inspect':
-                editor_id = UUID(str(arguments['editorId']))
+                try:
+                    editor_id = TOOL_UUID.validate_python(arguments['editorId'])
+                    targets = TypeAdapter(list[str] | None).validate_python(arguments.get('targets'), strict=True)
+                    times = TypeAdapter(list[float] | None).validate_python(arguments.get('times'), strict=True)
+                    frame_indices = TypeAdapter(list[int] | None).validate_python(arguments.get('frameIndices'), strict=True)
+                    time_range = TypeAdapter(list[float] | None).validate_python(arguments.get('range'), strict=True)
+                    count = TypeAdapter(int | None).validate_python(arguments.get('count'), strict=True)
+                    seam_at = TypeAdapter(float | None).validate_python(arguments.get('seamAt'), strict=True)
+                    output_dir = TypeAdapter(str | None).validate_python(arguments.get('outputDir'), strict=True)
+                except (KeyError, ValueError) as err:
+                    err._invalid_tool_input = True
+                    raise
                 snapshot = await asyncio.to_thread(self.projects.snapshot, project_id)
                 doc = next((d for d in snapshot.editorDocuments if d.id == editor_id and d.kind == 'motion'), None)
                 if doc is None:
@@ -543,13 +668,17 @@ class AgentTools:
                 web_dump = doc.data.web.model_dump(mode='json') if doc.data.web is not None else None
                 if not isinstance(web_dump, dict) or not str(web_dump.get('html') or '').strip():
                     raise ProjectError('动效编辑文档尚未包含可渲染的 Web 画面内容。', 422, code='invalid_input')
-                raw_out_dir = arguments.get('outputDir')
-                out_dir_str = str(raw_out_dir).strip() if raw_out_dir is not None and str(raw_out_dir).strip() else None
+                out_dir_str = (output_dir or '').strip() or None
                 work_dir = None
                 target_dir = None
                 if out_dir_str is not None:
                     work_dir = await asyncio.to_thread(_resolve_work_dir)
-                    target_dir = await asyncio.to_thread(validate_execution_subdir, work_dir, out_dir_str, create=False)
+                    try:
+                        target_dir = await asyncio.to_thread(validate_execution_subdir, work_dir, out_dir_str, create=False)
+                    except ProjectError as err:
+                        if err.code == 'invalid_input':
+                            err._invalid_tool_input = True
+                        raise
                 want_inline_image = bool(arguments.get('includeImage', False))
                 visual_bindings = [
                     {
@@ -571,12 +700,12 @@ class AgentTools:
                     fps=int(doc.data.fps),
                     duration=float(doc.data.duration),
                     clip_id=str(arguments['clipId']) if arguments.get('clipId') is not None else None,
-                    targets=list(arguments['targets']) if arguments.get('targets') is not None else None,
-                    times=[float(x) for x in arguments['times']] if arguments.get('times') is not None else None,
-                    frame_indices=[int(x) for x in arguments['frameIndices']] if arguments.get('frameIndices') is not None else None,
-                    time_range=[float(x) for x in arguments['range']] if arguments.get('range') is not None else None,
-                    count=int(arguments['count']) if arguments.get('count') is not None else None,
-                    seam_at=float(arguments['seamAt']) if arguments.get('seamAt') is not None else None,
+                    targets=targets,
+                    times=times,
+                    frame_indices=frame_indices,
+                    time_range=time_range,
+                    count=count,
+                    seam_at=seam_at,
                     mobile_preview=bool(arguments.get('mobilePreview', False)),
                     mode=arguments.get('mode'),
                     include_image=want_inline_image or (target_dir is not None),
@@ -606,20 +735,22 @@ class AgentTools:
                 if isinstance(inspect_res, dict) and inspect_res.get('ok') is False and 'code' not in inspect_res and inspect_res.get('errorCode'):
                     inspect_res = {**inspect_res, 'code': inspect_res['errorCode']}
                 return inspect_res
-            raw_editor = arguments.get('editorId')
-            editor_id = UUID(str(raw_editor)) if raw_editor else None
-            raw_publish = arguments.get('publishItemId')
-            publish_item_id = UUID(str(raw_publish)) if raw_publish else None
-            raw_target = arguments.get('path')
-            target_arg = str(raw_target) if raw_target is not None and str(raw_target).strip() else None
-            raw_title = arguments.get('title')
-            title = str(raw_title) if raw_title is not None else None
-            raw_op = arguments.get('operationId')
-            command_id = UUID(str(raw_op)) if raw_op else agent_command_id(turn_id, call_id)
-            if target_arg is None and publish_item_id is None:
-                raise ProjectError('请提供导出路径 path 或发布目标 publishItemId。', 422, code='invalid_input')
-            if editor_id is None and publish_item_id is None:
-                raise ProjectError('请提供动效文档 editorId 或发布目标 publishItemId。', 422, code='invalid_input')
+            try:
+                editor_id = TOOL_UUID.validate_python(arguments['editorId']) if 'editorId' in arguments else None
+                publish_item_id = TOOL_UUID.validate_python(arguments['publishItemId']) if 'publishItemId' in arguments else None
+                raw_target = TypeAdapter(str | None).validate_python(arguments.get('path'), strict=True)
+                target_arg = raw_target if raw_target and raw_target.strip() else None
+                raw_title = arguments.get('title')
+                title = str(raw_title) if raw_title is not None else None
+                command_id = _motion_operation_id(turn_id, call_id, arguments)
+                if target_arg is None and publish_item_id is None:
+                    raise ProjectError('请提供导出路径 path 或发布目标 publishItemId。', 422, code='invalid_input')
+                if editor_id is None and publish_item_id is None:
+                    raise ProjectError('请提供动效文档 editorId 或发布目标 publishItemId。', 422, code='invalid_input')
+                timeout = TypeAdapter(float).validate_python(arguments.get('timeout', 300.0), strict=True)
+            except (ProjectError, ValueError) as err:
+                err._invalid_tool_input = True
+                raise
             work = None
             resolved_out = None
             if target_arg is not None:
@@ -683,7 +814,9 @@ class AgentTools:
             if not isinstance(web_dump, dict) or not str(web_dump.get('html') or '').strip():
                 raise ProjectError('动效编辑文档尚未包含可渲染的 Web 画面内容。', 422, code='invalid_input')
             if resolved_out is not None and os.path.lexists(resolved_out):
-                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(resolved_out))
+                err = FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(resolved_out))
+                err._invalid_tool_input = publish_item_id is None
+                raise err
             bindings = [
                 {
                     'id': str(item.id),
@@ -695,7 +828,7 @@ class AgentTools:
                 for item in doc.data.inputs
                 if item.asset.kind in {'image', 'video', 'audio'}
             ]
-            timeout_sec = max(5.0, min(600.0, float(arguments.get('timeout') or 300.0)))
+            timeout_sec = max(5.0, min(600.0, timeout))
             visual_bindings = [b for b in bindings if b['kind'] in {'image', 'video'}]
             audio_sources = [b for b in bindings if b['kind'] in {'audio', 'video'}]
             started = await asyncio.to_thread(
@@ -769,41 +902,72 @@ class AgentTools:
             work = self._execution_work_dir(project_id, turn_id, execution_directory)
             packages = CreationTimelinePackages(self.projects)
             if name == 'timeline_package_export':
-                request = TimelinePackageExportFile.model_validate(arguments)
+                try:
+                    request = TimelinePackageExportFile.model_validate(arguments)
+                except ValidationError as err:
+                    err._invalid_tool_input = True
+                    raise
                 return await asyncio.to_thread(packages.export_execution_file, project_id, request, execution_directory=work)
-            request = TimelinePackageImportFile.model_validate(arguments)
-            receipt = await asyncio.to_thread(packages.import_execution_file, project_id, request, execution_directory=work, session=session)
+            try:
+                request = TimelinePackageImportFile.model_validate(arguments)
+            except ValidationError as err:
+                err._invalid_tool_input = True
+                raise
+            with _execution_file_input():
+                receipt = await asyncio.to_thread(packages.import_execution_file, project_id, request,
+                                                  execution_directory=work, session=session)
             return receipt.model_dump(mode='json')
 
         if name in {'voice_list', 'voice_create', 'voice_delete'}:
-            model_id = str(UUID(arguments['modelConfigId']))
+            model_id = _model_config_id(arguments)
             if name == 'voice_list':
-                return await asyncio.to_thread(self.voices.list, model_id, page_size=arguments.get('pageSize'),
-                                               after=arguments.get('after'), connection_id=arguments.get('connectionId'))
+                try:
+                    return await asyncio.to_thread(self.voices.list, model_id, page_size=arguments.get('pageSize'),
+                                                   after=arguments.get('after'), connection_id=arguments.get('connectionId'))
+                except VoiceInputError as err:
+                    err._invalid_tool_input = True
+                    raise
             if name == 'voice_delete':
-                await asyncio.to_thread(self.voices.delete, model_id, arguments['voiceId'], arguments['connectionId'])
+                try:
+                    await asyncio.to_thread(self.voices.delete, model_id, arguments['voiceId'], arguments['connectionId'])
+                except VoiceInputError as err:
+                    err._invalid_tool_input = True
+                    raise
                 return {'deleted': True, 'voiceId': arguments['voiceId'], 'connectionId': arguments['connectionId']}
-            target = Path(arguments['path'])
+            try:
+                target = Path(TypeAdapter(str).validate_python(arguments['path'], strict=True))
+            except (KeyError, ValidationError) as err:
+                err._invalid_tool_input = True
+                raise
             if execution_directory is None:
                 raise ProjectError('只能上传本轮执行目录内的录音。', 403)
             _, capabilities = self.voices._config(model_id)
             def recording():
                 with execution_file(execution_directory, str(target)) as stream:
                     return stream.read(capabilities['maxBytes'] + 1)
-            data = await asyncio.to_thread(recording)
-            return await asyncio.to_thread(self.voices.create, model_id, data, filename=target.name,
-                name=arguments['name'], consent=arguments.get('consent'), connection_id=arguments['connectionId'],
-                ref_text=arguments.get('refText'), speaker_description=arguments.get('speakerDescription'))
+            with _execution_file_input():
+                data = await asyncio.to_thread(recording)
+            try:
+                return await asyncio.to_thread(self.voices.create, model_id, data, filename=target.name,
+                    name=arguments['name'], consent=arguments.get('consent'), connection_id=arguments['connectionId'],
+                    ref_text=arguments.get('refText'), speaker_description=arguments.get('speakerDescription'))
+            except VoiceInputError as err:
+                err._invalid_tool_input = True
+                raise
         if name == 'read_project':
-            view = arguments.get('view', 'full')
-            if view not in {'full', 'summary'}:
-                raise ProjectError('工程视图模式仅支持 full 或 summary。')
-            raw_ids = arguments.get('itemIds', ())
-            if not isinstance(raw_ids, (list, tuple)) or len(raw_ids) > 100:
-                raise ProjectError('节点筛选参数无效。')
-            item_ids = tuple(UUID(str(item)) for item in raw_ids)
-            if len(set(item_ids)) != len(item_ids):
-                raise ProjectError('节点筛选包含重复标识。')
+            try:
+                view = arguments.get('view', 'full')
+                if not isinstance(view, str) or view not in {'full', 'summary'}:
+                    raise ProjectError('工程视图模式仅支持 full 或 summary。')
+                raw_ids = arguments.get('itemIds', ())
+                if not isinstance(raw_ids, (list, tuple)) or len(raw_ids) > 100:
+                    raise ProjectError('节点筛选参数无效。')
+                item_ids = tuple(UUID(str(item)) for item in raw_ids)
+                if len(set(item_ids)) != len(item_ids):
+                    raise ProjectError('节点筛选包含重复标识。')
+            except (ProjectError, ValueError) as err:
+                err._invalid_tool_input = True
+                raise
             snapshot = await asyncio.to_thread(self.projects.snapshot, project_id)
             projected = await asyncio.to_thread(
                 CreationCanvas(self.projects).project_view, snapshot, view=view, item_ids=item_ids, availability=self.availability
@@ -819,12 +983,20 @@ class AgentTools:
                 return await engines.inventory()
             return await engines.control(DeploymentControl.model_validate(arguments))
         if name == 'model_availability':
-            refresh = TypeAdapter(bool).validate_python(arguments.get('refresh', False), strict=True)
-            manual = TypeAdapter(bool).validate_python(arguments.get('manual', False), strict=True)
-            config_ids = TypeAdapter(list[UUID]).validate_python(arguments['configIds']) if 'configIds' in arguments else None
+            try:
+                refresh = TypeAdapter(bool).validate_python(arguments.get('refresh', False), strict=True)
+                manual = TypeAdapter(bool).validate_python(arguments.get('manual', False), strict=True)
+                config_ids = TypeAdapter(list[UUID]).validate_python(arguments['configIds']) if 'configIds' in arguments else None
+            except ValidationError as err:
+                err._invalid_tool_input = True
+                raise
             if refresh:
-                return await asyncio.to_thread(self.availability.refresh,
-                    [str(item) for item in config_ids] if config_ids is not None else None, manual=manual)
+                try:
+                    return await asyncio.to_thread(self.availability.refresh,
+                        [str(item) for item in config_ids] if config_ids is not None else None, manual=manual)
+                except AvailabilityRefreshInputError as err:
+                    err._invalid_tool_input = True
+                    raise
             return self.availability.list()
         if name == 'query':
             query = parse_query(project_id, turn_id, call_id, arguments)
@@ -865,9 +1037,14 @@ class AgentTools:
                 result['preview']['path'] = str(destination.resolve())
             return result
         if name == 'read':
-            path = TypeAdapter(str).validate_python(arguments['path'], strict=True)
-            if path.startswith('asset:'):
-                stream, asset = await asyncio.to_thread(self.assets.open_media, project_id, UUID(path[6:]))
+            try:
+                path = TypeAdapter(str).validate_python(arguments['path'], strict=True)
+                asset_id = UUID(path[6:]) if path.startswith('asset:') else None
+            except ValueError as err:
+                err._invalid_tool_input = True
+                raise
+            if asset_id is not None:
+                stream, asset = await asyncio.to_thread(self.assets.open_media, project_id, asset_id)
                 with stream:
                     if asset.kind != 'text' or asset.metadata.size > 65536:
                         raise ProjectError('只能读取不超过 64 KB 的文本素材。')
@@ -875,20 +1052,35 @@ class AgentTools:
             resolved = Path(path).resolve()
             if not any(resolved.is_relative_to(root.resolve()) for root in roots):
                 raise ProjectError('只能读取已发现技能目录内的文本资源。', 403)
-            if not resolved.is_file() or resolved.stat().st_size > 65536:
-                raise ProjectError('技能资源必须是不超过 64 KB 的文本文件。')
+            try:
+                info = resolved.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                info = None
+            if info is None or not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+                err = ProjectError('技能资源必须是不超过 64 KB 的文本文件。')
+                err._invalid_tool_input = True
+                raise err
             return await asyncio.to_thread(resolved.read_text, encoding='utf-8')
-        command_type = TypeAdapter(str).validate_python(arguments['type'], strict=True)
-        model = COMMANDS[command_type]
+        try:
+            command_type = TypeAdapter(str).validate_python(arguments['type'], strict=True)
+            model = COMMANDS[command_type]
+        except (ValidationError, KeyError) as err:
+            err._invalid_tool_input = True
+            raise
         if name == 'command_schema':
+            try:
+                path = TypeAdapter(str).validate_python(arguments.get('path', ''), strict=True)
+            except ValidationError as err:
+                err._invalid_tool_input = True
+                raise
             schema = model.model_json_schema()
             if command_type == 'creation.batch':
                 restrict_batch_schema(schema['$defs'])
             for field in ('commandId', 'projectId'):
                 schema['properties'].pop(field)
             schema['required'] = [key for key in schema['required'] if key not in {'commandId', 'projectId'}]
-            if arguments.get('modelConfigId'):
-                config_id = str(UUID(arguments['modelConfigId']))
+            if 'modelConfigId' in arguments:
+                config_id = _model_config_id(arguments)
                 config = next((value for value in self.configs.list() if value['id'] == config_id), None)
                 if config is None:
                     raise ProjectError('所选模型不可用。')
@@ -922,11 +1114,20 @@ class AgentTools:
                             spec = schema['$defs']['VideoGenerationSpec']
                             if 'parameters' not in spec.get('required', []):
                                 spec.setdefault('required', []).append('parameters')
-            return command_help(schema, arguments.get('path', ''), project_id)
+            try:
+                return command_help(schema, path, project_id)
+            except ProjectError as err:
+                if err.code == 'help_field_invalid':
+                    err._invalid_tool_input = True
+                raise
         if name != 'execute_command':
             raise ProjectError('未知业务工具。')
-        command = parse_command({**arguments, 'projectId': str(project_id),
-            'commandId': str(agent_command_id(turn_id, call_id))})
+        try:
+            command = parse_command({**arguments, 'projectId': str(project_id),
+                'commandId': str(agent_command_id(turn_id, call_id))})
+        except ValidationError as err:
+            err._invalid_tool_input = True
+            raise
         if command.type == 'creation.batch' and any(operation.type not in COMMANDS for operation in command.payload.operations):
             raise ProjectError('批量命令包含未开放的 Agent 操作。', 403)
         if command.type == 'generation.submit':
@@ -941,12 +1142,17 @@ class AgentTools:
                         url=config['url'], protocol=config['protocol'], connectionType=config['connectionType']))
             else:
                 provenance = AssetProvenance(source='agent_written', agentRunId=turn_id, agentRuntime=native_runtime)
-            if command.type == 'artifact.publish':
-                work = self._execution_work_dir(project_id, turn_id, execution_directory)
-                receipt = await asyncio.to_thread(publish_artifact, self.assets, command,
-                    execution_directory=work, session=session, provenance=provenance)
-            else:
-                receipt = await asyncio.to_thread(self.assets.execute, command, session=session, source='agent', provenance=provenance)
+            try:
+                if command.type == 'artifact.publish':
+                    work = self._execution_work_dir(project_id, turn_id, execution_directory)
+                    with _execution_file_input():
+                        receipt = await asyncio.to_thread(publish_artifact, self.assets, command,
+                            execution_directory=work, session=session, provenance=provenance)
+                else:
+                    receipt = await asyncio.to_thread(self.assets.execute, command, session=session, source='agent', provenance=provenance)
+            except AssetInputError as err:
+                err._invalid_tool_input = True
+                raise
         else:
             receipt = await asyncio.to_thread(self.projects.execute, command, session=session, source='agent')
         return receipt.model_dump(mode='json')

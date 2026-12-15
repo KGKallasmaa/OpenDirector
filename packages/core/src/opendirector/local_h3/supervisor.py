@@ -194,11 +194,12 @@ class Running:
 
 class Supervisor:
     def __init__(self, installer: Installer, *, vram_headroom_gb: float = 0.8, fast_disk: bool = True,
-                 port: int | None = None):
+                 port: int | None = None, extra_args_env: str = "OPENDIRECTOR_LOCAL_H3_ARGS"):
         self.installer = installer
         self.layout: Layout = installer.layout
         self.vram_headroom_gb = vram_headroom_gb
         self.fast_disk = fast_disk
+        self.extra_args_env = extra_args_env
         self.port = port or int(os.environ.get('OPENDIRECTOR_LOCAL_H3_PORT') or 18188)
         self._process: subprocess.Popen | None = None
         self._job = None
@@ -266,7 +267,8 @@ class Supervisor:
         except (httpx.HTTPError, ValueError):
             return False
 
-    def start(self, *, timeout: float = 240.0) -> Running:
+    def start(self, *, timeout: float = 240.0, cuda_uuid: str | None = None,
+              vram_args: tuple[str, ...] | None = None) -> Running:
         if not self.installer.platform_ok:
             raise LocalH3Error('local_h3_platform')
         if not self.installer.status().installed:
@@ -304,12 +306,14 @@ class Supervisor:
         if self.fast_disk:
             args.append('--fast-disk')
         args.extend(low_memory_args())
-        args.extend(low_vram_args())
-        args.extend(os.environ.get('OPENDIRECTOR_LOCAL_H3_ARGS', '').split())
+        args.extend(low_vram_args() if vram_args is None else vram_args)
+        args.extend(os.environ.get(self.extra_args_env, '').split())
         environment = {key: value for key, value in os.environ.items()
                        if key not in {'PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'}}
         environment.update({'PYTHONUNBUFFERED': '1', 'PYTHONIOENCODING': 'utf-8',
                             'OPENDIRECTOR_H3_TOKEN': token})
+        if cuda_uuid:
+            environment['CUDA_VISIBLE_DEVICES'] = cuda_uuid
         log = self.log_path.open('ab')
         self._process = subprocess.Popen(args, cwd=str(self.layout.source), env=environment,
                                          stdout=log, stderr=subprocess.STDOUT,

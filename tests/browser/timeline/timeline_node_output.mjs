@@ -92,11 +92,26 @@ try {
   await select();
   const chinese = page.locator(".cw-selection-toolbar");
   await chinese.waitFor();
-  // Cancel before rendering completes; no output should be published.
-  await chinese.getByRole("button", { name: "输出视频", exact: true }).click();
-  await page.locator(".cw-timeline-pending").getByRole("button", { name: "取消合成", exact: true }).click();
+  const projection = `**/api/creation/projects/${fixture.id}/canvas`;
+  const cancelGate = Promise.withResolvers();
+  await page.route(projection, async (route) => {
+    await cancelGate.promise;
+    await route.continue();
+  });
+  try {
+    await Promise.all([
+      page.waitForRequest(projection),
+      chinese.getByRole("button", { name: "输出视频", exact: true }).click(),
+    ]);
+    await page.locator(".cw-timeline-pending").getByRole("button", { name: "取消合成", exact: true }).click();
+  } finally {
+    cancelGate.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
   await page.locator(".cw-timeline-pending").waitFor({ state: "hidden" });
-  assert.equal((await snapshot()).canvasItems.filter((item) => item.kind === "video").length, 1);
+  const cancelled = await snapshot();
+  assert.equal(cancelled.canvasItems.filter((item) => item.kind === "video").length, 1);
+  assert.deepEqual(cancelled.assets.map((entry) => entry.id), saved.assets.map((entry) => entry.id));
   const publicationIds = [];
   let loseReply = true;
   await page.route("**/commands", async (route) => {
@@ -136,8 +151,15 @@ try {
   assert.equal((await snapshot()).canvasItems.filter((item) => item.kind === "video").length, 1);
   await page.locator(`.react-flow__node[data-id="${pendingId}"] video`).waitFor();
   await page.locator(`.react-flow__node[data-id="${pendingId}"] .cw-node-version-button`).click();
-  await page.getByRole("radio").nth(2).waitFor();
-  assert.equal(await page.getByRole("radio").count(), 3);
+  const versions = page.locator(".cw-video-version-grid");
+  await versions.getByRole("radio").nth(2).waitFor();
+  assert.equal(await versions.getByRole("radio").count(), 3);
+  const rendered = (await snapshot()).assets.filter((item) => item.provenance.source === "rendered");
+  assert.equal(rendered.length, 3);
+  assert.deepEqual(
+    new Set(await versions.locator("[data-version-asset-id]").evaluateAll((rows) => rows.map((row) => row.dataset.versionAssetId))),
+    new Set(rendered.map((item) => item.id)),
+  );
   await page.locator(`[data-version-asset-id="${asset.id}"]`).click();
   const applied = page.waitForResponse((response) => response.request().method() === "POST" && response.request().url().endsWith("/commands") && response.request().postDataJSON().type === "canvas.applyVersion");
   await page.getByRole("button", { name: "应用到当前节点", exact: true }).click();

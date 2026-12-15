@@ -31,6 +31,9 @@ class LocalModels:
         self.busy = busy or (lambda config_id: False)
         self.device = backend.device()
 
+    async def memory_usage(self):
+        return await asyncio.to_thread(self.backend.memory_usage, self.device)
+
     async def start(self):
         values = await asyncio.to_thread(self.backend.open)
         try:
@@ -50,6 +53,7 @@ class LocalModels:
                 for record in self.records.values():
                     if record['registered']:
                         self._register(record)
+            self.configs.local_deployment = self.for_config
             self.configs.running_check = self.require_config
             self.monitor = asyncio.create_task(self._monitor())
         except BaseException:
@@ -160,31 +164,37 @@ class LocalModels:
         recipe = self.recipes[record['recipeId']]
         phase_error = 'local_model_runtime'
         try:
-            self._progress(record, {'phase': 'waiting_runtime'})
-            async with self.runtime_lock:
-                if self.runtime_state != 'ready':
-                    self.runtime_state = 'preparing'
-                    await self.backend.prepare(self.catalog['runtime'],
-                        on_progress=lambda value: self._progress(record, value))
-                    self.runtime_state = 'ready'
-            phase_error = 'local_model_download'
-            if not record.get('installed'):
-                self._update(record, state='downloading')
-                self._progress(record, {'phase': 'resolving_files'})
-                def progress(value):
-                    if value.get('errorCode'):
-                        record['errorCode'] = value['errorCode']
-                    primary = value.get('artifact', recipe['modelId']) == recipe['modelId']
-                    if primary and value.get('revision'):
-                        record['revision'] = value['revision']
-                    if primary and value.get('totalBytes') is not None:
-                        record['totalBytes'] = value['totalBytes']
-                    fields = ('phase', 'artifact', 'completedBytes', 'totalBytes', 'bytesPerSecond', 'sampledAt',
-                              'completed', 'total', 'unit')
-                    self._progress(record, {key: value[key] for key in fields if key in value})
-                snapshot, revision = await self.backend.download(recipe, record.get('revision'), progress)
-                record.update(snapshot=snapshot, revision=revision, installed=True)
+            if recipe.get('setup') == 'prepared':
+                snapshot = self.backend.prepared_snapshot(recipe)
+                record.update(snapshot=str(snapshot), revision=recipe['revision'], installed=True,
+                              totalBytes=recipe['downloadBytes'])
                 self._save()
+            else:
+                self._progress(record, {'phase': 'waiting_runtime'})
+                async with self.runtime_lock:
+                    if self.runtime_state != 'ready':
+                        self.runtime_state = 'preparing'
+                        await self.backend.prepare(self.catalog['runtime'],
+                            on_progress=lambda value: self._progress(record, value))
+                        self.runtime_state = 'ready'
+                phase_error = 'local_model_download'
+                if not record.get('installed'):
+                    self._update(record, state='downloading')
+                    self._progress(record, {'phase': 'resolving_files'})
+                    def progress(value):
+                        if value.get('errorCode'):
+                            record['errorCode'] = value['errorCode']
+                        primary = value.get('artifact', recipe['modelId']) == recipe['modelId']
+                        if primary and value.get('revision'):
+                            record['revision'] = value['revision']
+                        if primary and value.get('totalBytes') is not None:
+                            record['totalBytes'] = value['totalBytes']
+                        fields = ('phase', 'artifact', 'completedBytes', 'totalBytes', 'bytesPerSecond', 'sampledAt',
+                                  'completed', 'total', 'unit')
+                        self._progress(record, {key: value[key] for key in fields if key in value})
+                    snapshot, revision = await self.backend.download(recipe, record.get('revision'), progress)
+                    record.update(snapshot=snapshot, revision=revision, installed=True)
+                    self._save()
             phase_error = 'local_model_start'
             self._update(record, state='starting', progress=None)
             self._progress(record, {'phase': 'launching_process'})
@@ -208,7 +218,7 @@ class LocalModels:
             await self._stop_process(record)
             code = error.code if isinstance(error, ProjectError) else record.get('errorCode') or phase_error
             self._update(record, affects_catalog=True, state='failed', errorCode=code, progress=None)
-            if phase_error == 'local_model_runtime':
+            if phase_error == 'local_model_runtime' and recipe.get('setup') != 'prepared':
                 self.runtime_state = 'failed'
             self._save()
         finally:
@@ -218,7 +228,8 @@ class LocalModels:
         recipe = self.recipes[record['recipeId']]
         value = self.configs.save(recipe['kind'], f"{self.backend.gateway_url}/{record['id']}/v1",
             recipe['modelId'], self.token, record.get('configId'), _create=True,
-            connection_type='self_hosted', protocol='vllm_omni_asr' if recipe['operation'] == 'asr' else 'openai',
+            connection_type='self_hosted',
+            protocol={'asr': 'vllm_omni_asr', 'music': 'vllm_omni_music'}.get(recipe['operation'], 'openai'),
             auth_mode='bearer', proxy_mode='direct')
         record['configId'] = value['id']
         record['registered'] = True

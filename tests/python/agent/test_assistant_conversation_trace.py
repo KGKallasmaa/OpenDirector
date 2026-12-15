@@ -394,10 +394,10 @@ def manual(monkeypatch):
 def slow_writes(monkeypatch, manual, delays):
     """Make durable_json cost `delays[n]` ms of clock time on its n-th call (later calls cost 0)."""
     real, calls = agent.durable_json, []
-    def write(file, value):
+    def write(file, value, **kwargs):
         calls.append(file)
         manual.advance(delays[len(calls) - 1] if len(calls) <= len(delays) else 0)
-        return real(file, value)
+        return real(file, value, **kwargs)
     monkeypatch.setattr(agent, 'durable_json', write)
     return calls
 
@@ -483,9 +483,9 @@ def test_start_is_not_recorded_until_the_begin_write_returns(assistant, manual, 
     project, conversations = new_conversations(assistant, tmp_path)
     during = []
     real = agent.durable_json
-    def spy(file, value):
+    def spy(file, value, **kwargs):
         during.append(dict(conversations._started))
-        return real(file, value)
+        return real(file, value, **kwargs)
     monkeypatch.setattr(agent, 'durable_json', spy)
     conversations.update(project, begin=begin_message(str(uuid4())))
     assert during == [{}] and len(conversations._started) == 1

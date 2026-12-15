@@ -17,6 +17,8 @@ OpenDirector 可以在用户自己的 Windows 机器上运行 MiniMax H3。运�
 | 音频 VAE `minimax_h3_audio_vae_fp32` | ModelScope | 0.61 GB |
 | Turbo LoRA `minimax_h3_fl2v_turbo_8step_v1.0` | ModelScope | 1.96 GB |
 
+新安装的 H3 权重默认保存在推理账户的 `~/.cache/huggingface/hub`。缓存根目录依次采用 `HF_HUB_CACHE`、`$HF_HOME/hub`、`$XDG_CACHE_HOME/huggingface/hub` 或上述默认值。权重仍从 ModelScope 下载，直接使用缓存根目录下的 `diffusion_models/`、`text_encoders/`、`vae/` 和 `loras/`。已有非空的安装目录 `models/` 继续使用原位置。
+
 默认根目录为 `%LOCALAPPDATA%\OpenDirector\local-h3`，可用
 `OPENDIRECTOR_LOCAL_H3_ROOT` 改到其他磁盘。下载支持断点续传，完成后按固定
 SHA-256 校验，再去除 `.part` 后缀。
@@ -99,7 +101,7 @@ DynamicVRAM 流式加载会在 H3 采样阶段崩溃，估算路径可以完成�
 ## 安装位置
 
 安装弹窗里可以修改托管目录。「浏览」按钮会在 API 所在机器上打开 Windows 原生文件夹
-选择窗口。更改路径时会先停止运行时，然后把整个目录（框架、虚拟环境、权重与输出）
+选择窗口。更改路径时会先停止运行时，然后把安装目录（独立缓存中的权重不随目录移动）
 迁移到所选的绝对路径，并记录到
 `%LOCALAPPDATA%\OpenDirector\local-h3-root.json`，之后启动会继续使用该位置。
 目标目录必须为空。

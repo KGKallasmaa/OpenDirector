@@ -126,6 +126,18 @@
       ]
     },
     {
+      "id": "breeze-tts-2",
+      "name": "Breeze-TTS-2",
+      "modelId": "BreezeBlue/Breeze-TTS-2",
+      "kind": "audio",
+      "operation": "tts",
+      "revision": "3e28c5151381a722f1d8661b4118c298caa77aa4",
+      "downloadBytes": 7683635994,
+      "experimental": true,
+      "referenceAudio": false,
+      "args": ["--omni"]
+    },
+    {
       "id": "qwen3-asr-0.6b",
       "name": "Qwen3-ASR-0.6B",
       "modelId": "Qwen/Qwen3-ASR-0.6B",
@@ -140,6 +152,28 @@
         "--max-num-seqs",
         "1"
       ]
+    },
+    {
+      "id": "yue2-3b",
+      "name": "YuE2-3B",
+      "modelId": "m-a-p/YuE2-3B",
+      "kind": "audio",
+      "operation": "music",
+      "setup": "prepared",
+      "revision": "8f24312f187763b9854adeec87e437e2b03bbff1",
+      "requiredFiles": ["config.json", "model.safetensors", "qwen.tiktoken"],
+      "downloadBytes": 7791954360,
+      "experimental": true,
+      "referenceAudio": false,
+      "dependencies": [
+        {
+          "modelId": "m-a-p/YuE2-Vae",
+          "revision": "152733a19ad43aa67e367f9b5503ef8075bb5126",
+          "configKey": "yue2_vae_path",
+          "requiredFiles": ["config.json", "model.safetensors"]
+        }
+      ],
+      "args": ["--omni"]
     }
   ]
 }

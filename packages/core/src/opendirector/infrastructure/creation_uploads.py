@@ -10,7 +10,7 @@ from PIL import Image, UnidentifiedImageError
 
 from pydantic import Field
 
-from opendirector.domain.creation.assets import MediaMetadata, UploadInfo
+from opendirector.domain.creation.assets import AssetInputError, MediaMetadata, UploadInfo
 from opendirector.domain.creation.base import Contract, Fingerprint, MediaKind
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_files import file_identity, upload_directory
@@ -26,7 +26,7 @@ from opendirector.media.fonts import FONT_SIGNATURES, inspect_font
 def asset_name(value):
     value = value.strip()
     if not value or len(value) > 255 or any(ord(char) < 32 or char in '/\\' for char in value):
-        raise ProjectError('素材名称不能为空，最长 255 字符，且不能包含路径或控制字符。')
+        raise AssetInputError('素材名称不能为空，最长 255 字符，且不能包含路径或控制字符。')
     return value
 
 

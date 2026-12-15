@@ -309,3 +309,71 @@ def test_moss_worker_checks_adapter_bytes_before_deserializing(tmp_path: Path, m
         with pytest.raises(EOFError):
             instance.load_weights([])
         load.assert_called_once_with(expected)
+
+
+@pytest.mark.parametrize('override', [False, True])
+def test_cuda_bundle_does_not_override_hf_cache(tmp_path, monkeypatch, override):
+    from opendirector.infrastructure.cuda_inference import CudaInferenceBackend
+
+    monkeypatch.setattr(local_inference.local_hardware, 'nvidia_gpus', lambda: ())
+    home = tmp_path / 'hf'
+    monkeypatch.setenv('HF_HOME', str(home))
+    cache = tmp_path / 'shared' if override else home / 'hub'
+    if override:
+        monkeypatch.setenv('HF_HUB_CACHE', str(cache))
+    backend = CudaInferenceBackend(tmp_path / 'workspace', tmp_path)
+    assert backend.cache == cache
+    assert backend.runtime == tmp_path / 'env'
+    assert backend.environment()['HF_HOME'] == str(home)
+    assert backend.environment()['HF_HUB_CACHE'] == str(cache)
+    assert backend.environment()['HF_MODULES_CACHE'] == str(backend.root / 'cache/hf-modules')
+    for recipe in backend.catalog['models']:
+        for item in (recipe, *recipe.get('dependencies', [])):
+            assert backend.snapshot_directory(item).is_relative_to(cache)
+    assert not backend.open()
+    recipe = backend.catalog['models'][0]
+    backend.save([dict(recipeId=recipe['id'], installed=True, revision=recipe['revision'],
+                       snapshot=str(tmp_path / 'moss-image-sft-4step'))])
+    asyncio.run(backend.close())
+    assert backend.open()[0]['installed'] is False
+    asyncio.run(backend.close())
+    monkeypatch.setattr(backend, 'inspect_weights', lambda item: (item['downloadBytes'], True))
+    assert backend.open()[0]['snapshot'] == str(cache / 'moss-image-sft-4step')
+    asyncio.run(backend.close())
+
+
+def test_all_engines_share_user_cache_and_h3_removes_only_its_files(tmp_path, monkeypatch):
+    from opendirector.infrastructure.cuda_inference import CudaInferenceBackend
+    from opendirector.local_h3 import catalog
+    from opendirector.local_h3.installer import Installer
+
+    monkeypatch.setattr(local_inference.local_hardware, 'nvidia_gpus', lambda: ())
+    for key, path, hub in [
+        (None, None, tmp_path / 'home/.cache/huggingface/hub'),
+        ('HF_HOME', tmp_path / 'hf', tmp_path / 'hf/hub'),
+        ('HF_HUB_CACHE', tmp_path / 'custom', tmp_path / 'custom'),
+    ]:
+        if key:
+            monkeypatch.setenv(key, str(path))
+        assert local_inference.LocalInferenceBackend(tmp_path).cache == hub
+        assert CudaInferenceBackend(tmp_path, tmp_path).cache == hub
+        installer = Installer(tmp_path / 'runtime')
+        assert installer.layout.models == hub
+        weight = hub / catalog.FRAME_MODEL.path
+        weight.parent.mkdir(parents=True)
+        weight.touch()
+        sibling = weight.with_name('other.safetensors')
+        sibling.write_bytes(b'other')
+        (hub / 'vae').mkdir()
+        other = hub / 'models--owner--other/config.json'
+        other.parent.mkdir(parents=True)
+        other.write_text('{}')
+        installer.uninstall(models=True)
+        assert not weight.exists()
+        assert sibling.read_bytes() == b'other'
+        assert (hub / 'vae').is_dir()
+        assert other.read_text() == '{}'
+    existing = tmp_path / 'runtime/models'
+    existing.mkdir()
+    (existing / 'weights.part').touch()
+    assert Installer(tmp_path / 'runtime').layout.models == existing

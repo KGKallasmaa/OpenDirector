@@ -196,7 +196,7 @@ MiniMax speech uses the [synchronous T2A API](https://platform.minimax.cn/docs/a
 
 ![MiniMax system voice selection with a mocked catalog](images/minimax-speech-voices-en-US.png)
 
-Choose **Create voice** to upload a local recording, name it, and review its playback, format, size and duration before submitting. vLLM-Omni requires the consent recording ID; adapters such as Drama3 also require the recording transcript. MOSS-TTS-Nano needs a registered voice with reference audio: a listed `default` voice is insufficient. This upload registers the voice with the selected service without adding a canvas reference node.
+Choose **Create voice** to upload a local recording, name it, and review its playback, format, size and duration before submitting. Managed Breeze prefills an editable local recording ID. Other vLLM-Omni services require the consent recording ID. Breeze and Drama3 also require the transcript. MOSS-TTS-Nano needs a registered voice with reference audio: a listed `default` voice is insufficient. This upload registers the voice with the selected service without adding a canvas reference node.
 
 On Zhipu BigModel Open Platform, select `glm-tts`. The library lists the seven documented system voices and the voices cloned on that account. To clone a voice, upload a 3–30 second MP3 or WAV recording of at most 10 MB; the recording transcript is optional but improves similarity. OpenDirector deletes the uploaded sample from the account after registration. Each request reads at most 1,024 characters, and references are not accepted. Cloned voices can be deleted from the library.
 

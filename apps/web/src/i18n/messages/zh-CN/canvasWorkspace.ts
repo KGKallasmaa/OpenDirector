@@ -46,6 +46,7 @@ export const canvasWorkspace = {
 
   "canvas.workspace.save.opening": "正在打开…",
   "canvas.workspace.save.saving": "保存中…",
+  "canvas.workspace.save.server": "已保存到服务器",
   "canvas.workspace.save.saved": "已保存到本机",
   "canvas.workspace.save.savedViewFailed":
     "工程已保存；界面状态保存失败：{warning}",

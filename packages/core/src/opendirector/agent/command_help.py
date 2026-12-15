@@ -139,6 +139,8 @@ def command_help(schema: dict, path: str, project_id: UUID) -> dict:
             raise invalid_path(level, node, path)
         level = path[:len(path) - len(remaining)]
         node = child
+        if remaining == '.':
+            raise invalid_path(level, node, path)
         if remaining.startswith('.'):
             remaining = remaining[1:]
 

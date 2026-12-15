@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from filelock import Timeout
 
@@ -21,7 +21,7 @@ from opendirector.application.creation.creation_generation import CreationGenera
 from opendirector.application.creation.creation_pipeline import PipelineExecutor
 from opendirector.application.providers.model_catalog import ModelCatalog
 from opendirector.application.providers.model_availability import ModelAvailability
-from opendirector.application.providers.local_engines import ComfyEngine, LocalEngines, OmniEngine
+from opendirector.application.providers.local_engines import ComfyEngine, LocalEngines, MossEngine, OmniEngine
 from opendirector.application.providers.local_models import LocalModels
 from opendirector.application.preferences import Preferences
 from opendirector.application.prompt_optimization import PromptOptimization
@@ -32,7 +32,7 @@ from opendirector.application.media_tools.creation_tool_assets import CreationTo
 from opendirector.infrastructure.local_projects import LocalProjects, is_transient_sqlite_error
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
-from opendirector.infrastructure.local_inference import LocalInferenceBackend
+from opendirector.infrastructure.cuda_inference import inference_backend
 from opendirector.integrations.chat_completions import ChatCompletions
 from opendirector_api.creation import creation_routes, preview_until_disconnect
 from opendirector_api.event_hub import ProjectEventHub
@@ -42,6 +42,9 @@ from opendirector_api.library import library_routes
 from opendirector_api.voices import voice_routes
 from opendirector_api.local_h3 import local_h3_routes
 from opendirector.local_h3.manager import LocalH3Manager
+from opendirector.local_h3.moss_runtime import MossManager
+from opendirector.domain.providers.local_models import local_error
+from opendirector_api.lan import LanAccess
 from opendirector_api.local_models import local_model_routes
 from opendirector_api.updates import update_routes
 from opendirector_api.examples import router as example_routes
@@ -66,7 +69,7 @@ def model_options(value: ModelBatchInput):
 
 
 def create_app(store: LocalProjects | None = None, chat_provider=None, generation_provider=None, capability_probe=None,
-               *, local_inference_backend=None, desktop_updates=None) -> FastAPI:
+               *, local_inference_backend=None, desktop_updates=None, lan_access: LanAccess | None = None) -> FastAPI:
     configure_runtime()
     repository = data_root()
     if store is None:
@@ -83,24 +86,33 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     catalog = ModelCatalog(model_configs, chat_provider or ChatCompletions(), availability)
     motion_generation = MotionGeneration(model_configs, chat_provider or ChatCompletions())
     local_h3 = LocalH3Manager()
+    local_moss = creation_generation.provider.comfy_moss.manager if generation_provider is None else MossManager()
 
     def local_runtime_state(item: dict) -> dict:
         if item.get('protocol') == 'comfyui':
             try:
-                port = urlparse(item['url']).port or local_h3.supervisor.port
-                item['localRuntimeRunning'] = local_h3.supervisor.healthy(port)
+                runtime = local_moss if item['kind'] == 'image' else local_h3
+                port = urlparse(item['url']).port or runtime.supervisor.port
+                item['localRuntimeRunning'] = runtime.supervisor.healthy(port)
             except (ValueError, TypeError):
                 item['localRuntimeRunning'] = False
         return item
+
+    def require_unmanaged(config_id):
+        local_models.unmanaged(config_id)
+        if moss.recipes() and any(item['id'] == config_id for item in moss.connections()):
+            raise local_error('local_model_managed')
 
     def local_model_busy(config_id):
         return (bool(creation_generation.accepting) or bool(creation_tools.accepting)
                 or any(not job.future.done() and job.model_config_id == config_id for job in creation_generation.jobs.values())
                 or any(config_id in ids for ids in creation_tools.model_jobs.values()))
-    local_models = LocalModels(model_configs, local_inference_backend or LocalInferenceBackend(store.repository), busy=local_model_busy)
+    backend = local_inference_backend or inference_backend(store.repository)
+    local_models = LocalModels(model_configs, backend, catalog=getattr(backend, 'catalog', None), busy=local_model_busy)
 
     comfy = ComfyEngine(local_h3, local_models)
-    engines = LocalEngines(comfy, OmniEngine(local_models))
+    moss = MossEngine(local_moss, local_models)
+    engines = LocalEngines(comfy, OmniEngine(local_models), moss)
     creation_generation.local_engines = engines
     active_agents = {}
 
@@ -130,6 +142,8 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
                         await local_models.close()
                     finally:
                         await asyncio.to_thread(local_h3.shutdown)
+                        if moss.recipes():
+                            await asyncio.to_thread(local_moss.shutdown)
 
     app = FastAPI(title="OpenDirector Local API", version="0.1.8", lifespan=lifespan)
     event_hub = ProjectEventHub()
@@ -143,11 +157,11 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     app.include_router(library_routes(creation_projects))
     app.include_router(voice_routes(creation_generation.voices))
     app.include_router(local_h3_routes(comfy))
-    app.include_router(local_model_routes(local_models, engines))
+    app.include_router(local_model_routes(local_models, engines, moss))
     app.include_router(example_routes)
     app.state.desktop_activity = lambda: dict(
         agents=len(active_agents), generations=sum(not job.future.done() for job in creation_generation.jobs.values()),
-        tools=sum(not job.done() for job in creation_tools.jobs.values()) + motion_web_render_manager.active_job_count() + len(local_models.tasks) + int(comfy.installing))
+        tools=sum(not job.done() for job in creation_tools.jobs.values()) + motion_web_render_manager.active_job_count() + len(local_models.tasks) + int(comfy.installing) + int(moss.installing))
     app.state.local_engines = engines
     app.state.local_models = local_models
 
@@ -259,8 +273,12 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
 
     @app.middleware("http")
     async def local_requests(request: Request, call_next):
+        if lan_access is not None:
+            rejection = lan_access.reject(request)
+            if rejection is not None:
+                return rejection
         if request.url.path.startswith("/api/"):
-            if request.url.hostname not in {"localhost", "127.0.0.1", "::1", "testserver"}:
+            if lan_access is None and request.url.hostname not in {"localhost", "127.0.0.1", "::1", "testserver"}:
                 chinese = "仅允许本机访问项目服务。"
                 return JSONResponse(
                     {
@@ -271,7 +289,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
                     status_code=403,
                 )
             origin = request.headers.get("origin")
-            if origin and urlparse(origin).hostname not in {"localhost", "127.0.0.1", "::1"}:
+            if lan_access is None and origin and urlparse(origin).hostname not in {"localhost", "127.0.0.1", "::1"}:
                 chinese = "不允许来自其他站点的文件访问。"
                 return JSONResponse(
                     {
@@ -297,7 +315,12 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
                     },
                     status_code=403,
                 )
-        return await call_next(request)
+        response = await call_next(request)
+        if lan_access is not None:
+            response.headers['X-Frame-Options'] = 'DENY'
+            response.headers['Cache-Control'] = 'no-store'
+            response.headers['Referrer-Policy'] = 'no-referrer'
+        return response
 
     @app.get("/api/health")
     def health():
@@ -340,13 +363,13 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
 
     @app.delete('/api/model-services/{config_id}', status_code=204)
     def delete_model_service(config_id: UUID):
-        local_models.unmanaged(str(config_id))
+        require_unmanaged(str(config_id))
         catalog.delete_service(str(config_id))
 
     @app.post('/api/model-configs/batch', response_model=list[ModelConfigPublic])
     def save_model_batch(value: ModelBatchInput):
         if value.configId:
-            local_models.unmanaged(str(value.configId))
+            require_unmanaged(str(value.configId))
         return catalog.save_many(value.kind, value.url, value.modelIds, value.apiKey.get_secret_value(),
                                  str(value.configId) if value.configId else None, connection_type=value.connectionType,
                                  protocol=value.protocol, auth_mode=value.authMode, proxy_mode=value.proxyMode, video_adapter=value.videoAdapter,
@@ -399,7 +422,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
 
     @app.patch("/api/model-configs/{config_id}", response_model=ModelConfigPublic)
     def update_model_config(config_id: UUID, value: ModelConfigInput):
-        local_models.unmanaged(str(config_id))
+        require_unmanaged(str(config_id))
         return catalog.save(value.kind, value.url, value.modelId, value.apiKey.get_secret_value(), str(config_id), connection_type=value.connectionType, protocol=value.protocol, auth_mode=value.authMode, proxy_mode=value.proxyMode,
                             video_adapter=value.videoAdapter, video_capabilities=video_capabilities(value),
                             capabilities_supplied='videoCapabilities' in value.model_fields_set, input_modalities=value.inputModalities,
@@ -408,7 +431,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
 
     @app.delete("/api/model-configs/{config_id}", status_code=204)
     def delete_model_config(config_id: UUID):
-        local_models.unmanaged(str(config_id))
+        require_unmanaged(str(config_id))
         catalog.delete(str(config_id))
 
     @app.get('/api/tools')
@@ -464,15 +487,22 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
 
             app.mount("/fonts", _CorsFontStaticFiles(directory=font_root), name="fonts")
 
+        def workspace_page():
+            path = dist / "index.html"
+            if lan_access is None:
+                return FileResponse(path)
+            html = path.read_text(encoding="utf-8")
+            return HTMLResponse(html.replace("<head>", '<head><meta name="opendirector-host" content="lan">', 1))
+
         @app.get("/")
         def index():
-            return FileResponse(dist / "index.html")
+            return workspace_page()
 
         # The canvas restores its project from these client-side addresses.
         @app.get("/projects/{path}")
         @app.get("/ai-canvas/{path:path}")
         @app.get("/ai-tool/{path:path}")
         def canvas_route(path: str):
-            return FileResponse(dist / "index.html")
+            return workspace_page()
 
     return app

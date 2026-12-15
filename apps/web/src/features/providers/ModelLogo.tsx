@@ -1,12 +1,30 @@
-import vllmLogo from "@lobehub/icons-static-svg/icons/vllm.svg?url";
-import mossLogo from "../../assets/provider-logos/moss.svg?url";
-import { modelLogoUrls } from "./modelLogoUrls";
 import { useState } from "react";
+import approved from "../../assets/provider-logos/approved.json";
 import { CanvasIcon } from "../canvas/CanvasIcon";
 import { modelBrand } from "./modelBrands";
 import "./model-logo.css";
 
+const files = import.meta.glob<string>("../../assets/provider-logos/*.svg", {
+  eager: true,
+  import: "default",
+  query: "?no-inline",
+});
+const logos = new Map(
+  approved.map(({ org, file }) => [
+    org.toLowerCase(),
+    files[`../../assets/provider-logos/${file}`],
+  ]),
+);
 
+const publishers = import.meta.glob<string>("../../assets/huggingface/*.webp", {
+  eager: true,
+  import: "default",
+  query: "?no-inline",
+});
+
+export function publisherLogo(owner: string) {
+  return publishers[`../../assets/huggingface/${owner}.webp`];
+}
 
 export function ModelLogo({
   modelId = "",
@@ -15,29 +33,32 @@ export function ModelLogo({
   modelId?: string;
   organization?: string;
 }) {
+  const [failedLogo, setFailedLogo] = useState<string>();
   const brand = modelBrand(modelId, organization);
-  const [failed, setFailed] = useState("");
-  if (
-    organization?.toLowerCase() === "openmoss-team" ||
-    modelId.trim().split("/").at(-1)?.toLowerCase().startsWith("moss-")
-  )
-    return <img className="cw-model-logo" src={mossLogo} alt="" aria-hidden="true" title="MOSS" />;
-  if (organization?.toLowerCase() === "vllm-project")
-    return <img className="cw-model-logo cw-brand-mono" src={vllmLogo} alt="" aria-hidden="true" title="vLLM" />;
-  if (!brand || failed === brand.file)
+  if (!brand)
     return (
       <span className="cw-model-logo" aria-hidden="true">
         <CanvasIcon name="model" size={16} />
       </span>
     );
+  const owner = brand.org.toLowerCase();
+  const logo = logos.get(owner) ?? publisherLogo(owner);
   return (
-    <img
-      className="cw-model-logo cw-brand-mono"
-      src={modelLogoUrls[brand.file]}
-      alt=""
+    <span
+      className="cw-model-logo"
       aria-hidden="true"
       title={brand.name}
-      onError={() => setFailed(brand.file)}
-    />
+      data-badge={brand.badge}
+    >
+      {logo && logo !== failedLogo && (
+        <img
+          key={logo}
+          src={logo}
+          alt=""
+          draggable={false}
+          onError={() => setFailedLogo(logo)}
+        />
+      )}
+    </span>
   );
 }

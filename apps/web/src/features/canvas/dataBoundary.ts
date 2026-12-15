@@ -783,7 +783,7 @@ export function parseNodeData(
     )
       return { ok: false, error: tNow("errors.data.contentReference") };
     const content = normalizeContent(value.promptContent as ReferenceContent);
-    if (!validContent(content))
+    if (!validContent(content, kind === "video" ? RULE_FACTS.videoPromptMaxLength : undefined))
       return { ok: false, error: tNow("errors.data.contentLimit") };
     result.promptContent = content;
   }

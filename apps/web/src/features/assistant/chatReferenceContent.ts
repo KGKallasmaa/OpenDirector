@@ -257,10 +257,10 @@ export function currentReferences(
   });
 }
 
-export function validContent(content: ReferenceContent) {
+export function validContent(content: ReferenceContent, maxLength: number = CONTENT_LIMIT) {
   return (
     content.length <= RULE_FACTS.referenceContentParts &&
     content.filter(part => part.type === "skill").length <= 1 &&
-    contentText(content).length <= CONTENT_LIMIT
+    contentText(content).length <= maxLength
   );
 }

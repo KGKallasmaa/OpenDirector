@@ -1994,15 +1994,14 @@ def test_motion_api_redacts_exception_text_and_localizes_provider_errors(tmp_pat
 
     orig_open = Path.open
 
-    def _boom_open(self: Path, *args, **kwargs):
-        if self.name == "SKILL.md":
+    def _boom_open(self: Path, mode="r", *args, **kwargs):
+        if self.name == "SKILL.md" and mode == "rb":
             raise OSError(secret_skill)
-        return orig_open(self, *args, **kwargs)
+        return orig_open(self, mode, *args, **kwargs)
 
     catalog = motion_skills.discover_motion_skills()
     assert catalog
     first_skill = catalog[0]["name"]
-    monkeypatch.setattr(motion_skills, "discover_motion_skills", lambda: catalog)
     monkeypatch.setattr(Path, "open", _boom_open)
     skill_res = motion_skills.read_motion_skill(first_skill, "SKILL.md")
     assert skill_res["ok"] is False

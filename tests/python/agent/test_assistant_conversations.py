@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from opendirector.agent.native import NativeRuntime
+from opendirector.infrastructure import local_projects
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector_api.main import create_app
@@ -136,15 +137,15 @@ def test_http_session_close_serializes_with_draft_save(assistant, monkeypatch):
     assert client.post(project + '/open').status_code == 200
 
     writing, finish_write = threading.Event(), threading.Event()
-    orig_durable_json = agent.durable_json
+    replace = local_projects._replace_json
 
-    def paused_durable_json(file, payload):
-        if file.name == 'conversation.json':
+    def pause_replace(temporary, path):
+        if path.name == 'conversation.json':
             writing.set()
             assert finish_write.wait(10)
-        return orig_durable_json(file, payload)
+        replace(temporary, path)
 
-    monkeypatch.setattr(agent, 'durable_json', paused_durable_json)
+    monkeypatch.setattr(local_projects, '_replace_json', pause_replace)
     with ThreadPoolExecutor(max_workers=2) as pool:
         draft_future = pool.submit(client.put, path + '/draft', json={'draft': 'Committed before close'})
         try:

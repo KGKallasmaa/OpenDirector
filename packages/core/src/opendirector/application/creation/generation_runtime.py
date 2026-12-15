@@ -87,8 +87,7 @@ class GenerationRuntime(ABC):
         details = task.get('errorDetails') or {}
         if details.get('providerStatus') in {'failed', 'cancelled', 'expired'}:
             return 'retry'  # The original remote task is confirmed terminal.
-        # Requery video tasks to refresh possibly expired result locators.
-        if task['kind'] == 'video' and task.get('externalTaskId'):
+        if task.get('externalTaskId') and (task['kind'] == 'video' or task.get('protocol') == 'comfyui'):
             return 'remote'
         if metadata and metadata.get('url'):
             return 'download'

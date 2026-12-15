@@ -139,7 +139,7 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
         return 'reused'
     destination.parent.mkdir(parents=True, exist_ok=True)
     part = destination.with_name(destination.name + '.part')
-    final_url = _range_target(client, url, size)
+    final_url = url if httpx.URL(url).host == 'huggingface.co' else _range_target(client, url, size)
     done = _load_meta(part, size, sha256)
     if not part.is_file() or part.stat().st_size != size:
         done = []

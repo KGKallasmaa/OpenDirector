@@ -1,3 +1,4 @@
+import { checkBadge } from "../brand_badge.mjs";
 /** Provider presets, independent model cards and explicit save without inference. */
 import assert from "node:assert/strict";
 import { launchBrowser } from "../engine.mjs";
@@ -22,6 +23,16 @@ await page.addInitScript(() => {
   try { localStorage.setItem("opendirector.modelSetup.v1", "dismissed"); } catch {}
 });
 page.setDefaultTimeout(15000);
+async function checkProviderLogos() {
+  const options = page.getByRole("listbox", { name: "Provider", exact: true }).getByRole("option");
+  await options.first().waitFor();
+  for (const option of await options.all()) {
+    const logo = option.locator(".cw-model-logo[data-badge]");
+    assert.equal(await logo.count(), 1, await option.getAttribute("data-option-id"));
+    await checkBadge(logo, await logo.getAttribute("data-badge"));
+  }
+}
+
 const calls = [];
 page.on("request", (request) => calls.push(request.url()));
 try {
@@ -46,6 +57,7 @@ try {
     await page.getByRole("button", { name: "Add service", exact: true }).click();
     for (const name of interfaces) {
       await page.getByRole("combobox", { name: "Provider", exact: true }).click();
+      if (name === interfaces[0]) await checkProviderLogos();
       assert.equal(await page.getByRole("listbox", { name: "Provider", exact: true }).getByRole("option").first().getAttribute("aria-label"), "OpenAI compatible");
       assert.equal(await page.getByRole("option", { name: "Custom service", exact: true }).count(), 0);
       await page.getByRole("option", { name, exact: true }).click();
@@ -79,6 +91,7 @@ try {
   await page.getByRole("combobox", { name: "Provider", exact: true }).click();
   assert.equal(await page.getByRole("option", { name: "Custom service", exact: true }).count(), 0);
   assert.equal(await page.getByRole("group", { name: "vLLM-Omni compatible", exact: true }).getByRole("option").count(), 4);
+  await checkProviderLogos();
   for (const name of ["vLLM-Omni video API", "vLLM-Omni segmentation API", "vLLM-Omni depth API", "vLLM-Omni 3D body API"]) {
     await page.getByRole("option", { name, exact: true }).click();
     assert.equal(await page.getByText("API protocol", { exact: true }).count(), 0);
@@ -131,13 +144,12 @@ try {
   await page
     .getByText("Text-to-video / first-last frame / multimodal references", { exact: true }).first()
     .waitFor();
-  const logo = page.locator(".cw-model-option img.cw-model-logo").first();
-  await logo.waitFor();
-  await logo.evaluate((image) => image.decode());
-  assert.ok(await logo.evaluate((image) => image.naturalWidth > 0));
-  assert.match(await logo.getAttribute("src"), /(?:data:image\/svg\+xml|\/assets\/model-logos\/.*\.svg)/);
-  assert.ok(await logo.evaluate((image) => image.classList.contains("cw-brand-mono")));
+  const logo = page.locator(".cw-model-option .cw-model-logo[data-badge]").first();
+  await checkBadge(logo, "MM");
   await page.screenshot({ path: "/tmp/provider-settings-video.png" });
+  await logo.locator("img").dispatchEvent("error");
+  await logo.locator("img").waitFor({ state: "detached" });
+  assert.equal(await logo.evaluate(el => getComputedStyle(el, "::before").content), '"MM"');
   await page.getByRole("button", { name: "Save service", exact: true }).click();
   await page.getByRole("button", { name: "Add service", exact: true }).waitFor();
   await modelCategories.getByRole("button", { name: "Chat", exact: true }).click();
@@ -215,10 +227,8 @@ try {
   await page.getByRole("button", { name: "Model settings: Multimodal", exact: true }).click();
   const picker = page.getByRole("dialog", { name: "Model settings", exact: true });
   await picker.getByRole("tab", { name: /Video/ }).click();
-  const modelLogo = picker.getByRole("option", { name: /^MiniMax-H3(?:\s|$)/ }).first().locator("img.cw-model-logo");
-  await modelLogo.waitFor();
-  await modelLogo.evaluate((image) => image.decode());
-  assert.ok(await modelLogo.evaluate((image) => image.naturalWidth > 0));
+  const modelLogo = picker.getByRole("option", { name: /^MiniMax-H3(?:\s|$)/ }).first().locator(".cw-model-logo[data-badge]");
+  await checkBadge(modelLogo, "MM");
   await page.screenshot({ path: "/tmp/assistant-model-logos.png" });
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: /^Agent:/ }).click();
@@ -235,6 +245,7 @@ try {
       passed: true,
       checks: [
         "provider presets",
+        "provider logos",
         "native video preset load feedback without discovery",
         "official capability card",
         "independent model modalities",

@@ -74,6 +74,7 @@ copyFileSync(join(root, 'node_modules/three/LICENSE'), join(runtime, 'bin/LICENS
 run(python, ['-I', '-B', '-X', 'utf8', '-c',
   [
     'from opendirector.installation import BUNDLED, web_root',
+    'assert all((web_root() / name).stat().st_size for name in ("NOTICE", "LICENSE", "THIRD_PARTY_LICENSES.txt"))',
     'w = web_root() / "assets/motion-templates"',
     'assert (w / "three.min.js").is_file() and "three.js authors" in (w / "LICENSE").read_text(encoding="utf-8")',
     'assert not (BUNDLED / "bin").exists()',

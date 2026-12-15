@@ -37,7 +37,7 @@ setup(
     packages=find_packages('packages/core/src') + find_packages('apps/api/src'),
     package_dir={'opendirector': 'packages/core/src/opendirector',
                  'opendirector_api': 'apps/api/src/opendirector_api'},
-    package_data={'opendirector': ['_bundled/**/*', 'application/motion/motion_runtime/*', 'domain/local-model-recipes.json', 'domain/local-omni-runtime/*.toml', 'domain/local-omni-runtime/*.lock'], 'opendirector_api': ['example-canvases.json']},
+    package_data={'opendirector': ['_bundled/**/*', 'application/motion/motion_runtime/*', 'domain/local-model-recipes.json', 'domain/local-omni-runtime/*.toml', 'domain/local-omni-runtime/*.lock', 'domain/local-omni-runtime/*.yaml'], 'opendirector_api': ['example-canvases.json']},
     include_package_data=True,
     distclass=BundledDistribution,
     cmdclass={'bdist_wheel': PlatformWheel, 'build_py': DesktopBuild if desktop_wheel else build_py},

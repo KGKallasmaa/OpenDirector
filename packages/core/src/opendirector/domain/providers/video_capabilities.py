@@ -10,7 +10,7 @@ from opendirector.domain.providers.minimax_models import MINIMAX_MODELS, minimax
 from opendirector.domain.providers.kling_models import kling_capabilities
 from opendirector.domain.providers.bigmodel_video import cogvideo_capabilities, validate_cogvideo_outputs
 from opendirector.domain.providers.higgsfield import magi2_capabilities, validate_outputs as validate_magi2_outputs
-from opendirector.domain.providers import opendev_magi
+from opendirector.domain.providers import opendev_magi, runninghub_models
 
 VideoAdapter = Literal['auto', 'fasth3', 'fasth3_dual', 'minimax_h3', 'standard']
 Second = Annotated[StrictInt, Field(ge=1, le=60)]
@@ -86,6 +86,8 @@ def preset_capabilities(profile, model=''):
     if profile == 'happywan':
         from opendirector.domain.providers.happywan import capabilities
         return capabilities()
+    if profile == 'runninghub':
+        return runninghub_models.capabilities()
     if profile == 'kling-official':
         return kling_capabilities(model)
     if profile in {'fasth3-omni', 'vllm-omni-h3', 'comfyui-h3'}:
@@ -187,6 +189,10 @@ def check_video_config(kind, protocol, adapter, capabilities):
         if protocol == 'happywan_video':
             from opendirector.domain.providers.happywan import validate_outputs
             validate_outputs(capabilities)
+            return capabilities
+        if protocol == 'runninghub':
+            if capabilities != runninghub_models.capabilities():
+                raise runninghub_models.output_error()
             return capabilities
         if protocol == 'kling_video':
             validate_kling_outputs(capabilities)

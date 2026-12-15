@@ -25,6 +25,11 @@ from opendirector.integrations.chat_completions import chat_audio_input, chat_pa
 from opendirector.integrations.reference_inputs import data_uri, reference_text
 from opendirector.media.processing import Workspace, _run, open_image
 
+
+class PromptOptimizationInputError(ProjectError):
+    pass
+
+
 MARKER = re.compile(r"\[\[OD_REF_[1-9][0-9]*\]\]")
 SKILLS = {
     'fasth3-omni': 'h3-official-prompt-optimization',
@@ -128,10 +133,10 @@ class PromptOptimization:
 
     def _prepare(self, project_id, item_id, draft, inline, model_id, native):
         if not MARKER.sub('', draft).strip():
-            raise ProjectError('请先输入要优化的提示词。', 422, code='prompt_optimization_empty')
+            raise PromptOptimizationInputError('请先输入要优化的提示词。', 422, code='prompt_optimization_empty')
         markers = MARKER.findall(draft)
         if markers != [f'[[OD_REF_{i}]]' for i in range(1, len(inline) + 1)]:
-            raise ProjectError('提示词引用已变化，请重试。', 409, code='prompt_optimization_refs')
+            raise PromptOptimizationInputError('提示词引用已变化，请重试。', 409, code='prompt_optimization_refs')
         snapshot = self.projects.snapshot(project_id)
         item = next((i for i in snapshot.canvasItems if i.id == item_id), None)
         if not item or item.kind not in {'image', 'video'}:

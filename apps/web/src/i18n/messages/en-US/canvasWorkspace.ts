@@ -45,6 +45,7 @@ export const canvasWorkspace = {
 
   "canvas.workspace.save.opening": "Opening…",
   "canvas.workspace.save.saving": "Saving…",
+  "canvas.workspace.save.server": "Saved on the server",
   "canvas.workspace.save.saved": "Saved on this device",
   "canvas.workspace.save.savedViewFailed":
     "Project saved; view state could not be saved: {warning}",

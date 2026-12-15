@@ -1,3 +1,4 @@
+import { webNotices } from "./apps/web/webNotices";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -164,7 +165,7 @@ const ignoredDirectories = [
 export default defineConfig({
   root: WEB_ROOT,
   publicDir: "public",
-  plugins: [react(), motionThreeBundlePlugin()],
+  plugins: [webNotices(REPO_ROOT), react(), motionThreeBundlePlugin()],
   build: {
     outDir: path.join(REPO_ROOT, "dist"),
     emptyOutDir: true,

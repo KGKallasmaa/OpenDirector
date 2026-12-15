@@ -13,20 +13,36 @@ from opendirector.domain.providers.happywan import validate_connection as valida
 from opendirector.domain.creation.models import STORAGE_KEYS, storage_ready
 from opendirector.domain.input_rules import input_rules, model_input_rules
 from opendirector.domain.providers.capabilities import agent_input_modalities
+from opendirector.domain.providers.local_models import local_error
 from opendirector.domain.providers.model_connection import connection_fields, connection_key, model_fields
 from opendirector.domain.providers.video_capabilities import check_video_config
 from opendirector.infrastructure.local_projects import child, read_json, write_json
 from opendirector.installation import legacy_state_file
+from opendirector.local_h3 import moss
 
 MODEL_KINDS = ("agent", "image", "video", "audio", "vision")
 LOCAL_CAPABILITIES = ("t2v", "i2v", "flf2v", "r2v")
+MOSS_CAPABILITIES = tuple(moss.capabilities(accelerated, profile)
+                          for profile in moss.PROFILES for accelerated in (False, True))
 
 
 def _header_text(value):
     return all(32 < ord(char) < 127 for char in value)
 
 
+def _validate_local_capabilities(item):
+    local = item.get('localCapabilities')
+    if item['kind'] == 'image' and item['protocol'] == 'comfyui':
+        if item['authMode'] != 'none' or local not in MOSS_CAPABILITIES:
+            raise local_error('local_model_managed')
+    elif 'localCapabilities' in item and (
+            item['protocol'] != 'comfyui' or not isinstance(local, list) or not local
+            or any(value not in LOCAL_CAPABILITIES for value in local)):
+        raise ProjectError('本地模型能力配置无效。', 409, code='local_h3_capabilities')
+
+
 def _validate_model(item):
+    _validate_local_capabilities(item)
     settings = {key: item[key] for key in ('kind', 'modelId', 'url', 'protocol', 'connectionType',
                                           'videoAdapter', 'videoCapabilities', 'localCapabilities') if key in item}
     settings['nextLabsToken'] = bool(item.get('nextLabsToken'))
@@ -71,6 +87,7 @@ class ModelConfigs:
             self.directory.chmod(0o700)
         self.path = child(self.directory, "models.json")
         self.lock = FileLock(self.directory / "models.lock", timeout=15)
+        self.local_deployment = lambda config_id: None
         self.running_check = lambda config_id: None
 
     def _read(self) -> list[dict]:
@@ -119,16 +136,16 @@ class ModelConfigs:
                 ModelConfigs._upload_token(item, None, item.get('nextLabsToken'))
                 item['inputModalities'] = agent_input_modalities(item['kind'], item.get('inputModalities'))
                 item['videoCapabilities'] = check_video_config(item['kind'], item['protocol'], item['videoAdapter'], item.get('videoCapabilities'))
-                if 'localCapabilities' in item:
-                    capabilities = item['localCapabilities']
-                    if (not isinstance(capabilities, list) or not capabilities
-                            or any(value not in LOCAL_CAPABILITIES for value in capabilities)):
-                        raise ValueError()
+                _validate_local_capabilities(item)
                 if item['authMode'] == 'bearer' and not fields['apiKey']:
                     raise ValueError()
             return value["models"]
         except (ValueError, TypeError, KeyError, AttributeError, ProjectError):
             raise ProjectError("模型配置文件无法读取，请检查 .opendirector/models.json；原文件未覆盖。", 409) from None
+
+    def _configured(self, item: dict) -> dict:
+        deployment = self.local_deployment(item['id']) if item['kind'] == 'audio' else None
+        return {**item, 'localRecipeId': deployment['recipeId']} if deployment else item
 
     @staticmethod
     def _public(item: dict) -> dict:
@@ -142,7 +159,7 @@ class ModelConfigs:
 
     def list(self) -> list[dict]:
         with self.lock:
-            return [self._public(item) for item in self._read()]
+            return [self._public(self._configured(item)) for item in self._read()]
 
     def catalog_snapshot(self) -> list[tuple[dict, dict]]:
         """Public rows and their private identities from one locked read.
@@ -151,7 +168,7 @@ class ModelConfigs:
         no provider request belongs in the configuration transaction.
         """
         with self.lock:
-            return [(self._public(item), dict(item)) for item in self._read()]
+            return [(self._public(item), item) for item in map(self._configured, self._read())]
 
     def agent(self, config_id: str) -> dict:
         """Resolve a private credential snapshot for a backend call only."""
@@ -162,7 +179,7 @@ class ModelConfigs:
             item = next((item for item in self._read() if item["id"] == config_id and item["kind"] == kind), None)
             if item is None:
                 raise ProjectError("所选模型不存在或类别不符，请在设置中配置并重新选择。", 409)
-            result = dict(item)
+            result = self._configured(item)
         if require_running:
             result.update(self.running_check(config_id) or {})
         return result
@@ -225,8 +242,7 @@ class ModelConfigs:
             item['videoCapabilities'] = check_video_config(kind, connection['protocol'], item['videoAdapter'], caps)
             local = local_capabilities if local_capabilities is not None else (existing or {}).get('localCapabilities')
             if local is not None:
-                if (connection['protocol'] != 'comfyui' or not isinstance(local, (list, tuple)) or not local
-                        or any(value not in LOCAL_CAPABILITIES for value in local)):
+                if not isinstance(local, (list, tuple)) or not all(isinstance(value, str) for value in local):
                     raise ProjectError('本地模型能力配置无效。', 409, code='local_h3_capabilities')
                 item['localCapabilities'] = list(dict.fromkeys(local))
             _validate_model(item)
