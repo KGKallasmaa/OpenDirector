@@ -3,17 +3,20 @@ from itertools import combinations
 import json
 from legacy_fixtures import legacy_project
 from project_paths import project_dir
-from uuid import uuid4
+from uuid import UUID, uuid4
 import shutil
 import subprocess
 
+from fastapi import Request
 from fastapi.testclient import TestClient
 from filelock import Timeout
 import pytest
 
+from opendirector.domain.creation.commands import parse_command
 from opendirector.infrastructure import creation_projects
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector_api.creation import creation_routes
 from opendirector_api.event_hub import ProjectEventHub, probe_db_data_version, probe_manifest_stat
 from opendirector_api.main import create_app
 
@@ -954,3 +957,39 @@ async def test_notification_burst_queues_one_wakeup_until_drain(monkeypatch):
         hub.publish_commit(pid)
         assert len(callbacks) == 1
     hub.unsubscribe(sub)
+
+
+@pytest.mark.anyio
+async def test_subscription_follows_project_when_another_project_reuses_its_old_name(tmp_path):
+    reader = CreationProjects(LocalProjects(tmp_path))
+    writer = CreationProjects(LocalProjects(tmp_path))
+
+    def create_project():
+        command = dict(type='project.create', commandId=str(uuid4()), projectId=str(uuid4()), payload={'name': 'A'})
+        assert writer.execute(parse_command(command)).status == 'applied'
+        return command
+
+    async def receive():
+        await asyncio.Event().wait()
+
+    project = create_project()
+    project_id = UUID(project['projectId'])
+    subscribe = next(route.endpoint for route in creation_routes(reader).routes if route.path.endswith('/subscribe'))
+    response = await subscribe(project_id, Request({'type': 'http'}, receive), after=1, protocol=2, x_opendirector_session=None)
+    stream = response.body_iterator
+    try:
+        assert json.loads(await anext(stream))['data']['eventCursor'] == 1
+        for revision, name in enumerate(('B', 'C'), start=1):
+            change = rename(project, name, revision)
+            assert writer.execute(parse_command(change)).status == 'applied'
+            if revision == 1:
+                create_project()
+            frame = await asyncio.wait_for(anext(stream), timeout=5)
+            assert frame.strip(), f'Missing rename to {name}'
+            event = json.loads(frame)
+            assert event['type'] == 'project_event'
+            assert event['projectId'] == project['projectId']
+            assert event['data']['cursor'] == revision + 1
+            assert event['data']['commandId'] == change['commandId']
+    finally:
+        await stream.aclose()
