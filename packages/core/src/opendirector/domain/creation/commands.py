@@ -15,8 +15,8 @@ from .canvas import GroupAssembly, CanvasItem
 from .contract_messages import contract_error, contract_text, kebab
 from .editors import EditorDocument, TimelineDocument
 from .pipeline import PipelineCachePolicy, PipelineScope
-from opendirector.domain.rule_facts import PROMPT_MAX_LENGTH
-from .generation import GenerationSpec, Job, PromptPart, Reference
+from opendirector.domain.rule_facts import VIDEO_PROMPT_MAX_LENGTH
+from .generation import GenerationSpec, Job, VideoPromptPart, Reference
 
 
 class ProjectCreate(Contract):
@@ -381,8 +381,8 @@ class NodeVersionApply(Contract):
 
 class SpecPromptWrite(Contract):
     specId: UUID = Field(description='Generation configuration ID.')
-    prompt: str = Field(max_length=PROMPT_MAX_LENGTH, description='Generation prompt text.')
-    promptContent: tuple[PromptPart, ...] | None = Field(default=None, description='Structured prompt text and reference tokens.')
+    prompt: str = Field(max_length=VIDEO_PROMPT_MAX_LENGTH, description='Generation prompt text.')
+    promptContent: tuple[VideoPromptPart, ...] | None = Field(default=None, description='Structured prompt text and reference tokens.')
 
 
 class NodeVersionExport(Contract):
@@ -411,6 +411,8 @@ class GenerationSubmit(Contract):
     originItemId: UUID | None = Field(default=None,
         description='When set, include its current canvas_item revision in expectedVersions.',
         json_schema_extra={'x-version-object-type': 'canvas_item'})
+    sourceDraftJobId: UUID | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Finalize a successful RunningHub 480P job of this spec within 14 days. Uses the original inputs and returns a 1080P candidate.')
     previousJobId: UUID | None = Field(default=None, description='Previous generation attempt ID.')
     adoptionPolicy: Literal['if_current', 'candidate_only'] = Field(default='if_current', description='Policy for adopting the completed result.')
     batchId: UUID | None = Field(default=None, description='Generation batch ID.')
@@ -665,6 +667,8 @@ IssueCode = Literal[TimelineIssueCode, 'invalid_input', 'canvas_position_space_r
                     'h3_timeline_guides_source_limit', 'keyframe_unsupported', 'keyframe_mode', 'keyframe_kind', 'keyframe_count', 'keyframe_needs_reference', 'keyframe_time', 'keyframe_image',
                     'bigmodel_video_model', 'bigmodel_video_output', 'bigmodel_video_image',
                     'bigmodel_video_frames', 'bigmodel_video_prompt', 'bigmodel_video_cancel',
+                    'runninghub_model', 'runninghub_prompt', 'runninghub_aspect', 'runninghub_output', 'runninghub_frames',
+                    'runninghub_cancel', 'runninghub_draft', 'runninghub_expired', 'runninghub_account',
                     'kling_model', 'kling_mode', 'kling_image', 'kling_frames', 'kling_prompt', 'kling_aspect', 'kling_output', 'kling_cancel',
                     'higgsfield_model', 'higgsfield_key', 'higgsfield_output', 'higgsfield_parameters', 'higgsfield_mode',
                     'higgsfield_image', 'higgsfield_format', 'higgsfield_media_size', 'higgsfield_duration',

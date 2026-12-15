@@ -7,6 +7,7 @@ import type {
   CommandInput,
   CommandReceipt,
   GenerationSpec,
+  GenerationSubmitInput,
   Job,
   ObjectVersion,
   ProjectEvent,
@@ -81,6 +82,9 @@ export class CreationCommandError extends Error {
     this.receipt = receipt;
   }
 }
+
+const isVersionCommand = (type: unknown) =>
+  type === "canvas.applyVersion" || type === "canvas.exportVersion";
 
 type ReferenceEdgeEvidence = {
   referenceId: string;
@@ -418,10 +422,12 @@ export class CreationClient {
     commandId?: string,
     importedFrom?: "generated" | "edited",
   ) {
-    const intent =
-      type === "generation.submit"
-        ? `${type}:${(payload as { specId: string }).specId}`
-        : JSON.stringify({ type, payload });
+    const submission = type === "generation.submit" ? payload as GenerationSubmitInput : null;
+    const intent = submission
+      ? submission.sourceDraftJobId
+        ? `${type}:${submission.specId}:draft:${submission.sourceDraftJobId}`
+        : `${type}:${submission.specId}`
+      : JSON.stringify({ type, payload });
     // Archive provenance is delivered as a header, not a payload field: the
     // backend only accepts it on asset.import from a trusted entrypoint.
     const extra: Record<string, string> = importedFrom
@@ -471,7 +477,7 @@ export class CreationClient {
         await this.refresh().catch(() => {});
         throw new CreationCommandError(receipt);
       }
-      await this.refresh(receipt.eventCursor ?? undefined, ["canvas.applyVersion", "canvas.exportVersion"].includes(type));
+      await this.refresh(receipt.eventCursor ?? undefined, isVersionCommand(type));
       clearDelivery();
       return receipt;
     };
@@ -525,7 +531,7 @@ export class CreationClient {
           if (controller.signal.aborted) return;
           // Cursor rejection/server replacement falls back to an authoritative
           // snapshot; an interrupted stream resumes from that snapshot's cursor.
-          await this.refresh().catch(() => {});
+          await this.refreshSubscription().catch(() => {});
         }
         if (controller.signal.aborted) return;
         await new Promise<void>((resolve) => {
@@ -540,15 +546,17 @@ export class CreationClient {
       }
     })();
   }
+  private refreshSubscription(cursor?: number, commandId?: ProjectEvent["commandId"]) {
+    const deferReferences = [...this.deliveries.values()].some(
+      (command) => isVersionCommand(command.type) &&
+        (commandId === undefined || command.commandId === commandId),
+    );
+    return this.refresh(cursor, deferReferences);
+  }
   private async handleProjectEvent(event: ProjectEvent) {
     if (event.projectId !== this.id) throw new Error(tNow("errors.backend.eventMismatch"));
-    if (event.cursor > this.snapshot.eventCursor) {
-      const applyingVersion = [...this.deliveries.values()].some(
-        (command) => command.commandId === event.commandId &&
-          (command.type === "canvas.applyVersion" || command.type === "canvas.exportVersion"),
-      );
-      await this.refresh(event.cursor, applyingVersion);
-    }
+    if (event.cursor > this.snapshot.eventCursor)
+      await this.refreshSubscription(event.cursor, event.commandId);
   }
   private async handleProtocolFrame(type: string, data: unknown) {
     switch (type) {
@@ -581,7 +589,7 @@ export class CreationClient {
           }
         }
         if (typeof payload.eventCursor === "number" && payload.eventCursor > this.snapshot.eventCursor) {
-          await this.refresh(payload.eventCursor);
+          await this.refreshSubscription(payload.eventCursor);
         }
         break;
       }
@@ -1004,6 +1012,29 @@ export class CreationClient {
         .filter((item) => itemSpec(this.snapshot, item)?.id === specId)
         .map((item) => objectVersion("canvas_item", item)),
     ]);
+  }
+  async finalizeDraft(sourceDraftJobId: string) {
+    await this.refresh();
+    const source = this.snapshot.jobs.find((job) => job.id === sourceDraftJobId);
+    if (!source) throw new Error(tNow("canvas.workspace.error.originalTaskMissing"));
+    const spec = this.snapshot.generationSpecs.find((s) => s.id === source.inputSnapshot.spec.id);
+    if (!spec) throw new Error(tNow("errors.backend.noGenerationConfig"));
+    const owners = this.snapshot.canvasItems.filter((item) => itemSpec(this.snapshot, item)?.id === spec.id);
+    const origin = owners.find((item) => item.id === source.originItemId) ?? owners[0];
+    return this.command(
+      "generation.submit",
+      {
+        specId: spec.id,
+        expectedSpecRevision: spec.revision,
+        originItemId: origin?.id,
+        sourceDraftJobId,
+        adoptionPolicy: "candidate_only",
+      },
+      [
+        objectVersion("generation_spec", spec),
+        ...(origin ? [objectVersion("canvas_item", origin)] : []),
+      ],
+    );
   }
   async submit(
     itemId: string,

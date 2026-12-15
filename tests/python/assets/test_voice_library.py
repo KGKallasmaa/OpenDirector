@@ -2,7 +2,7 @@
 import io
 import json
 import wave
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -820,3 +820,67 @@ def test_seed_audio_offers_no_upload_delete_or_preview():
     with pytest.raises(ProjectError) as denied:
         preview.preview(value['id'], 'file-v-live', rules['connectionId'])
     assert denied.value.code == 'voice_not_found'
+
+
+def test_breeze_clones_are_scoped_to_managed_deployments_and_require_transcribed_audio():
+    remote = config('BreezeBlue/Breeze-TTS-2')
+    assert 'voiceLibrary' not in input_rules(remote)
+    value = dict(remote, localRecipeId='breeze-tts-2', url='http://127.0.0.1:5555/v1')
+    uploaded = [{'name': 'Bob'}, {'name': 'Sam', 'embedding_source': 'direct', 'embedding_dim': 1024}]
+
+    def registry(request):
+        if request.method == 'POST':
+            assert b'name="ref_text"' in request.content and b'hello' in request.content
+            assert wav() in request.content
+            uploaded.append({'name': 'Alice', 'ref_text': 'hello'})
+            return httpx.Response(200, json={'success': True, 'voice': uploaded[-1]})
+        return httpx.Response(200, json={'voices': [], 'uploaded_voices': uploaded})
+
+    service = library(value, registry)
+    for name, code in [('Alice', 'voice_transcript_required'), ('Default', 'voice_name_taken')]:
+        with pytest.raises(ProjectError) as error:
+            service.create(value['id'], wav(), filename='sample.wav', name=name, consent='ok')
+        assert error.value.code == code
+    voice = service.create(value['id'], wav(), filename='sample.wav', name='Alice', consent='ok', ref_text='hello')
+    selection = {key: voice[key] for key in ('voiceId', 'connectionId', 'source')}
+    restarted = dict(value, apiKey='rotated', url='http://127.0.0.1:5556/v1')
+    service.validate_selection(restarted, 'alice', selection)
+    snapshot = dict(restarted)
+    snapshot['modelConfigId'] = UUID(snapshot.pop('id'))
+    assert input_rules(snapshot)['voiceLibrary']['connectionId'] == voice['connectionId']
+    with pytest.raises(ProjectError) as changed:
+        service.validate_selection(dict(restarted, id=str(uuid4())), 'alice', selection)
+    assert changed.value.code == 'voice_connection_changed'
+    for name, code in [('bob', 'voice_transcript_required'), ('sam', 'voice_model_unsupported'), ('gone', 'voice_not_found')]:
+        with pytest.raises(ProjectError) as error:
+            service.validate_selection(value, name, None)
+        assert error.value.code == code
+
+
+def test_breeze_local_recording_id_default_and_override():
+    value = dict(config('BreezeBlue/Breeze-TTS-2'), localRecipeId='breeze-tts-2')
+    ids = []
+
+    def register(request):
+        ids.append(request.read().split(b'name="consent"\r\n\r\n')[1].split(b'\r\n')[0].decode())
+        return httpx.Response(200, json={'success': True, 'voice': {'name': 'Alice', 'ref_text': 'hello'}})
+
+    service = library(value, register)
+    assert input_rules(value)['voiceLibrary']['autoRecordingId']
+    for consent in [None, None, 'my-recording']:
+        service.create(value['id'], wav(), filename='sample.wav', name='Alice', consent=consent, ref_text='hello')
+    assert all(key.startswith('local-') and UUID(key[6:]).version == 4 for key in ids[:2])
+    assert ids[0] != ids[1] and ids[2] == 'my-recording'
+    with pytest.raises(ProjectError) as error:
+        service.create(value['id'], wav(), filename='sample.wav', name='Alice', consent=' ', ref_text='hello')
+    assert error.value.code == 'voice_consent_required'
+
+
+def test_saved_voice_capabilities_preserve_recording_id_field_absence():
+    from opendirector.domain.creation.models import VoiceLibraryCapabilities
+
+    managed = config('BreezeBlue/Breeze-TTS-2', localRecipeId='breeze-tts-2')
+    current = input_rules(managed)['voiceLibrary']
+    previous = {key: value for key, value in current.items() if key != 'autoRecordingId'}
+    for rules in [previous, current]:
+        assert VoiceLibraryCapabilities.model_validate(rules).model_dump(mode='json') == rules

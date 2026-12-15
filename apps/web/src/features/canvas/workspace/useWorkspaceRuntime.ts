@@ -1,4 +1,5 @@
 
+import { isLanWorkspace } from "./workspaceHost.ts";
 import { SaveQueue } from "../saveQueue.ts";
 import { useKeyPress, useReactFlow, type Edge } from "@xyflow/react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -106,7 +107,7 @@ export function useWorkspaceRuntime(): WorkspaceRuntime {
       case "saving":
         return t("canvas.workspace.save.saving");
       case "saved":
-        return t("canvas.workspace.save.saved");
+        return t(isLanWorkspace() ? "canvas.workspace.save.server" : "canvas.workspace.save.saved");
       case "savedViewFailed":
         return t("canvas.workspace.save.savedViewFailed", {
           warning: saveStatus.warning,

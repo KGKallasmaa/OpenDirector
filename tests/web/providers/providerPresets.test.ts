@@ -489,3 +489,22 @@ test("a saved Zhipu GLM-TTS connection reopens with its provider identity", () =
   assert.equal(providerPresetFor(model), "zhipu");
   assert.equal(providerPresetFor({ ...model, url: "https://other.test/v1" }), "custom");
 });
+
+test("RunningHub has an independent video preset in both locales", () => {
+  const preset = PROVIDER_PRESETS.find((item) => item.id === "runninghub")!;
+  assert.deepEqual(preset.kinds, ["video"]);
+  assert.deepEqual(preset.modelsByKind?.video, ["kling-v4.5-preview"]);
+  assert.equal(preset.protocol, "runninghub");
+  assert.equal(preset.logoOrganization, "RunningHub");
+  assert.equal(preset.url, "https://www.runninghub.cn/openapi/v2");
+  assert.equal(preset.authMode, "bearer");
+  const previous = getActiveLocale();
+  try {
+    for (const locale of ["en-US", "zh-CN"] as const) {
+      setActiveLocale(locale);
+      assert.equal(providerOptions("video").find((option) => option.id === preset.id)?.name, "RunningHub");
+      const description = modelDescription({ protocol: preset.protocol, modelId: "kling-v4.5-preview" });
+      assert.match(description!, locale === "en-US" ? /480p drafts/ : /480p 样片/);
+    }
+  } finally { setActiveLocale(previous); }
+});

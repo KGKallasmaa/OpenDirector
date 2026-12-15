@@ -474,7 +474,7 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
     if not prompt.strip():
         # A blank prompt is implicitly the connected text reference itself.
         result['prompt'] = result['prompt'].lstrip()
-    if rules['profile'] == 'moss-image':
+    if rules['profile'] in {'moss-image', 'comfyui-moss-image'}:
         from opendirector.domain.providers.moss_image import validate_moss_image_prompt
         validate_moss_image_prompt(result['prompt'])
     if len(result['prompt']) > 20000:

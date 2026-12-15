@@ -665,6 +665,7 @@ export function NodeSelectionToolbar({
         aria-label={t("canvas.selection.toolbar")}
         aria-orientation="horizontal"
         data-node-id={node.id}
+        data-node-kind={node.type}
         className={`cw-selection-toolbar nodrag nopan nowheel ${className}`}
         style={style}
         onPointerDown={(event) => event.stopPropagation()}
@@ -798,6 +799,7 @@ export function NodeSelectionToolbar({
         <SelectionToolbarMenu
           key={`${node.id}-${menuAction.id}`}
           anchor={openMenu.anchor}
+          nodeKind={node.type}
           id={menuId}
           label={
             openMenu.grid ? t("canvas.selection.gridSplit") : menuAction.label

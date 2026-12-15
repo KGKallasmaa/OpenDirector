@@ -377,10 +377,8 @@ class Conversations:
                 changed = True
             if changed:
                 try:
-                    with self._lease_write_guard(project_id, directory, session,
-                                                 browser_only=True, agent_session=agent_session if begin is not None else None):
-                        folder.mkdir(exist_ok=True)
-                        durable_json(file, value)
+                    folder.mkdir(exist_ok=True)
+                    self._save(project_id, directory, value, session, agent_session=agent_session if begin is not None else None)
                 except BaseException:
                     if started is not None:
                         # The finish write failed: the message is still streaming on disk, so keep its start.
@@ -432,8 +430,7 @@ class Conversations:
             value['_queueSeq'] = value.get('_queueSeq', 0) + 1
             queued = {**message, 'status': 'queued', 'queueSeq': value['_queueSeq']}
             value['messages'].append(queued)
-            with self._lease_write_guard(project_id, directory, session, browser_only=True):
-                durable_json(file, value)
+            self._save(project_id, directory, value, session)
         return queued
 
     def dispatch(self, project_id: UUID, session: str | None = None,
@@ -462,9 +459,7 @@ class Conversations:
             value['messages'].insert(index + 1, _streaming_reply(reply_id, pending))
             value.update(draft='', draftContent=None, assets=[], skills=[],
                          revision=value.get('revision', 0) + 1)
-            with self._lease_write_guard(project_id, directory, session,
-                                         browser_only=False, agent_session=agent_session):
-                durable_json(file, value)
+            self._save(project_id, directory, value, session, browser_only=False, agent_session=agent_session)
             # Same boundary as update(begin): the clock starts once the write succeeded, inside the transaction.
             with self._started_lock:
                 self._started[reply_id] = _monotonic()
@@ -486,8 +481,7 @@ class Conversations:
                 return []
             for item in cancelled:
                 item['status'] = 'cancelled'
-            with self._lease_write_guard(project_id, directory, session, browser_only=False):
-                durable_json(file, value)
+            self._save(project_id, directory, value, session, browser_only=False)
         return cancelled
 
     def _load(self, file: Path, project_id: UUID) -> dict:
@@ -499,8 +493,12 @@ class Conversations:
         return next((item for item in [current, *archived]
                      if item['conversationId'] == requested or requested in reused_ids(item)), None)
 
-    def _publish(self, file: Path, current: dict, archived: list) -> None:
-        durable_json(file, {**current, 'archivedConversations': archived})
+    def _save(self, project_id: UUID, directory: Path, value: dict, session: str | None, *,
+              browser_only: bool = True, agent_session: str | None = None) -> None:
+        file = child(child(directory, 'agent-runs'), 'conversation.json')
+        guard = self._lease_write_guard(project_id, directory, session,
+                                        browser_only=browser_only, agent_session=agent_session)
+        durable_json(file, value, publish_guard=guard)
 
     def _cleanup_sessions(self, runs: Path, live: set[str]) -> list[str]:
         """Remove harness sessions of conversations that no longer exist.
@@ -552,8 +550,7 @@ class Conversations:
                 else:
                     current = {'messages': [], **Draft().model_dump(mode='json'),
                                'conversationId': str(uuid4())}
-            with self._lease_write_guard(project_id, directory, session, browser_only=True):
-                self._publish(file, current, remaining)
+            self._save(project_id, directory, {**current, 'archivedConversations': remaining}, session)
         live = {item['conversationId'] for item in [current, *remaining]}
         live.update(alias for item in [current, *remaining] for alias in reused_ids(item))
         pending = self._cleanup_sessions(runs, live)
@@ -575,8 +572,7 @@ class Conversations:
                 found['title'] = title.strip()
             else:
                 found.pop('title', None)
-            with self._lease_write_guard(project_id, directory, session, browser_only=True):
-                self._publish(file, current, archived)
+            self._save(project_id, directory, {**current, 'archivedConversations': archived}, session)
         return conversation_summary(found)
 
     def trace(self, project_id: UUID, conversation_id: UUID, running: UUID | None = None) -> dict:
@@ -656,15 +652,13 @@ class Conversations:
                     if requested not in aliases:
                         aliases.append(requested)
                     current['reusedCreateIds'] = aliases
-                    with self._lease_write_guard(project_id, directory, session, browser_only=True):
-                        self._publish(file, current, archives)
+                    self._save(project_id, directory, {**current, 'archivedConversations': archives}, session)
                     return with_trace_sources(public_conversation(current), directory)
                 target = {'messages': [], **Draft().model_dump(mode='json'),
                           **{key: current[key] for key in ('runtime', 'runtimeModel', 'harnessModels', 'thinking', 'builtinModelThinking', 'modelSelections') if key in current},
                           'conversationId': requested}
             archives = [item for item in archives if item['conversationId'] != target['conversationId']]
-            with self._lease_write_guard(project_id, directory, session, browser_only=True):
-                self._publish(file, target, [current, *archives])
+            self._save(project_id, directory, {**target, 'archivedConversations': [current, *archives]}, session)
         return with_trace_sources(public_conversation(target), directory)
 
 

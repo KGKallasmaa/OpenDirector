@@ -538,6 +538,46 @@ def test_live_agent_cli_execution_bounds_inspect_sheets_and_legibility(tmp_path:
     assert seen_inspect_kwargs[1]["targets"] == ['[data-clip-id="hero"]']
 
 
+@pytest.mark.parametrize("corrected_name", ["stage.html", "draft.html"], ids=["correct-path", "supply-missing-file"])
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+@pytest.mark.anyio
+async def test_live_motion_save_retries_missing_input_with_original_id(tmp_path: Path, corrected_name: str) -> None:
+    store = LocalProjects(tmp_path / "repo")
+    projects = CreationProjects(store)
+    pid, project_dir, session = _create_project(projects)
+    run = RunContext(runtime="codex", project_id=pid, turn_id=uuid4(), session=session,
+                     directory=project_dir, config=None, messages=[], selected_skills=[])
+    gateway = ToolGateway(AgentTools(projects, None, ModelConfigs(store.repository)), run)
+    work = tmp_path / "work"
+    work.mkdir()
+    gateway.execution_directory = work
+    operation_id = str(uuid4())
+    with TemporaryDirectory(prefix="od-cli-") as sock_dir:
+        async with cli_transport.turn_environment(work, gateway, asyncio.Queue(), sock_dir) as env:
+            async def save(name: str, *options: str, expected_exit: int = 0) -> dict:
+                proc = await asyncio.to_thread(
+                    subprocess.run, [sys.executable, "-m", "opendirector.cli", "--operation-id", operation_id,
+                                     "motion", "save-files", "--html-file", str(work / name), *options],
+                    env=env, capture_output=True, text=True, timeout=20,
+                )
+                assert proc.returncode == expected_exit, proc.stdout + proc.stderr
+                return json.loads(proc.stdout)
+
+            missing = await save("draft.html", expected_exit=1)
+            assert missing["code"] == "invalid_input"
+            assert not projects.snapshot(pid).editorDocuments
+
+            (work / corrected_name).write_text('<div data-clip-id="hero" data-track="text">Retry</div>', encoding="utf-8")
+            receipt = await save(corrected_name)
+            assert receipt["status"] == "applied" and receipt["commandId"] == operation_id
+            assert await save(corrected_name) == receipt
+            conflict = await save(corrected_name, "--duration", "10", expected_exit=1)
+            assert conflict["code"] == "command_conflict"
+
+    reopened = CreationProjects(LocalProjects(store.repository)).open(pid, session)
+    assert [str(doc.id) for doc in reopened.editorDocuments] == [receipt["editorId"]]
+
+
 @pytest.mark.parametrize("lease_state", ["expired", "swept"])
 @pytest.mark.parametrize("project_change", ["rename", "trash"])
 @pytest.mark.parametrize("anyio_backend", ["asyncio"])

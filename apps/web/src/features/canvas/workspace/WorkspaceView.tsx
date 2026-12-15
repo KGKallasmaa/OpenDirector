@@ -14,6 +14,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSPr
 import type { AssistantModelSelection } from "../../../backend/chat.ts";
 import { createNode, type CanvasNode } from "../../providers/model.ts";
 import { NodeVersionHistory } from "../NodeVersionHistory";
+import { videoDraftSize } from "../videoDraftSize";
 
 import openDirectorLogoAnimation from "../../../assets/open_director_logo_anim.gif";
 import { request as apiRequest, errorMessage, json as apiJson } from "../../../backend/api.ts";
@@ -1337,6 +1338,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                           })
                     }
                     data-reference-source={port.nodeId}
+                    data-node-kind={single?.id === port.nodeId ? single.type : undefined}
                     data-side={port.side}
                     data-direction={referencePortDirection(
                       doc.nodes.find((node) => node.id === port.nodeId),
@@ -2081,6 +2083,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           <div
             ref={composerElement}
             className="cw-composer-dock"
+            data-node-kind={composerNode.type}
             data-preview-controls={readOnly}
             data-expandable="true"
             data-expanded={composerExpanded}
@@ -2207,6 +2210,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
               <NodeComposer
                 key={`${composerNode.id}:${toolRevision}`}
                 selectedNode={composerNode}
+                previewSpace={composerExpanded ? undefined : selectionPresentation.previewSpace}
                 incomingNodes={composerIncoming}
                 imagePresets={imagePresetsFromFields(
                   toolCatalog.capabilities["image-presets"]?.fields,
@@ -2225,11 +2229,16 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                     })
                   : undefined}
                 referenceControls={generationReferenceControls(composerNode)}
-                onUpdate={(patch) =>
+                onUpdate={(patch, previewRatio) =>
                   command({
                     type: "update-node",
                     id: composerNode.id,
-                    patch: { data: patch },
+                    patch: {
+                      data: patch,
+                      ...(previewRatio && videoDraftSize(
+                        composerNode, previewRatio, creationClient(doc.id).snapshot,
+                      )),
+                    },
                   })
                 }
                 onRun={() => prepareGeneration(composerNode.id)}
@@ -2618,6 +2627,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
               key={doc.id}
               jobs={jobs}
               authoritative={true}
+              readOnly={readOnly}
               onRestoreConfiguration={readOnly ? undefined : async (entry, referencePolicy) => {
                 try {
                   if (!(await persist(historyRef.current.present))) return;
@@ -2672,6 +2682,12 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                   ? async (job, action) => {
                       if (!job.taskId) return;
                       try {
+                        if (action === "finalize") {
+                          if (readOnly || !(await persist(historyRef.current.present))) return;
+                          const receipt = await creationClient(doc.id).finalizeDraft(job.taskId);
+                          if (receipt.status === "accepted") notify(t("canvas.workspace.toast.generationSubmitted"));
+                          return;
+                        }
                         if (job.tool) {
                           if (action === "cancel")
                             await cancelToolTask(doc.id, job.taskId);

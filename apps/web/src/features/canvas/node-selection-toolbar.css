@@ -249,3 +249,57 @@
   border: 1px dashed #6c6f7b;
   box-shadow: none;
 }
+
+.cw-selection-toolbar[data-node-kind="video"] {
+  gap: 0;
+  padding: 6px;
+  border-radius: 15px;
+  font-size: clamp(12px, 0.91vw, 13px);
+}
+.cw-selection-toolbar[data-node-kind="video"] .cw-selection-toolbar-group {
+  gap: 0;
+}
+.cw-selection-toolbar[data-node-kind="video"] .cw-selection-toolbar-separator {
+  height: 22px;
+  margin-inline: 5px;
+}
+.cw-selection-toolbar[data-node-kind="video"] button {
+  gap: 4px;
+  padding-inline: 5px;
+  border-radius: 9px;
+}
+.cw-selection-toolbar[data-node-kind="video"] button[aria-haspopup] svg:last-child {
+  margin-left: -2px;
+  opacity: 0.8;
+}
+.cw-selection-menu[data-node-kind="video"] {
+  padding: 5px;
+  font-size: 13px;
+}
+@media (pointer: fine) {
+  .cw-selection-toolbar[data-node-kind="video"] button {
+    min-height: clamp(34px, 2.6vw, 41px);
+  }
+  .cw-selection-toolbar[data-node-kind="video"] button.is-icon-only {
+    width: 32px;
+  }
+  .cw-selection-menu[data-node-kind="video"] .cw-selection-menu-item {
+    min-height: 32px;
+    padding-block: 6px;
+  }
+}
+:root:not([data-theme="light"]) .cw-selection-toolbar[data-node-kind="video"] {
+  border-color: #3b3b3f;
+  background: #202022f7;
+  color: #f3f3f5;
+  box-shadow: 0 7px 24px #0007, inset 0 1px #ffffff04;
+}
+:root:not([data-theme="light"]) .cw-selection-toolbar[data-node-kind="video"]
+  :is([data-action="video-cut"], [data-action="video-quality"], [data-action="video-rewrite"], [data-action="assistant"]) > svg:first-child {
+  color: #a9c4ff;
+}
+:root:not([data-theme="light"]) .cw-selection-menu[data-node-kind="video"] {
+  background: #222225;
+  border-color: #ffffff17;
+  box-shadow: 0 6px 18px #0004, 0 1px 4px #0003;
+}

@@ -10,7 +10,7 @@ from .providers.moss_speech import is_moss_speech
 from .providers.minimax_speech import MINIMAX_SPEECH_MODELS, MINIMAX_SPEECH_TEXT_CHARACTERS, is_minimax_speech
 from .projects import ProjectError
 from .providers.higgsfield import AUDIO_BYTES, IMAGE_BYTES, VIDEO_BYTES, PROFILE, RATIOS, validate_model
-from .providers import opendev_magi
+from .providers import opendev_magi, runninghub_models
 from .providers.kling_models import KLING_MODELS, KLING_RATIOS, kling_capabilities
 from .providers.bigmodel_image import is_bigmodel_image
 from .providers.zhipu_speech import ZHIPU_DEFAULT_VOICE, ZHIPU_SPEECH_CHARACTERS, is_zhipu_speech
@@ -61,8 +61,15 @@ def _adapter_rules(config):
         return rules
     if (kind == 'image' and config.get('protocol') == 'openai'
             and config.get('connectionType') == 'self_hosted'
-            and model in {'OpenMOSS-Team/MOSS-Image-Base', 'OpenMOSS-Team/MOSS-Image-SFT'}):
+            and model in {'OpenMOSS-Team/MOSS-Image-Base', 'OpenMOSS-Team/MOSS-Image-SFT', 'moss-image-sft-8step'}):
         rules.update(profile='vllm-omni-moss-image', allowedKinds=['text'], maxImages=0)
+        return rules
+    if kind == 'image' and config.get('protocol') == 'comfyui':
+        if model != 'OpenMOSS-Team/MOSS-Image-SFT' or host != '127.0.0.1' or config.get('connectionType') != 'self_hosted':
+            from .providers.local_models import local_error
+            raise local_error('local_model_recipe')
+        rules.update(profile='comfyui-moss-image', allowedKinds=['text'], maxImages=0,
+                     maxPromptCharacters=MOSS_IMAGE_PROMPT_CHARACTERS)
         return rules
     if is_moss_image(config):
         rules.update(profile='moss-image', allowedKinds=['text'], maxImages=0,
@@ -117,6 +124,14 @@ def _adapter_rules(config):
                      referenceMediaMinSeconds=2, referenceMediaSeconds=45, maxPromptCharacters=25000,
                      videoModes=['first_frame', 'reference', 'edit', 'extend'], frameRoles=['first_frame', 'last_frame'],
                      audioReferenceStandalone=True, generateAudioOptions=[True, False], aspectRatios=list(happywan.RATIOS))
+        return rules
+    if config.get('protocol') == 'runninghub':
+        runninghub_models.validate_model(config)
+        rules.update(profile='runninghub', allowedKinds=['text', 'image'], maxImages=2,
+                     imageBytes=runninghub_models.IMAGE_BYTES, requestBytes=runninghub_models.REQUEST_BYTES,
+                     maxPromptCharacters=runninghub_models.ENGLISH_LIMIT,
+                     videoModes=['first_frame'], frameRoles=['first_frame', 'last_frame'],
+                     aspectRatios=list(runninghub_models.RATIOS))
         return rules
     if kind == 'video' and config.get('protocol') == 'kling_video':
         kling_capabilities(model)

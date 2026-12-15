@@ -28,7 +28,18 @@ def _driver_major(version: str) -> int:
         return 0
 
 
-def checks(capabilities: list[str] | tuple[str, ...] | None, root: Path) -> dict[str, object]:
+def installation_space(root: Path, models: Path, total: int) -> tuple[int, int]:
+    """Return free and required bytes for the limiting volume."""
+    runtime_free = local_hardware.disk_free_bytes(root)
+    if local_hardware.existing_parent(root).stat().st_dev == local_hardware.existing_parent(models).stat().st_dev:
+        return runtime_free, total
+    return min(((runtime_free, catalog.EXTRA_BYTES),
+                (local_hardware.disk_free_bytes(models), total - catalog.EXTRA_BYTES)),
+               key=lambda pair: pair[0] - pair[1])
+
+
+def checks(capabilities: list[str] | tuple[str, ...] | None, root: Path,
+           models: Path | None = None) -> dict[str, object]:
     """Detected values plus pass/fail rows for the selected capabilities."""
     devices = local_hardware.nvidia_gpus()
     detected_gpu = largest_gpu(devices or ())
@@ -37,7 +48,7 @@ def checks(capabilities: list[str] | tuple[str, ...] | None, root: Path) -> dict
     ram = host.memory_bytes or 0
     needed = catalog.install_bytes(capabilities)
     try:
-        free = local_hardware.disk_free_bytes(root)
+        free, needed = installation_space(root, models or root, needed)
     except OSError:
         free = 0
     rows = [

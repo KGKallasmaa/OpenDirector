@@ -197,6 +197,22 @@ def test_voice_library_error_does_not_echo_provider_secrets(context):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize('retry_delays, attempts', [((), 1), ((0,), 2), ((0, 0), 3)])
+async def test_resume_result_honors_download_retry_budget(retry_delays, attempts):
+    calls = []
+
+    def handle(request):
+        calls.append(request.method)
+        raise httpx.ReadTimeout('download outage', request=request)
+
+    provider = GenerationProviders(None, httpx.MockTransport(handle), retry_delays=retry_delays)
+    with pytest.raises(GenerationError) as failure:
+        await provider.resume_result(CONFIG, 'mp3', RESULT)
+    assert failure.value.details.stage == 'download'
+    assert calls == ['GET'] * attempts
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize('voice', [VOICE, 'Santa_Claus '])
 async def test_exact_wire_request_checkpoint_and_credential_free_download(mp3, voice):
     calls, checkpoints = [], []

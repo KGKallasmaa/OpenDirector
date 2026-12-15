@@ -6,7 +6,7 @@ from datetime import datetime
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import Field, JsonValue, field_validator, model_validator
+from pydantic import AwareDatetime, Field, JsonValue, field_validator, model_validator
 
 from opendirector.domain.providers.minimax_models import MINIMAX_MODELS
 from opendirector.domain.providers import opendev_magi
@@ -15,7 +15,7 @@ from opendirector.domain.generation import GenerationFailure, ResultCheck
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import (
     CONTROL_VIDEO_SECONDS, FASTH3_MEDIA_REFERENCE_LIMIT, FRAME_IMAGE_LIMIT, KEYFRAME_FPS, keyframe_frame, LYRICS_MAX_LENGTH,
-    MUSIC_SECONDS_INITIAL, MUSIC_SECONDS_MAX, MUSIC_SECONDS_MIN, PROMPT_MAX_LENGTH,
+    MUSIC_SECONDS_INITIAL, MUSIC_SECONDS_MAX, MUSIC_SECONDS_MIN, PROMPT_MAX_LENGTH, VIDEO_PROMPT_MAX_LENGTH,
     REFERENCE_MEDIA_SECONDS, STORED_VOICE_PATTERN, TEXT_DEFAULT_MAX_TOKENS, TEXT_MAX_TOKENS,
     duration_matches, effective_video_mode, generate_audio_options, prompt_optional_with_media,
 )
@@ -220,12 +220,17 @@ class PromptText(Contract):
     text: str = Field(max_length=PROMPT_MAX_LENGTH, description='UTF-8 text content or search query.')
 
 
+class VideoPromptText(PromptText):
+    text: str = Field(max_length=VIDEO_PROMPT_MAX_LENGTH, description='Video prompt text.')
+
+
 class PromptReference(Contract):
     type: Literal['reference'] = Field(description='Operation or variant discriminator.')
     referenceId: UUID = Field(description='Generation reference ID.')
 
 
 PromptPart = Annotated[PromptText | PromptReference, Field(discriminator='type')]
+VideoPromptPart = Annotated[VideoPromptText | PromptReference, Field(discriminator='type')]
 
 
 class GenerationSpecBase(ProjectEntity):
@@ -247,6 +252,8 @@ class ImageGenerationSpec(GenerationSpecBase):
 
 
 class VideoGenerationSpec(GenerationSpecBase):
+    promptContent: tuple[VideoPromptPart, ...] | None = Field(default=None, description='Structured video prompt and references.')
+    prompt: str = Field(default='', max_length=VIDEO_PROMPT_MAX_LENGTH, description='Generation prompt text.')
     kind: Literal['video'] = Field(description='Business object or media type.')
     parameters: VideoParameters = Field(default_factory=VideoParameters, description='Typed generation or editing parameters.')
 
@@ -327,6 +334,8 @@ def resolve_h3_timeline_guide(spec: GenerationSpec, references: tuple[ResolvedRe
 
 class InputSnapshot(Contract):
     """Only creative inputs; layout, selection and credentials are excluded."""
+    sourceDraftJobId: UUID | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Original RunningHub draft job used to produce this final video.')
     spec: GenerationSpec = Field(description='Generation configuration for this operation.')
     model: ModelSnapshot = Field(description='Fixed model configuration for this execution.')
     references: tuple[ResolvedReference, ...] = Field(default=(), description='Ordered generation reference bindings.')
@@ -446,7 +455,9 @@ class Job(ProjectEntity):
     execution: ExecutionParameters = Field(description='Fixed effective parameters submitted to the provider.')
     status: Literal['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted'] = Field(default='queued', description='Current operation lifecycle state.')
     phase: Literal['queued', 'prepare', 'submit', 'poll', 'download', 'check', 'save', 'adopt', 'complete'] = Field(default='queued', description='Current execution phase.')
-    externalTaskId: str | None = Field(default=None, min_length=1, max_length=200, description='Provider task ID for polling or recovery.')
+    externalTaskId: str | None = Field(default=None, min_length=1, max_length=256, description='Provider task ID for polling or recovery.')
+    runningHubSucceededAt: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='First observed remote success, independent of media download and adoption.')
     providerRequestId: str | None = Field(default=None, min_length=1, max_length=200, exclude_if=lambda value: value is None,
         description='Provider request ID reported when the generation was accepted.')
     asset: AssetRef | None = Field(default=None, description='Immutable asset version.')
@@ -579,6 +590,13 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
         raise ValueError('三维人体模型仅用于视频脱模，请选择生成模型。')
     if model.inputRules.profile == 'vllm-omni-score':
         raise ValueError('扒谱模型仅用于参照音乐生成，请选择音乐生成模型。')
+    if model.protocol != 'runninghub' and (len(spec.prompt) > PROMPT_MAX_LENGTH or any(
+            isinstance(part, PromptText) and len(part.text) > PROMPT_MAX_LENGTH for part in spec.promptContent or ())):
+        raise ValueError(f'生成提示词不能超过 {PROMPT_MAX_LENGTH} 个字符。')
+    if submitting and model.protocol == 'runninghub' and any(
+            ref.asset.kind != 'text' and ref.transmission == 'context_only' for ref in references):
+        from opendirector.domain.providers.runninghub_models import frame_error
+        raise frame_error()
     written = (any(isinstance(part, PromptReference) or part.text.strip() for part in spec.promptContent)
                if spec.promptContent is not None else bool(spec.prompt.strip()))
     optional_prompt = prompt_optional_with_media({

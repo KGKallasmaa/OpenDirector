@@ -11,6 +11,7 @@ export function GenerationHistoryPanel({
   onTaskAction,
   onRestoreConfiguration,
   authoritative = false,
+  readOnly = false,
 }: {
   jobs: GenerationJob[];
   onRestore: (jobs: GenerationJob[], request?: boolean) => void;
@@ -18,13 +19,14 @@ export function GenerationHistoryPanel({
   onSync?: () => void;
   onTaskAction?: (
     job: GenerationJob,
-    action: "recover" | "cancel",
+    action: "recover" | "cancel" | "finalize",
   ) => Promise<void>;
   onRestoreConfiguration?: (
     job: GenerationJob,
     policy: "follow_current" | "pinned",
   ) => Promise<void>;
   authoritative?: boolean;
+  readOnly?: boolean;
 }) {
   const { t, locale } = useI18n();
   const durationFormat = new Intl.NumberFormat(locale, { maximumFractionDigits: 3 });
@@ -33,7 +35,7 @@ export function GenerationHistoryPanel({
   const [pending, setPending] = useState<string[]>([]);
   const taskAction = async (
     job: GenerationJob,
-    action: "recover" | "cancel",
+    action: "recover" | "cancel" | "finalize",
   ) => {
     setPending((ids) => [...ids, job.id]);
     try {
@@ -53,6 +55,10 @@ export function GenerationHistoryPanel({
       setPending((ids) => ids.filter((id) => id !== job.id));
     }
   };
+  const pendingFinals = new Set(jobs.flatMap((job) =>
+    job.status === "running" && job.serviceTask?.sourceDraftJobId ? [job.serviceTask.sourceDraftJobId] : [],
+  ));
+  const now = Date.now();
   const rows = jobs.filter(
     (job) =>
       filter === "all" ||
@@ -191,7 +197,27 @@ export function GenerationHistoryPanel({
               ),
             )}
           </div>
+          {job.serviceTask?.sourceDraftJobId && (
+            <small>{t("generation.history.finalFromDraft")}</small>
+          )}
+          {job.serviceTask?.draftExpiresAt !== undefined && (
+            <small>
+              {job.serviceTask.draftExpiresAt > now
+                ? t("generation.history.draftDeadline", {
+                    date: new Date(job.serviceTask.draftExpiresAt).toLocaleString(locale),
+                  })
+                : t("generation.history.draftExpired")}
+            </small>
+          )}
           <div className="cw-history-actions">
+            {onTaskAction && job.serviceTask?.draftExpiresAt !== undefined && (
+              <button
+                disabled={readOnly || pending.includes(job.id) || pendingFinals.has(job.id) || job.serviceTask.draftExpiresAt <= now}
+                onClick={() => void taskAction(job, "finalize")}
+              >
+                {t("generation.history.finalizeDraft")}
+              </button>
+            )}
             {onTaskAction && taskActions(job).recover && (
               <button
                 disabled={pending.includes(job.id)}

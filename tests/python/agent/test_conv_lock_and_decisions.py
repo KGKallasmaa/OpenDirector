@@ -1,10 +1,11 @@
-"""Concurrency and lock-hierarchy tests for P1-06 (L3 _conv_lock, DecisionStore, public_state)."""
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from contextlib import contextmanager
 import json
+import os
 import threading
 from uuid import uuid4, uuid5
 
+from fastapi.testclient import TestClient
 import pytest
 
 import opendirector_api.agent as agent_module
@@ -14,9 +15,11 @@ from opendirector.agent.decisions import (
 from opendirector.application.creation.creation_history import CreationHistory
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.projects import ProjectError
+from opendirector.infrastructure import local_projects
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector_api.agent import Conversations, Draft
+from opendirector_api.main import create_app
 
 pytestmark = pytest.mark.cpu
 
@@ -214,15 +217,15 @@ def test_editor_close_waits_for_inflight_draft_write_to_finish(project_env, monk
 
     writing = threading.Event()
     finish_write = threading.Event()
-    orig_durable_json = agent_module.durable_json
+    replace = local_projects._replace_json
 
-    def paused_durable_json(path, payload):
+    def pause_replace(temporary, path):
         if path.name == 'conversation.json':
             writing.set()
             assert finish_write.wait(10)
-        return orig_durable_json(path, payload)
+        replace(temporary, path)
 
-    monkeypatch.setattr(agent_module, 'durable_json', paused_durable_json)
+    monkeypatch.setattr(local_projects, '_replace_json', pause_replace)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         draft_future = pool.submit(conversations.update, pid, session, draft=Draft(draft='Committed before close'))
@@ -287,6 +290,83 @@ def test_decision_preparation_allows_other_project_draft(project_env, pending_an
     assert store.get_task(pid, tid)['stage'] == 'answer_saved'
 
 
+@pytest.mark.parametrize('operation', ['draft', 'answer'])
+@pytest.mark.parametrize('pause_at', ['dump', 'fsync'])
+def test_other_project_saves_during_staging(project_env, pending_answer, monkeypatch, operation, pause_at):
+    projects, pid, session = project_env
+    store, tid, args = pending_answer
+    conversations = Conversations(projects)
+    other_pid, other_session = uuid4(), str(uuid4())
+    assert projects.execute(parse_command({
+        'type': 'project.create', 'commandId': uuid4(), 'projectId': other_pid, 'payload': {'name': 'Other'},
+    })).status == 'applied'
+    projects.open(other_pid, other_session)
+    paused, resume = threading.Event(), threading.Event()
+    owner = json if pause_at == 'dump' else os
+    original = getattr(owner, pause_at)
+
+    def pause(*values, **kwargs):
+        if threading.current_thread().name.startswith("staging-a_") and not paused.is_set():
+            paused.set()
+            assert resume.wait(10)
+        return original(*values, **kwargs)
+
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': other_session}
+    path = f'/api/creation/projects/{other_pid}/assistant'
+    with TestClient(create_app(projects.local), headers=headers) as client, ThreadPoolExecutor(1, thread_name_prefix='staging-a') as pool:
+        monkeypatch.setattr(owner, pause_at, pause)
+        if operation == 'draft':
+            first = pool.submit(conversations.update, pid, session, draft=Draft(draft='First'))
+        else:
+            first = pool.submit(store.submit_answer, *args)
+        try:
+            assert paused.wait(5)
+            response = client.put(path + '/draft', json={'draft': 'Independent'})
+            assert response.status_code == 200, response.text
+            assert client.get(path).json()['draft'] == 'Independent'
+        finally:
+            resume.set()
+        first.result(timeout=5)
+    if operation == 'draft':
+        assert conversations.update(pid)['draft'] == 'First'
+    else:
+        assert store.get_task(pid, tid)['stage'] == 'answer_saved'
+
+
+@pytest.mark.parametrize('operation', ['draft', 'answer'])
+def test_close_during_staging_discards_temporary_file(project_env, pending_answer, monkeypatch, operation):
+    projects, pid, session = project_env
+    store, _, args = pending_answer
+    conversations = Conversations(projects)
+    conversations.update(pid, session, draft=Draft(draft='Before close'))
+    folder = conversations.path(pid) / 'agent-runs'
+    before = {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+    sync = os.fsync
+    staged, resume = threading.Event(), threading.Event()
+
+    def pause(fd):
+        sync(fd)
+        if not staged.is_set():
+            staged.set()
+            assert resume.wait(10)
+
+    monkeypatch.setattr(os, 'fsync', pause)
+    with ThreadPoolExecutor(2) as pool:
+        if operation == 'draft':
+            save = pool.submit(conversations.update, pid, session, draft=Draft(draft='Stale'))
+        else:
+            save = pool.submit(store.submit_answer, *args)
+        try:
+            assert staged.wait(5)
+            pool.submit(projects.local.release, session).result(timeout=5)
+        finally:
+            resume.set()
+        with pytest.raises(ProjectError) as exc:
+            save.result(timeout=5)
+        assert exc.value.code == 'session_expired'
+    assert {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()} == before
+
+
 def test_plan_adjustment_rechecks_lease_after_evaluation(project_env, monkeypatch):
     projects, pid, session = project_env
     store = DecisionStore(projects)
@@ -311,14 +391,15 @@ def test_session_close_waits_for_answer_publication(project_env, pending_answer,
     projects, pid, session = project_env
     store, tid, args = pending_answer
     writing, resume = threading.Event(), threading.Event()
-    write = store._write_raw
+    replace = local_projects._replace_json
 
-    def pause_write(directory, data):
-        writing.set()
-        assert resume.wait(10)
-        write(directory, data)
+    def pause_replace(temporary, path):
+        if path.name == 'decisions.json':
+            writing.set()
+            assert resume.wait(10)
+        replace(temporary, path)
 
-    monkeypatch.setattr(store, '_write_raw', pause_write)
+    monkeypatch.setattr(local_projects, '_replace_json', pause_replace)
     with ThreadPoolExecutor(max_workers=2) as pool:
         answer = pool.submit(store.submit_answer, *args)
         try:

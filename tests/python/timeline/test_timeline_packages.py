@@ -305,10 +305,27 @@ async def test_live_agent_gateway_package_roundtrip_scopes_files_without_large_j
     fingerprint, size = file_identity(archive)
     assert size > 4 * 1024 * 1024  # Exceeds gateway JSON envelope; bytes must stay on disk.
     arguments = dict(path='saved.timeline.zip', operationId=str(uuid4()), archiveFingerprint=fingerprint)
+    from uuid import UUID, uuid5
+    from opendirector.infrastructure.creation_files import upload_directory
+    handle = uuid5(UUID(arguments['operationId']), 'archive-upload')
+    (work / 'empty.timeline.zip').touch()
+    before = store.snapshot(pid)
+    for path in ('missing.timeline.zip', 'empty.timeline.zip'):
+        invalid = await gateway.call('import', 'timeline_package_import', {**arguments, 'path': path})
+        assert invalid.error and invalid.release_id
+        assert not upload_directory(store.state_dir, pid, handle).exists()
+        assert store.snapshot(pid) == before
     imported = await gateway.call('import', 'timeline_package_import', arguments)
     assert imported.error is None and imported.value['status'] == 'applied', imported
+    assert (await gateway.call('import', 'timeline_package_import', arguments)).value == imported.value
+    assert (await gateway.call('import', 'timeline_package_import', {**arguments, 'path': 'other.timeline.zip'})).value['code'] == 'command_conflict'
     replay = await gateway.call('replay', 'timeline_package_import', arguments)
     assert replay.error is None and replay.value == imported.value
+    wrong_fingerprint = {**arguments, 'operationId': str(uuid4()), 'archiveFingerprint': 'sha256:' + '0' * 64}
+    failed = await gateway.call('fingerprint', 'timeline_package_import', wrong_fingerprint)
+    assert failed.error and not failed.release_id
+    assert (await gateway.call('fingerprint', 'timeline_package_import', wrong_fingerprint)).value == failed.value
+    assert (await gateway.call('fingerprint', 'timeline_package_import', {**wrong_fingerprint, 'archiveFingerprint': fingerprint})).value['code'] == 'command_conflict'
     assert (await gateway.call('overwrite', 'timeline_package_export',
         dict(editorId=str(document['id']), revision=1, path='saved.timeline.zip'))).error
     assert file_identity(archive) == (fingerprint, size)

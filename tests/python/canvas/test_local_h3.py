@@ -541,3 +541,9 @@ def test_local_h3_api_status_and_license(tmp_path, monkeypatch):
         rejected = client.post('/api/local-h3/install', json={'acceptLicense': False})
         assert rejected.status_code == 409
         assert rejected.json()['code'] == 'local_h3_license'
+
+
+
+@pytest.fixture(autouse=True)
+def isolated_h3_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))

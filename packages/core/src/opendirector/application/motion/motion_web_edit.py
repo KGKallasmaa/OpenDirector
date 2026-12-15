@@ -31,6 +31,10 @@ _JS_URL_RE = re.compile(r"javascript\s*:", re.I)
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_-]")
 
 
+class MotionEditInputRejection(dict[str, Any]):
+    pass
+
+
 def _is_ascii_lower_alpha(ch: str) -> bool:
     return "a" <= ch <= "z"
 
@@ -980,7 +984,13 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const src = fs.readFileSync(0, "utf8");
-new vm.Script("(function(ctx) {\n" + src + "\n})");
+try {
+  new vm.Script("(function(ctx) {\n" + src + "\n})");
+} catch (error) {
+  if (!(error instanceof SyntaxError)) throw error;
+  process.stderr.write("SyntaxError: " + error.message + "\n");
+  process.exit(3);
+}
 
 let ts = null;
 for (const cand of [process.env.OD_TS_PATH, "typescript", path.join(process.cwd(), "node_modules", "typescript")]) {
@@ -1141,13 +1151,17 @@ if (ts) {
 """
 
 
+class _FrameScriptInputRejection(str):
+    pass
+
+
 def _validate_frame_script(script: str) -> str | None:
     src = str(script or "").strip()
     if not src:
         return None
     stripped = _strip_js_comments_and_strings(src)
     if _is_uninvoked_wrapper_script(stripped):
-        return (
+        return _FrameScriptInputRejection(
             "Frame `script` is wrapped in an uninvoked function/arrow expression (`(ctx) => { ... }` or `function(ctx) { ... }`), "
             "which evaluates silently and runs nothing under `new Function('ctx', script)`. "
             "Write bare top-level statements directly referencing `ctx`."
@@ -1155,7 +1169,7 @@ def _validate_frame_script(script: str) -> str | None:
     bad = _FORBIDDEN_SCRIPT_RE.search(stripped)
     if bad:
         token = bad.group(0).strip().rstrip("(")
-        return (
+        return _FrameScriptInputRejection(
             f"Non-deterministic or unsafe API `{token}` is forbidden in frame `script`. "
             "Drive all motion deterministically from `ctx.t`, `ctx.progress`, `ctx.rng(seed)`, and easing helpers."
         )
@@ -1188,11 +1202,20 @@ def _validate_frame_script(script: str) -> str | None:
                     lines[-1] if lines else "Invalid JavaScript",
                 )
                 if proc.returncode == 2:
-                    return f"JavaScript reference error in `script`: {detail[:240]}"
+                    return _FrameScriptInputRejection(f"JavaScript reference error in `script`: {detail[:240]}")
+                if proc.returncode == 3:
+                    return _FrameScriptInputRejection(f"JavaScript syntax error in `script`: {detail[:240]}")
                 return f"JavaScript syntax error in `script`: {detail[:240]}"
         except Exception:
             pass
     return None
+
+
+def _frame_script_rejection(error: str) -> dict[str, Any]:
+    result = {"ok": False, "errorReason": "motion_script_invalid", "error": error}
+    if isinstance(error, _FrameScriptInputRejection):
+        return MotionEditInputRejection(result)
+    return result
 
 
 def _extract_outer_attr_value(snippet: str, attr_name: str) -> str | None:
@@ -1939,7 +1962,7 @@ def execute_motion_edit(
         script_err = _validate_frame_script(raw_script)
         if script_err:
             return (
-                {"ok": False, "errorReason": "motion_script_invalid", "error": script_err},
+                _frame_script_rejection(script_err),
                 working_web,
                 working_duration,
                 False,
@@ -2030,6 +2053,7 @@ def execute_motion_edit(
         missing: list[str] = []
         errors: list[str] = []
         locked_ids: list[str] = []
+        input_only = True
         changes_by_id: dict[str, list[str]] = {}
         allow_unlock = bool(args.get("unlock", False))
 
@@ -2037,13 +2061,14 @@ def execute_motion_edit(
             if not isinstance(patch, dict):
                 errors.append("Patch item must be an object.")
                 continue
-            cid = str(patch.get("id") or "").strip()
+            raw_id = patch.get("id")
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                errors.append("Patch item is missing `id`.")
+                continue
+            cid = raw_id.strip()
             meta = clip_summary_by_id.get(cid)
-            if not cid or meta is None:
-                if cid:
-                    missing.append(cid)
-                else:
-                    errors.append("Patch item is missing `id`.")
+            if meta is None:
+                missing.append(cid)
                 continue
 
             patch_fields = {k: v for k, v in patch.items() if k != "id"}
@@ -2077,6 +2102,7 @@ def execute_motion_edit(
                     if not isinstance(v, str):
                         field_errors.append(f"'{k}' must be a string or null")
                     elif not meta.get("isSimpleText", False):
+                        input_only = False
                         field_errors.append(
                             f"Clip '{cid}' is a compound container with child elements — `overrides.text` only applies to simple leaf text clips. Use `upsert_clip_html` to edit text inside '{cid}'."
                         )
@@ -2093,7 +2119,8 @@ def execute_motion_edit(
                     else:
                         candidate[k] = v
                 elif k == "fontFamily":
-                    if not isinstance(v, str) or not v.strip() or any(ch in v for ch in ('"', "'", ";", "{", "}", "\n", "\r", "\t")):
+                    if (not isinstance(v, str) or not v.strip()
+                            or any(ord(ch) < 32 or ch in ('"', "'", ";", "{", "}") for ch in v)):
                         field_errors.append(f"'{k}' must be a valid font family string or null")
                     else:
                         candidate[k] = v
@@ -2101,7 +2128,7 @@ def execute_motion_edit(
                     lo, hi = float_bounds[k]
                     if not isinstance(v, (int, float)) or isinstance(v, bool) or not (v == v):
                         field_errors.append(f"'{k}' must be a number in [{lo}, {hi}] or null")
-                    elif float(v) < lo or float(v) > hi:
+                    elif v < lo or v > hi:
                         field_errors.append(f"'{k}'={v} out of bounds [{lo}, {hi}]")
                     else:
                         candidate[k] = v
@@ -2114,7 +2141,7 @@ def execute_motion_edit(
                     else:
                         candidate[k] = v
                 elif k in enum_sets:
-                    if v not in enum_sets[k]:
+                    if not isinstance(v, str) or v not in enum_sets[k]:
                         field_errors.append(f"'{k}'='{v}' invalid; expected one of {sorted(enum_sets[k])}")
                     else:
                         candidate[k] = v
@@ -2132,6 +2159,8 @@ def execute_motion_edit(
             eff_start = cleaned["start"] if "start" in cleaned else float(meta.get("start", 0.0))
             eff_end = cleaned["end"] if "end" in cleaned else float(meta.get("end", working_duration))
             if ("start" in patch_fields or "end" in patch_fields) and eff_end <= eff_start:
+                if patch_fields.get("start") is None or patch_fields.get("end") is None:
+                    input_only = False
                 errors.append(
                     f"Clip '{cid}': invalid timing range start={eff_start}s >= end={eff_end}s (`end` must be strictly greater than `start`)."
                 )
@@ -2165,6 +2194,8 @@ def execute_motion_edit(
                 if locked_ids:
                     err_payload["errorCode"] = "role_restricted"
                     err_payload["lockedIds"] = sorted(set(locked_ids))
+                elif input_only and not missing:
+                    err_payload = MotionEditInputRejection(err_payload)
                 return (
                     err_payload,
                     working_web,
@@ -2427,7 +2458,7 @@ def execute_motion_edit(
             next_script = str(args.get("script") or "")
             script_err = _validate_frame_script(next_script)
             if script_err:
-                return {"ok": False, "errorReason": "motion_script_invalid", "error": script_err}, working_web, working_duration, False, "invalid script"
+                return _frame_script_rejection(script_err), working_web, working_duration, False, "invalid script"
             next_web = sanitize_web_doc({**working_web, "script": next_script})
             return (
                 {"ok": True, "mode": "replaced", "scriptChars": len(next_web["script"])},

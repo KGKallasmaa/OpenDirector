@@ -76,10 +76,10 @@ class DecisionStore:
         data = read_json(file)
         return {'tasks': dict(data.get('tasks') or {}), 'decisions': dict(data.get('decisions') or {})}
 
-    def _write_raw(self, directory: Path, data: dict) -> None:
+    def _write_raw(self, directory: Path, data: dict, *, publish_guard=None) -> None:
         file = self._file(directory)
         file.parent.mkdir(exist_ok=True)
-        durable_json(file, data)
+        durable_json(file, data, publish_guard=publish_guard)
 
     @contextmanager
     def _open_store(
@@ -585,11 +585,12 @@ class DecisionStore:
                 status in _PENDING_DECISION_STATUSES
                 and not self._decision_is_current(snapshot.model_dump(mode='json'), task, decision)
             ):
-                changed = self._invalidate_decision(decision, task)
-                with lease_write:
-                    if changed:
-                        self._write_raw(directory, data)
-                    raise ProjectError('该问题已失效。请查看当前任务状态后再继续。', 409, code='decision_version_invalidated')
+                if self._invalidate_decision(decision, task):
+                    self._write_raw(directory, data, publish_guard=lease_write)
+                else:
+                    with lease_write:
+                        pass
+                raise ProjectError('该问题已失效。请查看当前任务状态后再继续。', 409, code='decision_version_invalidated')
 
             if decision.get('answers') is not None:
                 if decision.get('answerFingerprint') == fingerprint:
@@ -618,8 +619,7 @@ class DecisionStore:
             if continuation_id not in task['segmentTurnIds']:
                 task['segmentTurnIds'].append(continuation_id)
 
-            with lease_write:
-                self._write_raw(directory, data)
+            self._write_raw(directory, data, publish_guard=lease_write)
             return {
                 'replayed': False,
                 'requestId': req_id,
@@ -695,8 +695,7 @@ class DecisionStore:
                     task.pop('pendingModelTurnId')
             adjusted['modelAuthored'] = False
             task['stage'] = 'running' if running_auto else 'waiting_confirmation'
-            with lease_write:
-                self._write_raw(directory, data)
+            self._write_raw(directory, data, publish_guard=lease_write)
             return task
 
     def public_state(self, project_id: UUID, conversation_id: UUID | str, active_turn_id: UUID | None = None) -> dict:

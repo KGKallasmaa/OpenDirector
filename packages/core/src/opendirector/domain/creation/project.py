@@ -169,6 +169,13 @@ class ProjectSnapshot(Contract):
                 raise ValueError('Task snapshot references a missing or future spec version')
             if job.previousJobId and job.previousJobId not in jobs:
                 raise ValueError('Previous attempt must be a job in the same project')
+            if job.inputSnapshot.sourceDraftJobId is not None:
+                draft = jobs.get(job.inputSnapshot.sourceDraftJobId)
+                if (not draft or draft.status != 'succeeded' or draft.inputSnapshot.spec.id != spec.id
+                        or draft.inputSnapshot.model.protocol != 'runninghub' or draft.execution.resolution != '480P'
+                        or draft.inputSnapshot.model != job.inputSnapshot.model or job.execution.resolution != '1080P'
+                        or not draft.externalTaskId or draft.externalTaskId != job.adapterParameters.get('sourceTaskId')):
+                    raise ValueError('Final video must identify its original RunningHub draft')
             for ref in job.inputSnapshot.references:
                 if ref.metadata != assets[ref.asset.assetId].metadata:
                     raise ValueError('Snapshot media facts must match the pinned asset')

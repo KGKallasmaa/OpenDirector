@@ -52,6 +52,7 @@ export function ModelCapabilityCard({
   const official = [
     "minimax_video_v2",
     "happywan_video",
+    "runninghub",
     "kling_video",
     "bigmodel_video",
     "higgsfield_open",
@@ -177,6 +178,8 @@ export function ModelCapabilityCard({
               ? "models.service.higgsfieldSummary"
               : connection.protocol === "happywan_video"
                 ? "models.service.happywanSummary"
+                : connection.protocol === "runninghub"
+                ? "models.service.runninghubSummary"
                 : connection.protocol === "kling_video"
                 ? modelId === "kling-4.0-flash"
                   ? "models.service.klingFlashSummary"
@@ -211,6 +214,8 @@ export function ModelCapabilityCard({
               ? "models.service.higgsfieldReferences"
               : connection.protocol === "happywan_video"
                 ? "models.service.happywanReferences"
+                : connection.protocol === "runninghub"
+                ? "models.service.runninghubReferences"
                 : connection.protocol === "kling_video"
                 ? "models.service.klingReferences"
                 : "models.service.officialReferences",

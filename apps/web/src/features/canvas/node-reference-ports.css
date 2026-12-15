@@ -12,3 +12,13 @@
   color: #3d6bd666;
   border-color: #3d6bd666;
 }
+.cw-node-reference-port[data-node-kind="video"] {
+  border: 2px solid #89aaff;
+  background: #141417;
+  color: #a9c4ff;
+}
+:root[data-theme="light"] .cw-node-reference-port[data-node-kind="video"] {
+  background: #fff;
+  border-color: #3d6bd6;
+  color: #3d6bd6;
+}

@@ -326,7 +326,7 @@ class MinimaxSpeech(ModelAdapter):
 
     async def download(self, config, url):
         # The signed result URL is public storage: it never receives the API key.
-        _, data = await VolcengineGeneration(None, transport=self.transport).resume_result(
+        _, data = await VolcengineGeneration(None, transport=self.transport, retry_delays=self.retry_delays).resume_result(
             config, 'mp3', url, public_only=True)
         if not _is_mp3(data):
             raise protocol_failure('download')

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { HuggingFaceLink } from "../providers/HuggingFaceLink";
 import { errorMessage } from "../../backend/api.ts";
 import {
   installLocalH3,
@@ -233,6 +234,7 @@ function LocalModelDialog({
         <header>
           <div>
             <h3>{t("models.localH3.liteName")}</h3>
+            <p><HuggingFaceLink modelId={model.id} /></p>
             <p>{t("models.localH3.dialogHint")}</p>
           </div>
           <button type="button" className="cw-settings-button" onClick={onClose}>

@@ -645,6 +645,9 @@ export function useWorkspaceInteraction(
       pointerGesture.current.moved ||
       !selectionControls,
     controlsKey: `${assistantOpen}:${assistantLayout.width}:${hasComposer}:${hasToolbar}:${composerExpanded}:${activeAction?.token ?? ""}:${activeAction?.tool === "outpaint" ? JSON.stringify(presentationBounds) : ""}`,
+    previewSize: single?.type === "video" && !single.data.src
+      ? `${single.width}x${single.height}`
+      : undefined,
     preserveViewportKey: `${workspaceMode}:${canvasVisible}:${assistantOpen}:${assistantLayout.floating}:${assistantLayout.preferredWidth}:${assistantLayout.side}`,
     workspaceSize: assistantLayout.surface,
   });

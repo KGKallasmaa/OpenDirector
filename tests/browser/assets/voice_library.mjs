@@ -1,3 +1,4 @@
+import { checkBadge } from "../brand_badge.mjs";
 /** Full bilingual voice-library UI with real storage/media and mocked provider HTTP. */
 import { addCanvasNode } from "../canvas_creation.mjs";
 import assert from "node:assert/strict";
@@ -667,10 +668,18 @@ try {
       const recording = dialog().getByLabel(L.recording, { exact: true });
       await recording.setInputFiles({
         name: "recording.webm",
-        mimeType: "audio/webm",
+        mimeType: "text/html",
         buffer: validWebm,
       });
       await dialog().getByText(/recording\.webm .* 2\.0 /).waitFor();
+      const previewPlayer = dialog().locator(".cw-voice-create audio");
+      const firstSource = await previewPlayer.getAttribute("src");
+      assert.ok(firstSource.startsWith(`blob:${new URL(page.url()).origin}/`));
+      assert.equal(
+        await page.evaluate(async (url) => (await fetch(url)).headers.get("content-type"), firstSource),
+        "application/octet-stream",
+      );
+      await until(() => previewPlayer.evaluate((audio) => audio.readyState >= 1));
       assert.ok(
         await dialog().getByRole("button", { name: L.create, exact: true }).isDisabled(),
       );
@@ -681,6 +690,11 @@ try {
         buffer: longWebm,
       });
       await dialog().getByText(/too-long\.webm .* 31\.0 /).waitFor();
+      assert.notEqual(await previewPlayer.getAttribute("src"), firstSource);
+      assert.equal(
+        await page.evaluate((url) => fetch(url).then(() => true, () => false), firstSource),
+        false,
+      );
       await dialog().getByRole("alert").waitFor();
       assert.ok(await dialog().getByRole("button", { name: L.create, exact: true }).isDisabled());
       await recording.setInputFiles({
@@ -1177,11 +1191,9 @@ try {
       assert.equal(await page.getByLabel(L.url, { exact: true }).inputValue(), "https://api.minimax.cn/v1");
       for (const model of ["speech-2.8-hd", "speech-2.8-turbo"])
         assert.equal(await page.getByRole("checkbox", { name: model, exact: true }).isChecked(), true);
-      for (const logo of await page.locator('.cw-model-option img[title="MiniMax"]').all()) {
-        await logo.evaluate(element => element.decode());
-        assert.ok(await logo.evaluate(element => element.naturalWidth > 0));
-      }
-      assert.equal(await page.locator('.cw-model-option img[title="MiniMax"]').count(), 2);
+      const badges = page.locator('.cw-model-option .cw-model-logo[title="MiniMax"]');
+      assert.equal(await badges.count(), 2);
+      for (const badge of await badges.all()) await checkBadge(badge, "MM");
       await page.screenshot({ path: `${output}/${locale}-minimax-provider.png`, fullPage: true });
       await page.getByRole("button", { name: L.addModel, exact: true }).click();
       const manualModel = page.locator(".cw-model-manual input");

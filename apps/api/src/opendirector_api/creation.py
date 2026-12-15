@@ -408,10 +408,15 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         protocol: int = Query(default=1, ge=1, le=2),
         x_opendirector_session: UUID | None = Header(default=None),
     ):
+        def locate_manifest():
+            directory_version = projects._directory_version()
+            path, _ = projects._published_manifest(project_id)
+            manifest = path / 'project.json'
+            stamp = probe_manifest_stat(manifest)
+            return manifest, stamp if directory_version == projects._directory_version() else None
+
         if protocol == 2:
-            path, _ = await run_in_threadpool(projects._published_manifest, project_id)
-            manifest_path = path / 'project.json'
-            initial_stat = probe_manifest_stat(manifest_path)
+            initial_manifest = await run_in_threadpool(locate_manifest)
         initial = await run_in_threadpool(projects.changes, project_id, after=after)
         if protocol == 1:
             async def events_v1():
@@ -443,8 +448,8 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
             sub = hub.subscribe(project_id, session_id=session_str)
             try:
                 cursor = after
-                last_stat = initial_stat
-                last_db_ver = probe_db_data_version(projects.local)
+                manifest_path, last_stat = initial_manifest
+                last_db_ver = probe_db_data_version(projects.local.database)
                 edit_state = (
                     await run_in_threadpool(projects.editing_state, project_id, session_str)
                     if session_str is not None else None
@@ -473,17 +478,21 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                     if deleted:
                         yield frame('project_deleted', {})
                         return
+                    relocate = False
                     if loop.time() >= probe_at:
                         probe_at = loop.time() + 2.5
                         stat = probe_manifest_stat(manifest_path)
-                        db_ver = probe_db_data_version(projects.local)
-                        commit_dirty |= stat is None or stat != last_stat or retry_commit
+                        db_ver = probe_db_data_version(projects.local.database)
+                        relocate = stat is None or stat != last_stat
+                        commit_dirty |= relocate or retry_commit
                         edit_dirty |= db_ver != last_db_ver or retry_edit
-                        last_stat, last_db_ver = stat, db_ver
+                        last_db_ver = db_ver
                     emitted = False
                     if commit_dirty or more:
                         more = False
                         try:
+                            if relocate:
+                                manifest_path, last_stat = await run_in_threadpool(locate_manifest)
                             changes = await run_in_threadpool(projects.changes, project_id, after=cursor)
                         except (ProjectError, Timeout) as error:
                             if isinstance(error, ProjectError) and error.status == 404:

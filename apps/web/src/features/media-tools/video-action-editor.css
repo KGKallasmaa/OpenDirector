@@ -2,9 +2,9 @@
   width: 520px;
   max-width: calc(100vw - 32px);
   color: #ededf4;
-  background: #23232a;
+  background: #24232b;
   border: 1px solid #41414c;
-  border-radius: 14px;
+  border-radius: 19px;
   box-shadow: 0 12px 36px #0006;
   font-size: 12px;
   text-align: left;
@@ -20,11 +20,11 @@
   font: inherit;
 }
 .cw-video-action-editor button {
-  border: 1px solid #4a4a55;
+  border: 1px solid #4a4955;
   border-radius: 7px;
-  background: #31313a;
+  background: #32313b;
   color: #e9e9ee;
-  min-height: 28px;
+  min-height: 29px;
   padding: 4px 8px;
   cursor: pointer;
 }
@@ -49,8 +49,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 12px 6px;
-  border-bottom: 1px solid #ffffff0c;
+  padding: 8px 13px;
+  border-bottom: 1px solid #37363e;
 }
 .cw-video-action-editor > header > div {
   min-width: 0;
@@ -94,10 +94,10 @@
   background: transparent;
 }
 .cw-va-body {
-  padding: 8px 12px;
+  padding: 11px 13px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   /* The canvas action dock owns scrolling and the sticky footer boundary. */
 }
 .cw-va-transport {
@@ -215,7 +215,7 @@
   width: 65px;
   border: 1px solid #494954;
   border-radius: 5px;
-  background: #1b1b23;
+  background: #161619;
   padding: 5px;
   color: #ededf4;
   font-variant-numeric: tabular-nums;
@@ -298,9 +298,9 @@
   gap: 8px;
 }
 .cw-va-crop-settings select {
-  border: 1px solid #4a4a55;
+  border: 1px solid #4a4955;
   border-radius: 6px;
-  background: #31313a;
+  background: #32313b;
   color: #ededf4;
   padding: 4px 6px;
   height: 28px;
@@ -325,7 +325,7 @@
   resize: vertical;
   border: 1px solid #474752;
   border-radius: 8px;
-  background: #1a1a22;
+  background: #151517;
   color: #ededf4;
   padding: 8px 10px;
   line-height: 1.6;
@@ -366,9 +366,9 @@
   max-width: 100%;
   height: 28px;
   padding: 4px 7px;
-  border: 1px solid #4a4a55;
+  border: 1px solid #4a4955;
   border-radius: 6px;
-  background: #31313a;
+  background: #32313b;
   color: #ededf4;
   font-size: 12px;
 }
@@ -424,8 +424,8 @@ footer > .cw-va-unavailable {
   justify-content: flex-end;
   gap: 6px;
   flex-wrap: wrap;
-  padding: 7px 12px 9px;
-  border-top: 1px solid #ffffff0c;
+  padding: 8px 13px;
+  border-top: 1px solid #37363e;
 }
 .cw-video-action-editor > footer > span {
   color: var(--cw-control-accent);
@@ -460,7 +460,7 @@ footer > .cw-va-unavailable {
   z-index: 5;
   background: #0c0c12;
   overflow: hidden;
-  border-radius: inherit;
+  border-radius: 11px;
 }
 .cw-video-action-overlay > video {
   width: 100%;
@@ -596,8 +596,8 @@ footer > .cw-va-unavailable {
   position: sticky;
   bottom: 0;
   z-index: 2;
-  background: #23232a;
-  border-radius: 0 0 13px 13px;
+  background: #24232b;
+  border-radius: 0 0 19px 19px;
 }
 
 .cw-video-action-editor > [hidden] {

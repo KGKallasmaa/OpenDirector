@@ -17,6 +17,7 @@ from opendirector_api.desktop import (
     write_server_discovery,
 )
 from opendirector_api.main import create_app
+from opendirector_api.lan import LanAccess
 from opendirector.infrastructure.local_projects import LocalProjects
 
 
@@ -239,3 +240,102 @@ def test_desktop_host_serves_local_web_and_api_with_port_stepping_end_to_end(tmp
         if process.poll() is None:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_lan_workspace_requires_tls_credentials_and_exact_origin(tmp_path):
+    password = 'a' * 40
+    with pytest.raises(ValueError):
+        LanAccess('0.0.0.0', 18000, password.encode())
+    access = LanAccess('192.168.1.5', 18000, password.encode())
+    with pytest.raises(ValueError):
+        LanAccess('192.168.1.5', 18000, b'short')
+    origin = 'https://' + access.authority
+    app = create_app(LocalProjects(tmp_path), lan_access=access)
+    with TestClient(app, base_url=origin) as client:
+        for path in ('/', '/api/health', '/assets/test', '/api/creation/projects'):
+            assert client.get(path).status_code == 401
+        client.auth = ('od', password)
+        assert client.get('/api/health').status_code == 403
+        client.headers['X-OpenDirector-Request'] = '1'
+        for extra in ({'Host': 'localhost'}, {'Origin': origin + '1'}, {'Origin': 'null'},
+                      {'Sec-Fetch-Site': 'cross-site'}, {'Origin': 'https://example.org'}):
+            assert client.get('/api/health', headers=extra).status_code == 403
+        assert client.get('http://' + access.authority + '/api/health').status_code == 403
+        for invalid in (('od', 'wrong'), ('od', password[:-1] + 'b'), ('no', password)):
+            assert client.get('/api/health', auth=invalid).status_code == 401
+        assert client.get('/api/health', headers={'Origin': origin}).json() == {'status': 'ok'}
+
+
+def test_ssh_browser_port_keeps_lan_and_tunnel_authorities_separate():
+    from base64 import b64encode
+
+    from fastapi import Request
+
+    password = b'x' * 40
+    lan = '192.168.1.5'
+    for port in (0, 1023, 65536):
+        with pytest.raises(ValueError):
+            LanAccess(lan, 18000, password, ssh_browser_port=port)
+    access = LanAccess(lan, 18000, password, ssh_browser_port=38000)
+    auth = (b'authorization', b'Basic ' + b64encode(b'od:' + password))
+    local = '127.0.0.1'
+
+    def status(*, gate=access, server=local, peer=local, scheme='http',
+               host=b'127.0.0.1:38000', origin=b'http://127.0.0.1:38000', extra=(), credentials=(auth,)):
+        headers = [(b'host', host), *extra, *credentials]
+        if origin is not None:
+            headers.append((b'origin', origin))
+        request = Request(dict(type='http', server=(server, 18000), client=(peer, 12345),
+                               scheme=scheme, headers=headers))
+        rejection = gate.reject(request)
+        return rejection.status_code if rejection else 200
+
+    assert status() == status(origin=None) == 200
+    assert status(gate=LanAccess(lan, 18000, password)) == 403
+    assert status(server=lan, scheme='https', host=b'192.168.1.5:18000', origin=b'https://192.168.1.5:18000') == 200
+    assert status(server=lan, scheme='https') == status(server=lan) == 403
+    assert status(scheme='https') == status(peer=lan, extra=[(b'x-forwarded-for', b'127.0.0.1')]) == 403
+    assert status(host=b'127.0.0.1:18000') == status(origin=b'http://localhost:38000') == 403
+    assert status(extra=[(b'host', b'evil.example')]) == status(extra=[(b'origin', b'null')]) == 403
+    assert status(extra=[(b'sec-fetch-site', b'cross-site')]) == 403
+    assert status(credentials=()) == status(credentials=(auth, auth)) == 401
+
+
+def test_ssh_listener_serves_authenticated_api_and_closes_with_workspace(tmp_path):
+    import asyncio
+
+    import httpx
+    import uvicorn
+
+    from opendirector_api.lan import SshRemoteServer
+
+    async def exercise():
+        access = LanAccess('192.168.1.5', 18000, b'x' * 40, ssh_browser_port=38000)
+        app = create_app(LocalProjects(tmp_path), lan_access=access)
+        server = SshRemoteServer(uvicorn.Config(
+            app, host='127.0.0.1', port=0, proxy_headers=False, ws='none', log_config=None,
+        ))
+        task = asyncio.create_task(server.serve())
+        try:
+            async with asyncio.timeout(10):
+                while len(getattr(server, 'servers', ())) < 2:
+                    if task.done():
+                        await task
+                        pytest.fail('Server exited before opening both listeners')
+                    await asyncio.sleep(0.01)
+            host, port = server.servers[1].sockets[0].getsockname()
+            assert host == '127.0.0.1'
+            async with httpx.AsyncClient(base_url=f'http://{host}:{port}', trust_env=False) as client:
+                client.headers['Host'] = '127.0.0.1:38000'
+                assert (await client.get('/')).status_code == 401
+                client.auth = ('od', 'x' * 40)
+                assert (await client.get('/api/health')).status_code == 403
+                client.headers.update({'X-OpenDirector-Request': '1', 'Origin': 'http://127.0.0.1:38000'})
+                assert (await client.get('/api/health')).json() == {'status': 'ok'}
+                assert (await client.get('/api/health', headers={'Origin': 'null'})).status_code == 403
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, 10)
+        assert all(not listener.is_serving() for listener in server.servers)
+
+    asyncio.run(exercise())
