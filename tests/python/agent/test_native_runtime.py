@@ -1236,6 +1236,35 @@ def test_a_cli_default_turn_keeps_the_model_the_cli_reported(tmp_path, monkeypat
     assert reply.get('reportedModel') == stored
 
 
+@pytest.mark.parametrize('outcome', ['timeout', 'nonzero', 'success'])
+def test_windows_stop_parent_exits_during_taskkill(monkeypatch, outcome):
+    from opendirector.agent import process
+
+    async def blocked_pipe():
+        await asyncio.Event().wait()
+
+    child = SimpleNamespace(pid=123, returncode=None, wait=blocked_pipe)
+    signals = []
+
+    def signal_tree(target, *, force):
+        signals.append(force)
+        target.returncode = 0
+        if outcome == 'timeout':
+            raise subprocess.TimeoutExpired('taskkill', 0.25)
+        if outcome == 'nonzero':
+            raise subprocess.CalledProcessError(1, 'taskkill')
+
+    monkeypatch.setattr(process, 'WINDOWS', True)
+    monkeypatch.setattr(process, '_signal_tree', signal_tree)
+    if outcome == 'success':
+        asyncio.run(process.terminate(child, group=True))
+    else:
+        with pytest.raises(process.ProcessCleanupError) as error:
+            asyncio.run(process.terminate(child, group=True))
+        assert error.value.code == 'agent_cli_cleanup_failed'
+    assert signals == [False]
+
+
 def test_native_stop_drains_full_queue_and_releases_blocked_producers():
     async def run():
         queue = native._RunQueue(128)

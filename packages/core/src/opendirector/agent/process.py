@@ -28,26 +28,32 @@ def _signal_tree(process: asyncio.subprocess.Process, *, force: bool) -> None:
             command.append('/F')
         subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=0.25)
         return
-    os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
 
 
 async def terminate(process: asyncio.subprocess.Process, *, group: bool = False) -> None:
     if process.returncode is not None:
         return
     for force in (False, True):
+        tree_signalled = False
         try:
-            with suppress(ProcessLookupError):
-                if group:
-                    await asyncio.to_thread(_signal_tree, process, force=force)
-                elif force:
-                    process.kill()
-                else:
-                    process.terminate()
+            if group:
+                await asyncio.to_thread(_signal_tree, process, force=force)
+                tree_signalled = True
+            else:
+                with suppress(ProcessLookupError):
+                    if force:
+                        process.kill()
+                    else:
+                        process.terminate()
             await asyncio.wait_for(process.wait(), 0.35)
             return
         except (OSError, subprocess.SubprocessError) as failure:
             if not force:
                 if process.returncode is not None and (WINDOWS or not group):
+                    if group and not tree_signalled:
+                        raise ProcessCleanupError() from failure
                     return
                 continue
             if WINDOWS and group and process.returncode is None:

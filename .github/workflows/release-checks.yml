@@ -102,7 +102,10 @@ jobs:
       - name: Test Windows CLI startup and parent pipe shutdown
         run: python -m pytest tests/python/desktop/test_launcher.py -q
       - name: Test Windows Agent Stop when taskkill fails
-        run: python -m pytest tests/python/agent/test_assistant_conversations.py::test_windows_stop_bounds_failed_taskkill -v
+        run: >-
+          python -m pytest -v
+          tests/python/agent/test_assistant_conversations.py::test_windows_stop_bounds_failed_taskkill
+          tests/python/agent/test_native_runtime.py::test_windows_stop_parent_exits_during_taskkill
 
   python:
     needs: static

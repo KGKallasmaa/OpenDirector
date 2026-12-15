@@ -309,8 +309,9 @@ def test_workflow_wires_every_heavy_lane_to_successful_static_scope():
     windows = jobs['windows-cli']
     assert windows['runs-on'] == 'windows-latest'
     assert any('pytest tests/python/desktop/test_launcher.py' in step.get('run', '') for step in windows['steps'])
-    assert any('test_assistant_conversations.py::test_windows_stop_bounds_failed_taskkill' in step.get('run', '')
-               for step in windows['steps'])
+    for case in ('test_assistant_conversations.py::test_windows_stop_bounds_failed_taskkill',
+                 'test_native_runtime.py::test_windows_stop_parent_exits_during_taskkill'):
+        assert any(case in step.get('run', '') for step in windows['steps'])
     assert jobs['python']['strategy']['fail-fast'] is False
     assert jobs['python']['strategy']['matrix']['shard'] == list(shards)
     assert jobs['checks']['if'] == 'always()'
