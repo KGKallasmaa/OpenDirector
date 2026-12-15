@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { launchBrowser } from "../tests/browser/engine.mjs";
 import { renderDownloadPage } from "./build.mjs";
-import { versionOrder } from "./installers.mjs";
+import { resolveAtomGitMirror, versionOrder } from "./installers.mjs";
 import { messages } from "./messages.mjs";
 
 const entryUrl = process.env.WEBSITE_URL ?? "http://127.0.0.1:8780/OpenDirector/";
 const repository = "https://github.com/ThinkFlowLab/OpenDirector";
 const canonicalRoot = "https://thinkflowlab.github.io/OpenDirector/";
+const atomgitMirror = resolveAtomGitMirror();
 const preferenceKey = "opendirector.website.locale";
 const locales = [
   {
@@ -135,13 +136,24 @@ async function checkStaticDownloads(page, locale) {
       assert.ok(await link.isVisible());
       const href = await link.getAttribute("href");
       const asset = new URL(href);
-      assert.equal(asset.origin, "https://github.com");
+      const detail = await link.locator("small").innerText();
+      const isTest = detail.includes(locale.testLabel);
+      const expectedOrigin = locale.lang === "zh-CN" && atomgitMirror && !isTest
+        ? "https://atomgit.com"
+        : "https://github.com";
+      assert.equal(asset.origin, expectedOrigin);
       const parts = asset.pathname.match(/^(.+\/releases)\/download\/([^/]+)\/.+\.(dmg|exe)$/);
       assert.ok(parts, href);
-      const detail = await link.locator("small").innerText();
+      const expectedRepository = isTest
+        ? "FayeSpica/OpenDirector"
+        : locale.lang === "zh-CN" && atomgitMirror
+          ? `${atomgitMirror.owner}/${atomgitMirror.repo}`
+          : "ThinkFlowLab/OpenDirector";
+      assert.equal(parts[1], `/${expectedRepository}/releases`, href);
       assert.ok(detail.includes(decodeURIComponent(parts[2])));
-      notes.add(`${asset.origin}${parts[1]}/tag/${parts[2]}`);
-      if (!detail.includes(locale.testLabel)) official.add(`${asset.origin}${parts[1]}/tag/${parts[2]}`);
+      const notesUrl = `https://github.com/${isTest ? "FayeSpica" : "ThinkFlowLab"}/OpenDirector/releases/tag/${parts[2]}`;
+      notes.add(notesUrl);
+      if (!isTest) official.add(notesUrl);
       downloads.push(href);
     }
   } else {
@@ -294,7 +306,15 @@ try {
     await assertPageLanguage(staticPage, otherLocale);
   }
   assert.equal(descriptions.size, locales.length);
-  assert.deepEqual(staticDownloads.get("en-US"), staticDownloads.get("zh-CN"));
+  const englishDownloads = staticDownloads.get("en-US");
+  const chineseDownloads = staticDownloads.get("zh-CN");
+  assert.equal(chineseDownloads.length, englishDownloads.length);
+  if (atomgitMirror) {
+    const asset = href => new URL(href).pathname.split("/releases/download/")[1] ?? null;
+    assert.deepEqual(chineseDownloads.map(asset), englishDownloads.map(asset));
+  } else {
+    assert.deepEqual(chineseDownloads, englishDownloads);
+  }
 
   const sitemap = await staticPage.request.get(new URL("sitemap.xml", entryUrl).href);
   assert.equal(sitemap.status(), 200);

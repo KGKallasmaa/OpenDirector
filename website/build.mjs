@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { resolveInstallers, versionOrder } from "./installers.mjs";
+import { resolveAtomGitMirror, resolveInstallers, versionOrder, withAtomGitDownloads } from "./installers.mjs";
 import { cloudVideoModels, messages } from "./messages.mjs";
 import { guides } from "./guides.mjs";
 
@@ -246,11 +246,13 @@ if (import.meta.main) {
     ["index.html", "entry.html", "guide.html"].map(name => readFile(new URL(name, import.meta.url), "utf8")),
   );
   const installers = await resolveInstallers();
+  const atomgit = resolveAtomGitMirror();
   const paths = [];
   for (const [locale, { path }] of Object.entries(pages)) {
     const pageDirectory = join(output, path);
     await mkdir(pageDirectory, { recursive: true });
-    await writeFile(join(pageDirectory, "index.html"), renderDownloadPage(template, installers, locale));
+    const localized = locale === "zh-CN" && atomgit ? withAtomGitDownloads(installers, atomgit) : installers;
+    await writeFile(join(pageDirectory, "index.html"), renderDownloadPage(template, localized, locale));
     const guidesDirectory = join(pageDirectory, guidesPath);
     await mkdir(guidesDirectory, { recursive: true });
     await writeFile(join(guidesDirectory, "index.html"), renderGuideIndex(guideTemplate, locale));
