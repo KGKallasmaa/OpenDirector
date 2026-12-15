@@ -1,5 +1,6 @@
 import {
   useLayoutEffect,
+  useMemo,
   useId,
   useRef,
   useState,
@@ -11,6 +12,8 @@ import { CanvasIcon } from "./CanvasIcon";
 import { TooltipButton } from "./TooltipButton";
 import { TextNodeEditor, type TextSelections } from "./TextNodeEditor";
 import { TextMarkdown } from "./TextMarkdown";
+import { parseScreenplay } from "./screenplay";
+import { ScreenplayView } from "./ScreenplayView";
 import "./text-node-window.css";
 
 /** A large editing surface for a text node.
@@ -27,6 +30,7 @@ export function TextNodeWindow({
   selections,
   onUpdate,
   onClose,
+  onAssistant,
   onBeginEdit,
   onEndEdit,
 }: {
@@ -36,16 +40,52 @@ export function TextNodeWindow({
   selections: TextSelections;
   onUpdate: (text: string) => void;
   onClose: () => void;
+  onAssistant: () => void;
   onBeginEdit: () => void;
   onEndEdit: () => void;
 }) {
   const t = useT();
   const panel = useRef<HTMLDivElement>(null);
   const previewBody = useRef<HTMLDivElement>(null);
-  const [preview, setPreview] = useState(false);
+
   const titleId = useId();
   const hintId = useId();
   const text = node.data.text ?? "";
+  const [view, setMode] = useState<"edit" | "preview" | "script" | null>(null);
+  const inspectScript = !readOnly && (!view || view === "script");
+  const script = useMemo(
+    () => (inspectScript ? parseScreenplay(text) : null),
+    [inspectScript, text],
+  );
+  const mode = view ?? (script?.scenes.length ? "script" : "edit");
+  useLayoutEffect(() => {
+    if (view === null) {
+      setMode(mode);
+      if (mode === "script")
+        panel.current?.querySelector<HTMLElement>(".cw-script-pages")?.focus();
+    }
+  }, [mode, view]);
+  const editScene = (start: number, end: number) => {
+    selections.set(node.id, {
+      start,
+      end,
+      direction: "backward",
+      scrollTop: 0,
+      reveal: true,
+    });
+    setMode("edit");
+  };
+  const addScene = () => {
+    if (!script || locked) return;
+    const number =
+      script.scenes.reduce((last, scene) => Math.max(last, scene.number), 0) +
+      1;
+    const prefix = text + (text ? "\n\n" : "");
+    const example = t("script.template", { number });
+    const start = prefix.replace(/\r\n?/g, "\n").length;
+    onUpdate(prefix + example);
+    editScene(start, start + example.length);
+  };
   useLayoutEffect(() => {
     if (readOnly) {
       previewBody.current?.focus({ preventScroll: true });
@@ -105,26 +145,35 @@ export function TextNodeWindow({
                 : t("canvas.textWindow.hint")}
             </small>
           </div>
-          {!readOnly && <div
-            className="cw-text-window-modes"
-            role="group"
-            aria-label={t("canvas.textWindow.mode")}
-          >
-            <button
-              type="button"
-              aria-pressed={!preview}
-              onClick={() => setPreview(false)}
+          {!readOnly && (
+            <div
+              className="cw-text-window-modes"
+              role="group"
+              aria-label={t("canvas.textWindow.mode")}
             >
-              {t("canvas.textWindow.edit")}
-            </button>
-            <button
-              type="button"
-              aria-pressed={preview}
-              onClick={() => setPreview(true)}
-            >
-              {t("canvas.textWindow.preview")}
-            </button>
-          </div>}
+              <button
+                type="button"
+                aria-pressed={mode === "edit"}
+                onClick={() => setMode("edit")}
+              >
+                {t("canvas.textWindow.edit")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === "preview"}
+                onClick={() => setMode("preview")}
+              >
+                {t("canvas.textWindow.preview")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === "script"}
+                onClick={() => setMode("script")}
+              >
+                {t("script.mode")}
+              </button>
+            </div>
+          )}
           <div className="cw-text-window-controls">
             <TooltipButton
               label={t("common.close")}
@@ -136,7 +185,15 @@ export function TextNodeWindow({
             </TooltipButton>
           </div>
         </header>
-        {preview || readOnly ? (
+        {mode === "script" && script ? (
+          <ScreenplayView
+            script={script}
+            locked={locked}
+            onEdit={editScene}
+            onAdd={addScene}
+            onAssistant={text.trim() ? onAssistant : undefined}
+          />
+        ) : mode === "preview" || readOnly ? (
           <div
             ref={previewBody}
             className="cw-text-window-input cw-text-window-preview nodrag nopan nowheel"

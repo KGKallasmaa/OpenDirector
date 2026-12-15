@@ -10,54 +10,15 @@ const SOURCE_LABELS: Record<NonNullable<ChatSkill["source"]>, MessageKey> = {
   project: "assistant.skills.source.project",
 };
 
-export function SkillPicker({
-  projectId,
-  selected,
-  slashQuery,
-  disabled,
-  onChange,
-}: {
-  projectId: string;
-  selected: string[];
-  slashQuery: string | null;
-  disabled: boolean;
-  onChange: (names: string[], fromSlash: boolean) => void;
-}) {
+export function useSkillCatalog(projectId: string) {
   const t = useT();
   const [skills, setSkills] = useState<ChatSkill[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [manual, setManual] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
-  const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
   const [attempt, setAttempt] = useState(0);
-  const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const list = useId();
-  const slash = slashQuery !== null && !dismissed;
-  const open = !disabled && (manual || slash);
-  const search = slash ? (slashQuery ?? "") : query;
-  const shown = skills.filter((skill) =>
-    `${skill.name} ${skill.description}`
-      .toLowerCase()
-      .includes(search.toLowerCase()),
-  );
-  const index = Math.min(active, Math.max(0, shown.length - 1));
-
   useEffect(() => {
-    setManual(false);
-    setQuery("");
     setSkills([]);
-    setError("");
   }, [projectId]);
-  useEffect(() => {
-    setDismissed(false);
-    setActive(0);
-  }, [slashQuery]);
-  useEffect(() => {
-    setActive(0);
-  }, [search]);
   useEffect(() => {
     const abort = new AbortController();
     setLoading(true);
@@ -80,6 +41,60 @@ export function SkillPicker({
     return () => abort.abort();
   }, [projectId, attempt]);
 
+  return { skills, error, loading, refresh: () => setAttempt(value => value + 1) };
+}
+
+export function SkillPicker({
+  projectId,
+  selected,
+  slashQuery,
+  disabled,
+  onChange,
+  catalog,
+}: {
+  projectId: string;
+  catalog: ReturnType<typeof useSkillCatalog>;
+  selected: string[];
+  slashQuery: string | null;
+  disabled: boolean;
+  onChange: (names: string[], fromSlash: boolean) => void;
+}) {
+  const t = useT();
+  const { skills, error, loading, refresh } = catalog;
+  const [manual, setManual] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const list = useId();
+  const slash = slashQuery !== null && !dismissed;
+  const open = !disabled && (manual || slash);
+  const search = slash ? (slashQuery ?? "") : query;
+  const shown = skills
+    .map((skill) =>
+      skill.source === "builtin" && skill.name === "screenplay"
+        ? { ...skill, description: t("script.skillDescription") }
+        : skill,
+    )
+    .filter((skill) =>
+      `${skill.name} ${skill.description}`
+        .toLowerCase()
+        .includes(search.toLowerCase()),
+    );
+  const index = Math.min(active, Math.max(0, shown.length - 1));
+
+  useEffect(() => {
+    setManual(false);
+    setQuery("");
+  }, [projectId]);
+  useEffect(() => {
+    setDismissed(false);
+    setActive(0);
+  }, [slashQuery]);
+  useEffect(() => {
+    setActive(0);
+  }, [search]);
   useLayoutEffect(() => {
     if (!open || !root.current) return;
     const popover = root.current.querySelector<HTMLElement>(".cw-skill-popover")!;
@@ -201,7 +216,7 @@ export function SkillPicker({
               <CanvasIcon name="search" size={18} />
               <input value={query} onChange={event => setQuery(event.target.value)} placeholder={t("assistant.skills.search")} aria-label={t("assistant.skills.search")} aria-controls={`${list}-options`} aria-activedescendant={shown[index] ? `${list}-${index}` : undefined} />
             </> : <span>{t("assistant.skills.trigger")}</span>}
-            <button type="button" aria-label={t("assistant.skills.refresh")} title={t("assistant.skills.refreshTitle")} disabled={loading} onClick={() => setAttempt(value => value + 1)}>↻</button>
+            <button type="button" aria-label={t("assistant.skills.refresh")} title={t("assistant.skills.refreshTitle")} disabled={loading} onClick={refresh}>↻</button>
           </div>
           {loading && !skills.length ? (
             <p role="status">{t("assistant.skills.loading")}</p>
@@ -210,7 +225,7 @@ export function SkillPicker({
               <p>{error}</p>
               <button
                 type="button"
-                onClick={() => setAttempt((value) => value + 1)}
+                onClick={refresh}
               >
                 {t("assistant.skills.retry")}
               </button>

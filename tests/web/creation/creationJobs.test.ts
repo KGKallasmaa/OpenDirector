@@ -222,3 +222,29 @@ test("a succeeded job names the result its origin node now shows", () => {
     undefined,
   );
 });
+
+test("only 480p RunningHub drafts expose a 14-day deadline based on remote success", () => {
+  const { snapshot, active } = fixture();
+  const job = {
+    ...active,
+    status: "succeeded" as const,
+    externalTaskId: "draft",
+    runningHubSucceededAt: "2026-12-02T12:00:00Z",
+    inputSnapshot: {
+      ...active.inputSnapshot,
+      model: { ...active.inputSnapshot.model, protocol: "runninghub" as const },
+    },
+    execution: {
+      kind: "video" as const, durationSeconds: 3, size: null, resolution: "480P",
+      fps: null, numFrames: null, numInferenceSteps: null, guidanceScale: null,
+      seed: null, watermark: false, generateAudio: null,
+    },
+  };
+  const eligibility = (entry: ProjectSnapshot["jobs"][number]) =>
+    creationJobs({ ...snapshot, jobs: [entry] })[0]!.serviceTask?.draftExpiresAt;
+  assert.equal(eligibility(job), Date.parse("2026-12-16T12:00:00Z"));
+  assert.equal(eligibility({ ...job, externalTaskId: null }), undefined);
+  assert.equal(eligibility({ ...job, status: "failed" }), undefined);
+  assert.equal(eligibility({ ...job, execution: { ...job.execution, resolution: "1080P" } }), undefined);
+  assert.equal(eligibility({ ...job, inputSnapshot: active.inputSnapshot }), undefined);
+});

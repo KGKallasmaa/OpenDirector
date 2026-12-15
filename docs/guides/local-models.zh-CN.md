@@ -4,15 +4,61 @@
 
 ## 模型库
 
+面板可见时，占用条约每三秒刷新一次。Linux 和 Windows 显示所列 NVIDIA 显卡上全部进程的显存占用。Apple Silicon 显示整机统一内存占用估算值，按匿名页、固定内存页和压缩器实际占用的物理页计算。横线表示暂时无法读取占用量。
+
 在**模型库**按模型或推理引擎搜索，可切换卡片和列表。勾选**显示其他平台**查看不可用的方案及其要求。同一个模型有多个部署方案时，可在卡片上选择引擎。
+
+点击模型库中带 ↗ 的模型名，或部署页「模型权重」下的完整仓库 ID，即可打开 Hugging Face 模型页。查看模型页不会启动下载。
+
+卡片和列表显示随应用打包的发布方头像。没有可用头像时，显示媒体类型图标。搜索 `MiniMaxAI/MiniMax-H3` 可找到 MiniMax H3 Lite。部署窗口链接到 MiniMax 官方模型页。Lite 安装器仍从 ModelScope 下载 Comfy-Org 的量化文件。
 
 **部署管理**列出当前部署及进行中的任务。可以启动模型、停止或重启空闲模型、复制日志路径。移除 Apple Silicon 上的托管部署会保留权重。**推理引擎**列出各引擎的平台要求和模型。
 
 **权重管理**展示模型目录中已缓存的版本及其依赖。展开目录可复制路径，点击引用模型名可进入部署管理。删除版本前先移除引用它的部署，并确认其他应用无需使用这份缓存。多个版本共用文件时，实际释放空间可能小于显示大小。
 
-模型库会检查运行推理服务的机器。Linux CUDA 暂不支持本地部署，仍可使用接口服务。
-
 在 Windows x64 上打开 **MiniMax H3 Lite**，选择视频模式，检查设备并确认许可后下载。服务启动后，工作流会在执行时加载权重。详见[本地 H3](../development/local-h3-runtime.zh-CN.md)。
+
+## 在 Linux 上部署 GPU 模型
+
+打开**设置 → 模型接入 → 本地模型**，在**推理引擎**中选择 **vLLM-Omni · CUDA → 查看模型**。其他平台也可浏览这些模型。运行模型需要 Linux x86_64 主机、glibc 2.31 或更高版本、兼容 CUDA 13 的 NVIDIA 驱动和至少 24 GiB 显存的单张显卡。启动图片模型需 16 GiB 空闲显存，音频模型需 8 GiB。
+
+下载器复用推理用户的 Hugging Face 缓存。主机已配置可信镜像时，CUDA 下载器会继承可选的 `HF_ENDPOINT`。使用第三方镜像时，下载器不会自动发送缓存中的 Hugging Face 登录令牌。已有 CUDA 权重通过完整性检查后，应用可直接复用，无需访问模型源。
+
+1. 点击**部署模型**，检查推理环境和模型权重所在磁盘的可用空间。MOSS-Image-SFT 和 MOSS-Image-Base 需要同时存放原始权重和合并 4 步 LoRA 后的副本。
+2. 点击**下载并启动**。首次部署时，OpenDirector 自动安装独立的 CUDA 推理环境，供这些模型共享。应用从 Hugging Face 下载指定版本的模型和依赖，生成推理配置，并为 MOSS-Image 自动合并 LoRA。音频模型也会按需下载 MOSS 音频分词器、YuE2 解码器等文件。
+3. 在**部署管理**中查看进度。关闭设置后部署仍会继续。模型服务通过就绪检查后，模型会自动加入选择列表。若部署失败，请根据提示和日志排查后重试，应用会复用已有的可用文件。
+
+停止空闲模型可释放显存。移除部署会保留已下载的权重。推理服务仅监听主机的回环地址。
+
+## Linux 单用户局域网验证
+
+在 Linux 上构建 Web 前端并安装 Python 依赖。使用单独的普通用户和工程目录，准备匹配该私有 IPv4 地址的受信任 TLS 证书。下面的命令只在首次部署时创建随机口令。请保护私钥和口令文件。
+
+```sh
+umask 077
+test -e od.password || openssl rand -hex 20 > od.password
+python -m opendirector_api.lan --address 192.168.1.10 --port 18000 \
+  --cert server.crt --key server.key --password-file od.password
+```
+
+在同一受信网络的浏览器打开 `https://192.168.1.10:18000`，用户名为 `od`，密码见服务器的 `od.password`。仅在确认证书可信后输入。此账户可操作整个工作区，包括素材、模型设置和助手。请勿向公网开放或与其他用户共享。浏览器可能缓存凭据，请使用专属浏览器配置。
+
+在图片服务中以自部署 OpenAI 兼容方式连接服务器本机的 vLLM-Omni，例如 `http://127.0.0.1:8096/v1`。仅对已配置相应权重的服务使用 `moss-image-sft-8step`，它会发送 8 步、引导系数 1.0 和流偏移 5.0。使用模型库托管部署时，无需另行添加接口服务。
+
+### 通过 SSH 转发工作区
+
+如果 SSH 客户端使用 38000 端口，请在上面的服务端命令末尾添加 `--ssh-browser-port 38000`。同一进程会保留 HTTPS 监听，并在服务器的 `127.0.0.1:18000` 上增加 HTTP 监听。省略该参数时只提供 HTTPS。两个端口号均须在 1024 到 65535 之间，服务器回环端口须空闲。
+
+在客户端将 `workspace-host` 换成 SSH 主机别名后执行：
+
+```sh
+ssh -a -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+  -L 127.0.0.1:38000:127.0.0.1:18000 workspace-host
+```
+
+用浏览器打开 `http://127.0.0.1:38000`，保持地址不变，使用原工作区账号和口令登录。浏览器端口须与参数一致。SSH 加密跨机器的网络传输，两端的 HTTP 仅限回环访问。请使用可信设备，输入凭据前确认本机端口由该隧道占用。不要将任一 HTTP 端口开放到网络。
+
+在 macOS 上如需自动重连，先核对主机密钥并确认 SSH 可免交互登录，再用用户级 LaunchAgent 运行同一命令，指定 `/usr/bin/ssh`，加上 `-o BatchMode=yes`，启用 `RunAtLoad` 和 `KeepAlive`。请勿在配置中保存工作区口令。复用该端口前先卸载此任务。
 
 ## 助手与命令行
 
@@ -26,7 +72,7 @@
 需要使用 Python 3.12。选择模型，查看设备、下载大小和可用磁盘，再点击
 **下载并启动**。
 
-所有模型共用一套固定版本的 Python、vLLM、Omni、Metal 和 PyTorch。
+托管模型共用一套固定版本的 Python、vLLM、Omni、Metal 和 PyTorch。
 这套推理环境与应用自身的 Python Host 分开。首次部署准备共享环境，后续模型
 沿用该环境，只下载所选权重及配方声明的附属模型。运行时依赖和权重 revision
 都记录在配置中。
@@ -44,6 +90,16 @@
 服务健康检查和目标模型身份检查通过后，应用自动登记连接。图片和 TTS 可以在
 现有媒体模型选择器中选择；未启动的条目可以从选择器启动，待就绪后选择。
 托管连接统一从“本地模型”页面管理。移除部署记录和连接时保留缓存权重。
+
+在 Apple Silicon 上的音频节点中选择 **Breeze-TTS-2**。模型自带音频分词器，
+下载量约 7.7 GB。使用前请阅读[模型许可](https://huggingface.co/BreezeBlue/Breeze-TTS-2/blob/main/LICENSE)。
+保留默认音色即可朗读中文或英文。
+
+要克隆音色，打开**音色库**，在**我的音色**中选择**创建音色**。
+上传已获授权的录音，填写录音逐字稿和音色名称。名称不能使用 `default`。
+本地录音 ID 会自动填写，提交前可手动修改，也可点击**重新生成**仅更换编号。编号仅用于记录，不能代替授权。
+创建后，在**朗读文本**中输入新台词，点击**提交生成**。
+同一本地部署下的其他项目也能使用这个音色。删除音色后，请重新选择音色再生成。
 
 MOSS-TTS-Nano 还需要 MOSS-Audio-Tokenizer-Nano，两者一起下载。合成前请从
 现有音色库添加参考录音，并选择兼容音色。没有参考音频的 `default` 音色不满足要求。
@@ -73,6 +129,12 @@ Agent 和 CLI 使用 `audio transcribe` 提交，使用 `audio transcription-tas
 Apple Silicon 上的本地 MOSS 转录服务会在采样前和 CPU 读取结果前同步 Metal。
 一次处理一个请求，使用 2 GiB 的 KV 缓存，输入和输出共用 16,384 个词元的上下文。
 长录音超出限制时，请分段转录。这些设置仅用于 MOSS-Transcribe-Diarize。
+
+### YuE2-3B 音乐生成（实验性）
+
+在 Apple Silicon Mac 上，从**设置 → 模型接入 → 本地模型 → 音频**选择 **YuE2-3B**。此实验配方使用可信的预装 Python 3.12 环境。在本地推理目录（默认 `~/.opendirector/.opendirector/local-inference`）下，为 `runtimes/yue2-3b/bin/python` 安装支持 YuE2 的 vLLM-Omni 和 vLLM-Metal，并将 Metal 的 `yue2_mps.yaml` 复制为 `runtimes/yue2-3b/deploy.yaml`。
+
+按[配方](../../packages/core/src/opendirector/domain/local-model-recipes.json)指定的版本和文件清单，将 `m-a-p/YuE2-3B` 和 `m-a-p/YuE2-Vae` 放入 Hugging Face Hub 缓存。刷新本地模型列表即可部署。停止或移除部署会保留预装文件。
 
 ## 兼容性与诊断
 
@@ -185,9 +247,27 @@ Host 管理带鉴权的回环网关和模型监督进程。网关在转发前检
 针对性测试命令和验证范围见英文版。测试使用推理替身以及真实 HTTP、媒体和
 工程资产；不下载模型，也不能替代 GPU 兼容性验证。
 
+## 在 Windows 上使用 MOSS-Image-SFT 文生图
+
+在 Windows x64 上打开本地模型库，选择 **MOSS-Image-SFT** 的 **ComfyUI · CUDA** 配置。
+部署前会检查 NVIDIA 显卡和驱动，启动前还会检查 PyTorch 能否使用 CUDA。
+点击「下载并启动」后，OpenDirector 会准备托管的 ComfyUI，从 Hugging Face 下载并校验
+自动选择的底模、文本编码器和 VAE。文件保存在 `%LOCALAPPDATA%\OpenDirector\local-moss-sft`，
+与 H3 分开管理。首次生成时才加载模型，服务启动成功不代表显存足够。
+
+部署时按显存自动选择底模。16 GB 及以上使用 BF16，12 GB 使用 INT8。
+6 GB 和 8 GB 显卡使用 INT8，并将部分权重卸载到系统内存。低显存模式为实验性功能。
+「Turbo LoRA」独立控制采样步数，默认开启。首次开启时下载 lvladikov 的 ComfyUI 专用 Rank-64 权重。
+四步模式使用 Euler、CFG 1、LoRA 强度 1 和噪声序列 `1, 0.910, 0.717, 0.024, 0`。
+关闭开关可使用 50 步模式。已启动的模型需要先停止才能切换。
+在画布图片节点选择本地 MOSS-Image-SFT 并输入文本，或让助手使用该模型文生图。
+此配置不接受参考图。移除部署会保留已下载的权重。
+
 ## 在 Apple Silicon 上启用 MOSS-Image 四步生成
 
-下载与模型匹配的文件。在设置中找到本地推理环境目录，在其中创建下表对应的子目录。
+「加速 LoRA」默认开启，即使尚未下载权重。部署或启动时会按需下载对应文件到 Hugging Face 缓存。关闭开关可跳过这项下载。
+
+如需手动安装，请下载与模型匹配的文件。在设置中找到本地推理环境目录，在其中创建下表对应的子目录。
 将文件放入该目录，也可以在该目录创建指向 Hugging Face 缓存文件的符号链接。
 
 | 模型 | Rank-64 LoRA | 子目录 |
@@ -195,7 +275,7 @@ Host 管理带鉴权的回环网关和模型监督进程。网关在转发前检
 | MOSS-Image-Base | [moss_base_4step_rank_64_lora.safetensors](https://huggingface.co/lvladikov/MOSS-Base-Distill-4step-LoRA/resolve/a46e7c37af41c46a28bb19cc982de7edca2290d8/moss_base_4step_rank_64_lora.safetensors) | `adapters/moss-image-base/` |
 | MOSS-Image-SFT | [moss_sft_4step_rank_64_lora.safetensors](https://huggingface.co/lvladikov/MOSS-SFT-Distill-4step-LoRA/resolve/a4d7d0e0fdb301ff373ef5db0dc3a51294d6a18c/moss_sft_4step_rank_64_lora.safetensors) | `adapters/moss-image-sft/` |
 
-刷新模型库，勾选「支持加速 LoRA」。文件就绪后，「加速 LoRA」默认开启。文件缺失时开关不可用。
+刷新模型库，勾选「支持加速 LoRA」。
 切换前先停止模型。每个部署会分别记住启动时的选择。关闭后使用 50 步。远程服务保留默认参数。
 
 推理进程会在加载前校验 SHA-256。文件错配或损坏会阻止加速启动。可在日志中确认已启用 252 个投影。

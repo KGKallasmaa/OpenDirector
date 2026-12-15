@@ -1,11 +1,13 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import type { CanvasNodeKind } from "../providers/model";
 import { TooltipButton } from "./TooltipButton";
 import { useT } from "../../i18n/I18nProvider";
 
 /** A selection menu lives outside the toolbar's horizontal scroll container. */
 export function SelectionToolbarMenu({
   anchor,
+  nodeKind,
   id,
   label,
   role = "menu",
@@ -17,6 +19,7 @@ export function SelectionToolbarMenu({
   children,
 }: {
   anchor: HTMLButtonElement;
+  nodeKind?: CanvasNodeKind;
   id: string;
   label: string;
   role?: "menu" | "dialog";
@@ -138,6 +141,7 @@ export function SelectionToolbarMenu({
       aria-label={label}
       tabIndex={-1}
       className="cw-selection-menu nodrag nopan nowheel"
+      data-node-kind={nodeKind}
       style={{ visibility: "hidden" }}
       onPointerDown={(event) => event.stopPropagation()}
       onPointerEnter={onPointerEnter}

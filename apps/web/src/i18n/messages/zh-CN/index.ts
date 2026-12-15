@@ -11,6 +11,7 @@ import { assistant } from "./assistant.ts";
 import { canvas } from "./canvas.ts";
 import { canvasNodes } from "./canvasNodes.ts";
 import { canvasShell } from "./canvasShell.ts";
+import { screenplay } from "./screenplay.ts";
 import { canvasWorkspace } from "./canvasWorkspace.ts";
 import { common } from "./common.ts";
 import { editors } from "./editors.ts";
@@ -37,6 +38,7 @@ export const zhCN = {
   ...trace,
   ...canvas,
   ...canvasShell,
+  ...screenplay,
   ...canvasNodes,
   ...canvasWorkspace,
   ...generation,

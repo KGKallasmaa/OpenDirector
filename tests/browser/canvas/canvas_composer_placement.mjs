@@ -63,6 +63,35 @@ try {
           panel.left >= usable.left && panel.right <= innerWidth &&
           panel.bottom <= innerHeight && panel.height > 0;
       }, id, { timeout: 8000 });
+      const checkVideoParameters = async (id) => {
+        const trigger = page.locator(".cw-parameter-trigger[aria-expanded]");
+        await trigger.click();
+        const panel = page.locator(".cw-parameters-popover");
+        await panel.waitFor();
+        const checkClear = () => page.waitForFunction(() => {
+          const settings = document.querySelector(".cw-parameters-popover");
+          const box = settings.getBoundingClientRect();
+          const clear = (rect) => box.right <= rect.left || box.left >= rect.right ||
+            box.bottom <= rect.top || box.top >= rect.bottom;
+          return box.width > 0 && box.height > 0 && box.left >= 0 && box.right <= innerWidth &&
+            box.top >= 0 && box.bottom <= innerHeight &&
+            clear(document.querySelector(".react-flow__node.selected").getBoundingClientRect()) &&
+            clear(document.querySelector(".cw-parameter-trigger[aria-expanded]").getBoundingClientRect());
+        });
+        await checkClear();
+        for (const ratio of ["9:16", "1:1", "16:9"]) {
+          const [width, height] = ratio.split(":").map(Number);
+          await panel.locator(".cw-ratio-options button").getByText(ratio, { exact: true }).click();
+          await page.waitForFunction((aspect) => {
+            const box = document.querySelector(".react-flow__node.selected").getBoundingClientRect();
+            return Math.abs(box.width - box.height * aspect) < 1;
+          }, width / height);
+          await checkPlacement(id);
+          await checkClear();
+        }
+        await page.keyboard.press("Escape");
+        await panel.waitFor({ state: "hidden" });
+      };
       for (const kind of ["image", "video"]) {
         const id = crypto.randomUUID();
         const receipt = await command("canvas.show", {
@@ -72,15 +101,25 @@ try {
         assert.equal(receipt.status, "applied");
         await page.locator(`.react-flow__node[data-id="${id}"] .cw-node-placeholder`).click({ position: { x: 8, y: 8 } });
         await checkPlacement(id);
+        if (kind === "video") await checkVideoParameters(id);
         if (desktop && kind === "video") {
           await page.locator('button[aria-controls="od-project-sidebar"]').click();
           await page.waitForFunction(() => document.querySelector(".cw-workspace .react-flow").getBoundingClientRect().left > 200);
           await checkPlacement(id);
           await page.setViewportSize({ width: 1000, height: 680 });
           await checkPlacement(id);
+          await checkVideoParameters(id);
         }
       }
+      await page.waitForFunction(async (projectId) => {
+        const { creationClient } = await import("/src/backend/creationClient.ts");
+        const snapshot = creationClient(projectId).snapshot;
+        const item = snapshot.canvasItems.find((entry) => entry.kind === "video");
+        return item.width === 420 && item.height === 420 * 9 / 16 &&
+          snapshot.generationSpecs.some((spec) => spec.kind === "video" && spec.parameters.aspectRatio === "16:9");
+      }, projectId);
       const snapshot = await call(path);
+      assert.equal(snapshot.jobs.length, 0);
       assert.equal(snapshot.canvasItems.length, 2);
       for (const item of snapshot.canvasItems) assert.deepEqual(item.position, positions[item.kind]);
     } finally {

@@ -224,15 +224,16 @@ def test_self_hosted_config_without_a_key_sends_no_authorization(project):
 
 
 @pytest.mark.parametrize('variant, adapter_id, steps, guidance', [
-    ('SFT', 'lvladikov-4step-r64', 4, 1.0), ('SFT', None, 50, 3.0),
+    ('8step', None, 8, 1.0), ('SFT', 'lvladikov-4step-r64', 4, 1.0), ('SFT', None, 50, 3.0),
     ('Base', 'lvladikov-base-4step-r64', 4, 1.0), ('Base', None, 50, 3.0),
 ])
 def test_moss_sampling_matches_job_and_request(project, variant, adapter_id, steps, guidance):
     store, value, session, _ = project
     configs = ModelConfigs(store.local.repository)
-    config = configs.save('image', ZIMAGE['url'], f'OpenMOSS-Team/MOSS-Image-{variant}', '', connection_type='self_hosted')
+    model = 'moss-image-sft-8step' if variant == '8step' else f'OpenMOSS-Team/MOSS-Image-{variant}'
+    config = configs.save('image', ZIMAGE['url'], model, '', connection_type='self_hosted')
     adapters = {item['modelId']: item['optionalAdapter'] for item in load_catalog()['models'] if 'optionalAdapter' in item}
-    adapter = adapters[config['modelId']]
+    adapter = adapters.get(config['modelId'])
     configs.running_check = lambda config_id: {'imageAdapter': adapter} if adapter_id else {}
     posts = []
     reply = httpx.Response(200, json={'data': [{'b64_json': base64.b64encode(png()).decode()}]})

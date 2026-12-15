@@ -326,8 +326,7 @@ async function start() {
       app.emit('second-instance');
       result.reactivationDuringShutdown = true;
       if (!(await host.stop())) throw new Error('Host exited without confirming session cleanup');
-      log.write(`smoke ${JSON.stringify(result)}\n`);
-      app.exit(0);
+      log.write(`smoke ${JSON.stringify(result)}\n`, error => app.exit(error ? 1 : 0));
     } catch (error) {
       log.write('Desktop smoke test failed\n');
       // CI receives assertion details on stderr. The persistent log contains

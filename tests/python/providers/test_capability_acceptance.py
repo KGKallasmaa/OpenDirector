@@ -643,7 +643,12 @@ async def test_local_engine_choice_survives_agent_control_and_project_reopen(
         assert '/private/' not in json.dumps(inventory.value)
         assert service.token not in json.dumps(inventory.value)
         models = [model for model in inventory.value['models'] if model['modelId'] == recipe.model_id]
-        assert len(models) == 1 and len(models[0]['recipes']) == 2
+        assert len(models) == 1
+        assert sorted((item['id'], item['platformSupported']) for item in models[0]['recipes']) == [
+            ('fixture-image', True),
+            ('moss-image-base', True),
+            ('moss-image-base-cuda-4step', False),
+        ]
         action = dict(action='stop', deploymentId=record['id'], recipeId=recipe.id)
         for index, patch in enumerate([{'action': 'remove'}, {'recipeId': extra.recipe.id},
                                        {'acceptLicense': True}, {'deploymentId': None}]):

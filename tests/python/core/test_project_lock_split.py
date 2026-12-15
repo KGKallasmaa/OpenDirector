@@ -528,6 +528,7 @@ def test_close_and_tool_ledger_writes_serialize_under_l5_lease_check(tmp_path, m
 
 def test_api_ordinary_commit_succeeds_while_catalog_lock_held(tmp_path):
     local = LocalProjects(tmp_path)
+    local.lock = FileLock(local.lock.lock_file, timeout=0.05)
     app = create_app(local)
     with TestClient(app, headers={"X-OpenDirector-Request": "1"}) as client:
         pid = str(uuid4())
@@ -549,7 +550,6 @@ def test_api_ordinary_commit_succeeds_while_catalog_lock_held(tmp_path):
         )
         assert opened.status_code == 200, opened.text
 
-        local.lock.timeout = 0.05
         external = FileLock(local.lock.lock_file, timeout=1, thread_local=False)
         external.acquire()
         try:

@@ -303,8 +303,11 @@ class CommitPublication:
 
     def _finish(self, intent, *, validated_history=False):
         self.local._check_root()
-        path = self._location(intent)
         record = intent.record
+        if (not validated_history and record.command.type in {'project.create', 'project.rename'}
+                and record.receipt.status == 'applied'):
+            self._check_name_conflict(record.snapshot.project.name, self._scan(), exclude_project_id=record.command.projectId)
+        path = self._location(intent)
         manifest_path = child(path, 'project.json')
         if manifest_path.exists():
             manifest = self._manifest(path)

@@ -84,6 +84,51 @@ async function checkTranscription(page, projectId, zh) {
     assert.equal((await fetch(models + "/" + id, { method: "DELETE", headers })).status, 204);
 }
 
+async function checkCudaSetup(page, dialog, locale, zh) {
+  const snapshotUrl = "**/api/local-models?library=true";
+  const recipeId = "moss-image-sft-cuda-4step";
+  const actionUrl = "**/api/local-models/recipes/" + recipeId + "/actions";
+  let submitted;
+  await page.route(snapshotUrl, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    Object.assign(json.device, { supported: true, gpuName: "Fixture GPU", vramBytes: 24 * 2 ** 30, weightsFreeBytes: 100 * 2 ** 30 });
+    for (const model of json.library) {
+      for (const recipe of model.recipes)
+        recipe.platformSupported = recipe.engine === "vllm-omni" && recipe.backend === "cuda";
+    }
+    if (submitted) json.deployments.push({
+      id: "fixture-cuda", recipeId, state: "downloading", installed: false,
+      progress: { phase: "merging_adapter", completed: 126, total: 252 },
+    });
+    await route.fulfill({ response, json });
+  });
+  await page.route(actionUrl, (route) => {
+    submitted = route.request().postDataJSON();
+    return route.fulfill({ json: {} });
+  });
+  await page.locator(".cw-library-reload").click();
+  await dialog.getByText("Fixture GPU", { exact: true }).waitFor();
+  const image = page.locator(".cw-local-card").filter({ hasText: "MOSS-Image-SFT" });
+  await image.getByRole("button", { name: zh ? "部署模型" : "Set up model", exact: true }).click();
+  const turbo = dialog.getByRole("switch");
+  assert.ok(await turbo.isChecked() && await turbo.isDisabled());
+  await dialog.getByText(zh ? /独立的模型副本/ : /a separate copy/).waitFor();
+  await dialog.getByText(zh ? "下载模型权重" : "Download model weights", { exact: true }).waitFor();
+  if (evidence) await dialog.screenshot({ path: evidence + "/cuda-setup-" + locale + ".png" });
+  await dialog.getByRole("button", { name: zh ? "下载并启动" : "Download and start", exact: true }).click();
+  await dialog.getByText(zh ? "正在合并 LoRA 权重" : "Merging LoRA weights", { exact: true }).waitFor();
+  await dialog.getByText("126 / 252", { exact: true }).waitFor();
+  assert.equal(await dialog.locator("progress").evaluate((bar) => bar.position), 0.5);
+  await dialog.locator(".cw-local-wizard-actions button:enabled").waitFor();
+  assert.deepEqual(submitted, { action: "deploy" });
+  assert.equal(await dialog.locator(".cw-local-transfer").count(), 0);
+  if (evidence) await dialog.screenshot({ path: evidence + "/cuda-merge-" + locale + ".png" });
+  await dialog.locator(".cw-local-back").click();
+  await page.unroute(snapshotUrl);
+  await page.unroute(actionUrl);
+}
+
 async function checkScrolling(page, section) {
   const region = page.locator(".cw-omni-models");
   for (const viewport of [
@@ -233,7 +278,11 @@ try {
       .click();
     assert.equal(await page.locator(".cw-local-runtime").count(), 0);
     await page.locator(".cw-local-card").first().waitFor();
-    assert.equal(await page.locator(".cw-local-card").count(), 5);
+    const unifiedMeter = dialog.getByRole("meter", { name: zh ? /统一内存/ : /unified memory/ });
+    await unifiedMeter.waitFor();
+    assert.equal(await unifiedMeter.getAttribute("aria-valuenow"), "38");
+    assert.match(await dialog.locator(".cw-memory dd").innerText(), /6\.0 \/ 16\.0 GiB/);
+    assert.equal(await page.locator(".cw-local-card").count(), 7);
     assert.deepEqual(await dialog.boundingBox(), bounds);
     const cards = page.locator(".cw-local-card");
     const filter = page.getByRole("checkbox", {
@@ -241,6 +290,16 @@ try {
     });
     const sft = cards.filter({ hasText: "MOSS-Image-SFT" });
     const card = cards.filter({ hasText: "MOSS-Image-Base" });
+    const logo = (row) => row.locator(".cw-omni-model-icon img");
+    assert.equal(await logo(sft).count(), 1);
+    await logo(sft).evaluate((image) => image.decode());
+    assert.equal(await logo(sft).getAttribute("src"), await logo(card).getAttribute("src"));
+    const mossLogo = await logo(sft).getAttribute("src");
+    const modelLink = sft.getByRole("link", { name: /Hugging Face/ });
+    assert.equal(await modelLink.count(), 1);
+    assert.equal(await modelLink.innerText(), "MOSS-Image-SFT");
+    assert.equal(await modelLink.getAttribute("href"), "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT");
+    assert.equal(await modelLink.getAttribute("target"), "_blank");
     const switchName = { name: zh ? "加速 LoRA" : "Turbo LoRA" };
     const sftTurbo = sft.getByRole("switch", switchName);
     const baseTurbo = card.getByRole("switch", switchName);
@@ -248,13 +307,20 @@ try {
       const reload = page.locator(".cw-library-reload");
       await fetch(base + "/api/local-model-test/adapter/false", { method: "POST", headers });
       await reload.click();
-      await sft.locator('.cw-lora input:disabled').waitFor();
+      await sft.getByText("4 步 · 启动时下载").waitFor();
+      assert.ok(await sftTurbo.isEnabled());
+      assert.ok(await sftTurbo.isChecked());
       assert.ok(await baseTurbo.isChecked());
       await filter.check();
       await sft.getByRole("button", { name: "部署模型", exact: true }).click();
+      const missingTurbo = dialog.getByRole("switch", switchName);
+      assert.ok(await missingTurbo.isChecked());
+      await missingTurbo.uncheck();
+      await dialog.getByText("50 步", { exact: true }).waitFor();
+      await missingTurbo.check();
       const submitted = page.waitForRequest(r => r.url().endsWith("/moss-image-sft/actions"));
       await dialog.getByRole("button", {name:"下载并启动",exact:true}).click();
-      assert.equal((await submitted).postDataJSON().accelerated, undefined);
+      assert.equal((await submitted).postDataJSON().accelerated, true);
       await dialog.getByRole("button", {name:"完成",exact:true}).click();
       await sft.getByRole("button", {name:"停止模型",exact:true}).click();
       await sft.getByRole("button", {name:"启动模型",exact:true}).waitFor();
@@ -300,6 +366,18 @@ try {
     await page.setViewportSize({ width: 1647, height: 1041 });
     await includeOther.check();
     const h3Card = page.locator(".cw-local-card").filter({ hasText: "MiniMax H3 Lite" });
+    const h3Repository = "https://huggingface.co/MiniMaxAI/MiniMax-H3";
+    await logo(h3Card).evaluate((image) => image.decode());
+    assert.match(await logo(h3Card).getAttribute("src"), /\/minimaxai(?:-[\w-]+)?\.webp(?:\?|$)/);
+    assert.equal(await h3Card.getByRole("link").getAttribute("href"), h3Repository);
+    const repositorySearch = page.getByRole("searchbox");
+    await repositorySearch.fill("MiniMaxAI/MiniMax-H3");
+    await h3Card.waitFor();
+    assert.equal(await cards.count(), 1);
+    await repositorySearch.clear();
+    await sft.waitFor();
+    await logo(h3Card).dispatchEvent("error");
+    await h3Card.locator(".cw-omni-model-icon svg").waitFor();
     assert.ok(await h3Card.getByRole("button", {name: zh ? "部署模型" : "Set up model"}).isDisabled());
     const sizes = await cards.evaluateAll(items => items.map(item => [
       item.offsetWidth, item.offsetHeight,
@@ -315,21 +393,74 @@ try {
     await reload.click();
     await page.getByText(zh ? "此主机暂无可用的本地配置，仍可使用接口服务。" :
       "No local configuration supports this host. API services remain available.").waitFor();
-    assert.equal(await page.locator(".cw-local-card").count(), 6);
+    assert.equal(await page.locator(".cw-local-card").count(), 8);
     assert.equal(await page.locator(".cw-local-actions button:enabled").count(), 0);
     if (evidence) await page.screenshot({ path: evidence + "/linux-" + locale + ".png" });
+    await checkCudaSetup(page, dialog, locale, zh);
+    await fetch(base + "/api/local-model-test/windows?low=true", { method: "POST", headers });
+    await reload.click();
+    const windowsMoss = cards.filter({ hasText: "MOSS-Image-SFT" });
+    await windowsMoss.getByText("ComfyUI · CUDA", { exact: true }).waitFor();
+    const vram = dialog.getByRole("meter", { name: zh ? /显存/ : /VRAM/ });
+    await vram.waitFor();
+    assert.equal(await vram.getAttribute("aria-valuenow"), "50");
+    assert.equal(await cards.count(), 2);
+    await windowsMoss.getByRole("button", { name: zh ? "部署模型" : "Set up model", exact: true }).click();
+    await dialog.getByText(zh ? /首次开启加速时下载/ : /downloads the adapter on first use/).waitFor();
+    const windowsTurbo = dialog.getByRole("switch", { name: "Turbo LoRA", exact: true });
+    assert.equal(await dialog.getByRole("switch").count(), 1);
+    assert.ok(await windowsTurbo.isChecked());
+    const profile = dialog.getByText(zh ? "INT8 · 低显存（实验性）" : "INT8 · Low VRAM (experimental)", { exact: true });
+    await profile.waitFor();
+    await dialog.getByText("12.7 GiB", { exact: true }).waitFor();
+    await windowsTurbo.uncheck();
+    await dialog.getByText("12.1 GiB", { exact: true }).waitFor();
+    assert.ok(await profile.isVisible());
+    await dialog.getByText(zh ? "50 步" : "50 steps", { exact: true }).waitFor();
+    if (evidence) await page.screenshot({ path: evidence + "/moss-windows-" + locale + ".png" });
+    assert.equal(await dialog.getByText(zh ? "推理环境可用空间" : "Free space for inference environment").count(), 0);
+    assert.equal(await dialog.getByText(zh ? "模型权重可用空间" : "Free space for model weights").count(), 0);
+    const snapshotUrl = "**/api/local-models?library=true";
+    const recipeId = "moss-image-sft-comfyui";
+    const actionUrl = "**/api/local-models/recipes/" + recipeId + "/actions";
+    await page.route(snapshotUrl, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.deployments.push({ id: recipeId, recipeId, state: "downloading", installed: false,
+        accelerated: false, progress: { percent: 25, completedBytes: 1, totalBytes: 4 } });
+      await route.fulfill({ response, json });
+    });
+    await page.route(actionUrl, (route) => route.fulfill({ json: {} }));
+    await dialog.getByRole("button", { name: zh ? "下载并启动" : "Download and start", exact: true }).click();
+    await dialog.getByText("25%", { exact: true }).waitFor();
+    const cancelSetup = { name: zh ? "取消部署" : "Cancel setup", exact: true };
+    assert.equal(await dialog.getByRole("button", cancelSetup).count(), 0);
+    await dialog.locator(".cw-local-back").click();
+    await windowsMoss.locator("progress").waitFor();
+    assert.equal(await windowsMoss.getByRole("button", cancelSetup).count(), 0);
+    await page.unroute(snapshotUrl);
+    await page.unroute(actionUrl);
     const mac = await fetch(base + "/api/local-model-test/mac", { method: "POST", headers });
     assert.ok(mac.ok);
     await reload.click();
     await includeOther.waitFor();
-    assert.equal(await page.locator(".cw-local-card").count(), 5);
+    await windowsMoss.getByText("vLLM-Omni · Metal", { exact: true }).waitFor();
+    assert.equal(await page.locator(".cw-local-card").count(), 7);
     const search = page.getByRole("searchbox");
     const originalWidth = (await cards.first().boundingBox()).width;
+    await search.fill("Breeze");
+    assert.equal(await cards.count(), 1);
+    assert.match(await cards.innerText(), /Breeze-TTS-2/);
     await search.fill("Qwen3-ASR");
     const qwen = cards.filter({ hasText: "Qwen3-ASR-0.6B" });
+    await logo(qwen).evaluate((image) => image.decode());
+    assert.notEqual(await logo(qwen).getAttribute("src"), mossLogo);
     await qwen.getByText(zh ? "语音识别" : "Speech recognition", { exact: true }).waitFor();
     await qwen.getByRole("button", { name: zh ? "部署模型" : "Set up model" }).click();
     await dialog.getByRole("heading", { name: /Qwen3-ASR-0.6B/ }).waitFor();
+    const weightsLink = dialog.locator(".cw-local-facts").getByRole("link");
+    assert.equal(await weightsLink.innerText(), "Qwen/Qwen3-ASR-0.6B");
+    assert.equal(await weightsLink.getAttribute("href"), "https://huggingface.co/Qwen/Qwen3-ASR-0.6B");
     if (evidence) await page.screenshot({ path: evidence + "/qwen-" + locale + ".png" });
     await dialog.locator(".cw-local-back").click();
     await search.fill("Nano");
@@ -355,6 +486,10 @@ try {
     await waitState(nano.id,"stopped");
     await tabs.getByRole("button").nth(2).click();
     await page.getByText("ComfyUI · CUDA", {exact:true}).waitFor();
+    const cuda = page.locator(".cw-engine-list article").filter({ hasText: "vLLM-Omni · CUDA" });
+    await cuda.locator('[data-supported="false"]').waitFor();
+    assert.match(await cuda.innerText(), /Linux x86_64/);
+    assert.equal(await cuda.locator("li").count(), 7);
     if (evidence) await page.screenshot({path: evidence + "/engines-" + locale + ".png"});
     await tabs.getByRole("button").nth(3).click();
     await page.locator(".cw-local-storage[open]").waitFor();
@@ -388,6 +523,8 @@ try {
     await categories
       .getByRole("button", { name: zh ? "音频" : "Audio", exact: true })
       .click();
+    const music = cards.filter({ hasText: "YuE2-3B" });
+    await music.getByText(zh ? "音乐生成" : "Music generation", { exact: true }).waitFor();
     await checkScrolling(page, `${locale} audio list`);
     await categories
       .getByRole("button", { name: zh ? "全部" : "All", exact: true })
@@ -469,6 +606,12 @@ try {
           { exact: true },
         )
         .waitFor();
+      const wave = page.locator(".cw-omni-progress").getByRole("progressbar");
+      assert.equal(await wave.getAttribute("aria-valuenow"), null);
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      assert.equal(await wave.evaluate(el => getComputedStyle(el, "::after").animationName), "none");
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      assert.notEqual(await wave.evaluate(el => getComputedStyle(el, "::after").animationName), "none");
       if (evidence)
         await page.screenshot({ path: `${evidence}/startup-${locale}.png` });
       const concurrent = await fetch(base + "/api/local-models", {
@@ -615,9 +758,11 @@ try {
       await page.getByRole("tab", { name: "Local models", exact: true }).click();
       const video = page.locator(".cw-local-card").filter({hasText: "MiniMax H3 Lite"});
       await video.waitFor();
-      assert.equal(await page.locator(".cw-local-card").count(), 1);
+      assert.equal(await page.locator(".cw-local-card").count(), 2);
       await video.getByRole("button", {name: "Set up model"}).click();
       await page.locator(".cw-local-hardware table tbody tr").first().waitFor();
+      const weights = page.locator(".cw-local-dialog").getByText("MiniMaxAI/MiniMax-H3", { exact: true });
+      assert.equal(await weights.getAttribute("href"), h3Repository);
       assert.doesNotMatch(await page.locator(".cw-local-hardware").innerText(), /[\u4e00-\u9fff]/);
       if (evidence) await page.screenshot({path: evidence + "/windows.png"});
     }

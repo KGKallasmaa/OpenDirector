@@ -11,7 +11,7 @@ from threading import Lock
 from time import monotonic
 from uuid import UUID, uuid5
 
-from opendirector.domain.creation.assets import Asset, AssetDownloadFile, AssetDownloadReceipt, AssetProvenance
+from opendirector.domain.creation.assets import Asset, AssetDownloadFile, AssetDownloadReceipt, AssetInputError, AssetProvenance
 from opendirector.domain.creation.project import ProjectSnapshot
 from opendirector.domain.creation.validation import ContractError
 from opendirector.domain.projects import ProjectError
@@ -198,10 +198,10 @@ class CreationAssets:
         payload = command.payload
         name = gateway().asset_name(payload.name)
         if Path(name).suffix.lower() not in {'.txt', '.md'}:
-            raise ProjectError('文本素材名称需以 .txt 或 .md 结尾。')
+            raise AssetInputError('文本素材名称需以 .txt 或 .md 结尾。')
         content = payload.text.encode('utf-8')
         if len(content) > MAX_CREATION_TEXT_BYTES:
-            raise ProjectError('文本素材应不超过 1 MiB（按 UTF-8 字节计算）。', 413)
+            raise AssetInputError('文本素材应不超过 1 MiB（按 UTF-8 字节计算）。', 413)
         handle = uuid5(command.commandId, 'text-upload')
         writer = self.uploads.begin(command.projectId, handle, session, name, expected_kind='text',
                                     trusted=source in {'background', 'external'})
@@ -359,13 +359,17 @@ class CreationAssets:
             raise ProjectError('素材文件缺失，元信息与历史已保留，请恢复文件。', 409, code='storage_unavailable') from None
     def download_execution_file(self, project_id, request: AssetDownloadFile, *, execution_directory):
         stream, asset = self.open_media(project_id, request.assetId, revision=request.revision)
+        message = f'输出文件已存在，请选择新路径：{request.path}'
         try:
-            with stream, gateway().execution_file(execution_directory, request.path, create=True) as output:
+            with stream, contextlib.ExitStack() as destination:
+                try:
+                    output = destination.enter_context(gateway().execution_file(execution_directory, request.path, create=True))
+                except FileExistsError:
+                    raise AssetInputError(message, 409, code='asset_download_destination_exists') from None
                 copy_verified_asset(iter(lambda: stream.read(CHUNK_BYTES), b''), output,
                                     size=asset.metadata.size, fingerprint=asset.fingerprint)
         except FileExistsError:
-            raise ProjectError(f'输出文件已存在，请选择新路径：{request.path}', 409,
-                               code='asset_download_destination_exists') from None
+            raise ProjectError(message, 409, code='asset_download_destination_exists') from None
         return AssetDownloadReceipt(assetId=asset.id, revision=asset.revision, fingerprint=asset.fingerprint,
                                     mimeType=asset.metadata.mimeType, size=asset.metadata.size,
                                     path=request.path).model_dump(mode='json')

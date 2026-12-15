@@ -43,6 +43,8 @@ export interface GenerationJob {
   serviceTask?: {
     protocol?: string | null;
     externalTaskId?: string | null;
+    draftExpiresAt?: number;
+    sourceDraftJobId?: string;
     recovery?: string | null;
     resumeAllowed?: boolean;
     cancelRequested?: boolean;

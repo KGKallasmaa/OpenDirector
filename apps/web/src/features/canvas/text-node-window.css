@@ -73,7 +73,7 @@
   background: #45454d;
   color: #fff;
 }
-.cw-text-window-input {
+.cw-text-window .cw-text-window-input {
   flex: 1 1 auto;
   width: 100%;
   min-height: 0;
@@ -149,7 +149,7 @@ textarea.cw-text-window-input:read-only {
     padding: 12px;
     border-radius: 12px;
   }
-  .cw-text-window-input {
+  .cw-text-window .cw-text-window-input {
     padding: 10px 12px;
     font-size: 14px;
   }
@@ -178,4 +178,19 @@ textarea.cw-text-window-input:read-only {
 }
 .cw-text-window-preview {
   white-space: normal;
+}
+.cw-text-window-modes {
+  flex-shrink: 0;
+}
+@media (max-width: 580px) {
+  .cw-text-window-header {
+    flex-wrap: wrap;
+  }
+  .cw-text-window-heading {
+    flex: 1;
+  }
+  .cw-text-window-modes {
+    order: 1;
+    width: 100%;
+  }
 }

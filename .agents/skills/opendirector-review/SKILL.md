@@ -182,16 +182,18 @@ for a video that promises sound. For an adoption claim, show the adopted
 asset or project result. For any performance claim, include comparable
 before-and-after measurements and the workload.
 
-Show the main result in the PR body. Embed images, compare before and
-after when available, and put performance measurements in a table.
-Prefer inline playback for recordings. If GitHub cannot play a video
-inline, show a key frame and link to the full recording. Explain any
-link-only fallback. Keep all required originals accessible to reviewers.
+Require inline previews in the GitHub PR body for every input image,
+screenshot, recording and video output. Compare before and after when
+available and put performance measurements in a table. Keep original
+artifacts available. External viewers and download links are supplementary.
+A poster or animated image alone cannot demonstrate video playback.
 
-During both author self-review and independent review, check that previews
-render and recordings play where supported. Report anything you could
-not verify. Flag avoidable link-only presentation separately from missing
-evidence.
+For an unpublished candidate, inspect the media and its planned placement.
+After publication or an edit, reload the rendered PR as a reviewer. Check
+each image loads and every video has controls and advances when played.
+If an attachment fails, replace it with a compatible preview and recheck.
+Record any unverified preview as an evidence gap and withhold approval
+until all required previews work.
 
 Identify the tested commit, the steps or run inputs, and the result each
 artifact shows.

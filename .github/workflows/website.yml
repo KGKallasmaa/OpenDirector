@@ -43,7 +43,9 @@ concurrency:
 
 jobs:
   refresh-downloads:
-    if: github.event_name == 'release' && github.repository == 'ThinkFlowLab/OpenDirector' && !github.event.release.prerelease
+    if: >-
+      github.event_name == 'release' && github.repository == 'ThinkFlowLab/OpenDirector' &&
+      !github.event.release.prerelease && vars.GITCODE_RELEASE_ENABLED != 'true'
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -56,6 +58,10 @@ jobs:
   build:
     if: github.event_name != 'release'
     runs-on: ubuntu-22.04
+    env:
+      GITCODE_RELEASE_ENABLED: ${{ vars.GITCODE_RELEASE_ENABLED == 'true' }}
+      GITCODE_OWNER: ${{ vars.GITCODE_OWNER || 'Allen23333' }}
+      GITCODE_REPO: ${{ vars.GITCODE_REPO || 'OpenDirector' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

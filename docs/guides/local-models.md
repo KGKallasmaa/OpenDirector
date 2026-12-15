@@ -4,14 +4,61 @@
 
 ## Model library
 
+The usage bar refreshes about every three seconds while the panel is visible. Linux and Windows show total VRAM used on the displayed NVIDIA GPU across all processes. Apple Silicon shows estimated system-wide unified memory use (anonymous, wired and physically compressed pages). A dash means usage is unavailable.
+
 Use **Library** to search by model or engine. Switch between cards and a list. **Show other platforms** reveals unavailable options and their requirements. If a model offers multiple recipes, select the engine on its card.
+
+Select a model name marked ↗ in the library or its full repository ID under **Model weights** during setup to open the Hugging Face page without starting a download.
+
+Cards and list rows use the publisher avatar bundled with the app. If no avatar is available, the media icon remains visible. Search for `MiniMaxAI/MiniMax-H3` to find MiniMax H3 Lite. The setup dialog links to MiniMax’s official model page. The Lite installer still downloads the quantized Comfy-Org files from ModelScope.
+
 **Deployments** lists installed and in-progress setups. Start, stop or restart an idle model, or copy its log path. Removing a managed Apple Silicon deployment keeps its weights. **Engines** shows platform requirements and models.
 
 **Weights** lists cached catalog revisions and their dependencies. Open a snapshot folder entry to copy its path. Select a linked deployment to manage it. Remove all linked deployments before deleting a revision. Check other applications that use the same cache first. Shared files can reduce the space reclaimed.
 
-The library checks the machine that runs inference. Linux CUDA deployment is not available yet. You can still use API services.
-
 On Windows x64, open **MiniMax H3 Lite** to select video modes, review the hardware check, and accept the license before downloading. The service can run before a workflow loads the weights. See [Local H3](../development/local-h3-runtime.md).
+
+## Linux GPU setup
+
+Open **Settings → Model connections → Local models**. Under **Engines**, choose **vLLM-Omni · CUDA → View models**. Other platforms can browse these models. To run one, the inference host needs Linux x86_64 with glibc 2.31 or newer, a CUDA 13 compatible NVIDIA driver and a GPU with at least 24 GiB of memory. Keep 16 GiB free for image generation or 8 GiB for audio.
+
+The downloader uses the inference user’s Hugging Face cache. If the host already uses a trusted mirror, the CUDA downloader respects its optional `HF_ENDPOINT`. The downloader does not automatically send cached Hugging Face credentials to third-party mirrors. Complete, validated CUDA weights are reused without contacting the Hub.
+
+1. Select **Set up model**. Check the free space for both the runtime and the weights. MOSS-Image-SFT and MOSS-Image-Base need room for both the original weights and a separate copy with the four-step LoRA merged in.
+2. Select **Download and start**. On first use, OpenDirector installs an isolated CUDA environment shared by these models. It downloads the pinned model and its dependencies from Hugging Face, prepares the inference configuration and merges the LoRA for MOSS-Image. Audio models also fetch their required files automatically, including the MOSS audio tokenizer and YuE2 decoder where needed.
+3. Watch progress in **Deployments**. Setup continues after you close Settings. OpenDirector checks the local service before the model appears in the picker. If setup fails, check the message and logs, fix the issue and retry. Setup reuses available files.
+
+Stop idle models to release GPU memory. Removing the deployment keeps the downloaded weights. The inference service listens only on the host's loopback address.
+
+## Single-owner LAN preview on Linux
+
+Build the web UI and install the Python dependencies on Linux. Use a dedicated unprivileged account and workspace. Supply a trusted TLS certificate for the private IPv4 address. Generate the password only on first setup. Protect both the key and the password file.
+
+```sh
+umask 077
+test -e od.password || openssl rand -hex 20 > od.password
+python -m opendirector_api.lan --address 192.168.1.10 --port 18000 \
+  --cert server.crt --key server.key --password-file od.password
+```
+
+Open `https://192.168.1.10:18000` from the trusted network. Verify the certificate before entering username `od` and the password in `od.password`. This account controls the whole workspace, including media, model settings and the assistant. Keep it off the public internet and use a dedicated browser profile because browsers may cache credentials.
+
+Connect an existing vLLM-Omni image service as a self-hosted OpenAI-compatible provider, for example `http://127.0.0.1:8096/v1` on the server. Reserve `moss-image-sft-8step` for a matching deployment. It requests eight steps, guidance 1.0 and flow shift 5.0. Skip manual connection setup for a managed deployment.
+
+### Forward the workspace over SSH
+
+For an SSH client that listens on port 38000, append `--ssh-browser-port 38000` to the server command above. This keeps the HTTPS listener and adds HTTP on the server's `127.0.0.1:18000` in the same process. Without the flag, only HTTPS is available. Both ports must be between 1024 and 65535. Leave the server's loopback port free.
+
+On the client, replace `workspace-host` with your SSH host alias and run:
+
+```sh
+ssh -a -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+  -L 127.0.0.1:38000:127.0.0.1:18000 workspace-host
+```
+
+Open exactly `http://127.0.0.1:38000` and sign in with the same workspace credentials. The browser port must match the flag. SSH encrypts the network hop. Both HTTP endpoints are loopback only. Use trusted machines and confirm the tunnel owns the local port before entering credentials. Never expose either endpoint to the network.
+
+For automatic reconnection on macOS, run the same command as a per-user LaunchAgent with `/usr/bin/ssh`, `-o BatchMode=yes`, `RunAtLoad`, and `KeepAlive` after verifying the host key and noninteractive login. Keep the workspace password out of the agent. Unload the agent before reusing the port.
 
 ## Agent and CLI
 
@@ -25,7 +72,7 @@ Open **Settings → Model connections → Local models** on an Apple Silicon Mac
 running macOS 15 or later. The application Host must use Python 3.12. Choose a model, inspect the device,
 download size and free disk space, then select **Download and start**.
 
-Every model uses the same pinned Python/vLLM/Omni/Metal/PyTorch environment.
+Managed models use the same pinned Python/vLLM/Omni/Metal/PyTorch environment.
 The inference environment is separate from the application's Python Host.
 On the first deployment, the Host prepares the shared environment. Later
 deployments reuse it and download only the selected model's weights and declared
@@ -61,6 +108,19 @@ model picker. Stopped entries can be started from that picker and become selecta
 once ready. Managed connections are edited and removed on the Local models page.
 Removing a deployment keeps its cached weights for later setup.
 
+Select **Breeze-TTS-2** in an audio node on Apple Silicon. The download
+includes the audio tokenizer and totals about 7.7 GB. Review the
+[model license](https://huggingface.co/BreezeBlue/Breeze-TTS-2/blob/main/LICENSE).
+Keep the default voice for ordinary English or Chinese speech.
+
+To clone a voice, open **Voice library**, then **My voices** and **Create voice**.
+Upload a recording you have permission to use. Enter its exact transcript
+and a voice name other than `default`. You can edit the prefilled recording ID
+before submitting or select **Regenerate** to replace just the ID. This local ID does not establish permission. After creation,
+enter the new lines in **Text to read** and select **Generate**.
+Reuse the voice in other projects on the same local deployment. If you delete
+the voice, select another voice before generating again.
+
 MOSS-TTS-Nano also needs MOSS-Audio-Tokenizer-Nano; both are downloaded. Add a
 reference recording in the existing voice library and choose a compatible voice
 before synthesizing speech. A `default` voice without reference audio is insufficient.
@@ -83,6 +143,12 @@ sampling and before reading tokens on the CPU. It runs one request at a time
 with a 2 GiB KV cache and a 16,384-token context shared by input and output.
 If a long recording exceeds this limit, split it into shorter clips. These
 settings apply only to MOSS-Transcribe-Diarize.
+
+### YuE2-3B music generation (experimental)
+
+On Apple Silicon, choose **Settings → Model connections → Local models → Audio → YuE2-3B**. This experimental recipe uses a trusted, preinstalled Python 3.12 environment. In the local inference directory (default `~/.opendirector/.opendirector/local-inference`), prepare `runtimes/yue2-3b/bin/python` with YuE2-capable vLLM-Omni and vLLM-Metal installed. Copy the Metal `yue2_mps.yaml` to `runtimes/yue2-3b/deploy.yaml`.
+
+Cache `m-a-p/YuE2-3B` and `m-a-p/YuE2-Vae` in the Hugging Face Hub cache using the pinned revisions and required files in the [recipe](../../packages/core/src/opendirector/domain/local-model-recipes.json). Refresh Local models to enable setup. Stopping or removing the deployment preserves the prepared files.
 
 ## Compatibility and diagnostics
 
@@ -246,9 +312,30 @@ Transport and supervisor checks need loopback binding and permission to inspect
 their own subprocesses. These tests use fake inference and real HTTP/media/assets;
 they do not download models or establish GPU compatibility.
 
+## Generate images with MOSS-Image-SFT on Windows
+
+On Windows x64, choose **MOSS-Image-SFT** with **ComfyUI · CUDA** in the local model library.
+OpenDirector checks the NVIDIA GPU and driver before setup and checks PyTorch CUDA access at startup.
+Setup selects the diffusion model by GPU memory. A 16 GB or larger card uses BF16.
+A 12 GB card uses INT8. On 6 GB and 8 GB cards, ComfyUI also offloads weights to system memory.
+These low-memory settings are experimental. The **Turbo LoRA** switch controls sampling independently.
+Select **Download and start** to prepare managed ComfyUI and download the selected model, text encoder
+and VAE from Hugging Face. OpenDirector verifies the files and stores them under
+`%LOCALAPPDATA%\OpenDirector\local-moss-sft`, separately from H3. ComfyUI loads the model
+on the first request, so startup alone cannot confirm that enough GPU memory is available.
+
+**Turbo LoRA** defaults to on. First use downloads lvladikov’s rank-64 adapter for ComfyUI.
+The four-step workflow uses Euler, CFG 1, strength 1 and manual sigmas `1, 0.910, 0.717, 0.024, 0`.
+Turn the switch off for 50 steps. Stop a running deployment before switching.
+Select the local model on an image node and enter a prompt, or ask the assistant to generate
+an image with it. This recipe accepts text only. Removing the deployment keeps the downloaded weights.
+
 ## Enable four-step MOSS-Image generation on Apple Silicon
 
-Download the file for your model. Under the local inference directory shown in Settings,
+**Turbo LoRA** defaults to on even before the adapter is downloaded. When you deploy or start the model,
+OpenDirector downloads the matching file to the Hugging Face cache if needed. Turn it off to skip this download.
+
+For manual installation, download the file for your model. Under the local inference directory shown in Settings,
 create the matching folder. Place the file there or link it from your Hugging Face cache.
 
 | Model | Rank-64 LoRA | Folder |
@@ -257,7 +344,6 @@ create the matching folder. Place the file there or link it from your Hugging Fa
 | MOSS-Image-SFT | [moss_sft_4step_rank_64_lora.safetensors](https://huggingface.co/lvladikov/MOSS-SFT-Distill-4step-LoRA/resolve/a4d7d0e0fdb301ff373ef5db0dc3a51294d6a18c/moss_sft_4step_rank_64_lora.safetensors) | `adapters/moss-image-sft/` |
 
 Refresh the model library and select **Supports LoRA acceleration**.
-**Turbo LoRA** defaults to on when the file is present. A missing file disables the switch.
 Stop the model before changing the switch. Each deployment remembers your choice at startup.
 Turn it off to use 50 steps. Remote services keep their defaults.
 

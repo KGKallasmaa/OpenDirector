@@ -47,7 +47,7 @@ export function usePendingCanvasReferences(
       selection,
       request: selectionRequest,
     };
-    if (before.projectId !== projectId || !open || !before.open)
+    if (before.projectId !== projectId || !open || !before.open || before.request !== selectionRequest)
       suppressed.current = false;
     if (!open || !selectedNodes.length) {
       cancel();

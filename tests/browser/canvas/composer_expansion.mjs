@@ -245,8 +245,9 @@ try {
       name: "引用项目资产",
       exact: true,
     });
-    await editor.press("Control+Home");
-    await editor.press("End");
+    const mac = process.platform === "darwin";
+    await editor.press(mac ? "Meta+ArrowUp" : "Control+Home");
+    await editor.press(mac ? "Meta+ArrowRight" : "End");
     await editor.press("@");
     await picker.waitFor();
     const belowCaret = await picker.evaluate((element) => {
@@ -267,7 +268,7 @@ try {
     );
     await editor.press("Escape");
     await editor.press("Backspace");
-    await editor.press("Control+End");
+    await editor.press(mac ? "Meta+ArrowDown" : "Control+End");
     await editor.press("Enter");
     await editor.press("@");
     await page

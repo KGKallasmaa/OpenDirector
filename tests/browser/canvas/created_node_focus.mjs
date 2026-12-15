@@ -139,7 +139,7 @@ try {
   await page.route(`**/creation/projects/${projectId}/assistant`, async route => {
     await assistantRead;
     await route.continue();
-  }, { times: 1 });
+  });
   try {
     await page.reload();
     await page.getByText('Saved on this device', { exact: true }).waitFor();
@@ -149,6 +149,7 @@ try {
     assert.equal(await loadingEditor.getAttribute('contenteditable'), 'false');
   } finally {
     resumeRead();
+    await page.unrouteAll({ behavior: "wait" });
   }
   await editor.waitFor();
   assert.ok((await editor.innerText()).includes('保留我的视图和输入焦点'), 'reload must restore the saved draft');

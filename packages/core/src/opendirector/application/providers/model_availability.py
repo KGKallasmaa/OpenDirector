@@ -30,6 +30,10 @@ class AvailabilityError(ProjectError):
         self.code = code
 
 
+class AvailabilityRefreshInputError(ProjectError):
+    pass
+
+
 @dataclass(frozen=True)
 class RequestOperation:
     operation: str
@@ -444,9 +448,9 @@ class ModelAvailability:
 
     def refresh(self, config_ids=None, *, manual=False):
         if type(manual) is not bool or (config_ids is not None and not 1 <= len(config_ids) <= 200):
-            raise ProjectError('能力刷新参数无效，请指定 1–200 个模型配置。', 422)
+            raise AvailabilityRefreshInputError('能力刷新参数无效，请指定 1–200 个模型配置。', 422)
         if manual and not config_ids:
-            raise ProjectError('手动检查需要指定模型配置。', 422)
+            raise AvailabilityRefreshInputError('手动检查需要指定模型配置。', 422)
         selected = set(config_ids) if config_ids is not None else None
         values = self.configs.list()
         if selected is not None and selected - {item['id'] for item in values}:

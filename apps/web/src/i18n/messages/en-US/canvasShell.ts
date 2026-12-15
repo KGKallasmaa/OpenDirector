@@ -199,7 +199,7 @@ export const canvasShell = {
   "canvas.selection.duplicate": "Duplicate",
   "canvas.selection.deleteNode": "Delete node",
 
-  "canvas.textWindow.mode": "Markdown view",
+  "canvas.textWindow.mode": "Text views",
   "canvas.textWindow.edit": "Edit source",
   "canvas.textWindow.preview": "Preview",
   "canvas.textWindow.hint": "Edits sync to the canvas node as you type",

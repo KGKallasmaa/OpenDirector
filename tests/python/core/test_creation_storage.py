@@ -2,9 +2,11 @@
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 import shutil
 import sqlite3
+from threading import Event
 import time
 from legacy_fixtures import legacy_project
 from project_paths import project_dir
@@ -193,6 +195,49 @@ def test_name_conflicts_and_case_only_renames_preserve_files(projects):
     assert projects.execute(rename(original, 'film')).status == 'applied'
     assert {path.name for path in projects.root.iterdir()} == {str(existing.projectId), str(original.projectId)}
     assert projects.snapshot(original.projectId).project.name == 'film'
+
+
+@pytest.mark.parametrize('operation', ['create', 'rename'])
+def test_recovering_rename_reserves_its_target_name(projects, monkeypatch, operation):
+    first = create(projects, 'First')
+    second = create(projects, 'Second')
+    reader, competitor = restarted(projects), restarted(projects)
+    pending = rename(first, 'Next')
+    fail_at(projects, 'journaled')
+    with pytest.raises(OSError, match='injected crash'):
+        projects.execute(pending)
+
+    recovering, resume = Event(), Event()
+    transaction = reader.local.transaction
+
+    @contextmanager
+    def pause_before_catalog():
+        recovering.set()
+        assert resume.wait(10)
+        with transaction() as db:
+            yield db
+
+    monkeypatch.setattr(reader.local, 'transaction', pause_before_catalog)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(reader.snapshot, first.projectId)
+        try:
+            assert recovering.wait(5)
+            if operation == 'create':
+                with pytest.raises(ProjectError) as conflict:
+                    competitor.execute(request(uuid4(), name='NEXT'))
+                assert conflict.value.status == 409
+            else:
+                assert competitor.execute(rename(second, 'NEXT')).status == 'rejected'
+            create(competitor, 'Unrelated')
+        finally:
+            resume.set()
+        assert future.result(timeout=5).project.name == 'Next'
+
+    reopened = restarted(projects)
+    assert_committed(reopened, pending, name='Next', cursor=2)
+    catalog = reopened.list_projects()
+    assert not catalog['warnings']
+    assert [item['name'] for item in catalog['projects']] == ['Next', 'Second', 'Unrelated']
 
 
 def test_leases_expiry_external_moves_and_closed_rename_guards(projects):
@@ -406,6 +451,29 @@ def test_corrupt_journal_is_retained_without_exposing_a_partial_snapshot(project
         restored.snapshot(created.projectId)
     assert journal.read_text() == '{broken'
     assert project_dir(projects, created.projectId).is_dir()
+
+
+@pytest.mark.parametrize('damage', ['{broken', '{"record": {}}', 'wrong_project'])
+def test_bad_journal_does_not_block_another_projects_recovery(projects, damage):
+    broken = create(projects, 'Broken')
+    healthy = create(projects, 'Healthy')
+    pending = rename(healthy, 'Recovered')
+    fail_at(projects, 'journaled')
+    with pytest.raises(OSError, match='injected crash'):
+        projects.execute(pending)
+    if damage == 'wrong_project':
+        damage = projects._journal(healthy.projectId).read_text()
+    journal = projects._journal(broken.projectId)
+    journal.write_text(damage)
+
+    restored = restarted(projects)
+    assert_committed(restored, pending, name='Recovered', cursor=2)
+    assert [item['id'] for item in restored.list_projects()['unreadable']] == [str(broken.projectId)]
+    other = create(restored, 'Other')
+    assert restored.execute(rename(other, 'Another')).status == 'applied'
+    with pytest.raises(ProjectError):
+        restored.snapshot(broken.projectId)
+    assert journal.read_text() == damage
 
 
 def test_destination_appearing_during_recovery_is_never_overwritten(projects):
@@ -1458,16 +1526,20 @@ def test_trash_refuses_background_activity(projects, source, unrecycled):
     else:
         folder = projects.state_dir / ('pipeline-executions' if source == 'pipeline' else f'video-conversions/{pid}')
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / f'{pid}-{uuid4()}.json').write_text(json.dumps({'status': 'running'}))
+        task = folder / (f'{pid}-{uuid4()}.json' if source == 'pipeline' else f'{uuid4()}.json')
+        task.write_text(json.dumps({'status': 'running'}))
+        if source == 'conversion':
+            lock = FileLock(task.with_suffix('.lock'))
+            lock.acquire()
     try:
         with pytest.raises(ProjectError) as busy:
             projects.execute(trash(created))
         assert busy.value.status == 409
         assert projects.snapshot(pid).project.name == 'Example'
     finally:
-        if source == 'upload':
+        if source in {'upload', 'conversion'}:
             lock.release()
-    if source == 'upload':
+    if source in {'upload', 'conversion'}:
         assert projects.execute(trash(created)).status == 'noop'
 
 

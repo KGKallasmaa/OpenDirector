@@ -85,6 +85,13 @@
       "note": "Real HEIC/HEIF import, orientation, reload, bilingual errors and original export; fixture generation. Imports /src through Vite."
     },
     {
+      "file": "providers/runninghub.mjs",
+      "lanes": [
+        "extendedFixture"
+      ],
+      "note": "Bilingual RunningHub service setup, draft generation, reload, conversion and adoption with mocked HTTP and FFmpeg video."
+    },
+    {
       "file": "providers/kling_video.mjs",
       "lanes": [
         "extendedFixture"
@@ -513,6 +520,10 @@
       "lanes": [
         "gate"
       ]
+    },
+    {
+      "file": "brand_badge.mjs",
+      "helper": true
     },
     {
       "file": "engine.mjs",

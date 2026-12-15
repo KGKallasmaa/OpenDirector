@@ -15,6 +15,10 @@ const EN_MINIMAX_DESCRIPTIONS: Record<string, string> = {
 };
 
 export function modelDescription(model: { protocol?: string | null; modelId: string }) {
+  if (model.protocol === "runninghub" && model.modelId === "kling-v4.5-preview")
+    return getActiveLocale() === "en-US"
+      ? "Kling 4.5 Preview · Text or frames, 480p drafts and 1080p finals"
+      : "可灵 4.5 预览版 · 文生、首尾帧，480p 样片与 1080p 正片";
   if (model.protocol === "kling_video" && model.modelId === "kling-4.0-flash")
     return getActiveLocale() === "en-US"
       ? "720P text, first-frame and image-reference video, 3–20 seconds, native audio"

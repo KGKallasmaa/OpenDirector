@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import projectFixture from "../../fixtures/creation-project.json" with { type: "json" };
 import { assetSource } from "../../../apps/web/src/backend/assetSource.ts";
 import type {
   ProjectSnapshot,
@@ -372,7 +372,7 @@ test("out of order refresh responses cannot roll back a newer snapshot or edge e
   }
 });
 
-test("an unresolved generation delivery survives reload and replays its original body before another attempt", async () => {
+test("an unresolved generation replays its original body after reload independently of a draft conversion", async () => {
   const previousStorage = Object.getOwnPropertyDescriptor(
     globalThis,
     "sessionStorage",
@@ -420,13 +420,22 @@ test("an unresolved generation delivery survives reload and replays its original
     );
     const reopened = new CreationClient(snapshot.project.id);
     reopened.install(snapshot);
+    const sourceDraftJobId = crypto.randomUUID();
+    await reopened.command("generation.submit", {
+      specId,
+      expectedSpecRevision: 2,
+      sourceDraftJobId,
+      adoptionPolicy: "candidate_only",
+    });
+    assert.equal(submitted[1]!.payload.sourceDraftJobId, sourceDraftJobId);
+    assert.notEqual(submitted[0]!.commandId, submitted[1]!.commandId);
     await reopened.command("generation.submit", {
       specId,
       expectedSpecRevision: 2,
     });
-    assert.equal(submitted.length, 2);
-    assert.deepEqual(submitted[0], submitted[1]);
-    assert.equal(submitted[1]!.payload.expectedSpecRevision, 1);
+    assert.equal(submitted.length, 3);
+    assert.deepEqual(submitted[0], submitted[2]);
+    assert.equal(submitted[2]!.payload.expectedSpecRevision, 1);
     assert.equal(saved.size, 0);
   } finally {
     globalThis.fetch = fetch;
@@ -1359,12 +1368,7 @@ test("cancel compares the same execution after confirmed progress conflicts, nev
     "changed-input",
     "recover",
   ] as const) {
-    const snapshot = JSON.parse(
-      readFileSync(
-        new URL("../../fixtures/creation-project.json", import.meta.url),
-        "utf8",
-      ),
-    ) as ProjectSnapshot;
+    const snapshot = structuredClone(projectFixture) as ProjectSnapshot;
     const client = new CreationClient(snapshot.project.id);
     let job = { ...snapshot.jobs[0]!, status: "running" as const };
     client.install({ ...snapshot, jobs: [job] });
@@ -1820,12 +1824,7 @@ test("canvas video and audio import upload the original File and use Host media 
 });
 
 function mediaFixture() {
-  const snapshot = JSON.parse(
-    readFileSync(
-      new URL("../../fixtures/creation-project.json", import.meta.url),
-      "utf8",
-    ),
-  ) as ProjectSnapshot;
+  const snapshot = structuredClone(projectFixture) as ProjectSnapshot;
   const client = new CreationClient(snapshot.project.id);
   client.install(snapshot);
   client.textContent = async () => "fixture text";
@@ -2447,3 +2446,71 @@ test("a failed bootstrap refresh closes the stream before subscribing again", as
     globalThis.fetch = original;
   }
 });
+
+for (const [type, failedStream] of [
+  ["canvas.applyVersion", false],
+  ["canvas.exportVersion", false],
+  ["canvas.applyVersion", true],
+] as const) {
+  test(`reconnect defers reference checks during ${type} on ${failedStream ? "stream failure" : "bootstrap"}`, async () => {
+    const original = globalThis.fetch;
+    const snapshot = empty();
+    const projectId = snapshot.project.id;
+    const path = `/api/creation/projects/${projectId}`;
+    const commandId = crypto.randomUUID();
+    const ref: Reference = {
+      id: crypto.randomUUID(), projectId, revision: 1, active: true, order: 0,
+      role: "reference", binding: "follow_current", targetSpecId: crypto.randomUUID(),
+      source: { objectType: "canvas_item", id: crypto.randomUUID() },
+    };
+    const next = { ...snapshot, eventCursor: 2, references: [ref] };
+    const reads: string[] = [];
+    let release!: (response: Response) => void;
+    const receipt = new Promise<Response>((resolve) => { release = resolve; });
+    let subscriptions = 0;
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/open-canvas")) return Response.json({ snapshot, edges: [], view: null });
+      if (url.endsWith("/commands")) return receipt;
+      if (url.includes("/subscribe")) {
+        if (++subscriptions === 1) return new Response("");
+        if (failedStream) return new Response(null, { status: 409 });
+        return new Response([
+          { type: "bootstrap", projectId, data: { eventCursor: 2 } },
+          { type: "project_event", projectId, data: { cursor: 2, projectId, commandId } },
+        ].map((frame) => JSON.stringify(frame) + "\n").join(""));
+      }
+      reads.push(url);
+      if (url === path) return Response.json(next);
+      if (url.endsWith("/canvas")) return Response.json({ snapshot: next, edges: [] });
+      return Response.json({ cursor: 2, edges: [{ referenceId: ref.id, state: "used" }] });
+    };
+    const client = new CreationClient(projectId);
+    try {
+      await client.open();
+      client.pauseDisplayReads();
+      const payload = {
+        itemId: ref.source.id,
+        asset: { assetId: crypto.randomUUID(), revision: 1, kind: "image" as const, fingerprint: "image" },
+      };
+      const pending = type === "canvas.applyVersion"
+        ? client.command(type, payload, [], undefined, commandId)
+        : client.command(type, { ...payload, outputId: crypto.randomUUID(), position: {} }, [], undefined, commandId);
+      client.resumeDisplayReads();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(subscriptions, 2);
+      assert.deepEqual(reads, [path]);
+      assert.equal(client.snapshot.eventCursor, 2);
+      assert.equal(client.referenceStates.get(ref.id), "unknown");
+      release(Response.json({ commandId, status: "applied", eventCursor: 2 }));
+      await pending;
+      for (let i = 0; i < 80 && client.referenceStates.get(ref.id) !== "used"; i++)
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      assert.deepEqual(reads, [path, `${path}/reference-evidence?cursor=2`]);
+      assert.equal(client.referenceStates.get(ref.id), "used");
+    } finally {
+      client.close();
+      globalThis.fetch = original;
+    }
+  });
+}

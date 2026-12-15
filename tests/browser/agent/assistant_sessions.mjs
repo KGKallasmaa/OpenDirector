@@ -723,9 +723,77 @@ try {
   });
   await editor.click();
   assert.equal(await picker.count(), 0);
+
+  await create.click();
+  await until(() => api(path), (state) => state.conversationId !== keyed.conversationId &&
+    state.messages.length === 0, "Start a fresh review conversation");
+  const script = "## 场1 夜 内 车站\n出场：林夏\n林夏：明天见。";
+  await page.getByLabel("选择本地素材文件", { exact: true }).setInputFiles({
+    name: "station.txt", mimeType: "text/plain", buffer: Buffer.from(script),
+  });
+  const openScript = async () => {
+    await page.locator(".cw-script-card").click();
+    await page.getByRole("button", { name: "展开编辑", exact: true }).click();
+    await page.getByRole("button", { name: "剧本助手", exact: true }).click();
+  };
+  await openScript();
+  const review = panel.getByRole("button", { name: "审稿", exact: true });
+  await review.waitFor();
+  await editor.click();
+  const chip = editor.locator("[data-reference]");
+  const originalChip = await chip.getAttribute("data-reference");
+  const updatedScript = script.replace("明天见", "周日见");
+  await page.keyboard.insertText("请重点看时间。");
+  await page.locator(".cw-script-card").click();
+  await page.getByRole("button", { name: "展开编辑", exact: true }).click();
+  await page.getByRole("button", { name: "编辑本场", exact: true }).click();
+  await page.locator(".cw-text-window textarea").fill(updatedScript);
+  await page.getByRole("button", { name: "剧本", exact: true }).click();
+  await page.getByRole("button", { name: "剧本助手", exact: true }).click();
+  await review.click();
+  const update = panel.getByRole("button", { name: "更新引用并继续", exact: true });
+  await update.waitFor();
+  const pending = panel.locator("[data-pending-references]");
+  await pending.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(await chip.getAttribute("data-reference"), originalChip);
+  assert.doesNotMatch(await editor.innerText(), /审阅引用的剧本/);
+  await review.click();
+  await update.click();
+  await editor.getByText(/审阅引用的剧本/).waitFor();
+  assert.match(await editor.innerText(), /请重点看时间/);
+  assert.equal(await chip.count(), 1);
+  const reference = JSON.parse(await chip.getAttribute("data-reference"));
+  assert.equal(reference.nodeId, JSON.parse(originalChip).nodeId);
+  assert.notEqual(reference.assetId, JSON.parse(originalChip).assetId);
+  const projectPath = `/creation/projects/${projectId}`;
+  const beforeReview = await api(projectPath);
+  const item = beforeReview.canvasItems.find((node) => node.id === reference.nodeId);
+  assert.equal(item.binding.objectRef.assetId, reference.assetId);
+  await send.click();
+  const reviewed = await until(() => api(path), (state) => state.messages.length === 2 &&
+    state.messages[1].status === "complete" && !state.activeTurnId, "Complete the screenplay review");
+  const [reviewTurn, reply] = reviewed.messages;
+  assert.equal(reviewTurn.role, "user");
+  assert.match(reviewTurn.text, /只在对话里回复，不修改工程/);
+  assert.deepEqual(reviewTurn.skills, ["screenplay"]);
+  assert.deepEqual(reviewTurn.content.filter((part) => part.type === "reference"), [reference]);
+  assert.equal(reviewTurn.turnReferences.length, 1);
+  assert.deepEqual(reviewTurn.turnReferences[0].asset, item.binding.objectRef);
+  assert.deepEqual(reviewTurn.turnReferences[0].sourceVersion,
+    { objectType: "canvas_item", id: item.id, revision: item.revision });
+  assert.equal(reply.role, "assistant");
+  assert.equal(reply.text, "已收到创作要求。这是隔离测试回复。");
+  await panel.getByText(reply.text, { exact: true }).waitFor();
+  const afterReview = await api(projectPath);
+  assert.deepEqual(afterReview.canvasItems, beforeReview.canvasItems);
+  assert.deepEqual(afterReview.jobs, beforeReview.jobs);
+  const content = await fetch(`${base}/api${projectPath}/assets/${reference.assetId}/content`, { headers });
+  assert.equal(content.status, 200);
+  assert.equal(await content.text(), updatedScript);
+
   assert.deepEqual(errors, []);
   console.log(
-    "Assistant sessions: create, switch, rename, delete, reopen, drafts, attachments, model context, streaming guard, retry, undo isolation and narrow layout passed.",
+    "Assistant sessions: create, switch, rename, delete, reopen, drafts, attachments, model context, streaming guard, retry, undo isolation, narrow layout and screenplay review passed.",
   );
 } finally {
   await api("/creation-test-assistant-gate", { open: true });

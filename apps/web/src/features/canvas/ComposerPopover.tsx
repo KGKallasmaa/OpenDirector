@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import {
   anchorInViewport,
   composerPopoverPlacement,
+  type ComposerPreviewSpace,
 } from "./composerPopoverGeometry";
 
 export function ComposerPopover({
@@ -13,6 +14,7 @@ export function ComposerPopover({
   onClose,
   children,
   placement: placementMode = "outside-composer",
+  previewSpace,
   measure = "content",
 }: {
   anchor: HTMLElement | null;
@@ -22,9 +24,12 @@ export function ComposerPopover({
   onClose: () => void;
   children: ReactNode;
   placement?: "outside-composer" | "above-anchor";
+  previewSpace?: ComposerPreviewSpace;
   measure?: "content" | "box";
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const previewRef = useRef(previewSpace);
+  previewRef.current = previewSpace;
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
 
@@ -72,6 +77,7 @@ export function ComposerPopover({
         },
         bounds,
         placementMode,
+        previewRef.current,
       );
       const next = JSON.stringify({ ...placement, scale });
       if (next !== previous) {

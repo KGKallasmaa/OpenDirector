@@ -1,9 +1,67 @@
 from importlib.resources import files
 import json
+from typing import Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel
 
 from opendirector.domain.projects import ProjectError
+
+
+ProgressEvent = dict[str, str | int | float | None]
+
+
+class RuntimeSpec(TypedDict):
+    id: str
+    python: str
+    uvVersion: str
+    versions: dict[str, str]
+    projectSha256: str
+    lockSha256: str
+
+
+class HubArtifact(TypedDict):
+    modelId: str
+    revision: str
+
+
+class AdapterSpec(HubArtifact):
+    id: str
+    file: str
+    bytes: int
+    sha256: str
+    projectionCount: int
+    sampling: dict[str, int | float]
+
+
+class WeightSpec(HubArtifact):
+    downloadBytes: NotRequired[int]
+    requiredFiles: NotRequired[list[str]]
+    configKey: NotRequired[str]
+    dependencies: NotRequired[list['WeightSpec']]
+    optionalAdapter: NotRequired[AdapterSpec]
+    mergedAdapter: NotRequired[AdapterSpec]
+    mergedBytes: NotRequired[int]
+    sourceRevision: NotRequired[str]
+
+
+class ModelRecipe(WeightSpec):
+    id: str
+    name: str
+    kind: Literal['image', 'audio']
+    operation: str
+    experimental: bool
+    referenceAudio: bool
+    args: list[str]
+    backend: NotRequired[Literal['metal', 'cuda']]
+    setup: NotRequired[str]
+    requirement: NotRequired[str]
+    startupTimeoutSeconds: NotRequired[int]
+
+
+class ModelCatalog(TypedDict):
+    runtime: RuntimeSpec
+    models: list[ModelRecipe]
+    version: NotRequired[int]
 
 
 class CachedWeight(BaseModel):
@@ -19,9 +77,13 @@ class CachedWeight(BaseModel):
 
 BUSY = frozenset({'preparing', 'downloading', 'starting', 'stopping'})
 ERRORS = {
+    'local_moss_cuda': ('请在 Windows x64 上使用 NVIDIA 显卡，检查驱动和 CUDA 是否可用。', 'Use an NVIDIA GPU on Windows x64 and check the driver and CUDA availability.'),
+    'local_cuda_memory': ('空闲显存不足。图片模型需要 16 GiB，音频模型需要 8 GiB。', 'Insufficient free GPU memory. Image models require 16 GiB and audio models require 8 GiB.'),
+    'local_cuda_probe': ('无法读取 NVIDIA 显存，请检查驱动。', 'Cannot read NVIDIA memory. Check the driver.'),
+    'local_cuda_weights': ('模型权重不完整或版本不匹配，请重试部署。', 'Model weights are incomplete or have a different revision. Retry deployment.'),
     'local_weights_busy': ('请先移除引用此权重的部署。', 'Remove deployments using these weights first.'),
     'local_weights_changed': ('缓存已变更或无法安全清理，请刷新后检查。', 'The cache changed or cannot be safely cleaned. Refresh and check it.'),
-    'local_model_platform': ('本地部署目前需要 macOS 15 及以上的 Apple Silicon Mac 和 Python 3.12。', 'Local deployment currently requires macOS 15 or later on an Apple Silicon Mac and Python 3.12.'),
+    'local_model_platform': ('当前设备不满足该推理引擎的运行要求。', 'This device does not meet the inference engine requirements.'),
     'local_model_recipe': ('请选择目录中的本地模型。', 'Choose a local model from the catalog.'),
     'local_model_busy': ('此本地模型正在执行任务，请等待任务完成后再停止。', 'This local model is working. Wait for its requests to finish before stopping it.'),
     'local_model_disk': ('磁盘空间不足，请释放空间后重试。', 'There is not enough disk space. Free space and retry.'),
@@ -40,8 +102,8 @@ def local_error(code, status=409):
     return ProjectError(ERRORS[code][0], status, code=code)
 
 
-def load_catalog():
-    value = json.loads(files('opendirector.domain').joinpath('local-model-recipes.json').read_text())
+def load_catalog() -> ModelCatalog:
+    value: ModelCatalog = json.loads(files('opendirector.domain').joinpath('local-model-recipes.json').read_text())
     assert value['version'] == 1
     assert len({item['id'] for item in value['models']}) == len(value['models'])
     return value

@@ -99,6 +99,12 @@ export function creationJobs(
       serviceTask: {
         protocol: job.inputSnapshot.model.protocol,
         externalTaskId: job.externalTaskId,
+        sourceDraftJobId: job.inputSnapshot.sourceDraftJobId ?? undefined,
+        draftExpiresAt: job.inputSnapshot.model.protocol === "runninghub" &&
+          job.execution.kind === "video" && job.execution.resolution === "480P" &&
+          job.status === "succeeded" && job.externalTaskId && job.runningHubSucceededAt
+          ? Date.parse(job.runningHubSucceededAt) + 14 * 24 * 60 * 60 * 1000
+          : undefined,
         recovery: job.recovery,
         resumeAllowed: job.resumeAllowed,
         cancelRequested: job.cancelRequested,

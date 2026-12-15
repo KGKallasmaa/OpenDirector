@@ -166,6 +166,9 @@
 .cw-node-action-dock[data-tool="image-presets"] {
   border-radius: 15px;
 }
+.cw-node-action-dock:has(> .cw-video-action-editor) {
+  border-radius: 20px;
+}
 .cw-node-action-dock > section {
   min-width: 0;
 }

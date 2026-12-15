@@ -64,9 +64,9 @@
 
 OpenDirector 是本地优先的开源 AI 多模态创作工具（Video Harness），支持桌面端和浏览器。你可以让 Agent 生成素材，选好版本后在时间线上剪辑，再导出 MP4。
 
-可接入自部署的 vLLM-Omni。支持的云端商业 API 包括 Seedance 2.5、HappyWan、Kling 4.0、MAGI-2 和 MiniMax-H3。
+可接入自部署的 vLLM-Omni。支持的云端商业 API 包括 Seedance 2.5、HappyWan、[Kling 4.5 Preview](docs/guides/runninghub.zh-CN.md)、Kling 4.0、MAGI-2 和 MiniMax-H3。
 
-在配有 NVIDIA 显卡（至少 8 GB 显存）的 Windows x64 设备上，可以从 **设置 → 模型接入 → 本地模型**[部署 MiniMax H3 轻量版](https://thinkflowlab.github.io/OpenDirector/zh-cn/guides/local-minimax-h3/)。
+[本地部署](docs/guides/local-models.zh-CN.md)支持 [MiniMax H3 Lite](https://thinkflowlab.github.io/OpenDirector/zh-cn/guides/local-minimax-h3/)、MOSS-Image、YuE2-3B、Breeze-TTS-2、MOSS-TTS-Nano、Qwen3-ASR 和 MOSS-Transcribe-Diarize 等模型，具体取决于平台和硬件。
 
 你和 Agent 共用一个可编辑的工程。你可以随时切换**对话**和**画布**。任何能运行本机命令的 Agent 都可以调用 [`opendirector` CLI](docs/guides/cli.md)，继续操作这个工程。
 

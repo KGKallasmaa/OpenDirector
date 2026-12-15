@@ -2062,7 +2062,7 @@ def test_failed_atomic_save_publishes_neither_question_nor_plan(project, task, m
     store, tid = task
     original = store.get_task(pid, tid)
     with monkeypatch.context() as patch:
-        def fail_write(*args):
+        def fail_write(*args, **kwargs):
             raise OSError('Injected persistence failure')
         patch.setattr('opendirector.agent.decisions.durable_json', fail_write)
         with pytest.raises(OSError, match='Injected'):

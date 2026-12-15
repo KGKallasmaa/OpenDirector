@@ -6,6 +6,7 @@ import argparse
 import asyncio
 from dataclasses import replace
 from io import BytesIO
+import json
 from pathlib import Path
 import tempfile
 import subprocess
@@ -13,6 +14,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import HTTPException, Request
+import httpx
 from PIL import Image
 import uvicorn
 
@@ -97,6 +99,38 @@ VllmOmniSegmentation.segment = fixture_segment
 OpenAIImages.image = fixture_image_edit
 
 
+async def runninghub_video(config, task, submitted):
+    """Exercise the RunningHub adapter without sending requests outside this process."""
+    remote_id = str(uuid4())
+    size = None
+
+    async def respond(request):
+        nonlocal size
+        if request.method == 'GET':
+            assert request.url.host == '93.184.216.34' and 'authorization' not in request.headers
+            video = await asyncio.to_thread(subprocess.check_output, [
+                'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'testsrc2=s={size}:r=10',
+                '-t', '3', '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1',
+                '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'])
+            return httpx.Response(200, content=video, headers={'Content-Type': 'video/mp4'})
+        body = json.loads(request.content)
+        if request.url.path == '/openapi/v2/query':
+            assert body['taskId'] == remote_id
+            return httpx.Response(200, json=dict(taskId=remote_id, status='SUCCESS',
+                results=[dict(url='https://93.184.216.34/video.mp4', outputType='mp4')]))
+        if request.url.path == '/openapi/v2/kling-v4.5-preview/text-to-video':
+            assert body['duration'] == '3' and body['resolution'] == '480p'
+            size = '854x480'
+        else:
+            assert request.url.path == '/openapi/v2/kling-v4.5-preview/draft-to-video'
+            assert body['taskId'] and not {'prompt', 'duration', 'resolution'} & body.keys()
+            size = '1920x1080'
+        return httpx.Response(200, json=dict(taskId=remote_id, status='RUNNING'))
+
+    adapter = GenerationProviders(None, httpx.MockTransport(respond), poll_interval=0)
+    return await adapter.generate(config, task, submitted)
+
+
 class FixtureProvider:
     def __init__(self):
         self.gate = asyncio.Event()
@@ -111,6 +145,8 @@ class FixtureProvider:
         self.calls.append(dict(id=task['id'], kind=task['kind'], referenceIds=task['referenceIds'], parameters=task['parameters']))
         await self.gate.wait()
         await asyncio.sleep(.2)
+        if config.get('protocol') == 'runninghub':
+            return await runninghub_video(config, task, submitted)
         if task['kind'] == 'text':
             return 'md', ('Fixture generated: ' + task['prompt']).encode('utf-8')
         if task['kind'] == 'video':

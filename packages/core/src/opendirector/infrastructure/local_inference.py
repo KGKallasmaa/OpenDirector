@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import KeysView
+from collections.abc import Callable, KeysView
 from contextlib import contextmanager, suppress
 import hashlib
 from importlib.metadata import PackageNotFoundError, version
@@ -11,6 +11,7 @@ import secrets
 import signal
 import socket
 import sys
+from typing import Literal
 
 from filelock import FileLock, Timeout
 import httpx
@@ -21,12 +22,14 @@ from starlette.routing import Route
 import uvicorn
 
 from opendirector import local_hardware
-from opendirector.domain.providers.local_models import ERRORS, local_error
+from opendirector.domain.providers.local_models import ERRORS, ModelRecipe, ProgressEvent, RuntimeSpec, local_error
+from opendirector.local_model_paths import huggingface_paths
 
 
 WORKER = Path(__file__).with_name('local_model_worker.py')
 RUNTIME_PROJECT = Path(__file__).parents[1] / 'domain' / 'local-omni-runtime'
 GIB = 1024 ** 3
+Progress = Callable[[ProgressEvent], None]
 
 
 class LocalGatewayServer(uvicorn.Server):
@@ -87,9 +90,7 @@ class LocalInferenceBackend:
         self.root = Path(os.environ.get('OPENDIRECTOR_LOCAL_MODELS_ROOT',
                                        Path(repository) / '.opendirector' / 'local-inference'))
         self.runtime = self.root / 'runtime'
-        self.hf_home = Path(os.environ.get('HF_HOME') or
-                            Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'huggingface').expanduser().absolute()
-        self.cache = Path(os.environ.get('HF_HUB_CACHE') or self.hf_home / 'hub').expanduser().absolute()
+        self.hf_home, self.cache = huggingface_paths()
         self.state_file = self.root / 'local-models.json'
         self.lock = None
         self.gateway = None
@@ -98,6 +99,32 @@ class LocalInferenceBackend:
         self.gateway_url = None
         self.python = None
         self.gateway_lock = asyncio.Lock()
+
+    gpu: local_hardware.NvidiaGpu | None = None
+
+    def memory_usage(self, device) -> dict[str, str | int | None] | None:
+        """Sample the inference host independently of catalog and deployment refreshes."""
+        if device['platform'] == 'Darwin' and device['arch'] == 'arm64':
+            total = device['memoryBytes']
+            used = local_hardware.unified_memory_used()
+            name = None
+        elif device['platform'] in ('Windows', 'Linux'):
+            devices = local_hardware.nvidia_gpus(usage=True) or ()
+            if self.gpu:
+                gpu = next((item for item in devices if item.uuid == self.gpu.uuid), None)
+            else:
+                gpu = max(local_hardware.visible_gpus(devices), key=lambda item: item.vram_mb, default=None)
+            if not gpu:
+                return None
+            name = gpu.name
+            total = gpu.vram_mb << 20
+            used = gpu.used_mb << 20 if gpu.used_mb is not None else None
+        else:
+            return None
+        if not total or total < 0:
+            return None
+        return {'gpuName': name, 'totalBytes': total,
+                'usedBytes': used if used is not None and 0 <= used <= total else None}
 
     def disk_space(self) -> dict[str, int]:
         return {'runtimeFreeBytes': local_hardware.disk_free_bytes(self.runtime),
@@ -182,10 +209,14 @@ class LocalInferenceBackend:
                         os.killpg(process.pid, signal.SIGKILL)
                     await process.wait()
 
-    async def prepare(self, spec, *, on_progress=lambda value: None):
+    async def prepare(self, spec: RuntimeSpec, *, on_progress: Progress = lambda value: None) -> None:
         if not self.device()['supported']:
             raise local_error('local_model_platform')
-        external = os.environ.get('OPENDIRECTOR_OMNI_PYTHON')
+        await self.prepare_runtime(spec, RUNTIME_PROJECT, on_progress,
+                                    external=os.environ.get('OPENDIRECTOR_OMNI_PYTHON'))
+
+    async def prepare_runtime(self, spec: RuntimeSpec, project: Path, on_progress: Progress, *,
+                              external: str | None = None, managed_python: bool = False) -> None:
         self.python = Path(external) if external else self.runtime / 'bin' / 'python'
         marker = self.runtime / 'manifest.json'
         try:
@@ -199,22 +230,28 @@ class LocalInferenceBackend:
             except PackageNotFoundError:
                 raise local_error('local_model_runtime') from None
             for filename, field in [('pyproject.toml', 'projectSha256'), ('uv.lock', 'lockSha256')]:
-                if hashlib.sha256((RUNTIME_PROJECT / filename).read_bytes()).hexdigest() != spec[field]:
+                if hashlib.sha256((project / filename).read_bytes()).hexdigest() != spec[field]:
                     raise local_error('local_model_runtime')
-            if not prepared and self.disk_space()['runtimeFreeBytes'] < 6 * GIB:
+            if not prepared and self.disk_space()['runtimeFreeBytes'] < (20 if managed_python else 6) * GIB:
                 raise local_error('local_model_disk')
             install_env = self.environment()
             install_env.update(UV_PROJECT_ENVIRONMENT=str(self.runtime),
-                UV_CACHE_DIR=str(self.root / 'cache' / 'uv'), UV_PYTHON_DOWNLOADS='never',
-                UV_NO_PROGRESS='1', UV_LINK_MODE='copy')
+                UV_CACHE_DIR=str(self.root / 'cache' / 'uv'), UV_NO_PROGRESS='1', UV_LINK_MODE='copy')
+            if managed_python:
+                install_env.update(UV_PYTHON_INSTALL_DIR=str(self.root / 'python'), UV_PYTHON_DOWNLOADS='automatic')
+                interpreter = ['--python', spec['python']]
+            else:
+                install_env['UV_PYTHON_DOWNLOADS'] = 'never'
+                interpreter = ['--python', getattr(sys, '_base_executable', sys.executable), '--no-managed-python']
             on_progress({'phase': 'installing_dependencies'})
+            marker.unlink(missing_ok=True)
             await self._run([sys.executable, '-I', '-B', '-m', 'uv', 'sync', '--frozen', '--no-dev',
-                '--no-editable', '--project', RUNTIME_PROJECT, '--python',
-                getattr(sys, '_base_executable', sys.executable),
-                '--no-managed-python'], log_id='runtime', timeout=3600, env=install_env)
+                             '--no-editable', '--project', project, *interpreter],
+                            log_id='runtime', timeout=3600, env=install_env)
         on_progress({'phase': 'checking_environment'})
         try:
-            await self._run([self.python, '-I', '-B', WORKER, 'verify', json.dumps(spec['versions'])], log_id='runtime', timeout=30)
+            await self._run([self.python, '-I', '-B', WORKER, 'verify', json.dumps(spec['versions'])],
+                            log_id='runtime', timeout=90 if managed_python else 30)
         except Exception:
             if not external:
                 marker.unlink(missing_ok=True)
@@ -261,31 +298,70 @@ class LocalInferenceBackend:
         except (OSError, RuntimeError, TimeoutError) as error:
             raise local_error('local_weights_changed') from error
 
-    async def download(self, recipe, revision, on_progress):
+    async def download(self, recipe: ModelRecipe, revision: str | None, on_progress: Progress, *,
+                       log_id: str | None = None) -> tuple[str, str]:
         self.cache.mkdir(parents=True, exist_ok=True)
-        result = {}
-        def progress(value):
+        receipt: ProgressEvent = {}
+
+        def progress(value: ProgressEvent) -> None:
             if value.get('artifact') == recipe['modelId']:
-                result.update(value)
+                receipt.update(value)
             on_progress(value)
+
         await self._run([self.python, '-I', '-B', WORKER, 'download', recipe['modelId'], revision or recipe['revision'] or '',
                          json.dumps(recipe.get('dependencies', []))],
-                        log_id=recipe['id'], on_progress=progress)
-        if not isinstance(result.get('snapshot'), str) or not isinstance(result.get('revision'), str):
+                        log_id=log_id or recipe['id'], on_progress=progress)
+        snapshot, resolved_revision = receipt.get('snapshot'), receipt.get('revision')
+        if not isinstance(snapshot, str) or not isinstance(resolved_revision, str):
             raise local_error('local_model_download')
-        return result['snapshot'], result['revision']
+        return snapshot, resolved_revision
 
-    def acceleration(self, recipe_id: str, filename: str, size: int) -> str:
-        path = self.root / 'adapters' / recipe_id / filename
+    async def download_adapter(self, recipe: ModelRecipe, on_progress: Progress, *,
+                               log_id: str | None = None) -> None:
+        if self.adapter_path(recipe).exists():
+            raise local_error('local_model_start')
+        await self._run([self.python, '-I', '-B', WORKER, 'download-adapter', json.dumps(recipe['optionalAdapter'])],
+                        log_id=log_id or recipe['id'], on_progress=on_progress)
+
+    def adapter_path(self, recipe: ModelRecipe) -> Path:
+        adapter = recipe['optionalAdapter']
+        manual = self.root / 'adapters' / recipe['id'] / adapter['file']
+        return manual if manual.exists() else self.snapshot_directory(adapter) / adapter['file']
+
+    def acceleration(self, recipe: ModelRecipe) -> Literal['available', 'missing']:
+        path = self.adapter_path(recipe)
+        size = recipe['optionalAdapter']['bytes']
         try:
             return 'available' if path.is_file() and path.stat().st_size == size else 'missing'
         except OSError:
             return 'missing'
 
+    def runtime_directory(self, recipe):
+        return self.root / 'runtimes' / recipe['id']
+
+    def snapshot_directory(self, artifact):
+        return self.cache / ('models--' + artifact['modelId'].replace('/', '--')) / 'snapshots' / artifact['revision']
+
+    def prepared_available(self, recipe):
+        runtime = self.runtime_directory(recipe)
+        python = runtime / 'bin/python'
+        if not python.is_file() or not os.access(python, os.X_OK) or not (runtime / 'deploy.yaml').is_file():
+            return False
+        return all((self.snapshot_directory(artifact) / name).is_file()
+                   for artifact in (recipe, *recipe.get('dependencies', [])) for name in artifact['requiredFiles'])
+
+    def prepared_snapshot(self, recipe):
+        if not self.prepared_available(recipe):
+            raise local_error('local_model_runtime')
+        return self.snapshot_directory(recipe)
+
     async def launch(self, recipe, snapshot):
         token = secrets.token_hex(32)
         snapshot = Path(snapshot)
         expected = self.cache / ('models--' + recipe['modelId'].replace('/', '--')) / 'snapshots' / snapshot.name
+        prepared = recipe.get('setup') == 'prepared'
+        if prepared:
+            expected = self.prepared_snapshot(recipe)
         if snapshot.resolve() != expected.resolve() or not snapshot.is_dir():
             raise local_error('local_model_download')
         env = self.environment()
@@ -298,7 +374,7 @@ class LocalInferenceBackend:
             overrides.update(json.loads(args[index + 1]))
             del args[index:index + 2]
         for dependency in recipe.get('dependencies', []):
-            path = self.cache / ('models--' + dependency['modelId'].replace('/', '--')) / 'snapshots' / dependency['revision']
+            path = self.snapshot_directory(dependency)
             if not path.is_dir():
                 raise local_error('local_model_download')
             overrides[dependency['configKey']] = str(path)
@@ -309,14 +385,26 @@ class LocalInferenceBackend:
             port = reservation.getsockname()[1]
         image_adapter = None
         entrypoint = ['-m', 'vllm_omni.entrypoints.cli.main']
-        if recipe['id'] == 'qwen3-asr-0.6b':
+        python = self.python
+        if prepared:
+            runtime = self.runtime_directory(recipe)
+            python = runtime / 'bin/python'
+            args.extend(['--deploy-config', str(runtime / 'deploy.yaml')])
+        elif recipe['modelId'] == 'BreezeBlue/Breeze-TTS-2':
+            if recipe.get('backend') != 'cuda':
+                env['TORCHDYNAMO_DISABLE'] = '1'
+                args.extend(['--deploy-config', str(RUNTIME_PROJECT / 'breeze_tts_2_mps.yaml')])
+            entrypoint = [str(WORKER.parent / 'local_breeze' / 'serve.py')]
+        elif recipe.get('backend') == 'cuda':
+            entrypoint = [str(self.runtime / 'bin/vllm')]
+        elif recipe['id'] == 'qwen3-asr-0.6b':
             env.update(VLLM_METAL_BACKEND='mlx', VLLM_USE_HW_AGNOSTIC='0')
             entrypoint = ['-m', 'vllm.entrypoints.cli.main']
         elif recipe['id'] == 'moss-transcribe-diarize':
             entrypoint = [str(WORKER.parent / 'local_asr' / 'serve.py')]
         elif 'optionalAdapter' in recipe and recipe.get('accelerated', True):
             adapter = recipe['optionalAdapter']
-            path = self.root / 'adapters' / recipe['id'] / adapter['file']
+            path = self.adapter_path(recipe)
             if recipe.get('accelerated') or path.exists() or path.is_symlink():
                 if not path.is_file() or path.stat().st_size != adapter['bytes']:
                     with (self.root / 'logs' / (recipe['id'] + '.log')).open('a') as log:
@@ -325,12 +413,15 @@ class LocalInferenceBackend:
                 entrypoint = [str(WORKER.parent / 'local_moss_image' / 'serve.py'),
                               str(path.absolute()), adapter['sha256']]
                 image_adapter = {'id': adapter['id'], 'sampling': adapter['sampling']}
-        arguments = [str(self.python), '-I', '-B', *entrypoint, 'serve', str(snapshot),
+        arguments = [str(python), '-I', '-B', *entrypoint, 'serve', str(snapshot),
                      '--served-model-name', recipe['modelId'], '--host', '127.0.0.1', '--port', str(port), *args]
+        return await self.spawn_worker(recipe, arguments, env, port, token, image_adapter)
+
+    async def spawn_worker(self, recipe, arguments, env, port, token, image_adapter=None):
         log_path = self.root / 'logs' / (recipe['id'] + '.log')
         log = log_path.open('ab')
         log_path.chmod(0o600)
-        process = await asyncio.create_subprocess_exec(str(self.python), '-I', '-B', str(WORKER), 'serve', *arguments,
+        process = await asyncio.create_subprocess_exec(arguments[0], '-I', '-B', str(WORKER), 'serve', *arguments,
             env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=log, start_new_session=True)
         try:
             value = json.loads(await asyncio.wait_for(process.stdout.readline(), 10))
@@ -345,7 +436,10 @@ class LocalInferenceBackend:
             log.close()
             raise
 
-    async def ready(self, process, recipe, *, timeout=600, on_progress=lambda value: None):
+    async def ready(self, process: InferenceProcess, recipe: ModelRecipe, *, timeout: float | None = None,
+                    on_progress: Progress = lambda value: None) -> None:
+        if timeout is None:
+            timeout = recipe.get('startupTimeoutSeconds', 600)
         on_progress({'phase': 'waiting_service'})
         async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
             async with asyncio.timeout(timeout):

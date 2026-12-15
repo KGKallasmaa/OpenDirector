@@ -9,6 +9,10 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { CanvasIcon } from "../canvas/CanvasIcon";
 import { withMediaDuration } from "../media-tools/editorMedia";
 
+function newRecordingId() {
+  return `local-${crypto.randomUUID()}`;
+}
+
 export function CreateVoiceForm({
   modelConfigId,
   capabilities,
@@ -24,11 +28,13 @@ export function CreateVoiceForm({
   const prefix = useId();
   const [name, setName] = useState("");
   const [file, setFile] = useState<File>();
-  const [url, setUrl] = useState("");
+  const preview = useRef<HTMLAudioElement>(null);
   const [duration, setDuration] = useState<number>();
   const [refText, setRefText] = useState("");
   const [speakerDescription, setSpeakerDescription] = useState("");
-  const [consent, setConsent] = useState("");
+  const [consent, setConsent] = useState(() =>
+    capabilities.autoRecordingId ? newRecordingId() : "",
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const mounted = useRef(true);
@@ -56,13 +62,18 @@ export function CreateVoiceForm({
   useEffect(() => {
     setDuration(undefined);
     setError("");
-    if (!file || inputIssue) {
-      setUrl("");
+    const player = preview.current;
+    if (!file || inputIssue || !player) return;
+    const media = file.slice(0, file.size, "application/octet-stream");
+    const objectUrl = URL.createObjectURL(media);
+    const origin = `blob:${window.origin}/`;
+    if (!objectUrl.startsWith(origin)) {
+      URL.revokeObjectURL(objectUrl);
+      setError(t("voiceLibrary.invalidAudio"));
       return;
     }
-    const objectUrl = URL.createObjectURL(file);
     const controller = new AbortController();
-    setUrl(objectUrl);
+    player.src = origin + encodeURIComponent(objectUrl.slice(origin.length));
     withMediaDuration(
       { id: objectUrl, kind: "audio", title: file.name, src: objectUrl },
       controller.signal,
@@ -78,6 +89,8 @@ export function CreateVoiceForm({
     );
     return () => {
       controller.abort();
+      player.removeAttribute("src");
+      player.load();
       URL.revokeObjectURL(objectUrl);
     };
   }, [file, inputIssue, t]);
@@ -112,18 +125,58 @@ export function CreateVoiceForm({
         }
       }}
     >
-      <button
-        className="cw-voice-back"
-        type="button"
-        disabled={busy}
-        onClick={onBack}
+      <div className="cw-voice-heading">
+        <button
+          className="cw-voice-back"
+          type="button"
+          disabled={busy}
+          onClick={onBack}
+          aria-label={t("voiceLibrary.back")}
+          title={t("voiceLibrary.back")}
+        >
+          <CanvasIcon name="arrowLeft" size={17} />
+        </button>
+        <strong>{t("voiceLibrary.create")}</strong>
+      </div>
+      <div className="cw-voice-upload">
+        <CanvasIcon name="audio" size={23} />
+        <div>
+          <label htmlFor={`${prefix}-file`}>
+            {t("voiceLibrary.recording")}
+          </label>
+          <p>
+            {!file
+              ? t("voiceLibrary.uploadGuidance")
+              : inputIssue || (duration === undefined && error)
+                ? file.name
+                : duration === undefined
+                  ? t("voiceLibrary.checking")
+                  : t("voiceLibrary.fileInfo", {
+                      name: file.name,
+                      size: (file.size / 1024 / 1024).toFixed(2),
+                      seconds: duration.toFixed(1),
+                    })}
+          </p>
+        </div>
+        <span>
+          <CanvasIcon name="upload" size={15} />
+          {t(file ? "voiceLibrary.replaceFile" : "voiceLibrary.chooseFile")}
+        </span>
+        <input
+          id={`${prefix}-file`}
+          type="file"
+          autoFocus
+          accept={capabilities.formats.map((format) => `.${format}`).join(",")}
+          required
+          disabled={busy}
+          aria-describedby={`${prefix}-requirements`}
+          onChange={(event) => setFile(event.target.files?.[0])}
+        />
+      </div>
+      <p
+        id={`${prefix}-requirements`}
+        hidden={duration !== undefined && !fileIssue}
       >
-        <CanvasIcon name="arrowLeft" size={14} />
-        {t("voiceLibrary.back")}
-      </button>
-      <label htmlFor={`${prefix}-file`}>{t("voiceLibrary.recording")}</label>
-      <p>{t("voiceLibrary.uploadGuidance")}</p>
-      <p id={`${prefix}-requirements`}>
         {t("voiceLibrary.formats", {
           formats: capabilities.formats.join(", "),
           size: maxMB,
@@ -147,37 +200,37 @@ export function CreateVoiceForm({
           </>
         )}
       </p>
-      <input
-        id={`${prefix}-file`}
-        type="file"
-        autoFocus
-        accept={capabilities.formats.map((format) => `.${format}`).join(",")}
-        required
-        disabled={busy}
-        aria-describedby={`${prefix}-requirements`}
-        onChange={(event) => setFile(event.target.files?.[0])}
-      />
-      {file && !inputIssue && (duration !== undefined || !error) && (
-        <p>
-          {duration === undefined
-            ? t("voiceLibrary.checking")
-            : t("voiceLibrary.fileInfo", {
-                name: file.name,
-                size: (file.size / 1024 / 1024).toFixed(2),
-                seconds: duration.toFixed(1),
-              })}
-        </p>
+      {file && !inputIssue && (
+        <audio ref={preview} controls preload="metadata" />
       )}
-      {url && <audio key={url} src={url} controls preload="metadata" />}
-      <label htmlFor={`${prefix}-name`}>{t("voiceLibrary.name")}</label>
-      <input
-        id={`${prefix}-name`}
-        required
-        maxLength={100}
-        value={name}
-        disabled={busy}
-        onChange={(event) => setName(event.target.value)}
-      />
+      <div className="cw-voice-fields">
+        <div>
+          <label htmlFor={`${prefix}-name`}>{t("voiceLibrary.name")}</label>
+          <input
+            id={`${prefix}-name`}
+            required
+            maxLength={100}
+            value={name}
+            disabled={busy}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </div>
+        {isVllm && (
+          <div>
+            {" "}
+            <label htmlFor={`${prefix}-description`}>
+              {t("voiceLibrary.description")}
+            </label>
+            <input
+              id={`${prefix}-description`}
+              maxLength={1000}
+              value={speakerDescription}
+              disabled={busy}
+              onChange={(event) => setSpeakerDescription(event.target.value)}
+            />
+          </div>
+        )}
+      </div>
       {(capabilities.requiresTranscript || capabilities.acceptsTranscript) && (
         <>
           <label htmlFor={`${prefix}-transcript`}>
@@ -191,36 +244,49 @@ export function CreateVoiceForm({
             id={`${prefix}-transcript`}
             required={capabilities.requiresTranscript}
             maxLength={10000}
-            rows={3}
+            rows={2}
+            placeholder={t("voiceLibrary.transcriptHint")}
             value={refText}
             disabled={busy}
             onChange={(event) => setRefText(event.target.value)}
           />
-          {capabilities.requiresTranscript && (
-            <p>{t("voiceLibrary.transcriptRequired")}</p>
-          )}
         </>
       )}
       {isVllm && (
         <>
-          <label htmlFor={`${prefix}-description`}>
-            {t("voiceLibrary.description")}
+          <label htmlFor={`${prefix}-consent`}>
+            {t(
+              capabilities.autoRecordingId
+                ? "voiceLibrary.localId"
+                : "voiceLibrary.consent",
+            )}
           </label>
-          <input
-            id={`${prefix}-description`}
-            maxLength={1000}
-            value={speakerDescription}
-            disabled={busy}
-            onChange={(event) => setSpeakerDescription(event.target.value)}
-          />
-          <label htmlFor={`${prefix}-consent`}>{t("voiceLibrary.consent")}</label>
-          <input
-            id={`${prefix}-consent`}
-            required
-            value={consent}
-            disabled={busy}
-            onChange={(event) => setConsent(event.target.value)}
-          />
+          <div className="cw-voice-id">
+            <input
+              id={`${prefix}-consent`}
+              required
+              aria-describedby={
+                capabilities.autoRecordingId ? `${prefix}-id-note` : undefined
+              }
+              value={consent}
+              disabled={busy}
+              onChange={(event) => setConsent(event.target.value)}
+            />
+            {capabilities.autoRecordingId && (
+              <button
+                className="cw-voice-regenerate"
+                type="button"
+                disabled={busy}
+                onClick={() => setConsent(newRecordingId())}
+              >
+                <CanvasIcon name="refresh" size={15} />
+                {t("voiceLibrary.regenerate")}
+              </button>
+            )}
+          </div>
+          {capabilities.autoRecordingId && (
+            <p id={`${prefix}-id-note`}>{t("voiceLibrary.localIdNote")}</p>
+          )}
         </>
       )}
       {(error || fileIssue) && (
@@ -229,21 +295,23 @@ export function CreateVoiceForm({
         </p>
       )}
       {busy && <p role="status">{t("voiceLibrary.creating")}</p>}
-      <button
-        type="submit"
-        className="cw-voice-primary"
-        disabled={
-          busy ||
-          !file ||
-          !name.trim() ||
-          duration === undefined ||
-          Boolean(fileIssue) ||
-          (isVllm && !consent.trim()) ||
-          (capabilities.requiresTranscript && !refText.trim())
-        }
-      >
-        {t("voiceLibrary.create")}
-      </button>
+      <div className="cw-voice-actions">
+        <button
+          type="submit"
+          className="cw-voice-primary"
+          disabled={
+            busy ||
+            !file ||
+            !name.trim() ||
+            duration === undefined ||
+            Boolean(fileIssue) ||
+            (isVllm && !consent.trim()) ||
+            (capabilities.requiresTranscript && !refText.trim())
+          }
+        >
+          {t("voiceLibrary.create")}
+        </button>
+      </div>
     </form>
   );
 }

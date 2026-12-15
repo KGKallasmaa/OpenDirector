@@ -1,14 +1,19 @@
 import asyncio
 import hashlib
+import importlib.metadata
 import json
 from pathlib import Path
+import sys
 import tomllib
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from opendirector.domain.providers.local_models import load_catalog
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure import local_inference, local_model_worker
+from opendirector.infrastructure.cuda_inference import CATALOG, CUDA_PROJECT
 
 
 pytestmark = pytest.mark.cpu
@@ -108,7 +113,6 @@ def test_failed_sync_never_writes_a_ready_manifest(tmp_path, monkeypatch):
     ('mlx', '0.32.4'), ('mlx', '0.32.5'),
 ])
 def test_native_metal_abi_is_checked_before_readiness(tmp_path, monkeypatch, package, built):
-    import importlib.metadata
 
     expected = {'torch': '2.16.0.dev20261130', 'mlx': '0.32.5'}
     paths = {'vllm_metal/pytorch_backend/_mps_ops.torch-version': 'torch',
@@ -125,3 +129,40 @@ def test_native_metal_abi_is_checked_before_readiness(tmp_path, monkeypatch, pac
     else:
         with pytest.raises(RuntimeError, match='native (MPS|MLX) extension'):
             local_model_worker.verify_runtime(expected)
+
+
+def test_cuda_lock_matches_packaged_manifest() -> None:
+    spec = CATALOG['runtime']
+    for filename, field in [('pyproject.toml', 'projectSha256'), ('uv.lock', 'lockSha256')]:
+        assert hashlib.sha256((CUDA_PROJECT / filename).read_bytes()).hexdigest() == spec[field]
+    lock = tomllib.loads((CUDA_PROJECT / 'uv.lock').read_text())
+    versions = {item['name']: item['version'] for item in lock['package']}
+    assert 'vllm-metal' not in versions
+    assert {'vllm', 'vllm-omni', 'torch', 'huggingface-hub'} <= spec['versions'].keys()
+    for package, required in spec['versions'].items():
+        assert versions[package] == required
+
+
+def test_cuda_verification_rejects_unusable_driver(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(importlib.metadata, 'version', lambda name: '1')
+    monkeypatch.setitem(sys.modules, 'torch', SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False)))
+    with pytest.raises(RuntimeError, match='CUDA'):
+        local_model_worker.verify_runtime({'vllm': '1', 'torch': '1'})
+
+
+@pytest.mark.parametrize(('recipe_id', 'override', 'seconds'), [
+    ('breeze-tts-2-cuda', None, 1800),
+    ('breeze-tts-2-cuda', 5, 5),
+    ('breeze-tts-2', None, 600),
+    ('moss-image-sft-cuda-4step', None, 600),
+])
+def test_cold_breeze_cuda_warmup_budget(
+    monkeypatch: pytest.MonkeyPatch, recipe_id: str, override: int | None, seconds: int,
+) -> None:
+    recipe = next(x for x in CATALOG['models'] + load_catalog()['models'] if x['id'] == recipe_id)
+    deadline = Mock(wraps=asyncio.timeout)
+    monkeypatch.setattr(asyncio, 'timeout', deadline)
+    options = {} if override is None else {'timeout': override}
+    with pytest.raises(ProjectError):
+        asyncio.run(local_inference.LocalInferenceBackend.ready(None, SimpleNamespace(alive=False), recipe, **options))
+    deadline.assert_called_once_with(seconds)

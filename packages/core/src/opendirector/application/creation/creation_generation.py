@@ -5,8 +5,9 @@ GenerationRuntime; every business write publishes a creation commit.
 """
 import asyncio
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
+import hmac
 import re
 import secrets
 from uuid import uuid4, uuid5
@@ -32,6 +33,7 @@ from opendirector.domain.creation.validation import ContractError
 from opendirector.domain.media.image_presets import preset_prompt
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.providers.minimax_speech import is_minimax_speech
+from opendirector.domain.providers.runninghub_models import runninghub_parameters
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import duration_matches
 from opendirector.domain.media.video_output import apply_video_resolution
@@ -47,6 +49,16 @@ from opendirector.media.filenames import with_extension
 _INPUTS = ContextVar('creation_generation_inputs', default=None)
 # Connection facts a job freezes for a helper model; credentials stay in the model settings.
 SNAPSHOT_KEYS = ('kind', 'modelId', 'url', 'protocol', 'connectionType')
+
+
+def runninghub_connection(config):
+    scope = f"runninghub:{config['id']}".encode()
+    return hmac.digest(config['apiKey'].encode(), scope, 'sha256').hex()
+
+
+def runninghub_matches(config, job):
+    saved = job.adapterParameters.get('connectionId')
+    return isinstance(saved, str) and saved.isascii() and hmac.compare_digest(saved, runninghub_connection(config))
 
 
 def version(kind, obj):
@@ -178,6 +190,8 @@ class CreationGeneration(GenerationRuntime):
             if content is not None:
                 content.insert(0, dict(type='text', text=prefix + ('\n\n' if content else '')))
         adapter_content = {}
+        if job.runningHubSucceededAt:
+            adapter_content['runningHubSucceededAt'] = job.runningHubSucceededAt.isoformat()
         if model.protocol in {'kling_video', 'happywan_video'}:
             prefix = 'kling' if model.protocol == 'kling_video' else 'happywan'
             adapter_content = {
@@ -218,6 +232,10 @@ class CreationGeneration(GenerationRuntime):
         if spec.kind == 'video' and config['protocol'] == 'happywan_video':
             from opendirector.domain.providers.happywan import parameters
             return parameters(config, intent, watermark=not self.settings.get()['removeWatermark'])
+        if spec.kind == 'video' and config['protocol'] == 'runninghub':
+            has_images = any(records[key]['kind'] == 'image' for key in node['referenceIds'])
+            return {**runninghub_parameters(config, intent, has_images),
+                    'watermark': not self.settings.get()['removeWatermark'], 'connectionId': runninghub_connection(config)}
         if spec.kind == 'video' and config['protocol'] == 'kling_video':
             from opendirector.domain.providers.kling_models import kling_parameters
             return kling_parameters(config, intent, any(records[key]['kind'] == 'image' for key in node['referenceIds']))
@@ -226,9 +244,14 @@ class CreationGeneration(GenerationRuntime):
         if spec.kind == 'image':
             from opendirector.domain.media.image_output import resolve_image_output
             params['size'] = resolve_image_output(config, input_rules(config), intent)
+            if config['protocol'] == 'comfyui':
+                from opendirector.integrations.comfyui import moss_sampling
+                params = dict(size=params['size'], seed=new_seed(), **moss_sampling(config))
             if input_rules(config)['profile'] == 'vllm-omni-moss-image':
                 if adapter := config.get('imageAdapter'):
                     params.update(adapter['sampling'], imageAdapterId=adapter['id'])
+                elif config['modelId'] == 'moss-image-sft-8step':
+                    params.update(num_inference_steps=8, guidance_scale=1.0, flow_shift=5.0)
                 else:
                     params.update(num_inference_steps=50, guidance_scale=3.0, flow_shift=5.0)
             if input_rules(config)['profile'] == 'openai-gpt-image' and spec.parameters.quality != 'auto':
@@ -723,6 +746,36 @@ class CreationGeneration(GenerationRuntime):
             'items': items,
         }
 
+    def _finalize_draft(self, snapshot, command, agent_origin):
+        payload = command.payload
+        draft = next((job for job in snapshot.jobs if job.id == payload.sourceDraftJobId), None)
+        if (not draft or draft.status != 'succeeded' or draft.inputSnapshot.spec.id != payload.specId
+                or draft.inputSnapshot.model.protocol != 'runninghub' or draft.execution.resolution != '480P'
+                or not draft.externalTaskId or not draft.runningHubSucceededAt):
+            raise ContractError('runninghub_draft', '请选择该节点已成功生成的 RunningHub 480P 样片。', payload.sourceDraftJobId)
+        now = datetime.now(timezone.utc)
+        if not timedelta() <= now - draft.runningHubSucceededAt < timedelta(days=14):
+            raise ContractError('runninghub_expired', '样片转正仅在生成成功后的 14 天内有效。', draft.id)
+        model = draft.inputSnapshot.model
+        try:
+            config = self.configs.resolve(str(model.modelConfigId), 'video', require_running=True)
+        except ProjectError:
+            config = None
+        if (not config or config['protocol'] != model.protocol or config['modelId'] != model.modelId
+                or config['url'] != model.url or not runninghub_matches(config, draft)):
+            raise ContractError('runninghub_account', '请恢复生成样片时的 RunningHub 服务和 API Key。', draft.id)
+        self.provider.validate('video', config)
+        spec = draft.inputSnapshot.spec
+        final_spec = spec.model_copy(update={'parameters': spec.parameters.model_copy(update={'resolution': '1080P'})})
+        inputs = draft.inputSnapshot.model_copy(update={'spec': final_spec, 'sourceDraftJobId': draft.id})
+        parameters = {**draft.adapterParameters, 'operation': 'draft', 'sourceTaskId': draft.externalTaskId,
+                      'resolution': '1080P', 'watermark': not self.settings.get()['removeWatermark']}
+        return Job(id=uuid5(command.commandId, 'job'), projectId=snapshot.project.id, createdAt=now,
+                   inputSnapshot=inputs, inputFingerprint=inputs.fingerprint(), adapterParameters=parameters,
+                   execution=self._execution('video', parameters, config), adoptionPolicy='candidate_only',
+                   originItemId=payload.originItemId, previousJobId=payload.previousJobId,
+                   **({'agentRunId': agent_origin[0], 'agentCallId': agent_origin[1]} if agent_origin else {}))
+
     def prepare(self, command, *, session=None, source='ui', agent_origin=None):
         replay = self.projects.replay(command)
         if replay is not None:
@@ -734,7 +787,7 @@ class CreationGeneration(GenerationRuntime):
         voice_spec = next((spec for spec in initial.generationSpecs if spec.id == command.payload.specId), None)
         capability_identity = None
         capability_failure = None
-        if voice_spec is not None and voice_spec.modelConfigId:
+        if not command.payload.sourceDraftJobId and voice_spec is not None and voice_spec.modelConfigId:
             try:
                 capability_config = self.configs.resolve(str(voice_spec.modelConfigId), 'agent' if voice_spec.kind == 'text' else voice_spec.kind, require_running=True)
                 capability_identity = self.availability.prepare(capability_config)
@@ -760,6 +813,15 @@ class CreationGeneration(GenerationRuntime):
                 if previous is None or previous.inputSnapshot.spec.id != command.payload.specId:
                     raise ContractError('invalid_input', '新尝试必须关联同一生成配置的原任务。', command.payload.previousJobId)
             origin = command.payload.originItemId
+            if command.payload.sourceDraftJobId:
+                owners = {item.id for item in before.canvasItems if item.binding.role == 'generation'
+                          and item.binding.objectRef.id == command.payload.specId}
+                if origin and origin not in owners:
+                    raise ContractError('runninghub_draft', '请选择该节点已成功生成的 RunningHub 480P 样片。', origin)
+                for owner_id in owners:
+                    CreationCanvas._editable(data, owner_id)
+                job = self._finalize_draft(before, command, agent_origin)
+                return ProjectSnapshot.model_validate({**data, 'jobs': [*data['jobs'], job]})
             material = None
             if origin:
                 item = CreationCanvas._editable(data, origin)
@@ -876,7 +938,7 @@ class CreationGeneration(GenerationRuntime):
         job = next(j for j in before.jobs if str(j.id) == task['id'])
         if job.status == 'succeeded':
             return
-        changes = {key: task[key] for key in ('status', 'phase', 'recovery', 'resumeAllowed', 'externalTaskId', 'providerRequestId', 'errorDetails', 'technicalCheck') if key in task}
+        changes = {key: task[key] for key in ('status', 'phase', 'recovery', 'resumeAllowed', 'externalTaskId', 'runningHubSucceededAt', 'providerRequestId', 'errorDetails', 'technicalCheck') if key in task}
         changes['adopted'] = task.get('adopted', job.adopted)
         if changes['status'] == 'cancelled' and job.cancelRequested:
             changes['remoteCancellation'] = ('unknown' if task.get('errorDetails') else 'requested') if task.get('externalTaskId') else 'not_requested'
@@ -1076,8 +1138,14 @@ class CreationGeneration(GenerationRuntime):
             try:
                 config = self.configs.resolve(task['modelConfigId'], 'agent' if task['kind'] == 'text' else task['kind'], require_running=True)
                 valid = (config['url'], config['modelId'], config['protocol'], config.get('videoAdapter', 'auto')) == (task['baseURL'], task['model'], task['protocol'], job.inputSnapshot.model.videoAdapter)
+                if valid and config['protocol'] == 'runninghub':
+                    valid = runninghub_matches(config, job)
                 if valid and job.inputSnapshot.spec.kind == 'image':
-                    valid = config.get('imageAdapter', {}).get('id') == job.adapterParameters.get('imageAdapterId')
+                    if config['protocol'] == 'comfyui':
+                        from opendirector.integrations.comfyui import moss_sampling_matches
+                        valid = moss_sampling_matches(config, job.adapterParameters)
+                    else:
+                        valid = config.get('imageAdapter', {}).get('id') == job.adapterParameters.get('imageAdapterId')
                 if valid and job.inputSnapshot.spec.kind == 'audio' and job.inputSnapshot.spec.parameters.voiceSelection is not None:
                     from opendirector.domain.voices import voice_library_capabilities
                     capabilities = voice_library_capabilities(config)

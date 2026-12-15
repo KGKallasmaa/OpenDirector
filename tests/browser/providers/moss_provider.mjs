@@ -1,3 +1,4 @@
+import { checkBadge } from "../brand_badge.mjs";
 /** Isolated provider UI proof. Saves a fixture key; never calls a model service.
  * Start creation_server.py on 8029 and Vite on 5189 with its API proxy on 8029.
  * CREATION_WEB_URL, CREATION_API_URL and MOSS_SCREENSHOT_DIR override defaults.
@@ -78,16 +79,7 @@ page.on("request", request => requests.push(request.url()));
 page.on("pageerror", error => errors.push(error.message));
 const shot = name => page.screenshot({ path: join(output, name), fullPage: true });
 const provider = labels => page.getByRole("combobox", { name: labels.provider, exact: true });
-async function officialLogo(image) {
-  await image.waitFor();
-  await image.evaluate(element => element.decode());
-  assert.ok(await image.evaluate(element => element.naturalWidth > 0));
-  assert.equal(await image.evaluate(element => element.classList.contains("cw-brand-mono")), false);
-  assert.equal(await image.evaluate(element => getComputedStyle(element).filter), "none");
-  const source = await image.getAttribute("src");
-  assert.ok(source.startsWith("data:image/svg+xml") || new URL(source, base).origin === new URL(base).origin);
-  assert.match(source, /moss\.svg|moss-[^/]+\.svg|data:image\/svg\+xml/);
-}
+const checkPresetBadge = locator => checkBadge(locator, "MO");
 async function openImageCategory(labels) {
   await page.locator(".cw-model-setup-row")
     .filter({ has: page.locator("strong", { hasText: new RegExp(`^${labels.imageOverview}$`) }) })
@@ -100,15 +92,15 @@ async function provePreset(labels, locale, kind = "image") {
   const start = requests.length;
   await provider(labels).click();
   const option = page.getByRole("option", { name: labels.moss, exact: true });
-  await officialLogo(option.locator("img.cw-model-logo"));
+  await checkPresetBadge(option.locator(".cw-model-logo[data-badge]"));
   await option.click();
   assert.equal(await provider(labels).innerText(), labels.moss);
   assert.equal(await page.getByLabel(labels.url, { exact: true }).inputValue(), canonicalURL);
   assert.equal(await page.locator(".cw-model-option").count(), expectedModels.length);
-  await officialLogo(provider(labels).locator("img.cw-model-logo"));
+  await checkPresetBadge(provider(labels).locator(".cw-model-logo[data-badge]"));
   for (const modelId of expectedModels) {
     assert.equal(await page.getByRole("checkbox", { name: modelId, exact: true }).isChecked(), true);
-    await officialLogo(page.locator(".cw-model-option").filter({ has: page.getByRole("checkbox", { name: modelId, exact: true }) }).locator("img.cw-model-logo"));
+    await checkPresetBadge(page.locator(".cw-model-option").filter({ has: page.getByRole("checkbox", { name: modelId, exact: true }) }).locator(".cw-model-logo[data-badge]"));
   }
   await page.getByLabel("API Key", { exact: true }).fill(fixtureKey);
   const endpoint = `**${discoveryPath}`;
@@ -129,14 +121,14 @@ async function proveReopen(labels, locale, kind = "image") {
   const service = page.locator(".cw-model-service").filter({ hasText: canonicalURL });
   assert.equal(await service.count(), 1);
   assert.ok((await service.innerText()).includes(labels.moss));
-  for (const logo of await service.locator("img.cw-model-logo").all())
-    await officialLogo(logo);
+  for (const logo of await service.locator(".cw-model-logo[data-badge]").all())
+    await checkPresetBadge(logo);
   await service.getByRole("button", { name: labels.manage, exact: true }).click();
   assert.equal(await provider(labels).innerText(), labels.moss);
   for (const modelId of kind === "image" ? modelIds : speechModelIds)
     assert.equal(await page.getByRole("checkbox", { name: modelId, exact: true }).isChecked(), true);
   assert.equal(await page.getByLabel("API Key", { exact: true }).inputValue(), "", "Saved key stays private");
-  await officialLogo(provider(labels).locator("img.cw-model-logo"));
+  await checkPresetBadge(provider(labels).locator(".cw-model-logo[data-badge]"));
   await shot(`${locale}-mock-moss-${kind}-reopened.png`);
   await page.getByRole("button", { name: labels.cancel, exact: true }).click();
 }
@@ -218,7 +210,7 @@ try {
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ passed: true, fixture: true, generation: "not submitted", base, api,
     projectURL: `${base}/ai-tool/ai-canvas/${projectId}?creation=unified`, screenshotDirectory: output,
-    modelConfigIds: saved.map(config => config.id), checks: ["Chinese and English", "official local SVG with original colors",
+    modelConfigIds: saved.map(config => config.id), checks: ["Chinese and English", "project MOSS badge",
       "canonical URL", "image and audio presets load only their own models without discovery", "preset load feedback in both languages", "save and reopen image and audio", "public models have no key", "custom discovery failure cause in both languages"] }));
 } catch (error) {
   await shot("mock-moss-provider-failure.png").catch(() => {});

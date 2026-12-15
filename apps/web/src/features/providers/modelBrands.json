@@ -1,179 +1,215 @@
 {
+  "policy": {
+    "kind": "original",
+    "source": "OpenDirector",
+    "license": "Apache-2.0",
+    "brandLogoApproved": false
+  },
   "logos": [
     {
       "org": "KlingAI",
       "name": "Kling",
-      "file": "kling.svg"
+      "badge": "KL"
     },
     {
       "org": "MiniMaxAI",
       "name": "MiniMax",
-      "file": "minimax.svg"
+      "badge": "MM"
     },
     {
       "org": "deepseek-ai",
       "name": "DeepSeek",
-      "file": "deepseek.svg"
+      "badge": "DS"
     },
     {
       "org": "moonshotai",
       "name": "Kimi",
-      "file": "kimi.svg"
+      "badge": "KM"
     },
     {
       "org": "Qwen",
       "name": "Qwen",
-      "file": "qwen.svg"
+      "badge": "QW"
     },
     {
       "org": "zai-org",
       "name": "GLM",
-      "file": "zai.svg"
+      "badge": "GL"
     },
     {
       "org": "openai",
       "name": "OpenAI",
-      "file": "openai.svg"
+      "badge": "OA"
     },
     {
       "org": "google",
       "name": "Google",
-      "file": "google.svg"
+      "badge": "GO"
     },
     {
       "org": "meta-llama",
       "name": "Meta",
-      "file": "meta.svg"
+      "badge": "MT"
     },
     {
       "org": "microsoft",
       "name": "Microsoft",
-      "file": "microsoft.svg"
+      "badge": "MS"
     },
     {
       "org": "mistralai",
       "name": "Mistral AI",
-      "file": "mistral.svg"
+      "badge": "MI"
     },
     {
       "org": "tencent",
       "name": "Hunyuan",
-      "file": "hunyuan.svg"
+      "badge": "HY"
     },
     {
       "org": "Wan-AI",
       "name": "Wan",
-      "file": "alibaba.svg"
+      "badge": "WA"
     },
     {
       "org": "ByteDance-Seed",
       "name": "ByteDance",
-      "file": "bytedance.svg"
+      "badge": "BD"
     },
     {
       "org": "Lightricks",
       "name": "Lightricks",
-      "file": "lightricks.svg"
+      "badge": "LT"
     },
     {
       "org": "black-forest-labs",
       "name": "Black Forest Labs",
-      "file": "bfl.svg"
+      "badge": "BF"
     },
     {
       "org": "stabilityai",
       "name": "Stability AI",
-      "file": "stability.svg"
+      "badge": "SA"
     },
     {
       "org": "anthropic",
       "name": "Anthropic",
-      "file": "anthropic.svg"
+      "badge": "AN"
     },
     {
       "org": "arcee-ai",
       "name": "Arcee AI",
-      "file": "arcee.svg"
+      "badge": "AR"
     },
     {
       "org": "baidu",
       "name": "Baidu",
-      "file": "baidu.svg"
+      "badge": "BA"
     },
     {
       "org": "dots-studio",
       "name": "Dots",
-      "file": "dotsstudio.svg"
+      "badge": "DT"
     },
     {
       "org": "fishaudio",
       "name": "Fish Audio",
-      "file": "fishaudio.svg"
+      "badge": "FA"
     },
     {
       "org": "ibm-granite",
       "name": "IBM",
-      "file": "ibm.svg"
+      "badge": "IB"
     },
     {
       "org": "inclusionAI",
       "name": "inclusionAI",
-      "file": "antgroup.svg"
+      "badge": "IN"
     },
     {
       "org": "IndexTeam",
       "name": "Index",
-      "file": "bilibiliindex.svg"
+      "badge": "IX"
     },
     {
       "org": "internlm",
       "name": "InternLM",
-      "file": "internlm.svg"
+      "badge": "IL"
     },
     {
       "org": "jinaai",
       "name": "Jina AI",
-      "file": "jina.svg"
+      "badge": "JI"
     },
     {
       "org": "LiquidAI",
       "name": "Liquid AI",
-      "file": "liquid.svg"
+      "badge": "LQ"
     },
     {
       "org": "meituan-longcat",
       "name": "LongCat",
-      "file": "longcat.svg"
+      "badge": "LC"
     },
     {
       "org": "meta-models",
       "name": "Muse",
-      "file": "muse.svg"
+      "badge": "MU"
     },
     {
       "org": "nvidia",
       "name": "NVIDIA",
-      "file": "nvidia.svg"
+      "badge": "NV"
     },
     {
       "org": "poolside",
       "name": "Poolside",
-      "file": "poolside.svg"
+      "badge": "PS"
     },
     {
       "org": "reflection",
       "name": "Reflection AI",
-      "file": "reflection.svg"
+      "badge": "RF"
     },
     {
       "org": "stepfun-ai",
       "name": "StepFun",
-      "file": "stepfun.svg"
+      "badge": "SF"
     },
     {
       "org": "XiaomiMiMo",
       "name": "MiMo",
-      "file": "xiaomimimo.svg"
+      "badge": "XM"
+    },
+    {
+      "org": "AtlasCloud",
+      "name": "Atlas Cloud",
+      "badge": "AC"
+    },
+    {
+      "org": "Higgsfield",
+      "name": "Higgsfield",
+      "badge": "HF"
+    },
+    {
+      "org": "OpenDev",
+      "name": "OpenDev",
+      "badge": "OD"
+    },
+    {
+      "org": "RunningHub",
+      "name": "RunningHub",
+      "badge": "RH"
+    },
+    {
+      "org": "OpenMOSS-Team",
+      "name": "MOSS",
+      "badge": "MO"
+    },
+    {
+      "org": "vllm-project",
+      "name": "vLLM",
+      "badge": "VL"
     }
   ]
 }

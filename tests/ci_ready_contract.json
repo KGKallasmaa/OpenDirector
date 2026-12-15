@@ -134,6 +134,21 @@
       ]
     },
     {
+      "id": "blockout-frame-boundaries",
+      "labels": {
+        "zh-CN": "三维白模的时间戳与人物帧上限",
+        "en-US": "Video blockout timestamps and person-frame limit"
+      },
+      "tests": [
+        "tests/python/media_tools/test_video_blockout.py::test_blockout_keeps_a_constant_rate_clip_with_millisecond_timestamps_frame_for_frame[matroska-24-24/1]",
+        "tests/python/media_tools/test_video_blockout.py::test_blockout_keeps_a_constant_rate_clip_with_millisecond_timestamps_frame_for_frame[mp4-milliseconds-30000/1001-30000/1001]",
+        "tests/python/media_tools/test_video_blockout.py::test_blockout_keeps_a_constant_rate_clip_with_millisecond_timestamps_frame_for_frame[webm-60-60/1]",
+        "tests/python/media_tools/test_video_blockout.py::test_blockout_keeps_every_frame_of_a_constant_rate_clip_with_jittered_timestamps[30-12ms]",
+        "tests/python/media_tools/test_video_blockout.py::test_blockout_keeps_every_frame_of_a_constant_rate_clip_with_jittered_timestamps[60-5ms-first-frame-off]",
+        "tests/python/media_tools/test_video_blockout.py::test_blockout_refuses_more_person_frames_than_it_holds_before_the_camera_call"
+      ]
+    },
+    {
       "id": "capability-entry-equivalence",
       "labels": {
         "zh-CN": "能力接受入口一致性",

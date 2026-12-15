@@ -92,7 +92,7 @@ def gated(tmp_path, monkeypatch):
         contexts.append(text)
         gates.setdefault(text, threading.Event())
         yield {'type': 'delta', 'text': '收到：' + text}
-        await asyncio.to_thread(gates[text].wait, 10)
+        assert await asyncio.to_thread(gates[text].wait, 10), text
         yield {'type': 'delta', 'text': '｜完'}
 
     monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
@@ -264,7 +264,7 @@ def test_idle_message_endpoint_starts_a_turn_and_keeps_message_ids_unique(assist
     assert duplicate.status_code == 409
 
 
-def test_a_viewer_that_lost_the_stream_resumes_through_the_turn_it_remembers(gated):
+def test_a_viewer_that_lost_the_stream_resumes_through_the_turn_it_remembers(gated, monkeypatch):
     """Reconnecting between two turns still finds the chain.
 
     The viewer knows the turn it was watching, not the one that started while it
@@ -285,11 +285,23 @@ def test_a_viewer_that_lost_the_stream_resumes_through_the_turn_it_remembers(gat
         # A turn from somewhere else is still refused: only this chain's own
         # finished turn is enough to find this chain.
         assert client.get(path + f'/turns/{uuid4()}/events').status_code == 404
-        with client.stream('GET', path + f'/turns/{first}/events') as response:
-            assert response.status_code == 200
+        attached = threading.Event()
+        follow = agent.RunEvents.follow
+
+        async def observe(events, after=0):
+            async for chunk in follow(events, after):
+                yield chunk
+                attached.set()
+
+        monkeypatch.setattr(agent.RunEvents, 'follow', observe)
+        reconnect = pool.submit(client.get, path + f'/turns/{first}/events')
+        try:
+            assert attached.wait(3), 'No replay while the second turn was active'
+        finally:
             gates['再补一句'].set()
-            lines = [line for line in response.iter_lines() if line.startswith('data: ')]
-        resumed = [json.loads(line[6:]) for line in lines]
+        response = reconnect.result(timeout=10)
+        assert response.status_code == 200
+        resumed = frames(response)
         whole = frames(running.result(timeout=10))
 
     assert resumed == whole
