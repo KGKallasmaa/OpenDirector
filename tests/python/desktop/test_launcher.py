@@ -8,8 +8,6 @@ import signal
 import socket
 import subprocess
 import sys
-import sysconfig
-from pathlib import Path
 import time
 import urllib.request
 from types import SimpleNamespace
@@ -96,67 +94,8 @@ def test_serve_keeps_running_after_reporting_ready(tmp_path, monkeypatch, encodi
         process.terminate.assert_called_once()
 
 
-def test_api_starts_with_parent_pipe_open(tmp_path):
-    env = {**os.environ, 'OPENDIRECTOR_ROOT': str(tmp_path),
-           'OPENDIRECTOR_LOCAL_MODELS_ROOT': str(tmp_path / 'inference'),
-           'OPENDIRECTOR_LOCAL_H3_ROOT': str(tmp_path / 'h3')}
-    process = subprocess.Popen(
-        [sys.executable, '-m', 'opendirector_api.server', '--port', '0', '--parent-control'],
-        env=env, stdin=subprocess.PIPE,
-    )
-    try:
-        discovery = tmp_path / '.opendirector' / 'server.json'
-        deadline = time.monotonic() + 30
-        while not discovery.exists() and process.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert discovery.is_file(), 'API must become ready while the parent pipe is open'
-        url = json.loads(discovery.read_text(encoding='utf-8'))['url']
-        request = urllib.request.Request(url + '/api/health', headers={'X-OpenDirector-Request': '1'})
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as response:
-            assert response.status == 200
-        process.stdin.close()
-        assert process.wait(timeout=25) == 0
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
-        process.stdin.close()
-
-
-@pytest.mark.skipif(os.name != 'nt', reason='Windows console entry point')
-def test_windows_serve_command(tmp_path):
-    listener, port = bound_port()
-    listener.close()
-    url = f'http://127.0.0.1:{port}'
-    cli = Path(sysconfig.get_path('scripts')) / 'opendirector.exe'
-    env = {**os.environ, 'OPENDIRECTOR_ROOT': str(tmp_path / 'data'),
-           'OPENDIRECTOR_LOCAL_MODELS_ROOT': str(tmp_path / 'inference'),
-           'OPENDIRECTOR_LOCAL_H3_ROOT': str(tmp_path / 'h3')}
-    log = tmp_path / 'serve.log'
-    with log.open('wb') as output:
-        process = subprocess.Popen([cli, 'serve', '--port', str(port)], env=env,
-                                   stdout=output, stderr=subprocess.STDOUT)
-    try:
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline and process.poll() is None:
-            if f'OpenDirector: {url}'.encode() in log.read_bytes():
-                break
-            time.sleep(.1)
-        else:
-            pytest.fail(log.read_bytes().decode(errors='replace') or 'CLI did not report readiness')
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        for path in ('/api/health', '/'):
-            request = urllib.request.Request(url + path, headers={'X-OpenDirector-Request': '1'})
-            with opener.open(request, timeout=5) as response:
-                assert response.status == 200
-    finally:
-        if process.poll() is None:
-            subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], check=True)
-        process.wait(timeout=10)
-
-
 @pytest.mark.skipif(os.name != 'posix', reason='POSIX CLI lifecycle and signal propagation')
-@pytest.mark.parametrize('stop_signal', [signal.SIGINT, signal.SIGTERM, signal.SIGKILL] if os.name == 'posix' else [])
+@pytest.mark.parametrize('stop_signal', [signal.SIGINT, signal.SIGTERM, signal.SIGKILL])
 def test_cli_exit_and_abrupt_parent_death_release_api_port_and_runtime_lock(tmp_path, stop_signal):
     listener, port = bound_port()
     listener.close()

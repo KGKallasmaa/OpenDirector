@@ -10,7 +10,7 @@ import pytest
 
 pytestmark = [pytest.mark.cpu, pytest.mark.ready]
 SCRIPT = Path(__file__).resolve().parents[3] / 'scripts/ci/summarize_checks.py'
-LANES = ['static', 'python', 'python-native', 'windows-cli', 'frontend', 'browser', 'desktop']
+LANES = ['static', 'python', 'python-native', 'frontend', 'browser', 'desktop']
 
 
 def run_summary(tmp_path, statuses, enabled=True, *, scope=None, event='pull_request'):
@@ -46,7 +46,7 @@ def test_unsuccessful_required_lane_blocks_merge(tmp_path, lane, status):
 
 def test_static_failure_and_skipped_test_jobs_do_not_pass(tmp_path):
     result, _ = run_summary(tmp_path, {
-        'static': 'failure', 'python': 'skipped', 'python-native': 'skipped', 'windows-cli': 'skipped',
+        'static': 'failure', 'python': 'skipped', 'python-native': 'skipped',
         'frontend': 'skipped', 'browser': 'skipped', 'desktop': 'skipped',
     })
     assert result.returncode != 0
@@ -54,7 +54,7 @@ def test_static_failure_and_skipped_test_jobs_do_not_pass(tmp_path):
 
 def test_intentionally_disabled_static_lane_is_allowed(tmp_path):
     result, _ = run_summary(tmp_path, {
-        'static': 'skipped', 'python': 'success', 'python-native': 'success', 'windows-cli': 'success',
+        'static': 'skipped', 'python': 'success', 'python-native': 'success',
         'frontend': 'success', 'browser': 'success', 'desktop': 'success',
     }, enabled=False)
     assert result.returncode == 0, result.stderr

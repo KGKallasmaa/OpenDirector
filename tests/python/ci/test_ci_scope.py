@@ -178,7 +178,7 @@ def test_real_selector_outputs_drive_real_aggregate(repository, tmp_path, event)
     decision = dict(line.split('=', 1) for line in output.read_text(encoding='utf-8').splitlines())
     assert decision == json.loads(selected.stdout)
     results = {'static': {'result': 'success', 'outputs': decision},
-               **{lane: {'result': 'skipped'} for lane in ['python', 'python-native', 'windows-cli', 'frontend', 'browser', 'desktop']}}
+               **{lane: {'result': 'skipped'} for lane in ['python', 'python-native', 'frontend', 'browser', 'desktop']}}
     aggregated = subprocess.run([sys.executable, str(ROOT / 'scripts/ci/summarize_checks.py')],
         env={**env, 'CHECK_RESULTS': json.dumps(results), 'STATIC_ENABLED': 'true'},
         capture_output=True, text=True, encoding='utf-8')
@@ -301,18 +301,15 @@ def test_workflow_wires_every_heavy_lane_to_successful_static_scope():
     assert jobs['static']['steps'][-1]['id'] == 'scope'
     assert jobs['static']['steps'][-1]['run'] == 'python scripts/ci/select_checks.py'
     assert set(jobs['static']['outputs']) == {'run-heavy', 'run-desktop', 'scope-reason', 'changed-files'}
-    for lane in ['python', 'python-native', 'windows-cli', 'frontend', 'browser']:
+    for lane in ['python', 'python-native', 'frontend', 'browser']:
         assert jobs[lane]['needs'] == 'static'
         assert "needs.static.result == 'success' && needs.static.outputs.run-heavy != 'false'" in jobs[lane]['if']
         assert "!inputs.static-checks && needs.static.result == 'skipped'" in jobs[lane]['if']
     shards = json.loads((ROOT / 'scripts/ci/python_shards.json').read_text(encoding='utf-8'))['shards']
-    windows = jobs['windows-cli']
-    assert windows['runs-on'] == 'windows-latest'
-    assert any('pytest tests/python/desktop/test_launcher.py' in step.get('run', '') for step in windows['steps'])
     assert jobs['python']['strategy']['fail-fast'] is False
     assert jobs['python']['strategy']['matrix']['shard'] == list(shards)
     assert jobs['checks']['if'] == 'always()'
-    assert set(jobs['checks']['needs']) == {'static', 'python', 'python-native', 'windows-cli', 'frontend', 'browser', 'desktop'}
+    assert set(jobs['checks']['needs']) == {'static', 'python', 'python-native', 'frontend', 'browser', 'desktop'}
     checkout, summarize = jobs['checks']['steps']
     assert checkout['uses'].startswith('actions/checkout@')
     assert summarize['run'] == 'python scripts/ci/summarize_checks.py'
