@@ -189,12 +189,37 @@ try {
     const stale = await issue(oldSession, "canvas.update", { itemId, title: "Stale A" }, currentBasis);
     assert.equal(stale.status, 409);
     assert.equal((await stale.json()).code, "session_expired");
+    const delayed = Promise.withResolvers();
+    const captured = Promise.withResolvers();
+    await page.route("**/edit-session", async route => {
+      const response = await route.fetch();
+      captured.resolve(await response.json());
+      await delayed.promise;
+      await route.fulfill({ response });
+    });
+    await page.route(`**/sessions/${reacquired}`, async route => {
+      await captured.promise;
+      await route.continue();
+    });
     const released = page.waitForResponse(response => response.request().method() === "DELETE"
       && response.url().endsWith(`/sessions/${reacquired}`));
-    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    await page.evaluate(() => {
+      for (const type of ["pagehide", "pageshow"])
+        window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
+    });
     assert.ok((await released).ok());
-    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    assert.deepEqual(await captured.promise, { mode: "edit" });
     await oldPreview.getByText(copy.mode, { exact: true }).waitFor();
+    await oldPreview.evaluate(element => {
+      const observer = new MutationObserver(() => { element.dataset.modeChanged = "true"; });
+      observer.observe(element, { attributes: true, attributeFilter: ["data-edit-mode"] });
+    });
+    const read = page.waitForResponse(response => response.url().endsWith("/edit-session"));
+    delayed.resolve();
+    await (await read).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.getByTestId("canvas-workspace").getAttribute("data-mode-changed"), null);
+    assert.equal(await page.getByTestId("canvas-workspace").getAttribute("data-edit-mode"), "preview");
     console.log(`PASS ${locale}: reload, live preview, direct takeover and stale write protection`);
     await context.close();
   }

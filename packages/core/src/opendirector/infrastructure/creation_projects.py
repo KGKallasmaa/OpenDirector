@@ -23,6 +23,7 @@ from filelock import FileLock, Timeout
 
 from opendirector.domain.creation.base import digest
 from opendirector.domain.creation.commands import Command
+from opendirector.domain.creation.contract_messages import contract_text
 from opendirector.domain.creation.index import object_index
 from opendirector.domain.creation.project import Project, ProjectSnapshot, ViewState
 from opendirector.domain.creation.validation import ContractError, validate_command
@@ -269,6 +270,9 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         copy_snapshot: bool = True,
         client_partition: str = '', page_id: str = '',
     ) -> tuple[ProjectSnapshot, dict[str, str | None]]:
+        if page_id:
+            with self.local.lease_db_read() as db:
+                observed_page = self.local.session_page(db, session)
         if self._journal(project_id).exists() or self._is_blocked(project_id):
             with self._publication_lock(project_id).acquire(timeout=0):
                 self._recover_project(project_id)
@@ -287,6 +291,10 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             return path, manifest, record, validated
 
         def acquire(db, resolved):
+            if page_id:
+                current_page = self.local.session_page(db, session)
+                if current_page not in (observed_page, page_id) and (current_page or observed_page == page_id):
+                    raise ProjectError(contract_text('session_expired'), 409, code='session_expired')
             path, manifest, record, validated = resolved
             project = dict(id=str(project_id), path=str(path))
             editing = self.local.acquire_edit_lease(

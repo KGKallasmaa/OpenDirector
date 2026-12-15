@@ -6,6 +6,7 @@ import {
   activeBackendProjectId,
   releaseBackendProject,
 } from "../../../apps/web/src/backend/projects.ts";
+import { getEditingState, installEditingState } from "../../../apps/web/src/backend/editSession.ts";
 import { invalidateCached } from "../../../apps/web/src/backend/requestCache.ts";
 import {
   cleanupUnreadableWorkspaceProjects,
@@ -707,25 +708,40 @@ test("renaming the active project keeps its editing session", async (t) => {
   assert.ok(!f.calls.some(({ method, path }) => method === "DELETE" || path.endsWith("/open")));
 });
 
-test("a refused trash reconnects the restored editor to its new lease", async (t) => {
-  const f = fixture(t);
-  const document = await initializeWorkspace();
-  const project = f.projects.get(document.id)!;
-  const client = creationClient(document.id);
-  const restart = t.mock.method(client, "restartSubscription", () => {});
-  const plain = globalThis.fetch;
-  globalThis.fetch = async (url, options = {}) => {
-    if (String(url).endsWith("/commands") && JSON.parse(String(options.body)).type === "project.trash")
-      return Response.json({ code: "project_busy", detail: "busy" }, { status: 409 });
-    return plain(url, options);
-  };
-  try {
-    await assert.rejects(trashWorkspaceProject(project, {
-      project: { id: document.id, name: document.title, revision: 7 },
-    } as ProjectSnapshot), { code: "project_busy" });
-    assert.equal(activeBackendProjectId(), document.id);
-    assert.equal(restart.mock.callCount(), 1);
-  } finally {
-    globalThis.fetch = plain;
-  }
-});
+for (const mode of ["edit", "preview"] as const) {
+  test(`refused trash restores the active project and one live stream in ${mode} mode`, async (t) => {
+    const f = fixture(t);
+    const { id } = await initializeWorkspace();
+    const project = f.projects.get(id)!;
+    const client = creationClient(id);
+    const snapshot = { project: { id, name: project.name, revision: 7 }, eventCursor: 1 } as ProjectSnapshot;
+    client.snapshot = snapshot;
+    installEditingState(id, { mode: "edit" });
+    const signals: AbortSignal[] = [];
+    const plain = globalThis.fetch;
+    globalThis.fetch = async (url, options = {}) => {
+      const path = String(url);
+      if (path.includes("/subscribe?")) {
+        const signal = options.signal!;
+        signals.push(signal);
+        return new Promise<Response>((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+      }
+      if (path.endsWith("/commands")) return Response.json({ code: "project_busy" }, { status: 409 });
+      if (mode === "preview" && path.endsWith("/open"))
+        return Response.json({ code: "project_open_elsewhere" }, { status: 409 });
+      return plain(url, options);
+    };
+    try {
+      client.resumeDisplayReads();
+      await assert.rejects(trashWorkspaceProject(project, snapshot), { code: "project_busy" });
+      assert.equal(activeBackendProjectId(), id);
+      assert.equal(getEditingState(id)?.mode, mode);
+      assert.equal(client.snapshot, snapshot);
+      assert.deepEqual(signals.map(signal => signal.aborted), [true, false]);
+    } finally {
+      client.close();
+      globalThis.fetch = plain;
+    }
+  });
+}

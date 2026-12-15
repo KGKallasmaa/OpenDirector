@@ -30,7 +30,7 @@ function installPagehideRelease() {
   if (pagehideInstalled || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
   pagehideInstalled = true;
   window.addEventListener("pagehide", () => {
-    if (!active) return;
+    if (!active && !opening) return;
     try {
       void fetch(`/api/creation/sessions/${sessionId}`, {
         method: "DELETE",
@@ -113,6 +113,7 @@ function activateBackendProject<T>(
 ) {
   const id = backendProjectId(documentId);
   return serializeSessionChange(async () => {
+    installPagehideRelease();
     const previous = active;
     const previousMode = previous ? getEditingState(previous) : undefined;
     const switching = previous && previous !== id;
@@ -144,7 +145,6 @@ function activateBackendProject<T>(
     active = id;
     if (previous !== id) creationClient(id).restartSubscription();
     if (previous && previous !== id) creationClient(previous).close();
-    installPagehideRelease();
     return value;
   });
 }
@@ -171,6 +171,7 @@ export function openBackendProjectCanvas<T>(
 ) {
   const id = backendProjectId(documentId);
   return serializeSessionChange(async () => {
+    installPagehideRelease();
     const previous = active;
     const previousMode = previous ? getEditingState(previous) : undefined;
     let value: T;
@@ -198,8 +199,23 @@ export function openBackendProjectCanvas<T>(
     // The successful read already holds the lease for `id`.
     active = id;
     if (previous && previous !== id) creationClient(previous).close();
-    installPagehideRelease();
     return value;
+  });
+}
+
+export function restoreReleasedProject(documentId: string) {
+  const id = backendProjectId(documentId);
+  return serializeSessionChange(async () => {
+    if (active !== null) return;
+    try {
+      await openEditingProject(id);
+      installEditingState(id, { mode: "edit" });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return;
+      installEditingState(id, { mode: "preview" });
+    }
+    active = id;
+    creationClient(id).restartSubscription();
   });
 }
 

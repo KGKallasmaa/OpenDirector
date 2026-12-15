@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../../backend/api.ts";
 import { creationClient } from "../../../backend/creationClient.ts";
-import { readEditingState, installEditingState, takeEditingOwnership } from "../../../backend/editSession.ts";
+import { getEditingState, readEditingState, installEditingState, takeEditingOwnership } from "../../../backend/editSession.ts";
 import { activeBackendProjectId, serializeSessionChange } from "../../../backend/projects.ts";
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
 import "./edit-session.css";
@@ -16,7 +16,9 @@ export function useEditSession(rt: WorkspaceRuntime) {
     if (!ready || switching) return;
     let stopped = false;
     const controller = new AbortController();
+    let pushVersion = 0;
     const unlisten = creationClient(doc.id).listenEditSession((state) => {
+      pushVersion++;
       if (!stopped && !pending.current && activeBackendProjectId() === doc.id) {
         installEditingState(doc.id, state);
       }
@@ -26,8 +28,13 @@ export function useEditSession(rt: WorkspaceRuntime) {
       void serializeSessionChange(async () => {
         if (stopped || pending.current || activeBackendProjectId() !== doc.id) return;
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+        const version = pushVersion;
+        const previous = getEditingState(doc.id);
         const state = await readEditingState(doc.id, { signal });
-        if (!stopped && !pending.current) installEditingState(doc.id, state);
+        if (!stopped && !pending.current && activeBackendProjectId() === doc.id &&
+            pushVersion === version && getEditingState(doc.id) === previous) {
+          installEditingState(doc.id, state);
+        }
       }).catch(() => {});
     };
     window.addEventListener("pageshow", onPageShow);

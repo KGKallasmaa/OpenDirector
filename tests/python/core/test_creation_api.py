@@ -999,6 +999,33 @@ async def test_subscription_follows_project_when_another_project_reuses_its_old_
         await stream.aclose()
 
 
+@pytest.mark.parametrize('endpoint', ['open', 'open-canvas'])
+def test_reloaded_editor_survives_inflight_open_from_previous_page(api, monkeypatch, endpoint):
+    client, local = api
+    path, command, _ = create(client)
+    session = client.headers['X-OpenDirector-Session']
+    pid = command['projectId']
+    headers = {'X-OpenDirector-Allow-Preview': 'true', 'X-OpenDirector-Client-Partition': 'profile'}
+    old = {**headers, 'X-OpenDirector-Page': 'old'}
+    new = {**headers, 'X-OpenDirector-Page': 'new'}
+    assert client.post(path + '/open-canvas', headers=old).is_success
+    reap = local.reap_streams
+
+    def reload_before_publish(*args):
+        monkeypatch.setattr(local, 'reap_streams', reap)
+        assert client.post(path + '/open-canvas', headers=new).json()['editing'] == {'mode': 'edit'}
+        assert local.attach_stream(session, pid, 'new')
+        reap(*args)
+
+    monkeypatch.setattr(local, 'reap_streams', reload_before_publish)
+    stale = client.post(path + '/' + endpoint, headers=old)
+    assert stale.status_code == 409 and stale.json()['code'] == 'session_expired'
+    assert client.delete('/api/creation/sessions/' + session, headers=old).is_success
+    with local.lease_db_read() as db:
+        assert local.editor(db, pid)['conn_count'] == 1
+    assert client.get(path + '/edit-session', headers=new).json() == {'mode': 'edit'}
+
+
 def test_old_pagehide_and_disconnect_cannot_release_reloaded_editor(api):
     client, local = api
     path, command, _ = create(client)

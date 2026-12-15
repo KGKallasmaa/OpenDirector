@@ -2,7 +2,7 @@
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 import shutil
 import sqlite3
@@ -1679,3 +1679,37 @@ def test_pid_probe_runs_outside_write_lock_and_cannot_remove_a_new_connection(pr
     with local.transaction() as db:
         assert local.editor(db, str(pid))['conn_count'] == 1
     assert seen == [os.getpid(), os.getpid()]
+
+
+def test_stream_detach_retries_after_writer_contention_without_removing_a_reconnect(projects, monkeypatch):
+    pid, owner = create(projects).projectId, str(uuid4())
+    local = projects.local
+    projects.open_canvas(pid, owner, allow_preview=True, client_partition='profile')
+    first = local.attach_stream(owner, pid)
+    second = local.attach_stream(owner, pid)
+    assert first and second
+    other = LocalProjects(local.repository)
+    write = local.lease_db_write
+    monkeypatch.setattr(local, 'lease_db_write', lambda: write(timeout=0.05))
+
+    def connections():
+        with other.lease_db_read() as db:
+            row = other.editor(db, str(pid))
+            ids = {r['conn_id'] for r in db.execute('SELECT conn_id FROM session_streams WHERE session_id=?', (owner,))}
+            return ids, row['conn_count'], row['detached_at']
+
+    with closing(sqlite3.connect(local.database)) as blocker:
+        blocker.execute('BEGIN IMMEDIATE')
+        local.detach_stream(first)
+        local.detach_stream(first)
+        local.detach_stream(second)
+        assert connections() == ({first, second}, 2, None)
+    live = other.attach_stream(owner, pid)
+    assert live
+    deadline = time.monotonic() + 5
+    while connections()[0] != {live} and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert connections() == ({live}, 1, None)
+    other.detach_stream(live)
+    ids, count, detached = connections()
+    assert not ids and count == 0 and detached is not None

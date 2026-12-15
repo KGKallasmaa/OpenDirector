@@ -15,7 +15,7 @@ import { tNow } from "../i18n/messages.ts";
 import { CreationProjection } from "./creationProjection.ts";
 import {
   activeBackendProjectId,
-  openBackendProject,
+  restoreReleasedProject,
   openBackendProjectCanvas,
   releaseBackendProject,
 } from "./projects.ts";
@@ -370,10 +370,11 @@ export async function trashWorkspaceProject(
       await trash();
     }
   } catch (error) {
-    if (current)
-      await openBackendProject(project.id, project.name).catch(() => {});
     // A lost response must not report a project that is already gone as an error.
-    if (!(error instanceof ApiError) || error.status !== 404) throw error;
+    if (!(error instanceof ApiError) || error.status !== 404) {
+      if (current) await restoreReleasedProject(project.id);
+      throw error;
+    }
   }
   creationClient(project.id).close();
   projections.delete(project.id);

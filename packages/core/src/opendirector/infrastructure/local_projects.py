@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from functools import partial
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -20,6 +21,8 @@ class _DatabaseCoordinator:
     def __init__(self):
         self.lock = threading.RLock()
         self.local = threading.local()
+        self.detach_lock = threading.Lock()
+        self.pending_detaches: set[str] = set()
 
 
 _DB_COORDINATORS_GUARD = threading.Lock()
@@ -303,6 +306,11 @@ class LocalProjects:
                 raise ProjectError("该位置已有同名文件或文件夹，请使用其他名称。", 409)
 
 
+    @staticmethod
+    def session_page(db, session):
+        row = db.execute("SELECT page_id FROM session_pages WHERE session_id=?", (session,)).fetchone()
+        return row["page_id"] if row else None
+
     def acquire_edit_lease(self, db: sqlite3.Connection, project: dict[str, str], session: str, *,
                            persistent=False, allow_preview=False, client_partition: str = "", page_id: str = "") -> bool:
         identifier(session)
@@ -330,8 +338,7 @@ class LocalProjects:
             persistent |= editor["expires"] == float("inf")
             client_partition = client_partition or editor["client_partition"]
         expires = float("inf") if persistent else now + self.LEASE_SECONDS
-        previous_page = db.execute("SELECT page_id FROM session_pages WHERE session_id=?", (session,)).fetchone()
-        same_page = previous_page is not None and previous_page["page_id"] == page_id
+        same_page = self.session_page(db, session) == page_id
         if (editor and editor["expires"] == float("inf") and (not page_id or same_page)
                 and client_partition == editor["client_partition"]):
             return True
@@ -376,8 +383,7 @@ class LocalProjects:
 
     def attach_stream(self, session: str, project_id, page_id: str = "") -> str | None:
         with self.lease_db_write() as db:
-            if page_id and not db.execute("SELECT 1 FROM session_pages WHERE session_id=? AND page_id=?",
-                                          (session, page_id)).fetchone():
+            if page_id and self.session_page(db, session) != page_id:
                 return None
             updated = db.execute("UPDATE sessions SET conn_count=conn_count+1, detached_at=NULL "
                                  "WHERE id=? AND project_id=?", (session, str(project_id)))
@@ -398,8 +404,39 @@ class LocalProjects:
                    (time.time(), stream["session_id"], stream["project_id"]))
 
     def detach_stream(self, conn_id: str):
-        with self.lease_db_write() as db:
-            self._detach(db, conn_id)
+        try:
+            with self.lease_db_write() as db:
+                self._detach(db, conn_id)
+        except sqlite3.Error as error:
+            if not is_transient_sqlite_error(error):
+                raise
+            coordinator = self._db_coordinator
+            with coordinator.detach_lock:
+                start = not coordinator.pending_detaches
+                coordinator.pending_detaches.add(conn_id)
+                if start:
+                    threading.Thread(target=self._retry_detaches, name="session-detach", daemon=True).start()
+
+    def _retry_detaches(self):
+        coordinator = self._db_coordinator
+        delay = 0.05
+        while True:
+            with coordinator.detach_lock:
+                pending = coordinator.pending_detaches.copy()
+            try:
+                with self.lease_db_write() as db:
+                    for conn_id in pending:
+                        self._detach(db, conn_id)
+            except sqlite3.Error as error:
+                if is_transient_sqlite_error(error):
+                    time.sleep(delay)
+                    delay = min(delay * 2, 2.0)
+                    continue
+                logging.getLogger(__name__).exception("Failed to detach session streams")
+            with coordinator.detach_lock:
+                coordinator.pending_detaches.difference_update(pending)
+                if not coordinator.pending_detaches:
+                    return
 
     def editing_state(self, db, project_id, session):
         editor = self.editor(db, project_id)
@@ -428,8 +465,7 @@ class LocalProjects:
 
     def release(self, session: str, *, page_id: str = ""):
         with self.lease_db_write() as db:
-            if page_id and not db.execute("SELECT 1 FROM session_pages WHERE session_id=? AND page_id=?",
-                                          (session, page_id)).fetchone():
+            if page_id and self.session_page(db, session) != page_id:
                 return None
             row = db.execute("SELECT project_id FROM sessions WHERE id=?", (session,)).fetchone()
             db.execute("DELETE FROM sessions WHERE id=?", (session,))

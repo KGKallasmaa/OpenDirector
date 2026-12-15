@@ -12,6 +12,7 @@ import type { ProjectSnapshot } from "../../../apps/web/src/contracts/generated.
 import { request } from "../../../apps/web/src/backend/api.ts";
 import {
   openBackendProject,
+  openBackendProjectCanvas,
   releaseBackendProject,
   requireActiveBackendProject,
 } from "../../../apps/web/src/backend/projects.ts";
@@ -273,15 +274,16 @@ test("pagehide sends keepalive DELETE without waiting for the session queue", as
   Object.assign(window, { addEventListener(type: string, callback: () => void) {
     if (type === "pagehide") hide = callback;
   } });
-  await openBackendProject(crypto.randomUUID(), "A");
   let release: RequestInit | undefined;
   f.intercept(async (_, options) => {
     release = options;
     return undefined;
   });
-  assert.ok(hide);
-  hide();
-  assert.equal(release?.method, "DELETE");
+  await openBackendProjectCanvas(crypto.randomUUID(), async () => {
+    assert.ok(hide);
+    hide();
+    assert.equal(release?.method, "DELETE");
+  });
   assert.equal(release?.keepalive, true);
   const requestHeaders = new Headers(release?.headers);
   assert.ok(requestHeaders.get("X-OpenDirector-Page"));
