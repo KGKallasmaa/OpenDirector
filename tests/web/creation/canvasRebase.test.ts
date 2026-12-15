@@ -68,6 +68,58 @@ test("rebaseCanvasDocument performs 3-way edge merge without dropping remote edg
   assert.deepEqual(edgeIds, ["e0", "eLocal", "eRemote"]);
 });
 
+test("reference evidence is not an edit during deletion or reference changes", () => {
+  const s = makeNode("s"), t = makeNode("t");
+  const edge = { id: "r", source: "s", target: "t", referenceState: "pending" } as const;
+  const used = { ...edge, referenceState: "used" } as const;
+  const base = makeDoc([s, t], [edge]);
+  const renamed = makeNode("t", {}, { title: "CLI rename" });
+  const result = rebaseCanvasDocument(base, makeDoc([s, t]), makeDoc([s, renamed], [used]));
+  assert.deepEqual(result.conflicts, []);
+  assert.deepEqual(result.merged.edges, []);
+  assert.equal(result.merged.nodes[1]!.data.title, "CLI rename");
+  const refresh = makeDoc([s, t], [used]);
+  assert.deepEqual(rebaseCanvasDocument(base, makeDoc([s]), refresh).conflicts, []);
+  const changed = makeDoc([s, makeNode("t", {}, { videoMode: "frames" })], [edge]);
+  const update = rebaseCanvasDocument(base, changed, refresh);
+  assert.deepEqual(update.conflicts, []);
+  assert.deepEqual(update.merged.edges, [used]);
+});
+
+test("incoming video choices never replace an unrelated outgoing edge", () => {
+  const s = makeNode("s"), t = makeNode("t"), u = makeNode("u");
+  const incoming = { id: "in", source: "s", target: "t" };
+  const outgoing = { id: "out", source: "t", target: "u" };
+  const base = makeDoc([s, t, u], [incoming]);
+  const local = makeDoc([s, makeNode("t", {}, { videoMode: "frames" }), u], [incoming]);
+  const unrelated = rebaseCanvasDocument(base, local, makeDoc([s, t, u], [incoming, outgoing]));
+  assert.deepEqual(unrelated.conflicts, []);
+  assert.deepEqual(unrelated.merged.edges, [incoming, outgoing]);
+  const conflict = rebaseCanvasDocument(base, local, makeDoc([s, t, u], [outgoing]));
+  assert.deepEqual(conflict.conflicts.map((entry) => entry.nodeId), ["t"]);
+  assert.deepEqual(resolveNodeConflicts(conflict, { t: "keepMine" }).edges, [outgoing, incoming]);
+});
+
+test("an edge choice preserves the merged node and independent incoming and outgoing links", async () => {
+  const s = makeNode("s"), t = makeNode("t"), u = makeNode("u");
+  const edge = { id: "r", source: "s", target: "t", referenceBinding: "follow_current" } as const;
+  const pinned = { ...edge, referenceBinding: "pinned" } as const;
+  const outgoing = { id: "out", source: "t", target: "u" };
+  const incoming = { id: "in", source: "u", target: "t" };
+  const base = makeDoc([s, t, u], [edge]);
+  const local = makeDoc([s, t, u], [incoming]);
+  const target = makeNode("t", { position: { x: 40, y: 30 } }, { title: "CLI rename" });
+  const remote = makeDoc([s, target, u], [pinned, outgoing]);
+  const rebased = rebaseCanvasDocument(base, local, remote);
+  assert.deepEqual(rebased.conflicts.map((entry) => entry.nodeId), ["t"]);
+  for (const t of ["keepMine", "takeTheirs"] as const) {
+    const checked = await checkConflictChoices({ projectId: base.id, rebased }, { t }, remote);
+    assert.deepEqual(checked.conflicts, []);
+    assert.deepEqual(checked.merged.nodes[1], target);
+    assert.deepEqual(checked.merged.edges, t === "keepMine" ? [outgoing, incoming] : [pinned, outgoing, incoming]);
+  }
+});
+
 test("rebaseCanvasDocument flags same-group conflicts and resolveNodeConflicts applies per-node choices", () => {
   const base = makeDoc([makeNode("n1", {}, { model: "m0", parameters: { steps: 20 } })]);
   const local = makeDoc([makeNode("n1", {}, { model: "m-local", parameters: { steps: 30 } })]);

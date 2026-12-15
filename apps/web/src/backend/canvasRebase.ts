@@ -1,3 +1,4 @@
+import { sameCanvasEdge } from "../features/canvas/history.ts";
 import type { CanvasDocument, CanvasEdge, CanvasNode } from "../features/providers/model.ts";
 
 const groups = {
@@ -23,8 +24,7 @@ export interface NodeRebaseConflict {
   groups: Group[];
   localNode?: CanvasNode;
   remoteNode?: CanvasNode;
-  localEdges?: CanvasEdge[];
-  remoteEdges?: CanvasEdge[];
+  edgeIds?: Set<string>;
 }
 
 export interface CanvasRebaseResult {
@@ -93,6 +93,14 @@ function connected(edges: CanvasEdge[], id: string) {
   return edges.filter((edge) => edge.source === id || edge.target === id);
 }
 
+function inputs(edges: CanvasEdge[], id: string) {
+  return edges.filter((edge) => edge.target === id);
+}
+
+function sameEdges(left: CanvasEdge[], right: CanvasEdge[]) {
+  return left.length === right.length && left.every((edge, index) => sameCanvasEdge(edge, right[index]));
+}
+
 function install(document: CanvasDocument, nodes: Map<string, CanvasNode>, edges: Map<string, CanvasEdge>) {
   return {
     ...document,
@@ -114,20 +122,26 @@ export function rebaseCanvasDocument(base: CanvasDocument, local: CanvasDocument
     });
     return conflicts.get(id)!;
   };
-  const edgeConflict = (id: string) => {
+  const coupled = new Set<string>();
+  const conflictingEdges = (id: string) => {
     const entry = conflict(id);
-    entry.localEdges = connected(local.edges, id);
-    entry.remoteEdges = connected(remote.edges, id);
     if (!entry.groups.includes("video_references")) entry.groups.push("video_references");
+    return entry.edgeIds ??= new Set<string>();
+  };
+  const coupleEdges = (id: string, select: typeof connected) => {
+    const ids = conflictingEdges(id);
+    for (const edge of [...select(local.edges, id), ...select(remote.edges, id)]) {
+      ids.add(edge.id);
+      coupled.add(edge.id);
+    }
   };
   for (const id of new Set([...before.keys(), ...mine.keys(), ...theirs.keys()])) {
     const b = before.get(id), l = mine.get(id), r = theirs.get(id);
     if (!b || !l || !r) {
       if (equal(l, r)) continue;
-      const changedLinks = b && !equal(connected(base.edges, id), connected(l ? local.edges : remote.edges, id));
+      const changedLinks = b && !sameEdges(connected(base.edges, id), connected(l ? local.edges : remote.edges, id));
       if ((!equal(l, b) && !equal(r, b)) || changedLinks) {
-        conflict(id);
-        edgeConflict(id);
+        coupleEdges(id, connected);
       } else if (equal(r, b)) {
         if (l) nodes.set(id, l);
         else nodes.delete(id);
@@ -144,15 +158,15 @@ export function rebaseCanvasDocument(base: CanvasDocument, local: CanvasDocument
         ((!equal(a, x) && !equal(offset(b, before), offset(r, theirs))) ||
          (!equal(a, y) && !equal(offset(b, before), offset(l, mine))));
       const references = key === "video_references" &&
-        ((!equal(a, x) && !equal(connected(base.edges, id), connected(remote.edges, id))) ||
-         (!equal(a, y) && !equal(connected(base.edges, id), connected(local.edges, id))));
+        ((!equal(a, x) && !sameEdges(inputs(base.edges, id), inputs(remote.edges, id))) ||
+         (!equal(a, y) && !sameEdges(inputs(base.edges, id), inputs(local.edges, id))));
       if (!guard && !references && (equal(a, x) || equal(x, y))) continue;
       if (x) keep.set(key, x);
       else keep.delete(key);
       if (guard || references || !equal(a, y)) {
         const entry = conflict(id);
         if (Object.hasOwn(groups, key)) entry.groups.push(key as Group);
-        if (references) edgeConflict(id);
+        if (references) coupleEdges(id, inputs);
       } else if (x) take.set(key, x);
       else take.delete(key);
     }
@@ -167,11 +181,16 @@ export function rebaseCanvasDocument(base: CanvasDocument, local: CanvasDocument
   const oldEdges = byId(base.edges), localEdges = byId(local.edges);
   for (const id of new Set([...oldEdges.keys(), ...localEdges.keys()])) {
     const b = oldEdges.get(id), l = localEdges.get(id), r = edges.get(id);
-    if (equal(b, l) || equal(l, r)) continue;
-    const edge = (l ?? b)!;
-    if (conflicts.get(edge.source)?.remoteEdges || conflicts.get(edge.target)?.remoteEdges) continue;
-    if (!equal(b, r)) edgeConflict(edge.target);
-    else if (l) edges.set(id, l);
+    if (coupled.has(id) || sameCanvasEdge(b, l) || sameCanvasEdge(l, r)) continue;
+    if (!sameCanvasEdge(b, r)) {
+      const target = (l ?? b)!.target;
+      if (!conflicts.has(target)) {
+        const entry = conflict(target);
+        entry.localNode = entry.remoteNode = nodes.get(target);
+        entry.label = entry.localNode?.data.title ?? entry.label;
+      }
+      conflictingEdges(target).add(id);
+    } else if (l) edges.set(id, l);
     else edges.delete(id);
   }
   const merged = install({ ...remote, viewport: local.viewport, settings: local.settings }, nodes, edges);
@@ -182,14 +201,16 @@ export function rebaseCanvasDocument(base: CanvasDocument, local: CanvasDocument
 
 export function resolveNodeConflicts(result: CanvasRebaseResult, choices: Record<string, NodeConflictResolution>) {
   const nodes = byId(result.merged.nodes), edges = byId(result.merged.edges);
+  const localEdges = byId(result.local.edges);
   for (const entry of result.conflicts) {
-    const { nodeId, localNode, localEdges } = entry;
+    const { nodeId, localNode, edgeIds } = entry;
     if (choices[nodeId] !== "keepMine") continue;
     if (localNode) nodes.set(nodeId, localNode);
     else nodes.delete(nodeId);
-    if (localEdges) {
-      for (const edge of connected([...edges.values()], nodeId)) edges.delete(edge.id);
-      for (const edge of localEdges) edges.set(edge.id, edge);
+    for (const id of edgeIds ?? []) {
+      const edge = localEdges.get(id);
+      if (edge) edges.set(id, edge);
+      else edges.delete(id);
     }
   }
   const original = byId(result.local.nodes), remote = byId(result.remote.nodes);

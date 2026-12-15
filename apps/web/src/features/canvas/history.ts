@@ -1,6 +1,6 @@
 import { applyCommand } from "../providers/model.ts";
 import { sameGenerationSettings, sameNodeData } from "./dataBoundary.ts";
-import type { CanvasCommand, CanvasDocument, CanvasNode } from "../providers/model.ts";
+import type { CanvasCommand, CanvasDocument, CanvasEdge, CanvasNode } from "../providers/model.ts";
 import type { FrameCapabilities } from "./frameReferences.ts";
 import { tNow } from "../../i18n/messages.ts";
 
@@ -120,6 +120,21 @@ function sameNode(a: CanvasNode, b: CanvasNode): boolean {
   );
 }
 
+export function sameCanvasEdge(edge?: CanvasEdge, other?: CanvasEdge) {
+  if (edge === other) return true;
+  if (!edge || !other) return false;
+  return (
+    edge.id === other.id &&
+    edge.source === other.source &&
+    edge.target === other.target &&
+    edge.sourceHandle === other.sourceHandle &&
+    edge.targetHandle === other.targetHandle &&
+    edge.intent === other.intent &&
+    edge.assemblySlotId === other.assemblySlotId &&
+    edge.referenceBinding === other.referenceBinding
+  );
+}
+
 /** Compare known document facts without serializing potentially large embedded media on every drag frame. */
 function sameContent(a: CanvasDocument, b: CanvasDocument): boolean {
   if (a === b) return true;
@@ -134,19 +149,7 @@ function sameContent(a: CanvasDocument, b: CanvasDocument): boolean {
     return false;
   return (
     a.nodes.every((node, index) => sameNode(node, b.nodes[index]!)) &&
-    a.edges.every((edge, index) => {
-      const other = b.edges[index]!;
-      return (
-        edge.id === other.id &&
-        edge.source === other.source &&
-        edge.target === other.target &&
-        edge.sourceHandle === other.sourceHandle &&
-        edge.targetHandle === other.targetHandle &&
-        edge.intent === other.intent &&
-        edge.assemblySlotId === other.assemblySlotId &&
-        edge.referenceBinding === other.referenceBinding
-      );
-    })
+    a.edges.every((edge, index) => sameCanvasEdge(edge, b.edges[index]))
   );
 }
 
