@@ -83,6 +83,9 @@ export class CreationCommandError extends Error {
   }
 }
 
+const isVersionCommand = (type: unknown) =>
+  type === "canvas.applyVersion" || type === "canvas.exportVersion";
+
 type ReferenceEdgeEvidence = {
   referenceId: string;
   state: "used" | "pending" | "unknown" | "unavailable";
@@ -474,7 +477,7 @@ export class CreationClient {
         await this.refresh().catch(() => {});
         throw new CreationCommandError(receipt);
       }
-      await this.refresh(receipt.eventCursor ?? undefined, ["canvas.applyVersion", "canvas.exportVersion"].includes(type));
+      await this.refresh(receipt.eventCursor ?? undefined, isVersionCommand(type));
       clearDelivery();
       return receipt;
     };
@@ -528,7 +531,7 @@ export class CreationClient {
           if (controller.signal.aborted) return;
           // Cursor rejection/server replacement falls back to an authoritative
           // snapshot; an interrupted stream resumes from that snapshot's cursor.
-          await this.refresh().catch(() => {});
+          await this.refreshSubscription().catch(() => {});
         }
         if (controller.signal.aborted) return;
         await new Promise<void>((resolve) => {
@@ -543,15 +546,17 @@ export class CreationClient {
       }
     })();
   }
+  private refreshSubscription(cursor?: number, commandId?: ProjectEvent["commandId"]) {
+    const deferReferences = [...this.deliveries.values()].some(
+      (command) => isVersionCommand(command.type) &&
+        (commandId === undefined || command.commandId === commandId),
+    );
+    return this.refresh(cursor, deferReferences);
+  }
   private async handleProjectEvent(event: ProjectEvent) {
     if (event.projectId !== this.id) throw new Error(tNow("errors.backend.eventMismatch"));
-    if (event.cursor > this.snapshot.eventCursor) {
-      const applyingVersion = [...this.deliveries.values()].some(
-        (command) => command.commandId === event.commandId &&
-          (command.type === "canvas.applyVersion" || command.type === "canvas.exportVersion"),
-      );
-      await this.refresh(event.cursor, applyingVersion);
-    }
+    if (event.cursor > this.snapshot.eventCursor)
+      await this.refreshSubscription(event.cursor, event.commandId);
   }
   private async handleProtocolFrame(type: string, data: unknown) {
     switch (type) {
@@ -584,7 +589,7 @@ export class CreationClient {
           }
         }
         if (typeof payload.eventCursor === "number" && payload.eventCursor > this.snapshot.eventCursor) {
-          await this.refresh(payload.eventCursor);
+          await this.refreshSubscription(payload.eventCursor);
         }
         break;
       }

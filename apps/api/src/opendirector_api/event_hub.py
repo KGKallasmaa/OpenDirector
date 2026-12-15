@@ -131,9 +131,7 @@ class ProjectEventHub:
         return commit_dirty, edit_session_dirty, assistant_runs, job_phases, project_deleted
 
 
-def probe_manifest_stat(manifest_path: Path | None) -> tuple[int, int, int] | None:
-    if manifest_path is None:
-        return None
+def probe_manifest_stat(manifest_path: Path) -> tuple[int, int, int] | None:
     try:
         info = os.stat(manifest_path)
         return (info.st_ino, info.st_mtime_ns, info.st_size)
@@ -141,13 +139,5 @@ def probe_manifest_stat(manifest_path: Path | None) -> tuple[int, int, int] | No
         return None
 
 
-def probe_db_data_version(local) -> tuple[tuple[int, int, int] | None, tuple[int, int, int] | None] | None:
-    """Stat both the SQLite main DB and WAL files to detect cross-process commits/lease updates.
-    Unlike PRAGMA data_version (which always returns 1 on a newly opened connection),
-    mtime_ns + size on the DB/WAL reliably changes across processes."""
-    db_path = getattr(local, "database", None) or getattr(local, "db_path", None)
-    if db_path is None:
-        return None
-    db_file = Path(db_path)
-    wal_file = Path(f"{db_file}-wal")
-    return (probe_manifest_stat(db_file), probe_manifest_stat(wal_file))
+def probe_db_data_version(database: Path):
+    return probe_manifest_stat(database), probe_manifest_stat(Path(f"{database}-wal"))

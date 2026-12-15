@@ -782,10 +782,10 @@ async def test_event_hub_coalesces_dirty_flags_and_preserves_terminal_phase():
 def test_probe_db_data_version_and_manifest_stat_detect_cross_process_mutations(tmp_path):
     store = LocalProjects(tmp_path)
     pid = str(uuid4())
-    before_db = probe_db_data_version(store)
+    before_db = probe_db_data_version(store.database)
     with store.transaction() as db:
         store.acquire_edit_lease(db, {'id': pid, 'path': ''}, str(uuid4()), persistent=True)
-    after_db = probe_db_data_version(store)
+    after_db = probe_db_data_version(store.database)
     assert after_db is not None
     assert after_db != before_db
 
@@ -800,7 +800,8 @@ def test_probe_db_data_version_and_manifest_stat_detect_cross_process_mutations(
 
 
 @pytest.mark.anyio
-async def test_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_path, monkeypatch):
+@pytest.mark.parametrize('commit_during_subscribe', [False, True])
+async def test_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_path, monkeypatch, commit_during_subscribe):
     local = LocalProjects(tmp_path)
     app = create_app(local)
     hub: ProjectEventHub = app.state.event_hub
@@ -811,19 +812,27 @@ async def test_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_
         path, command, _ = create(client, name='Hub Project')
         project_id = command['projectId']
         change = rename(command)
-        assert client.post(path + '/commands', json=change).json()['status'] == 'applied'
+
+        def rename_and_open():
+            assert client.post(path + '/commands', json=change).json()['status'] == 'applied'
+            opened = client.post(path + '/open-canvas', headers={'X-OpenDirector-Allow-Preview': 'true'})
+            assert opened.status_code == 200
+
+        if not commit_during_subscribe:
+            rename_and_open()
         read_changes = CreationProjects.changes
         calls = []
 
         def paged(projects, pid, *, after):
             calls.append(after)
-            if calls == [0, 1]:
+            if not commit_during_subscribe and calls == [0, 1]:
                 raise Timeout('test contention')
-            return read_changes(projects, pid, after=after, limit=1)
+            page = read_changes(projects, pid, after=after, limit=1)
+            if commit_during_subscribe and calls == [0]:
+                rename_and_open()
+            return page
 
         monkeypatch.setattr(CreationProjects, 'changes', paged)
-        opened = client.post(path + '/open-canvas', headers={'X-OpenDirector-Allow-Preview': 'true'})
-        assert opened.status_code == 200
         hub.publish_job_phase(project_id, 'job-boot', 'running')
         hub.publish_assistant_runs(project_id, {'active': ['conv-boot']})
 
@@ -882,6 +891,7 @@ async def test_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_
             assert status_code == [200]
             assert first['type'] == 'bootstrap'
             assert first['projectId'] == project_id
+            assert first['data']['eventCursor'] == (1 if commit_during_subscribe else 2)
             assert first['data']['editSession'] == {'mode': 'edit'}
             assert first['data']['jobPhases'] == {'job-boot': 'running'}
             assert first['data']['assistantRuns'] == {'active': ['conv-boot']}
@@ -894,7 +904,7 @@ async def test_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_
             assert replay['type'] == 'project_event'
             assert replay['data']['cursor'] == 2
             assert replay['data']['commandId'] == change['commandId']
-            assert calls[:3] == [0, 1, 1]
+            assert calls == ([0, 1] if commit_during_subscribe else [0, 1, 1])
 
             hub.publish_job_phase(project_id, 'job-boot', None)
             hub.publish_assistant_runs(project_id, {'active': []})

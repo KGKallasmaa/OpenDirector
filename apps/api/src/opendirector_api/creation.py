@@ -444,7 +444,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
             try:
                 cursor = after
                 last_stat = initial_stat
-                last_db_ver = probe_db_data_version(projects.local)
+                last_db_ver = probe_db_data_version(projects.local.database)
                 edit_state = (
                     await run_in_threadpool(projects.editing_state, project_id, session_str)
                     if session_str is not None else None
@@ -476,7 +476,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                     if loop.time() >= probe_at:
                         probe_at = loop.time() + 2.5
                         stat = probe_manifest_stat(manifest_path)
-                        db_ver = probe_db_data_version(projects.local)
+                        db_ver = probe_db_data_version(projects.local.database)
                         commit_dirty |= stat is None or stat != last_stat or retry_commit
                         edit_dirty |= db_ver != last_db_ver or retry_edit
                         last_stat, last_db_ver = stat, db_ver
