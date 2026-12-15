@@ -58,7 +58,7 @@ class GenerationResults:
             return None
         try:
             value = read_json(path)
-            if value['suffix'] not in {'png', 'jpg', 'jpeg', 'webp', 'gif', 'mp4', 'mp3', 'wav', 'md', 'txt'}:
+            if value['suffix'] not in {'png', 'jpg', 'jpeg', 'webp', 'gif', 'mp4', 'mov', 'mp3', 'wav', 'md', 'txt'}:
                 raise ValueError()
             if value.get('url'):
                 parts = urlsplit(value['url'])

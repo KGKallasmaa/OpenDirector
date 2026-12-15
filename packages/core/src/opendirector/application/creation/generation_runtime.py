@@ -27,6 +27,11 @@ def _execution_timeout(task):
     return 4 * 3600 if _self_hosted_video(task) else 1800
 
 
+class SubmissionCancelled(Exception):
+    def __init__(self, phase):
+        self.phase = phase
+
+
 @dataclass
 class GenerationJob:
     future: asyncio.Task
@@ -146,7 +151,7 @@ class GenerationRuntime(ABC):
         records = await asyncio.to_thread(cache.artifact_locators)
         if not records:
             return ()
-        if task['kind'] == 'video' and isinstance(self.provider, GenerationProviders) and config.get('protocol') == 'happywan_video':
+        if task['kind'] == 'video':
             extras = []
             for record in records:
                 pending = PendingDownload(record['suffix'], record['url'])
@@ -154,6 +159,12 @@ class GenerationRuntime(ABC):
                 extras.append(GeneratedArtifact(suffix, data, record['role'], record.get('variant'), record.get('track')))
             return extras
         return await self.provider.resume_artifacts(config, task, records, primary=primary)
+
+    async def _save_artifacts(self, cache, extras):
+        if extras:
+            await asyncio.to_thread(cache.save_artifacts, [
+                {'role': item.role, 'variant': item.variant, 'track': item.track,
+                 'suffix': item.suffix, 'data': item.data} for item in extras])
 
     async def _run(self, task, pinned, config, mode='submit'):
         stage = 'save'
@@ -239,6 +250,8 @@ class GenerationRuntime(ABC):
                             await save()
                             inputs = task if prepared_score is None else dict(task, preparedScore=prepared_score)
                             produced = await self._produce(config, inputs, submitted, result_ready, cache)
+                            if task.get('runningHubSucceededAt'):
+                                await save()
                             suffix, data = produced[0].suffix, produced[0].data
                             extras = produced[1:]
                     elif cached:
@@ -249,8 +262,12 @@ class GenerationRuntime(ABC):
                         async with scheduler.download_slot():
                             if isinstance(data, PendingDownload):
                                 self._phase(task, 'download')
+                                if task['kind'] == 'video':
+                                    siblings = await self._resume_artifacts(config, task, cache, None)
+                                    await self._save_artifacts(cache, siblings)
                                 suffix, data = await self._download(config, cache, data)
-                            extras = await self._resume_artifacts(config, task, cache, GeneratedArtifact(suffix, data))
+                            if cached or task['kind'] != 'video':
+                                extras = await self._resume_artifacts(config, task, cache, GeneratedArtifact(suffix, data))
                 # Preserve complete bytes before catalog/link writes. Cancellation
                 # waits for local commit; recovery reconciles partial commits.
                 with anyio.CancelScope(shield=True):
@@ -260,10 +277,7 @@ class GenerationRuntime(ABC):
                     stage = 'save'
                     if asset is None and (cached is None or extras):
                         self._phase(task, 'save')
-                        if extras:
-                            await asyncio.to_thread(cache.save_artifacts, [
-                                {'role': item.role, 'variant': item.variant, 'track': item.track,
-                                 'suffix': item.suffix, 'data': item.data} for item in extras])
+                        await self._save_artifacts(cache, extras)
                         if cached is None and data is not None:
                             await asyncio.to_thread(cache.save, suffix, data)
                     try:
@@ -273,6 +287,8 @@ class GenerationRuntime(ABC):
                             stage = 'adopt'
                         raise
                     task.update(status="succeeded", assetId=asset["id"], phase='complete', recovery='done')
+        except SubmissionCancelled as stopped:
+            task.update(status='cancelled', phase=stopped.phase, resumeAllowed=False)
         except asyncio.CancelledError:
             task["status"] = "cancelled" if task["id"] in self.cancelled else "interrupted"
             task['resumeAllowed'] = False

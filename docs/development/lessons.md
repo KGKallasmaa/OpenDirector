@@ -6,6 +6,11 @@ When implementing or reviewing a change, trace the affected behavior from its en
 
 When work exposes a consequential risk or a recurring problem, add a lesson or update an existing one with the trigger, failure, suggested check, and a verifiable issue, PR, or commit. Add evidence when a problem recurs. Move requirements proven durable in practice into the validation guide, and revise or remove outdated lessons. Do not count distinct defects as repetitions of the same problem, or add a lesson for every routine fix.
 
+## Provider admission and result recovery
+
+- [PR #902](https://github.com/ThinkFlowLab/OpenDirector/pull/902) reproduced a dispatch after a second host cancelled a queued job. Hold the service lock and separately pause the submission checkpoint. Cancel through the peer, release the wait and check the reopened job and provider call count.
+- Removing phase writes also lost RunningHub's conversion timestamp. Check that the first successful poll remains authoritative after a download timeout and restart. For a video with a requested last frame, expire the frame URL and return a fresh one on the next poll of the same task. Check both stored files and the submission count after recovery.
+
 ## Editing ownership and the change stream can diverge
 
 - [PR #901](https://github.com/ThinkFlowLab/OpenDirector/pull/901) reproduced a refused deletion after another window took over. The original window missed a subsequent rename. Check the server role, the visible role and the next persisted update in both windows. Delay the pageshow read until after a newer preview notification and check for transient returns to edit mode.

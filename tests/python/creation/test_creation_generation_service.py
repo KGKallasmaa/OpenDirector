@@ -13,6 +13,7 @@ from opendirector.application.creation.creation_generation import CreationGenera
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.creation.generation import PromptText
 from opendirector.domain.media.image_presets import FOUR_VIEW_FACE_EMPHASIS, FOUR_VIEW_FACE_TEXT, FOUR_VIEW_TEXT, PRESETS
+from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
 from test_creation_canvas_service import project, media, send, text_material, ver
 
@@ -58,7 +59,8 @@ def configure(project, config):
 
 
 @pytest.mark.anyio
-async def test_cancel_wins_over_an_in_flight_running_checkpoint(project, monkeypatch):
+@pytest.mark.parametrize('peer_cancel', [False, True], ids=['local-running', 'peer-submit'])
+async def test_cancel_wins_over_an_in_flight_running_checkpoint(project, monkeypatch, peer_cancel):
     store, pid, session = project
     provider = Provider()
     runner, config = runtime(project, provider)
@@ -67,11 +69,13 @@ async def test_cancel_wins_over_an_in_flight_running_checkpoint(project, monkeyp
     release = Event()
     loop = asyncio.get_running_loop()
     commit = store.commit
-    cancel = runner.cancel
+    controller = CreationGeneration(CreationProjects(store.local), runner.configs, provider) if peer_cancel else runner
+    cancel = controller.cancel
     conflicts = []
 
     def hold_running_checkpoint(command, *args, **kwargs):
-        if command.type == 'job.checkpoint' and command.payload.job.status == 'running':
+        if (command.type == 'job.checkpoint' and command.payload.job.status == 'running'
+                and (not peer_cancel or command.payload.job.phase == 'submit')):
             loop.call_soon_threadsafe(started.set)
             assert release.wait(10)
             receipt = commit(command, *args, **kwargs)
@@ -85,7 +89,8 @@ async def test_cancel_wins_over_an_in_flight_running_checkpoint(project, monkeyp
         await cancel(project_id, job_id, edit_session)
 
     monkeypatch.setattr(store, 'commit', hold_running_checkpoint)
-    monkeypatch.setattr(runner, 'cancel', release_after_cancelling)
+    if not peer_cancel:
+        monkeypatch.setattr(runner, 'cancel', release_after_cancelling)
     try:
         submit = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
             expectedVersions=[ver('canvas_item', target), ver('generation_spec', spec)],
@@ -95,15 +100,21 @@ async def test_cancel_wins_over_an_in_flight_running_checkpoint(project, monkeyp
         job = store.snapshot(pid).jobs[0]
         command = parse_command(dict(commandId=uuid4(), projectId=pid, type='job.cancel',
             expectedVersions=[ver('job', job)], payload=dict(jobId=job.id)))
-        assert (await runner.execute(command, session=session)).status == 'applied'
+        assert (await controller.execute(command, session=session)).status == 'applied'
+        if peer_cancel:
+            release.set()
+            await asyncio.wait_for(runner.jobs[str(job.id)].future, 5)
         final = store.snapshot(pid).jobs[0]
         assert conflicts == ['revision_conflict']
+        assert final.phase == 'queued'
         assert final.id == job.id and final.cancelRequested
         assert final.status == 'cancelled'
         assert not final.resumeAllowed
         assert not provider.calls
     finally:
         release.set()
+        if peer_cancel:
+            await controller.close()
         await runner.close()
 
 

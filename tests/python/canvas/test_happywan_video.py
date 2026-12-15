@@ -10,7 +10,8 @@ import httpx
 from PIL import Image
 import pytest
 
-from generation_helpers import new_project, prepared
+from generation_helpers import new_project, prepared, settled
+from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.domain.creation.assets import MediaMetadata
 from opendirector.domain.creation.generation import ResolvedReference, VideoGenerationSpec, validate_generation
 from opendirector.domain.creation.models import ModelConfigPublic
@@ -200,6 +201,62 @@ async def test_video_and_requested_tail_are_persisted_as_separate_assets(tmp_pat
         stream, media = runner.assets.open_media(project_id, version.asset.assetId)
         with stream:
             assert stream.read() == files['video' if media.kind == 'video' else 'tail']
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('restart, suffix', [(True, 'mp4'), (False, 'mov')], ids=['restart', 'explicit'])
+async def test_expired_tail_refreshes_original_task_without_partial_publication(tmp_path, config, files, restart, suffix):
+    project = new_project(tmp_path)
+    projects, pid, session = project
+    configs = ModelConfigs(tmp_path)
+    model = configs.save('video', WORKSPACE, config['modelId'], KEY, protocol='happywan_video')
+    if suffix == 'mov':
+        files['video'] = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', 'pipe:0', '-c', 'copy',
+            '-movflags', 'frag_keyframe+empty_moov', '-f', 'mov', 'pipe:1'], input=files['video'])
+    fake = FixtureTransport(files)
+    tails = []
+
+    def handle(request):
+        path = request.url.path
+        if path in {'/tail.jpg', '/fresh.jpg'}:
+            tails.append(path)
+            return httpx.Response(403) if path == '/tail.jpg' else httpx.Response(200, content=files['tail'])
+        response = fake(request)
+        if path == f'/api/v1/tasks/{TASK_ID}' and fake.polls > 1:
+            body = response.json()
+            body['output']['last_frame_url'] = CDN + '/fresh.jpg'
+            return httpx.Response(200, json=body)
+        return response
+
+    def open_runner(store):
+        service = CreationGeneration(store, configs)
+        service.provider = GenerationProviders(service.store, httpx.MockTransport(handle), poll_interval=0, retry_delays=())
+        return service
+
+    runner = open_runner(projects)
+    task, directory, credentials = prepared(runner, project, model,
+        parameters={'durationSeconds': 2, 'returnLastFrame': True, 'outputFormat': suffix})
+    await runner._run(task, directory, credentials)
+    failed = projects.snapshot(pid)
+    assert failed.jobs[0].recovery == 'remote' and failed.jobs[0].externalTaskId == TASK_ID
+    assert not failed.results and not failed.assets
+    if restart:
+        await runner.close()
+        runner = open_runner(CreationProjects(projects.local))
+        await runner.start()
+    else:
+        await runner.recover(str(pid), task['id'], explicit=True)
+    await settled(runner)
+    await runner.close()
+    saved = CreationProjects(projects.local).snapshot(pid)
+    assert saved.jobs[0].status == 'succeeded'
+    assert len(fake.submissions) == 1 and fake.polls == 2
+    assert tails == ['/tail.jpg', '/fresh.jpg']
+    assert [r.role for r in saved.results] == ['primary', 'last_frame']
+    for result in saved.results:
+        stream, asset = runner.assets.open_media(pid, result.asset.assetId)
+        with stream:
+            assert stream.read() == files['video' if asset.kind == 'video' else 'tail']
 
 
 def test_project_validation_uses_happywan_duration_and_allows_silent_video(config):

@@ -11,6 +11,7 @@ from PIL import Image
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.providers import runninghub_models as rh
+from opendirector.integrations.downloads import PendingDownload
 from opendirector.integrations.generation_errors import checked, protocol_failure, provider_failure, transport_failure
 from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_headers, trust_environment
 from opendirector.integrations.reference_inputs import data_uri, image_type, references, reference_text, request_size
@@ -150,7 +151,9 @@ class RunningHubGeneration(VolcengineGeneration):
                     raise protocol_failure(stage)
                 stage = 'download'
                 if result_ready:
-                    await result_ready('mp4', url)
+                    pending = await result_ready('mp4', url)
+                    if isinstance(pending, PendingDownload):
+                        return 'mp4', pending
                 return await self.resume_result(config, 'mp4', url)
         except httpx.TimeoutException:
             raise transport_failure(stage, timeout=True) from None

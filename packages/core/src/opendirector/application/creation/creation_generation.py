@@ -17,7 +17,7 @@ from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.application.creation.creation_canvas import CreationCanvas, asset_ref, current_generation_inputs, visible_item_ids
 from opendirector.application.library.voice_library import VoiceLibrary
 from opendirector.application.providers.model_availability import ModelAvailability, generation_request
-from opendirector.application.creation.generation_runtime import GenerationRuntime
+from opendirector.application.creation.generation_runtime import GenerationRuntime, SubmissionCancelled
 from opendirector.domain.creation.assets import AssetProvenance
 from opendirector.domain.creation.canvas import TextCanvasItem, ImageCanvasItem, VideoCanvasItem, AudioCanvasItem
 from opendirector.domain.creation.base import ObjectVersion
@@ -928,6 +928,10 @@ class CreationGeneration(GenerationRuntime):
         job = next(j for j in before.jobs if str(j.id) == task['id'])
         if job.status == 'succeeded':
             return
+        submitting = task['status'] == 'running' and task['phase'] in {'queued', 'submit'} and not task.get('externalTaskId')
+        initial = _INPUTS.get()
+        if submitting and job.cancelRequested and not (initial and initial.cancelRequested):
+            raise SubmissionCancelled(job.phase)
         changes = {key: task[key] for key in ('status', 'phase', 'recovery', 'resumeAllowed', 'externalTaskId', 'runningHubSucceededAt', 'providerRequestId', 'errorDetails', 'technicalCheck') if key in task}
         changes['adopted'] = task.get('adopted', job.adopted)
         if changes['status'] == 'cancelled' and job.cancelRequested:
@@ -947,6 +951,10 @@ class CreationGeneration(GenerationRuntime):
         if receipt.status == 'rejected':
             code = 'revision_conflict' if receipt.issues and all(
                 issue.code == 'revision_conflict' for issue in receipt.issues) else None
+            if submitting and code == 'revision_conflict':
+                current = self.get_job(project_id, job.id)
+                if current and current.cancelRequested:
+                    raise SubmissionCancelled(current.phase)
             raise ProjectError('任务状态发生并发修改，请重新读取原任务。', 409, code=code)
 
     def _result_asset(self, task, directory):

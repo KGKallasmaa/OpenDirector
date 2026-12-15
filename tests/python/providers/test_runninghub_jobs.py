@@ -157,6 +157,52 @@ async def test_historical_draft_uses_original_remote_id_after_edit_and_reopen(tm
 
 
 @pytest.mark.anyio
+async def test_runninghub_download_releases_capacity_and_preserves_first_success_on_restart(tmp_path, videos):
+    project = new_project(tmp_path)
+    projects, pid, session = project
+    configs = ModelConfigs(tmp_path)
+    model = configs.save('video', BASE, MODEL, 'test-runninghub-key', protocol='runninghub')
+    submissions, downloads = [], []
+
+    def handle(request):
+        if request.method == 'GET':
+            job = runner.projects.snapshot(pid).jobs[0]
+            downloads.append((runner.projects.execution.buckets[BASE].active, job.phase, job.runningHubSucceededAt))
+            if len(downloads) == 1:
+                raise httpx.ReadTimeout('interrupted', request=request)
+            return httpx.Response(200, content=videos['draft'])
+        if request.url.path.endswith('/query'):
+            assert json.loads(request.content)['taskId'] == 'draft'
+            return httpx.Response(200, json={'taskId': 'draft', 'status': 'SUCCESS', 'results': [
+                {'outputType': 'mp4', 'url': 'https://93.184.216.34/draft.mp4'}]})
+        submissions.append(request.url.path)
+        return httpx.Response(200, json={'taskId': 'draft', 'status': 'QUEUED'})
+
+    def open_runner(store):
+        service = CreationGeneration(store, configs)
+        service.provider = GenerationProviders(service.store, httpx.MockTransport(handle), poll_interval=0, retry_delays=())
+        return service
+
+    runner = open_runner(projects)
+    request = command(project, model, parameters=dict(resolution='480P', durationSeconds=3, aspectRatio='1:1'))
+    assert (await runner.execute(request, session=session)).status == 'accepted'
+    await settled(runner)
+    await runner.close()
+    first = projects.snapshot(pid).jobs[0]
+    assert first.recovery == 'remote' and first.runningHubSucceededAt
+    assert downloads == [(0, 'poll', first.runningHubSucceededAt)]
+    runner = open_runner(CreationProjects(projects.local))
+    await runner.start()
+    await settled(runner)
+    await runner.close()
+    saved = runner.projects.snapshot(pid)
+    assert saved.jobs[0].status == 'succeeded' and len(saved.results) == 1
+    assert saved.jobs[0].runningHubSucceededAt == first.runningHubSucceededAt
+    assert downloads == [(0, 'poll', first.runningHubSucceededAt)] * 2
+    assert len(submissions) == 1
+
+
+@pytest.mark.anyio
 async def test_agent_tail_only_with_empty_prompt_keeps_frame_role_and_bytes(tmp_path, videos):
     projects, pid, session = new_project(tmp_path)
     configs = ModelConfigs(tmp_path)

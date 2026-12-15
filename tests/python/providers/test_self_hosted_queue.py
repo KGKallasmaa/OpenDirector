@@ -5,7 +5,8 @@ import pytest
 
 from opendirector.application.creation.creation_generation import CreationGeneration
 from opendirector.application.creation.generation_runtime import _execution_timeout
-from generation_helpers import new_project, prepared, tasks, cancel
+from generation_helpers import new_project, prepared, tasks, cancel, settled
+from opendirector.infrastructure.creation_projects import CreationProjects
 from test_tool_tasks import mp4
 from opendirector.domain.generation import GenerationError
 from opendirector.domain.projects import ProjectError
@@ -30,6 +31,42 @@ def context(tmp_path):
 def prepare(manager, context):
     store, session, project, _, config = context
     return prepared(manager, (store, project['id'], session), config, parameters={'videoMode': 'reference'})
+
+
+def test_peer_cancellation_while_waiting_for_video_capacity_survives_release(context):
+    store, session, project, configs, config = context
+    calls = []
+
+    class Provider:
+        def validate(self, *args):
+            pass
+
+        async def generate(self, config, task, submitted):
+            calls.append(task['id'])
+            raise ProjectError('Unexpected submission', 502)
+
+    async def run():
+        owner = CreationGeneration(store, configs, Provider())
+        peer = CreationGeneration(CreationProjects(store.local), configs, Provider())
+        task, pinned, private = prepare(owner, context)
+        key = config['url'].rstrip('/')
+        try:
+            async with peer.projects.execution.gpu_slot(key):
+                owner._launch(task, pinned, private)
+                async with asyncio.timeout(5):
+                    while key not in store.execution.local or not store.execution.local[key].locked():
+                        await asyncio.sleep(.01)
+                await cancel(peer, project['id'], task['id'], session)
+                stopped = peer.get_job(project['id'], task['id'])
+                assert stopped.cancelRequested and stopped.status == 'cancelled'
+            await asyncio.wait_for(settled(owner), 5)
+            assert not calls
+            assert CreationProjects(store.local).snapshot(project['id']).jobs == (stopped,)
+        finally:
+            await owner.close()
+            await peer.close()
+
+    asyncio.run(run())
 
 
 def test_same_video_service_remains_queued_until_previous_task_finishes(context):
