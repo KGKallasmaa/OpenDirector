@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from opendirector.domain.library.assets import MAX_ASSET_BYTES
 from opendirector.domain.projects import ProjectError, identifier
+from opendirector.infrastructure.creation_uploads import inspect_file
 from opendirector.infrastructure.local_projects import child, read_json, write_json
 
 
@@ -58,7 +59,7 @@ class GenerationResults:
             return None
         try:
             value = read_json(path)
-            if value['suffix'] not in {'png', 'jpg', 'jpeg', 'webp', 'gif', 'mp4', 'mov', 'mp3', 'wav', 'md', 'txt'}:
+            if value['suffix'] not in {'png', 'jpg', 'jpeg', 'webp', 'gif', 'mp4', 'mov', 'webm', 'mp3', 'wav', 'md', 'txt'}:
                 raise ValueError()
             if value.get('url'):
                 parts = urlsplit(value['url'])
@@ -113,7 +114,15 @@ class GenerationResults:
                     await anyio.to_thread.run_sync(stream.write, chunk)
                 await anyio.to_thread.run_sync(stream.flush)
                 await anyio.to_thread.run_sync(os.fsync, stream.fileno())
-            await anyio.to_thread.run_sync(replace_file_atomic, Path(temporary), target)
+            staged = Path(temporary)
+            if not size:
+                raise ProjectError('生成服务返回了无法识别或不完整的结果。')
+            expected = 'image' if suffix == 'jpg' else 'video'
+            kind, _ = await anyio.to_thread.run_sync(
+                lambda: inspect_file(staged, f'result.{suffix}', expected_kind=expected, verify_packets=True))
+            if kind != expected:
+                raise ProjectError('文件实际类型与声明类型不一致。')
+            await anyio.to_thread.run_sync(replace_file_atomic, staged, target)
             if not artifact:
                 write_json(child(self.directory, 'result.json'), {'suffix': suffix})
         finally:

@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import os
@@ -126,6 +127,94 @@ def test_known_video_requeries_same_id_after_exhausted_poll_retries(context, vid
         assert len(calls) == 6  # POST, 3 failed GETs, one query, one download.
         await restarted.close()
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('failure', ['empty', 'truncated', 'faststart', 'short', 'partial', 'image'])
+def test_invalid_video_stream_recovers_original_job_without_resubmission(context, video, failure, tmp_path):
+    store, session, project, configs = context
+    config = configs.save('video', 'https://ark.test', 'video', 'private')
+    if failure == 'faststart':
+        path = tmp_path / 'faststart.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-i', str(tmp_path / 'fixture.mp4'),
+                        '-c', 'copy', '-movflags', '+faststart', str(path)], check=True)
+        video = path.read_bytes()
+    url = 'https://cdn.test/result?signature=private'
+    calls = []
+
+    def handle(request):
+        if request.method == 'POST':
+            calls.append('submit')
+            return httpx.Response(200, json={'id': 'known-task'})
+        if request.url.host != 'cdn.test':
+            assert request.url.path.endswith('/known-task')
+            calls.append('poll')
+            return httpx.Response(200, json={'status': 'succeeded', 'content': {'video_url': url}})
+        calls.append('download')
+        if calls.count('download') == 1:
+            if failure == 'short':
+                return httpx.Response(200, content=video, headers={'Content-Length': str(len(video) + 1)})
+            if failure == 'partial':
+                return httpx.Response(206, content=video)
+            if failure == 'faststart':
+                assert video.index(b'moov') < video.index(b'mdat')
+                return httpx.Response(200, content=video[:-64])
+            return httpx.Response(200, content={'empty': b'', 'truncated': video[:len(video) // 2], 'image': png()}[failure])
+        return httpx.Response(200, content=video)
+
+    async def run():
+        provider = VolcengineGeneration(store, httpx.MockTransport(handle), poll_interval=0)
+        generation = CreationGeneration(store, configs, provider)
+        task, pinned, private = prepared(generation, project, session, config, 'video')
+        generation._launch(task, pinned, private)
+        await settled(generation)
+        await generation.close()
+        cache = GenerationResults(pinned, task['id'])
+        assert cache.metadata() == {'suffix': 'mp4', 'url': url}
+        assert cache.data(load=False) is None and not list(cache.directory.glob('*.staging-*'))
+        snapshot = store.snapshot(project['id'])
+        job, = snapshot.jobs
+        assert job.recovery == 'remote' and job.resumeAllowed and job.errorDetails.stage == 'download'
+        assert not snapshot.assets and not snapshot.results and url not in job.model_dump_json()
+        restarted = CreationGeneration(store, configs, provider)
+        await restarted.start()
+        await settled(restarted)
+        await restarted.close()
+        snapshot = store.snapshot(project['id'])
+        recovered, = snapshot.jobs
+        assert recovered.id == job.id and recovered.externalTaskId == 'known-task'
+        assert recovered.status == 'succeeded' and recovered.adopted
+        assert len(snapshot.results) == len(snapshot.assets) == 1
+        assert snapshot.assets[0].fingerprint == 'sha256:' + hashlib.sha256(video).hexdigest()
+        assert calls == ['submit', 'poll', 'download', 'poll', 'download']
+
+    asyncio.run(run())
+
+
+def test_compressed_video_stream_uses_decoded_size_for_asset_limit(tmp_path, video):
+    import gzip
+    cache = GenerationResults(tmp_path, str(uuid4()))
+    response = httpx.Response(200, content=gzip.compress(video), headers={'Content-Encoding': 'gzip'})
+
+    async def sink(chunks, limit):
+        await cache.stream('mp4', chunks, limit)
+
+    with download_target(None, sink):
+        asyncio.run(bounded(response, stage='download'))
+    assert cache.data() == ('mp4', video)
+
+
+def test_invalid_sibling_stream_preserves_existing_frame(tmp_path):
+    cache = GenerationResults(tmp_path, str(uuid4()))
+    sibling = dict(role='last_frame', suffix='jpg')
+    cache.save_artifacts([{**sibling, 'data': b'original'}])
+
+    async def broken():
+        yield b'not an image'
+
+    with pytest.raises(ProjectError):
+        asyncio.run(cache.stream('jpg', broken(), artifact=sibling))
+    assert cache.artifact_file(sibling).read_bytes() == b'original'
+    assert not list(cache.directory.glob('*.staging-*'))
 
 
 def test_a_download_retry_resumes_recorded_sibling_artifacts(context):
@@ -435,11 +524,14 @@ def test_staging_failure_preserves_primary_and_sibling(tmp_path):
     asyncio.run(run())
 
 
-def test_eight_streams_bound_memory_and_publish_complete_files(tmp_path):
+def test_eight_streams_bound_memory_and_publish_complete_files(tmp_path, video):
     class Stream(httpx.AsyncByteStream):
         async def __aiter__(self):
-            for _ in range(64):
-                yield b'x' * (128 * 1024)
+            yield video
+            yield (8 * 1024 * 1024 - len(video)).to_bytes(4, 'big') + b'free'
+            yield bytes(128 * 1024 - len(video) - 8)
+            for _ in range(63):
+                yield bytes(128 * 1024)
 
     async def stream_one():
         cache = GenerationResults(tmp_path, str(uuid4()))

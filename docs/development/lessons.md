@@ -10,6 +10,7 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 
 - [PR #902](https://github.com/ThinkFlowLab/OpenDirector/pull/902) reproduced a dispatch after a second host cancelled a queued job. Hold the service lock and separately pause the submission checkpoint. Cancel through the peer, release the wait and check the reopened job and provider call count.
 - Removing phase writes also lost RunningHub's conversion timestamp. Check that the first successful poll remains authoritative after a download timeout and restart. For a video with a requested last frame, expire the frame URL and return a fresh one on the next poll of the same task. Check both stored files and the submission count after recovery.
+- [PR #902 review](https://github.com/ThinkFlowLab/OpenDirector/pull/902#discussion_r4931532065) reproduced an empty HTTP 200 body replacing a private video locator with an unusable cache entry. Validate staged media before publishing it. Interrupt or truncate a transfer and reopen the project. Verify the original remote ID, one submission and one complete result after recovery.
 
 ## Editing ownership and the change stream can diverge
 

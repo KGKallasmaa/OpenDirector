@@ -50,7 +50,7 @@ class UploadRecord(Contract):
     metadata: MediaMetadata = Field(description='Verified media properties.')
 
 
-def inspect_file(path: Path, name: str, *, expected_kind=None):
+def inspect_file(path: Path, name: str, *, expected_kind=None, verify_packets=False):
     """Reuse OpenDirector media limits and ffprobe, while keeping large files on disk."""
     suffix = Path(name).suffix.lower()
     size = path.stat().st_size
@@ -90,7 +90,7 @@ def inspect_file(path: Path, name: str, *, expected_kind=None):
             'audio' if suffix in {'.mp3', '.wav', '.m4a', '.ogg', '.flac'} else
             expected_kind if expected_kind in {'video', 'audio'} else None)
     if kind:
-        value = probe_file(path, kind, include_container=True, include_codecs=True)
+        value = probe_file(path, kind, include_container=True, include_codecs=True, verify_packets=verify_packets)
         container = value.pop('container')
         brand = value.pop('majorBrand')
         mime = ('audio/wav' if container == 'wav' else 'audio/mpeg' if container == 'mp3' else
