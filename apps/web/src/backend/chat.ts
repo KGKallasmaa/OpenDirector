@@ -185,7 +185,7 @@ export type ChatEvent =
   | { type: "delta"; text: string }
   | { type: "replace"; text: string }
   | { type: "sources"; sources: ChatSource[] }
-  | { type: "end"; conversation: Conversation | null; error: string | null };
+  | { type: "end"; nextTurnId?: string | null; conversation: Conversation | null; error: string | null };
 
 export const streamedText = (
   text: string,
@@ -355,7 +355,7 @@ async function readChatEvents(
         buffer = buffer.slice(boundary + 2);
         if (frame.startsWith("data: ")) {
           const event = JSON.parse(frame.slice(6)) as ChatEvent;
-          ended ||= event.type === "end";
+          ended = event.type === "end" && !event.nextTurnId;
           if ((event.type === "start" || event.type === "end") && event.conversation) {
             event.conversation = normalizeConversation(event.conversation);
           }

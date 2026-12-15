@@ -6,6 +6,10 @@ When implementing or reviewing a change, trace the affected behavior from its en
 
 When work exposes a consequential risk or a recurring problem, add a lesson or update an existing one with the trigger, failure, suggested check, and a verifiable issue, PR, or commit. Add evidence when a problem recurs. Move requirements proven durable in practice into the validation guide, and revise or remove outdated lessons. Do not count distinct defects as repetitions of the same problem, or add a lesson for every routine fix.
 
+## Queued replies share a stream but have separate turn IDs
+
+- [PR #904](https://github.com/ThinkFlowLab/OpenDirector/pull/904) reproduced an empty draft when a queued reply started after the user had saved new text, attachments and a skill in the original chat. Queue a message, save a different draft, switch chats, release the first turn and check the stored fields before and after reopening. Also stay on the original stream and verify that Stop targets the second turn and preserves the composer. A handoff frame alone cannot establish successful stream completion.
+
 ## Provider admission and result recovery
 
 - [PR #902](https://github.com/ThinkFlowLab/OpenDirector/pull/902) reproduced a dispatch after a second host cancelled a queued job. Hold the service lock and separately pause the submission checkpoint. Cancel through the peer, release the wait and check the reopened job and provider call count.

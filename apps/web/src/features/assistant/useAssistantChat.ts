@@ -683,6 +683,7 @@ export function useAssistantChat(
           if (abort.signal.aborted || current.current.conversationId !== cid) return;
           if ((event.type === "start" || event.type === "end") && event.conversation && cid &&
               event.conversation.conversationId !== cid) return;
+          const preserveDraft = replay || accepted;
           if (event.type === "start") {
             accepted = true;
             const conversationId = event.conversation.conversationId;
@@ -699,10 +700,10 @@ export function useAssistantChat(
             setValue((previous) => ({
               ...previous,
               conversationId: event.conversation.conversationId,
-              draft: replay ? previous.draft : event.conversation.draft,
-              draftContent: replay ? previous.draftContent : event.conversation.draftContent,
-              assets: replay ? previous.assets : event.conversation.assets,
-              skills: replay ? previous.skills : event.conversation.skills,
+              draft: preserveDraft ? previous.draft : event.conversation.draft,
+              draftContent: preserveDraft ? previous.draftContent : event.conversation.draftContent,
+              assets: preserveDraft ? previous.assets : event.conversation.assets,
+              skills: preserveDraft ? previous.skills : event.conversation.skills,
               revision: event.conversation.revision,
               messages: event.conversation.messages.map((message) =>
                 message.status === "streaming"
@@ -756,6 +757,7 @@ export function useAssistantChat(
             }));
             if (event.status !== "running") onEnd.current();
           } else if (event.type === "end") {
+            if (event.nextTurnId) turnId.current = event.nextTurnId;
             const messages = event.conversation?.messages;
             // The reply can finish before the next draft reaches autosave.
             if (messages) setValue((previous) => ({ ...previous, messages }));

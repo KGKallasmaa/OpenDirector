@@ -81,3 +81,13 @@ test("a replace event overwrites the streamed draft while deltas append", async 
   assert.equal(text, "Final line");
   assert.equal(streamedText("Final line", { type: "delta", text: "." }), "Final line.");
 });
+
+test("a queued handoff cannot be mistaken for the end of the stream", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => sse([
+    { type: "end", nextTurnId: "turn-2", conversation: null, error: null },
+  ]));
+  await assert.rejects(
+    attachChat("project", "turn-1", new AbortController().signal, () => {}, (key) => String(key)),
+    /assistant.stream.interrupted/,
+  );
+});

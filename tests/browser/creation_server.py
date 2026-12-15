@@ -306,8 +306,11 @@ def health():
 
 @app.post('/api/creation-test-assistant-gate')
 async def gate_assistant(request: Request):
-    if (await request.json()).get('open') is True:
+    options = await request.json()
+    if options.get('open') is True:
         assistant_gate.set()
+        if options.get('once'):
+            assistant_gate.clear()
     else:
         assistant_gate.clear()
     return dict(open=assistant_gate.is_set())

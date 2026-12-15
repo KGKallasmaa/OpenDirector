@@ -404,6 +404,11 @@ class Conversations:
             value['_queueSeq'] = value.get('_queueSeq', 0) + 1
             queued = {**message, 'status': 'queued', 'queueSeq': value['_queueSeq']}
             value['messages'].append(queued)
+            if (value.get('draft') == message.get('text')
+                    and value.get('draftContent') == message.get('content')
+                    and value.get('skills', []) == message.get('skills', [])
+                    and [a.get('id') for a in value.get('assets', [])] == [a.get('id') for a in message.get('assets', [])]):
+                value.update(draft='', draftContent=None, assets=[], skills=[])
             guard = self._lease_write_guard(project_id, directory, session)
             index.save(value, publish_guard=guard)
         return queued
@@ -429,8 +434,7 @@ class Conversations:
             pending['status'] = 'complete'
             reply_id = str(uuid5(UUID(pending['id']), 'assistant'))
             value['messages'].insert(index + 1, _streaming_reply(reply_id, pending))
-            value.update(draft='', draftContent=None, assets=[], skills=[],
-                         revision=value.get('revision', 0) + 1)
+            value['revision'] = value.get('revision', 0) + 1
             guard = self._lease_write_guard(project_id, directory, session, browser_only=False, agent_session=agent_session)
             store.save(value, publish_guard=guard)
             # Same boundary as update(begin): the clock starts once the write succeeded, inside the transaction.

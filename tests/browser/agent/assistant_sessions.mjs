@@ -846,6 +846,38 @@ try {
   await until(editorText, (text) => text === runningHarbor.draft, "Reopen completed reply and unsent draft");
   assert.equal((await api(path)).conversationId, harbor.conversationId);
 
+  await create.click();
+  await until(editorText, (text) => text === "", "Start an empty chat for queue handoff");
+  await api("/creation-test-assistant-gate", { open: false });
+  await editor.fill("第一镜");
+  const starting = page.waitForRequest((req) => req.url().endsWith("/assistant/turns") && req.method() === "POST");
+  await send.click();
+  const sent = await starting;
+  await panel.getByText("已收到创作要求。", { exact: true }).waitFor();
+  const followupId = crypto.randomUUID();
+  const queued = await fetch(base + "/api" + path + "/messages", {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json",
+      "X-OpenDirector-Session": sent.headers()["x-opendirector-session"] },
+    body: JSON.stringify({ ...sent.postDataJSON(), id: followupId, text: "第二镜", content: [{ type: "text", text: "第二镜" }],
+      expectedRevision: (await api(path)).revision }),
+  });
+  assert.equal(queued.status, 202, await queued.text());
+  await editor.fill("留给第三镜的草稿");
+  await until(() => api(path), (chat) => chat.draft === "留给第三镜的草稿", "Persist a newer draft");
+  await api("/creation-test-assistant-gate", { open: true, once: true });
+  await panel.getByRole("log").getByText("第二镜", { exact: true }).waitFor();
+  await panel.getByText("已收到创作要求。", { exact: true }).waitFor();
+  assert.equal((await api(path)).activeTurnId, followupId);
+  const stopping = page.waitForRequest((req) => req.url().includes("/stop?") && req.method() === "POST");
+  await panel.getByRole("button", { name: "停止回复", exact: true }).click();
+  assert.ok((await stopping).url().includes("/turns/" + followupId + "/stop?"));
+  await panel.getByText("已停止回复", { exact: true }).waitFor();
+  assert.equal(await editorText(), "留给第三镜的草稿");
+  const afterStop = await api(path);
+  assert.equal(afterStop.draft, "留给第三镜的草稿");
+  assert.deepEqual(afterStop.messages.map((message) => message.status), ["complete", "complete", "complete", "stopped"]);
+
   assert.deepEqual(errors, []);
   console.log(
     "Assistant sessions: create, switch, rename, delete, reopen, drafts, attachments, model context, streaming guard, retry, undo isolation, narrow layout and screenplay review passed.",
