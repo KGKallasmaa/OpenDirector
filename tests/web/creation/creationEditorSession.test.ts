@@ -399,3 +399,74 @@ test("reopening an unplaced image resumes its prepared edit; a later independent
   assert.equal(saved.size, 0);
   assert.notEqual((await open()).itemId, original.itemId);
 });
+
+async function movedImage() {
+  const { client, document, snapshot } = await fixture();
+  const image = snapshot.canvasItems.find(item => item.kind === "image")!;
+  assert.ok(image.binding.role === "material");
+  const source = image.binding.objectRef;
+  const session = new CreationEditorSession(client, document, image.id);
+  const moved = { ...image, revision: image.revision + 1, position: { x: 83, y: 71 } };
+  session.projection.prepare = async () => ({
+    operations: [{
+      type: "canvas.applyEdit",
+      payload: { itemId: image.id, editorId: image.editors[0]!.id, source, asset: { ...source, assetId: crypto.randomUUID() } },
+    }],
+    versions: [],
+  });
+  const reject = (commandId: string, objectId = image.id) => new CreationCommandError({
+    status: "rejected", commandId, projectId: client.id, inputFingerprint: "test",
+    changed: [], jobIds: [], eventCursor: null,
+    issues: [{ code: "revision_conflict", objectId, message: "stale", field: null }],
+  });
+  const install = (item: typeof moved) => client.install({
+    ...snapshot,
+    eventCursor: snapshot.eventCursor + 1,
+    canvasItems: snapshot.canvasItems.map(i => i.id === image.id ? item : i),
+  });
+  return { session, client, moved, install, reject };
+}
+
+test("an image move retries only the node version and preserves the new delivery on reply loss", async (t) => {
+  const saved = sessionStore(t);
+  const { session, client, moved, install, reject } = await movedImage();
+  const calls: Parameters<CreationClient["command"]>[] = [];
+  client.command = async (...args) => {
+    calls.push(structuredClone(args));
+    if (calls.length === 1) {
+      install(moved);
+      throw reject(args[4]!);
+    }
+    if (calls.length === 2) throw new TypeError("offline");
+    return { status: "applied" } as CommandReceipt;
+  };
+  await assert.rejects(session.apply({}), /offline/);
+  const resumed = new CreationEditorSession(client, session.projection.baseline, moved.id);
+  await resumed.apply({});
+  assert.equal(saved.size, 0);
+  const [original, retry, replay] = calls;
+  assert.equal(calls.length, 3);
+  assert.notEqual(original![4], retry![4]);
+  assert.deepEqual(original![1], retry![1]);
+  assert.deepEqual(retry![2], original![2]!.map(v =>
+    v.objectType === "canvas_item" ? { ...v, revision: moved.revision } : v,
+  ));
+  assert.deepEqual(replay, retry);
+});
+
+test("image retry stops after one race and rejects non-position changes", async () => {
+  for (const change of ["move", "lock", "source", "resize", "editor"]) {
+    const { session, client, moved, install, reject } = await movedImage();
+    if (change === "lock") moved.locked = true;
+    if (change === "resize") moved.width++;
+    if (change === "source") moved.binding = { role: "empty", draftSpec: null, manualText: null };
+    let attempts = 0;
+    client.command = async (_type, _payload, _versions, _preview, id) => {
+      attempts++;
+      install(moved);
+      throw reject(id!, change === "editor" ? moved.editors[0]!.id : moved.id);
+    };
+    await assert.rejects(session.apply({}), /stale/);
+    assert.equal(attempts, change === "move" ? 2 : 1, change);
+  }
+});

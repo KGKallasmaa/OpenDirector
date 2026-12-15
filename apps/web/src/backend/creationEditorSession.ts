@@ -3,12 +3,15 @@ import type { CanvasDocument, CanvasNodeData } from "../features/providers/model
 import { applyCommand } from "../features/providers/model.ts";
 import { updateStack } from "../features/canvas/operations.ts";
 import {
+  assetReference,
   CreationClient,
   CreationCommandError,
+  currentAsset,
   objectVersion,
 } from "./creationClient.ts";
 import { rememberPendingPlacement } from "./pendingMediaPlacement.ts";
 import { CreationProjection } from "./creationProjection.ts";
+import { sameJsonValue } from "./sameJsonValue.ts";
 import { tNow } from "../i18n/messages.ts";
 
 /** A modal owns a draft and its original version basis, never a second project.
@@ -90,6 +93,53 @@ export class CreationEditorSession {
     } : latestDocument;
     this.projection.basis = latestSnapshot;
   }
+  private retryMovedImage(error: unknown) {
+    const pending = this.pending;
+    if (!pending || !(error instanceof CreationCommandError)) return false;
+    const { status, commandId, issues } = error.receipt;
+    if (
+      status !== "rejected" || commandId !== pending.id || issues.length !== 1 ||
+      issues[0]?.code !== "revision_conflict" || issues[0].objectId !== this.itemId
+    ) return false;
+
+    const { operations, versions } = pending.plan;
+    const edit = operations.find(op => op.type === "canvas.applyEdit");
+    const imageBatch = operations.every(op =>
+      op.type === "editor.save" || op.type === "editor.create" ||
+      ((op.type === "canvas.applyEdit" || op.type === "canvas.attachEditor") &&
+        op.payload.itemId === this.itemId)
+    );
+    if (!edit || !imageBatch) return false;
+
+    const { basis, client } = this.projection;
+    const original = basis.canvasItems.find(item => item.id === this.itemId);
+    const latest = client.snapshot.canvasItems.find(item => item.id === this.itemId);
+    const expected = versions.find(v => v.objectType === "canvas_item" && v.id === this.itemId);
+    if (
+      original?.kind !== "image" || !latest || latest.locked ||
+      expected?.revision !== original.revision || latest.revision <= original.revision ||
+      sameJsonValue(latest.position, original.position) ||
+      !sameJsonValue(latest, { ...original, position: latest.position, revision: latest.revision })
+    ) return false;
+
+    const source = currentAsset(client.snapshot, latest);
+    if (!source || !sameJsonValue(assetReference(source), edit.payload.source))
+      return false;
+    const next = versions.map(v => v === expected ? objectVersion("canvas_item", latest) : v);
+    this.pending = { ...pending, plan: { operations, versions: next }, id: crypto.randomUUID() };
+    this.storePending();
+    return true;
+  }
+  private sendPending() {
+    const { plan, id } = this.pending!;
+    return this.projection.client.command(
+      "creation.batch",
+      { operations: plan.operations },
+      plan.versions,
+      undefined,
+      id,
+    );
+  }
   async apply(data: Partial<CanvasNodeData>) {
     if (this.active) throw new Error(tNow("errors.backend.editSaving"));
     const key = JSON.stringify(data);
@@ -153,14 +203,11 @@ export class CreationEditorSession {
         this.pending = { key, data, document, plan, id: crypto.randomUUID() };
         this.storePending();
       }
-      const { document, plan, id } = this.pending;
-      const receipt = await this.projection.client.command(
-        "creation.batch",
-        { operations: plan.operations },
-        plan.versions,
-        undefined,
-        id,
-      );
+      const receipt = await this.sendPending().catch(error => {
+        if (!this.retryMovedImage(error)) throw error;
+        return this.sendPending();
+      });
+      const { document, plan } = this.pending;
       const committed = new Map(
         plan.versions.map((v) => [`${v.objectType}:${v.id}`, v.revision]),
       );

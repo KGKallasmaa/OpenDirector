@@ -63,6 +63,7 @@ try {
       .click({ button: "right" });
     await page.getByRole("menuitem", { name: "Edit image", exact: true }).click();
     await page.getByRole("combobox", { name: "Crop ratio" }).waitFor();
+    await page.locator(".cw-crop-stage canvas:not(.cw-editor-hidden)").waitFor();
     if (layers)
       await page
         .getByRole("button", { name: "Layer studio", exact: true })
@@ -187,7 +188,39 @@ try {
   );
   await page.unroute("**/commands");
   await page.unroute("**/receipts/*");
-  await open(true);
+  await page.reload();
+  await saved();
+  await open();
+  const brightness = page.getByRole("slider", { name: /Brightness/ });
+  assert.equal(await brightness.inputValue(), "200");
+  await brightness.press("Home");
+  const position = { x: 83, y: 71 };
+  const moved = await page.evaluate(async ({ pid, id, position }) => {
+    const { request, json } = await import("/src/backend/api.ts");
+    const snapshot = await request(`/creation/projects/${pid}`);
+    const { revision } = snapshot.canvasItems.find((node) => node.id === id);
+    return request(`/creation/projects/${pid}/commands`, json("POST", {
+      projectId: pid,
+      commandId: crypto.randomUUID(),
+      type: "canvas.move",
+      expectedVersions: [{ objectType: "canvas_item", id, revision }],
+      payload: { items: [{ itemId: id, position }] },
+    }));
+  }, { pid, id: item.id, position });
+  assert.equal(moved.status, "applied");
+  await page.getByRole("button", { name: "Apply edits", exact: true }).click();
+  await brightness.waitFor({ state: "hidden" });
+  await page.reload();
+  await saved();
+  const after = await state();
+  assert.deepEqual(after.canvasItems[0].position, position);
+  const crop = after.editorDocuments.find((doc) => doc.id === first.id);
+  assert.equal(crop.revision, first.revision + 1);
+  assert.equal(crop.data.options.brightness, 0);
+  await open();
+  assert.equal(await brightness.inputValue(), "0");
+  console.log("PASS image edit and concurrent move survive reload");
+  await page.getByRole("button", { name: "Layer studio", exact: true }).click();
   await page.getByRole("button", { name: "Text", exact: true }).click();
   await page.getByLabel("Layer text content", { exact: true }).fill("Acknowledged layer");
   const dialog = page.locator(".lb-dialog");
