@@ -17,7 +17,7 @@ from opendirector.domain.creation.project import ProjectSnapshot
 from opendirector.domain.creation.validation import ContractError
 from opendirector.domain.projects import project_name
 from opendirector.infrastructure.directories import sync_directory
-from opendirector.infrastructure.local_projects import write_json
+from opendirector.infrastructure.local_projects import staged_json, write_json
 from opendirector.ports.files import AssetFileDelete, AssetFileWrite
 
 
@@ -144,9 +144,14 @@ class CommitIntent(Contract):
         return self
 
 
-def durable_json(path: Path, value):
-    write_json(path, value)
-    sync_directory(path.parent)
+def durable_json(path: Path, value, *, publish_guard=None):
+    if publish_guard is None:
+        write_json(path, value)
+        sync_directory(path.parent)
+        return
+    with staged_json(path, value) as publish, publish_guard:
+        publish()
+        sync_directory(path.parent)
 
 
 def object_changes(before, after, command, *, derived_canvas=frozenset()):

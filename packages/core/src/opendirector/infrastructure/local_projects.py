@@ -1,6 +1,7 @@
 """Local catalog lock and edit leases; project facts live in creation commits."""
 
 from contextlib import contextmanager
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -116,7 +117,8 @@ def _replace_json(temporary: str, path: Path) -> None:
             time.sleep(min(0.01, remaining))
 
 
-def write_json(path: Path, value) -> None:
+@contextmanager
+def staged_json(path: Path, value):
     if Path(_json_path(path)).is_symlink():
         raise ProjectError("不能覆盖符号链接项目文件。", 409)
     fd, temporary = tempfile.mkstemp(prefix=".opendirector-", suffix=".tmp", dir=_json_path(path.parent))
@@ -125,10 +127,15 @@ def write_json(path: Path, value) -> None:
             json.dump(value, stream, ensure_ascii=False, indent=2)
             stream.flush()
             os.fsync(stream.fileno())
-        _replace_json(temporary, path)
+        yield partial(_replace_json, temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def write_json(path: Path, value) -> None:
+    with staged_json(path, value) as publish:
+        publish()
 
 
 class LocalProjects:
