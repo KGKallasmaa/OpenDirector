@@ -372,7 +372,7 @@ test("out of order refresh responses cannot roll back a newer snapshot or edge e
   }
 });
 
-test("an unresolved generation delivery survives reload and replays its original body before another attempt", async () => {
+test("an unresolved generation replays its original body after reload independently of a draft conversion", async () => {
   const previousStorage = Object.getOwnPropertyDescriptor(
     globalThis,
     "sessionStorage",
@@ -420,13 +420,22 @@ test("an unresolved generation delivery survives reload and replays its original
     );
     const reopened = new CreationClient(snapshot.project.id);
     reopened.install(snapshot);
+    const sourceDraftJobId = crypto.randomUUID();
+    await reopened.command("generation.submit", {
+      specId,
+      expectedSpecRevision: 2,
+      sourceDraftJobId,
+      adoptionPolicy: "candidate_only",
+    });
+    assert.equal(submitted[1]!.payload.sourceDraftJobId, sourceDraftJobId);
+    assert.notEqual(submitted[0]!.commandId, submitted[1]!.commandId);
     await reopened.command("generation.submit", {
       specId,
       expectedSpecRevision: 2,
     });
-    assert.equal(submitted.length, 2);
-    assert.deepEqual(submitted[0], submitted[1]);
-    assert.equal(submitted[1]!.payload.expectedSpecRevision, 1);
+    assert.equal(submitted.length, 3);
+    assert.deepEqual(submitted[0], submitted[2]);
+    assert.equal(submitted[2]!.payload.expectedSpecRevision, 1);
     assert.equal(saved.size, 0);
   } finally {
     globalThis.fetch = fetch;

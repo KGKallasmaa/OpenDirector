@@ -80,6 +80,7 @@ export function GenerationReferenceEditor({
   validate,
   uploadAccept,
   promptReplacement,
+  maxPromptCharacters,
 }: {
   node: CanvasNode;
   incoming: CanvasNode[];
@@ -105,6 +106,7 @@ export function GenerationReferenceEditor({
   validate?: (sources: CanvasNode[]) => string | null;
   uploadAccept?: string;
   promptReplacement?: ReactNode;
+  maxPromptCharacters?: number;
 }) {
   const { t } = useI18n();
   const uploads = useReferenceUploads(controls?.projectId ?? "");
@@ -719,6 +721,7 @@ export function GenerationReferenceEditor({
         referenceRules={{
           allowedKinds: ["text", "image", "video", "audio", "subject"],
           maxImages: 64,
+          maxLength: maxPromptCharacters,
           imageBytes: 32 * 1024 * 1024,
         }}
       />}

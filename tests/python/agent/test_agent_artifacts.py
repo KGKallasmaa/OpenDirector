@@ -80,6 +80,83 @@ def test_text_image_publication_replay_and_content_conflict(publication):
     assert image['asset']['provenance']['sources'] == [result['reference']]
 
 
+@pytest.mark.anyio
+async def test_artifact_publish_retries_local_input_before_staging(publication, monkeypatch):
+    from unittest.mock import Mock
+
+    business, run, work = publication
+    gateway = ToolGateway(business, run)
+    gateway.execution_directory = work
+    (work / 'source.md').write_text('Original')
+    (work / 'empty.md').touch()
+    begin = Mock(wraps=business.assets.uploads.begin)
+    monkeypatch.setattr(business.assets.uploads, 'begin', begin)
+
+    def request(path, name='artifact.md'):
+        return {'type': 'artifact.publish', 'payload': {'path': path, 'name': name}}
+
+    correct = request('source.md')
+    for bad in (request('missing/source.md'), request('empty.md'), request('source.md', 'sub/artifact.md')):
+        denied = await gateway.call('publish', 'execute_command', bad)
+        assert denied.error and denied.release_id
+    outside = request('../outside.md')
+    denied = await gateway.call('outside', 'execute_command', outside)
+    assert denied.error and not denied.release_id
+    assert (await gateway.call('outside', 'execute_command', outside)).value == denied.value
+    assert (await gateway.call('outside', 'execute_command', correct)).value['code'] == 'command_conflict'
+    gateway.execution_directory = work / 'missing-root'
+    denied = await gateway.call('host-root', 'execute_command', correct)
+    assert denied.error and not denied.release_id
+    gateway.execution_directory = work
+    assert (await gateway.call('host-root', 'execute_command', correct)).value == denied.value
+    assert (await gateway.call('host-root', 'execute_command', request('source.md', 'other.md'))).value['code'] == 'command_conflict'
+    begin.assert_not_called()
+    assert not business.projects.snapshot(run.project_id).assets
+
+    published = await gateway.call('publish', 'execute_command', correct)
+    assert published.error is None and published.value['status'] == 'applied'
+    assert (await gateway.call('publish', 'execute_command', correct)).value == published.value
+    assert (await gateway.call('publish', 'execute_command', request('source.md', 'other.md'))).value['code'] == 'command_conflict'
+    begin.assert_called_once()
+    assert len(business.projects.snapshot(run.project_id).assets) == 1
+    await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_asset_download_retries_exclusive_open_collision_but_keeps_failed_copy_bound(publication, monkeypatch):
+    business, run, work = publication
+    (work / 'source.md').write_bytes(b'Original')
+    asset = publish(publication, 'source.md')['asset']
+    gateway = ToolGateway(business, run)
+    gateway.execution_directory = work
+    occupied = work / 'occupied.md'
+    occupied.write_bytes(b'Existing file')
+    correct = {'assetId': asset['id'], 'revision': asset['revision'], 'path': 'downloaded.md'}
+    rejected = await gateway.call('download', 'asset_download', {**correct, 'path': occupied.name})
+    assert rejected.value['code'] == 'asset_download_destination_exists' and rejected.release_id
+    missing = await gateway.call('download', 'asset_download', {**correct, 'path': 'missing/output.md'})
+    assert missing.error and missing.release_id
+    copied = await gateway.call('download', 'asset_download', correct)
+    assert copied.error is None and copied.value['fingerprint'] == asset['fingerprint']
+    assert occupied.read_bytes() == b'Existing file'
+    assert (work / correct['path']).read_bytes() == b'Original'
+    assert (await gateway.call('download', 'asset_download', correct)).value == copied.value
+    assert (await gateway.call('download', 'asset_download', {**correct, 'path': 'another.md'})).value['code'] == 'command_conflict'
+
+    def broken_copy(chunks, output, **_):
+        output.write(next(chunks)[:1])
+        raise FileExistsError('copy failed after writing')
+
+    monkeypatch.setattr('opendirector.application.library.creation_assets.copy_verified_asset', broken_copy)
+    partial = {**correct, 'path': 'partial.md'}
+    failed = await gateway.call('copy-failure', 'asset_download', partial)
+    assert failed.value['code'] == 'asset_download_destination_exists' and not failed.release_id
+    assert (await gateway.call('copy-failure', 'asset_download', partial)).value == failed.value
+    assert (await gateway.call('copy-failure', 'asset_download', {**correct, 'path': 'retry.md'})).value['code'] == 'command_conflict'
+    assert not (work / 'retry.md').exists()
+    await gateway.close()
+
+
 def test_agent_text_read_keeps_64_kib_budget_and_bom_decoding(publication):
     business, run, work = publication
     source = work / 'notes.md'

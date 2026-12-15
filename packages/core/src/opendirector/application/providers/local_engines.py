@@ -10,11 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from opendirector.application.providers.local_models import LocalModels
 from opendirector.domain.providers.local_catalog import ActionName, Recipe, model_library
-from opendirector.domain.providers.local_models import local_error
+from opendirector.domain.providers.local_models import CachedWeight, local_error
 from opendirector.domain.projects import ProjectError
-from opendirector.local_h3 import catalog
+from opendirector.local_h3 import catalog, moss
 from opendirector.local_h3.errors import LocalH3Error
 from opendirector.local_h3.manager import LocalH3Manager
+from opendirector.local_h3.moss_runtime import MossManager
 
 
 logger = logging.getLogger(__name__)
@@ -82,7 +83,7 @@ class LocalEngines:
                 recipes.append(recipe)
                 if not recipe.platform_supported:
                     continue
-                directories[recipe.engine] = engine.directories()
+                directories[getattr(engine, 'directory_key', recipe.engine)] = engine.directories()
                 record = await engine.deployment(recipe.id)
                 if record:
                     deployments.append(record)
@@ -141,6 +142,7 @@ class LocalEngines:
 class OmniEngine:
     def __init__(self, service: LocalModels) -> None:
         self.service = service
+        self.other_platform_recipes = getattr(service.backend, 'other_platform_recipes', ())
 
     @property
     def catalog_revision(self) -> int:
@@ -157,16 +159,20 @@ class OmniEngine:
     def recipes(self) -> list[Recipe]:
         return [
             Recipe(id=item['id'], model_id=item['modelId'], name=item['name'], kind=item['kind'],
-                   engine='vllm-omni', backend='metal', capabilities=(item['operation'],),
-                   actions=('deploy', 'start', 'stop', 'restart', 'remove'),
-                   requirement='macOS 15+ · Apple Silicon · Python 3.12',
-                   platform_supported=self.service.device['supported'], download_bytes=item['downloadBytes'],
+                   engine='vllm-omni', backend=item.get('backend', 'metal'), capabilities=(item['operation'],),
+                   actions=('deploy', 'start', 'stop', 'restart', 'remove')
+                   if item.get('setup') != 'prepared' or self.service.backend.prepared_available(item)
+                   else ('stop', 'remove'),
+                   requirement=item.get('requirement', 'macOS 15+ · Apple Silicon · Python 3.12'),
+                   setup=item.get('setup', 'standard'),
+                   platform_supported=item['id'] in self.service.recipes and self.service.device['supported'],
+                   download_bytes=item['downloadBytes'],
                    dependencies=tuple(dep['modelId'] for dep in item.get('dependencies', ())),
                    acceleration=self.service.backend.acceleration(
                        item['id'], item['optionalAdapter']['file'], item['optionalAdapter']['bytes']
-                   ) if 'optionalAdapter' in item else None,
+                   ) if 'optionalAdapter' in item and item['id'] in self.service.recipes else None,
                    experimental=item['experimental'], reference_audio=item['referenceAudio'])
-            for item in self.service.recipes.values()
+            for item in (*self.service.recipes.values(), *self.other_platform_recipes)
         ]
 
     async def deployment(self, recipe_id: str) -> dict[str, object] | None:
@@ -195,6 +201,8 @@ class OmniEngine:
 
 
 class ComfyEngine:
+    kind = 'video'
+
     def __init__(self, manager: LocalH3Manager, host: LocalModels) -> None:
         self.manager = manager
         self.catalog_revision = 0
@@ -254,7 +262,8 @@ class ComfyEngine:
 
     def check_idle(self) -> None:
         if self.installing or any(
-            self.busy(item['id']) for item in self.configs.list() if item['protocol'] == 'comfyui'
+            self.busy(item['id']) for item in self.configs.list()
+            if item['protocol'] == 'comfyui' and item['kind'] == self.kind
         ):
             raise local_error('local_model_busy')
 
@@ -292,7 +301,7 @@ class ComfyEngine:
             error = LocalH3Error('local_h3_not_installed')
             raise ProjectError(str(error), 409, code=error.code)
         existing = next(iter(self.connections()), None)
-        saved = self.configs.save('video', value['url'], value['modelId'], '',
+        saved = self.configs.save(value['kind'], value['url'], value['modelId'], '',
                                  existing['id'] if existing else None, connection_type='self_hosted',
                                  protocol='comfyui', auth_mode='none', local_capabilities=value['localCapabilities'])
         self.catalog_revision += 1
@@ -341,3 +350,129 @@ class ComfyEngine:
         if command.action == 'deploy' and command.deployment_id is not None:
             raise local_error('local_model_recipe', 404)
         await self.perform(command)
+
+
+class MossEngine(ComfyEngine):
+    kind = 'image'
+    manager: MossManager
+    directory_key = moss.RECIPE_ID
+    install_accelerated = True
+
+    def cached_weight(self) -> CachedWeight | None:
+        if not self.recipes() or not self.manager.layout.models.is_dir():
+            return None
+        status = self.manager.installer.status()
+        if not status.weights_bytes:
+            return None
+        return CachedWeight(modelId=moss.MODEL_ID, revision=moss.REVISION,
+                            path=str(self.manager.layout.models), bytes=status.weights_bytes,
+                            complete=status.weights_ready, recipeIds=[moss.RECIPE_ID],
+                            inUse=self.installing or not self.manager.removed, cleanupAvailable=True)
+
+    async def remove_cached_weight(self) -> None:
+        async with self.lock:
+            self.check_idle()
+            weight = await asyncio.to_thread(self.cached_weight)
+            if not weight:
+                raise local_error('local_weights_changed')
+            if weight.inUse or self.connections():
+                raise local_error('local_weights_busy')
+            await asyncio.to_thread(self.manager.remove, models=True, framework=False)
+
+    def recipes(self) -> list[Recipe]:
+        if not catalog.supported_host(self.device['platform'], self.device['arch']):
+            return []
+        return [Recipe(
+            id=moss.RECIPE_ID, model_id=moss.MODEL_ID, name='MOSS-Image-SFT', kind='image',
+            engine='comfyui', backend='cuda', capabilities=('t2i',), acceleration='available',
+            actions=('deploy', 'start', 'stop', 'restart', 'remove'), platform_supported=True,
+            requirement='Windows x64 · NVIDIA CUDA', download_bytes=catalog.artifact_bytes(self.manager.installer.profile.artifacts),
+            memory_profile=self.manager.memory_profile,
+            adapter_bytes=moss.LORA.size,
+        )]
+
+    def recipe_for_config(self, config: dict[str, object]) -> str | None:
+        if (config.get('protocol') == 'comfyui' and config.get('kind') == 'image'
+                and config.get('modelId') == moss.MODEL_ID and 't2i' in (config.get('localCapabilities') or [])
+                and urlsplit(config['url']).hostname == '127.0.0.1' and self.recipes()):
+            return moss.RECIPE_ID
+        return None
+
+    async def deployment(self, recipe_id: str) -> dict[str, object] | None:
+        if not self.installing and not self.failure and self.manager.removed:
+            return None
+        record = await super().deployment(recipe_id)
+        if record:
+            if record['state'] == 'running':
+                record['state'] = 'ready'
+            record['accelerated'] = self.install_accelerated if self.installing else self.manager.accelerated
+            record['configId'] = next((item['id'] for item in self.connections()), None)
+            if self.failure:
+                record.update(state='failed', errorCode=self.failure)
+            if progress := record.get('progress'):
+                step = progress.get('step')
+                if step == 'weights':
+                    progress.update(phase='downloading_weights', completedBytes=progress.get('downloaded'),
+                                    totalBytes=progress.get('total'))
+                elif step == 'installed':
+                    record.update(state='starting', progress={'phase': 'launching_process'})
+                else:
+                    record.update(state='preparing', progress={'phase': 'creating_environment'})
+        return record
+
+    def install(self, accelerated: bool) -> None:
+        try:
+            capabilities = ['t2i', 'accelerated'] if accelerated else ['t2i']
+            self.manager.installer.install(accept_license=True, capabilities=capabilities)
+            self.start_and_connect(accelerated)
+        except Exception as error:
+            logger.exception('MOSS installation or startup failed')
+            if isinstance(error, ProjectError):
+                self.failure = error.code
+            else:
+                self.failure = {'local_h3_space': 'local_model_disk', 'local_h3_source': 'local_model_runtime',
+                                'local_h3_python': 'local_model_runtime'}.get(getattr(error, 'code', None), 'local_model_download')
+
+    def start_and_connect(self, accelerated: bool | None) -> None:
+        try:
+            self.manager.start(accelerated)
+            try:
+                self.register_connection(None, False)
+            except Exception:
+                self.manager.stop()
+                raise
+            self.failure = None
+        except (LocalH3Error, OSError) as error:
+            raise local_error('local_model_start') from error
+
+    async def execute(self, recipe: Recipe, command: LocalAction) -> None:
+        if command.deployment_id != (None if command.action == 'deploy' else recipe.id):
+            raise local_error('local_model_recipe', 404)
+        if command.action == 'stop':
+            await self.perform(command)
+            return
+        async with self.lock:
+            self.check_idle()
+            if command.action == 'remove':
+                try:
+                    await asyncio.to_thread(self.manager.remove, models=command.models, framework=command.framework)
+                except LocalH3Error as error:
+                    raise ProjectError(str(error), error.status, code=error.code) from None
+                for item in self.connections():
+                    self.configs.delete(item['id'])
+                    self.catalog_revision += 1
+                self.failure = None
+                return
+            if command.action == 'deploy':
+                if await asyncio.to_thread(self.manager.supervisor.running):
+                    raise local_error('local_model_busy')
+                await asyncio.to_thread(self.manager.installer.select_profile)
+                self.failure = None
+                self.install_accelerated = command.accelerated is not False
+                self.worker = threading.Thread(target=self.install, args=(self.install_accelerated,),
+                                               name='local-moss-install', daemon=True)
+                self.worker.start()
+                return
+            if command.action == 'restart':
+                await asyncio.to_thread(self.manager.stop)
+            await asyncio.to_thread(self.start_and_connect, command.accelerated)

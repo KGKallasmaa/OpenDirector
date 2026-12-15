@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from dataclasses import replace
 import json
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -13,14 +14,18 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 
+from opendirector.application.library.voice_library import VoiceLibrary
 from opendirector.application.providers.local_engines import LocalAction
 from opendirector.domain.providers.local_catalog import Recipe, model_library
 from opendirector.domain.providers.local_models import load_catalog
 from opendirector.domain.projects import ProjectError
+from opendirector.infrastructure.cuda_inference import CudaInferenceBackend
 from opendirector.infrastructure.local_inference import LocalInferenceBackend
 from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector.integrations.providers import GenerationProviders
 from opendirector.local_h3 import catalog, supervisor
 from opendirector.local_h3.errors import LocalH3Error
 from opendirector.local_h3.installer import Installer
@@ -162,6 +167,107 @@ def test_moss_profile_comes_from_running_service_only(tmp_path, moss_recipe):
         assert 'imageAdapter' not in client.get('/api/model-configs').json()[0]
         process.image_adapter = None
         assert 'imageAdapter' not in service.configs.resolve(config_id, 'image', require_running=True)
+
+
+@pytest.mark.parametrize('voice', [None, 'narrator'])
+@pytest.mark.parametrize('recipe', ['breeze-tts-2', 'breeze-tts-2-cuda'])
+def test_breeze_deployment_sends_voice_without_inline_reference(tmp_path, voice, recipe):
+    backend = FakeBackend(tmp_path)
+    if recipe == 'breeze-tts-2-cuda':
+        backend.catalog = CudaInferenceBackend.catalog
+    with application(tmp_path, backend) as (client, service, _):
+        deployment = deploy(client, recipe)
+        config = service.configs.resolve(deployment['configId'], 'audio', require_running=True)
+        rules = client.get('/api/model-configs').json()[0]['inputRules']['voiceLibrary']
+        assert rules['requiresTranscript'] and rules['supportsUploadedVoices']
+        assert not rules['requiresReferenceAudio']
+        library = VoiceLibrary(service.configs, httpx.MockTransport(lambda request: httpx.Response(200, json={'voices': []})))
+        assert library.list(config['id'])['capabilities'] == rules
+        library.validate_selection(config, 'default', None)
+        library.validate_selection(config, None, None)
+        assert config['modelId'] == 'BreezeBlue/Breeze-TTS-2'
+        assert config['protocol'] == 'openai'
+
+        def speech(request):
+            assert request.url.path.endswith('/v1/audio/speech')
+            assert json.loads(request.content) == {
+                'model': config['modelId'], 'input': '你好', 'voice': voice or 'default', 'response_format': 'mp3'}
+            return httpx.Response(200, content=b'audio')
+
+        provider = GenerationProviders(LocalProjects(tmp_path), httpx.MockTransport(speech))
+        task = {'kind': 'audio', 'projectId': 'owner', 'prompt': '你好', 'referenceIds': [], 'parameters': {}}
+        if voice:
+            task['parameters']['voice'] = voice
+        assert asyncio.run(provider.generate(config, task, AsyncMock())) == ('mp3', b'audio')
+
+
+def test_breeze_launch_uses_packaged_mps_profile(tmp_path, monkeypatch):
+    recipe = next(item for item in load_catalog()['models'] if item['id'] == 'breeze-tts-2')
+    snapshot = tmp_path / 'hub' / 'models--BreezeBlue--Breeze-TTS-2' / 'snapshots' / recipe['revision']
+    snapshot.mkdir(parents=True)
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
+    launcher = LocalInferenceBackend(tmp_path / 'launcher')
+    launcher.python = Path(sys.executable)
+
+    async def create(*args, env, **kwargs):
+        assert env['TORCHDYNAMO_DISABLE'] == '1'
+        assert env['PYTORCH_ENABLE_MPS_FALLBACK'] == '0'
+        assert args[args.index('--served-model-name') + 1] == recipe['modelId']
+        entry = Path(args[args.index(str(snapshot)) - 2])
+        assert entry.parts[-2:] == ('local_breeze', 'serve.py')
+        assert entry.is_file()
+        profile = Path(args[args.index('--deploy-config') + 1])
+        assert 'model_runner: v2' in profile.read_text()
+        stdout = asyncio.StreamReader()
+        stdout.feed_data(b'{"childPid":12345}\n')
+        return SimpleNamespace(stdout=stdout, returncode=None)
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', create)
+    launcher.open()
+    try:
+        process = asyncio.run(launcher.launch(recipe, snapshot))
+        process.log.close()
+    finally:
+        asyncio.run(launcher.close())
+
+
+def test_breeze_service_resolves_the_recording_and_transcript_before_synthesis(monkeypatch):
+    class Adapter:
+        name = 'breeze_tts_2'
+
+        def validate(self, request):
+            if request.ref_audio and not request.ref_text:
+                return 'missing transcript'
+
+    def resolve(request):
+        if request.voice == 'missing':
+            return 'missing audio'
+        if request.voice == 'untranscribed':
+            request.ref_audio = 'data:audio/wav;base64,UklGRg=='
+        if request.voice == 'alice':
+            request.ref_audio = 'data:audio/wav;base64,UklGRg=='
+            request.ref_text = '你好'
+
+    registry = {}
+    for module, values in {
+        'vllm_omni.entrypoints.cli.main': dict(main=lambda: None),
+        'vllm_omni.entrypoints.openai.tts_adapters': dict(TTS_ADAPTER_REGISTRY=registry),
+        'vllm_omni.entrypoints.openai.tts_adapters.breeze_tts_2': dict(BreezeTTS2Adapter=Adapter),
+    }.items():
+        monkeypatch.setitem(sys.modules, module, SimpleNamespace(**values))
+    from opendirector.infrastructure.local_inference import WORKER
+    runpy.run_path(str(WORKER.parent / 'local_breeze' / 'serve.py'), run_name='__main__')
+    adapter = registry['breeze_tts_2']()
+    adapter.ctx = SimpleNamespace(server=SimpleNamespace(_apply_uploaded_speaker=resolve))
+    request = SimpleNamespace(voice='alice', ref_audio=None, ref_text=None)
+    assert adapter.validate(request) is None
+    assert (request.voice, request.ref_audio, request.ref_text) == ('default', 'data:audio/wav;base64,UklGRg==', '你好')
+    assert adapter.validate(request) is None
+    assert adapter.validate(SimpleNamespace(voice='alice', ref_audio=None, ref_text='override'))
+    for voice in ('unknown', 'missing', 'untranscribed'):
+        assert adapter.validate(SimpleNamespace(voice=voice, ref_audio=None, ref_text=None))
+    default = SimpleNamespace(voice='default', ref_audio=None, ref_text=None)
+    assert adapter.validate(default) is None and default.ref_audio is None
 
 
 @pytest.mark.parametrize('missing', [False, True])
@@ -599,6 +705,90 @@ def test_controls_keep_local_request_protection_and_reject_untrusted_arguments(t
         assert client.post('/api/local-models', json={'recipeId': 'moss-image-base', 'command': 'arbitrary'}).status_code == 422
 
 
+def test_music_missing_weights_does_not_register_or_break_shared_runtime(tmp_path, monkeypatch):
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
+    with application(tmp_path) as (client, service, backend):
+        response = client.post('/api/local-models', json={'recipeId': 'yue2-3b'})
+        failed = wait_state(client, response.json()['id'], 'failed')
+        assert failed['errorCode'] == 'local_model_runtime'
+        assert not failed['installed'] and not backend.launched and not backend.downloads
+        assert service.runtime_state == 'not_installed'
+        assert client.get('/api/model-configs').json() == []
+
+
+def prepare_music_files(backend, recipe):
+    runtime = backend.root / 'runtimes' / recipe['id']
+    (runtime / 'bin').mkdir(parents=True)
+    (runtime / 'bin/python').touch(mode=0o700)
+    (runtime / 'deploy.yaml').touch()
+    for artifact in (recipe, *recipe['dependencies']):
+        folder = backend.cache / ('models--' + artifact['modelId'].replace('/', '--')) / 'snapshots' / artifact['revision']
+        folder.mkdir(parents=True)
+        for name in artifact['requiredFiles']:
+            (folder / name).touch()
+
+
+def test_music_launch_is_scoped_to_recipe_and_pinned_cache(tmp_path, monkeypatch):
+    monkeypatch.delenv("TORCHDYNAMO_DISABLE", raising=False)
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
+    backend = LocalInferenceBackend(tmp_path)
+    recipes = {r['id']: r for r in load_catalog()['models']}
+    music = recipes['yue2-3b']
+    asr = recipes['qwen3-asr-0.6b']
+    backend.python = tmp_path / 'shared/bin/python'
+    prepare_music_files(backend, music)
+    dependency = backend.snapshot_directory(music['dependencies'][0])
+    tokenizer = backend.prepared_snapshot(music) / 'qwen.tiktoken'
+    tokenizer.unlink()
+    assert not backend.prepared_available(music)
+    tokenizer.touch()
+    weights = dependency / 'model.safetensors'
+    weights.unlink()
+    assert not backend.prepared_available(music)
+    weights.touch()
+    calls = []
+
+    async def capture(*args, env, **kwargs):
+        calls.append((args, env))
+        stdout = asyncio.StreamReader()
+        stdout.feed_data(b'{"childPid":12345}\n')
+        return SimpleNamespace(stdout=stdout, returncode=None)
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', capture)
+    backend.open()
+    try:
+        asr_path = backend.snapshot_directory(asr)
+        asr_path.mkdir(parents=True)
+        for recipe, path in [(music, backend.prepared_snapshot(music)), (asr, asr_path)]:
+            process = asyncio.run(backend.launch(recipe, path))
+            process.log.close()
+        (args, env), (other, other_env) = calls
+        assert "TORCHDYNAMO_DISABLE" not in env and "TORCHDYNAMO_DISABLE" not in other_env
+        runtime = backend.root / 'runtimes/yue2-3b'
+        assert args[0] == str(runtime / 'bin/python')
+        assert args[args.index('--deploy-config') + 1] == str(runtime / 'deploy.yaml')
+        assert json.loads(args[args.index('--hf-overrides') + 1]) == {'yue2_vae_path': str(dependency)}
+        assert str(dependency) not in env.values() and 'PYTHONPATH' not in env
+        assert other[0] == str(backend.python) and '--deploy-config' not in other and '--hf-overrides' not in other
+        assert str(dependency) not in other_env.values()
+    finally:
+        asyncio.run(backend.close())
+
+
+def test_prepared_music_registers_without_shared_runtime_or_download(tmp_path, monkeypatch):
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
+    with application(tmp_path) as (client, service, backend):
+        recipe = service.recipes['yue2-3b']
+        prepare_music_files(backend, recipe)
+        assert backend.prepared_available(recipe)
+        record = deploy(client, 'yue2-3b')
+        config = next(c for c in client.get('/api/model-configs').json() if c['id'] == record['configId'])
+        assert config['protocol'] == 'vllm_omni_music'
+        assert config['inputRules']['profile'] == 'vllm-omni-music'
+        assert config['localDeployment']['operation'] == 'music'
+        assert not backend.prepare_calls and not backend.downloads
+
+
 def test_asr_is_registered_as_transcription_not_speech_generation(tmp_path):
     with application(tmp_path) as (client, _, _):
         moss = deploy(client, 'moss-transcribe-diarize')
@@ -666,13 +856,27 @@ def test_library_reports_platform_support_without_starting_deployments(
         response = client.get('/api/local-models/catalog')
         assert response.status_code == 200
         models = response.json()['models']
-        assert len(models) == 6
+        assert len(models) == 8
         recipes = {recipe['id']: recipe for model in models for recipe in model['recipes']}
+        assert ('moss-image-sft-comfyui' in recipes) is h3_supported
+        if h3_supported:
+            windows = recipes['moss-image-sft-comfyui']
+            assert windows['capabilities'] == ['t2i']
+            assert windows['acceleration'] == 'available'
+            assert (windows['engine'], windows['backend']) == ('comfyui', 'cuda')
         h3 = recipes['comfyui-h3-lite']
         assert h3['platformSupported'] is h3_supported
         assert h3['capabilities'] == ['t2v', 'i2v', 'flf2v', 'r2v']
         assert h3['downloadBytes'] == catalog.artifact_bytes(catalog.artifacts_for(['t2v', 'r2v']))
         assert h3['license'] == catalog.LICENSE
+        breeze = recipes['breeze-tts-2']
+        assert breeze['platformSupported'] is omni_supported
+        assert breeze['capabilities'] == ['tts']
+        assert not breeze['referenceAudio'] and not breeze['dependencies']
+        music = recipes['yue2-3b']
+        assert music['capabilities'] == ['music']
+        assert music['platformSupported'] is omni_supported
+        assert music['dependencies'] == ['m-a-p/YuE2-Vae']
         qwen = recipes['qwen3-asr-0.6b']
         assert qwen['platformSupported'] is omni_supported
         assert qwen['capabilities'] == ['asr']
@@ -1070,3 +1274,41 @@ def test_moss_missing_adapter_rejects_acceleration(tmp_path, moss_recipe):
         route = f"/api/local-models/recipes/{moss_recipe['id']}/actions"
         assert client.post(route, json={'action': 'deploy', 'accelerated': True}).status_code == 422
         assert not backend.launched
+
+
+def test_cuda_catalog_keeps_metal_visible_without_authorizing_metal(tmp_path, monkeypatch):
+    from opendirector.infrastructure.cuda_inference import MODEL
+    from opendirector import local_hardware
+
+    monkeypatch.setattr(local_hardware, 'nvidia_gpus', lambda: ())
+    backend = CudaInferenceBackend(tmp_path, tmp_path)
+    with application(tmp_path, backend) as (client, service, _):
+        service.device.update(platform='Linux', arch='x86_64', supported=True)
+        models = client.get('/api/local-models/catalog').json()['models']
+        assert client.get('/api/local-models/inventory').json()['models'] == models
+        assert client.get('/api/local-models?library=true').json()['library'] == models
+        metal = [r for model in models for r in model['recipes'] if r['backend'] == 'metal']
+        assert {r['id'] for r in metal} == {item['id'] for item in load_catalog()['models']}
+        assert not any(r['platformSupported'] for r in metal)
+        for model in models:
+            supported = [r for r in model['recipes'] if r['engine'] == 'vllm-omni'
+                         and r['backend'] == 'cuda' and r['platformSupported']]
+            for source in model['recipes']:
+                if source['backend'] != 'metal':
+                    continue
+                assert any(set(source['capabilities']) <= set(target['capabilities'])
+                           and (not source['referenceAudio'] or target['referenceAudio'])
+                           and {'deploy', 'start', 'stop'} <= set(target['actions'])
+                           for target in supported), model['modelId']
+        sft, = [model for model in models if model['modelId'] == MODEL]
+        assert {r['backend']: r['platformSupported'] for r in sft['recipes']} == {'cuda': True, 'metal': False}
+        assert client.post('/api/local-models/recipes/moss-image-base/actions',
+                           json={'action': 'deploy'}).status_code == 409
+        assert client.post('/api/local-models', json={'recipeId': 'moss-image-sft'}).status_code == 409
+        assert not service.records
+
+
+
+@pytest.fixture(autouse=True)
+def isolated_h3_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))

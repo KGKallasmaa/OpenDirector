@@ -1,6 +1,7 @@
 /** Panels, assistant shortcut, menus, and welcome. */
 import { doubleShiftDetector } from "../../assistant/doubleShift.ts";
 import { useEffect, useRef } from "react";
+import { isLanWorkspace } from "./workspaceHost.ts";
 import { shouldShowModelSetup } from "../../providers/ModelSetup";
 
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
@@ -9,6 +10,7 @@ import type { Panel } from "./workspaceChrome.tsx";
 
 export function useWorkspaceChrome(rt: WorkspaceRuntime) {
   const {
+    backendCatalog,
     assistantOpen,
     menu,
     ready,
@@ -29,16 +31,19 @@ export function useWorkspaceChrome(rt: WorkspaceRuntime) {
 
   useEffect(() => {
     if (setupChecked.current || !ready) return;
+    const lan = isLanWorkspace();
+    if (lan && backendCatalog.loading) return;
     setupChecked.current = true;
     const preview = new URLSearchParams(window.location.search).get("setup");
     if (preview === "models") {
       setSettingsCategory("models");
       setSettingsOpen(true);
     }
-    if (preview === "welcome" || shouldShowModelSetup()) {
+    const configuredHost = lan && backendCatalog.connected && backendCatalog.models.length > 0;
+    if (preview === "welcome" || (!configuredHost && shouldShowModelSetup())) {
       setWelcomeOpen(true);
     }
-  }, [ready, setupChecked, setSettingsCategory, setSettingsOpen, setWelcomeOpen]);
+  }, [backendCatalog.loading, backendCatalog.connected, backendCatalog.models.length, ready, setupChecked, setSettingsCategory, setSettingsOpen, setWelcomeOpen]);
   const showAssistant = () => {
     setAssistantOpen(true);
     if (selected.length) setAssistantSelectionRequest((n) => n + 1);

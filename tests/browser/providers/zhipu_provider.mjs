@@ -1,3 +1,4 @@
+import { checkBadge } from "../brand_badge.mjs";
 /** Isolated Zhipu BigModel provider UI proof. Discovers models through a loopback service.
  * Start creation_server.py on 8029 and Vite on 5189 with its API proxy on 8029.
  * CREATION_WEB_URL, CREATION_API_URL and ZHIPU_SCREENSHOT_DIR override defaults.
@@ -100,13 +101,7 @@ const provider = labels => page.getByRole("combobox", { name: labels.provider, e
 // Filter an option card by its checkbox so glm-5.3 does not substring-match glm-5.3-flash.
 const optionRow = modelId =>
   page.locator(".cw-model-option").filter({ has: page.getByRole("checkbox", { name: modelId, exact: true }) });
-async function brandLogo(image) {
-  await image.waitFor();
-  await image.evaluate(element => element.decode());
-  assert.ok(await image.evaluate(element => element.naturalWidth > 0));
-  const source = await image.getAttribute("src");
-  assert.ok(source.startsWith("data:image/svg+xml") || new URL(source, base).origin === new URL(base).origin);
-}
+const checkPresetBadge = locator => checkBadge(locator, "GL");
 async function openAgentCategory(labels) {
   await page.locator(".cw-model-setup-row")
     .filter({ has: page.locator("strong", { hasText: new RegExp(`^${labels.agentOverview}$`) }) })
@@ -133,15 +128,15 @@ async function provePreset(labels, locale) {
   const start = catalog.requests.length;
   await provider(labels).click();
   const option = page.getByRole("option", { name: labels.zhipu, exact: true });
-  await brandLogo(option.locator("img.cw-model-logo"));
+  await checkPresetBadge(option.locator(".cw-model-logo[data-badge]"));
   await option.click();
   assert.equal(await provider(labels).innerText(), labels.zhipu);
   assert.equal(await page.getByLabel(labels.url, { exact: true }).inputValue(), canonicalURL);
   assert.equal(await page.locator(".cw-model-option").count(), modelIds.length);
-  await brandLogo(provider(labels).locator("img.cw-model-logo"));
+  await checkPresetBadge(provider(labels).locator(".cw-model-logo[data-badge]"));
   for (const modelId of modelIds) {
     assert.equal(await page.getByRole("checkbox", { name: modelId, exact: true }).isChecked(), true);
-    await brandLogo(optionRow(modelId).locator("img.cw-model-logo"));
+    await checkPresetBadge(optionRow(modelId).locator(".cw-model-logo[data-badge]"));
   }
   assert.equal(catalog.requests.length, start, "Selecting a preset must not query the provider");
   const fetchModels = page.getByRole("button", { name: labels.fetch, exact: true });
@@ -186,14 +181,14 @@ async function proveReopen(labels, locale) {
   const service = page.locator(".cw-model-service").filter({ hasText: canonicalURL });
   assert.equal(await service.count(), 1);
   assert.ok((await service.innerText()).includes(labels.zhipu));
-  for (const logo of await service.locator("img.cw-model-logo").all())
-    await brandLogo(logo);
+  for (const logo of await service.locator(".cw-model-logo[data-badge]").all())
+    await checkPresetBadge(logo);
   await service.getByRole("button", { name: labels.manage, exact: true }).click();
   assert.equal(await provider(labels).innerText(), labels.zhipu);
   for (const modelId of modelIds)
     assert.equal(await page.getByRole("checkbox", { name: modelId, exact: true }).isChecked(), true);
   assert.equal(await page.getByLabel("API Key", { exact: true }).inputValue(), "", "Saved key stays private");
-  await brandLogo(provider(labels).locator("img.cw-model-logo"));
+  await checkPresetBadge(provider(labels).locator(".cw-model-logo[data-badge]"));
   await shot(`${locale}-mock-zhipu-reopened.png`);
   await page.getByRole("button", { name: labels.cancel, exact: true }).click();
 }
@@ -261,7 +256,7 @@ async function proveAgentPicker(labels, locale) {
       await chatButton.click();
     const agentButton = pickerPage.getByRole("button", { name: /^Agent[:：]/ });
     await agentButton.click();
-    await brandLogo(pickerRow.locator("img.cw-model-logo"));
+    await checkPresetBadge(pickerRow.locator(".cw-model-logo[data-badge]"));
     await pickerRow.click();
     await agentButton.click();
     assert.equal(
@@ -324,7 +319,7 @@ try {
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ passed: true, fixture: true, generation: "not submitted", base, api,
     projectURL: `${base}/ai-tool/ai-canvas/${projectId}?creation=unified`, screenshotDirectory: output,
-    modelConfigIds: saved.map(config => config.id), checks: ["Chinese and English", "Z.ai brand logo",
+    modelConfigIds: saved.map(config => config.id), checks: ["Chinese and English", "project GLM badge",
       "canonical URL", "authenticated GET /models with upstream retry", "missing key warning, load and refresh progress, and empty results",
       "save preset models and reopen", "audio preset excludes text model catalog", "public models have no key",
       "manual model IDs stay available", "assistant picker lists and keeps the Zhipu model", "no provider request from the browser"] }));

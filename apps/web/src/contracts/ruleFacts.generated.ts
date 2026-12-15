@@ -17,6 +17,7 @@ export const RULE_FACTS = {
   "defaultVideoBytes": 52428800,
   "frameImageLimit": 2,
   "promptMaxLength": 20000,
+  "videoPromptMaxLength": 52000,
   "referenceContentParts": 2000,
   "textMaxTokens": 32768,
   "textDefaultMaxTokens": 8192,
@@ -67,7 +68,7 @@ export function aspectRatioChoices(input: {
     ];
   }
   if (input.kind === "video" && input.publishedRatios != null) {
-    if (input.videoMode === "control" || input.videoMode === "edit" || input.videoMode === "extend" || (input.videoMode === "first-last" && input.protocol !== "higgsfield_open" && input.protocol !== "happywan_video" && input.protocol !== "comfyui")) return ["auto"];
+    if (input.videoMode === "control" || input.videoMode === "edit" || input.videoMode === "extend" || (input.videoMode === "first-last" && input.protocol !== "higgsfield_open" && input.protocol !== "happywan_video" && input.protocol !== "runninghub" && input.protocol !== "comfyui")) return ["auto"];
     return ["auto", ...input.publishedRatios];
   }
   const framed = input.protocol === "volcengine" || input.dimensioned;
@@ -186,7 +187,7 @@ export function promptOptionalWithMedia(input: {
   readonly mode?: string;
   readonly hasMedia: boolean;
 }): boolean {
-  return input.hasMedia && (input.profile === "higgsfield-magi-2" ||
+  return input.hasMedia && (input.profile === "higgsfield-magi-2" || input.profile === "runninghub" ||
     (input.profile === "happywan" && input.mode !== "edit" && input.mode !== "extend"));
 }
 
@@ -246,6 +247,31 @@ export const RULE_DERIVATION_VECTORS = [
       "hasMedia": true
     },
     "expected": false
+  },
+  {
+    "name": "runninghub-frame-prompt-optional",
+    "fn": "promptOptionalWithMedia",
+    "input": {
+      "profile": "runninghub",
+      "hasMedia": true
+    },
+    "expected": true
+  },
+  {
+    "name": "runninghub-text-ratios",
+    "fn": "aspectRatioChoices",
+    "input": {
+      "kind": "video",
+      "protocol": "runninghub",
+      "videoMode": "first-last",
+      "publishedRatios": [
+        "4:3"
+      ]
+    },
+    "expected": [
+      "auto",
+      "4:3"
+    ]
   },
   {
     "name": "happywan-frame-prompt-optional",

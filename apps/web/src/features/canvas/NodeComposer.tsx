@@ -583,6 +583,11 @@ export function NodeComposer({
     ? backendResolutions(settings, config, incomingNodes)
     : (model?.resolutions ?? []);
   const firstLast = mode === "video" && settings.videoMode === "first-last";
+  const frameRatio = config?.protocol === "runninghub" && firstLast && Boolean(
+    settings.firstFrameNodeId || settings.lastFrameNodeId ||
+    pinnedPrecheck?.some((node) => node.data.kind === "image"),
+  );
+  const displayedRatio = frameRatio ? "auto" : settings.aspectRatio;
   const opendevMagi = mode === "video" && config?.protocol === "opendev_magi";
   // Service speech models only read text aloud.
   const music =
@@ -876,6 +881,7 @@ export function NodeComposer({
               ] as const
             ).map(([field, label], index) => {
               const id = settings[field];
+              const other = field === "firstFrameNodeId" ? "lastFrameNodeId" : "firstFrameNodeId";
               const node = frameCandidates.find((item) => item.id === id);
               const blocked =
                 backend &&
@@ -931,6 +937,9 @@ export function NodeComposer({
                         ? onPickReference()
                         : updateSettings({
                             [field]: event.target.value || undefined,
+                            ...(config?.protocol === "runninghub" && event.target.value === settings[other]
+                              ? { [other]: undefined }
+                              : {}),
                           })
                     }
                   >
@@ -1133,6 +1142,7 @@ export function NodeComposer({
         <GenerationReferenceEditor
           key={selectedNode.id}
           pickerRef={mentions}
+          maxPromptCharacters={config?.protocol === "runninghub" ? config.inputRules.maxPromptCharacters ?? undefined : undefined}
           node={selectedNode}
           incoming={incomingNodes}
           controls={referenceControls}
@@ -1488,7 +1498,7 @@ export function NodeComposer({
                     : reading
                       ? t("generation.audioMode.tts")
                       : t("generation.audioMode.unified")
-                  : `${settings.aspectRatio === "auto" ? t("common.auto") : settings.aspectRatio} · ${settings.resolution === "auto" ? t("common.auto") : settings.resolution}${mode === "image" ? ` · ${t("generation.field.imageCount", { count: settings.count ?? 1 })}` : ""}`}
+                  : `${displayedRatio === "auto" ? t("common.auto") : displayedRatio} · ${settings.resolution === "auto" ? t("common.auto") : settings.resolution}${mode === "image" ? ` · ${t("generation.field.imageCount", { count: settings.count ?? 1 })}` : ""}`}
               </span>
             )}
           </button>
@@ -1947,6 +1957,7 @@ export function NodeComposer({
               <span className="cw-field-label">
                 {t("generation.field.ratio")}
               </span>
+              {frameRatio && <small>{t("generation.runninghub.frameRatio")}</small>}
               <div className="cw-ratio-options">
                 {(backend ? ["auto", ...ratios] : ratios).map((ratio) => {
                   const [w, h] = ratio.split(":").map(Number);
@@ -1959,15 +1970,15 @@ export function NodeComposer({
                           !backendAspectRatios(settings, config).includes(
                             ratio,
                           )) ||
-                        (adaptiveVideo && ratio !== "auto") ||
+                        ((adaptiveVideo || frameRatio) && ratio !== "auto") ||
                         (settings.imagePreset === "product-views" &&
                           ratio !== "16:9")
                       }
                       className={
-                        settings.aspectRatio === ratio ? "cw-is-active" : ""
+                        displayedRatio === ratio ? "cw-is-active" : ""
                       }
                       onClick={() => updateSettings({ aspectRatio: ratio })}
-                      aria-pressed={settings.aspectRatio === ratio}
+                      aria-pressed={displayedRatio === ratio}
                     >
                       <span
                         className="cw-ratio-box"

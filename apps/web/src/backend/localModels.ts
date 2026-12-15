@@ -16,7 +16,7 @@ export interface LocalRecipe {
   name: string;
   modelId: string;
   kind: "image" | "audio" | "video";
-  operation: "image" | "tts" | "asr" | "video";
+  operation: "image" | "tts" | "asr" | "music" | "video";
   downloadBytes: number | null;
   experimental: boolean;
   referenceAudio: boolean;
@@ -28,6 +28,8 @@ export interface LibraryModel {
   recipes: {
     id: string;
     acceleration?: "available" | "missing";
+    adapterBytes?: number;
+    memoryProfile?: "bf16" | "int8" | "int8-lowvram";
     capabilities: string[];
     actions: LocalAction[];
     engine: string;
@@ -74,6 +76,8 @@ export interface LocalModelsSnapshot {
     platform: string;
     arch: string;
     memoryBytes: number | null;
+    gpuName?: string;
+    vramBytes?: number;
     runtimeFreeBytes: number;
     weightsFreeBytes: number;
   };

@@ -16,6 +16,7 @@ export interface ReferenceRules {
   availableIds?: string[];
   allowedKinds: string[];
   maxImages: number;
+  maxLength?: number;
   imageBytes: number;
 }
 export function referenceSizeLimit(asset: ReferenceAsset, imageBytes: number) {
@@ -72,7 +73,7 @@ export function referenceInsertion(
     : added;
   const parts = chosen.map(referencePart);
   const next = parts.length ? editContent(content, caret, parts) : content;
-  if (!validContent(next)) throw new Error(t("assistant.error.tooManyReferences"));
+  if (!validContent(next, rules.maxLength)) throw new Error(t("assistant.error.tooManyReferences"));
   const imageIds = new Set([...catalog, ...added]
     .filter((asset) => assetKind(asset) === "image").map((asset) => asset.id));
   const images = referenceIds(next).filter((id) => imageIds.has(id));

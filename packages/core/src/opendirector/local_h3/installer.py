@@ -1,6 +1,7 @@
 """Install the managed ComfyUI runtime and its ModelScope weights."""
 from __future__ import annotations
 
+from functools import cached_property
 import json
 import os
 import platform
@@ -16,7 +17,8 @@ import httpx
 
 from opendirector.local_h3 import catalog, modelscope
 from opendirector.local_h3.errors import LocalH3Error
-from opendirector.local_hardware import disk_free_bytes
+from opendirector.local_model_paths import huggingface_paths
+from opendirector.local_h3.hardware import installation_space
 
 TORCH_VERSION = '2.13.0+cu130'
 TORCHVISION_VERSION = '0.28.0+cu130'
@@ -34,8 +36,15 @@ class Layout:
     def venv(self) -> Path: return self.root / 'runtime' / 'venv'
     @property
     def python(self) -> Path: return self.venv / 'Scripts' / 'python.exe'
-    @property
-    def models(self) -> Path: return self.root / 'models'
+
+    @cached_property
+    def models(self) -> Path:
+        current = self.root / 'models'
+        if current.is_dir() and any(current.iterdir()):
+            return current
+        _, hub = huggingface_paths()
+        return hub
+
     @property
     def outputs(self) -> Path: return self.root / 'outputs'
     @property
@@ -125,6 +134,16 @@ def requirements_without_torch(text: str) -> str:
 
 
 class Installer:
+    capabilities = catalog.CAPABILITIES
+    common = catalog.COMMON_ARTIFACTS
+
+    @property
+    def all_files(self) -> tuple[catalog.Artifact, ...]:
+        return catalog.artifacts_for(catalog.CAPABILITY_IDS)
+
+    def artifact_url(self, artifact: catalog.Artifact) -> str:
+        return modelscope.resolve_url(catalog.MODELSCOPE_REPO, catalog.MODELSCOPE_REVISION, artifact.path)
+
     def __init__(self, root: Path | None = None, *, python: str | None = None, client: httpx.Client | None = None):
         self.layout = Layout(Path(root) if root else default_root())
         self.python = python or sys.executable
@@ -215,14 +234,14 @@ class Installer:
         return list(catalog.artifacts_for(selected))
 
     def capability_ready(self, capability: str, files) -> bool:
-        capability_spec = next((item for item in catalog.CAPABILITIES if item.id == capability), None)
+        capability_spec = next((item for item in self.capabilities if item.id == capability), None)
         return bool(capability_spec) and all(
             (self.layout.models / artifact.path).is_file()
             and (self.layout.models / artifact.path).stat().st_size == artifact.size
             for artifact in capability_spec.artifacts) and all(
             (self.layout.models / artifact.path).is_file()
             and (self.layout.models / artifact.path).stat().st_size == artifact.size
-            for artifact in catalog.COMMON_ARTIFACTS)
+            for artifact in self.common)
 
     def weights_ready(self, capabilities=None, reference: bool = False) -> bool:
         return all((self.layout.models / artifact.path).is_file()
@@ -240,7 +259,7 @@ class Installer:
             finished = 0
             results = {}
             for artifact in files:
-                url = modelscope.resolve_url(catalog.MODELSCOPE_REPO, catalog.MODELSCOPE_REVISION, artifact.path)
+                url = self.artifact_url(artifact)
                 offset = finished
 
                 def report(done: int, _size: int, *, name=artifact.path, base=offset) -> None:
@@ -266,13 +285,13 @@ class Installer:
                    if not (self.layout.models / artifact.path).is_file()
                    or (self.layout.models / artifact.path).stat().st_size != artifact.size]
         weights_bytes = 0
-        for artifact in catalog.artifacts_for(catalog.CAPABILITY_IDS):
+        for artifact in self.all_files:
             weight_path = self.layout.models / artifact.path
             if weight_path.is_file():
                 weights_bytes += weight_path.stat().st_size
         enabled = self._enabled_capabilities()
         ready = {item.id: item.id in enabled and self.capability_ready(item.id, files)
-                 for item in catalog.CAPABILITIES}
+                 for item in self.capabilities}
         available = not missing if capabilities or reference else any(ready.values())
         installed = source_version == catalog.COMFYUI_VERSION and self.env_ready() and available
         return InstallStatus(installed=installed, root=str(self.layout.root),
@@ -286,15 +305,16 @@ class Installer:
         return [{'path': artifact.path, 'bytes': artifact.size,
                  'installed': (self.layout.models / artifact.path).is_file()
                  and (self.layout.models / artifact.path).stat().st_size == artifact.size}
-                for artifact in catalog.artifacts_for(catalog.CAPABILITY_IDS)]
+                for artifact in self.all_files]
 
     def _enabled_capabilities(self) -> set[str]:
         state = _read_json(self.layout.state)
+        ids = {item.id for item in self.capabilities}
         stored = state.get('enabledCapabilities')
         if stored is None:
-            return {capability for capability in catalog.CAPABILITY_IDS
+            return {capability for capability in ids
                     if self.capability_ready(capability, ())}
-        return {capability for capability in stored if capability in catalog.CAPABILITY_IDS}
+        return {capability for capability in stored if capability in ids}
 
     def _write_enabled(self, enabled: set[str]) -> None:
         state = _read_json(self.layout.state)
@@ -313,31 +333,25 @@ class Installer:
                 shutil.rmtree(layout.root / 'runtime')
             layout.runtime_state.unlink(missing_ok=True)
         if models:
-            for artifact in catalog.artifacts_for(catalog.CAPABILITY_IDS):
+            for artifact in self.all_files:
                 (layout.models / artifact.path).unlink(missing_ok=True)
             enabled = set()
         elif capabilities:
             selected = set(capabilities)
-            unknown = selected - set(catalog.CAPABILITY_IDS)
+            unknown = selected - {item.id for item in self.capabilities}
             if unknown:
                 raise ValueError(f'unknown local H3 capability: {sorted(unknown)[0]}')
             remaining = enabled - selected
             needed = {artifact.path for capability in remaining
-                      for artifact in next(item for item in catalog.CAPABILITIES
+                      for artifact in next(item for item in self.capabilities
                                            if item.id == capability).artifacts}
             for capability in selected:
-                for artifact in next(item for item in catalog.CAPABILITIES
+                for artifact in next(item for item in self.capabilities
                                      if item.id == capability).artifacts:
                     if artifact.path not in needed:
                         (layout.models / artifact.path).unlink(missing_ok=True)
             enabled = remaining
         self._write_enabled(enabled)
-        for folder in ('diffusion_models', 'text_encoders', 'vae', 'loras'):
-            path = layout.models / folder
-            try:
-                path.rmdir()
-            except OSError:
-                pass
         return self.status()
 
     def install(self, *, accept_license: bool, capabilities=None, reference: bool = False,
@@ -347,7 +361,8 @@ class Installer:
         if not accept_license:
             raise LocalH3Error('local_h3_license')
         needed = catalog.artifact_bytes(self.model_files(capabilities, reference)) + catalog.EXTRA_BYTES
-        if disk_free_bytes(self.layout.root) < needed:
+        free, needed = installation_space(self.layout.root, self.layout.models, needed)
+        if free < needed:
             raise LocalH3Error('local_h3_space', needed=f'{needed / 1024 ** 3:.0f}')
         self.layout.ensure()
         state = _read_json(self.layout.state)

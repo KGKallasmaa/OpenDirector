@@ -19,6 +19,10 @@ class CachedWeight(BaseModel):
 
 BUSY = frozenset({'preparing', 'downloading', 'starting', 'stopping'})
 ERRORS = {
+    'local_moss_cuda': ('请在 Windows x64 上使用 NVIDIA 显卡，检查驱动和 CUDA 是否可用。', 'Use an NVIDIA GPU on Windows x64 and check the driver and CUDA availability.'),
+    'local_cuda_memory': ('空闲显存不足。图片模型需要 16 GiB，音频模型需要 8 GiB。', 'Insufficient free GPU memory. Image models require 16 GiB and audio models require 8 GiB.'),
+    'local_cuda_probe': ('无法读取 NVIDIA 显存，请检查驱动。', 'Cannot read NVIDIA memory. Check the driver.'),
+    'local_cuda_weights': ('预置权重不完整或版本不匹配。', 'The staged weights are incomplete or have a different revision.'),
     'local_weights_busy': ('请先移除引用此权重的部署。', 'Remove deployments using these weights first.'),
     'local_weights_changed': ('缓存已变更或无法安全清理，请刷新后检查。', 'The cache changed or cannot be safely cleaned. Refresh and check it.'),
     'local_model_platform': ('本地部署目前需要 macOS 15 及以上的 Apple Silicon Mac 和 Python 3.12。', 'Local deployment currently requires macOS 15 or later on an Apple Silicon Mac and Python 3.12.'),

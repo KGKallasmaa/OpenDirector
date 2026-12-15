@@ -6,13 +6,59 @@
 
 在**模型库**按模型或推理引擎搜索，可切换卡片和列表。勾选**显示其他平台**查看不可用的方案及其要求。同一个模型有多个部署方案时，可在卡片上选择引擎。
 
+点击模型库中带 ↗ 的模型名，或部署页「模型权重」下的完整仓库 ID，即可打开 Hugging Face 模型页。查看模型页不会启动下载。
+
+卡片和列表显示随应用打包的发布方头像。没有可用头像时，显示媒体类型图标。搜索 `MiniMaxAI/MiniMax-H3` 可找到 MiniMax H3 Lite。部署窗口链接到 MiniMax 官方模型页。Lite 安装器仍从 ModelScope 下载 Comfy-Org 的量化文件。
+
 **部署管理**列出当前部署及进行中的任务。可以启动模型、停止或重启空闲模型、复制日志路径。移除 Apple Silicon 上的托管部署会保留权重。**推理引擎**列出各引擎的平台要求和模型。
 
 **权重管理**展示模型目录中已缓存的版本及其依赖。展开目录可复制路径，点击引用模型名可进入部署管理。删除版本前先移除引用它的部署，并确认其他应用无需使用这份缓存。多个版本共用文件时，实际释放空间可能小于显示大小。
 
-模型库会检查运行推理服务的机器。Linux CUDA 暂不支持本地部署，仍可使用接口服务。
+模型库会检查推理主机。在 Linux x86_64 上，启动 OpenDirector 前将 `OPENDIRECTOR_CUDA_BUNDLE` 指向受信任的只读运行环境目录。该目录提供 `env/`（Python 3.12、CUDA PyTorch、vLLM 0.35.0、vLLM-Omni 0.35.0rc1）和 `sampling-4.yaml`。单卡显存至少 24 GiB，启动图片模型需 16 GiB 空闲显存，音频模型需 8 GiB。选择**部署模型 → 校验并启动**。推理服务仅监听本机。停止后释放显存，移除部署保留预置文件。
+
+服务账户从 `$HF_HOME/hub` 读取权重，显式指定的 `HF_HUB_CACHE` 优先。未配置时使用 `$XDG_CACHE_HOME/huggingface/hub` 或 `~/.cache/huggingface/hub`。将含 `ready.json` 的合并权重目录 `moss-image-sft-4step/` 和 `moss-image-base-4step/` 放在该缓存下。两款模型均默认开启 DLO 分层卸载。
+
+音频模型包含 Breeze-TTS-2（使用 CUDA 运行环境自带的部署配置）、MOSS-TTS-Nano（需 MOSS-Audio-Tokenizer-Nano）、MOSS-Transcribe-Diarize（带说话人和时间戳）、Qwen3-ASR-0.6B（纯文本）和 YuE2-3B（音乐生成，需 YuE2-Vae）。YuE2 使用 CUDA 运行环境自带的部署配置和指定版本的解码器快照。将[模型目录](../../packages/core/src/opendirector/domain/local-model-recipes.json)中指定版本的完整快照连同依赖放入同一缓存目录，沿用 `models--组织--模型/snapshots/版本号/` 结构。请确保服务账户可读，软链接指向的文件也需可读。单卡建议轮流启动模型。
 
 在 Windows x64 上打开 **MiniMax H3 Lite**，选择视频模式，检查设备并确认许可后下载。服务启动后，工作流会在执行时加载权重。详见[本地 H3](../development/local-h3-runtime.zh-CN.md)。
+
+### CUDA 四步权重准备
+
+Base 使用原始快照 `BASE`（85975793d8b3d432f1b6e27f352abaa4c2a4c0d3）和下方对应的 `BASE_LORA`。快照目录名应为版本号。每个模型单独预留空间。
+在源码仓库中执行一次。将 `SFT` 指向原始 MOSS-Image-SFT 快照 `f972bd4b4b9e3852133cc5da954d87bc32cd8fb9`，将 `LORA` 指向下文 Apple Silicon 使用的 rank-64 文件。工具校验 LoRA 的 SHA-256，将 252 个投影合并到独立目录。请勿叠加到八步权重上。预留约 26 GiB 磁盘。
+
+```sh
+bundle="${OPENDIRECTOR_CUDA_BUNDLE:?}"
+hf_home="${HF_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/huggingface}"
+hub="${HF_HUB_CACHE:-$hf_home/hub}"
+mkdir -p "$hub"
+"$bundle/env/bin/python" tools/prepare_moss_cuda.py --model moss-image-base "$BASE" "$BASE_LORA" "$hub/moss-image-base-4step"
+"$bundle/env/bin/python" tools/prepare_moss_cuda.py "$SFT" "$LORA" "$hub/moss-image-sft-4step"
+cat > "$bundle/sampling-4.yaml" <<'YAML'
+stages:
+  - stage_id: 0
+    default_sampling_params:
+      num_inference_steps: 4
+      guidance_scale: 1.0
+      extra_args:
+        flow_shift: 5.0
+YAML
+```
+
+## Linux 单用户局域网验证
+
+在 Linux 上构建 Web 前端并安装 Python 依赖。使用单独的普通用户和工程目录，准备匹配该私有 IPv4 地址的受信任 TLS 证书。下面的命令只在首次部署时创建随机口令。请保护私钥和口令文件。
+
+```sh
+umask 077
+test -e od.password || openssl rand -hex 20 > od.password
+python -m opendirector_api.lan --address 192.168.1.10 --port 18000 \
+  --cert server.crt --key server.key --password-file od.password
+```
+
+在同一受信网络的浏览器打开 `https://192.168.1.10:18000`，用户名为 `od`，密码见服务器的 `od.password`。仅在确认证书可信后输入。此账户可操作整个工作区，包括素材、模型设置和助手。请勿向公网开放或与其他用户共享。浏览器可能缓存凭据，请使用专属浏览器配置。
+
+在图片服务中以自部署 OpenAI 兼容方式连接服务器本机的 vLLM-Omni，例如 `http://127.0.0.1:8096/v1`。仅对已配置相应权重的服务使用 `moss-image-sft-8step`，它会发送 8 步、引导系数 1.0 和流偏移 5.0。使用模型库托管部署时，无需另行添加接口服务。
 
 ## 助手与命令行
 
@@ -26,7 +72,7 @@
 需要使用 Python 3.12。选择模型，查看设备、下载大小和可用磁盘，再点击
 **下载并启动**。
 
-所有模型共用一套固定版本的 Python、vLLM、Omni、Metal 和 PyTorch。
+托管模型共用一套固定版本的 Python、vLLM、Omni、Metal 和 PyTorch。
 这套推理环境与应用自身的 Python Host 分开。首次部署准备共享环境，后续模型
 沿用该环境，只下载所选权重及配方声明的附属模型。运行时依赖和权重 revision
 都记录在配置中。
@@ -44,6 +90,16 @@
 服务健康检查和目标模型身份检查通过后，应用自动登记连接。图片和 TTS 可以在
 现有媒体模型选择器中选择；未启动的条目可以从选择器启动，待就绪后选择。
 托管连接统一从“本地模型”页面管理。移除部署记录和连接时保留缓存权重。
+
+在 Apple Silicon 上的音频节点中选择 **Breeze-TTS-2**。模型自带音频分词器，
+下载量约 7.7 GB。使用前请阅读[模型许可](https://huggingface.co/BreezeBlue/Breeze-TTS-2/blob/main/LICENSE)。
+保留默认音色即可朗读中文或英文。
+
+要克隆音色，打开**音色库**，在**我的音色**中选择**创建音色**。
+上传已获授权的录音，填写录音逐字稿和音色名称。名称不能使用 `default`。
+本地录音 ID 会自动填写，提交前可手动修改，也可点击**重新生成**仅更换编号。编号仅用于记录，不能代替授权。
+创建后，在**朗读文本**中输入新台词，点击**提交生成**。
+同一本地部署下的其他项目也能使用这个音色。删除音色后，请重新选择音色再生成。
 
 MOSS-TTS-Nano 还需要 MOSS-Audio-Tokenizer-Nano，两者一起下载。合成前请从
 现有音色库添加参考录音，并选择兼容音色。没有参考音频的 `default` 音色不满足要求。
@@ -73,6 +129,12 @@ Agent 和 CLI 使用 `audio transcribe` 提交，使用 `audio transcription-tas
 Apple Silicon 上的本地 MOSS 转录服务会在采样前和 CPU 读取结果前同步 Metal。
 一次处理一个请求，使用 2 GiB 的 KV 缓存，输入和输出共用 16,384 个词元的上下文。
 长录音超出限制时，请分段转录。这些设置仅用于 MOSS-Transcribe-Diarize。
+
+### YuE2-3B 音乐生成（实验性）
+
+在 Apple Silicon Mac 上，从**设置 → 模型接入 → 本地模型 → 音频**选择 **YuE2-3B**。此实验配方使用可信的预装 Python 3.12 环境。在本地推理目录（默认 `~/.opendirector/.opendirector/local-inference`）下，为 `runtimes/yue2-3b/bin/python` 安装支持 YuE2 的 vLLM-Omni 和 vLLM-Metal，并将 Metal 的 `yue2_mps.yaml` 复制为 `runtimes/yue2-3b/deploy.yaml`。
+
+按[配方](../../packages/core/src/opendirector/domain/local-model-recipes.json)指定的版本和文件清单，将 `m-a-p/YuE2-3B` 和 `m-a-p/YuE2-Vae` 放入 Hugging Face Hub 缓存。刷新本地模型列表即可部署。停止或移除部署会保留预装文件。
 
 ## 兼容性与诊断
 
@@ -184,6 +246,22 @@ Host 管理带鉴权的回环网关和模型监督进程。网关在转发前检
 
 针对性测试命令和验证范围见英文版。测试使用推理替身以及真实 HTTP、媒体和
 工程资产；不下载模型，也不能替代 GPU 兼容性验证。
+
+## 在 Windows 上使用 MOSS-Image-SFT 文生图
+
+在 Windows x64 上打开本地模型库，选择 **MOSS-Image-SFT** 的 **ComfyUI · CUDA** 配置。
+部署前会检查 NVIDIA 显卡和驱动，启动前还会检查 PyTorch 能否使用 CUDA。
+点击「下载并启动」后，OpenDirector 会准备托管的 ComfyUI，从 Hugging Face 下载并校验
+自动选择的底模、文本编码器和 VAE。文件保存在 `%LOCALAPPDATA%\OpenDirector\local-moss-sft`，
+与 H3 分开管理。首次生成时才加载模型，服务启动成功不代表显存足够。
+
+部署时按显存自动选择底模。16 GB 及以上使用 BF16，12 GB 使用 INT8。
+6 GB 和 8 GB 显卡使用 INT8，并将部分权重卸载到系统内存。低显存模式为实验性功能。
+「Turbo LoRA」独立控制采样步数，默认开启。首次开启时下载 lvladikov 的 ComfyUI 专用 Rank-64 权重。
+四步模式使用 Euler、CFG 1、LoRA 强度 1 和噪声序列 `1, 0.910, 0.717, 0.024, 0`。
+关闭开关可使用 50 步模式。已启动的模型需要先停止才能切换。
+在画布图片节点选择本地 MOSS-Image-SFT 并输入文本，或让助手使用该模型文生图。
+此配置不接受参考图。移除部署会保留已下载的权重。
 
 ## 在 Apple Silicon 上启用 MOSS-Image 四步生成
 

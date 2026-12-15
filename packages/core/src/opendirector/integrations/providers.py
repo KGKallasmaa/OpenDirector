@@ -18,6 +18,7 @@ from opendirector.integrations.reference_inputs import generation_references, re
 from opendirector.integrations.volcengine import VolcengineGeneration, bounded, endpoint
 from opendirector.integrations.generation_errors import checked, protocol_failure, provider_failure, transport_failure
 from opendirector.integrations.minimax_video import MinimaxVideoGeneration
+from opendirector.integrations.runninghub import RunningHubGeneration
 from opendirector.integrations.kling_video import KlingVideoGeneration
 from opendirector.integrations.happywan_video import HappyWanVideoGeneration
 from opendirector.integrations.higgsfield_open import HiggsfieldOpenGeneration
@@ -25,7 +26,7 @@ from opendirector.integrations.opendev_magi import OpenDevMagiGeneration
 from opendirector.integrations.bigmodel_video import BigModelVideoGeneration
 from opendirector.integrations.vllm_omni import VllmOmniGeneration, _continuation_failure, _missing_latents, _upload, continuation_rejection, timeline_guide_parts, reference_upload
 from opendirector.integrations.fasth3 import generation_fields as fasth3_generation_fields
-from opendirector.integrations.comfyui import ComfyLocalGeneration
+from opendirector.integrations.comfyui import ComfyLocalGeneration, ComfyMossGeneration
 from opendirector.integrations.vllm_omni_image import VllmOmniImageGeneration
 from opendirector.integrations.model_adapters import (BigModelImages, MinimaxH3Images, MinimaxSpeech, MossImages, MossSpeech, OpenAISpeech,
                                                     VllmOmniMusic, VllmOmniScore, ZhipuSpeech, image_parts)
@@ -59,30 +60,34 @@ class GenerationProviders(VolcengineGeneration):
         self.minimax_video = MinimaxVideoGeneration(store, transport, poll_interval, retry_delays)
         self.bigmodel_video = BigModelVideoGeneration(store, transport, poll_interval, retry_delays)
         self.happywan_video = HappyWanVideoGeneration(store, transport, retry_delays=retry_delays)
+        self.runninghub = RunningHubGeneration(store, transport, poll_interval, retry_delays)
         self.kling_video = KlingVideoGeneration(store, transport, poll_interval, retry_delays)
         self.higgsfield_open = HiggsfieldOpenGeneration(store, transport, poll_interval, retry_delays)
         self.opendev_magi = OpenDevMagiGeneration(store, transport, 5, (5, 5))
         self.vllm_omni = VllmOmniGeneration(store, transport, poll_interval, retry_delays)
         self.comfyui = ComfyLocalGeneration(store, transport, poll_interval)
+        self.comfy_moss = ComfyMossGeneration(store, poll_interval)
         self.vllm_omni_image = VllmOmniImageGeneration(store, transport, poll_interval)
         self.minimax_image = MinimaxH3Images(transport, poll_interval)
         self.moss_image = MossImages(transport, poll_interval)
         self.bigmodel_image = BigModelImages(transport, poll_interval)
         self.moss_speech = MossSpeech(transport, poll_interval)
-        self.minimax_speech = MinimaxSpeech(transport, poll_interval)
+        self.minimax_speech = MinimaxSpeech(transport, poll_interval, retry_delays)
         self.zhipu_speech = ZhipuSpeech(transport, poll_interval)
 
     def _profile_adapter(self, config):
         if config and config.get('protocol') == 'opendev_magi':
             return self.opendev_magi
         if config and config.get('protocol') == 'comfyui':
-            return self.comfyui
+            return self.comfy_moss if config['kind'] == 'image' else self.comfyui
         if config and config.get('protocol') == 'happywan_video':
             return self.happywan_video
         if config and config.get('protocol') == 'higgsfield_open':
             return self.higgsfield_open
         if config and config.get('protocol') == 'bigmodel_video':
             return self.bigmodel_video
+        if config and config.get('protocol') == 'runninghub':
+            return self.runninghub
         if config and config.get('protocol') == 'kling_video':
             return self.kling_video
         if config and config.get('protocol') == 'minimax_video_v2':

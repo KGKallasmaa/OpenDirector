@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from opendirector import local_hardware
+from opendirector.domain.providers.local_models import load_catalog
 from opendirector.infrastructure.local_inference import LocalInferenceBackend
 from opendirector.local_h3 import hardware, supervisor
 from opendirector.local_h3.errors import LocalH3Error
@@ -101,3 +102,146 @@ def test_h3_install_and_start_require_windows_x64(
         manager.start()
     assert start.value.code == ('local_h3_not_installed' if supported else 'local_h3_platform')
     assert not root.exists()
+
+
+@pytest.mark.parametrize('pages, expected', [(16435131, 67318296576), (-1, None)])
+def test_linux_memory_uses_physical_pages(monkeypatch, pages, expected):
+    monkeypatch.setattr(platform, 'system', lambda: 'Linux')
+    monkeypatch.setattr(local_hardware.os, 'sysconf',
+                        {'SC_PHYS_PAGES': pages, 'SC_PAGE_SIZE': 4096}.__getitem__, raising=False)
+    assert local_hardware.host().memory_bytes == expected
+
+
+def test_linux_cuda_uses_selected_gpu_and_protects_staged_files(tmp_path, monkeypatch):
+    from opendirector.infrastructure.cuda_inference import inference_backend, LORA, MODEL
+    from opendirector.domain.projects import ProjectError
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
+    monkeypatch.setenv('OPENDIRECTOR_CUDA_BUNDLE', str(tmp_path))
+    monkeypatch.setattr(platform, 'system', lambda: 'Linux')
+    monkeypatch.setattr(local_hardware, 'host', lambda: local_hardware.Host(
+        system='Linux', arch='x86_64', memory_bytes=64 << 30))
+    monkeypatch.setattr(local_hardware, 'nvidia_gpus', lambda: (
+        local_hardware.NvidiaGpu(uuid='A', name='Small', vram_mb=8192, driver='580'),
+        local_hardware.NvidiaGpu(uuid='B', name='3090', vram_mb=24576, driver='610')))
+    backend = inference_backend(tmp_path)
+    device = backend.device()
+    assert device['supported'] and device['gpuName'] == '3090' and device['vramBytes'] == 24 << 30
+    assert backend.environment()['CUDA_VISIBLE_DEVICES'] == 'B'
+    assert backend.cleanup_python is None
+    assert not backend.cached_weights({(MODEL, LORA)})[MODEL, LORA][2]
+    probe = Mock(return_value=b'10000')
+    monkeypatch.setattr(subprocess, 'check_output', probe)
+    with pytest.raises(ProjectError) as caught:
+        backend.check_gpu_memory()
+    assert caught.value.code == 'local_cuda_memory'
+    assert probe.call_args.args[0][2] == 'B'
+    probe.return_value = b'24000'
+    backend.check_gpu_memory()
+
+
+def test_cuda_launch_is_authenticated_loopback_and_rejects_other_snapshots(tmp_path, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from opendirector.infrastructure.cuda_inference import CudaInferenceBackend, MODEL
+    from opendirector.domain.projects import ProjectError
+
+    monkeypatch.setattr(local_hardware, 'nvidia_gpus', lambda: ())
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
+    backend = CudaInferenceBackend(tmp_path, tmp_path)
+    recipe = next(item for item in backend.catalog['models'] if item['modelId'] == MODEL)
+    spawn = AsyncMock()
+    monkeypatch.setattr(backend, 'spawn_worker', spawn)
+    monkeypatch.setattr(backend, 'inspect_weights', lambda item: (item['downloadBytes'], True))
+    monkeypatch.setattr(backend, 'check_gpu_memory', lambda: None)
+    with pytest.raises(ProjectError) as caught:
+        asyncio.run(backend.launch(recipe, str(tmp_path / 'wrong')))
+    assert caught.value.code == 'local_cuda_weights'
+    spawn.assert_not_called()
+    asyncio.run(backend.launch(recipe, str(backend.snapshot_directory(recipe))))
+    _, args, env, port, token = spawn.await_args.args
+    assert args[args.index('--host') + 1] == '127.0.0.1'
+    assert args[args.index('--served-model-name') + 1] == MODEL
+    assert args[args.index('--port') + 1] == str(port)
+    assert env['VLLM_API_KEY'] == token and token not in args
+    import json
+    offload = json.loads(args[args.index('--diffusion-offload-config') + 1])
+    assert offload['mode'] == 'layer' and offload['components'] == ['dit', 'text_encoder']
+    assert offload['layer_options']['dit']['weight_transfer'] == 'rank-local'
+    assert spawn.await_args.kwargs['image_adapter'] == {
+        'id': 'lvladikov-4step-r64', 'sampling': {'num_inference_steps': 4, 'guidance_scale': 1.0, 'flow_shift': 5.0}}
+
+
+@pytest.mark.parametrize('source', load_catalog()['models'], ids=lambda item: item['id'])
+def test_cuda_uses_model_specific_weights_and_entrypoint(tmp_path, monkeypatch, source):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from opendirector.infrastructure.cuda_inference import CudaInferenceBackend
+    from opendirector.domain.projects import ProjectError
+
+    monkeypatch.setattr(local_hardware, 'nvidia_gpus', lambda: ())
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
+    backend = CudaInferenceBackend(tmp_path, tmp_path)
+    candidates = [r for r in backend.catalog['models'] if r['backend'] == 'cuda'
+                  and all(r[key] == source[key] for key in ('modelId', 'kind', 'operation'))
+                  and (not source.get('referenceAudio') or r.get('referenceAudio'))]
+    assert candidates, f"Missing Linux CUDA coverage for {source['modelId']} ({source['operation']})"
+    recipe = candidates[0]
+    assert recipe['id'] != source['id']
+    with pytest.raises(ProjectError, match='预置'):
+        asyncio.run(backend.download(recipe, None, lambda _: None))
+    spawn = AsyncMock()
+    monkeypatch.setattr(backend, 'spawn_worker', spawn)
+    monkeypatch.setattr(backend, 'inspect_weights', lambda item: (item.get('downloadBytes', 0), True))
+    monkeypatch.setattr(backend, 'check_gpu_memory', lambda *args: None)
+    for dep in recipe.get('dependencies', []):
+        backend.snapshot_directory(dep).mkdir(parents=True)
+    snapshot = backend.snapshot_directory(recipe)
+    snapshot.mkdir(parents=True)
+    asyncio.run(backend.launch(recipe, str(snapshot)))
+    _, args, env, _, token, *_ = spawn.await_args.args
+    assert args[args.index('--served-model-name') + 1] == source['modelId']
+    assert env['VLLM_API_KEY'] == token and 'VLLM_METAL_BACKEND' not in env
+    if source['kind'] == 'image':
+        assert '--diffusion-offload-config' in args
+        assert spawn.await_args.kwargs['image_adapter']['id'] == source['optionalAdapter']['id']
+    else:
+        assert '--diffusion-offload-config' not in args
+        assert ('--omni' in args) == (recipe['operation'] in ('tts', 'music'))
+        if source['id'] == 'breeze-tts-2':
+            assert Path(args[3]).parts[-2:] == ('local_breeze', 'serve.py')
+            assert 'TORCHDYNAMO_DISABLE' not in env
+            assert '--deploy-config' not in args and '--gpu-memory-utilization' not in args
+        elif recipe['operation'] in ('tts', 'music'):
+            import json
+            dep, = recipe['dependencies']
+            overrides = json.loads(args[args.index('--hf-overrides') + 1])
+            assert overrides[dep['configKey']] == str(backend.snapshot_directory(dep))
+        if recipe['operation'] == 'music':
+            assert recipe['setup'] == 'staged'
+            assert '--deploy-config' not in args and '--gpu-memory-utilization' not in args
+
+
+def test_cuda_music_requires_both_pinned_snapshots(tmp_path, monkeypatch):
+    import asyncio
+    from opendirector.domain.projects import ProjectError
+    from opendirector.infrastructure.cuda_inference import CudaInferenceBackend
+
+    monkeypatch.setattr(local_hardware, 'nvidia_gpus', lambda: ())
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
+    backend = CudaInferenceBackend(tmp_path, tmp_path)
+    music, = [r for r in backend.catalog['models'] if r['modelId'] == 'm-a-p/YuE2-3B']
+    vae, = music['dependencies']
+    for artifact in (music, vae):
+        path = backend.snapshot_directory(artifact)
+        path.mkdir(parents=True)
+        for name in artifact['requiredFiles']:
+            (path / name).write_bytes(b'fixture')
+    snapshot, revision = asyncio.run(backend.download(music, None, lambda _: None))
+    assert (snapshot, revision) == (str(backend.snapshot_directory(music)), music['revision'])
+    for artifact, name in [(vae, 'model.safetensors'), (music, 'qwen.tiktoken')]:
+        file = backend.snapshot_directory(artifact) / name
+        file.write_bytes(b'')
+        with pytest.raises(ProjectError) as error:
+            asyncio.run(backend.download(music, None, lambda _: None))
+        assert error.value.code == 'local_cuda_weights'
+        file.write_bytes(b'fixture')

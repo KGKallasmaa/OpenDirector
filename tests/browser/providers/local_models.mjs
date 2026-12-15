@@ -233,7 +233,7 @@ try {
       .click();
     assert.equal(await page.locator(".cw-local-runtime").count(), 0);
     await page.locator(".cw-local-card").first().waitFor();
-    assert.equal(await page.locator(".cw-local-card").count(), 5);
+    assert.equal(await page.locator(".cw-local-card").count(), 7);
     assert.deepEqual(await dialog.boundingBox(), bounds);
     const cards = page.locator(".cw-local-card");
     const filter = page.getByRole("checkbox", {
@@ -241,6 +241,16 @@ try {
     });
     const sft = cards.filter({ hasText: "MOSS-Image-SFT" });
     const card = cards.filter({ hasText: "MOSS-Image-Base" });
+    const logo = (row) => row.locator(".cw-omni-model-icon img");
+    assert.equal(await logo(sft).count(), 1);
+    await logo(sft).evaluate((image) => image.decode());
+    assert.equal(await logo(sft).getAttribute("src"), await logo(card).getAttribute("src"));
+    const mossLogo = await logo(sft).getAttribute("src");
+    const modelLink = sft.getByRole("link", { name: /Hugging Face/ });
+    assert.equal(await modelLink.count(), 1);
+    assert.equal(await modelLink.innerText(), "MOSS-Image-SFT");
+    assert.equal(await modelLink.getAttribute("href"), "https://huggingface.co/OpenMOSS-Team/MOSS-Image-SFT");
+    assert.equal(await modelLink.getAttribute("target"), "_blank");
     const switchName = { name: zh ? "加速 LoRA" : "Turbo LoRA" };
     const sftTurbo = sft.getByRole("switch", switchName);
     const baseTurbo = card.getByRole("switch", switchName);
@@ -300,6 +310,18 @@ try {
     await page.setViewportSize({ width: 1647, height: 1041 });
     await includeOther.check();
     const h3Card = page.locator(".cw-local-card").filter({ hasText: "MiniMax H3 Lite" });
+    const h3Repository = "https://huggingface.co/MiniMaxAI/MiniMax-H3";
+    await logo(h3Card).evaluate((image) => image.decode());
+    assert.match(await logo(h3Card).getAttribute("src"), /\/minimaxai(?:-[\w-]+)?\.webp(?:\?|$)/);
+    assert.equal(await h3Card.getByRole("link").getAttribute("href"), h3Repository);
+    const repositorySearch = page.getByRole("searchbox");
+    await repositorySearch.fill("MiniMaxAI/MiniMax-H3");
+    await h3Card.waitFor();
+    assert.equal(await cards.count(), 1);
+    await repositorySearch.clear();
+    await sft.waitFor();
+    await logo(h3Card).dispatchEvent("error");
+    await h3Card.locator(".cw-omni-model-icon svg").waitFor();
     assert.ok(await h3Card.getByRole("button", {name: zh ? "部署模型" : "Set up model"}).isDisabled());
     const sizes = await cards.evaluateAll(items => items.map(item => [
       item.offsetWidth, item.offsetHeight,
@@ -315,21 +337,70 @@ try {
     await reload.click();
     await page.getByText(zh ? "此主机暂无可用的本地配置，仍可使用接口服务。" :
       "No local configuration supports this host. API services remain available.").waitFor();
-    assert.equal(await page.locator(".cw-local-card").count(), 6);
+    assert.equal(await page.locator(".cw-local-card").count(), 8);
     assert.equal(await page.locator(".cw-local-actions button:enabled").count(), 0);
     if (evidence) await page.screenshot({ path: evidence + "/linux-" + locale + ".png" });
+    await fetch(base + "/api/local-model-test/windows?low=true", { method: "POST", headers });
+    await reload.click();
+    const windowsMoss = cards.filter({ hasText: "MOSS-Image-SFT" });
+    await windowsMoss.getByText("ComfyUI · CUDA", { exact: true }).waitFor();
+    assert.equal(await cards.count(), 2);
+    await windowsMoss.getByRole("button", { name: zh ? "部署模型" : "Set up model", exact: true }).click();
+    await dialog.getByText(zh ? /首次开启加速时下载/ : /downloads the adapter on first use/).waitFor();
+    const windowsTurbo = dialog.getByRole("switch", { name: "Turbo LoRA", exact: true });
+    assert.equal(await dialog.getByRole("switch").count(), 1);
+    assert.ok(await windowsTurbo.isChecked());
+    const profile = dialog.getByText(zh ? "INT8 · 低显存（实验性）" : "INT8 · Low VRAM (experimental)", { exact: true });
+    await profile.waitFor();
+    await dialog.getByText("12.7 GiB", { exact: true }).waitFor();
+    await windowsTurbo.uncheck();
+    await dialog.getByText("12.1 GiB", { exact: true }).waitFor();
+    assert.ok(await profile.isVisible());
+    await dialog.getByText(zh ? "50 步" : "50 steps", { exact: true }).waitFor();
+    if (evidence) await page.screenshot({ path: evidence + "/moss-windows-" + locale + ".png" });
+    assert.equal(await dialog.getByText(zh ? "推理环境可用空间" : "Free space for inference environment").count(), 0);
+    assert.equal(await dialog.getByText(zh ? "模型权重可用空间" : "Free space for model weights").count(), 0);
+    const snapshotUrl = "**/api/local-models?library=true";
+    const recipeId = "moss-image-sft-comfyui";
+    const actionUrl = "**/api/local-models/recipes/" + recipeId + "/actions";
+    await page.route(snapshotUrl, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.deployments.push({ id: recipeId, recipeId, state: "downloading", installed: false,
+        accelerated: false, progress: { percent: 25, completedBytes: 1, totalBytes: 4 } });
+      await route.fulfill({ response, json });
+    });
+    await page.route(actionUrl, (route) => route.fulfill({ json: {} }));
+    await dialog.getByRole("button", { name: zh ? "下载并启动" : "Download and start", exact: true }).click();
+    await dialog.getByText("25%", { exact: true }).waitFor();
+    const cancelSetup = { name: zh ? "取消部署" : "Cancel setup", exact: true };
+    assert.equal(await dialog.getByRole("button", cancelSetup).count(), 0);
+    await dialog.locator(".cw-local-back").click();
+    await windowsMoss.locator("progress").waitFor();
+    assert.equal(await windowsMoss.getByRole("button", cancelSetup).count(), 0);
+    await page.unroute(snapshotUrl);
+    await page.unroute(actionUrl);
     const mac = await fetch(base + "/api/local-model-test/mac", { method: "POST", headers });
     assert.ok(mac.ok);
     await reload.click();
     await includeOther.waitFor();
-    assert.equal(await page.locator(".cw-local-card").count(), 5);
+    await windowsMoss.getByText("vLLM-Omni · Metal", { exact: true }).waitFor();
+    assert.equal(await page.locator(".cw-local-card").count(), 7);
     const search = page.getByRole("searchbox");
     const originalWidth = (await cards.first().boundingBox()).width;
+    await search.fill("Breeze");
+    assert.equal(await cards.count(), 1);
+    assert.match(await cards.innerText(), /Breeze-TTS-2/);
     await search.fill("Qwen3-ASR");
     const qwen = cards.filter({ hasText: "Qwen3-ASR-0.6B" });
+    await logo(qwen).evaluate((image) => image.decode());
+    assert.notEqual(await logo(qwen).getAttribute("src"), mossLogo);
     await qwen.getByText(zh ? "语音识别" : "Speech recognition", { exact: true }).waitFor();
     await qwen.getByRole("button", { name: zh ? "部署模型" : "Set up model" }).click();
     await dialog.getByRole("heading", { name: /Qwen3-ASR-0.6B/ }).waitFor();
+    const weightsLink = dialog.locator(".cw-local-facts").getByRole("link");
+    assert.equal(await weightsLink.innerText(), "Qwen/Qwen3-ASR-0.6B");
+    assert.equal(await weightsLink.getAttribute("href"), "https://huggingface.co/Qwen/Qwen3-ASR-0.6B");
     if (evidence) await page.screenshot({ path: evidence + "/qwen-" + locale + ".png" });
     await dialog.locator(".cw-local-back").click();
     await search.fill("Nano");
@@ -388,6 +459,8 @@ try {
     await categories
       .getByRole("button", { name: zh ? "音频" : "Audio", exact: true })
       .click();
+    const music = cards.filter({ hasText: "YuE2-3B" });
+    await music.getByText(zh ? "音乐生成" : "Music generation", { exact: true }).waitFor();
     await checkScrolling(page, `${locale} audio list`);
     await categories
       .getByRole("button", { name: zh ? "全部" : "All", exact: true })
@@ -469,6 +542,12 @@ try {
           { exact: true },
         )
         .waitFor();
+      const wave = page.locator(".cw-omni-progress").getByRole("progressbar");
+      assert.equal(await wave.getAttribute("aria-valuenow"), null);
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      assert.equal(await wave.evaluate(el => getComputedStyle(el, "::after").animationName), "none");
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      assert.notEqual(await wave.evaluate(el => getComputedStyle(el, "::after").animationName), "none");
       if (evidence)
         await page.screenshot({ path: `${evidence}/startup-${locale}.png` });
       const concurrent = await fetch(base + "/api/local-models", {
@@ -615,9 +694,11 @@ try {
       await page.getByRole("tab", { name: "Local models", exact: true }).click();
       const video = page.locator(".cw-local-card").filter({hasText: "MiniMax H3 Lite"});
       await video.waitFor();
-      assert.equal(await page.locator(".cw-local-card").count(), 1);
+      assert.equal(await page.locator(".cw-local-card").count(), 2);
       await video.getByRole("button", {name: "Set up model"}).click();
       await page.locator(".cw-local-hardware table tbody tr").first().waitFor();
+      const weights = page.locator(".cw-local-dialog").getByText("MiniMaxAI/MiniMax-H3", { exact: true });
+      assert.equal(await weights.getAttribute("href"), h3Repository);
       assert.doesNotMatch(await page.locator(".cw-local-hardware").innerText(), /[\u4e00-\u9fff]/);
       if (evidence) await page.screenshot({path: evidence + "/windows.png"});
     }

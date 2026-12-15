@@ -582,7 +582,7 @@ export function ModelServiceForm({
             </fieldset>
           </details>
         )}
-        {["minimax_video_v2", "kling_video", "bigmodel_video"].includes(value.protocol) && (
+        {["minimax_video_v2", "kling_video", "runninghub", "bigmodel_video"].includes(value.protocol) && (
           <p className="cw-model-note">{t("models.service.minimaxNote")}</p>
         )}
         {value.protocol === "higgsfield_open" && (

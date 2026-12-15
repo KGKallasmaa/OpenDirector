@@ -17,6 +17,7 @@ from opendirector_api.desktop import (
     write_server_discovery,
 )
 from opendirector_api.main import create_app
+from opendirector_api.lan import LanAccess
 from opendirector.infrastructure.local_projects import LocalProjects
 
 
@@ -239,3 +240,27 @@ def test_desktop_host_serves_local_web_and_api_with_port_stepping_end_to_end(tmp
         if process.poll() is None:
             process.kill()
             process.wait(timeout=5)
+
+
+def test_lan_workspace_requires_tls_credentials_and_exact_origin(tmp_path):
+    password = 'a' * 40
+    with pytest.raises(ValueError):
+        LanAccess('0.0.0.0', 18000, password.encode())
+    access = LanAccess('192.168.1.5', 18000, password.encode())
+    with pytest.raises(ValueError):
+        LanAccess('192.168.1.5', 18000, b'short')
+    origin = 'https://' + access.authority
+    app = create_app(LocalProjects(tmp_path), lan_access=access)
+    with TestClient(app, base_url=origin) as client:
+        for path in ('/', '/api/health', '/assets/test', '/api/creation/projects'):
+            assert client.get(path).status_code == 401
+        client.auth = ('od', password)
+        assert client.get('/api/health').status_code == 403
+        client.headers['X-OpenDirector-Request'] = '1'
+        for extra in ({'Host': 'localhost'}, {'Origin': origin + '1'}, {'Origin': 'null'},
+                      {'Sec-Fetch-Site': 'cross-site'}, {'Origin': 'https://example.org'}):
+            assert client.get('/api/health', headers=extra).status_code == 403
+        assert client.get('http://' + access.authority + '/api/health').status_code == 403
+        for invalid in (('od', 'wrong'), ('od', password[:-1] + 'b'), ('no', password)):
+            assert client.get('/api/health', auth=invalid).status_code == 401
+        assert client.get('/api/health', headers={'Origin': origin}).json() == {'status': 'ok'}

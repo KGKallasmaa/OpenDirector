@@ -11,7 +11,7 @@ from uuid import UUID
 from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 from opendirector.agent.context import AgentEvent, RunContext
-from opendirector.agent.tools import AgentTools, parse_query, tools
+from opendirector.agent.tools import TASK_ACTION, TASK_TOOLS, AgentTools, parse_query, tools
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.creation.commands import COMMAND_MODELS, CanvasStatusQuery, JobStatusQuery
 from opendirector.domain.creation.contract_messages import CONTRACT_MESSAGES, contract_text
@@ -24,6 +24,7 @@ class ToolResult:
     value: JsonValue
     error: str | None = None
     wait_outcome: dict[str, JsonValue] | None = None
+    release_id: bool = False
 
     def event(self, name: str) -> AgentEvent:
         code = self.value.get('code') if isinstance(self.value, dict) else None
@@ -149,10 +150,12 @@ _LEASE_MUTATION_TOOLS = frozenset({
     'timeline_package_import',
     'audio_transcribe',
     'video_compress',
+    'video_matting',
+    'video_depth_capture',
+    'video_mask_composite',
     'video_structure_reference',
     'video_blockout',
 })
-_LEASE_TASK_TOOLS = frozenset({'transcription_task', 'compression_task', 'structure_reference_task', 'blockout_task'})
 
 
 def _requires_edit_lease(name: str, arguments: object) -> bool:
@@ -160,24 +163,22 @@ def _requires_edit_lease(name: str, arguments: object) -> bool:
         return True
     if name == 'motion_render':
         return isinstance(arguments, dict) and bool(arguments.get('publishItemId'))
-    if name in _LEASE_TASK_TOOLS:
-        return isinstance(arguments, dict) and arguments.get('action') in {'cancel', 'publish'}
+    if name in TASK_TOOLS and isinstance(arguments, dict):
+        action = TASK_ACTION.validate_python(arguments.get('action'))
+        return action in {'cancel', 'publish'}
     return False
 
 
-def _read_only(name, arguments) -> bool:
-    """Whether this call may skip the execution lock.
+def _query_type(name, arguments) -> str | None:
+    kind = arguments.get('type') if name == 'query' and isinstance(arguments, dict) else None
+    return kind if isinstance(kind, str) else None
 
-    Arguments are validated inside the call itself, so an argument shape that
-    is not a mapping or whose type is not a string is simply not read-only.
-    Raising here would leave the tool result contract.
-    """
-    if name in {'motion_skills', 'motion_skill_read', 'motion_scene'} and isinstance(arguments, dict):
-        return True
-    if name != 'query' or not isinstance(arguments, dict):
-        return False
-    kind = arguments.get('type')
-    return isinstance(kind, str) and kind in READ_ONLY_QUERIES
+
+def _read_only(name, arguments) -> bool:
+    return (
+        name in {'motion_skills', 'motion_skill_read', 'motion_scene'} and isinstance(arguments, dict)
+        or _query_type(name, arguments) in READ_ONLY_QUERIES
+    )
 
 
 class ToolGateway:
@@ -205,10 +206,18 @@ class ToolGateway:
                     return _command_conflict(call_id)
                 task = previous[1]
             else:
-                task = asyncio.create_task(self.execute(call_id, name, deepcopy(arguments)))
+                task = asyncio.create_task(self._execute_call(call_id, identity, name, deepcopy(arguments)))
                 self.calls[call_id] = (identity, task)
         # Transport cancellation must not discard an accepted write or its receipt.
         return await asyncio.shield(task)
+
+    async def _execute_call(self, call_id: str, identity: str, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
+        outcome = await self.execute(call_id, name, arguments)
+        if outcome.release_id:
+            async with self.lock:
+                if self.calls.get(call_id) == (identity, asyncio.current_task()):
+                    del self.calls[call_id]
+        return outcome
 
     async def execute(self, call_id: str, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
         async with (nullcontext() if _read_only(name, arguments) else self.execution_lock):
@@ -217,16 +226,31 @@ class ToolGateway:
                     raise ProjectError('本轮工具入口已关闭。', 409)
                 if not call_id or len(call_id) > 512 or name not in self.names:
                     raise ProjectError('工具调用标识或名称无效。')
-                arguments = TypeAdapter(dict[str, JsonValue]).validate_python(arguments, strict=True)
+                try:
+                    arguments = TypeAdapter(dict[str, JsonValue]).validate_python(arguments, strict=True)
+                except ValidationError as failure:
+                    failure._invalid_tool_input = True
+                    raise
                 schema = next(item['function']['parameters'] for item in tools() if item['function']['name'] == name)
                 if 'properties' in schema and (set(arguments) - set(schema['properties']) or set(schema.get('required', [])) - set(arguments)):
-                    raise ProjectError('工具参数缺失或包含未定义字段。')
+                    err = ProjectError('工具参数缺失或包含未定义字段。')
+                    err._invalid_tool_input = True
+                    raise err
                 validated_query = parse_query(self.run.project_id, self.run.turn_id, call_id, arguments) if name == 'query' else None
                 forwarded = (
                     validated_query.model_dump(mode='json', exclude={'projectId', 'queryId'})
                     if validated_query is not None else arguments
                 )
-                if _requires_edit_lease(name, arguments):
+                try:
+                    reference_ids = (
+                        REFERENCE_IDS.validate_python(arguments['referenceIds'])
+                        if name == 'read_project' and 'referenceIds' in arguments else None
+                    )
+                    requires_edit_lease = _requires_edit_lease(name, arguments)
+                except ValidationError as failure:
+                    failure._invalid_tool_input = True
+                    raise
+                if requires_edit_lease:
                     renewed = await asyncio.to_thread(
                         self.business.projects.renew_agent_turn_lease,
                         self.run.project_id,
@@ -254,13 +278,12 @@ class ToolGateway:
                 if name == 'read_project':
                     value['modelSelections'] = dict(self.model_selections)
                     references = self.run.turn_references
-                    if 'referenceIds' in arguments:
-                        ids = REFERENCE_IDS.validate_python(arguments['referenceIds'])
+                    if reference_ids is not None:
                         known = {ref.id: ref for ref in (*self.run.earlier_references, *references)}
-                        unknown = next((identity for identity in ids if identity not in known), None)
+                        unknown = next((identity for identity in reference_ids if identity not in known), None)
                         if unknown is not None:
                             raise ProjectError(f'聊天引用 {unknown} 不属于当前对话。', 409, code='reference_invalid')
-                        references = tuple(known[identity] for identity in dict.fromkeys(ids))
+                        references = tuple(known[identity] for identity in dict.fromkeys(reference_ids))
                     if references:
                         value['turnReferences'] = [ref.observation() for ref in references]
                 error = None
@@ -282,18 +305,20 @@ class ToolGateway:
                     if issue['type'] in CONTRACT_MESSAGES:
                         codes.append(issue['type'])
                 error = '; '.join(messages)
-                return ToolResult(value={'error': error, **({'code': codes[0]} if codes else {})}, error=error)
+                return ToolResult(value={'error': error, **({'code': codes[0]} if codes else {})}, error=error,
+                    release_id=bool(getattr(failure, '_invalid_tool_input', False)))
             except (ProjectError, ValueError, KeyError, OSError, UnicodeError) as failure:
                 details = {'error': str(failure)}
                 if isinstance(failure, ProjectError):
                     details['code'] = failure.code
-                return ToolResult(value=details, error=str(failure))
+                return ToolResult(value=details, error=str(failure),
+                    release_id=bool(getattr(failure, '_invalid_tool_input', False)))
 
     async def close(self) -> None:
         self.closed = True
         for identity, task in self.calls.values():
             name, arguments = json.loads(identity)
-            if name == 'query' and isinstance(arguments, dict) and arguments.get('type') in WAITING_QUERIES:
+            if _query_type(name, arguments) in WAITING_QUERIES:
                 task.cancel()
         await asyncio.gather(*(task for _, task in self.calls.values()), return_exceptions=True)
         if self.motion_inspect_session is not None:

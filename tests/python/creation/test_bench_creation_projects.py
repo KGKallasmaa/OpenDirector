@@ -2,14 +2,18 @@
 
 The nightly storage lane aborted before measuring anything because preparing a
 fixture at the configured 600-commit / 200-node scale took longer than
-``LocalProjects.LEASE_SECONDS`` (#260). These tests shrink the lease so the same
-ratio is exercised without waiting a minute.
+``LocalProjects.LEASE_SECONDS`` (#260).
 """
 
-import pytest
 import importlib.util
+import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
+import pytest
+
+from opendirector.infrastructure import creation_projects, local_projects
 from opendirector.infrastructure.local_projects import LocalProjects
 
 
@@ -63,10 +67,24 @@ def test_keep_alive_renews_immediately_then_on_the_half_lease(monkeypatch):
 
 
 def test_cold_open_fixture_outlives_the_edit_lease(tmp_path, monkeypatch):
-    # Preparation here lasts several times the lease, so without renewal the write
-    # loop would fail with an expired session before any operation is measured.
-    monkeypatch.setattr(LocalProjects, 'LEASE_SECONDS', 0.5)
+    elapsed = 0.0
+    clock = Mock(wraps=time)
+    clock.time.side_effect = lambda: elapsed
+    monkeypatch.setattr(creation_projects, "time", clock)
+    monkeypatch.setattr(local_projects, "time", clock)
+    monkeypatch.setattr(bench, "time", SimpleNamespace(monotonic=clock.time, perf_counter=time.perf_counter))
+
+    execute = bench.CreationProjects.execute
+
+    def timed_write(*args, **kwargs):
+        nonlocal elapsed
+        receipt = execute(*args, **kwargs)
+        elapsed += LocalProjects.LEASE_SECONDS / 8
+        return receipt
+
+    monkeypatch.setattr(bench.CreationProjects, "execute", timed_write)
     result = bench.scenario_cold_open(tmp_path, commits=40, nodes=5, projects_count=0)
+    assert elapsed >= 5 * LocalProjects.LEASE_SECONDS
     assert result['commits'] == 40
     assert isinstance(result['snapshot'], float)
     assert isinstance(result['open'], float)

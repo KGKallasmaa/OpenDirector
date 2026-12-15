@@ -774,7 +774,7 @@
           "prompt": {
             "anyOf": [
               {
-                "maxLength": 20000,
+                "maxLength": 52000,
                 "type": "string"
               },
               {
@@ -4820,6 +4820,15 @@
               "bigmodel_video_frames",
               "bigmodel_video_prompt",
               "bigmodel_video_cancel",
+              "runninghub_model",
+              "runninghub_prompt",
+              "runninghub_aspect",
+              "runninghub_output",
+              "runninghub_frames",
+              "runninghub_cancel",
+              "runninghub_draft",
+              "runninghub_expired",
+              "runninghub_account",
               "kling_model",
               "kling_mode",
               "kling_image",
@@ -7069,6 +7078,20 @@
             "title": "Originitemid",
             "x-version-object-type": "canvas_item"
           },
+          "sourceDraftJobId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Finalize a successful RunningHub 480P job of this spec within 14 days. Uses the original inputs and returns a 1080P candidate.",
+            "title": "Sourcedraftjobid"
+          },
           "previousJobId": {
             "anyOf": [
               {
@@ -9284,6 +9307,20 @@
         "additionalProperties": false,
         "description": "Only creative inputs; layout, selection and credentials are excluded.",
         "properties": {
+          "sourceDraftJobId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Original RunningHub draft job used to produce this final video.",
+            "title": "Sourcedraftjobid"
+          },
           "spec": {
             "description": "Generation configuration for this operation.",
             "discriminator": {
@@ -9459,7 +9496,7 @@
           "externalTaskId": {
             "anyOf": [
               {
-                "maxLength": 200,
+                "maxLength": 256,
                 "minLength": 1,
                 "type": "string"
               },
@@ -9470,6 +9507,20 @@
             "default": null,
             "description": "Provider task ID for polling or recovery.",
             "title": "Externaltaskid"
+          },
+          "runningHubSucceededAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "First observed remote success, independent of media download and adoption.",
+            "title": "Runninghubsucceededat"
           },
           "providerRequestId": {
             "anyOf": [
@@ -10839,6 +10890,7 @@
               "bigmodel_video",
               "happywan_video",
               "kling_video",
+              "runninghub",
               "minimax_video_v2",
               "vllm_omni",
               "vllm_omni_segmentation",
@@ -11036,6 +11088,7 @@
               "bigmodel_video",
               "happywan_video",
               "kling_video",
+              "runninghub",
               "minimax_video_v2",
               "vllm_omni",
               "vllm_omni_segmentation",
@@ -11220,6 +11273,7 @@
               "bigmodel_video",
               "happywan_video",
               "kling_video",
+              "runninghub",
               "minimax_video_v2",
               "vllm_omni",
               "vllm_omni_segmentation",
@@ -11386,6 +11440,7 @@
               "bigmodel_video",
               "happywan_video",
               "kling_video",
+              "runninghub",
               "minimax_video_v2",
               "vllm_omni",
               "vllm_omni_segmentation",
@@ -16269,7 +16324,7 @@
           },
           "prompt": {
             "description": "Generation prompt text.",
-            "maxLength": 20000,
+            "maxLength": 52000,
             "title": "Prompt",
             "type": "string"
           },
@@ -16280,13 +16335,13 @@
                   "discriminator": {
                     "mapping": {
                       "reference": "#/$defs/PromptReference",
-                      "text": "#/$defs/PromptText"
+                      "text": "#/$defs/VideoPromptText"
                     },
                     "propertyName": "type"
                   },
                   "oneOf": [
                     {
-                      "$ref": "#/$defs/PromptText"
+                      "$ref": "#/$defs/VideoPromptText"
                     },
                     {
                       "$ref": "#/$defs/PromptReference"
@@ -19766,7 +19821,7 @@
           "prompt": {
             "default": "",
             "description": "Generation prompt text.",
-            "maxLength": 20000,
+            "maxLength": 52000,
             "title": "Prompt",
             "type": "string"
           },
@@ -19777,13 +19832,13 @@
                   "discriminator": {
                     "mapping": {
                       "reference": "#/$defs/PromptReference",
-                      "text": "#/$defs/PromptText"
+                      "text": "#/$defs/VideoPromptText"
                     },
                     "propertyName": "type"
                   },
                   "oneOf": [
                     {
-                      "$ref": "#/$defs/PromptText"
+                      "$ref": "#/$defs/VideoPromptText"
                     },
                     {
                       "$ref": "#/$defs/PromptReference"
@@ -19797,7 +19852,7 @@
               }
             ],
             "default": null,
-            "description": "Structured prompt text and reference tokens.",
+            "description": "Structured video prompt and references.",
             "title": "Promptcontent"
           },
           "currentResultId": {
@@ -20019,6 +20074,29 @@
           }
         },
         "title": "VideoParameters",
+        "type": "object"
+      },
+      "VideoPromptText": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "text",
+            "description": "Operation or variant discriminator.",
+            "title": "Type",
+            "type": "string"
+          },
+          "text": {
+            "description": "Video prompt text.",
+            "maxLength": 52000,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "text"
+        ],
+        "title": "VideoPromptText",
         "type": "object"
       },
       "VideoReferenceUrl": {
@@ -20282,6 +20360,12 @@
             "minLength": 1,
             "title": "Connectionid",
             "type": "string"
+          },
+          "autoRecordingId": {
+            "default": false,
+            "description": "Allows an editable local recording ID when consent is omitted.",
+            "title": "Autorecordingid",
+            "type": "boolean"
           },
           "requiresTranscript": {
             "description": "Registered voice must have a reference transcript.",
@@ -21875,7 +21959,7 @@
           "prompt": {
             "anyOf": [
               {
-                "maxLength": 20000,
+                "maxLength": 52000,
                 "type": "string"
               },
               {
@@ -26039,6 +26123,15 @@
               "bigmodel_video_frames",
               "bigmodel_video_prompt",
               "bigmodel_video_cancel",
+              "runninghub_model",
+              "runninghub_prompt",
+              "runninghub_aspect",
+              "runninghub_output",
+              "runninghub_frames",
+              "runninghub_cancel",
+              "runninghub_draft",
+              "runninghub_expired",
+              "runninghub_account",
               "kling_model",
               "kling_mode",
               "kling_image",
@@ -28353,6 +28446,20 @@
             "title": "Originitemid",
             "x-version-object-type": "canvas_item"
           },
+          "sourceDraftJobId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Finalize a successful RunningHub 480P job of this spec within 14 days. Uses the original inputs and returns a 1080P candidate.",
+            "title": "Sourcedraftjobid"
+          },
           "previousJobId": {
             "anyOf": [
               {
@@ -30662,6 +30769,20 @@
         "additionalProperties": false,
         "description": "Only creative inputs; layout, selection and credentials are excluded.",
         "properties": {
+          "sourceDraftJobId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Original RunningHub draft job used to produce this final video.",
+            "title": "Sourcedraftjobid"
+          },
           "spec": {
             "description": "Generation configuration for this operation.",
             "discriminator": {
@@ -30838,7 +30959,7 @@
           "externalTaskId": {
             "anyOf": [
               {
-                "maxLength": 200,
+                "maxLength": 256,
                 "minLength": 1,
                 "type": "string"
               },
@@ -30849,6 +30970,20 @@
             "default": null,
             "description": "Provider task ID for polling or recovery.",
             "title": "Externaltaskid"
+          },
+          "runningHubSucceededAt": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "First observed remote success, independent of media download and adoption.",
+            "title": "Runninghubsucceededat"
           },
           "providerRequestId": {
             "anyOf": [
@@ -32282,6 +32417,7 @@
               "bigmodel_video",
               "happywan_video",
               "kling_video",
+              "runninghub",
               "minimax_video_v2",
               "vllm_omni",
               "vllm_omni_segmentation",
@@ -32470,6 +32606,7 @@
               "bigmodel_video",
               "happywan_video",
               "kling_video",
+              "runninghub",
               "minimax_video_v2",
               "vllm_omni",
               "vllm_omni_segmentation",
@@ -32660,6 +32797,7 @@
               "bigmodel_video",
               "happywan_video",
               "kling_video",
+              "runninghub",
               "minimax_video_v2",
               "vllm_omni",
               "vllm_omni_segmentation",
@@ -32830,6 +32968,7 @@
               "bigmodel_video",
               "happywan_video",
               "kling_video",
+              "runninghub",
               "minimax_video_v2",
               "vllm_omni",
               "vllm_omni_segmentation",
@@ -37854,7 +37993,7 @@
           },
           "prompt": {
             "description": "Generation prompt text.",
-            "maxLength": 20000,
+            "maxLength": 52000,
             "title": "Prompt",
             "type": "string"
           },
@@ -37865,13 +38004,13 @@
                   "discriminator": {
                     "mapping": {
                       "reference": "#/$defs/PromptReference",
-                      "text": "#/$defs/PromptText"
+                      "text": "#/$defs/VideoPromptText"
                     },
                     "propertyName": "type"
                   },
                   "oneOf": [
                     {
-                      "$ref": "#/$defs/PromptText"
+                      "$ref": "#/$defs/VideoPromptText"
                     },
                     {
                       "$ref": "#/$defs/PromptReference"
@@ -41509,7 +41648,7 @@
           "prompt": {
             "default": "",
             "description": "Generation prompt text.",
-            "maxLength": 20000,
+            "maxLength": 52000,
             "title": "Prompt",
             "type": "string"
           },
@@ -41520,13 +41659,13 @@
                   "discriminator": {
                     "mapping": {
                       "reference": "#/$defs/PromptReference",
-                      "text": "#/$defs/PromptText"
+                      "text": "#/$defs/VideoPromptText"
                     },
                     "propertyName": "type"
                   },
                   "oneOf": [
                     {
-                      "$ref": "#/$defs/PromptText"
+                      "$ref": "#/$defs/VideoPromptText"
                     },
                     {
                       "$ref": "#/$defs/PromptReference"
@@ -41540,7 +41679,7 @@
               }
             ],
             "default": null,
-            "description": "Structured prompt text and reference tokens.",
+            "description": "Structured video prompt and references.",
             "title": "Promptcontent"
           },
           "currentResultId": {
@@ -41776,6 +41915,29 @@
           "resolution"
         ],
         "title": "VideoParameters",
+        "type": "object"
+      },
+      "VideoPromptText": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "text",
+            "description": "Operation or variant discriminator.",
+            "title": "Type",
+            "type": "string"
+          },
+          "text": {
+            "description": "Video prompt text.",
+            "maxLength": 52000,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "text"
+        ],
+        "title": "VideoPromptText",
         "type": "object"
       },
       "VideoReferenceUrl": {
@@ -42051,6 +42213,12 @@
             "minLength": 1,
             "title": "Connectionid",
             "type": "string"
+          },
+          "autoRecordingId": {
+            "default": false,
+            "description": "Allows an editable local recording ID when consent is omitted.",
+            "title": "Autorecordingid",
+            "type": "boolean"
           },
           "requiresTranscript": {
             "description": "Registered voice must have a reference transcript.",

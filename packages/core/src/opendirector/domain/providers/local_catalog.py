@@ -25,6 +25,8 @@ class Recipe:
     experimental: bool = False
     reference_audio: bool = False
     acceleration: str | None = None
+    adapter_bytes: int = 0
+    memory_profile: str | None = None
 
 
 def model_library(recipes: Iterable[Recipe]) -> list[dict[str, object]]:
@@ -47,6 +49,8 @@ def model_library(recipes: Iterable[Recipe]) -> list[dict[str, object]]:
             'downloadBytes': recipe.download_bytes, 'dependencies': list(recipe.dependencies),
             'license': recipe.license, 'experimental': recipe.experimental,
             'referenceAudio': recipe.reference_audio,
+            **({'memoryProfile': recipe.memory_profile} if recipe.memory_profile else {}),
+            **({'adapterBytes': recipe.adapter_bytes} if recipe.adapter_bytes else {}),
             **({'acceleration': recipe.acceleration} if recipe.acceleration else {}),
         })
     return list(models.values())

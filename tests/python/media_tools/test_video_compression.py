@@ -7,6 +7,8 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from opendirector.agent.context import RunContext
+from opendirector.agent.gateway import ToolGateway
 from opendirector.agent.tools import AgentTools
 from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
 from opendirector.application.media_tools.tool_tasks import ToolTasks
@@ -68,21 +70,32 @@ def test_compression_rejects_bad_preset_before_acceptance_and_does_not_upscale(p
 
     async def go():
         service = ToolTasks(store.local, configs, assets, projects=store)
+        business = AgentTools(store, SimpleNamespace(tool_tasks=service), configs)
+        gateway = ToolGateway(business, RunContext(runtime='codex', project_id=UUID(pid), turn_id=uuid4(),
+            session=session, directory=store.local.repository, config=None, messages=[], selected_skills=[]))
         try:
             with pytest.raises(ProjectError) as error:
                 await service.submit(pid, dict(id=str(uuid4()), tool='video-compress',
                     sourceAssetIds=[source], parameters={'preset': 'invalid'}), session)
             assert error.value.code == 'video_compression_preset'
             assert service.list(pid) == []
-            task = await service.submit(pid, dict(id=str(uuid4()), tool='video-compress',
-                sourceAssetIds=[source], parameters={'preset': 'small'}), session)
+            args = {'taskId': str(uuid4()), 'sourceAssetId': source, 'preset': 'small'}
+            rejected = await gateway.call('compress', 'video_compress', {**args, 'preset': 'invalid'})
+            assert rejected.value['code'] == 'video_compression_preset' and rejected.release_id
+            assert service.list(pid) == []
+            accepted = await gateway.call('compress', 'video_compress', args)
+            assert accepted.error is None and accepted.value['status'] in {'queued', 'running'}
+            assert (await gateway.call('compress', 'video_compress', args)).value == accepted.value
+            assert (await gateway.call('compress', 'video_compress', {**args, 'preset': 'preview'})).value['code'] == 'command_conflict'
+            assert [task['id'] for task in service.list(pid)] == [args['taskId']]
             await asyncio.gather(*service.jobs.values())
-            done = service.get(pid, task['id'])
+            done = service.get(pid, args['taskId'])
             assert done['status'] == 'succeeded', done
             with media.Workspace() as work:
                 info = media.video_info(work.write('out.mp4', assets.read_bytes(pid, done['outputs'][0]['id'])))
             assert (info['width'], info['height']) == (64, 36) and not info['hasAudio']
             assert next(t for t in service.catalog()['tools'] if t['id'] == 'video-compress')['available']
         finally:
+            await gateway.close()
             await service.close()
     asyncio.run(go())

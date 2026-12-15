@@ -123,12 +123,36 @@ jobs:
           if ((Get-FileHash "$env:RUNNER_TEMP/baseline.exe" -Algorithm SHA256).Hash -ne '4b3a7a7c41a4064a8738536da6a304371c1fdc567c599ccb768bebd49ccdb9fb') {
             throw 'Unexpected baseline FFmpeg digest'
           }
+      - name: Restore desktop dependencies
+        id: desktop-npm
+        if: inputs.release-tag == ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: apps/desktop/node_modules
+          key: desktop-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.nvmrc', 'apps/desktop/package.json', 'apps/desktop/package-lock.json', '.npmrc', 'apps/desktop/.npmrc') }}
+      - name: Install desktop dependencies
+        if: inputs.release-tag == ''
+        shell: bash
+        env:
+          CACHE_HIT: ${{ steps.desktop-npm.outputs.cache-hit }}
+        run: |
+          if [[ "$CACHE_HIT" != true ]] || ! npm ls --prefix apps/desktop --all --silent > /dev/null; then
+            npm ci --prefix apps/desktop
+          fi
+      - name: Save desktop dependencies
+        if: inputs.release-tag == '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.desktop-npm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: apps/desktop/node_modules
+          key: ${{ steps.desktop-npm.outputs.cache-primary-key }}
       - name: Build Windows installer
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
-          npm ci --prefix apps/desktop
-          if ($LASTEXITCODE -ne 0) { throw 'Desktop dependency installation failed' }
+          if ($env:RELEASE_TAG) {
+            npm ci --prefix apps/desktop
+            if ($LASTEXITCODE -ne 0) { throw 'Desktop dependency installation failed' }
+          }
           npm run prepare:runtime --prefix apps/desktop
           if ($LASTEXITCODE -ne 0) { throw 'Runtime preparation failed' }
           npm run pack:windows --prefix apps/desktop

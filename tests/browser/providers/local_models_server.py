@@ -19,6 +19,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--port', type=int, default=8042)
 args = parser.parse_args()
 root = Path(tempfile.mkdtemp(prefix='opendirector-local-models-'))
+os.environ['LOCALAPPDATA'] = str(root)
 os.environ['OPENDIRECTOR_LOCAL_H3_ROOT'] = str(root / 'h3')
 backend = FakeBackend(root)
 backend.cache = root / 'hub'
@@ -68,11 +69,13 @@ async def extra() -> dict[str, bool]:
 
 
 @app.post('/api/local-model-test/windows')
-async def windows() -> dict[str, str]:
+async def windows(low: bool = False) -> dict[str, str]:
     app.state.local_engines.engines = original_engines
     app.state.local_models.device.update(platform='Windows', arch='AMD64', supported=False)
     local_hardware.host = lambda: local_hardware.Host(system='Windows', arch='AMD64', memory_bytes=64 << 30)
     card = local_hardware.NvidiaGpu(uuid='GPU-A', name='NVIDIA RTX 4090', vram_mb=24576, driver='590.2')
+    if low:
+        card = local_hardware.NvidiaGpu(uuid='GPU-B', name='NVIDIA RTX 3060 Laptop GPU', vram_mb=6144, driver='590.2')
     local_hardware.nvidia_gpus = lambda: (card,)
     return {'platform': 'Windows'}
 

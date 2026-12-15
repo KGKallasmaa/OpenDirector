@@ -4,7 +4,7 @@ import re
 from pydantic import ValidationError
 import pytest
 
-from opendirector.domain.creation.generation import AudioParameters, PromptText, TextParameters
+from opendirector.domain.creation.generation import AudioParameters, PromptText, TextParameters, VideoPromptText
 from opendirector.domain.rule_facts import (
     AGENT_IMAGE_BYTES, DEFAULT_VIDEO_BYTES, LYRICS_MAX_LENGTH, MUSIC_SECONDS_MAX,
     MUSIC_SECONDS_MIN, PROMPT_MAX_LENGTH, SERVICE_VOICE_PATTERN, STORED_VOICE_PATTERN,
@@ -44,6 +44,10 @@ def test_contract_fields_use_the_shared_limits():
     PromptText(type='text', text='x' * PROMPT_MAX_LENGTH)
     with pytest.raises(ValidationError):
         PromptText(type='text', text='x' * (PROMPT_MAX_LENGTH + 1))
+    limit = facts_payload()['videoPromptMaxLength']
+    VideoPromptText(type='text', text='x' * limit)
+    with pytest.raises(ValidationError):
+        VideoPromptText(type='text', text='x' * (limit + 1))
     assert TextParameters().maxTokens == TEXT_DEFAULT_MAX_TOKENS
     TextParameters(maxTokens=TEXT_MAX_TOKENS)
     with pytest.raises(ValidationError):
@@ -65,6 +69,8 @@ def test_menu_derivations_follow_published_rules_then_the_catalog():
         'magi2-media-prompt-optional': True,
         'magi2-text-prompt-required': False,
         'other-model-prompt-required': False,
+        'runninghub-frame-prompt-optional': True,
+        'runninghub-text-ratios': ['auto', '4:3'],
         'happywan-frame-prompt-optional': True,
         'happywan-edit-prompt-required': False,
         'image-ratios-drop-auto-and-duplicates': ['auto', '16:9', '1:1'],

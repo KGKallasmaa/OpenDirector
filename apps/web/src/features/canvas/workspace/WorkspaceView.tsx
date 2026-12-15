@@ -2618,6 +2618,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
               key={doc.id}
               jobs={jobs}
               authoritative={true}
+              readOnly={readOnly}
               onRestoreConfiguration={readOnly ? undefined : async (entry, referencePolicy) => {
                 try {
                   if (!(await persist(historyRef.current.present))) return;
@@ -2672,6 +2673,12 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                   ? async (job, action) => {
                       if (!job.taskId) return;
                       try {
+                        if (action === "finalize") {
+                          if (readOnly || !(await persist(historyRef.current.present))) return;
+                          const receipt = await creationClient(doc.id).finalizeDraft(job.taskId);
+                          if (receipt.status === "accepted") notify(t("canvas.workspace.toast.generationSubmitted"));
+                          return;
+                        }
                         if (job.tool) {
                           if (action === "cancel")
                             await cancelToolTask(doc.id, job.taskId);

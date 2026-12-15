@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import os
 import ctypes
 import platform
 import shutil
@@ -42,6 +43,13 @@ def host() -> Host:
         status.length = ctypes.sizeof(status)
         has_status = ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
         memory = status.total_phys if has_status else None
+    elif system == 'Linux':
+        try:
+            pages = os.sysconf('SC_PHYS_PAGES')
+            size = os.sysconf('SC_PAGE_SIZE')
+            memory = pages * size if pages > 0 and size > 0 else None
+        except (OSError, ValueError):
+            memory = None
     elif system == 'Darwin':
         try:
             memory = int(subprocess.check_output(
@@ -76,8 +84,12 @@ def nvidia_gpus() -> tuple[NvidiaGpu, ...] | None:
     return tuple(devices)
 
 
-def disk_free_bytes(path: Path) -> int:
+def existing_parent(path: Path) -> Path:
     path = path.resolve()
     while not path.exists() and path != path.parent:
         path = path.parent
-    return shutil.disk_usage(path).free
+    return path
+
+
+def disk_free_bytes(path: Path) -> int:
+    return shutil.disk_usage(existing_parent(path)).free

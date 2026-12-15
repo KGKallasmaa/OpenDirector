@@ -7,6 +7,7 @@ import type {
   CommandInput,
   CommandReceipt,
   GenerationSpec,
+  GenerationSubmitInput,
   Job,
   ObjectVersion,
   ProjectEvent,
@@ -396,10 +397,12 @@ export class CreationClient {
     commandId?: string,
     importedFrom?: "generated" | "edited",
   ) {
-    const intent =
-      type === "generation.submit"
-        ? `${type}:${(payload as { specId: string }).specId}`
-        : JSON.stringify({ type, payload });
+    const submission = type === "generation.submit" ? payload as GenerationSubmitInput : null;
+    const intent = submission
+      ? submission.sourceDraftJobId
+        ? `${type}:${submission.specId}:draft:${submission.sourceDraftJobId}`
+        : `${type}:${submission.specId}`
+      : JSON.stringify({ type, payload });
     // Archive provenance is delivered as a header, not a payload field: the
     // backend only accepts it on asset.import from a trusted entrypoint.
     const extra: Record<string, string> = importedFrom
@@ -917,6 +920,29 @@ export class CreationClient {
         .filter((item) => itemSpec(this.snapshot, item)?.id === specId)
         .map((item) => objectVersion("canvas_item", item)),
     ]);
+  }
+  async finalizeDraft(sourceDraftJobId: string) {
+    await this.refresh();
+    const source = this.snapshot.jobs.find((job) => job.id === sourceDraftJobId);
+    if (!source) throw new Error(tNow("canvas.workspace.error.originalTaskMissing"));
+    const spec = this.snapshot.generationSpecs.find((s) => s.id === source.inputSnapshot.spec.id);
+    if (!spec) throw new Error(tNow("errors.backend.noGenerationConfig"));
+    const owners = this.snapshot.canvasItems.filter((item) => itemSpec(this.snapshot, item)?.id === spec.id);
+    const origin = owners.find((item) => item.id === source.originItemId) ?? owners[0];
+    return this.command(
+      "generation.submit",
+      {
+        specId: spec.id,
+        expectedSpecRevision: spec.revision,
+        originItemId: origin?.id,
+        sourceDraftJobId,
+        adoptionPolicy: "candidate_only",
+      },
+      [
+        objectVersion("generation_spec", spec),
+        ...(origin ? [objectVersion("canvas_item", origin)] : []),
+      ],
+    );
   }
   async submit(
     itemId: string,

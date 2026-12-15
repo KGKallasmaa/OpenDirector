@@ -300,12 +300,16 @@ def test_blockout_records_a_resampled_timeline_when_the_frame_count_is_unchanged
     assert shown.count(11) == 2 and 12 not in shown
 
 
-@pytest.mark.parametrize(('rate', 'shown'), [('24', '24/1'), ('30000/1001', '30000/1001'), ('60', '60/1')])
-@pytest.mark.parametrize(('name', 'container'), [
-    ('clip.mkv', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p']),
-    ('clip.mp4', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-video_track_timescale', '1000']),
-    ('clip.webm', ['-c:v', 'libvpx', '-b:v', '200k']),
-], ids=['matroska', 'mp4-milliseconds', 'webm'])
+@pytest.mark.parametrize(('rate', 'shown', 'name', 'container'), [
+    pytest.param(rate, shown, name, container, id=f'{label}-{rate}-{shown}',
+                 marks=pytest.mark.ready if rate == ready_rate else pytest.mark.nightly)
+    for label, name, container, ready_rate in [
+        ('matroska', 'clip.mkv', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p'], '24'),
+        ('mp4-milliseconds', 'clip.mp4', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-video_track_timescale', '1000'], '30000/1001'),
+        ('webm', 'clip.webm', ['-c:v', 'libvpx', '-b:v', '200k'], '60'),
+    ]
+    for rate, shown in [('24', '24/1'), ('30000/1001', '30000/1001'), ('60', '60/1')]
+])
 def test_blockout_keeps_a_constant_rate_clip_with_millisecond_timestamps_frame_for_frame(project, tmp_path, rate, shown, name, container):
     store, project_id, session = project
     path = tmp_path / name
@@ -344,8 +348,12 @@ def test_a_regular_source_is_retimed_with_every_frame(tmp_path, rate):
     assert regular and processing.frame_count(out) == 124
 
 
-@pytest.mark.parametrize(('rate', 'jitter', 'phase'), [(30, 0.005, 0), (30, 0.012, 0), (30, 0.012, 1), (60, 0.005, 1)],
-                         ids=['30-5ms', '30-12ms', '30-12ms-first-frame-off', '60-5ms-first-frame-off'])
+@pytest.mark.parametrize(('rate', 'jitter', 'phase'), [
+    pytest.param(30, 0.005, 0, id='30-5ms', marks=pytest.mark.nightly),
+    pytest.param(30, 0.012, 0, id='30-12ms', marks=pytest.mark.ready),
+    pytest.param(30, 0.012, 1, id='30-12ms-first-frame-off', marks=pytest.mark.nightly),
+    pytest.param(60, 0.005, 1, id='60-5ms-first-frame-off', marks=pytest.mark.ready),
+])
 def test_blockout_keeps_every_frame_of_a_constant_rate_clip_with_jittered_timestamps(project, tmp_path, rate, jitter, phase):
     store, project_id, session = project
     path = tmp_path / 'jittered.mkv'
@@ -408,6 +416,7 @@ def test_blockout_refuses_tracks_that_do_not_cover_every_frame_of_the_clip(proje
     assert [path for path, _ in log] == ['/v1/videos/segmentations']
 
 
+@pytest.mark.ready
 def test_blockout_refuses_more_person_frames_than_it_holds_before_the_camera_call(project, monkeypatch):
     store, project_id, session = project
     monkeypatch.setattr('opendirector.application.media_tools.tool_video_recipes.BLOCKOUT_MAX_PEOPLE_FRAMES', FRAMES - 1)
@@ -660,6 +669,7 @@ def crowd_clip(frames, *, people=4, rate=24):
                           capture_output=True, check=True).stdout
 
 
+@pytest.mark.nightly
 def test_blockout_memory_is_bounded_by_the_person_frame_cap(project):
     store, project_id, session = project
     configs = configure_blockout(store)

@@ -211,6 +211,10 @@ try {
     }
     const description = await staticPage.locator('head meta[name="description"]').getAttribute("content");
     assert.match(description ?? "", locale.description);
+    assert.match(description, /Kling 4\.5 Preview/);
+    assert.equal(await staticPage.locator('meta[property="og:description"]').getAttribute("content"), description);
+    assert.ok((await staticPage.locator(".hero-cloud-models li").allTextContents()).includes("Kling 4.5 Preview"));
+    assert.equal(await staticPage.locator(".card").filter({ hasText: /MOSS-Image.*YuE2-3B/ }).count(), 1);
     descriptions.add(description);
     await assertPageMetadata(staticPage, locale.canonical);
     for (const target of ["download", ...sectionIds]) {

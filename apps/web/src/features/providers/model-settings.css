@@ -285,6 +285,11 @@
   font-size: var(--settings-caption-size);
   line-height: 1.65;
 }
+.cw-provider-key .cw-model-note a {
+  color: var(--cw-control-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .cw-model-picker {
   margin-top: 24px;
   border-top: 1px solid var(--settings-border);

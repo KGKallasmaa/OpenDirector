@@ -160,3 +160,10 @@ test("HappyWan controls round-trip through saved canvas settings", () => {
   assert.equal(isGenerationSettings(settings), true);
   assert.deepEqual(copyGenerationSettings(settings), settings);
 });
+
+test("extended video prompt limits do not change the default chat limit", () => {
+  const text = "x".repeat(52_000);
+  assert.equal(validContent([{ type: "text", text }]), false);
+  assert.equal(validContent([{ type: "text", text }], RULE_FACTS.videoPromptMaxLength), true);
+  assert.equal(validContent([{ type: "text", text: text + "x" }], RULE_FACTS.videoPromptMaxLength), false);
+});
