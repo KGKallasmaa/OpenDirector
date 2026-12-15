@@ -232,6 +232,7 @@ ENGLISH_BY_CODE = {
     "video_compat_missing_asset": "This video node has no video asset to convert.",
     "video_compat_task_missing": "This video conversion task does not exist.",
     "video_compat_unsupported_video_codec": "This video codec cannot be remuxed into MP4 without re-encoding. Convert it to H.264 or HEVC first.",
+    "video_compat_interrupted": "Video conversion was interrupted. Try again.",
     "video_compat_timeout": "Video conversion timed out. Retry later or convert the file locally before importing.",
     "video_compat_failed": "Could not convert the video into a browser-compatible version. Check the source file format and integrity.",
     "asset_text_api_unavailable": "canvas text show requires a running API to read the complete Markdown source. Start the API and check OPENDIRECTOR_API_URL.",

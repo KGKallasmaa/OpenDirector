@@ -1,3 +1,4 @@
+import multiprocessing
 import shutil
 import subprocess
 import time
@@ -10,6 +11,7 @@ from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.application.creation.creation_canvas import CreationCanvas
 from opendirector.application.creation.creation_history import CreationHistory
 from opendirector.domain.creation.commands import parse_command
+from opendirector.infrastructure import recycle
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector_api.main import create_app
@@ -182,3 +184,63 @@ def test_locked_video_node_rejects_conversion_and_localizes_error(project_env, t
         missing = client.get(f'/api/creation/projects/{project_id}/video-compatibility/{uuid4()}', headers=headers)
         assert missing.status_code == 404
         assert 'does not exist' in missing.json()['detail'].lower()
+
+
+def _hold_conversion(root, project_id, item_id, session, ready):
+    from opendirector.application.media_tools.creation_video_compatibility import CreationVideoCompatibility
+    from opendirector.wiring import configure_runtime
+
+    configure_runtime()
+    service = CreationVideoCompatibility(CreationProjects(LocalProjects(root)))
+
+    def convert(*args):
+        ready.set()
+        time.sleep(60)
+        raise RuntimeError
+
+    service._convert_and_adopt = convert
+    service.start(project_id, item_id, session=session)
+    time.sleep(60)
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='requires local FFmpeg')
+def test_only_live_conversion_blocks_trash_across_hosts(project_env, tmp_path, monkeypatch):
+    projects, pid, session = project_env
+    source = tmp_path / 'interrupted.mkv'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=size=64x48:rate=24',
+                    '-t', '1', '-c:v', 'mpeg4', str(source)], check=True)
+    _, item_id = _import_video_node(projects, pid, session, source)
+    monkeypatch.setattr(recycle, 'recyclable', lambda path: False)
+    monkeypatch.setattr(recycle, 'remove', lambda path, *, recoverable: shutil.rmtree(path))
+    project = f'/api/creation/projects/{pid}'
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session}
+    revision = projects.snapshot(pid).project.revision
+    trash = {'type': 'project.trash', 'commandId': str(uuid4()), 'projectId': str(pid), 'payload': {},
+             'expectedVersions': [{'objectType': 'project', 'id': str(pid), 'revision': revision}]}
+    context = multiprocessing.get_context('spawn')
+    ready = context.Event()
+    child = context.Process(target=_hold_conversion, args=(tmp_path, pid, item_id, session, ready))
+    child.start()
+    try:
+        assert ready.wait(20)
+        with TestClient(create_app(LocalProjects(tmp_path)), headers=headers) as client:
+            task = client.get(project + '/video-compatibility').json()[0]
+            assert task['status'] == 'running'
+            retry = client.post(f'{project}/items/{item_id}/video-compatibility')
+            assert retry.json()['id'] == task['id']
+            assert client.delete('/api/creation/sessions/' + session).status_code == 200
+            blocked = client.post(project + '/commands', json=trash)
+            assert blocked.status_code == 409 and blocked.json()['code'] == 'storage_busy'
+    finally:
+        child.terminate()
+        child.join(10)
+    assert not child.is_alive()
+
+    with TestClient(create_app(LocalProjects(tmp_path)), headers=headers) as client:
+        for language, message in [('zh-CN', '已中断'), ('en-US', 'interrupted')]:
+            result = client.get(project + '/video-compatibility/' + task['id'], headers={'Accept-Language': language})
+            assert result.json()['status'] == 'failed'
+            assert result.json()['errorCode'] == 'video_compat_interrupted'
+            assert message in result.json()['error']
+        assert client.post(project + '/commands', json=trash).status_code == 200
+        assert client.get(project).status_code == 404

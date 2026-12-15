@@ -522,7 +522,7 @@ class LegacyMigration:
         targets = _entries(self.root)
         if any(target.id == entry.id for target in targets):
             raise MigrationProblem('diverged')
-        taken = {target.name.casefold() for target in targets}
+        taken = {target.name.casefold() for target in targets} | projects._pending_project_names()
         name = entry.name
         if name.casefold() in taken:
             index = 1

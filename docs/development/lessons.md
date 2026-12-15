@@ -6,6 +6,11 @@ When implementing or reviewing a change, trace the affected behavior from its en
 
 When work exposes a consequential risk or a recurring problem, add a lesson or update an existing one with the trigger, failure, suggested check, and a verifiable issue, PR, or commit. Add evidence when a problem recurs. Move requirements proven durable in practice into the validation guide, and revise or remove outdated lessons. Do not count distinct defects as repetitions of the same problem, or add a lesson for every routine fix.
 
+## Recovery can overlap catalog operations
+
+- [PR #898](https://github.com/ThinkFlowLab/OpenDirector/pull/898) reproduced duplicate names when a reader owned the rename journal but was still waiting for catalog access. Pause the reader there and race both create and rename with a case variant. Check the recovered receipt and catalog after reopening.
+- In the same PR, a conversion worker exited with a running task on disk. Check deletion from a second host before and after worker exit, with the editor lease released. Verify a live task still blocks deletion and an interrupted one is reported in both languages.
+
 ## Check script line endings after a fresh checkout
 
 - **Trigger / 触发：** Adding a script whose Git checkout rules specify CRLF while static checks enforce LF. / 新增脚本的 Git 检出规则指定 CRLF，静态检查要求 LF。

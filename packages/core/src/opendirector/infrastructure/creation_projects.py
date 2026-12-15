@@ -165,6 +165,17 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
     def register_activity_checker(self, checker: Callable[[UUID], bool]) -> None:
         self._activity_checkers.append(checker)
 
+    @staticmethod
+    def conversion_owner(path):
+        return FileLock(child(path.parent, f'{path.stem}.lock'), timeout=0, thread_local=False)
+
+    def conversion_is_live(self, path):
+        try:
+            with self.conversion_owner(path):
+                return False
+        except Timeout:
+            return True
+
     def _closed(self, db, project_id, snapshot, verb):
         pid = UUID(str(project_id))
         if db.execute('SELECT 1 FROM sessions WHERE project_id=? AND expires>?', (str(project_id), time.time())).fetchone():
@@ -177,10 +188,12 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             raise ProjectError(f'工程仍有工具任务，请等待或取消任务后再{verb}。', 409)
         pipelines = directory(child(self.state_dir, 'pipeline-executions'))
         conversions = directory(child(directory(child(self.state_dir, 'video-conversions')), str(pid)))
-        for folder, pattern in ((pipelines, f'{pid}-*.json'), (conversions, '*.json')):
-            for entry in folder.glob(pattern):
-                if read_json(child(folder, entry.name)).get('status') in {'queued', 'running', 'pausing'}:
-                    raise ProjectError(f'工程仍有工具任务，请等待或取消任务后再{verb}。', 409, code='storage_busy')
+        for entry in pipelines.glob(f'{pid}-*.json'):
+            if read_json(child(pipelines, entry.name)).get('status') in {'queued', 'running', 'pausing'}:
+                raise ProjectError(f'工程仍有工具任务，请等待或取消任务后再{verb}。', 409, code='storage_busy')
+        for entry in conversions.glob('*.json'):
+            if read_json(child(conversions, entry.name)).get('status') in {'queued', 'running'} and self.conversion_is_live(entry):
+                raise ProjectError(f'工程仍有工具任务，请等待或取消任务后再{verb}。', 409, code='storage_busy')
         if any(check(pid) for check in self._activity_checkers):
             raise ProjectError(f'请先保存并关闭工程后再{verb}。', 409, code='storage_busy')
         for entry in self.state_dir.glob(f'creation-upload-{pid}-*.lock'):
@@ -357,19 +370,35 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         return command_dispatcher().execute(
             self, command, session=session, source=source, imported_from=imported_from)
 
-    @staticmethod
-    def _check_name_conflict(name, scan, *, exclude_project_id=None):
+    def _pending_project_names(self, exclude_project_id=None):
+        names = set()
+        for journal in directory(self.intents).glob('*.json'):
+            if journal.stem == str(exclude_project_id):
+                continue
+            try:
+                record = read_json(child(self.intents, journal.name))['record']
+                if record['command']['type'] in {'project.create', 'project.rename'} and record['receipt']['status'] == 'applied':
+                    names.add(project_name(record['snapshot']['project']['name']).casefold())
+            except FileNotFoundError:
+                continue
+            except (KeyError, ValueError, TypeError) as error:
+                raise ProjectError('工程提交需要恢复；请检查磁盘及工程文件后重试。', 409, code='storage_unavailable') from error
+        return names
+
+    def _check_name_conflict(self, name, scan, *, exclude_project_id=None):
         grouped, manifests, _, _, _, _, read_errors = scan
         if read_errors:
             raise read_errors[0]
+        taken = self._pending_project_names(exclude_project_id)
         for pid, paths in grouped.items():
             if pid == str(exclude_project_id):
                 continue
             existing = manifests.get(pid, {}).get('name')
             if not isinstance(existing, str):
                 existing = paths[0].name
-            if existing.casefold() == name.casefold():
-                raise ProjectError('该位置已有同名文件或文件夹，请使用其他名称。', 409)
+            taken.add(existing.casefold())
+        if name.casefold() in taken:
+            raise ProjectError('该位置已有同名文件或文件夹，请使用其他名称。', 409)
 
     def _create(self, command, source):
         name = project_name(command.payload.name)
@@ -395,7 +424,8 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             snapshot = ProjectSnapshot(project=Project(id=command.projectId, name=name, defaultNameIndex=command.payload.defaultNameIndex), eventCursor=1)
             changed = object_changes(None, snapshot, command)
             record = self._make_record(command, None, snapshot, changed, source)
-            receipt = self._publish(CommitIntent(fromName=None, toName=folder, beforeFingerprint=None, record=record))
+            intent = CommitIntent(fromName=None, toName=folder, beforeFingerprint=None, record=record)
+            receipt = self._publish(intent, validated_history=True)
             self.local.bump_project_fence(db, command.projectId, child(self.root, folder))
             return receipt
 

@@ -85,7 +85,13 @@ class CreationVideoCompatibility:
 
     def _read_task(self, path: Path) -> VideoConversionTask | None:
         try:
-            return VideoConversionTask.model_validate(gateway().read_json(path))
+            task = VideoConversionTask.model_validate(gateway().read_json(path))
+            if task.status in ACTIVE_STATUSES and not self.projects.conversion_is_live(path):
+                task = VideoConversionTask.model_validate(gateway().read_json(path))
+                if task.status in ACTIVE_STATUSES:
+                    return task.model_copy(update=dict(status='failed', errorCode='video_compat_interrupted',
+                                                       error='视频转换已中断，请重试。'))
+            return task
         except (OSError, ValueError, TypeError):
             return None
 
@@ -137,7 +143,7 @@ class CreationVideoCompatibility:
         if asset is None or asset.kind != 'video':
             raise ProjectError('当前视频节点没有可转换的视频素材。', 409, code='video_compat_missing_asset')
 
-        with self._lock:
+        with self.projects._tool_lock(project_id):
             for existing in self.list(project_id, item_id=item_id):
                 if existing.sourceAssetId == asset.id and existing.status in ACTIVE_STATUSES:
                     return existing
@@ -151,15 +157,20 @@ class CreationVideoCompatibility:
                 createdAt=now,
                 updatedAt=now,
             )
-            self._write_task(task)
-
-        worker = Thread(
-            target=self._run_task,
-            args=(task.id, project_id, item_id, asset.id),
-            name=f'video-compat-{task.id.hex[:8]}',
-            daemon=True,
-        )
-        worker.start()
+            owner = self.projects.conversion_owner(self._task_path(project_id, task.id))
+            owner.acquire()
+            try:
+                self._write_task(task)
+                worker = Thread(
+                    target=self._run_task,
+                    args=(task.id, project_id, item_id, asset.id, owner),
+                    name=f'video-compat-{task.id.hex[:8]}',
+                    daemon=True,
+                )
+                worker.start()
+            except BaseException:
+                owner.release()
+                raise
         return task
 
     def wait(self, project_id: UUID, task_id: UUID, *, timeout_seconds: float = 600.0, poll_interval: float = 0.25) -> VideoConversionTask:
@@ -180,7 +191,7 @@ class CreationVideoCompatibility:
             updated = current.model_copy(update={**changes, 'updatedAt': _now()})
             return self._write_task(updated)
 
-    def _run_task(self, task_id: UUID, project_id: UUID, item_id: UUID, source_asset_id: UUID) -> None:
+    def _run_task(self, task_id: UUID, project_id: UUID, item_id: UUID, source_asset_id: UUID, owner) -> None:
         try:
             with self._limit:
                 self._update_task(project_id, task_id, status='running')
@@ -194,6 +205,8 @@ class CreationVideoCompatibility:
             self._update_task(project_id, task_id, status='failed',
                               error='无法将视频转换为浏览器兼容版本，请检查原文件格式及完整性。',
                               errorCode='video_compat_failed')
+        finally:
+            owner.release()
 
     def _convert_and_adopt(self, task_id: UUID, project_id: UUID, item_id: UUID, source_asset_id: UUID) -> tuple[UUID, bool]:
         stream, source_asset = self.assets.open_media(project_id, source_asset_id)
