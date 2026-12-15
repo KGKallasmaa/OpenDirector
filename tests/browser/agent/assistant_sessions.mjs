@@ -796,6 +796,56 @@ try {
   assert.equal(content.status, 200);
   assert.equal(await content.text(), updatedScript);
 
+  await create.click();
+  await until(editorText, (text) => text === "", "Wait for the new composer");
+  await editor.fill("晨雾中的码头");
+  const harbor = await until(() => api(path), (chat) => chat.draft === "晨雾中的码头", "Save harbor prompt");
+  await create.click();
+  await until(editorText, (text) => text === "", "Wait for the new composer");
+  await api("/creation-test-assistant-gate", { open: false });
+  await editor.fill("雨夜的车站");
+  await send.click();
+  await panel.getByText("已收到创作要求。", { exact: true }).waitFor();
+  const station = await api(path);
+  assert.ok(station.activeTurnId);
+  const readChat = (chat) => api(path + "/conversations/" + chat.conversationId);
+  await history.click();
+  await picker.getByRole("button", { name: /晨雾中的码头/ }).click();
+  await panel.getByRole("button", { name: "切换到此会话" }).click();
+  await until(editorText, (text) => text === harbor.draft, "Restore harbor prompt");
+  await send.click();
+  await panel.getByText("已收到创作要求。", { exact: true }).waitFor();
+  await editor.fill("保留码头远景，下一镜切到渡船");
+  const runningHarbor = await until(() => readChat(harbor),
+    (chat) => chat.activeTurnId && chat.draft === "保留码头远景，下一镜切到渡船", "Save draft during reply");
+  assert.notEqual(runningHarbor.activeTurnId, station.activeTurnId);
+  await history.click();
+  await until(() => picker.getByText(/回复中/).count(), (count) => count === 2, "Both chats must be running");
+  await picker.getByRole("button", { name: /雨夜的车站/ }).click();
+  await panel.getByRole("button", { name: "切换到此会话" }).click();
+  await panel.getByRole("log").getByText("雨夜的车站", { exact: true }).waitFor();
+  await panel.getByRole("button", { name: "停止回复", exact: true }).click();
+  await panel.getByText("已停止回复", { exact: true }).waitFor();
+  assert.equal((await readChat(harbor)).activeTurnId, runningHarbor.activeTurnId);
+  await api("/creation-test-assistant-gate", { open: true });
+  const completedHarbor = await until(() => readChat(harbor),
+    (chat) => !chat.activeTurnId && chat.messages.at(-1)?.status === "complete", "Harbor finishes independently");
+  assert.equal(completedHarbor.messages.at(-1).text, "已收到创作要求。这是隔离测试回复。");
+  assert.equal(completedHarbor.draft, runningHarbor.draft);
+  await page.reload();
+  await page.getByText("已保存到本机", { exact: true }).waitFor();
+  await show();
+  await panel.getByText("已停止回复", { exact: true }).waitFor();
+  const stoppedStation = await api(path);
+  assert.equal(stoppedStation.conversationId, station.conversationId);
+  assert.equal(stoppedStation.messages.at(-1).status, "stopped");
+  assert.equal(stoppedStation.messages.at(-1).text, "已收到创作要求。");
+  await history.click();
+  await picker.getByRole("button", { name: /晨雾中的码头/ }).click();
+  await panel.getByText(completedHarbor.messages.at(-1).text, { exact: true }).waitFor();
+  await until(editorText, (text) => text === runningHarbor.draft, "Reopen completed reply and unsent draft");
+  assert.equal((await api(path)).conversationId, harbor.conversationId);
+
   assert.deepEqual(errors, []);
   console.log(
     "Assistant sessions: create, switch, rename, delete, reopen, drafts, attachments, model context, streaming guard, retry, undo isolation, narrow layout and screenplay review passed.",

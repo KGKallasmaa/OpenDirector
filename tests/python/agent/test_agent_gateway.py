@@ -1071,7 +1071,7 @@ async def test_close_drains_malformed_pending_query_and_closes_motion_inspector(
 
     inspector = Mock()
     gateway.motion_inspect_session = inspector
-    async with gateway.execution_lock:
+    async with gateway._rw_lock.write_lock():
         caller = asyncio.create_task(gateway.call('malformed', 'query', {'type': query_type}))
         await asyncio.sleep(0)
         assert not gateway.calls['malformed'][1].done()
@@ -1593,7 +1593,7 @@ async def test_cancelled_waiter_releases_call_id_after_validation_rejection(gate
     resource.write_text('tool input retry')
     gateway.roots = [tmp_path]
 
-    async with gateway.execution_lock:
+    async with gateway._rw_lock.write_lock():
         waiter = asyncio.create_task(gateway.call('read', 'read', {'path': 7}))
         await asyncio.sleep(0)
         _, task = gateway.calls['read']

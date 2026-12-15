@@ -2,6 +2,7 @@ import asyncio
 from opendirector.agent import conversations as disk_store
 from concurrent.futures import ThreadPoolExecutor
 import json
+from pathlib import Path
 import threading
 import time
 from uuid import UUID, uuid4, uuid5
@@ -788,7 +789,6 @@ def test_image_reference_reaches_runtime_with_media_metadata(assistant):
     assert '"width": 13' in prompt and '"height": 7' in prompt
     assert 'not visual observations' in prompt
     references = json.loads(prompt.split('Referenced project assets: ', 1)[1].split('\n', 1)[0])
-    from pathlib import Path
     assert Path(references[0]['path']).is_absolute()
     assert Path(references[0]['path']).read_bytes() == image.getvalue()
     conversation_id = client.get(path).json()['conversationId']
@@ -1151,7 +1151,6 @@ def test_cli_transport_wait_outcome_persists_identically_for_numeric_string_and_
     import asyncio
     import shutil
     import tempfile
-    from pathlib import Path
     from uuid import UUID
     from opendirector.agent.cli_transport import start_server
     from opendirector.agent.gateway import ToolGateway
@@ -1669,7 +1668,6 @@ def test_deleting_a_conversation_keeps_its_traces_and_project_assets(assistant, 
 
 def test_a_busy_harness_directory_is_reported_and_retried(assistant, tmp_path, monkeypatch):
     import shutil
-    from pathlib import Path
 
     client, path, _ = assistant
     cid = client.get(path).json()['conversationId']

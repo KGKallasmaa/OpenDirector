@@ -1277,7 +1277,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                 if chain.task:
                     await asyncio.wait([chain.task])
             except Exception:
-                logger.exception('Could not drain stopped Agent turn %s', turn_id)
+                logger.exception('Could not drain stopped Agent turn')
                 raise
             finally:
                 stopping.pop(gate, None)
