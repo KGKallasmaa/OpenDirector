@@ -228,6 +228,8 @@ Agents use the same validation through `voice_list`, `voice_create`, and `voice_
 
 Open **Generation history** at the top right to view task progress, results, and failure details.
 
+If the latest video attempt runs into a problem, the node keeps the previous video and shows the reason and next step, even after a reload. After a timeout the provider may still be generating the video. Choose **Check original task** to check progress. If the video is ready but the download failed, choose **Resume download** to retrieve the original result. Neither action submits a new generation request. If the submission status is unknown, check the provider console before trying again to avoid duplicate charges.
+
 - You can request cancellation of queued or running tasks.
 - For recoverable interrupted tasks, choose **Continue checking the original task**.
 - If the submission status is unknown, first check whether the server accepted the task before deciding to generate again. This avoids duplicate submissions.

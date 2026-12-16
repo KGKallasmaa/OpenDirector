@@ -573,7 +573,7 @@ export const errors = {
   "errors.history.interrupted": "服务任务已中断。",
   "errors.generationFailure.input": "生成服务拒绝了输入内容或参数。",
   "errors.generationFailure.reference": "生成服务拒绝了参考素材。",
-  "errors.generationFailure.authentication": "生成服务鉴权失败。",
+  "errors.generationFailure.authentication": "生成服务鉴权失败。请在设置中检查 API Key。",
   "errors.generationFailure.permission": "生成服务拒绝了访问请求。请检查 API Key 是否正确及有效、模型调用权限和服务安全策略。",
   "errors.generationFailure.quota": "模型账户余额或套餐额度不足。",
   "errors.generationFailure.rateLimit": "模型服务繁忙或请求受限，请稍后再试。批量提交时降低并发或调用频率，并逐步拉长重试间隔。",

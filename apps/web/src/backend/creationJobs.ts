@@ -5,7 +5,7 @@ import {
   GENERATION_LABELS,
   generationPhase,
 } from "../features/canvas/generationActivity.ts";
-import { generatedVideoLimitFailure, generationFailureMessage } from "../features/canvas/generationFailureText.ts";
+import { generatedVideoLimitFailure, generationFailureMessage, videoGenerationIssue } from "../features/canvas/generationFailureText.ts";
 import { getActiveLocale, tNow } from "../i18n/messages.ts";
 
 /** Activity is snapshot metadata: it must never wait for historical media. */
@@ -84,6 +84,7 @@ export function creationJobs(
       createdAt: job.createdAt ? Date.parse(job.createdAt) : undefined,
       durationKey: `generate:${spec.kind}:${job.inputSnapshot.model.modelConfigId}`,
       outputKind: spec.kind,
+      videoIssue: videoGenerationIssue(job),
       videoDuration: job.execution.kind === "video"
         ? {
             requestedSeconds: job.execution.durationSeconds ?? undefined,
