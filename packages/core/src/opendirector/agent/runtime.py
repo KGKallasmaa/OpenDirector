@@ -175,16 +175,18 @@ async def runtime_readiness(engine: str) -> str:
     try:
         if engine == 'codex':
             async with asyncio.timeout(5):
-                output = bytearray()
+                prefix, tail = bytearray(), bytearray()
                 while chunk := await process.stdout.read(4096):
-                    output.extend(chunk[:8192 - len(output)])
+                    prefix.extend(chunk[:8192 - len(prefix)])
+                    tail.extend(chunk)
+                    del tail[:-8192]
                 if await process.wait() == 0:
                     return 'ready'
-            detail = output.decode('utf-8', 'replace').strip()
-            code = codex_failures.classify(detail)
-            if code == 'agent_cli_configuration':
+            diagnostics = {part.decode('utf-8', 'replace').strip() for part in (prefix, tail)}
+            codes = {codex_failures.classify(detail) for detail in diagnostics}
+            if 'agent_cli_configuration' in codes:
                 return 'needs_configuration'
-            if code == 'agent_cli_login' or (not detail and process.returncode == 1):
+            if 'agent_cli_login' in codes or (not any(diagnostics) and process.returncode == 1):
                 return 'needs_login'
             return 'unknown'
         output, error = await asyncio.wait_for(process.communicate(), 30 if engine == 'workbuddy' else 5)

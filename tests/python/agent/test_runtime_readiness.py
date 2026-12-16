@@ -43,6 +43,10 @@ def test_login_readiness(tmp_path, monkeypatch, engine, output, exit_code, expec
     ('Not logged in', 'needs_login'),
     ('Error loading configuration: /home/user/.codex/config.toml:1:5: key with no value', 'needs_configuration'),
     ('WARNING: startup\nError loading config.toml:\ninvalid key', 'needs_configuration'),
+    pytest.param('startup\n' * 1200 + 'Error loading config.toml: invalid key', 'needs_configuration',
+                 id='config-after-verbose-startup'),
+    pytest.param('Error loading config.toml: invalid key\n' + 'details\n' * 1200, 'needs_configuration',
+                 id='config-before-verbose-details'),
     ('Cannot access credential store', 'unknown'),
     ('Unable to read status. Check config.toml or try logging in.', 'unknown'),
 ])
