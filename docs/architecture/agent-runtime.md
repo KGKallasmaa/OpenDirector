@@ -55,6 +55,10 @@ The server validates the canvas session when it accepts a turn and grants the tu
 
 新文件通过 `opendirector asset import` 登记，再根据需要调用 `opendirector canvas add-material` 展示。发布回执、素材登记和画布展示分别表达，不以创建节点代替文件交付。
 
+Agent 工具 `read` 通过 `asset:<UUID>` 读取当前项目已登记的 DOCX，返回正文段落 `text` 和跳过的顶层表格数 `skippedTables`。不读取图片、页眉或文本框。文件、内容类型清单和正文 XML 上限分别为 8 MiB、256 KiB 和 4 MiB。正文按 UTF-8 计算，超过 64 KiB 时返回错误，建议按场次拆分。普通文本素材仍返回字符串。
+
+The Agent `read` tool accepts `asset:<UUID>` for an existing DOCX in the current project. It returns body paragraphs as `text` and a count of omitted top-level tables as `skippedTables`. Images, headers and text boxes are excluded. Limits are 8 MiB for the file, 256 KiB for the content types manifest and 4 MiB for the main XML. UTF-8 text over 64 KiB fails with guidance to split the script by scene. Plain text assets still return a string.
+
 ## Skill 加载与媒体输入
 
 技能发现范围包括工程和工作空间的 `.opendirector/skills/`，以及内置的 `packages/agent/skills/`。桌面版读取 SKILL.md 的 YAML 元数据，按工程、工作空间、内置的优先级处理同名技能。其他安装方式调用内置 OpenCode 的原生加载器；执行阶段将发现的技能复制到本轮目录，向所选 harness 提供目录和显式选择信息，由其加载正文与资源。

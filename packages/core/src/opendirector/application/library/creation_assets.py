@@ -11,6 +11,7 @@ from threading import Lock
 from time import monotonic
 from uuid import UUID, uuid5
 
+from opendirector.application.library.docx import read_docx
 from opendirector.domain.creation.assets import Asset, AssetDownloadFile, AssetDownloadReceipt, AssetInputError, AssetProvenance
 from opendirector.domain.creation.project import ProjectSnapshot
 from opendirector.domain.creation.validation import ContractError
@@ -256,6 +257,15 @@ class CreationAssets:
             return self._asset(self.projects.snapshot(project_id), asset_id)
         except ContractError:
             raise ProjectError('素材不在当前工程中。', 404) from None
+
+    def read_text(self, project_id, asset_id):
+        stream, asset = self.open_media(project_id, asset_id)
+        with stream:
+            if asset.kind == 'file' and asset.name.lower().endswith('.docx'):
+                return read_docx(stream, asset.metadata.size)
+            if asset.kind != 'text' or asset.metadata.size > 65536:
+                raise ProjectError('只能读取不超过 64 KB 的文本素材。')
+            return stream.read().decode('utf-8-sig')
 
     def open_media(self, project_id, asset_id, *, snapshot=None, revision=None):
         """Pin and verify bytes against a checked, immutable snapshot.

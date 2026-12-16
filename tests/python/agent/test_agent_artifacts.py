@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from uuid import UUID, uuid4, uuid5
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -173,6 +174,74 @@ def test_agent_text_read_keeps_64_kib_budget_and_bom_decoding(publication):
     with pytest.raises(ProjectError, match='64 KB'):
         asyncio.run(business.execute(run.project_id, run.turn_id, run.session, str(uuid4()),
             'read', {'path': str(source)}, roots=[work], config=None))
+
+
+def docx(path, body, *, prefix=''):
+    with ZipFile(path, 'w', ZIP_DEFLATED) as package:
+        package.writestr('[Content_Types].xml',
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-'
+            'officedocument.wordprocessingml.document.main+xml"/></Types>')
+        package.writestr('word/document.xml', prefix +
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f'<w:body>{body}</w:body></w:document>')
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('body,expected', [
+    ('<w:p><w:r><w:t>第二场</w:t></w:r></w:p><w:p><w:r><w:t>老林推门。</w:t></w:r></w:p>'
+     '<w:p><w:r><w:t>爸，</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Wait!</w:t></w:r></w:p>',
+     {'text': '第二场\n老林推门。\n爸，Wait!', 'skippedTables': 0}),
+    ('<w:p><w:r><w:t>Intro</w:t><w:br/><w:t>At dawn</w:t></w:r></w:p>'
+     '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Omitted</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+     '<w:p><w:r><w:t>End</w:t></w:r></w:p>',
+     {'text': 'Intro\nAt dawn\nEnd', 'skippedTables': 1}),
+])
+async def test_read_docx_body(publication, body, expected):
+    business, run, work = publication
+    docx(work / 'script.DOCX', body)
+    asset = publish(publication, 'script.DOCX')['asset']
+    before = business.projects.snapshot(run.project_id)
+    gateway = ToolGateway(business, run)
+    result = await gateway.call('script', 'read', {'path': f"asset:{asset['id']}"})
+    assert not result.error, result
+    assert result.value == expected
+    assert asset['kind'] == 'file'
+    assert business.projects.snapshot(run.project_id) == before
+    await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_read_docx_failures(publication):
+    business, run, work = publication
+    gateway = ToolGateway(business, run)
+    script = work / 'script.docx'
+
+    async def rejected(code, name='script.docx'):
+        asset = publish(publication, name)['asset']
+        before = business.projects.snapshot(run.project_id)
+        result = await gateway.call(str(uuid4()), 'read', {'path': f"asset:{asset['id']}"})
+        assert result.error and result.value['code'] == code, result
+        assert business.projects.snapshot(run.project_id) == before
+
+    script.write_bytes(b'not a document')
+    await rejected('docx_invalid')
+    with ZipFile(script, 'w') as package:
+        package.writestr('word/document.xml', '<document/>')
+    await rejected('docx_invalid')
+    docx(script, '<w:p>')
+    await rejected('docx_invalid')
+    docx(script, '<w:p><w:r><w:drawing/></w:r></w:p>')
+    await rejected('docx_empty')
+    docx(script, '<w:p><w:r><w:t>&test;</w:t></w:r></w:p>', prefix='<!DOCTYPE foo [<!ENTITY test "hi">]>')
+    await rejected('docx_invalid')
+    docx(script, '<w:p><w:r><w:t>' + '汉' * 21846 + '</w:t></w:r></w:p>')
+    await rejected('docx_text_limit')
+    docx(script, ' ' * (4 * 1024 * 1024))
+    await rejected('docx_size_limit')
+    (work / 'other.bin').write_bytes(b'\x00\xff')
+    await rejected('invalid_input', 'other.bin')
+    await gateway.close()
 
 
 def test_file_scope_links_empty_and_other_turn_are_rejected(publication, tmp_path):
