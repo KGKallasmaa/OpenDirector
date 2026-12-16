@@ -4,19 +4,19 @@ from pydantic_core import PydanticCustomError
 
 CONTRACT_MESSAGES = {
     'docx_invalid': (
-        '无法解析此文件。请用 Word 打开并重新保存为未加密的 DOCX。',
+        '无法解析此文件。请用文字处理软件打开文档，另存为未加密的副本后重试。',
         'Cannot parse this file. Open it in Word and save it as an unencrypted DOCX.',
     ),
     'docx_empty': (
-        '未找到可读的 DOCX 正文段落。请将图片或表格中的文字转为正文。',
+        '未找到可读的正文段落。请将图片或表格中的文字转为正文。',
         'No readable DOCX body paragraphs. Convert text in images or tables to body paragraphs.',
     ),
     'docx_size_limit': (
-        'DOCX 文件或内部 XML 超出读取限制。请压缩图片或拆分文档。',
+        '文档或其内部数据超出读取限制。请压缩图片或拆分文档。',
         'The DOCX file or its internal XML exceeds the read limit. Compress images or split the document.',
     ),
     'docx_text_limit': (
-        'DOCX 正文超过 64 KiB。请按场次拆分后重试。',
+        '文档正文超过 65,536 字节。请按场次拆分后重试。',
         'DOCX body text exceeds 64 KiB. Split the script by scene and try again.',
     ),
     'session_expired': (
