@@ -139,6 +139,31 @@ import {
     assert.match(denied.videoIssue!.detail, /API key/i);
   });
 
+  test("video download keeps a structured access failure actionable in the node and history", () => {
+    const { snapshot } = fixture();
+    const locale = getActiveLocale();
+    try {
+      for (const language of ["zh-CN", "en-US"] as const) {
+        setActiveLocale(language);
+        for (const category of ["authentication", "permission"] as const) {
+          const job = videoFailure(
+            { status: "interrupted", recovery: "remote", resumeAllowed: true },
+            { stage: "download", providerStatus: null, category, message: "生成结果下载失败。" },
+          );
+          const [row] = creationJobs({ ...snapshot, jobs: [job] });
+          assert.equal(row!.videoIssue?.kind, "download");
+          const reason = category === "authentication" ? /鉴权失败|authentication failed/i : /拒绝了访问|denied access/i;
+          assert.match(row!.videoIssue!.detail, reason);
+          assert.match(row!.videoIssue!.detail, /API key/i);
+          assert.equal(row!.message, row!.videoIssue!.detail);
+          assert.equal(generationTaskActions(row!, true).recover, true);
+        }
+      }
+    } finally {
+      setActiveLocale(locale);
+    }
+  });
+
   test("only the latest video attempt can flag a node, independently of other jobs or old previews", () => {
     const { snapshot, active } = fixture();
     const failed = videoFailure();

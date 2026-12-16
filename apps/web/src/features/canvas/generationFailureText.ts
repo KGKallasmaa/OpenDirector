@@ -132,6 +132,14 @@ export function generatedVideoLimitFailure(failure?: GenerationFailure | null) {
   };
 }
 
+function downloadReason(failure: GenerationFailure): MessageKey | undefined {
+  const exact = BY_MESSAGE[failure.message];
+  if (exact === "errors.generationFailure.downloadAddress" ||
+      exact === "errors.generationFailure.higgsfieldAccount") return exact;
+  if (failure.category === "authentication" || failure.category === "permission")
+    return BY_CATEGORY[failure.category];
+}
+
 export function generationFailureMessage(
   failure: GenerationFailure,
   t: Translate = defaultTranslate,
@@ -147,6 +155,8 @@ export function generationFailureMessage(
   if (capability) return capability;
   if (failure.providerCode === "voice_not_found")
     return t("errors.generationFailure.voiceNotFound");
+  const access = failure.stage === "download" && downloadReason(failure);
+  if (access) return t(access);
   const exact = BY_MESSAGE[failure.message];
   if (exact) return t(exact);
   if (failure.stage === "download")
@@ -203,9 +213,7 @@ export function videoGenerationIssue(
     return {
       kind: "download",
       title: t("generation.videoIssue.download"),
-      detail: error && BY_MESSAGE[error.message] === "errors.generationFailure.downloadAddress"
-        ? generationFailureMessage(error, t)
-        : t("generation.videoIssue.checkDownload"),
+      detail: t((error && downloadReason(error)) ?? "generation.videoIssue.checkDownload"),
     };
   }
   if (stage === "save" || stage === "adopt" || job.recovery === "local") {
