@@ -11,6 +11,7 @@ from opendirector.agent.context import AgentEvent, RunContext, RuntimeId
 from opendirector.agent.gateway import ToolGateway
 import opendirector.agent.native as native
 import opendirector.agent.jiuwenswarm as jiuwenswarm
+from opendirector.agent import codex_failures
 from opendirector.agent.tools import AgentTools
 from opendirector.agent.process import terminate
 from opendirector.domain.projects import ProjectError
@@ -167,10 +168,25 @@ async def runtime_readiness(engine: str) -> str:
     try:
         process = await asyncio.create_subprocess_exec(
             *args, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, start_new_session=True)
+            stderr=asyncio.subprocess.STDOUT if engine == 'codex' else asyncio.subprocess.PIPE,
+            start_new_session=True)
     except OSError:
         return 'unknown'
     try:
+        if engine == 'codex':
+            async with asyncio.timeout(5):
+                output = bytearray()
+                while chunk := await process.stdout.read(4096):
+                    output.extend(chunk[:8192 - len(output)])
+                if await process.wait() == 0:
+                    return 'ready'
+            detail = output.decode('utf-8', 'replace').strip()
+            code = codex_failures.classify(detail)
+            if code == 'agent_cli_configuration':
+                return 'needs_configuration'
+            if code == 'agent_cli_login' or (not detail and process.returncode == 1):
+                return 'needs_login'
+            return 'unknown'
         output, error = await asyncio.wait_for(process.communicate(), 30 if engine == 'workbuddy' else 5)
         if engine == 'default':
             return 'ready' if process.returncode == 0 and output.strip() else 'unknown'

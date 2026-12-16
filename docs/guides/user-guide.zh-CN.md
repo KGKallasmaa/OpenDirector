@@ -37,6 +37,8 @@
 
 选择外部 Agent harness（Codex、OpenCode、Claude Code、DeepSeek Harness、JiuwenSwarm、Pi、Antigravity 和 WorkBuddy Code）时，OpenDirector 优先检查后端的 `PATH`，再查找常见 CLI 安装目录，包括用户命令目录、npm/nvm、Bun、Volta、Windows Scoop 与 Python Scripts，以及 macOS Homebrew 和用户 Python 命令目录。同时检查 Codex 桌面版、OpenCode 的 `.opencode/bin`、Claude 的 `.claude/local`，Pi 的 `~/.pi/agent/bin`、Antigravity 的 `~/.gemini/bin`、WorkBuddy 桌面应用内置的 CLI 目录，以及配置的 npm、pipx 和 uv 命令目录。检测仅访问已知目录，不扫描整个磁盘；找到 CLI 后仍需检查认证与配置是否就绪。其他安装位置可加入后端的 `PATH`，然后重启后端。
 
+如果首启或对话中提示 Codex 配置有误，请在运行 OpenDirector 的电脑上打开终端，执行 `codex login status`。按终端提示修正 `config.toml`。如果提示未登录，请执行 `codex login`，使用自定义服务时检查该服务的凭据。回到首启列表点“重新读取”，或在失败的回复下点“重新检查 Codex”。登录检查通过后，若当前模型仍不可用，点“选择 Codex 模型”更换模型。原因不明时点“查看本轮轨迹”。检查和切换模型都会保留草稿，由你决定何时重发。
+
 桌面端的**默认智能体**使用内置 Pi 和你在 OpenDirector 保存的语言模型。无需单独安装或登录 Pi，也无需重新填写模型配置。打开原对话，直接发送下一条消息即可。升级后的首次续聊会读取项目中保存的对话，原有轮次仍可查看 OpenCode 轨迹。
 
 要使用自己安装的命令行工具及其配置，请在外部引擎中选择 **Pi** 或 **OpenCode**。源码安装和独立 Python 安装的默认智能体继续使用内置 OpenCode。

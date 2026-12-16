@@ -15,6 +15,7 @@ import welcomeCanvasEn from "../../assets/welcome/canvas-en-US.webp";
 import { rememberAgentSelection, restoreAgentSelection } from "../assistant/agentPreferences";
 import { CanvasIcon } from "./CanvasIcon";
 import { HarnessLogo } from "../assistant/HarnessLogo";
+import { codexSetupHint } from "../assistant/assistantFailure";
 import { firstRunCapabilities, firstRunModelIssue, firstRunModelKind, hasFirstCanvasModel, type FirstRunCapability, type FirstRunMedia, type FirstRunSelection } from "../providers/firstRunModels";
 import { LocalModelsPanel } from "../providers/LocalModelsPanel";
 import { ModelServiceForm } from "../providers/ModelServiceForm";
@@ -577,6 +578,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
                       : dsh && item.status === "needs_login" ? "firstRun.dshLogin"
                       : dsh && item.status === "unknown" ? (item.available ? "firstRun.dshFailed" : "firstRun.harnessFailed")
                       : null;
+                    const codexHint = item.id === "codex" ? codexSetupHint(item.status) : undefined;
                     const statusKey = missing ? "firstRun.dshMissing"
                       : needsModel ? "firstRun.harnessNeedsModel" : runtimeStatusKeys[item.status];
                     return <Fragment key={item.id}>
@@ -586,7 +588,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
                         <HarnessLogo harness={item.id} />
                         <span>
                           <strong>{item.label}</strong>
-                          <small aria-live={dsh ? "polite" : undefined} className="cw-welcome-runtime-status">{t(statusKey)}</small>
+                          <small aria-live={dsh ? "polite" : undefined} className="cw-welcome-runtime-status">{t(codexHint ?? statusKey)}</small>
                         </span>
                       </button>
                       {hint && <div className="cw-welcome-dsh">
