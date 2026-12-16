@@ -154,6 +154,57 @@ try {
   await page.getByRole("button", { name: "Add service", exact: true }).waitFor();
   await modelCategories.getByRole("button", { name: "Chat", exact: true }).click();
   await page.getByRole("button", { name: "Add service", exact: true }).click();
+  assert.equal(await page.getByRole("combobox", { name: "Provider", exact: true }).innerText(), "OpenAI compatible");
+  assert.equal(await page.getByLabel("Service URL (Base URL)", { exact: true }).inputValue(), "https://api.openai.com/v1");
+  assert.equal(await page.getByRole("checkbox", { name: "No key required", exact: true }).isChecked(), false);
+  assert.equal(await page.locator(".cw-model-connection-field select").inputValue(), "direct");
+  await page.getByLabel("API Key", { exact: true }).fill("fixture-only");
+  const openAIModel = `gpt-fixture-${projectId.slice(0, 8)}`;
+  const discoveryBodies = [];
+  const openAIDiscovery = async (route) => {
+    const body = route.request().postDataJSON();
+    discoveryBodies.push(body);
+    if (discoveryBodies.length === 1) {
+      await route.fulfill({ status: 502, json: { detail: "fixture discovery failure" } });
+      return;
+    }
+    await route.fulfill({ json: { models: [openAIModel] } });
+  };
+  await page.route(`**${discoveryPath}`, openAIDiscovery);
+  try {
+    await page.getByRole("button", { name: "Fetch models", exact: true }).click();
+    const discoveryAlert = page.locator(".cw-model-picker [role=alert]");
+    await discoveryAlert.waitFor();
+    assert.ok((await discoveryAlert.innerText()).includes("fixture discovery failure"));
+    await page.locator(".cw-model-connection-field select").selectOption("system");
+    await discoveryAlert.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "Fetch models", exact: true }).click();
+    const openAIModelCheckbox = page.getByRole("checkbox", { name: openAIModel, exact: true });
+    await openAIModelCheckbox.waitFor();
+    assert.equal(await openAIModelCheckbox.isChecked(), true);
+    assert.equal(discoveryBodies.length, 2);
+    assert.equal(discoveryBodies[0].connectionType, "api");
+    assert.equal(discoveryBodies[0].authMode, "bearer");
+    assert.equal(discoveryBodies[0].proxyMode, "direct");
+    assert.equal(discoveryBodies[1].connectionType, "api");
+    assert.equal(discoveryBodies[1].authMode, "bearer");
+    assert.equal(discoveryBodies[1].proxyMode, "system");
+    assert.equal(discoveryBodies[1].url, "https://api.openai.com/v1");
+    const openAIReceipt = page.waitForResponse((response) => response.url().endsWith("/api/model-configs/batch"));
+    await page.getByRole("button", { name: "Save service", exact: true }).click();
+    const savedOpenAI = await openAIReceipt;
+    assert.ok(savedOpenAI.ok(), await savedOpenAI.text());
+    const [openAIConfig] = (await call("/api/model-configs")).filter((model) => model.modelId === openAIModel);
+    assert.equal(openAIConfig.connectionType, "api");
+    assert.equal(openAIConfig.authMode, "bearer");
+    assert.equal(openAIConfig.proxyMode, "system");
+    await page.getByRole("button", { name: "Add service", exact: true }).waitFor();
+    const removed = await fetch(api + `/api/model-services/${openAIConfig.id}`, { method: "DELETE", headers });
+    assert.equal(removed.status, 204);
+  } finally {
+    await page.unroute(`**${discoveryPath}`);
+  }
+  await page.getByRole("button", { name: "Add service", exact: true }).click();
   await page.getByRole("combobox", { name: "Provider", exact: true }).click();
   await page.getByRole("option", { name: "DeepSeek", exact: true }).click();
   await page.getByLabel("API Key", { exact: true }).fill("fixture-only");

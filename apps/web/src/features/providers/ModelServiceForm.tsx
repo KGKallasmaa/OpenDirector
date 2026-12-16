@@ -3,6 +3,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useRef,
   useState,
   type FormEvent,
   type Ref,
@@ -28,6 +29,7 @@ import {
   matchingConnections,
   needsObjectStorage,
   providerPresetFor,
+  servicePresetDefaults,
 } from "./providerPresets";
 import { CanvasIcon } from "../canvas/CanvasIcon";
 import {
@@ -83,29 +85,31 @@ export function ModelServiceForm({
   const defaultPresetId = kind === "agent" ? "custom"
     : capability === "lyrics_to_music" ? "vllm-omni-music"
       : kind === "audio" ? "vllm-omni-speech" : "vllm-omni-" + kind;
-  const defaultProtocol = PROVIDER_PRESETS.find((item) => item.id === defaultPresetId)?.protocol ?? "openai";
+  const defaultDefaults = servicePresetDefaults(defaultPresetId);
+  const defaultProtocol = defaultDefaults.protocol;
+  const initialPresetId = existing ? providerPresetFor(existing) : defaultPresetId;
+  const initialDefaults = servicePresetDefaults(initialPresetId, defaultProtocol);
   const [connection, setConnection] = useState(existing);
-  const [presetId, setPresetId] = useState(
-    existing ? providerPresetFor(existing) : defaultPresetId,
-  );
+  const [presetId, setPresetId] = useState(initialPresetId);
   const appendOnly = mode === "setup" && !existing;
   const reuseOnly = appendOnly && !!connection;
   const [modelOptions, setModelOptions] = useState<
     Record<string, ModelOptions>
   >({});
   const [modelErrors, setModelErrors] = useState<Record<string, string>>({});
+  const discoveryGeneration = useRef(0);
   const { value, patchConnection, resetConnection } = useConnectionDraft({
     kind,
-    url: existing?.url ?? "",
+    url: existing?.url ?? initialDefaults.url,
     modelId: existing?.modelId ?? "",
     apiKey: "",
-    connectionType: existing?.connectionType ?? "self_hosted",
+    connectionType: existing?.connectionType ?? initialDefaults.connectionType,
     capabilityAutoCheck: existing?.capabilityAutoCheck,
     protocol:
       existing && isSegmentationModel(existing)
         ? "vllm_omni_segmentation"
-        : (existing?.protocol ?? defaultProtocol),
-    authMode: existing?.authMode ?? "none",
+        : (existing?.protocol ?? initialDefaults.protocol),
+    authMode: existing?.authMode ?? initialDefaults.authMode,
     proxyMode: existing ? (existing.proxyMode ?? "system") : "direct",
     videoAdapter: existing?.videoAdapter ?? "auto",
     inputModalities:
@@ -202,6 +206,8 @@ export function ModelServiceForm({
     patchConnection(patch);
     if (patch.url !== undefined || patch.apiKey !== undefined ||
         patch.authMode !== undefined || patch.proxyMode !== undefined) {
+      discoveryGeneration.current += 1;
+      setDiscovering(false);
       setModelIds(selectedModels);
       setLoaded(false);
       setDiscoveryError("");
@@ -219,12 +225,14 @@ export function ModelServiceForm({
       if (fetchPrerequisite === "generation.picker.addressRequired") setConnectionOpen(true);
       return;
     }
+    const generation = ++discoveryGeneration.current;
     setDiscovering(true);
     setDiscoveryError("");
     try {
       const models = mediaPresetModels
         ? [...mediaPresetModels]
         : await loadServiceModels(value, connection);
+      if (generation !== discoveryGeneration.current) return;
       setModelIds(models);
       if (mediaPresetModels) {
         if (!connection) setSelectedModels(models);
@@ -239,9 +247,10 @@ export function ModelServiceForm({
       setLoaded(true);
       setConnectionOpen(false);
     } catch (failure) {
+      if (generation !== discoveryGeneration.current) return;
       setDiscoveryError(t("generation.picker.retry", { error: errorMessage(failure) }));
     } finally {
-      setDiscovering(false);
+      if (generation === discoveryGeneration.current) setDiscovering(false);
     }
   };
   const test = async (id: string) => {
@@ -300,9 +309,12 @@ export function ModelServiceForm({
     }
   };
   const chooseProvider = (id: string) => {
-    const preset = PROVIDER_PRESETS.find((item) => item.id === id);
+    const { preset, url, protocol, connectionType, authMode } =
+      servicePresetDefaults(id, defaultProtocol);
+    discoveryGeneration.current += 1;
+    setDiscovering(false);
     setPresetId(id);
-    setWorkspace(bailianWorkspace(preset?.url ?? ""));
+    setWorkspace(bailianWorkspace(url));
     setConnection(undefined);
     const presetModels = [...(preset?.modelsByKind?.[kind] ?? [])];
     setSelectedModels(presetModels);
@@ -322,14 +334,16 @@ export function ModelServiceForm({
       modelId: "",
       apiKey: "",
       videoAdapter: "auto",
-      url: preset?.url ?? "",
-      protocol: preset?.protocol ?? defaultProtocol,
-      connectionType: preset?.connectionType ?? "self_hosted",
-      authMode: preset?.authMode ?? "none",
+      url,
+      protocol,
+      connectionType,
+      authMode,
       proxyMode: "direct",
     });
   };
   const reuseConnection = (model: ModelConfig) => {
+    discoveryGeneration.current += 1;
+    setDiscovering(false);
     setConnection(model);
     setWorkspace(bailianWorkspace(model.url));
     resetConnection({

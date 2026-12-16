@@ -111,6 +111,35 @@ def test_batch_service_applies_and_preserves_proxy_mode_for_its_models(api):
     assert all(config['proxyMode'] == 'direct' for config in ModelConfigs(store.repository).list())
 
 
+def test_missing_proxy_mode_defaults_follow_connection_type(tmp_path):
+    store = ModelConfigs(tmp_path)
+    base = {"kind": "agent", "url": "https://models.example/v1", "modelId": "demo", "apiKey": "secret"}
+    self_hosted_id, api_id, provider_id = str(uuid4()), str(uuid4()), str(uuid4())
+    store.path.write_text(json.dumps({
+        "version": 1,
+        "models": [
+            {"id": self_hosted_id, "kind": "agent", "providerId": provider_id, "url": base["url"], "modelId": "demo", "apiKey": "secret"},
+            {**base, "id": api_id, "connectionType": "api", "authMode": "bearer"},
+        ],
+        "services": {
+            provider_id: {"url": base["url"], "apiKey": "secret", "connectionType": "self_hosted", "authMode": "none"},
+        },
+    }))
+    loaded = {item["id"]: item for item in store.list()}
+    assert loaded[self_hosted_id]["proxyMode"] == "direct"
+    assert loaded[api_id]["proxyMode"] == "system"
+
+
+def test_new_services_default_proxy_mode_from_connection_type(api):
+    client, _ = api
+    self_hosted = client.post("/api/model-configs", json=payload(
+        "image", connectionType="self_hosted", authMode="none")).json()
+    api_service = client.post("/api/model-configs", json=payload(
+        "image", connectionType="api", authMode="bearer")).json()
+    assert self_hosted["proxyMode"] == "direct"
+    assert api_service["proxyMode"] == "system"
+
+
 def test_validation_and_save_failures_preserve_file_and_hide_request_values(api, monkeypatch):
     from opendirector.infrastructure import model_configs
 

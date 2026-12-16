@@ -15,10 +15,11 @@ from pydantic import JsonValue
 
 
 def trust_environment(url, *, config=None):
-    if config and config.get('proxyMode') == 'direct':
+    proxy_mode = config.get('proxyMode') if config else None
+    if proxy_mode == 'direct':
         return False
     target = urlsplit(url)
-    if config and config.get('connectionType') == 'self_hosted':
+    if config and config.get('connectionType') == 'self_hosted' and proxy_mode != 'system':
         base = urlsplit(config.get('url', ''))
         def origin(parts):
             return (parts.scheme, parts.hostname,

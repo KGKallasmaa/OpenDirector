@@ -13,7 +13,7 @@ def connection_fields(kind, connection_type='api', protocol=None, auth_mode=None
                'video': {'higgsfield_open', 'opendev_magi', 'bigmodel_video', 'happywan_video', 'runninghub', 'kling_video', 'minimax_video_v2', 'vllm_omni', 'volcengine', 'vllm_omni_segmentation', 'vllm_omni_depth', 'vllm_omni_bodies', 'comfyui'},
                'audio': {'openai', 'volcengine', 'vllm_omni_music', 'vllm_omni_score', 'vllm_omni_asr'}, 'vision': {'vllm_omni'}}
     auth_mode = auth_mode or ('none' if connection_type == 'self_hosted' else 'bearer')
-    proxy_mode = proxy_mode if proxy_mode is not None else 'system'
+    proxy_mode = proxy_mode if proxy_mode is not None else ('direct' if connection_type == 'self_hosted' else 'system')
     if protocol == 'runninghub' and (auth_mode != 'bearer' or connection_type != 'api'):
         raise ProjectError('请选择 RunningHub 的可灵 4.5 Preview 及官方 API 地址。', 422, code='runninghub_model')
     if protocol not in allowed.get(kind, set()) or auth_mode not in {'bearer', 'none'} or proxy_mode not in {'system', 'direct'}:
