@@ -113,6 +113,36 @@ def _is_loopback_base_url(base_url: str) -> bool:
     return parts.scheme.lower() == "http" and (parts.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
 
 
+def _loopback_base_url_from_server(server: Any) -> str | None:
+    if not isinstance(server, (list, tuple)) or len(server) != 2:
+        return None
+    host, port = server
+    if not isinstance(host, str):
+        return None
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        return None
+    clean_host = host.strip().lower()
+    if clean_host.startswith("[") and clean_host.endswith("]"):
+        clean_host = clean_host[1:-1]
+    if clean_host == "0.0.0.0":
+        clean_host = "127.0.0.1"
+    elif clean_host in {"::", "0:0:0:0:0:0:0:0"}:
+        clean_host = "::1"
+    if clean_host not in {"127.0.0.1", "localhost", "::1"}:
+        return None
+    host_part = f"[{clean_host}]" if ":" in clean_host else clean_host
+    base_url = f"http://{host_part}:{port}"
+    return base_url if _is_loopback_base_url(base_url) else None
+
+
+def _render_base_url(request: Request) -> str | None:
+    app = request.scope.get("app")
+    state = getattr(app, "state", None)
+    if getattr(state, "lan_access", None) is not None:
+        return None
+    return _loopback_base_url_from_server(request.scope.get("server"))
+
+
 class MotionTextInput(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
     title: str = Field(default="", max_length=255)
@@ -326,7 +356,7 @@ def motion_routes(
 
     @router.post("/chat")
     async def chat_motion_director(body: MotionChatRequest, request: Request):
-        base_url = str(request.base_url).rstrip("/")
+        render_base_url = _render_base_url(request)
         extra_headers = {"X-OpenDirector-Request": "1"}
         desktop_token = request.headers.get("x-opendirector-desktop")
         if desktop_token:
@@ -359,7 +389,7 @@ def motion_routes(
                     reference_images=[item.model_dump() for item in body.referenceImages],
                     style_apply_layout=body.styleApplyLayout,
                     style_directive=body.styleDirective,
-                    render_base_url=base_url if _is_loopback_base_url(base_url) else None,
+                    render_base_url=render_base_url,
                     render_headers=extra_headers,
                     project_id=body.projectId,
                     assets_service=assets_svc,
@@ -408,7 +438,7 @@ def motion_routes(
 
     @router.post("/inspect-frames")
     async def inspect_motion_frames(body: MotionInspectFramesRequest, request: Request):
-        base_url = str(request.base_url).rstrip("/")
+        base_url = _render_base_url(request)
         extra_headers = {"X-OpenDirector-Request": "1"}
         desktop_token = request.headers.get("x-opendirector-desktop")
         if desktop_token:
@@ -451,7 +481,7 @@ def motion_routes(
                 seam_at=body.seamAt,
                 mobile_preview=body.mobilePreview,
                 media_bindings=visual_bindings,
-                base_url=base_url if _is_loopback_base_url(base_url) else None,
+                base_url=base_url,
                 extra_headers=extra_headers,
                 project_id=body.projectId,
                 assets_service=assets_svc,
@@ -538,7 +568,7 @@ def motion_routes(
 
     @router.post("/render-jobs")
     async def start_motion_render_job(body: MotionWebRenderRequest, request: Request):
-        base_url = str(request.base_url).rstrip("/")
+        base_url = _render_base_url(request)
         extra_headers = {"X-OpenDirector-Request": "1"}
         desktop_token = request.headers.get("x-opendirector-desktop")
         if desktop_token:
@@ -557,7 +587,7 @@ def motion_routes(
                 audio_sources=audio_sources,
                 audio_volume=body.audioVolume,
                 video_audio_volume=body.videoAudioVolume,
-                base_url=base_url if _is_loopback_base_url(base_url) else None,
+                base_url=base_url,
                 extra_headers=extra_headers,
                 project_id=body.projectId,
                 assets_service=assets_svc,

@@ -175,6 +175,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
         tools=sum(not job.done() for job in creation_tools.jobs.values()) + motion_web_render_manager.active_job_count() + len(local_models.tasks) + int(comfy.installing) + int(moss.installing))
     app.state.local_engines = engines
     app.state.local_models = local_models
+    app.state.lan_access = lan_access
 
 
     @app.exception_handler(RequestValidationError)
