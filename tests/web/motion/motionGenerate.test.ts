@@ -59,6 +59,21 @@ test("runWebMotionRenderJob times out a running render, cancels once, and cleans
   }) as typeof fetch;
   setActiveLocale("en-US");
   const controller = new AbortController();
+  const originalAdd = controller.signal.addEventListener.bind(controller.signal);
+  const originalRemove = controller.signal.removeEventListener.bind(controller.signal);
+  const abortListeners = new Set<EventListenerOrEventListenerObject>();
+  controller.signal.addEventListener = ((type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions) => {
+    if (type === "abort") abortListeners.add(listener);
+    return originalAdd(type, listener, options);
+  }) as typeof controller.signal.addEventListener;
+  controller.signal.removeEventListener = ((type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions) => {
+    if (type === "abort") abortListeners.delete(listener);
+    return originalRemove(type, listener, options);
+  }) as typeof controller.signal.removeEventListener;
   const safety = setTimeout(() => controller.abort(), 500);
   try {
     await assert.rejects(
@@ -77,6 +92,7 @@ test("runWebMotionRenderJob times out a running render, cancels once, and cleans
     assert.ok(polls >= 1, "the job should have been polled at least once");
     assert.equal(deletes.length, 1);
     assert.equal(deletes[0], "/api/creation/motion/render-jobs/job-running");
+    assert.equal(abortListeners.size, 0, "timeout must remove the external abort listener");
     controller.abort();
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(deletes.length, 1);
