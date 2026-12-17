@@ -51,7 +51,7 @@ function build(script = ""): string {
       version: 1,
       baseWidth: 640,
       baseHeight: 360,
-      theme: {},
+      theme: { background: "#000000", accentColor: "#FFFFFF", textColor: "#FFFFFF" },
       html: '<h1 data-clip-id="title" data-track="text" data-start="0">中文测试</h1>',
       css: "",
       script,
@@ -104,7 +104,7 @@ test("Studio srcdoc keeps file and opaque locations origin-free", () => {
     assert.match(srcdoc, /font-src data:;/);
     assert.match(srcdoc, /url\("\/fonts\/NotoSansCJKsc-Regular\.otf"\)/);
     assert.match(srcdoc, /<script src="\/assets\/motion-templates\/three\.min\.js"><\/script>/);
-    assert.ok(!srcdoc.includes("https://evil.example"));
+    assert.doesNotMatch(srcdoc, /https:\/\/evil\.example/);
   }
 });
 
