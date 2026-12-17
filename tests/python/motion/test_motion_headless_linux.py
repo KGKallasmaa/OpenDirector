@@ -46,6 +46,25 @@ def _chinese_web(*, script: str = "") -> dict:
     }
 
 
+def _webgl_web() -> dict:
+    return {
+        "version": 1,
+        "baseWidth": 320,
+        "baseHeight": 180,
+        "theme": {"background": "#000000", "textColor": "#FFFFFF"},
+        "html": (
+            '<canvas data-clip-id="gl" data-track="motion" data-start="0" data-enter="none" '
+            'style="position:absolute;left:0;top:0;width:320px;height:180px"></canvas>'
+        ),
+        "css": "",
+        "script": (
+            "const c = ctx.clip('gl'); const gl = c && c.getContext('webgl');"
+            " if (gl) { gl.clearColor(0.2, 0.4, 0.6, 1); gl.clear(gl.COLOR_BUFFER_BIT); }"
+        ),
+        "overrides": {},
+    }
+
+
 def _require_chrome_and_ffmpeg() -> tuple[str, str]:
     try:
         return mwr.find_chrome_binary(), mwr.find_ffmpeg_binary()
@@ -161,26 +180,52 @@ def test_source_checkout_api_serves_bundled_font_for_http_render_pages(tmp_path:
     assert client.get("/fonts/%2e%2e/package.json").status_code == 404
 
 
-def test_linux_chrome_args_enable_unsafe_swiftshader_software_gl() -> None:
-    linux_args = mwr._chrome_platform_args(platform_name="linux", no_sandbox=False)
-    assert "--no-sandbox" in linux_args
-    assert "--disable-dev-shm-usage" in linux_args
-    assert "--disable-gpu" in linux_args
-    assert "--enable-unsafe-swiftshader" in linux_args
-    assert "--enable-unsafe-swiftshader" not in mwr._chrome_platform_args(
-        platform_name="darwin", no_sandbox=False
+def test_linux_chrome_args_keep_unsafe_swiftshader_off_by_default() -> None:
+    default_linux = mwr._chrome_platform_args(platform_name="linux", no_sandbox=False)
+    assert "--no-sandbox" in default_linux
+    assert "--disable-dev-shm-usage" in default_linux
+    assert "--disable-gpu" in default_linux
+    assert "--enable-unsafe-swiftshader" not in default_linux
+
+    explicit_linux = mwr._chrome_platform_args(
+        platform_name="linux", no_sandbox=False, allow_software_webgl=True
     )
-    sandbox_override = mwr._chrome_platform_args(platform_name="darwin", no_sandbox=True)
+    assert "--no-sandbox" in explicit_linux
+    assert "--disable-dev-shm-usage" in explicit_linux
+    assert "--disable-gpu" in explicit_linux
+    assert "--enable-unsafe-swiftshader" in explicit_linux
+
+    assert "--enable-unsafe-swiftshader" not in mwr._chrome_platform_args(
+        platform_name="darwin", no_sandbox=False, allow_software_webgl=True
+    )
+    sandbox_override = mwr._chrome_platform_args(
+        platform_name="darwin", no_sandbox=True, allow_software_webgl=True
+    )
     assert "--enable-unsafe-swiftshader" in sandbox_override
+
+
+def test_chrome_session_keeps_unsafe_swiftshader_off_by_default() -> None:
+    chrome_bin, _ = _require_chrome_and_ffmpeg()
+    chrome = mwr._ChromePipeSession(chrome_bin, 320, 180)
+    try:
+        chrome.start()
+        args = [str(arg) for arg in (chrome.proc.args if chrome.proc is not None else [])]
+    finally:
+        chrome.close()
+    assert "--disable-gpu" in args
+    assert "--enable-unsafe-swiftshader" not in args
 
 
 def test_headless_chrome_initializes_webgl_with_software_gl(tmp_path: Path) -> None:
     chrome_bin, _ = _require_chrome_and_ffmpeg()
     page = tmp_path / "webgl.html"
     page.write_text("<!doctype html><html><body><canvas id=\"gl\"></canvas></body></html>", encoding="utf-8")
-    chrome = mwr._ChromePipeSession(chrome_bin, 320, 180)
+    chrome = mwr._ChromePipeSession(chrome_bin, 320, 180, allow_software_webgl=True)
     try:
         chrome.start()
+        args = [str(arg) for arg in (chrome.proc.args if chrome.proc is not None else [])]
+        assert "--enable-unsafe-swiftshader" in args
+        assert "--disable-gpu" in args
         chrome.send("Page.navigate", {"url": page.as_uri()}, chrome.session_id)
         result = chrome.send(
             "Runtime.evaluate",
@@ -200,6 +245,92 @@ def test_headless_chrome_initializes_webgl_with_software_gl(tmp_path: Path) -> N
     assert isinstance(value, dict)
     assert value.get("ok") is True
     assert value.get("renderer")
+
+
+def test_webgl_documents_enable_software_gl_for_inspect_paths_while_plain_docs_stay_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _require_chrome_and_ffmpeg()
+    assert mwr._web_motion_needs_webgl(_chinese_web(script="const t = ctx.clip('title');")) is False
+    assert mwr._web_motion_needs_webgl(_chinese_web(script="const scene = new THREE.Scene();")) is True
+    assert mwr._web_motion_needs_webgl(_chinese_web(script="const r = new WebGLRenderer();")) is True
+    assert mwr._web_motion_needs_webgl(_webgl_web()) is True
+
+    recorded: list[bool] = []
+    real_session = mwr._ChromePipeSession
+
+    class RecordingSession(real_session):
+        def __init__(self, *args, **kwargs):
+            recorded.append(bool(kwargs.get("allow_software_webgl", False)))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(mwr, "_ChromePipeSession", RecordingSession)
+    plain = _chinese_web(script="const t = ctx.clip('title'); if (t) t.style.opacity = '1';")
+    assert inspect_web_motion_frames(web=plain, width=320, height=180, duration=1.0, times=[0.5])["ok"] is True
+    assert inspect_web_motion_frames(web=_webgl_web(), width=320, height=180, duration=1.0, times=[0.5])["ok"] is True
+    assert recorded == [False, True]
+
+    recorded.clear()
+    session = mwr.MotionInspectSession()
+    try:
+        assert (
+            inspect_web_motion_frames(
+                web=plain, width=320, height=180, duration=1.0, times=[0.5], chrome_session=session
+            )["ok"]
+            is True
+        )
+        assert (
+            inspect_web_motion_frames(
+                web=_webgl_web(), width=320, height=180, duration=1.0, times=[0.5], chrome_session=session
+            )["ok"]
+            is True
+        )
+        assert (
+            inspect_web_motion_frames(
+                web=_webgl_web(), width=320, height=180, duration=1.0, times=[0.5], chrome_session=session
+            )["ok"]
+            is True
+        )
+    finally:
+        session.close()
+    assert recorded == [False, True]
+    assert session.boot_count == 2
+    assert session.reuse_count >= 1
+
+
+def test_export_worker_enables_software_gl_only_for_webgl_documents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _require_chrome_and_ffmpeg()
+    recorded: list[bool] = []
+    real_session = mwr._ChromePipeSession
+
+    class RecordingSession(real_session):
+        def __init__(self, *args, **kwargs):
+            recorded.append(bool(kwargs.get("allow_software_webgl", False)))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(mwr, "_ChromePipeSession", RecordingSession)
+    plain = _chinese_web(script="const t = ctx.clip('title'); if (t) t.style.opacity = '1';")
+
+    async def render(web: dict) -> bytes:
+        return await render_web_motion_mp4_sync(
+            web=web,
+            width=320,
+            height=180,
+            fps=5,
+            duration=0.5,
+            media_bindings=[],
+            audio_sources=[],
+            audio_volume=1.0,
+            video_audio_volume=1.0,
+        )
+
+    plain_mp4 = asyncio.run(render(plain))
+    webgl_mp4 = asyncio.run(render(_webgl_web()))
+    assert len(plain_mp4) > 1000 and b"ftyp" in plain_mp4[:32]
+    assert len(webgl_mp4) > 1000 and b"ftyp" in webgl_mp4[:32]
+    assert recorded == [False, True]
 
 
 def test_headless_inspect_shows_chinese_without_system_cjk_fonts(

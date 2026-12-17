@@ -1199,10 +1199,22 @@ class _LoopbackWebSocket:
             pass
 
 
+def _web_motion_needs_webgl(web: Any) -> bool:
+    if not isinstance(web, dict):
+        return False
+    script = web.get("script", "")
+    if not isinstance(script, str) or not script:
+        return False
+    if re.search(r"\bTHREE\b", script):
+        return True
+    return bool(re.search(r"\bwebgl\w*", script, re.IGNORECASE))
+
+
 def _chrome_platform_args(
     *,
     platform_name: str | None = None,
     no_sandbox: bool | None = None,
+    allow_software_webgl: bool = False,
 ) -> list[str]:
     plat = sys.platform if platform_name is None else str(platform_name)
     sandbox_override = (
@@ -1211,12 +1223,14 @@ def _chrome_platform_args(
         else bool(no_sandbox)
     )
     if plat.startswith("linux") or sandbox_override:
-        return [
+        args = [
             "--no-sandbox",
             "--disable-dev-shm-usage",
             "--disable-gpu",
-            "--enable-unsafe-swiftshader",
         ]
+        if allow_software_webgl:
+            args.append("--enable-unsafe-swiftshader")
+        return args
     return []
 
 
@@ -1263,11 +1277,13 @@ class _ChromePipeSession:
         height: int,
         *,
         cancel_event: threading.Event | None = None,
+        allow_software_webgl: bool = False,
     ):
         self.chrome_bin = chrome_bin
         self.width = width
         self.height = height
         self.cancel_event = cancel_event
+        self.allow_software_webgl = bool(allow_software_webgl)
         self.user_data_dir = tempfile.mkdtemp(prefix="od-web-motion-chrome-")
         self.proc: subprocess.Popen[bytes] | None = None
         self._ws: _LoopbackWebSocket | None = None
@@ -1332,7 +1348,7 @@ class _ChromePipeSession:
             "--hide-scrollbars",
             "--mute-audio",
         ]
-        chrome_args.extend(_chrome_platform_args())
+        chrome_args.extend(_chrome_platform_args(allow_software_webgl=self.allow_software_webgl))
         chrome_args.extend(
             [
                 f"--window-size={self.width},{self.height}",
@@ -1759,6 +1775,7 @@ class MotionWebRenderManager:
         assets_service: Any | None = None,
     ) -> dict[str, Any]:
         _validate_render_web_doc(web)
+        allow_software_webgl = _web_motion_needs_webgl(web)
         chrome_bin = find_chrome_binary()
         ffmpeg_bin = find_ffmpeg_binary()
         request_headers = {"X-OpenDirector-Request": "1", **(extra_headers or {})}
@@ -1866,7 +1883,13 @@ class MotionWebRenderManager:
                         return
                     sem_acquired = _CHROME_CONCURRENCY_SEMAPHORE.acquire(timeout=0.1)
 
-                chrome = _ChromePipeSession(chrome_bin, safe_w, safe_h, cancel_event=cancel_event)
+                chrome = _ChromePipeSession(
+                    chrome_bin,
+                    safe_w,
+                    safe_h,
+                    cancel_event=cancel_event,
+                    allow_software_webgl=allow_software_webgl,
+                )
                 with self._lock:
                     job["chrome"] = chrome
                 chrome.start()
@@ -2348,6 +2371,7 @@ class MotionInspectSession:
         self._lock = threading.Lock()
         self._chrome: _ChromePipeSession | None = None
         self._viewport: tuple[int, int] | None = None
+        self._allow_software_webgl: bool | None = None
         self._loaded_input_hash: str | None = None
         self._page_token: str | None = None
         self._tmp_dir: Path | None = None
@@ -2360,6 +2384,7 @@ class MotionInspectSession:
         chrome = self._chrome
         self._chrome = None
         self._viewport = None
+        self._allow_software_webgl = None
         self._loaded_input_hash = None
         page_token = self._page_token
         self._page_token = None
@@ -3287,6 +3312,7 @@ def inspect_web_motion_frames(
             "errorCode": exc.code or "invalid_input",
             "error": _MOTION_RENDER_ERROR_MESSAGES.get(exc.code or "invalid_input", "请求参数无效，请检查字段后重试。"),
         }
+    allow_software_webgl = _web_motion_needs_webgl(web)
     safe_w = max(128, min(3840, int(width)))
     safe_h = max(128, min(2160, int(height)))
     safe_fps = max(1, min(60, int(fps)))
@@ -3851,6 +3877,7 @@ def inspect_web_motion_frames(
                         and chrome.proc.poll() is None
                         and chrome._ws is not None
                         and chrome.session_id is not None
+                        and chrome_session._allow_software_webgl == allow_software_webgl
                     )
                     if alive:
                         chrome.cancel_event = cancel_event
@@ -3871,9 +3898,16 @@ def inspect_web_motion_frames(
                         chrome = None
 
                 if chrome is None:
-                    chrome = _ChromePipeSession(chrome_bin, safe_w, safe_h, cancel_event=cancel_event)
+                    chrome = _ChromePipeSession(
+                        chrome_bin,
+                        safe_w,
+                        safe_h,
+                        cancel_event=cancel_event,
+                        allow_software_webgl=allow_software_webgl,
+                    )
                     chrome_session._chrome = chrome
                     chrome_session._viewport = (safe_w, safe_h)
+                    chrome_session._allow_software_webgl = allow_software_webgl
                     chrome_session._loaded_input_hash = None
                     try:
                         chrome.start()
@@ -3972,7 +4006,13 @@ def inspect_web_motion_frames(
             else None
         )
         oneshot_tmp_dir = Path(tempfile.mkdtemp(prefix="od-web-inspect-"))
-        oneshot_chrome = _ChromePipeSession(chrome_bin, safe_w, safe_h, cancel_event=cancel_event)
+        oneshot_chrome = _ChromePipeSession(
+            chrome_bin,
+            safe_w,
+            safe_h,
+            cancel_event=cancel_event,
+            allow_software_webgl=allow_software_webgl,
+        )
         oneshot_chrome.start()
         ready_ok = _navigate_and_wait(oneshot_chrome, html, page_token=oneshot_page_token, tmp_dir=oneshot_tmp_dir)
         if not ready_ok:

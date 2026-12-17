@@ -576,11 +576,20 @@ def test_warm_session_closes_browser_when_start_fails(monkeypatch: pytest.Monkey
     closed_instances: list[Any] = []
 
     class _FailingChromeSession:
-        def __init__(self, chrome_bin: str, width: int, height: int, *, cancel_event=None) -> None:
+        def __init__(
+            self,
+            chrome_bin: str,
+            width: int,
+            height: int,
+            *,
+            cancel_event=None,
+            allow_software_webgl: bool = False,
+        ) -> None:
             self.proc = None
             self._ws = None
             self.session_id = None
             self.cancel_event = cancel_event
+            self.allow_software_webgl = allow_software_webgl
 
         def start(self) -> None:
             raise RuntimeError("Simulated mid-boot DevTools handshake failure")
