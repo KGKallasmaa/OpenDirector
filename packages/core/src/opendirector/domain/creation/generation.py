@@ -70,6 +70,8 @@ class VideoParameters(Contract):
     videoMode: VideoMode = Field(default='first_frame', description='Video generation input mode.')
     autoDuration: bool = Field(default=False, exclude_if=lambda value: not value, description='Let the video model select the duration.')
     outputFormat: Literal['mp4', 'mov'] | None = Field(default=None, exclude_if=lambda value: value is None, description='Requested video container.')
+    dynamicRange: Literal['sdr', 'hdr'] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Alibaba Cloud HappyWan Prime 4K only. Use 17:9 for DCI or 16:9 for UHD with text input.')
     returnLastFrame: bool = Field(default=False, exclude_if=lambda value: not value, description='Save the returned final frame as a separate image.')
     durationSeconds: Annotated[float, Field(strict=True, ge=1, le=60)] | None = Field(default=None, description='Duration in seconds; fractional values require model inputRules.fractionalDuration. Generated frames may be aligned by the model.')
     aspectRatio: str | None = Field(default=None, pattern=r'^[1-9]\d?:[1-9]\d?$', description='Output width-to-height ratio.')
@@ -754,8 +756,9 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
     params = spec.parameters
     if rules.profile == 'happywan':
         from opendirector.domain.providers.happywan import validate_intent
-        validate_intent(params.model_dump(), [ref.asset.kind for ref in transmitted], submitting=submitting)
-    elif params.autoDuration or params.outputFormat is not None or params.returnLastFrame:
+        validate_intent(params.model_dump(), [ref.asset.kind for ref in transmitted], submitting=submitting,
+                        model=model.modelId, default=rules.videoCapabilities.defaultResolution if rules.videoCapabilities else '1080P')
+    elif params.dynamicRange or params.autoDuration or params.outputFormat is not None or params.returnLastFrame:
         raise ProjectError('当前模型不支持所选的智能时长或产物选项。', 422, code='happywan_options')
     if rules.profile == 'minimax-h3-official':
         if model.modelId not in MINIMAX_MODELS:

@@ -121,11 +121,16 @@ vLLM-Omni 视频连接支持直接输入小数秒，例如 `6.583333`。CLI 可�
 
 ### 阿里云百炼 HappyWan 视频
 
-在视频模型接入中选择提供商 **阿里云百炼**，填写百炼工作空间 ID，选择地域并填写同地域 API Key，
-并选择 `happywan` 或 `happywan-prime`。在视频节点选用模型，或通过对话让 Agent
+在视频模型接入中选择提供商 **阿里云百炼**，从百炼控制台复制按量付费 **Base URL** 和同一工作空间的 **API Key**。
+粘贴后核对自动识别的工作空间和地域。在高级连接设置中可查看实际请求地址。
+选择 `happywan` 或 `happywan-prime`。在视频节点选用模型，或通过对话让 Agent
 使用它。「首尾帧」可只指定一帧或同时指定两帧。「参考」可混用图、音频和视频。
 「编辑视频」与「延长视频」各需要一段源视频。打开「保存尾帧」后，JPEG 尾帧
 会随该次任务保存在版本历史里。[HappyWan API 参考](https://docs.bailian.console.aliyun.com/zh/model-studio/happywan-video-generation-api-reference)
+
+百炼北京地域的优速版默认输出 1080P。在「生成参数」选择 4K 后可开启 HDR，输出为 MP4（10 位 HEVC）。文生视频选择 16:9 对应 UHD，17:9 对应 DCI。首尾帧图生视频不能指定这两种 4K 画幅。视频编辑和延长跟随源视频画幅。
+
+![在视频模型列表中搜索 happywan 并选择 happywan-prime](assets/happywan-zh-CN.png)
 
 ## 制作第一支短片
 

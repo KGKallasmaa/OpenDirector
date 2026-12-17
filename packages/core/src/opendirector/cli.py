@@ -2050,6 +2050,9 @@ def video_create(ctx: typer.Context,
                  last_frame: Annotated[UUID | None, typer.Option(help="Source image canvas item for the final frame.")] = None,
                  video_operation: Annotated[Literal['edit', 'extend'] | None, typer.Option(help="HappyWan video operation. Supply one source video using --reference-item.")] = None,
                  auto_duration: Annotated[bool, typer.Option(help="Let HappyWan select the output duration.")] = False,
+                 resolution: Annotated[str | None, typer.Option(help="Video resolution from model list, e.g. 4K.")] = None,
+                 aspect_ratio: Annotated[str | None, typer.Option(help="Video aspect ratio, e.g. 17:9 for DCI 4K.")] = None,
+                 dynamic_range: Annotated[Literal['sdr', 'hdr'] | None, typer.Option(help="Bailian HappyWan Prime 4K dynamic range.")] = None,
                  output_format: Annotated[Literal['mp4', 'mov'] | None, typer.Option(help="HappyWan output container.")] = None,
                  return_last_frame: Annotated[bool, typer.Option(help="Save the final frame as a separate image.")] = False,
                  reference_item: Annotated[list[UUID] | None, typer.Option(help="Source canvas items for reference mode. Repeat for multiple inputs.")] = None,
@@ -2108,6 +2111,12 @@ def video_create(ctx: typer.Context,
     parameters = {"videoMode": mode, "durationSeconds": None if auto_duration or mode == "edit" else duration}
     if auto_duration:
         parameters["autoDuration"] = True
+    if resolution:
+        parameters["resolution"] = resolution
+    if aspect_ratio:
+        parameters["aspectRatio"] = aspect_ratio
+    if dynamic_range:
+        parameters["dynamicRange"] = dynamic_range
     if output_format:
         parameters["outputFormat"] = output_format
     if return_last_frame:

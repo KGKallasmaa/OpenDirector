@@ -121,12 +121,17 @@ In **General** settings, you can switch themes and adjust the watermark removal 
 
 ### HappyWan video in Alibaba Cloud Model Studio
 
-Choose **Alibaba Cloud Model Studio** under video model connections. Enter your workspace
-ID, select its region, and provide a key from that region. Select `happywan` or `happywan-prime`,
+Choose **Alibaba Cloud Model Studio** under video model connections. Paste the pay-as-you-go **Base URL**
+and **API Key** from the same workspace in the Model Studio console. Check the detected workspace
+and region. Open **Advanced connection settings** to see the request URL. Select `happywan` or `happywan-prime`,
 then choose it in a video node or ask the Agent to use it. Use **First/last frame**
 for either frame or both, **Reference** for mixed media, and **Edit video** or
 **Extend video** with a single source video. **Save final frame** adds a JPEG
 to the same generation's version history. [HappyWan API reference](https://docs.bailian.console.aliyun.com/zh/model-studio/happywan-video-generation-api-reference)
+
+In Beijing, Prime defaults to 1080P. Choose 4K in Generation settings to enable HDR. The output is an MP4 with 10-bit HEVC video. For text input, 16:9 selects UHD and 17:9 selects DCI. Frame-guided generation cannot request these two 4K formats. Editing and extension follow the source aspect ratio.
+
+![Search for happywan in the video model picker and select happywan-prime](assets/happywan-en-US.png)
 
 ## Make your first short film
 

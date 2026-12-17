@@ -511,6 +511,7 @@ export const generation = {
   "generation.mode.edit": "Edit video",
   "generation.mode.extend": "Extend video",
   "generation.duration.autoVideo": "Automatic duration",
+  "generation.happywanHdr": "High dynamic range (HDR)",
   "generation.videoOutputFormat": "Video format",
   "generation.returnLastFrame": "Save final frame",
   "generation.extendOutput": "Describe the direction in the prompt. One direction returns the new clip. Both directions return a complete video that includes the source clip.",

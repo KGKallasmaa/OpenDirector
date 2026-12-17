@@ -15,7 +15,7 @@ import {
 } from "../contracts/ruleFacts.generated.ts";
 import { subjectReferenceNodes } from "../features/library/subjectReferences.ts";
 export { subjectReferenceNodes } from "../features/library/subjectReferences.ts";
-import { frameImageLimitIssue } from "../features/canvas/frameReferences.ts";
+import { effectiveResolution, frameImageLimitIssue, frameRatios, normalizeFrameRatio } from "../features/canvas/frameReferences.ts";
 import { nodeDownstreamKinds } from "../features/canvas/connectionPolicy.ts";
 import {
   chosenAudioTask,
@@ -65,6 +65,8 @@ export interface InputRules {
   maxAudios: number;
   videoModes: BackendVideoMode[];
   aspectRatios?: string[] | null;
+  aspectRatiosByResolution?: CreationInputRules["aspectRatiosByResolution"];
+  frameAspectRatiosByResolution?: CreationInputRules["frameAspectRatiosByResolution"];
   frameRoles?: ("first_frame" | "last_frame")[] | null;
   audioReferenceStandalone?: boolean | null;
   audioTasks?: CreationInputRules["audioTasks"];
@@ -545,15 +547,24 @@ export function backendDurations(config: ModelConfig | undefined): number[] {
   ].sort((a, b) => a - b);
 }
 
+export function happywan4K(settings: { resolution?: string }, config?: ModelConfig) {
+  return config?.protocol === "happywan_video" && config.modelId === "happywan-prime" &&
+    effectiveResolution(settings, config.inputRules) === "4K";
+}
+
 export function backendAspectRatios(
-  settings: Pick<GenerationSettings, "mode" | "videoMode">,
+  settings: Pick<GenerationSettings, "mode" | "videoMode"> & Partial<Pick<GenerationSettings, "resolution" | "firstFrameNodeId" | "lastFrameNodeId">>,
   config?: ModelConfig,
+  hasFrame = false,
 ): string[] {
+  const rules = config?.inputRules;
+  const resolution = effectiveResolution(settings, rules);
   return aspectRatioChoices({
     kind: settings.mode,
     videoMode: settings.videoMode,
     modelId: config?.modelId,
-    publishedRatios: config?.inputRules.aspectRatios ?? null,
+    publishedRatios: frameRatios(settings, rules, hasFrame) ??
+      (resolution ? rules?.aspectRatiosByResolution?.[resolution] : undefined) ?? rules?.aspectRatios ?? null,
     protocol: config?.protocol ?? null,
     dimensioned: Boolean(
       config?.inputRules.videoCapabilities?.outputs.some(
@@ -679,7 +690,10 @@ export function serviceVideoSettings(
           ? preferred
           : "auto";
   }
-  return next;
+  const fourK = happywan4K(next, config);
+  if (!fourK) next.dynamicRange = undefined;
+  if (fourK) next.videoOutputFormat = undefined;
+  return normalizeFrameRatio(next, config.inputRules, incoming.some((node) => node.data.kind === "image"));
 }
 
 /**
@@ -873,6 +887,9 @@ export function backendBlocker(
   )
     return tNow("errors.rules.audioDisable");
   if (settings.mode === "video") {
+    if (rules.aspectRatiosByResolution &&
+        !backendAspectRatios(settings, config, references.some(({ node }) => node.data.kind === "image")).includes(settings.aspectRatio))
+      return tNow("errors.rules.videoAspectRatio");
     const durations = backendDurations(config);
     if (
       settings.videoMode !== "control" && !settings.videoAutoDuration &&

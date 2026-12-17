@@ -130,6 +130,30 @@ VllmOmniSegmentation.segment = fixture_segment
 OpenAIImages.image = fixture_image_edit
 
 
+async def happywan_video(config, task, submitted):
+    remote = str(uuid4())
+    result = 'https://93.184.216.34/video.mp4'
+
+    async def respond(request):
+        if request.url.host == '93.184.216.34':
+            assert 'authorization' not in request.headers
+            clip = await asyncio.to_thread(subprocess.check_output, [
+                'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24',
+                '-t', '4', '-c:v', 'libx264', '-threads', '1', '-movflags', 'frag_keyframe+empty_moov',
+                '-f', 'mp4', 'pipe:1'])
+            return httpx.Response(200, content=clip)
+        if request.method == 'POST':
+            body = json.loads(request.content)
+            assert body['model'] == 'happywan-prime'
+            params = body['parameters']
+            assert (params['resolution'], params['dynamic_range'], params['ratio']) == ('4K', 'hdr', 'DCI')
+            return httpx.Response(200, json=dict(output=dict(task_id=remote)))
+        assert request.url.path.endswith('/' + remote)
+        return httpx.Response(200, json=dict(output=dict(task_id=remote, task_status='SUCCEEDED', video_url=result)))
+
+    return await GenerationProviders(None, httpx.MockTransport(respond)).generate(config, task, submitted)
+
+
 async def runninghub_video(config, task, submitted):
     """Exercise the RunningHub adapter without sending requests outside this process."""
     remote_id = str(uuid4())
@@ -189,6 +213,8 @@ class FixtureProvider:
         if not self.gate_video_only or task['kind'] == 'video':
             await self.gate.wait()
         await asyncio.sleep(.2)
+        if config.get('protocol') == 'happywan_video':
+            return await happywan_video(config, task, submitted)
         if config.get('protocol') == 'runninghub':
             return await runninghub_video(config, task, submitted)
         if task['kind'] == 'text':

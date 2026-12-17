@@ -113,6 +113,7 @@ export const errors = {
   "errors.rules.audioDisable": "当前视频适配器不支持关闭生成音频。",
   "errors.rules.duration": "当前模型不支持所选时长，请重新选择。",
   "errors.rules.resolution": "当前模型或参考模式不支持所选分辨率，请重新选择。",
+  "errors.rules.videoAspectRatio": "当前分辨率或参考帧不支持该画幅，请选择自动或其他可用比例。",
   "errors.rules.videoMode": "当前模型不支持所选视频模式。",
   "errors.rules.lastFrame": "当前服务只支持首帧，请移除尾帧。",
   "errors.rules.lastFrameMissing": "尾帧素材未连接或已丢失，请重新选择。",

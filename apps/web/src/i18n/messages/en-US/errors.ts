@@ -157,6 +157,7 @@ export const errors = {
     "The model does not support the selected duration. Choose again.",
   "errors.rules.resolution":
     "The model or reference mode does not support the selected resolution. Choose again.",
+  "errors.rules.videoAspectRatio": "Choose Auto or an aspect ratio supported by the resolution and input frames.",
   "errors.rules.videoMode":
     "The model does not support the selected video mode.",
   "errors.rules.lastFrame":

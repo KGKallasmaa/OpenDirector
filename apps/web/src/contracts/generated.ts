@@ -968,6 +968,8 @@ export interface InputRulesInput extends ContractInput {
   readonly referenceImageResolutions?: ReadonlyArray<string> | null;
   readonly referenceImageEdges?: ReferenceImageEdgesInput | null;
   readonly videoCapabilities?: VideoCapabilitiesInput | null;
+  readonly aspectRatiosByResolution?: Readonly<Record<string, ReadonlyArray<string>>> | null;
+  readonly frameAspectRatiosByResolution?: Readonly<Record<string, ReadonlyArray<string>>> | null;
   readonly aspectRatios?: ReadonlyArray<string> | null;
   readonly frameRoles?: ReadonlyArray<"first_frame" | "last_frame"> | null;
   readonly audioReferenceStandalone?: boolean | null;
@@ -2143,6 +2145,7 @@ export interface VideoParametersInput extends ContractInput {
   readonly videoMode?: "first_frame" | "reference" | "continuation" | "control" | "edit" | "extend";
   readonly autoDuration?: boolean;
   readonly outputFormat?: "mp4" | "mov" | null;
+  readonly dynamicRange?: "sdr" | "hdr" | null;
   readonly returnLastFrame?: boolean;
   readonly durationSeconds?: number | null;
   readonly aspectRatio?: string | null;
@@ -3335,6 +3338,8 @@ export interface InputRules extends Contract {
   readonly referenceImageResolutions: ReadonlyArray<string> | null;
   readonly referenceImageEdges?: ReferenceImageEdges | null;
   readonly videoCapabilities: VideoCapabilities | null;
+  readonly aspectRatiosByResolution?: Readonly<Record<string, ReadonlyArray<string>>> | null;
+  readonly frameAspectRatiosByResolution?: Readonly<Record<string, ReadonlyArray<string>>> | null;
   readonly aspectRatios?: ReadonlyArray<string> | null;
   readonly frameRoles?: ReadonlyArray<"first_frame" | "last_frame"> | null;
   readonly audioReferenceStandalone?: boolean | null;
@@ -4509,6 +4514,7 @@ export interface VideoParameters extends Contract {
   readonly videoMode: "first_frame" | "reference" | "continuation" | "control" | "edit" | "extend";
   readonly autoDuration?: boolean;
   readonly outputFormat?: "mp4" | "mov" | null;
+  readonly dynamicRange?: "sdr" | "hdr" | null;
   readonly returnLastFrame?: boolean;
   readonly durationSeconds: number | null;
   readonly aspectRatio: string | null;

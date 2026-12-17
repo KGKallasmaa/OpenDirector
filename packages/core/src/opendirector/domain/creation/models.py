@@ -98,6 +98,10 @@ class InputRules(Contract):
         description='Accepted reference image edge range; images outside it are scaled down before transmission.')
     videoCapabilities: VideoCapabilities | None = Field(default=None, description='Supported video generation capabilities.')
 
+    aspectRatiosByResolution: dict[str, tuple[str, ...]] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Replaces aspectRatios for the effective resolution. Auto uses the model default.')
+    frameAspectRatiosByResolution: dict[str, tuple[str, ...]] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Overrides aspectRatiosByResolution when a first or last frame is supplied.')
     aspectRatios: tuple[str, ...] | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Supported explicit video output aspect ratios; unset uses existing protocol rules.')
     frameRoles: tuple[Literal['first_frame', 'last_frame'], ...] | None = Field(
