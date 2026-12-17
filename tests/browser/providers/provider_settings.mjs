@@ -226,8 +226,6 @@ try {
     await page.getByLabel("API Key", { exact: true }).fill("fixture-only");
     await page.getByRole("button", { name: "Fetch models", exact: true }).click();
     while (raceBodies.length < 1) await page.waitForTimeout(10);
-    // Connection fields are disabled while a fetch is pending; enable the proxy
-    // selector so this deterministic test can switch proxyMode mid-request.
     await page.evaluate(() => {
       const select = document.querySelector(".cw-model-connection-field select");
       const fieldset = select?.closest("fieldset");
