@@ -21,6 +21,8 @@ from opendirector.installation import legacy_state_file
 from opendirector.local_h3 import moss
 
 MODEL_KINDS = ("agent", "image", "video", "audio", "vision")
+MODEL_CONFIG_VERSION = 2
+MODEL_CONFIG_VERSIONS = (1, 2)
 LOCAL_CAPABILITIES = ("t2v", "i2v", "flf2v", "r2v")
 MOSS_CAPABILITIES = tuple(moss.capabilities(accelerated, profile)
                           for profile in moss.PROFILES for accelerated in (False, True))
@@ -104,7 +106,8 @@ class ModelConfigs:
     def _read_path(path: Path) -> list[dict]:
         try:
             value = read_json(path)
-            if value["version"] != 1 or not isinstance(value["models"], list):
+            version = value["version"]
+            if version not in MODEL_CONFIG_VERSIONS or not isinstance(value["models"], list):
                 raise ValueError()
             services = value.get('services', {})
             if not isinstance(services, dict) or any(not {'url', 'apiKey', 'connectionType', 'authMode'} <= set(service)
@@ -127,7 +130,10 @@ class ModelConfigs:
                     raise ValueError()
                 seen.add(item["id"])
                 fields = model_fields(item["url"], item["modelId"], item["apiKey"])
-                item.update(connection_fields(item['kind'], item.get('connectionType', 'api'), item.get('protocol'), item.get('authMode'), item.get('proxyMode')))
+                proxy_mode = item.get('proxyMode')
+                if version == 1 and item.get('connectionType', 'api') == 'self_hosted' and proxy_mode == 'system':
+                    proxy_mode = 'direct'
+                item.update(connection_fields(item['kind'], item.get('connectionType', 'api'), item.get('protocol'), item.get('authMode'), proxy_mode))
                 # Old /videos entries used the FastH3 request shape for every name.
                 # Pin that adapter while new configurations use explicit detection.
                 if 'videoAdapter' not in item:
@@ -321,7 +327,7 @@ class ModelConfigs:
                 if 'capabilityAutoCheck' in item:
                     services[item['providerId']]['capabilityAutoCheck'] = item.pop('capabilityAutoCheck')
             stored.append(item)
-        write_json(self.path, {'version': 1, 'models': stored, 'services': services})
+        write_json(self.path, {'version': MODEL_CONFIG_VERSION, 'models': stored, 'services': services})
 
     def save_many(self, kind: str, url: str, model_ids: list[str], api_key: str,
                   config_id: str | None = None, *, connection_type='api', protocol=None,

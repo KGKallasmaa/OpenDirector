@@ -8,6 +8,7 @@ import pytest
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
+from opendirector.integrations.http_settings import trust_environment
 from opendirector_api.localization import localized_error_for_language
 from opendirector_api.main import create_app
 
@@ -130,14 +131,47 @@ def test_missing_proxy_mode_defaults_follow_connection_type(tmp_path):
     assert loaded[api_id]["proxyMode"] == "system"
 
 
+def test_old_version_self_hosted_saved_system_proxy_stays_direct_after_upgrade(tmp_path):
+    store = ModelConfigs(tmp_path)
+    self_hosted_id, api_id, provider_id = str(uuid4()), str(uuid4()), str(uuid4())
+    url = "http://192.168.1.20:8093/v1"
+    store.path.write_text(json.dumps({
+        "version": 1,
+        "models": [
+            {"id": self_hosted_id, "kind": "agent", "providerId": provider_id, "url": url,
+             "modelId": "demo", "apiKey": "secret", "proxyMode": "system"},
+            {"id": api_id, "kind": "agent", "url": "https://api.example/v1", "modelId": "cloud",
+             "apiKey": "secret", "connectionType": "api", "authMode": "bearer", "proxyMode": "system"},
+        ],
+        "services": {
+            provider_id: {"url": url, "apiKey": "secret", "connectionType": "self_hosted", "authMode": "none"},
+        },
+    }))
+    loaded = {item["id"]: item for item in store.list()}
+    assert loaded[self_hosted_id]["proxyMode"] == "direct"
+    assert loaded[api_id]["proxyMode"] == "system"
+    self_hosted = store.resolve(self_hosted_id, "agent")
+    assert self_hosted["proxyMode"] == "direct"
+    assert trust_environment(url, config=self_hosted) is False
+    cloud = store.resolve(api_id, "agent")
+    assert trust_environment(cloud["url"], config=cloud) is True
+
+
 def test_new_services_default_proxy_mode_from_connection_type(api):
-    client, _ = api
+    client, store = api
     self_hosted = client.post("/api/model-configs", json=payload(
         "image", connectionType="self_hosted", authMode="none")).json()
     api_service = client.post("/api/model-configs", json=payload(
         "image", connectionType="api", authMode="bearer")).json()
+    explicit = client.post("/api/model-configs", json=payload(
+        "image", connectionType="self_hosted", authMode="none", proxyMode="system")).json()
     assert self_hosted["proxyMode"] == "direct"
     assert api_service["proxyMode"] == "system"
+    assert explicit["proxyMode"] == "system"
+    reopened = ModelConfigs(store.repository)
+    assert reopened.resolve(explicit["id"], "image")["proxyMode"] == "system"
+    assert trust_environment(explicit["url"], config=reopened.resolve(explicit["id"], "image")) is True
+    assert json.loads((store.state_dir / "models.json").read_text())["version"] == 2
 
 
 def test_validation_and_save_failures_preserve_file_and_hide_request_values(api, monkeypatch):
