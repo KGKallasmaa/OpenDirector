@@ -653,7 +653,7 @@ export const errors = {
     "This operation does not support this media type.",
   "errors.upload.size":
     "The reference file exceeds the size limit ({kib} KiB).",
-  "errors.read.xlsxInvalid": "Cannot read this workbook. Check for damage and save an unencrypted XLSX copy.",
+  "errors.read.xlsxInvalid": "Cannot read this workbook. Check for damage, save an unencrypted copy and try again.",
   "errors.read.xlsxEmpty": "No readable cells in visible sheets. Check the contents or unhide the required sheet.",
   "errors.read.xlsxLimit": "Workbook exceeds the read limit. Split the sheets or reduce the data range and try again.",
   "errors.upload.docxSize":

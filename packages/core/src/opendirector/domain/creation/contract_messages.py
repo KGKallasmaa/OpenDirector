@@ -4,8 +4,8 @@ from pydantic_core import PydanticCustomError
 
 CONTRACT_MESSAGES = {
     'xlsx_invalid': (
-        '无法读取此工作簿。请检查文件是否损坏，另存为未加密的 XLSX 后重试。',
-        'Cannot read this workbook. Check for damage and save an unencrypted XLSX copy.',
+        '无法读取此工作簿。请检查文件是否损坏，另存为未加密的工作簿副本后重试。',
+        'Cannot read this workbook. Check for damage, save an unencrypted copy and try again.',
     ),
     'xlsx_empty': (
         '可见工作表中没有可读单元格。请检查内容或取消隐藏所需工作表。',
