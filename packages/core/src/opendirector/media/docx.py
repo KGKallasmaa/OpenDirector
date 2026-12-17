@@ -15,19 +15,44 @@ MAIN = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.
 DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 DOCX_MAX_BYTES = 8 * 1024 * 1024
 BREAKS = {W + 'br': '\n', W + 'cr': '\n', W + 'tab': '\t'}
+DRAWING = {
+    'wp': 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing',
+    'a': 'http://schemas.openxmlformats.org/drawingml/2006/main',
+    'pic': 'http://schemas.openxmlformats.org/drawingml/2006/picture',
+}
+REL = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
 
 
-def _paragraph(paragraph):
+def _is_picture(drawing):
+    for placement in ('wp:inline', 'wp:anchor'):
+        blip = drawing.find(f'{placement}/a:graphic/a:graphicData/pic:pic/pic:blipFill/a:blip', DRAWING)
+        if blip is not None and (blip.get(REL + 'embed') or blip.get(REL + 'link')):
+            return True
+    return False
+
+
+def _paragraph_items(paragraph):
     for child in paragraph:
         runs = child.findall(W + 'r') if child.tag == W + 'hyperlink' else (child,)
         for run in runs:
             if run.tag == W + 'r':
-                for item in run:
-                    yield (item.text or '') if item.tag == W + 't' else BREAKS.get(item.tag, '')
+                yield from run
 
 
-def _paragraphs(parent):
-    return '\n'.join(''.join(_paragraph(p)) for p in parent.findall(W + 'p'))
+def _paragraphs(parent, image_anchors=None):
+    parts = []
+    extra_lines = 0
+    for number, paragraph in enumerate(parent.findall(W + 'p'), 1):
+        if number > 1:
+            parts.append('\n')
+        for item in _paragraph_items(paragraph):
+            if item.tag == W + 'drawing' and image_anchors is not None and _is_picture(item):
+                image_anchors.append({'paragraph': number, 'textLine': number + extra_lines, 'contentRead': False})
+            elif item.tag == W + 't' or item.tag in BREAKS:
+                part = (item.text or '') if item.tag == W + 't' else BREAKS[item.tag]
+                parts.append(part)
+                extra_lines += part.count('\n')
+    return ''.join(parts)
 
 
 def _table_rows(table):
@@ -58,7 +83,8 @@ def read_docx(stream, size):
             ET.ParseError, zlib.error) as error:
         raise ProjectError(contract_text('docx_invalid'), 422, code='docx_invalid') from error
 
-    text = _paragraphs(body)
+    image_anchors = []
+    text = _paragraphs(body, image_anchors)
     tables = []
     paragraphs = 0
     for block in body:
@@ -71,7 +97,9 @@ def read_docx(stream, size):
     result = {'text': text, 'skippedTables': sum(table['rows'] is None for table in tables)}
     if tables:
         result['tables'] = tables
-    output = json.dumps(result, ensure_ascii=False) if tables else text
+    if image_anchors:
+        result['imageAnchors'] = image_anchors
+    output = json.dumps(result, ensure_ascii=False) if tables or image_anchors else text
     if len(output.encode('utf-8')) > 65536:
         raise ProjectError(contract_text('docx_text_limit'), 413, code='docx_text_limit')
     return result
