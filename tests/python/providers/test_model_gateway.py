@@ -779,6 +779,36 @@ REASONING_EFFORT_FALSE_NEGATIVE_CASES = [
     pytest.param(
         b'Unsupported parameter:\nreasoning_effort',
         'text/plain', id='newline-unsupported-parameter'),
+    pytest.param(
+        json.dumps({'error': {'message': "Invalid value 'low' for reasoning_effort"}}).encode(),
+        'application/json', id='invalid-value-before-for-field'),
+    pytest.param(
+        json.dumps({'error': {'message': "Unsupported value 'low' for reasoning_effort"}}).encode(),
+        'application/json', id='unsupported-value-before-for-field'),
+    pytest.param(
+        json.dumps({'error': {'message': 'reasoning_effort has invalid value'}}).encode(),
+        'application/json', id='field-has-invalid-value'),
+    pytest.param(
+        b'reasoning_effort value is invalid',
+        'text/plain', id='field-value-is-invalid'),
+    pytest.param(
+        json.dumps({'error': {'message': 'reasoning_effort is not accepted'}}).encode(),
+        'application/json', id='field-not-accepted'),
+    pytest.param(
+        json.dumps({'error': {'message': 'The reasoning_effort parameter is not supported'}}).encode(),
+        'application/json', id='definite-parameter-not-supported'),
+    pytest.param(
+        json.dumps({'error': {'message': 'The reasoning_effort parameter is invalid'}}).encode(),
+        'application/json', id='definite-parameter-invalid'),
+    pytest.param(
+        b'reasoning_effort parameter is not supported',
+        'text/plain', id='parameter-not-supported'),
+    pytest.param(
+        json.dumps({'error': {'message': 'The model does not support the reasoning_effort parameter'}}).encode(),
+        'application/json', id='model-does-not-support-parameter'),
+    pytest.param(
+        json.dumps({'error': {'message': "does not support parameters: ['temperature', 'reasoning_effort']"}}).encode(),
+        'application/json', id='field-list-later-entry'),
 ]
 
 REASONING_EFFORT_FALSE_POSITIVE_CASES = [
@@ -788,6 +818,15 @@ REASONING_EFFORT_FALSE_POSITIVE_CASES = [
     pytest.param(
         b'{"error":{"message":"Invalid value for parameter temperature: must be <= 2 (reasoning_effort was supplied by the client)."}}',
         'application/json', id='parenthetical-other-field'),
+    pytest.param(
+        b'{"error":{"message":"Invalid value for parameter temperature: reasoning_effort was also supplied"}}',
+        'application/json', id='colon-other-field'),
+    pytest.param(
+        json.dumps({'error': {'message': 'Invalid API key', 'request': {'reasoning_effort': 'low'}}}).encode(),
+        'application/json', id='structured-request-echo'),
+    pytest.param(
+        json.dumps({'error': {'message': 'Invalid API key: {"reasoning_effort":"low"}'}}).encode(),
+        'application/json', id='message-embedded-json-echo'),
 ]
 
 
@@ -914,3 +953,28 @@ def test_gateway_other_field_rejection_does_not_retry_or_drop_reasoning_effort(t
     assert len(seen) == 2
     assert seen[0]['reasoning_effort'] == 'medium'
     assert seen[1]['reasoning_effort'] == 'medium'
+
+
+def test_gateway_timeout_does_not_retry_or_drop_reasoning_effort(tmp_path):
+    seen = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen.append(payload)
+        if len(seen) == 1:
+            raise httpx.ReadTimeout('upstream timeout')
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=SSE_OK)
+
+    async def run():
+        async with gateway_server(tmp_path, handler, thinking='low') as (_, url):
+            async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+                async with request(client, url) as response:
+                    assert response.status_code == 502
+                async with request(client, url) as response:
+                    assert response.status_code == 200
+                    assert await response.aread() == SSE_OK
+
+    asyncio.run(run())
+    assert len(seen) == 2
+    assert seen[0]['reasoning_effort'] == 'low'
+    assert seen[1]['reasoning_effort'] == 'low'

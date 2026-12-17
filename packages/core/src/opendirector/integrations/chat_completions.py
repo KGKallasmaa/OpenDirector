@@ -39,51 +39,77 @@ _REASONING_EFFORT_FALLBACK_EXCLUDED_HOSTS = frozenset({
 _REASONING_EFFORT_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9_])reasoning_effort(?![A-Za-z0-9_])", re.IGNORECASE
 )
+_REASONING_EFFORT_NOUN = (
+    r"(?:parameters?|params?|fields?|arguments?|options?|properties?|settings?|keys?|values?)"
+)
+_REASONING_EFFORT_VALUE = (
+    r"(?:['\"`][^'\"`]*['\"`]|"
+    r"(?:minimal|low|medium|high|xhigh|none|auto|-?\d+(?:\.\d+)?))"
+)
+_REASONING_EFFORT_REJECTION_WORD = (
+    r"(?:unsupported|invalid|unknown|unrecognized|unexpected|unused|forbidden|"
+    r"disallowed|extra|rejected)"
+)
 _REASONING_EFFORT_REJECTION_PHRASE = (
-    r"(?:unsupported|not\s+support(?:ed)?|does(?:n't|\s+not)\s+support|"
-    r"unknown|unrecognized|unexpected|invalid|extra|forbidden|"
-    r"not\s+allowed|not\s+permitted|rejected|"
-    r"cannot\s+(?:use|accept|set|include|pass)|can't\s+(?:use|accept|set|include|pass)|"
-    r"not\s+recognized|no\s+such|unused|omit(?:ted)?|remove(?:d)?|"
-    r"not\s+(?:a\s+)?valid|"
+    rf"(?:{_REASONING_EFFORT_REJECTION_WORD}|"
+    r"not\s+(?:a\s+)?(?:supported|valid|allowed|permitted|recognized|known|accepted)|"
+    r"does(?:n't|\s+not)\s+(?:support|accept|recognize|recognise|allow|permit)|"
+    r"not\s+(?:support(?:ed)?|accept(?:ed)?)|"
+    r"(?:cannot|can't|unable\s+to)\s+(?:be\s+)?(?:use[d]?|accept(?:ed)?|set|"
+    r"include[d]?|pass(?:ed)?|provide[d]?|sent?)|"
+    r"no\s+such|omit(?:ted)?|remove(?:d)?|"
     r"must\s+not\s+be\s+(?:provided|sent|used|set|included))"
 )
-_REASONING_EFFORT_PRE_REJECTION_RE = re.compile(
-    r"(?:"
-    r"(?:invalid|unsupported|unknown|unrecognized|unexpected|forbidden|rejected|"
-    r"unused|extra|disallowed)\b"
-    r"(?:\s+(?:value|parameter|param|field|argument|option|property|key))?"
-    r"(?:\s+(?:of|for)(?:\s+(?:parameter|param|field|argument|option|property))?)?"
-    r"|"
-    r"(?:does(?:n't|\s+not)\s+support|not\s+support(?:ed)?|unsupported)\b"
-    r"(?:\s+(?:the\s+)?(?:parameters?|params?|fields?|arguments?|options?|properties?))?"
-    r"|"
-    r"(?:cannot|can't|unable\s+to)\s+(?:use|accept|set|pass|include)"
-    r"(?:\s+(?:the\s+)?(?:parameters?|params?|fields?|arguments?|options?|properties?))?"
-    r"|"
-    r"(?:extra\s+inputs?\s+are\s+not\s+permitted|not\s+permitted|not\s+allowed)"
-    r")"
+_REASONING_EFFORT_PRE_ADJECTIVE_RE = re.compile(
+    rf"(?<![A-Za-z0-9_]){_REASONING_EFFORT_REJECTION_WORD}\b"
+    rf"(?:\s+(?:the\s+)?{_REASONING_EFFORT_NOUN})?"
+    rf"(?:\s+{_REASONING_EFFORT_VALUE})?"
+    rf"(?:\s+(?:the\s+)?{_REASONING_EFFORT_NOUN})?"
+    r"(?:\s+(?:for|of))?"
+    rf"(?:\s+(?:the\s+)?{_REASONING_EFFORT_NOUN})?"
     r"\s*[:=]?\s*(?:\[\s*)?['\"`]?\s*$",
     re.IGNORECASE,
 )
+_REASONING_EFFORT_PRE_PREDICATE_RE = re.compile(
+    r"(?:does(?:n't|\s+not)\s+(?:support|accept|recognize|recognise|allow|permit)|"
+    r"not\s+(?:support(?:ed)?|accept(?:ed)?)|unsupported|"
+    r"(?:cannot|can't|unable\s+to)\s+(?:be\s+)?(?:use[d]?|accept(?:ed)?|set|"
+    r"include[d]?|pass(?:ed)?|provide[d]?|sent?)|"
+    r"extra\s+inputs?\s+are\s+not\s+permitted|not\s+allowed|not\s+permitted|"
+    r"reject(?:s|ed)?|forbid(?:s|den)?)"
+    rf"(?:\s+(?:the\s+)?{_REASONING_EFFORT_NOUN})?"
+    r"\s*[:=]?\s*(?:\[\s*)?(?:the\s+)?['\"`]?\s*$",
+    re.IGNORECASE,
+)
 _REASONING_EFFORT_POST_REJECTION_RE = re.compile(
-    r"^\s*(?:[:=]\s*)?"
-    r"(?:(?:['\"`][^'\"`]*['\"`]|"
-    r"(?:minimal|low|medium|high|xhigh|none|auto|-?\d+(?:\.\d+)?))\s*)?"
-    r"(?:(?:is|are|was|were|has\s+been|have\s+been|will\s+be|should\s+be|must\s+be)\s+)?"
-    r"(?:no\s+longer\s+)?"
+    r"^\s*"
+    rf"(?:(?:{_REASONING_EFFORT_NOUN})\b\s*){{0,2}}"
+    r"(?:[:=]\s*)?"
+    rf"(?:{_REASONING_EFFORT_VALUE}\s*)?"
+    r"(?:(?:is|are|was|were|has|have|contains?|will\s+be|should\s+be|must\s+be|"
+    r"may\s+be|can\s+be)\s+(?:an?\s+|also\s+|no\s+longer\s+)?)?"
     + _REASONING_EFFORT_REJECTION_PHRASE,
     re.IGNORECASE,
 )
 _REASONING_EFFORT_REQUIRED_RE = re.compile(r"\b(?:required|missing)\b", re.IGNORECASE)
-_TEXT_CLAUSE_SPLIT_RE = re.compile(r";|(?<=[.!?])\s+")
+_NEWLINE_CONTINUATION_RE = re.compile(r"([:=\[])[ \t]*[\r\n]+[ \t]*")
+_TEXT_SUBCLAUSE_SPLIT_RE = re.compile(r"[,;()\n\r]+|(?<=[.!?])[ \t]+")
+_REJECTION_FIELD_LIST_RE = re.compile(
+    r"(?:does(?:n't|\s+not)\s+support|not\s+support(?:ed)?|unsupported|"
+    r"unknown|unrecognized|unexpected|invalid|not\s+(?:allowed|permitted|accepted)|"
+    r"rejected|forbidden|disallowed|cannot\s+(?:use|accept|set|include|pass)|"
+    r"can't\s+(?:use|accept|set|include|pass))"
+    rf"\s+(?:the\s+)?{_REASONING_EFFORT_NOUN}"
+    r"\s*[:=]\s*\[([^\]]*)\]",
+    re.IGNORECASE,
+)
 _EMBEDDED_OBJECT_RE = re.compile(r"\{[^{}]*\}")
 _JSON_FIELD_ECHO_RE = re.compile(
     r'"[^"]*reasoning_effort[^"]*"\s*:\s*"(?:[^"\\]|\\.)*"', re.IGNORECASE
 )
 _REQUEST_ECHO_ASSIGNMENT_RE = re.compile(
-    r"\b(?:request(?:\s+body)?|payload|body|input)\s*(?:[:=]|includes?|contains?)\s*"
-    r"reasoning_effort\s*[:=]\s*[^\s,;)]+",
+    r"\b(?:request(?:\s+body)?|payload|body|input)\s*(?:[:=]|includ(?:es?|ed)|"
+    r"contain(?:s|ed)?)\s*reasoning_effort\s*[:=]\s*[^\s,;)]+",
     re.IGNORECASE,
 )
 _REASONING_EFFORT_REJECTED_KEYS: set[tuple[str, str]] = set()
@@ -127,11 +153,15 @@ def _strip_request_echoes(text: str) -> str:
 def _mentions_rejected_reasoning_effort(text: str) -> bool:
     if not isinstance(text, str) or not text:
         return False
-    cleaned = _strip_request_echoes(text)
-    normalized = " ".join(cleaned.split())
-    if not normalized:
+    cleaned = _strip_request_echoes(text).replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = _NEWLINE_CONTINUATION_RE.sub(r"\1 ", cleaned)
+    cleaned = re.sub(r"[ \t]+", " ", cleaned)
+    if not cleaned.strip():
         return False
-    for clause in _TEXT_CLAUSE_SPLIT_RE.split(normalized):
+    for field_list in _REJECTION_FIELD_LIST_RE.finditer(cleaned):
+        if _REASONING_EFFORT_TOKEN_RE.search(field_list.group(1)):
+            return True
+    for clause in _TEXT_SUBCLAUSE_SPLIT_RE.split(cleaned):
         if not _REASONING_EFFORT_TOKEN_RE.search(clause):
             continue
         if _REASONING_EFFORT_REQUIRED_RE.search(clause):
@@ -139,7 +169,9 @@ def _mentions_rejected_reasoning_effort(text: str) -> bool:
         for match in _REASONING_EFFORT_TOKEN_RE.finditer(clause):
             before = clause[:match.start()]
             after = clause[match.end():]
-            if _REASONING_EFFORT_PRE_REJECTION_RE.search(before):
+            if _REASONING_EFFORT_PRE_ADJECTIVE_RE.search(before):
+                return True
+            if _REASONING_EFFORT_PRE_PREDICATE_RE.search(before):
                 return True
             if _REASONING_EFFORT_POST_REJECTION_RE.match(after):
                 return True
