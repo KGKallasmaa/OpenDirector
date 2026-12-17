@@ -3,6 +3,18 @@ import re
 from pydantic_core import PydanticCustomError
 
 CONTRACT_MESSAGES = {
+    'xlsx_invalid': (
+        '无法读取此工作簿。请检查文件是否损坏，另存为未加密的 XLSX 后重试。',
+        'Cannot read this workbook. Check for damage and save an unencrypted XLSX copy.',
+    ),
+    'xlsx_empty': (
+        '可见工作表中没有可读单元格。请检查内容或取消隐藏所需工作表。',
+        'No readable cells in visible sheets. Check the contents or unhide the required sheet.',
+    ),
+    'xlsx_limit': (
+        '工作簿超出读取限制。请拆分工作表或缩小数据范围后重试。',
+        'Workbook exceeds the read limit. Split the sheets or reduce the data range and try again.',
+    ),
     'docx_invalid': (
         '无法解析此文件。请用文字处理软件打开文档，另存为未加密的副本后重试。',
         'Cannot parse this file. Open it in Word and save it as an unencrypted DOCX.',

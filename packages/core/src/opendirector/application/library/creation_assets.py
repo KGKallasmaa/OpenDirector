@@ -12,6 +12,7 @@ from time import monotonic
 from uuid import UUID, uuid5
 
 from opendirector.media.docx import read_docx
+from opendirector.media.xlsx import read_xlsx
 from opendirector.domain.creation.assets import Asset, AssetDownloadFile, AssetDownloadReceipt, AssetInputError, AssetProvenance
 from opendirector.domain.creation.project import ProjectSnapshot
 from opendirector.domain.creation.validation import ContractError
@@ -263,6 +264,8 @@ class CreationAssets:
         with stream:
             if asset.kind == 'file' and asset.name.lower().endswith('.docx'):
                 return read_docx(stream, asset.metadata.size)
+            if asset.kind == 'file' and asset.name.lower().endswith('.xlsx'):
+                return read_xlsx(stream, asset.metadata.size)
             if asset.kind != 'text' or asset.metadata.size > 65536:
                 raise ProjectError('只能读取不超过 64 KB 的文本素材。')
             return stream.read().decode('utf-8-sig')

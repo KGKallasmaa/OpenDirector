@@ -23,7 +23,10 @@ const BY_MESSAGE: Record<string, MessageKey> = {
   "批量命令包含未开放的 Agent 操作。": "assistant.reply.toolForbidden",
 };
 
-const DOCX_BY_CODE: Record<string, MessageKey> = {
+const DOCUMENT_BY_CODE: Record<string, MessageKey> = {
+  xlsx_invalid: "errors.read.xlsxInvalid",
+  xlsx_empty: "errors.read.xlsxEmpty",
+  xlsx_limit: "errors.read.xlsxLimit",
   docx_invalid: "errors.upload.docxInvalid",
   docx_empty: "errors.upload.docxEmpty",
   docx_size_limit: "errors.upload.docxSize",
@@ -43,7 +46,7 @@ export function assistantToolText(
   t: Translate = defaultTranslate,
   code?: string,
 ): string {
-  if (code && DOCX_BY_CODE[code]) return t(DOCX_BY_CODE[code]);
+  if (code && DOCUMENT_BY_CODE[code]) return t(DOCUMENT_BY_CODE[code]);
   if (getActiveLocale() !== "en-US" || !CJK.test(text)) return text;
   const capability = capabilityErrorText(text, t);
   if (capability) return capability;

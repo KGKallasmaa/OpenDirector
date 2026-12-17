@@ -64,6 +64,10 @@ The Agent `read` tool accepts `asset:<UUID>` for an existing DOCX in the current
 
 The chat window admits DOCX attachments only as `file` assets: file selection and drop recognize the extension case-insensitively, while the browser preflights only the `.docx` type and 8 MiB size. The server applies one validation in both upload admission and read paths for package structure, content types, body XML and the 64 KiB body limit, rejecting corrupt, spoofed, empty or oversized documents with bilingual reasons and next steps. Sending reuses chat reference snapshots, and the Agent calls `read(asset:<UUID>)` for the turn reference asset ID; uploading and reading create no canvas item, timeline or media task, while generation references and project mention candidates still reject `file`.
 
+对已登记的 XLSX，`read(asset:<UUID>)` 按工作簿顺序返回 `sheets`。可见表的 `cells` 按原坐标索引，`merges` 列出合并区域。隐藏表仅返回名称和 `hidden: true`。公式只返回缓存值，`cached: null` 表示没有缓存。原件及 ZIP 解包总量各限 8 MiB，最多 1,024 项，单个读取的 XML 限 4 MiB，UTF-8 JSON 结果限 64 KiB。超限拒绝整次读取。
+
+For registered XLSX assets, `read(asset:<UUID>)` returns `sheets` in workbook order. Visible sheets contain `cells` keyed by original address and a list of `merges`. Hidden sheets expose only their name and `hidden: true`. Formulas return their cached value only. `cached: null` means no cache. The file and total uncompressed size are each limited to 8 MiB, with up to 1,024 entries, 4 MiB per XML part read and 64 KiB of UTF-8 JSON output. Exceeding a limit fails the entire read.
+
 ## Skill 加载与媒体输入
 
 技能发现范围包括工程和工作空间的 `.opendirector/skills/`，以及内置的 `packages/agent/skills/`。桌面版读取 SKILL.md 的 YAML 元数据，按工程、工作空间、内置的优先级处理同名技能。其他安装方式调用内置 OpenCode 的原生加载器；执行阶段将发现的技能复制到本轮目录，向所选 harness 提供目录和显式选择信息，由其加载正文与资源。

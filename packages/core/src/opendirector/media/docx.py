@@ -1,10 +1,11 @@
 """Read the main body of a verified Word document without extracting attachments."""
 from xml.etree import ElementTree as ET
-from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
+from zipfile import BadZipFile, ZipFile
 import zlib
 
 from opendirector.domain.creation.contract_messages import contract_text
 from opendirector.domain.projects import ProjectError
+from opendirector.media.office_xml import read_xml_part
 
 
 W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
@@ -13,20 +14,6 @@ MAIN = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.
 DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 DOCX_MAX_BYTES = 8 * 1024 * 1024
 BREAKS = {W + 'br': '\n', W + 'cr': '\n', W + 'tab': '\t'}
-
-
-class _DocumentTree(ET.TreeBuilder):
-    def doctype(self, name, pubid, system):
-        raise ValueError('Unexpected DTD')
-
-
-def _part(package, name, limit):
-    entry = package.getinfo(name)
-    if entry.file_size > limit:
-        raise ProjectError(contract_text('docx_size_limit'), 413, code='docx_size_limit')
-    if entry.compress_type not in (ZIP_STORED, ZIP_DEFLATED) or entry.flag_bits & 1:
-        raise ValueError('Unsupported ZIP entry')
-    return ET.fromstring(package.read(entry), parser=ET.XMLParser(target=_DocumentTree()))
 
 
 def _paragraph(paragraph):
@@ -45,12 +32,12 @@ def read_docx(stream, size):
         with ZipFile(stream) as package:
             if len(package.infolist()) != len(set(package.namelist())):
                 raise ValueError('Ambiguous DOCX parts')
-            types = _part(package, '[Content_Types].xml', 256 * 1024)
+            types = read_xml_part(package, '[Content_Types].xml', 256 * 1024, 'docx_size_limit')
             if types.tag != TYPES + 'Types' or not any(
                     item.get('PartName') == '/word/document.xml' and item.get('ContentType') == MAIN
                     for item in types.findall(TYPES + 'Override')):
                 raise ValueError('Missing DOCX content type')
-            root = _part(package, 'word/document.xml', 4 * 1024 * 1024)
+            root = read_xml_part(package, 'word/document.xml', 4 * 1024 * 1024, 'docx_size_limit')
             body = root.find(W + 'body')
             if root.tag != W + 'document' or body is None:
                 raise ValueError('Missing document body')

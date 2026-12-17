@@ -503,6 +503,9 @@ export const errors = {
   "errors.upload.kindMismatch": "该节点仅支持{kind}素材，上传文件类型不匹配。",
   "errors.upload.unsupported": "当前操作不支持此素材类型。",
   "errors.upload.size": "参考文件超过大小限制（{kib} KiB）。",
+  "errors.read.xlsxInvalid": "无法读取此工作簿。请检查文件是否损坏，另存为未加密的 XLSX 后重试。",
+  "errors.read.xlsxEmpty": "可见工作表中没有可读单元格。请检查内容或取消隐藏所需工作表。",
+  "errors.read.xlsxLimit": "工作簿超出读取限制。请拆分工作表或缩小数据范围后重试。",
   "errors.upload.docxSize":
     "DOCX 剧本不能超过 8 MiB（含内部解析限制）。请压缩文档中的图片或按场次拆分后重试。",
   "errors.upload.docxInvalid":

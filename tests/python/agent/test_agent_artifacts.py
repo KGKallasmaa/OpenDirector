@@ -4,7 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from uuid import UUID, uuid4, uuid5
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -19,6 +19,7 @@ from opendirector.agent.context import RunContext
 from opendirector.agent.gateway import ToolGateway
 from opendirector.agent.tools import AgentTools
 from opendirector.domain.creation.commands import parse_command
+from opendirector.domain.creation.contract_messages import contract_message
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
@@ -292,6 +293,97 @@ def test_read_docx_failures(tmp_path):
     rejected('docx_text_limit')
     docx(script, ' ' * (4 * 1024 * 1024))
     rejected('docx_size_limit')
+
+
+def xlsx(path, cells, *, merges='', target='worksheets/board.xml', prefix=''):
+    sheet = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    with ZipFile(path, 'w') as book:
+        book.writestr('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.'
+                      'spreadsheetml.sheet.main+xml"/></Types>')
+        book.writestr('xl/workbook.xml', f'<workbook xmlns="{sheet}" xmlns:r="{rel}"><sheets>'
+                      '<sheet name="分镜" sheetId="2" r:id="b"/><sheet name="道具" sheetId="1" r:id="a"/>'
+                      '<sheet name="内部" sheetId="3" state="veryHidden" r:id="h"/></sheets></workbook>')
+        book.writestr('xl/_rels/workbook.xml.rels',
+                      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                      f'<Relationship Id="a" Type="{rel}/worksheet" Target="/xl/worksheets/items.xml"/>'
+                      f'<Relationship Id="h" Type="{rel}/worksheet" Target="worksheets/hidden.xml"/>'
+                      f'<Relationship Id="b" Type="{rel}/worksheet" Target="{target}"/>'
+                      f'<Relationship Id="s" Type="{rel}/sharedStrings" Target="sharedStrings.xml"/></Relationships>')
+        book.writestr('xl/sharedStrings.xml', f'<sst xmlns="{sheet}"><si><r><t>0</t></r><r><t>7</t></r></si></sst>')
+        items = '<row r="12"><c r="B12" t="str"><v>钥匙</v></c></row>' if cells else ''
+        for name, rows in [('board', cells), ('items', items), ('hidden', '<row r="1"><c r="A1"><v>99</v></c></row>')]:
+            book.writestr(f'xl/worksheets/{name}.xml', f'{prefix}<worksheet xmlns="{sheet}"><sheetData>{rows}</sheetData>'
+                          f'{merges if name == "board" else ""}</worksheet>')
+
+
+@pytest.mark.anyio
+async def test_read_xlsx_by_sheet_and_original_coordinate(publication):
+    business, run, work = publication
+    xlsx(work / 'shots.XLSX',
+         '<row r="12"><c r="B12" t="s"><v>0</v></c><c r="D12" t="inlineStr"><is><t>日</t></is></c>'
+         '<c r="H12"><v>4</v></c></row><row r="16"><c r="B16" t="str"><v>07</v></c></row>'
+         '<row r="17"><c r="B17" t="str"><v>12</v></c><c r="C17"><f>1+1</f><v>2</v></c></row>'
+         '<row r="1048576"><c r="XFD1048576"><f>1/0</f></c></row>',
+         merges='<mergeCells><mergeCell ref="D12:E12"/></mergeCells>')
+    asset = publish(publication, 'shots.XLSX')['asset']
+    before = business.projects.snapshot(run.project_id)
+    gateway = ToolGateway(business, run)
+    try:
+        result = await gateway.call('shots', 'read', {'path': f"asset:{asset['id']}"})
+        assert not result.error, result
+        assert result.value == {'sheets': [
+            {'name': '分镜', 'cells': {'B12': '07', 'D12': '日', 'H12': 4, 'B16': '07', 'B17': '12',
+                                      'C17': {'cached': 2}, 'XFD1048576': {'cached': None}}, 'merges': ['D12:E12']},
+            {'name': '道具', 'cells': {'B12': '钥匙'}, 'merges': []},
+            {'name': '内部', 'hidden': True},
+        ]}
+        assert business.projects.snapshot(run.project_id) == before
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_xlsx_read_failures_preserve_project(publication):
+    business, run, work = publication
+    file = work / 'shots.xlsx'
+    gateway = ToolGateway(business, run)
+
+    async def rejected(code):
+        asset = publish(publication, file.name)['asset']
+        before = business.projects.snapshot(run.project_id)
+        result = await gateway.call(str(uuid4()), 'read', {'path': f"asset:{asset['id']}"})
+        assert result.error and result.value['code'] == code, result
+        assert '请' in contract_message(code, 'zh-CN', result.error)
+        assert contract_message(code, 'en-US', result.error) == result.error
+        assert business.projects.snapshot(run.project_id) == before
+
+    try:
+        file.write_bytes(b'not a workbook')
+        await rejected('xlsx_invalid')
+        file.write_bytes(docx_bytes('<w:p/>'))
+        await rejected('xlsx_invalid')
+        xlsx(file, '')
+        await rejected('xlsx_empty')
+        row = '<row r="1"><c r="A1" t="str"><v>data</v></c></row>'
+        xlsx(file, row)
+        encrypted = bytearray(file.read_bytes())
+        encrypted[encrypted.index(b'PK\x01\x02') + 8] |= 1
+        file.write_bytes(encrypted)
+        await rejected('xlsx_invalid')
+        xlsx(file, row, prefix='<!DOCTYPE worksheet>')
+        await rejected('xlsx_invalid')
+        xlsx(file, row, target='https://example.org/worksheet')
+        await rejected('xlsx_invalid')
+        xlsx(file, row.replace('data', '字' * 22000))
+        await rejected('xlsx_limit')
+        xlsx(file, row)
+        with ZipFile(file, 'a') as package:
+            package.writestr('oversize.xml', b' ' * (8 * 1024 * 1024), compress_type=ZIP_DEFLATED)
+        await rejected('xlsx_limit')
+    finally:
+        await gateway.close()
 
 
 @pytest.mark.anyio
