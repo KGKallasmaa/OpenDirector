@@ -204,20 +204,46 @@ def test_linux_chrome_args_keep_unsafe_swiftshader_off_by_default() -> None:
     assert "--enable-unsafe-swiftshader" in sandbox_override
 
 
-def test_chrome_session_keeps_unsafe_swiftshader_off_by_default() -> None:
+def test_chrome_session_enforces_deployment_env_and_explicit_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     chrome_bin, _ = _require_chrome_and_ffmpeg()
-    chrome = mwr._ChromePipeSession(chrome_bin, 320, 180)
-    try:
-        chrome.start()
-        args = [str(arg) for arg in (chrome.proc.args if chrome.proc is not None else [])]
-    finally:
-        chrome.close()
-    assert "--disable-gpu" in args
-    assert "--enable-unsafe-swiftshader" not in args
+
+    def _start_args(*, allow_software_webgl: bool, env_value: str | None) -> list[str]:
+        if env_value is None:
+            monkeypatch.delenv("OPENDIRECTOR_MOTION_ALLOW_SOFTWARE_WEBGL", raising=False)
+        else:
+            monkeypatch.setenv("OPENDIRECTOR_MOTION_ALLOW_SOFTWARE_WEBGL", env_value)
+        chrome = mwr._ChromePipeSession(chrome_bin, 320, 180, allow_software_webgl=allow_software_webgl)
+        try:
+            chrome.start()
+            return [str(arg) for arg in (chrome.proc.args if chrome.proc is not None else [])]
+        finally:
+            chrome.close()
+
+    default_args = _start_args(allow_software_webgl=False, env_value=None)
+    assert "--disable-gpu" in default_args
+    assert "--enable-unsafe-swiftshader" not in default_args
+
+    env_only_args = _start_args(allow_software_webgl=False, env_value="1")
+    assert "--disable-gpu" in env_only_args
+    assert "--enable-unsafe-swiftshader" not in env_only_args
+
+    request_only_args = _start_args(allow_software_webgl=True, env_value=None)
+    assert "--disable-gpu" in request_only_args
+    assert "--enable-unsafe-swiftshader" not in request_only_args
+
+    both_args = _start_args(allow_software_webgl=True, env_value="1")
+    assert "--no-sandbox" in both_args
+    assert "--disable-gpu" in both_args
+    assert "--enable-unsafe-swiftshader" in both_args
 
 
-def test_headless_chrome_initializes_webgl_with_software_gl(tmp_path: Path) -> None:
+def test_headless_chrome_initializes_webgl_with_software_gl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     chrome_bin, _ = _require_chrome_and_ffmpeg()
+    monkeypatch.setenv("OPENDIRECTOR_MOTION_ALLOW_SOFTWARE_WEBGL", "1")
     page = tmp_path / "webgl.html"
     page.write_text("<!doctype html><html><body><canvas id=\"gl\"></canvas></body></html>", encoding="utf-8")
     chrome = mwr._ChromePipeSession(chrome_bin, 320, 180, allow_software_webgl=True)
@@ -265,7 +291,14 @@ def _record_chrome_sessions(monkeypatch: pytest.MonkeyPatch) -> tuple[list[bool]
     return recorded, args_seen
 
 
-def test_inspect_requires_explicit_allow_software_webgl_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+def _colored_pixels(image: Image.Image) -> int:
+    rgb = image.convert("RGB")
+    return sum(1 for pixel in rgb.get_flattened_data() if pixel[2] > 100 and pixel[0] > 20)
+
+
+def test_inspect_requires_deployment_env_and_explicit_allow_software_webgl_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _require_chrome_and_ffmpeg()
     recorded, args_seen = _record_chrome_sessions(monkeypatch)
     keyword_script = (
@@ -273,40 +306,47 @@ def test_inspect_requires_explicit_allow_software_webgl_opt_in(monkeypatch: pyte
         "const label = 'WebGLRenderer THREE'; const t = ctx.clip('title');"
         " if (t && label) t.style.opacity = '1';"
     )
-    res_default = inspect_web_motion_frames(
-        web=_chinese_web(script=keyword_script),
-        width=320,
-        height=180,
-        duration=1.0,
-        times=[0.5],
-    )
-    assert res_default["ok"] is True
-    assert recorded == [False]
-    assert "--disable-gpu" in args_seen[0]
-    assert "--enable-unsafe-swiftshader" not in args_seen[0]
 
-    recorded.clear()
-    args_seen.clear()
-    res_opt_in = inspect_web_motion_frames(
-        web=_webgl_web(),
-        width=320,
-        height=180,
-        duration=1.0,
-        times=[0.5],
-        include_image=True,
-        allow_software_webgl=True,
-    )
+    def _inspect(web: dict, *, allow_software_webgl: bool = False, include_image: bool = False) -> dict:
+        return inspect_web_motion_frames(
+            web=web,
+            width=320,
+            height=180,
+            duration=1.0,
+            times=[0.5],
+            include_image=include_image,
+            allow_software_webgl=allow_software_webgl,
+        )
+
+    monkeypatch.delenv("OPENDIRECTOR_MOTION_ALLOW_SOFTWARE_WEBGL", raising=False)
+    assert _inspect(_chinese_web(script=keyword_script))["ok"] is True
+    assert recorded[-1] is False
+    assert "--disable-gpu" in args_seen[-1]
+    assert "--enable-unsafe-swiftshader" not in args_seen[-1]
+
+    monkeypatch.setenv("OPENDIRECTOR_MOTION_ALLOW_SOFTWARE_WEBGL", "1")
+    assert _inspect(_chinese_web(script=keyword_script))["ok"] is True
+    assert recorded[-1] is False
+    assert "--disable-gpu" in args_seen[-1]
+    assert "--enable-unsafe-swiftshader" not in args_seen[-1]
+
+    monkeypatch.delenv("OPENDIRECTOR_MOTION_ALLOW_SOFTWARE_WEBGL", raising=False)
+    res_request_only = _inspect(_webgl_web(), allow_software_webgl=True)
+    assert res_request_only["ok"] is True
+    assert recorded[-1] is True
+    assert "--disable-gpu" in args_seen[-1]
+    assert "--enable-unsafe-swiftshader" not in args_seen[-1]
+
+    monkeypatch.setenv("OPENDIRECTOR_MOTION_ALLOW_SOFTWARE_WEBGL", "1")
+    res_opt_in = _inspect(_webgl_web(), allow_software_webgl=True, include_image=True)
     assert res_opt_in["ok"] is True
-    assert recorded == [True]
-    assert "--disable-gpu" in args_seen[0]
-    assert "--enable-unsafe-swiftshader" in args_seen[0]
+    assert recorded[-1] is True
+    assert "--disable-gpu" in args_seen[-1]
+    assert "--enable-unsafe-swiftshader" in args_seen[-1]
     filmstrip_url = str(res_opt_in.get("filmstripDataUrl") or "")
     assert filmstrip_url.startswith("data:image/jpeg;base64,")
     with Image.open(BytesIO(base64.b64decode(filmstrip_url.split(",", 1)[1]))) as image:
-        filmstrip = image.convert("RGB")
-        colored_pixels = sum(
-            1 for pixel in filmstrip.get_flattened_data() if pixel[2] > 100 and pixel[0] > 20
-        )
+        colored_pixels = _colored_pixels(image)
     assert colored_pixels > 1000, f"Expected WebGL canvas color, got {colored_pixels} colored pixels"
 
 
@@ -314,6 +354,7 @@ def test_warm_inspect_session_rebuilds_when_allow_software_webgl_changes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _require_chrome_and_ffmpeg()
+    monkeypatch.setenv("OPENDIRECTOR_MOTION_ALLOW_SOFTWARE_WEBGL", "1")
     recorded, args_seen = _record_chrome_sessions(monkeypatch)
     plain = _chinese_web(script="const t = ctx.clip('title'); if (t) t.style.opacity = '1';")
     session = mwr.MotionInspectSession()
@@ -351,7 +392,7 @@ def test_warm_inspect_session_rebuilds_when_allow_software_webgl_changes(
         session.close()
 
 
-def test_export_requires_explicit_allow_software_webgl_opt_in(
+def test_export_requires_deployment_env_and_explicit_allow_software_webgl_opt_in(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _, ffmpeg_bin = _require_chrome_and_ffmpeg()
@@ -376,19 +417,33 @@ def test_export_requires_explicit_allow_software_webgl_opt_in(
             allow_software_webgl=allow_software_webgl,
         )
 
+    monkeypatch.delenv("OPENDIRECTOR_MOTION_ALLOW_SOFTWARE_WEBGL", raising=False)
     default_mp4 = asyncio.run(render(_chinese_web(script=keyword_script), False))
     assert len(default_mp4) > 1000 and b"ftyp" in default_mp4[:32]
-    assert recorded == [False]
-    assert "--disable-gpu" in args_seen[0]
-    assert "--enable-unsafe-swiftshader" not in args_seen[0]
+    assert recorded[-1] is False
+    assert "--disable-gpu" in args_seen[-1]
+    assert "--enable-unsafe-swiftshader" not in args_seen[-1]
 
-    recorded.clear()
-    args_seen.clear()
+    monkeypatch.setenv("OPENDIRECTOR_MOTION_ALLOW_SOFTWARE_WEBGL", "1")
+    env_only_mp4 = asyncio.run(render(_chinese_web(script=keyword_script), False))
+    assert len(env_only_mp4) > 1000 and b"ftyp" in env_only_mp4[:32]
+    assert recorded[-1] is False
+    assert "--disable-gpu" in args_seen[-1]
+    assert "--enable-unsafe-swiftshader" not in args_seen[-1]
+
+    monkeypatch.delenv("OPENDIRECTOR_MOTION_ALLOW_SOFTWARE_WEBGL", raising=False)
+    request_only_mp4 = asyncio.run(render(_webgl_web(), True))
+    assert len(request_only_mp4) > 1000 and b"ftyp" in request_only_mp4[:32]
+    assert recorded[-1] is True
+    assert "--disable-gpu" in args_seen[-1]
+    assert "--enable-unsafe-swiftshader" not in args_seen[-1]
+
+    monkeypatch.setenv("OPENDIRECTOR_MOTION_ALLOW_SOFTWARE_WEBGL", "1")
     webgl_mp4 = asyncio.run(render(_webgl_web(), True))
     assert len(webgl_mp4) > 1000 and b"ftyp" in webgl_mp4[:32]
-    assert recorded == [True]
-    assert "--disable-gpu" in args_seen[0]
-    assert "--enable-unsafe-swiftshader" in args_seen[0]
+    assert recorded[-1] is True
+    assert "--disable-gpu" in args_seen[-1]
+    assert "--enable-unsafe-swiftshader" in args_seen[-1]
     out_mp4 = tmp_path / "webgl.mp4"
     out_mp4.write_bytes(webgl_mp4)
     frame_png = tmp_path / "webgl.png"
@@ -397,8 +452,7 @@ def test_export_requires_explicit_allow_software_webgl_opt_in(
         check=True,
     )
     with Image.open(frame_png) as image:
-        rgb = image.convert("RGB")
-        colored_pixels = sum(1 for pixel in rgb.get_flattened_data() if pixel[2] > 100 and pixel[0] > 20)
+        colored_pixels = _colored_pixels(image)
     assert colored_pixels > 1000, f"Expected WebGL canvas color, got {colored_pixels} colored pixels"
 
 
@@ -533,14 +587,14 @@ def test_cli_motion_commands_pass_explicit_allow_software_webgl_default_false(
 
     invoke(["inspect", "--editor-id", str(editor_id)], live=False)
     assert requests[-1][1].endswith("/inspect-frames")
-    assert requests[-1][2]["json"]["allowSoftwareWebgl"] is False
+    assert "allowSoftwareWebgl" not in requests[-1][2]["json"]
     invoke(["inspect", "--editor-id", str(editor_id), "--allow-software-webgl"], live=False)
     assert requests[-1][2]["json"]["allowSoftwareWebgl"] is True
 
     out_default = tmp_path / "default.mp4"
     invoke(["render", "--editor-id", str(editor_id), "--output", str(out_default)], live=False)
     assert requests[-2][1].endswith("/render-jobs")
-    assert requests[-2][2]["json"]["allowSoftwareWebgl"] is False
+    assert "allowSoftwareWebgl" not in requests[-2][2]["json"]
     assert out_default.read_bytes() == b"\x00\x00\x00\x18ftypmp42stub"
     out_opt_in = tmp_path / "opt-in.mp4"
     invoke(
@@ -552,7 +606,7 @@ def test_cli_motion_commands_pass_explicit_allow_software_webgl_default_false(
 
     invoke(["inspect", "--editor-id", str(editor_id)], live=True)
     assert calls[-1][0] == "motion_inspect"
-    assert calls[-1][1]["allowSoftwareWebgl"] is False
+    assert "allowSoftwareWebgl" not in calls[-1][1]
     invoke(["inspect", "--editor-id", str(editor_id), "--allow-software-webgl"], live=True)
     assert calls[-1][1]["allowSoftwareWebgl"] is True
     invoke(
@@ -560,7 +614,7 @@ def test_cli_motion_commands_pass_explicit_allow_software_webgl_default_false(
         live=True,
     )
     assert calls[-1][0] == "motion_render"
-    assert calls[-1][1]["allowSoftwareWebgl"] is False
+    assert "allowSoftwareWebgl" not in calls[-1][1]
     invoke(
         [
             "render",

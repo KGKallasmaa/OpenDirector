@@ -1199,6 +1199,10 @@ class _LoopbackWebSocket:
             pass
 
 
+def _software_webgl_allowed(allow_software_webgl: bool) -> bool:
+    return bool(allow_software_webgl) and os.environ.get("OPENDIRECTOR_MOTION_ALLOW_SOFTWARE_WEBGL") == "1"
+
+
 def _chrome_platform_args(
     *,
     platform_name: str | None = None,
@@ -1337,7 +1341,9 @@ class _ChromePipeSession:
             "--hide-scrollbars",
             "--mute-audio",
         ]
-        chrome_args.extend(_chrome_platform_args(allow_software_webgl=self.allow_software_webgl))
+        chrome_args.extend(
+            _chrome_platform_args(allow_software_webgl=_software_webgl_allowed(self.allow_software_webgl))
+        )
         chrome_args.extend(
             [
                 f"--window-size={self.width},{self.height}",

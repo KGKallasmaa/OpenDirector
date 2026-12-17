@@ -784,8 +784,9 @@ def motion_inspect(
             "editorId": str(editor_id),
             "includeImage": include_image,
             "mobilePreview": mobile_preview,
-            "allowSoftwareWebgl": allow_software_webgl,
         }
+        if allow_software_webgl:
+            args["allowSoftwareWebgl"] = True
         if mode is not None:
             args["mode"] = mode
         if clip_id is not None:
@@ -835,7 +836,8 @@ def motion_inspect(
     if mobile_preview:
         body["mobilePreview"] = True
     body["includeImage"] = include_image or (output_dir is not None)
-    body["allowSoftwareWebgl"] = allow_software_webgl
+    if allow_software_webgl:
+        body["allowSoftwareWebgl"] = True
     res = _motion_api_request(client, "POST", "/api/creation/motion/inspect-frames", json=body)
     if output_dir is not None and isinstance(res, dict) and res.get("ok"):
         from opendirector.application.motion.motion_composition import write_motion_inspect_sheets
@@ -939,7 +941,9 @@ def motion_render(
     client = ctx.obj
     client.command = ctx.command_path
     if client.live:
-        arguments: dict[str, object] = {"timeout": timeout, "allowSoftwareWebgl": allow_software_webgl}
+        arguments: dict[str, object] = {"timeout": timeout}
+        if allow_software_webgl:
+            arguments["allowSoftwareWebgl"] = True
         if editor_id is not None:
             arguments["editorId"] = str(editor_id)
         if output is not None:
@@ -998,7 +1002,8 @@ def motion_render(
     if output is not None and os.path.lexists(output):
         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(output))
     body = _motion_editor_payload(client, resolved_editor_id)
-    body["allowSoftwareWebgl"] = allow_software_webgl
+    if allow_software_webgl:
+        body["allowSoftwareWebgl"] = True
     started = _motion_api_request(client, "POST", "/api/creation/motion/render-jobs", json=body)
     job_id = str(started["jobId"])
     deadline = time.monotonic() + timeout
