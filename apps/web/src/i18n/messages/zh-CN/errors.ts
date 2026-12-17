@@ -515,9 +515,9 @@ export const errors = {
   "errors.upload.docxInvalid":
     "无法解析此 DOCX 文件。请用 Word 打开文档，确认格式正确并另存为未加密的副本后重试。",
   "errors.upload.docxEmpty":
-    "DOCX 中没有可读取的正文段落。请将图片或表格中的文字转为正文段落后再试。",
+    "DOCX 中没有可读取的正文段落或普通表格。请将图片或复杂表格中的文字转为正文后再试。",
   "errors.upload.docxTextLimit":
-    "DOCX 正文超过 64 KiB 读取限制。请按场次拆分文档后重试。",
+    "DOCX 读取结果超过 64 KiB。请按场次拆分文档后重试。",
   "errors.pendingRef.unsupported": "该类型暂不支持作为对话参考。",
   "errors.pendingRef.mediaMissing": "素材已丢失，请先恢复原文件。",
   "errors.pendingRef.noAsset":

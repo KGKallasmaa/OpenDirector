@@ -260,6 +260,9 @@ export const models = {
   "models.service.opendevMagiSummary": "文生视频和素材参考生视频",
   "models.service.opendevMagiReferences": "使用公网 HTTPS 链接添加图片、视频和音频参考。",
   "models.service.higgsfieldNote": "填写 Higgsfield Open 的 KEY_ID:KEY_SECRET。",
+  "models.service.klingOfficialPreviewReferences": "支持文生视频或首帧加可选尾帧。480p 样片可在 14 天内转为正片，转正另行计费。",
+  "models.service.klingPreviewSummary": "Kling 4.5 Preview · 文生视频或首尾帧",
+  "models.service.klingPreviewReferences": "480p 样片和 1080p 正片分别计费。图生视频的画幅跟随首帧，尾帧和提示词可选。不支持切换音频。",
   "models.service.higgsfieldSummary": "文生视频 / 首尾帧 / 图片、视频和音频参考",
   "models.service.higgsfieldReferences": "参考：最多 10 张 JPEG/PNG/WebP/GIF 图片、5 段 MP4 视频和 5 段 WAV 音频。每段须为 2–30 秒，视频和音频各自总计不超过 30 秒。MOV 请先转换为 MP4，MP3 请先转换为 WAV。",
   "models.protocolOption.depth":

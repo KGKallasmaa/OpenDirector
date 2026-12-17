@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 import pytest
 
-from docx_fixture import docx_bytes
+from docx_fixture import docx_bytes, picture
 from xlsx_fixture import xlsx
 from opendirector.application.creation.creation_artifacts import publish_artifact
 from opendirector.application.creation.creation_canvas import asset_ref
@@ -191,9 +191,28 @@ def docx(path, body, **options):
      '<w:p><w:r><w:t>爸，</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Wait!</w:t></w:r></w:p>',
      {'text': '第二场\n老林推门。\n爸，Wait!', 'skippedTables': 0}),
     ('<w:p><w:r><w:t>Intro</w:t><w:br/><w:t>At dawn</w:t></w:r></w:p>'
-     '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Omitted</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+     '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Table text</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
      '<w:p><w:r><w:t>End</w:t></w:r></w:p>',
-     {'text': 'Intro\nAt dawn\nEnd', 'skippedTables': 1}),
+     {'text': 'Intro\nAt dawn\nEnd', 'skippedTables': 0,
+      'tables': [{'afterParagraph': 1, 'rows': [['Table text']]}]}),
+    ('<w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p><w:r><w:t>0007</w:t></w:r></w:p>'
+     '<w:p><w:r><w:t>蓝</w:t></w:r></w:p></w:tc></w:tr></w:tbl>',
+     {'text': '', 'skippedTables': 0, 'tables': [{'afterParagraph': 0, 'rows': [['', '0007\n蓝']]}]}),
+    ('<w:p/><w:tbl><w:tr><w:tc><w:tbl/></w:tc></w:tr></w:tbl>'
+     '<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>'
+     '<w:p/><w:tbl><w:tr><w:tc><w:p><w:r><w:t>老林</w:t></w:r></w:p></w:tc></w:tr></w:tbl>',
+     {'text': '\n', 'skippedTables': 2, 'tables': [
+         {'afterParagraph': 1, 'rows': None}, {'afterParagraph': 1, 'rows': None},
+         {'afterParagraph': 2, 'rows': [['老林']]}]}),
+    ('<w:p/><w:p><w:r><w:t>Intro</w:t><w:br/></w:r></w:p>'
+     f'<w:tbl><w:tr><w:tc><w:p><w:r>{picture()}<w:t>A</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+     f'<w:p><w:r>{picture()}<w:br/></w:r><w:hyperlink><w:r>{picture("anchor", "link")}</w:r></w:hyperlink></w:p>'
+     '<w:p><w:r><w:t>图注 B03</w:t></w:r></w:p>',
+     {'text': '\nIntro\n\n\n\n图注 B03', 'skippedTables': 0, 'tables': [{'afterParagraph': 2, 'rows': [['A']]}],
+      'imageAnchors': [{'paragraph': 3, 'textLine': 4, 'contentRead': False},
+                       {'paragraph': 3, 'textLine': 5, 'contentRead': False}]}),
+    (f'<w:p><w:r><w:drawing/>{picture().replace("pic:pic", "pic:shape")}<w:t>Only text</w:t></w:r></w:p>',
+     {'text': 'Only text', 'skippedTables': 0}),
 ])
 async def test_read_docx_body(publication, body, expected):
     business, run, work = publication
@@ -292,6 +311,14 @@ def test_read_docx_failures(tmp_path):
     docx(script, '<w:p><w:r><w:t>&test;</w:t></w:r></w:p>', prefix='<!DOCTYPE foo [<!ENTITY test "hi">]>')
     rejected('docx_invalid')
     docx(script, '<w:p><w:r><w:t>' + '汉' * 21846 + '</w:t></w:r></w:p>')
+    rejected('docx_text_limit')
+    docx(script, '<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>')
+    rejected('docx_empty')
+    docx(script, '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>' + 'a' * 65536 + '</w:t></w:r></w:p></w:tc></w:tr></w:tbl>')
+    rejected('docx_text_limit')
+    docx(script, f'<w:p><w:r>{picture()}</w:r></w:p>')
+    rejected('docx_empty')
+    docx(script, '<w:p><w:r><w:t>' + 'a' * 65500 + '</w:t>' + picture() + '</w:r></w:p>')
     rejected('docx_text_limit')
     docx(script, ' ' * (4 * 1024 * 1024))
     rejected('docx_size_limit')

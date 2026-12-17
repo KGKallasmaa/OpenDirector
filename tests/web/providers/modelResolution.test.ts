@@ -371,3 +371,15 @@ test("Flash publishes only 720P, 3–20 seconds and rejects a last frame", () =>
   assert.deepEqual(backendResolutions(settings, flash), ["auto", "720P"]);
   assert.ok(backendBlocker({ ...settings, videoMode: "first-last", lastFrameNodeId: "tail" }, [], [flash]));
 });
+
+test("Kling preview keeps text ratios in its only video mode", () => {
+  const model = config("video", "kling-4.5-preview", {
+    protocol: "kling_video", connectionType: "api", authMode: "bearer",
+    inputRules: { profile: "kling-official", allowedKinds: ["text", "image"], maxImages: 2,
+      maxVideos: 0, maxAudios: 0, videoModes: ["first_frame"], aspectRatios: ["16:9", "3:4"] },
+  });
+  const settings = serviceGenerationSettings({ ...generationDefaults("video"), modelConfigId: model.id,
+    videoMode: "first-last", aspectRatio: "3:4" }, model);
+  assert.deepEqual(backendAspectRatios(settings, model), ["auto", "16:9", "3:4"]);
+  assert.equal(settings.aspectRatio, "3:4");
+});

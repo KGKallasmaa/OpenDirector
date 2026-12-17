@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PROVIDER_PRESETS, matchingConnections, providerLabel, providerOptions, providerPresetFor } from "../../../apps/web/src/features/providers/providerPresets.ts";
 import { bailianWorkspace, bailianWorkspaceUrl } from "../../../apps/web/src/features/canvas/bailianWorkspace.ts";
-import type { ModelConfig } from "../../../apps/web/src/backend/rules.ts";
+import { klingResolution, type ModelConfig } from "../../../apps/web/src/backend/rules.ts";
 import { modelDescription } from "../../../apps/web/src/features/providers/modelDescriptions.ts";
 import { getActiveLocale, setActiveLocale } from "../../../apps/web/src/i18n/messages.ts";
 
@@ -285,7 +285,7 @@ test("Kling is an optional official video service with a stable connection regio
   const preset = PROVIDER_PRESETS.find((item) => item.id === "kling-video");
   assert.ok(preset);
   assert.deepEqual(preset.kinds, ["video"]);
-  assert.deepEqual(preset.modelsByKind, { video: ["kling-4.0", "kling-4.0-flash"] });
+  assert.deepEqual(preset.modelsByKind, { video: ["kling-4.0", "kling-4.0-flash", "kling-4.5-preview"] });
   assert.equal(preset.protocol, "kling_video");
   assert.equal(preset.url, "https://api-beijing.klingai.com");
   assert.equal(preset.authMode, "bearer");
@@ -507,4 +507,20 @@ test("RunningHub has an independent video preset in both locales", () => {
       assert.match(description!, locale === "en-US" ? /480p drafts/ : /480p 样片/);
     }
   } finally { setActiveLocale(previous); }
+});
+
+test("Kling Auto follows the provider default, eligible tiers and explicit overrides", () => {
+  const caps = {
+    defaultResolution: "480P", defaultDuration: 4, dimensionStep: 2 as const,
+    outputs: [{ resolution: "480P", durations: [4] }, { resolution: "1080P", durations: [4, 6] }],
+  };
+  const both = ["auto", "480P", "1080P"];
+  assert.equal(klingResolution("auto", "higgsfield_open", caps, both), "480P");
+  assert.equal(klingResolution("1080P", "higgsfield_open", caps, both), "1080P");
+  assert.equal(klingResolution("auto", "runninghub", caps, both), "1080P");
+  assert.equal(klingResolution("auto", "kling_video", caps, ["auto", "1080P"]), "1080P");
+  assert.equal(klingResolution("auto", "higgsfield_open", caps, ["auto", "1080P"]), "1080P");
+  const automatic = { ...caps, defaultResolution: "auto" };
+  assert.equal(klingResolution("auto", "higgsfield_open", automatic, both), "1080P");
+  assert.equal(klingResolution("auto", "higgsfield_open", { ...automatic, outputs: caps.outputs.slice(0, 1) }, ["auto", "480P"]), "480P");
 });

@@ -179,14 +179,14 @@ try {
     await page.reload();
     await node.click();
     await capture("draft-settings");
-    await button(en ? "Generate" : "提交生成").click();
+    await button(en ? "Generate draft" : "生成样片").click();
     const draft = (await completed(1)).jobs[0];
     assert.ok(draft.externalTaskId && draft.adopted);
     await page.reload();
     await saved();
     await node.locator("video[poster]").waitFor();
     await history.click();
-    const finalize = button(en ? "Generate 1080p final" : "生成 1080p 正片");
+    const finalize = page.locator(".cw-history-entry").getByRole("button", { name: en ? "Generate 1080p final" : "生成 1080p 正片", exact: true });
     await finalize.waitFor();
     await capture("history");
     await finalize.click();
@@ -203,7 +203,7 @@ try {
     await history.click();
     const candidate = page
       .locator(".cw-history-entry")
-      .filter({ hasNot: finalize });
+      .filter({ hasText: en ? "1080p final · Generated from a draft" : "1080p 正片 · 由历史样片生成" });
     await candidate
       .getByRole("button", {
         name: en ? "Use result" : "选用结果",

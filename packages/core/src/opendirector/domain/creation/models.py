@@ -196,7 +196,7 @@ class ModelConnection(Contract):
         try:
             agent_input_modalities(self.kind, self.inputModalities)
             check_video_config(self.kind, self.protocol, self.videoAdapter,
-                               self.videoCapabilities.model_dump(exclude_none=True) if self.videoCapabilities else None)
+                               self.videoCapabilities.model_dump(exclude_none=True) if self.videoCapabilities else None, self.modelId)
         except ProjectError as error:
             raise ValueError(str(error)) from None
         return self

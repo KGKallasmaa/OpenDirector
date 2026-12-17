@@ -283,6 +283,9 @@ export const models = {
   "models.service.opendevMagiSummary": "Text and linked media to video",
   "models.service.opendevMagiReferences": "Use public HTTPS links for image, video, and audio references.",
   "models.service.higgsfieldNote": "Enter KEY_ID:KEY_SECRET from Higgsfield Open.",
+  "models.service.klingOfficialPreviewReferences": "Use text or a first frame with an optional last frame. Finalize 480p drafts within 14 days for a separate charge.",
+  "models.service.klingPreviewSummary": "Kling 4.5 Preview · Text or first/last frames",
+  "models.service.klingPreviewReferences": "480p drafts and 1080p finals are billed separately. The first frame sets the aspect ratio. The last frame and image prompt are optional. No audio switch.",
   "models.service.higgsfieldSummary": "Text-to-video / first-last frames / image, video and audio references",
   "models.service.higgsfieldReferences": "References: up to 10 JPEG/PNG/WebP/GIF images, 5 MP4 videos and 5 WAV audio clips. Each clip must be 2–30 seconds; video and audio each allow 30 seconds in total. Convert MOV to MP4 and MP3 to WAV before uploading.",
   "models.protocolOption.depth":

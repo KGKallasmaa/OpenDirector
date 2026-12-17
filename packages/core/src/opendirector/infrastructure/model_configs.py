@@ -135,7 +135,7 @@ class ModelConfigs:
                                             else 'fasth3') if item['kind'] == 'video' and item['protocol'] == 'vllm_omni' else 'auto'
                 ModelConfigs._upload_token(item, None, item.get('nextLabsToken'))
                 item['inputModalities'] = agent_input_modalities(item['kind'], item.get('inputModalities'))
-                item['videoCapabilities'] = check_video_config(item['kind'], item['protocol'], item['videoAdapter'], item.get('videoCapabilities'))
+                item['videoCapabilities'] = check_video_config(item['kind'], item['protocol'], item['videoAdapter'], item.get('videoCapabilities'), item['modelId'])
                 _validate_local_capabilities(item)
                 if item['authMode'] == 'bearer' and not fields['apiKey']:
                     raise ValueError()
@@ -239,7 +239,7 @@ class ModelConfigs:
             if existing and 'storage' in existing:
                 item['storage'] = existing['storage']
             caps = _deployment_capabilities(existing, item, raw)
-            item['videoCapabilities'] = check_video_config(kind, connection['protocol'], item['videoAdapter'], caps)
+            item['videoCapabilities'] = check_video_config(kind, connection['protocol'], item['videoAdapter'], caps, item['modelId'])
             local = local_capabilities if local_capabilities is not None else (existing or {}).get('localCapabilities')
             if local is not None:
                 if not isinstance(local, (list, tuple)) or not all(isinstance(value, str) for value in local):
@@ -394,7 +394,7 @@ class ModelConfigs:
                 item['inputModalities'] = agent_input_modalities(kind, modalities)
                 caps = options.get('videoCapabilities', video_capabilities if capabilities_supplied or video_capabilities is not None else (old or {}).get('videoCapabilities'))
                 caps = _deployment_capabilities(old, item, caps)
-                item['videoCapabilities'] = check_video_config(kind, connection['protocol'], item['videoAdapter'], caps)
+                item['videoCapabilities'] = check_video_config(kind, connection['protocol'], item['videoAdapter'], caps, item['modelId'])
                 _validate_model(item)
                 saved.append(item)
             if append_only:

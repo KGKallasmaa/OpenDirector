@@ -665,9 +665,9 @@ export const errors = {
   "errors.upload.docxInvalid":
     "Cannot parse this DOCX file. Open it in Word, confirm the format, and save an unencrypted copy before trying again.",
   "errors.upload.docxEmpty":
-    "No readable body paragraphs were found in the DOCX. Convert text in images or tables to body paragraphs and try again.",
+    "No readable body paragraphs or simple tables were found in the DOCX. Convert text in images or complex tables to body paragraphs and try again.",
   "errors.upload.docxTextLimit":
-    "The DOCX body text exceeds the 64 KiB read limit. Split the script by scene and try again.",
+    "The DOCX content exceeds the 64 KiB read limit. Split the script by scene and try again.",
   "errors.pendingRef.unsupported":
     "This type cannot be used as a chat reference yet.",
   "errors.pendingRef.mediaMissing":

@@ -521,6 +521,20 @@ export function backendResolutions(
   });
 }
 
+export function klingResolution(
+  resolution: string,
+  protocol: ModelConfig["protocol"],
+  caps: VideoCapabilities | null | undefined,
+  choices: readonly string[],
+): string {
+  if (resolution !== "auto") return resolution;
+  if (!caps || protocol === "runninghub") return "1080P";
+  const eligible = choices;
+  if (caps.defaultResolution !== "auto" && eligible.includes(caps.defaultResolution))
+    return caps.defaultResolution;
+  return eligible.includes("1080P") ? "1080P" : eligible.find((item) => item !== "auto") ?? "1080P";
+}
+
 export function backendDurations(config: ModelConfig | undefined): number[] {
   return [
     ...new Set(
@@ -538,6 +552,7 @@ export function backendAspectRatios(
   return aspectRatioChoices({
     kind: settings.mode,
     videoMode: settings.videoMode,
+    modelId: config?.modelId,
     publishedRatios: config?.inputRules.aspectRatios ?? null,
     protocol: config?.protocol ?? null,
     dimensioned: Boolean(

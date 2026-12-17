@@ -52,6 +52,7 @@ import {
   referenceBudgetIssue,
   backendModel,
   backendResolutions,
+  klingResolution,
   backendDurations,
   serviceGenerationSettings,
   backendAspectRatios,
@@ -96,6 +97,8 @@ import {
   type GenerationReferenceControls,
 } from "./GenerationReferenceEditor";
 import "./nodes.css";
+import { KlingDraft, higgsfieldEstimate } from "./KlingDraft";
+import type { GenerationJob } from "./generationHistory.ts";
 import {
   frameImageLimitIssue,
   frameImageLimitMessage,
@@ -116,6 +119,9 @@ export interface NodeComposerProps {
   presetSources?: readonly CanvasNode[];
   onUpdate: (data: Partial<CanvasNodeData>, previewRatio?: string) => void;
   onRun: () => void;
+  currentDraft?: GenerationJob;
+  onFinalizeDraft?: (id: string) => Promise<void>;
+  onDraftHistory?: () => void;
   lastOptimizedText?: string;
   onPromptOptimized?: (text: string) => void;
   onOptimizePrompt?: (
@@ -200,6 +206,9 @@ export function NodeComposer({
   presetSources,
   onUpdate,
   onRun,
+  currentDraft,
+  onFinalizeDraft,
+  onDraftHistory,
   lastOptimizedText,
   onPromptOptimized,
   onOptimizePrompt,
@@ -589,7 +598,13 @@ export function NodeComposer({
     ? backendResolutions(settings, config, incomingNodes)
     : (model?.resolutions ?? []);
   const firstLast = mode === "video" && settings.videoMode === "first-last";
-  const frameRatio = config?.protocol === "runninghub" && firstLast && Boolean(
+  const klingPreview = config?.inputRules.profile === "higgsfield-kling-4.5-preview";
+  const officialPreview = config?.protocol === "kling_video" && config.modelId === "kling-4.5-preview";
+  const supportsDraft = klingPreview || officialPreview || config?.protocol === "runninghub";
+  const generatingDraft = supportsDraft && !!config && klingResolution(
+    settings.resolution, config.protocol, config.inputRules.videoCapabilities, resolutions,
+  ) === "480P";
+  const frameRatio = supportsDraft && firstLast && Boolean(
     settings.firstFrameNodeId || settings.lastFrameNodeId ||
     pinnedPrecheck?.some((node) => node.data.kind === "image"),
   );
@@ -1151,7 +1166,7 @@ export function NodeComposer({
         <GenerationReferenceEditor
           key={selectedNode.id}
           pickerRef={mentions}
-          maxPromptCharacters={config?.protocol === "runninghub" ? config.inputRules.maxPromptCharacters ?? undefined : undefined}
+          maxPromptCharacters={supportsDraft && config ? config.inputRules.maxPromptCharacters ?? undefined : undefined}
           node={selectedNode}
           incoming={incomingNodes}
           controls={referenceControls}
@@ -1402,6 +1417,20 @@ export function NodeComposer({
           >
             {t("generation.dubbing.useText2Audio")}
           </button>
+        </p>
+      )}
+      {currentDraft && onFinalizeDraft && (
+        <KlingDraft job={currentDraft} disabled={running || optimizing}
+          onFinalize={() => onFinalizeDraft(currentDraft.id)} onHistory={onDraftHistory} />
+      )}
+      {supportsDraft && (
+        <p className="cw-composer-provider-note">
+          {currentDraft && <>{t("generation.klingDraft.next")} · </>}
+          {t(generatingDraft ? "generation.klingDraft.draft" : "generation.klingDraft.final")}
+          {klingPreview && <> · {t("generation.klingDraft.estimate", {
+            price: higgsfieldEstimate(settings.durationSeconds, generatingDraft),
+          })}</>}
+          {generatingDraft && <> · {t("generation.klingDraft.charge")}</>}
         </p>
       )}
       <div className="cw-composer-footer">
@@ -1866,14 +1895,14 @@ export function NodeComposer({
           aria-label={
             running
               ? t("generation.action.cancel")
-              : t("generation.action.submit")
+              : t(generatingDraft ? "generation.klingDraft.generate" : "generation.action.submit")
           }
           label={
             running
               ? t("generation.action.cancel")
               : canRun
                 ? backend
-                  ? t("generation.action.submitLocal")
+                  ? t(generatingDraft ? "generation.klingDraft.generate" : "generation.action.submitLocal")
                   : t("generation.action.submitNoModel")
                 : (blocker ?? t("generation.action.completeParams"))
           }
@@ -1967,7 +1996,7 @@ export function NodeComposer({
               <span className="cw-field-label">
                 {t("generation.field.ratio")}
               </span>
-              {frameRatio && <small>{t("generation.runninghub.frameRatio")}</small>}
+              {frameRatio && <small>{t(klingPreview || officialPreview ? "generation.klingPreview.frameRatio" : "generation.runninghub.frameRatio")}</small>}
               <div className="cw-ratio-options">
                 {(backend ? ["auto", ...ratios] : ratios).map((ratio) => {
                   const [w, h] = ratio.split(":").map(Number);
@@ -2028,7 +2057,10 @@ export function NodeComposer({
                     onClick={() => updateSettings({ resolution })}
                     aria-pressed={settings.resolution === resolution}
                   >
-                    {resolution === "auto" ? t("common.auto") : resolution}
+                    {resolution === "auto" ? t("common.auto")
+                      : supportsDraft && resolution === "480P" ? t("generation.klingDraft.draft")
+                      : supportsDraft && resolution === "1080P" ? t("generation.klingDraft.final")
+                      : resolution}
                   </button>
                 ))}
                 {!resolutions.length && (
@@ -2188,7 +2220,7 @@ export function NodeComposer({
           {mode === "video" &&
             (!backend ||
               config?.protocol === "volcengine" ||
-              config?.protocol === "higgsfield_open" ||
+              (config?.protocol === "higgsfield_open" && config.inputRules.generateAudioOptions?.includes(false)) ||
               config?.protocol === "opendev_magi") && (
               <label className="cw-audio-toggle">
                 <span>

@@ -5434,10 +5434,16 @@
               "runninghub_aspect",
               "runninghub_output",
               "runninghub_frames",
+              "draft_expired",
+              "draft_final_exists",
+              "higgsfield_draft_account",
               "runninghub_cancel",
               "runninghub_draft",
               "runninghub_expired",
               "runninghub_account",
+              "kling_preview_mode",
+              "kling_preview_prompt",
+              "kling_draft_account",
               "kling_model",
               "kling_mode",
               "kling_image",
@@ -5446,6 +5452,10 @@
               "kling_aspect",
               "kling_output",
               "kling_cancel",
+              "higgsfield_kling_output",
+              "higgsfield_kling_mode",
+              "higgsfield_kling_parameters",
+              "higgsfield_kling_prompt",
               "higgsfield_model",
               "higgsfield_key",
               "higgsfield_output",
@@ -7724,8 +7734,22 @@
               }
             ],
             "default": null,
-            "description": "Finalize a successful RunningHub 480P job of this spec within 14 days. Uses the original inputs and returns a 1080P candidate.",
+            "description": "Finalize a successful Kling 4.5 Preview 480P job of this spec on its original account (Kling Open Platform before the output deadline, RunningHub within 14 days, Higgsfield until provider expiry). Separate charge. Returns a 1080P candidate with the original inputs.",
             "title": "Sourcedraftjobid"
+          },
+          "confirmedUnknownJobId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reserved for the canvas confirmation endpoint. Agent and ordinary command submissions cannot authorize a new charge. Ask the user to check the provider and confirm in generation history.",
+            "title": "Confirmedunknownjobid"
           },
           "previousJobId": {
             "anyOf": [
@@ -9953,7 +9977,7 @@
               }
             ],
             "default": null,
-            "description": "Original RunningHub draft job used to produce this final video.",
+            "description": "Original Kling 4.5 Preview draft job used to produce this final video.",
             "title": "Sourcedraftjobid"
           },
           "spec": {
@@ -10142,6 +10166,18 @@
             "default": null,
             "description": "Provider task ID for polling or recovery.",
             "title": "Externaltaskid"
+          },
+          "klingDraftOutput": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/KlingDraftOutput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Official Kling 480p output and conversion deadline."
           },
           "runningHubSucceededAt": {
             "anyOf": [
@@ -10652,6 +10688,30 @@
         "type": "object"
       },
       "JsonValue": {},
+      "KlingDraftOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Official Kling output ID for draft conversion.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "expiresAt": {
+            "description": "Conversion deadline in Unix milliseconds.",
+            "exclusiveMinimum": 0,
+            "maximum": 8640000000000000,
+            "title": "Expiresat",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "expiresAt"
+        ],
+        "title": "KlingDraftOutput",
+        "type": "object"
+      },
       "LayerContentBase": {
         "additionalProperties": false,
         "properties": {
@@ -28584,10 +28644,16 @@
               "runninghub_aspect",
               "runninghub_output",
               "runninghub_frames",
+              "draft_expired",
+              "draft_final_exists",
+              "higgsfield_draft_account",
               "runninghub_cancel",
               "runninghub_draft",
               "runninghub_expired",
               "runninghub_account",
+              "kling_preview_mode",
+              "kling_preview_prompt",
+              "kling_draft_account",
               "kling_model",
               "kling_mode",
               "kling_image",
@@ -28596,6 +28662,10 @@
               "kling_aspect",
               "kling_output",
               "kling_cancel",
+              "higgsfield_kling_output",
+              "higgsfield_kling_mode",
+              "higgsfield_kling_parameters",
+              "higgsfield_kling_prompt",
               "higgsfield_model",
               "higgsfield_key",
               "higgsfield_output",
@@ -30939,8 +31009,22 @@
               }
             ],
             "default": null,
-            "description": "Finalize a successful RunningHub 480P job of this spec within 14 days. Uses the original inputs and returns a 1080P candidate.",
+            "description": "Finalize a successful Kling 4.5 Preview 480P job of this spec on its original account (Kling Open Platform before the output deadline, RunningHub within 14 days, Higgsfield until provider expiry). Separate charge. Returns a 1080P candidate with the original inputs.",
             "title": "Sourcedraftjobid"
+          },
+          "confirmedUnknownJobId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reserved for the canvas confirmation endpoint. Agent and ordinary command submissions cannot authorize a new charge. Ask the user to check the provider and confirm in generation history.",
+            "title": "Confirmedunknownjobid"
           },
           "previousJobId": {
             "anyOf": [
@@ -33262,7 +33346,7 @@
               }
             ],
             "default": null,
-            "description": "Original RunningHub draft job used to produce this final video.",
+            "description": "Original Kling 4.5 Preview draft job used to produce this final video.",
             "title": "Sourcedraftjobid"
           },
           "spec": {
@@ -33452,6 +33536,18 @@
             "default": null,
             "description": "Provider task ID for polling or recovery.",
             "title": "Externaltaskid"
+          },
+          "klingDraftOutput": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/KlingDraftOutput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Official Kling 480p output and conversion deadline."
           },
           "runningHubSucceededAt": {
             "anyOf": [
@@ -33993,6 +34089,30 @@
         "type": "object"
       },
       "JsonValue": {},
+      "KlingDraftOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Official Kling output ID for draft conversion.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "expiresAt": {
+            "description": "Conversion deadline in Unix milliseconds.",
+            "exclusiveMinimum": 0,
+            "maximum": 8640000000000000,
+            "title": "Expiresat",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "expiresAt"
+        ],
+        "title": "KlingDraftOutput",
+        "type": "object"
+      },
       "LayerContentBase": {
         "additionalProperties": false,
         "properties": {

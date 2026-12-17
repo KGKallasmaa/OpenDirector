@@ -80,7 +80,7 @@ export const assistant = {
   "assistant.panel.send": "发送消息",
   "assistant.panel.stop": "停止回复",
   "assistant.panel.upload": "上传参考",
-  "assistant.panel.uploadHint": "上传图片、视频、音频、文本、DOCX 剧本或 XLSX 分镜表",
+  "assistant.panel.uploadHint": "上传图片、视频、音频、文本、DOCX 剧本、XLSX 分镜表或 CSV 清单",
   "assistant.panel.mention": "引用项目素材",
   "assistant.panel.mentionHint": "引用项目素材（@）",
   "assistant.panel.insertReferenceFailed": "参考插入失败，请重试。",
@@ -180,6 +180,8 @@ export const assistant = {
     "Agent 命令行返回了无法识别的内容，本轮没有回复：请检查其版本与本轮轨迹，或改用其他运行时。",
   "assistant.failure.reasoningEffort":
     "模型网关不支持或拒绝了推理强度参数（reasoning_effort）：请在模型设置中把思考强度改为自动，或更换支持该参数的模型网关。",
+  "assistant.failure.budget":
+    "本轮上下文超过请求预算：请先精简当前消息，或移除部分附件或引用；也可新建对话或清理已归档对话后重试。",
   "assistant.reply.copy": "复制",
   "assistant.reply.suggestions": "建议回复",
   "assistant.reply.useSuggestion": "用这条建议填写草稿",

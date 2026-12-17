@@ -466,7 +466,7 @@ def api_upload(client, base, *, data=None, name='frame.png'):
 def upload_document(client, base, data, name='留灯.docx', locale='zh-CN'):
     handle = uuid4()
     response = client.put(base + '/uploads/' + str(handle), content=data, headers={
-        'X-Asset-Name': quote(name, safe=''), 'X-Asset-Kind': 'file', 'Accept-Language': locale})
+        'X-Asset-Name': quote(name, safe=''), 'X-Asset-Kind': 'file', 'X-Chat-Document': 'true', 'Accept-Language': locale})
     return handle, response
 
 
@@ -499,7 +499,7 @@ def test_docx_upload_and_read_agree(api, options):
     ('spoof', 'docx_invalid', 422, ('无法解析此文件', '另存为未加密的副本'), ('Cannot parse this file', 'unencrypted DOCX')),
     ('nested', 'docx_invalid', 422, ('无法解析此文件', '另存为未加密的副本'), ('Cannot parse this file', 'unencrypted DOCX')),
     ('empty', 'docx_empty', 422, ('未找到可读的正文段落', '转为正文'), ('No readable DOCX body paragraphs', 'body paragraphs')),
-    ('text_limit', 'docx_text_limit', 413, ('文档正文超过 65,536 字节', '按场次拆分'), ('DOCX body text exceeds 64 KiB', 'Split the script by scene')),
+    ('text_limit', 'docx_text_limit', 413, ('文档读取结果超过 65,536 字节', '按场次拆分'), ('DOCX content exceeds 64 KiB', 'Split the script by scene')),
     ('xml_limit', 'docx_size_limit', 413, ('内部数据超出读取限制', '压缩图片或拆分'), ('internal XML exceeds the read limit', 'Compress images or split')),
     ('file_limit', 'docx_size_limit', 413, ('超出读取限制', '压缩图片或拆分'), ('exceeds the read limit', 'Compress images or split')),
 ])
@@ -531,18 +531,39 @@ def test_docx_upload_admission_rejects_invalid_content_in_both_languages(api, ca
         assert client.get(base + '/uploads/' + str(handle)).json()['status'] == 'uploading'
 
 
-def test_xlsx_upload_validates_workbook_before_registration(api):
+def test_table_only_docx_upload(api):
+    client, base, _, _ = api
+    content = docx_bytes('<w:tbl><w:tr><w:tc><w:p><w:r><w:t>0007</w:t></w:r></w:p></w:tc></w:tr></w:tbl>')
+    _, response = upload_document(client, base, content)
+    assert response.status_code == 200, response.text
+    assert response.json()['kind'] == 'file'
+
+
+@pytest.mark.parametrize('first_field', [b'true', b'GIF89a'])
+def test_chat_csv_validates_before_media_signature_detection(api, first_field):
+    client, base, _, _ = api
+    _, response = upload_document(client, base, first_field + b',07,07\nfalse,08,08\n', 'audio.CSV')
+    assert response.status_code == 200, response.text
+    assert response.json()['metadata']['mimeType'] == 'text/csv'
+
+
+def test_spreadsheet_upload_validates_before_registration(api):
     client, base, projects, project_id = api
     data = BytesIO()
     xlsx(data, '')
-    for content, code, status, zh, en in [
-        (b'broken', 'xlsx_invalid', 422, '未加密', 'unencrypted'),
-        (docx_bytes('<w:p/>'), 'xlsx_invalid', 422, '未加密', 'unencrypted'),
-        (data.getvalue(), 'xlsx_empty', 422, '取消隐藏', 'unhide'),
-        (b'x' * (8 * 1024 * 1024 + 1), 'xlsx_limit', 413, '拆分', 'split'),
+    for name, content, code, status, zh, en in [
+        ('shots.XLSX', b'broken', 'xlsx_invalid', 422, '未加密', 'unencrypted'),
+        ('shots.XLSX', docx_bytes('<w:p/>'), 'xlsx_invalid', 422, '未加密', 'unencrypted'),
+        ('shots.XLSX', data.getvalue(), 'xlsx_empty', 422, '取消隐藏', 'unhide'),
+        ('shots.XLSX', b'x' * (8 * 1024 * 1024 + 1), 'xlsx_limit', 413, '拆分', 'split'),
+        ('audio.CSV', b'\xff,07', 'csv_encoding', 422, 'utf-8', 'utf-8'),
+        ('audio.csv', b'07,"unfinished', 'csv_invalid', 422, '引号', 'quotes'),
+        ('audio.csv', b'', 'csv_empty', 422, '添加数据', 'add data'),
+        ('audio.csv', b'x' * 65537, 'csv_limit', 413, '较小', 'split'),
+        ('audio.csv', b'07\n' * 2000, 'csv_limit', 413, '较小', 'split'),
     ]:
         for locale, hint in [('zh-CN', zh), ('en-US', en)]:
-            _, response = upload_document(client, base, content, 'shots.XLSX', locale)
+            _, response = upload_document(client, base, content, name, locale)
             assert response.status_code == status, response.text
             assert response.json()['code'] == code
             assert hint in response.json()['detail'].lower()
@@ -606,9 +627,17 @@ def test_public_sources_and_file_paths_cannot_be_forged(api):
     assert client.put(base + '/uploads/' + str(uuid4()), content=png(), headers={'X-Asset-Name': 'wrong.png', 'X-Asset-Kind': 'video'}).status_code == 400
 
 
-def test_copy_stages_another_projects_asset_on_the_server(api):
+@pytest.mark.parametrize('name, kind, data', [
+    ('frame.png', 'image', None),
+    ('archive.csv', 'file', b'07,shot\n' * 10000),
+])
+def test_copy_stages_another_projects_asset_on_the_server(api, name, kind, data):
     client, base, projects, source_id = api
-    _, _, source_asset = api_upload(client, base)
+    content = png() if data is None else data
+    client.headers['X-Asset-Kind'] = kind
+    info, _, source_asset = api_upload(client, base, name=name, data=content)
+    if kind == 'file':
+        assert info['metadata']['mimeType'] == 'application/octet-stream'
     target_id = uuid4()
     projects.execute(command(target_id, name='Target'))
     session = client.headers['X-OpenDirector-Session']
@@ -620,7 +649,7 @@ def test_copy_stages_another_projects_asset_on_the_server(api):
     response = client.put(target + '/uploads/' + handle + '/copy', json=source)
     assert response.status_code == 200, response.text
     info = response.json()
-    assert info['status'] == 'ready' and info['name'] == 'frame.png' and info['kind'] == 'image'
+    assert info['status'] == 'ready' and info['name'] == name and info['kind'] == kind
     # A retry of the same copy answers with the same staged upload.
     assert client.put(target + '/uploads/' + handle + '/copy', json=source).json() == info
     body = dict(type='asset.import', commandId=str(uuid4()), projectId=str(target_id),
@@ -630,7 +659,7 @@ def test_copy_stages_another_projects_asset_on_the_server(api):
     copied = client.get(target + '/assets/' + receipt['changed'][0]['id']).json()
     assert copied['projectId'] == str(target_id) and copied['provenance']['source'] == 'upload'
     assert copied['fingerprint'] == fingerprint
-    assert client.get(target + '/assets/' + copied['id'] + '/content').content == png()
+    assert client.get(target + '/assets/' + copied['id'] + '/content').content == content
     assert len(client.get(base + '/assets').json()) == 1
 
 

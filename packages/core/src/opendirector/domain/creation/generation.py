@@ -9,7 +9,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, Field, JsonValue, field_validator, model_validator
 
 from opendirector.domain.providers.minimax_models import MINIMAX_MODELS
-from opendirector.domain.providers import opendev_magi
+from opendirector.domain.providers import higgsfield, kling_models, opendev_magi, runninghub_models
 from opendirector.domain.media.image_presets import PRESETS
 from opendirector.domain.generation import GenerationFailure, ResultCheck
 from opendirector.domain.projects import ProjectError
@@ -340,7 +340,7 @@ def resolve_h3_timeline_guide(spec: GenerationSpec, references: tuple[ResolvedRe
 class InputSnapshot(Contract):
     """Only creative inputs; layout, selection and credentials are excluded."""
     sourceDraftJobId: UUID | None = Field(default=None, exclude_if=lambda value: value is None,
-        description='Original RunningHub draft job used to produce this final video.')
+        description='Original Kling 4.5 Preview draft job used to produce this final video.')
     spec: GenerationSpec = Field(description='Generation configuration for this operation.')
     model: ModelSnapshot = Field(description='Fixed model configuration for this execution.')
     references: tuple[ResolvedReference, ...] = Field(default=(), description='Ordered generation reference bindings.')
@@ -456,6 +456,11 @@ class TextExecution(TextParameters):
 ExecutionParameters = Annotated[TextExecution | ImageExecution | VideoExecution | AudioExecution, Field(discriminator='kind')]
 
 
+class KlingDraftOutput(Contract):
+    id: str = Field(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$', description='Official Kling output ID for draft conversion.')
+    expiresAt: int = Field(gt=0, le=8640000000000000, strict=True, description='Conversion deadline in Unix milliseconds.')
+
+
 class Job(ProjectEntity):
     schemaVersion: Literal[1] = Field(default=1, description='Record schema version.')
     createdAt: datetime | None = Field(default=None, description='Execution acceptance timestamp.')
@@ -465,6 +470,8 @@ class Job(ProjectEntity):
     status: Literal['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted'] = Field(default='queued', description='Current operation lifecycle state.')
     phase: Literal['queued', 'prepare', 'submit', 'poll', 'download', 'check', 'save', 'adopt', 'complete'] = Field(default='queued', description='Current execution phase.')
     externalTaskId: str | None = Field(default=None, min_length=1, max_length=256, description='Provider task ID for polling or recovery.')
+    klingDraftOutput: KlingDraftOutput | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Official Kling 480p output and conversion deadline.')
     runningHubSucceededAt: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None,
         description='First observed remote success, independent of media download and adoption.')
     providerRequestId: str | None = Field(default=None, min_length=1, max_length=200, exclude_if=lambda value: value is None,
@@ -504,8 +511,11 @@ class Job(ProjectEntity):
         if self.status == 'succeeded' and self.asset is None:
             raise ValueError('Successful jobs require an actual output asset')
         if self.errorDetails and self.errorDetails.category == 'submission_unknown':
-            if self.recovery != 'review' or self.resumeAllowed or self.status in {'queued', 'running', 'succeeded'}:
-                raise ValueError('Unknown submissions require review, never automatic resubmission')
+            replay = (self.inputSnapshot.model.protocol == 'higgsfield_open' and self.recovery == 'submit'
+                      and self.errorDetails.stage == 'submit' and not self.externalTaskId)
+            review = self.recovery == 'review' and not self.resumeAllowed
+            if self.status in {'queued', 'running', 'succeeded'} or not (replay or review):
+                raise ValueError('Unknown submissions require review or idempotent recovery')
         if self.previousJobId == self.id:
             raise ValueError('A new attempt cannot refer to itself')
         if self.recovery == 'remote' and self.externalTaskId is None:
@@ -515,6 +525,18 @@ class Job(ProjectEntity):
         if self.remoteCancellation != 'not_requested' and not self.cancelRequested:
             raise ValueError('Remote cancellation facts require a cancellation request')
         return self
+
+
+def is_kling_draft(job: Job) -> bool:
+    model = job.inputSnapshot.model
+    return (job.status == 'succeeded' and bool(job.externalTaskId)
+            and job.execution.kind == 'video' and job.execution.resolution == '480P'
+            and ((model.protocol == 'kling_video' and model.modelId == kling_models.PREVIEW
+                  and job.klingDraftOutput is not None)
+                 or (model.protocol == 'runninghub' and model.modelId == runninghub_models.MODEL
+                  and job.runningHubSucceededAt is not None)
+                 or (model.protocol == 'higgsfield_open' and model.modelId == higgsfield.KLING
+                     and job.adapterParameters.get('draft') is True)))
 
 
 class ResultVersion(ProjectEntity):
@@ -599,7 +621,9 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
         raise ValueError('三维人体模型仅用于视频脱模，请选择生成模型。')
     if model.inputRules.profile == 'vllm-omni-score':
         raise ValueError('扒谱模型仅用于参照音乐生成，请选择音乐生成模型。')
-    if model.protocol != 'runninghub' and (len(spec.prompt) > PROMPT_MAX_LENGTH or any(
+    long_prompt = (model.inputRules.profile in {'runninghub', higgsfield.KLING_PROFILE}
+                   or model.protocol == 'kling_video' and model.modelId == kling_models.PREVIEW)
+    if not long_prompt and (len(spec.prompt) > PROMPT_MAX_LENGTH or any(
             isinstance(part, PromptText) and len(part.text) > PROMPT_MAX_LENGTH for part in spec.promptContent or ())):
         raise ValueError(f'生成提示词不能超过 {PROMPT_MAX_LENGTH} 个字符。')
     if submitting and model.protocol == 'runninghub' and any(

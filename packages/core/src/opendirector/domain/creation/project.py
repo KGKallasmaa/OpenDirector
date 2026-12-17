@@ -8,7 +8,7 @@ from .assets import Asset, AssetRef
 from .base import Contract, NonNegative, ObjectVersion, Point, ProjectEntity, Revision, unique
 from .canvas import CanvasItem, EditorBinding, GenerationBinding, MaterialBinding, MediaCanvasItem
 from .editors import EditorDocument, MediaEditDocument, LayerDocument, StackDocument, SubjectDocument, TimelineDocument
-from .generation import FollowingReference, GenerationSpec, Job, PromptReference, Reference, ResultVersion
+from .generation import FollowingReference, GenerationSpec, Job, PromptReference, Reference, ResultVersion, is_kling_draft
 from ..projects import project_name
 from ..rule_facts import TIMELINE_DURATION_EPSILON
 
@@ -171,11 +171,16 @@ class ProjectSnapshot(Contract):
                 raise ValueError('Previous attempt must be a job in the same project')
             if job.inputSnapshot.sourceDraftJobId is not None:
                 draft = jobs.get(job.inputSnapshot.sourceDraftJobId)
-                if (not draft or draft.status != 'succeeded' or draft.inputSnapshot.spec.id != spec.id
-                        or draft.inputSnapshot.model.protocol != 'runninghub' or draft.execution.resolution != '480P'
+                if (not draft or not is_kling_draft(draft) or draft.inputSnapshot.spec.id != spec.id
+                        or job.execution.kind != 'video'
                         or draft.inputSnapshot.model != job.inputSnapshot.model or job.execution.resolution != '1080P'
-                        or not draft.externalTaskId or draft.externalTaskId != job.adapterParameters.get('sourceTaskId')):
-                    raise ValueError('Final video must identify its original RunningHub draft')
+                        or job.adapterParameters.get('operation') != {
+                            'runninghub': 'draft', 'kling_video': 'draft-to-video', 'higgsfield_open': 'finalize-draft'
+                        }[draft.inputSnapshot.model.protocol]
+                        or (draft.inputSnapshot.model.protocol == 'kling_video'
+                            and job.adapterParameters.get('draftId') != draft.klingDraftOutput.id)
+                        or draft.externalTaskId != job.adapterParameters.get('sourceTaskId')):
+                    raise ValueError('Final video must identify its original Kling draft')
             for ref in job.inputSnapshot.references:
                 if ref.metadata != assets[ref.asset.assetId].metadata:
                     raise ValueError('Snapshot media facts must match the pinned asset')
