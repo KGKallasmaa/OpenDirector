@@ -1792,6 +1792,19 @@ def optimize_prompt(ctx: typer.Context,
         emit(client.call("prompt_optimize", {"itemId": str(item), **data}))
     else:
         emit(client.request("POST", client.path(f"/items/{item}/optimize-prompt"), json=data))
+
+
+@group("asset").command("read", help="Read project text, DOCX, XLSX or CSV as JSON without downloading a file.")
+def asset_read(ctx: typer.Context, id: Annotated[UUID, typer.Option(help="Registered project asset ID.")]) -> None:
+    client = ctx.obj
+    client.command = ctx.command_path
+    if client.live:
+        value = _call_with_identity(client.call, "read", {"path": f"asset:{id}"}, identity=client.operation_id)
+    else:
+        value = client.request("GET", client.path(f"/assets/{id}/text"))
+    emit(value, compact=True)
+
+
 @group("asset").command("download", help="Download the original bytes of an exact project asset revision to a new file.")
 def asset_download(ctx: typer.Context,
                    id: Annotated[UUID, typer.Option(help="Registered project asset ID.")],

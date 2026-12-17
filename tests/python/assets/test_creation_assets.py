@@ -490,8 +490,12 @@ def test_docx_upload_and_read_agree(api, options):
         payload=dict(uploadHandle=str(handle), name=info['name'], expectedKind='file')))
     assert imported.status_code == 200 and imported.json()['status'] == 'applied', imported.text
     asset_id = imported.json()['changed'][0]['id']
-    assert CreationAssets(projects).read_text(project_id, asset_id) == {
-        'text': '第二场 老林：爸，回家吧。', 'skippedTables': 0}
+    before = projects.snapshot(project_id)
+    expected = {'text': '第二场 老林：爸，回家吧。', 'skippedTables': 0}
+    assert CreationAssets(projects).read_text(project_id, asset_id) == expected
+    assert client.get(f'{base}/assets/{asset_id}/text').json() == expected
+    assert client.get(f'{base}/assets/{uuid4()}/text').status_code == 404
+    assert projects.snapshot(project_id) == before
 
 
 @pytest.mark.parametrize('case,code,status,chinese,english', [
@@ -529,6 +533,16 @@ def test_docx_upload_admission_rejects_invalid_content_in_both_languages(api, ca
             assert phrase in body['detail'], (locale, body)
         assert projects.snapshot(project_id).assets == ()
         assert client.get(base + '/uploads/' + str(handle)).json()['status'] == 'uploading'
+
+
+def test_asset_read_rejects_media_in_both_languages(api):
+    client, base, _, _ = api
+    _, _, asset_id = api_upload(client, base)
+    for locale, phrase in [('zh-CN', '请选择'), ('en-US', 'Choose')]:
+        response = client.get(f'{base}/assets/{asset_id}/text', headers={'Accept-Language': locale})
+        assert response.status_code == 400
+        assert response.json()['code'] == 'asset_not_readable'
+        assert phrase in response.json()['detail']
 
 
 def test_table_only_docx_upload(api):
