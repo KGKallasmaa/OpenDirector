@@ -10,6 +10,7 @@ from opendirector.domain.input_rules import input_rules
 from opendirector.domain.providers.model_connection import connection_fields, model_fields
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.model_configs import ModelConfigs
+from opendirector.integrations.http_settings import trust_environment
 
 
 pytestmark = pytest.mark.cpu
@@ -126,6 +127,29 @@ def test_missing_saved_model_is_rejected_before_a_probe(tmp_path, monkeypatch):
             'agent', 'https://models.example/v1', '', '', str(uuid4())))
     assert caught.value.status == 409
     assert calls == []
+
+
+def test_discover_proxy_mode_defaults_and_explicit_self_hosted_system_proxy(monkeypatch):
+    calls, read = _reader([{'id': 'only'}])
+    monkeypatch.setattr('opendirector.application.providers.model_catalog.read_service_models', read)
+    store = Store(AssertionError('saved configuration was read'))
+    url = 'http://192.168.1.20:8093/v1'
+    asyncio.run(ModelCatalog(store).discover(
+        'agent', url, 'draft', 'typed-secret', connection_type='self_hosted',
+        auth_mode='bearer', proxy_mode='system'))
+    explicit = calls[-1]
+    assert explicit['proxyMode'] == 'system'
+    assert trust_environment(url, config=explicit) is True
+    assert trust_environment('https://cdn.example/result.png', config=explicit) is True
+    assert trust_environment('http://127.0.0.1:9000/v1', config=explicit) is False
+    asyncio.run(ModelCatalog(store).discover(
+        'agent', url, 'draft', 'typed-secret', connection_type='self_hosted', auth_mode='bearer'))
+    assert calls[-1]['proxyMode'] == 'direct'
+    assert trust_environment(url, config=calls[-1]) is False
+    asyncio.run(ModelCatalog(store).discover(
+        'agent', url, 'draft', 'typed-secret', connection_type='api', auth_mode='bearer'))
+    assert calls[-1]['proxyMode'] == 'system'
+    assert trust_environment(url, config=calls[-1]) is True
 
 
 def test_agent_test_reuses_key_and_requires_visible_text(tmp_path):

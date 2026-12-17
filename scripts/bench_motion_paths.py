@@ -1225,6 +1225,9 @@ def resolve_selected_model_config(
         "services": kept_services,
         "models": [selected],
     }
+    explicit_ids = raw.get("explicitProxyModeIds")
+    if isinstance(explicit_ids, list) and selected.get("id") in explicit_ids:
+        out_models["explicitProxyModeIds"] = [selected["id"]]
     resolved_url = selected.get("url") or (kept_services.get(provider_id, {}).get("url") if provider_id else None)
     public_meta = {
         "id": selected["id"],

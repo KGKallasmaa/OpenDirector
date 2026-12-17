@@ -21,8 +21,7 @@ from opendirector.installation import legacy_state_file
 from opendirector.local_h3 import moss
 
 MODEL_KINDS = ("agent", "image", "video", "audio", "vision")
-MODEL_CONFIG_VERSION = 2
-MODEL_CONFIG_VERSIONS = (1, 2)
+EXPLICIT_PROXY_MODE_IDS = "explicitProxyModeIds"
 LOCAL_CAPABILITIES = ("t2v", "i2v", "flf2v", "r2v")
 MOSS_CAPABILITIES = tuple(moss.capabilities(accelerated, profile)
                           for profile in moss.PROFILES for accelerated in (False, True))
@@ -106,9 +105,12 @@ class ModelConfigs:
     def _read_path(path: Path) -> list[dict]:
         try:
             value = read_json(path)
-            version = value["version"]
-            if version not in MODEL_CONFIG_VERSIONS or not isinstance(value["models"], list):
+            if value["version"] != 1 or not isinstance(value["models"], list):
                 raise ValueError()
+            explicit_ids = value.get(EXPLICIT_PROXY_MODE_IDS, [])
+            if not isinstance(explicit_ids, list) or any(not isinstance(item, str) for item in explicit_ids):
+                raise ValueError()
+            explicit_ids = set(explicit_ids)
             services = value.get('services', {})
             if not isinstance(services, dict) or any(not {'url', 'apiKey', 'connectionType', 'authMode'} <= set(service)
                     or set(service) - {'url', 'apiKey', 'connectionType', 'authMode', 'capabilityAutoCheck', 'storage'} for service in services.values()):
@@ -130,10 +132,11 @@ class ModelConfigs:
                     raise ValueError()
                 seen.add(item["id"])
                 fields = model_fields(item["url"], item["modelId"], item["apiKey"])
-                proxy_mode = item.get('proxyMode')
-                if version == 1 and item.get('connectionType', 'api') == 'self_hosted' and proxy_mode == 'system':
-                    proxy_mode = 'direct'
-                item.update(connection_fields(item['kind'], item.get('connectionType', 'api'), item.get('protocol'), item.get('authMode'), proxy_mode))
+                item.update(connection_fields(item['kind'], item.get('connectionType', 'api'), item.get('protocol'), item.get('authMode'), item.get('proxyMode')))
+                item['proxyModeExplicit'] = (
+                    item.get('proxyMode') == 'system'
+                    and item['id'] in explicit_ids
+                )
                 # Old /videos entries used the FastH3 request shape for every name.
                 # Pin that adapter while new configurations use explicit detection.
                 if 'videoAdapter' not in item:
@@ -226,6 +229,8 @@ class ModelConfigs:
             existing = next((item for item in models if item["id"] == config_id), None)
             if proxy_mode is None and existing:
                 connection['proxyMode'] = existing['proxyMode']
+            explicit_proxy = connection['proxyMode'] == 'system' and (
+                proxy_mode == 'system' or (proxy_mode is None and bool(existing and existing.get('proxyModeExplicit'))))
             if config_id and not existing and not _create:
                 raise ProjectError("模型配置已被删除，请重新加载。", 404)
             # An old standalone SAM entry may be edited through either media
@@ -234,7 +239,8 @@ class ModelConfigs:
             if existing and existing["kind"] != kind and not legacy_segmentation:
                 raise ProjectError("不能修改模型所属类别。")
             fields['apiKey'] = connection_key(fields['url'], fields['apiKey'], connection['authMode'], existing)
-            item = {'id': config_id or str(uuid4()), 'kind': kind, **fields, **connection}
+            item = {'id': config_id or str(uuid4()), 'kind': kind, **fields, **connection,
+                    'proxyModeExplicit': explicit_proxy}
             self._upload_token(item, existing, next_labs_token)
             auto_check = capability_auto_check if capability_auto_check is not None else (existing or {}).get('capabilityAutoCheck')
             if auto_check is not None:
@@ -261,6 +267,7 @@ class ModelConfigs:
                 for peer in models:
                     if peer is not item and peer.get('providerId') == item['providerId']:
                         updated = {**peer, **{key: item[key] for key in ('url', 'apiKey', 'connectionType', 'authMode', 'proxyMode')}}
+                        updated['proxyModeExplicit'] = explicit_proxy
                         updated['videoCapabilities'] = _deployment_capabilities(peer, updated, peer['videoCapabilities'])
                         peer.update(updated)
                         if 'storage' in item:
@@ -319,15 +326,22 @@ class ModelConfigs:
     def _write(self, models: list[dict]) -> None:
         services = {}
         stored = []
+        explicit_ids = []
         for model in models:
             item = dict(model)
+            explicit = bool(item.pop('proxyModeExplicit', False))
+            if explicit and item.get('proxyMode') == 'system':
+                explicit_ids.append(item['id'])
             if 'providerId' in item:
                 keys = ('url', 'apiKey', 'connectionType', 'authMode') + (('storage',) if 'storage' in item else ())
                 services[item['providerId']] = {key: item.pop(key) for key in keys}
                 if 'capabilityAutoCheck' in item:
                     services[item['providerId']]['capabilityAutoCheck'] = item.pop('capabilityAutoCheck')
             stored.append(item)
-        write_json(self.path, {'version': MODEL_CONFIG_VERSION, 'models': stored, 'services': services})
+        document = {'version': 1, 'models': stored, 'services': services}
+        if explicit_ids:
+            document[EXPLICIT_PROXY_MODE_IDS] = explicit_ids
+        write_json(self.path, document)
 
     def save_many(self, kind: str, url: str, model_ids: list[str], api_key: str,
                   config_id: str | None = None, *, connection_type='api', protocol=None,
@@ -353,6 +367,8 @@ class ModelConfigs:
             existing = next((item for item in models if item['id'] == config_id), None)
             if proxy_mode is None and existing:
                 connection['proxyMode'] = existing['proxyMode']
+            explicit_proxy = connection['proxyMode'] == 'system' and (
+                proxy_mode == 'system' or (proxy_mode is None and bool(existing and existing.get('proxyModeExplicit'))))
             if config_id and not existing:
                 raise ProjectError('模型配置已被删除，请重新加载。', 404)
             legacy_segmentation = existing and existing['kind'] == 'vision' and kind in {'image', 'video'}
@@ -388,7 +404,8 @@ class ModelConfigs:
                 if not append_only and old is None and len(previous) == 1 and len(fields) == 1:
                     old = existing
                 item = {'id': old['id'] if old else str(uuid4()), 'kind': kind, **field, **connection,
-                        'apiKey': key, 'providerId': provider_id, 'videoAdapter': video_adapter or 'auto'}
+                        'apiKey': key, 'providerId': provider_id, 'proxyModeExplicit': explicit_proxy,
+                        'videoAdapter': video_adapter or 'auto'}
                 self._upload_token(item, old or existing, next_labs_token)
                 if auto_check is not None:
                     item['capabilityAutoCheck'] = auto_check
@@ -413,7 +430,7 @@ class ModelConfigs:
             remaining = [item for item in models if item not in previous]
             for item in remaining:
                 if item.get('providerId') == provider_id:
-                    item.update(url=fields[0]['url'], apiKey=key, connectionType=connection['connectionType'], authMode=connection['authMode'], proxyMode=connection['proxyMode'])
+                    item.update(url=fields[0]['url'], apiKey=key, connectionType=connection['connectionType'], authMode=connection['authMode'], proxyMode=connection['proxyMode'], proxyModeExplicit=explicit_proxy)
                     if auto_check is not None:
                         item['capabilityAutoCheck'] = auto_check
                     if storage_values is not None:

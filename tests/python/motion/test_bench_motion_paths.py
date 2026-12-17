@@ -671,6 +671,38 @@ def test_verify_project_deliverables_checks_motion_document_and_published_video(
     assert "video_fps_mismatch:24.0" in bad_spec["failures"]
 
 
+def test_selected_model_copy_preserves_explicit_proxy_mode_marker(tmp_path):
+    source_root = tmp_path / "src-repo"
+    cfg_dir = source_root / ".opendirector"
+    cfg_dir.mkdir(parents=True)
+    selected_id = "cfg-flash"
+    (cfg_dir / "models.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "services": {"svc-1": {"url": "https://api.deepseek.com/v1", "apiKey": "fixture-secret",
+                                       "connectionType": "self_hosted", "authMode": "none"}},
+                "models": [
+                    {"id": selected_id, "kind": "agent", "providerId": "svc-1",
+                     "modelId": "deepseek-flash", "proxyMode": "system"},
+                    {"id": "cfg-chat", "kind": "agent", "providerId": "svc-1",
+                     "modelId": "deepseek-chat", "proxyMode": "system"},
+                ],
+                "explicitProxyModeIds": [selected_id],
+            }
+        ),
+        encoding="utf-8",
+    )
+    public_meta, out_models, _ = bench.resolve_selected_model_config(source_root, "deepseek-flash")
+    assert public_meta["id"] == selected_id
+    assert out_models["version"] == 1
+    assert out_models["models"] == [{
+        "id": selected_id, "kind": "agent", "providerId": "svc-1",
+        "modelId": "deepseek-flash", "proxyMode": "system",
+    }]
+    assert out_models["explicitProxyModeIds"] == [selected_id]
+
+
 def test_command_run_resume_rejects_config_changes_before_provider_dispatch(tmp_path, monkeypatch):
     source_root = tmp_path / "src-repo"
     cfg_dir = source_root / ".opendirector"
