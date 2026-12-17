@@ -809,6 +809,30 @@ REASONING_EFFORT_FALSE_NEGATIVE_CASES = [
     pytest.param(
         json.dumps({'error': {'message': "does not support parameters: ['temperature', 'reasoning_effort']"}}).encode(),
         'application/json', id='field-list-later-entry'),
+    pytest.param(
+        json.dumps({'error': {'message': "Parameter 'reasoning_effort' is not supported"}}).encode(),
+        'application/json', id='single-quoted-parameter-not-supported'),
+    pytest.param(
+        json.dumps({'error': {'message': 'Parameter "reasoning_effort" is not supported'}}).encode(),
+        'application/json', id='double-quoted-parameter-not-supported'),
+    pytest.param(
+        json.dumps({'error': {'message': 'The "reasoning_effort" parameter is not supported'}}).encode(),
+        'application/json', id='quoted-field-parameter-not-supported'),
+    pytest.param(
+        json.dumps({'error': {'message': 'Field `reasoning_effort` is not allowed'}}).encode(),
+        'application/json', id='backtick-field-not-allowed'),
+    pytest.param(
+        json.dumps({'error': {'message': "Extra input 'reasoning_effort' not permitted"}}).encode(),
+        'application/json', id='quoted-extra-input-not-permitted'),
+    pytest.param(
+        json.dumps({'error': {'message': 'Unrecognized request argument supplied: reasoning_effort'}}).encode(),
+        'application/json', id='unrecognized-request-argument-supplied'),
+    pytest.param(
+        b"Passing 'reasoning_effort' is not supported",
+        'text/plain', id='passing-quoted-field-not-supported'),
+    pytest.param(
+        json.dumps({'error': {'message': "The value 'low' is not supported for reasoning_effort"}}).encode(),
+        'application/json', id='value-not-supported-for-field'),
 ]
 
 REASONING_EFFORT_FALSE_POSITIVE_CASES = [
@@ -827,6 +851,12 @@ REASONING_EFFORT_FALSE_POSITIVE_CASES = [
     pytest.param(
         json.dumps({'error': {'message': 'Invalid API key: {"reasoning_effort":"low"}'}}).encode(),
         'application/json', id='message-embedded-json-echo'),
+    pytest.param(
+        json.dumps({'error': {'message': 'Invalid value for temperature; reasoning_effort not validated'}}).encode(),
+        'application/json', id='other-field-validated-not-rejected'),
+    pytest.param(
+        b'Invalid API key: "reasoning_effort":"low"',
+        'text/plain', id='plain-quoted-json-echo'),
 ]
 
 
