@@ -76,7 +76,7 @@ _REASONING_EFFORT_PRE_WORD_RE = re.compile(
 )
 _REASONING_EFFORT_PRE_PREDICATE_RE = re.compile(
     r"(?:does(?:n't|\s+not)\s+(?:support|accept|recognize|recognise|allow|permit)|"
-    r"not\s+(?:support(?:ed)?|accept(?:ed)?|allowed|permitted)|unsupported|"
+    r"not\s+(?:support(?:ed)?|accept(?:ed)?|allowed|permitted)|unsupported|no\s+such|"
     r"(?:cannot|can't|unable\s+to)\s+(?:be\s+)?(?:use[d]?|accept(?:ed)?|set|"
     r"include[d]?|pass(?:ed)?|provide[d]?|sent?)|"
     r"extra\s+inputs?\s+are\s+not\s+permitted|"
@@ -107,14 +107,26 @@ _REASONING_EFFORT_POST_REJECTION_RE = re.compile(
 _REASONING_EFFORT_REQUIRED_RE = re.compile(r"\b(?:required|missing)\b", re.IGNORECASE)
 _NEWLINE_CONTINUATION_RE = re.compile(r"([:=\[])[ \t]*[\r\n]+[ \t]*")
 _TEXT_SUBCLAUSE_SPLIT_RE = re.compile(r"[,;()\n\r]+|(?<=[.!?])[ \t]+")
-_REJECTION_FIELD_LIST_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:does(?:n't|\s+not)\s+(?:support|accept|recognize|allow|permit)|"
-    r"not\s+(?:support(?:ed)?|accept(?:ed)?|allowed|permitted)|unsupported|"
-    r"unknown|unrecognized|unexpected|invalid|rejected|forbidden|disallowed|"
-    r"cannot\s+(?:use|accept|set|include|pass)|can't\s+(?:use|accept|set|include|pass))"
-    r"(?![A-Za-z0-9_])"
-    rf"\s+(?:the\s+)?{_REASONING_EFFORT_NOUN}"
-    r"\s*[:=]\s*\[([^\]]*)\]",
+_REASONING_EFFORT_LIST_NOUN = (
+    r"(?:parameters?|params?|fields?|arguments?|options?|properties?|settings?|keys?|inputs?)"
+)
+_REJECTION_LIST_HEADER_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:"
+    r"unsupported|invalid|unknown|unrecognized|unexpected|extra|forbidden|"
+    r"disallowed|rejected|"
+    r"not\s+(?:allowed|permitted|support(?:ed)?|accept(?:ed)?)|"
+    r"does(?:n't|\s+not)\s+(?:support|accept|recognize|recognise|allow|permit)|"
+    r"no\s+such|cannot\s+(?:use|accept|set|include|pass)|"
+    r"can't\s+(?:use|accept|set|include|pass)|"
+    r"unable\s+to\s+(?:use|accept|set|include|pass)"
+    r")(?![A-Za-z0-9_])"
+    rf"\s+(?:the\s+)?(?:request\s+)?{_REASONING_EFFORT_LIST_NOUN}\s*",
+    re.IGNORECASE,
+)
+_FIELD_LIST_SPLIT_RE = re.compile(r"\s*(?:,|\band\b)\s*", re.IGNORECASE)
+_FIELD_ITEM_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-/]*$")
+_PLURAL_MARKER_RE = re.compile(
+    r"\b(parameter|param|field|argument|option|property|setting|key|input)\(s\)",
     re.IGNORECASE,
 )
 _REASONING_EFFORT_QUOTED_TOKEN_RE = re.compile(
@@ -168,19 +180,45 @@ def _strip_request_echoes(text: str) -> str:
     return _REQUEST_ECHO_ASSIGNMENT_RE.sub(" ", stripped)
 
 
+def _field_list_rejects_reasoning_effort(text: str) -> bool:
+    for header in _REJECTION_LIST_HEADER_RE.finditer(text):
+        rest = text[header.end():]
+        has_separator = rest[:1] in {":", "="}
+        if has_separator:
+            rest = rest[1:].lstrip()
+        content = None
+        if rest[:1] in {"(", "["}:
+            close = ")" if rest[0] == "(" else "]"
+            end = rest.find(close)
+            if end > 0:
+                inner = rest[1:end]
+                if not any(char in inner for char in "()[]"):
+                    content = inner
+        elif has_separator:
+            content = re.split(r"[;.\n\r]", rest, maxsplit=1)[0]
+        if content is None:
+            continue
+        items = [item.strip().strip("'\"`") for item in _FIELD_LIST_SPLIT_RE.split(content.strip())]
+        if not items or any(not _FIELD_ITEM_RE.match(item) for item in items):
+            continue
+        if any(_REASONING_EFFORT_TOKEN_RE.fullmatch(item) for item in items):
+            return True
+    return False
+
+
 def _mentions_rejected_reasoning_effort(text: str) -> bool:
     if not isinstance(text, str) or not text:
         return False
     cleaned = _strip_request_echoes(text)
     cleaned = _REASONING_EFFORT_QUOTED_TOKEN_RE.sub("reasoning_effort", cleaned)
+    cleaned = _PLURAL_MARKER_RE.sub(r"\1s", cleaned)
     cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
     cleaned = _NEWLINE_CONTINUATION_RE.sub(r"\1 ", cleaned)
     cleaned = re.sub(r"[ \t]+", " ", cleaned)
     if not cleaned.strip():
         return False
-    for field_list in _REJECTION_FIELD_LIST_RE.finditer(cleaned):
-        if _REASONING_EFFORT_TOKEN_RE.search(field_list.group(1)):
-            return True
+    if _field_list_rejects_reasoning_effort(cleaned):
+        return True
     for clause in _TEXT_SUBCLAUSE_SPLIT_RE.split(cleaned):
         if not _REASONING_EFFORT_TOKEN_RE.search(clause):
             continue
