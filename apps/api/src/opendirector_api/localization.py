@@ -291,6 +291,7 @@ ENGLISH_BY_CODE = {
     "moss_prompt_limit": "MOSS requires a nonempty prompt of at most 4,000 characters, including text references.",
     "image_decode": "The image could not be decoded. Check its actual format and file integrity.",
     "asset_preview_unsupported": "This asset type does not support this preview format.",
+    "thumbnail_unavailable": "A preview of this media could not be generated.",
     "video_compat_ffmpeg_missing": "Compatible video conversion requires FFmpeg. Install FFmpeg, ensure ffmpeg and ffprobe are in PATH, and restart the server.",
     "video_compat_missing_item": "This video node no longer exists.",
     "video_compat_missing_asset": "This video node has no video asset to convert.",

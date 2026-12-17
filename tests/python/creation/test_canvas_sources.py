@@ -167,3 +167,31 @@ def test_canvas_source_preview_is_a_small_immutable_jpeg(client, store):
     again = client.get(url, params=dict(revision=revision, size='thumb'))
     assert again.content == preview.content
     projects.heartbeat(session, owner)
+
+
+def test_canvas_source_thumb_failure_never_falls_back_to_original(client, store, monkeypatch):
+    from opendirector.media import thumbnails
+
+    original_bytes = png('red', (64, 48))
+    owner, session, node_id, projects, _ = canvas_source(store, payload=original_bytes)
+    revision = CanvasSources(projects).list(owner)[0]['revision']
+    url = f'/api/library/canvases/{owner}/nodes/{node_id}/media/main'
+    monkeypatch.setattr(thumbnails, 'preview', lambda *args, **kwargs: None)
+
+    failed = client.get(
+        url,
+        params=dict(revision=revision, size='thumb'),
+        headers={'Accept-Language': 'en-US'},
+    )
+    assert failed.status_code == 404, failed.text
+    assert failed.headers['content-type'].startswith('application/json')
+    assert failed.json()['code'] == 'thumbnail_unavailable'
+    assert 'immutable' not in failed.headers['cache-control']
+    assert 'no-store' in failed.headers['cache-control']
+    assert failed.content != original_bytes
+
+    original = client.get(url, params=dict(revision=revision))
+    assert original.status_code == 200
+    assert original.content == original_bytes
+    assert 'immutable' in original.headers['cache-control']
+    projects.heartbeat(session, owner)
