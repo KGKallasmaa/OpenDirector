@@ -30,9 +30,9 @@ def saved_config(tmp_path):
 def test_public_identity_cannot_verify_credentials_with_an_unkeyed_digest(tmp_path):
     configs, config = saved_config(tmp_path)
     public = ModelAvailability(configs).catalog()[0]
-    keys = ('url', 'apiKey', 'authMode', 'connectionType', 'proxyMode', '_capability_namespace',
-            'id', 'providerId', 'kind', 'modelId', 'protocol', 'videoAdapter', 'inputModalities',
-            'videoCapabilities', 'capabilityAutoCheck')
+    keys = ('url', 'apiKey', 'authMode', 'connectionType', 'proxyMode', 'proxyModeExplicit',
+            '_capability_namespace', 'id', 'providerId', 'kind', 'modelId', 'protocol', 'videoAdapter',
+            'inputModalities', 'videoCapabilities', 'capabilityAutoCheck')
     for guess in ('synthetic-key-zero', config['apiKey'], 'synthetic-key-two'):
         candidate = {key: public.get(key) for key in keys}
         candidate.update(apiKey=guess, serviceId=public.get('providerId') or public['id'])
@@ -90,6 +90,18 @@ def test_credential_changes_separate_pending_queries_and_acceptance(tmp_path):
     finally:
         finish.set()
         probe.close()
+
+
+def test_proxy_opt_in_marker_separates_capability_identity(tmp_path):
+    configs = ModelConfigs(tmp_path)
+    saved = configs.save('agent', 'http://models.test/v1', 'demo', 'synthetic-key-one',
+                         connection_type='self_hosted', auth_mode='bearer', proxy_mode='system')
+    explicit = configs.resolve(saved['id'], 'agent')
+    legacy = {**explicit, 'proxyModeExplicit': False}
+    assert explicit['proxyModeExplicit'] is True
+    assert identity(explicit) != identity(legacy)
+    assert identity(explicit, service=True) != identity(legacy, service=True)
+    assert identity(explicit) == identity({**explicit, 'proxyModeExplicit': True})
 
 
 def test_restart_invalidates_observations_without_changing_saved_config(tmp_path, monkeypatch):

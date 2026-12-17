@@ -204,6 +204,58 @@ try {
   } finally {
     await page.unroute(`**${discoveryPath}`);
   }
+  const liveModel = `gpt-live-${projectId.slice(0, 8)}`;
+  let releaseStale;
+  const staleGate = new Promise((resolve) => { releaseStale = resolve; });
+  let staleFulfilled;
+  const staleDone = new Promise((resolve) => { staleFulfilled = resolve; });
+  const raceBodies = [];
+  await page.route(`**${discoveryPath}`, async (route) => {
+    const body = route.request().postDataJSON();
+    raceBodies.push(body);
+    if (raceBodies.length === 1) {
+      await staleGate;
+      await route.fulfill({ status: 502, json: { detail: "stale discovery failure" } });
+      staleFulfilled();
+      return;
+    }
+    await route.fulfill({ json: { models: [liveModel] } });
+  });
+  try {
+    await page.getByRole("button", { name: "Add service", exact: true }).click();
+    await page.getByLabel("API Key", { exact: true }).fill("fixture-only");
+    await page.getByRole("button", { name: "Fetch models", exact: true }).click();
+    while (raceBodies.length < 1) await page.waitForTimeout(10);
+    // Connection fields are disabled while a fetch is pending; enable the proxy
+    // selector so this deterministic test can switch proxyMode mid-request.
+    await page.evaluate(() => {
+      const select = document.querySelector(".cw-model-connection-field select");
+      const fieldset = select?.closest("fieldset");
+      if (fieldset) fieldset.disabled = false;
+      if (select) select.disabled = false;
+    });
+    const staleResponse = page.waitForResponse((response) =>
+      response.url().endsWith(discoveryPath) &&
+      response.request().postDataJSON()?.proxyMode === "direct");
+    await page.locator(".cw-model-connection-field select").selectOption("system");
+    await page.getByRole("button", { name: "Fetch models", exact: true }).click();
+    const liveCheckbox = page.getByRole("checkbox", { name: liveModel, exact: true });
+    await liveCheckbox.waitFor();
+    assert.equal(await liveCheckbox.isChecked(), true);
+    releaseStale();
+    await staleResponse;
+    await staleDone;
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator(".cw-model-picker [role=alert]").count(), 0);
+    assert.equal(await liveCheckbox.isChecked(), true);
+    assert.equal(raceBodies.length, 2);
+    assert.equal(raceBodies[0].proxyMode, "direct");
+    assert.equal(raceBodies[1].proxyMode, "system");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  } finally {
+    releaseStale();
+    await page.unroute(`**${discoveryPath}`);
+  }
   await page.getByRole("button", { name: "Add service", exact: true }).click();
   await page.getByRole("combobox", { name: "Provider", exact: true }).click();
   await page.getByRole("option", { name: "DeepSeek", exact: true }).click();

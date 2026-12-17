@@ -167,6 +167,8 @@ def _build_model_snapshot(config: dict[str, Any]) -> ModelSnapshot | None:
             url=str(config.get("url") or ""),
             protocol=config.get("protocol") or "openai",
             connectionType=config.get("connectionType") or "api",
+            proxyMode=config.get("proxyMode") or "system",
+            proxyModeExplicit=config.get("proxyModeExplicit") is True,
         )
     except Exception:
         return None

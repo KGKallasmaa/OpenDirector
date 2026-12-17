@@ -310,6 +310,7 @@ class ModelSnapshot(Contract):
     protocol: Protocol = Field(description='Provider wire protocol.')
     connectionType: Literal['api', 'self_hosted'] = Field(description='Hosted or local model connection type.')
     proxyMode: Literal['system', 'direct'] = Field(default='system', exclude_if=lambda value: value == 'system', description='Network routing selected when the job was accepted.')
+    proxyModeExplicit: bool = Field(default=False, exclude_if=lambda value: not value, description='Whether system proxy routing was explicitly selected for a self-hosted service when the job was accepted.')
     inputModalities: tuple[AgentInputModality, ...] | None = Field(default=None, exclude_if=lambda value: value is None, description='Supported model input media kinds.')
     videoAdapter: VideoAdapter = Field(default='auto', description='Provider-specific video adapter.')
     inputRules: InputRules | None = Field(default=None, description='Verified model input limits and output choices.')

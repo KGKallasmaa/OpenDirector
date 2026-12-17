@@ -8,7 +8,7 @@ import time
 from urllib.parse import urlsplit
 
 from opendirector.domain.input_rules import input_rules
-from opendirector.domain.providers.model_connection import connection_fields, connection_key, model_fields
+from opendirector.domain.providers.model_connection import connection_fields, connection_key, explicit_proxy_mode, model_fields
 from opendirector.domain.projects import ProjectError
 from opendirector.integrations.chat_completions import ChatCompletions, chat_payload
 from opendirector.integrations.model_capabilities import read_service_models, read_video_capabilities
@@ -21,9 +21,14 @@ MINIMAX_CHAT_TEST_HOSTS = {'api.minimax.cn', 'api.minimax.io'}
 MINIMAX_CHAT_TEST_MODELS = {'MiniMax-M4', 'MiniMax-M3.1-Flash'}
 
 
-def _draft(kind, url, model_id, api_key, connection_type, protocol, auth_mode, proxy_mode, **extra):
-    return {**model_fields(url, model_id, api_key), 'kind': kind,
-            **connection_fields(kind, connection_type, protocol, auth_mode, proxy_mode), **extra}
+def _draft(kind, url, model_id, api_key, connection_type, protocol, auth_mode, proxy_mode,
+           *, proxy_mode_explicit=None, **extra):
+    connection = connection_fields(kind, connection_type, protocol, auth_mode, proxy_mode)
+    explicit = (bool(proxy_mode_explicit) if proxy_mode_explicit is not None
+                else proxy_mode is not None)
+    return {**model_fields(url, model_id, api_key), 'kind': kind, **connection,
+            'proxyModeExplicit': (connection['connectionType'] == 'self_hosted'
+                                  and connection['proxyMode'] == 'system' and explicit), **extra}
 
 
 async def _discover_ids(config):
@@ -106,9 +111,14 @@ class ModelCatalog:
         return self.configs.resolve(config_id, kind)
 
     async def _with_saved_key(self, config, config_id, kind, *, require_key, threaded):
+        existing = None
+        if config_id and (
+                config['authMode'] == 'bearer' and not config['apiKey']
+                or config['connectionType'] == 'self_hosted' and config['proxyMode'] == 'system'):
+            existing = await self._existing(config_id, kind, threaded=threaded)
+            config['proxyModeExplicit'] = explicit_proxy_mode(config['proxyMode'], config['connectionType'], existing)
         if config['authMode'] != 'bearer' or config['apiKey']:
             return config
-        existing = await self._existing(config_id, kind, threaded=threaded)
         config['apiKey'] = connection_key(config['url'], config['apiKey'], config['authMode'], existing, require_key=require_key)
         return config
 
@@ -119,7 +129,8 @@ class ModelCatalog:
         config = _draft(preset.kind, source['url'] if source else url, model_id, api_key,
                         source['connectionType'] if source else 'self_hosted', preset.protocol,
                         source['authMode'] if source else ('bearer' if api_key.strip() else 'none'),
-                        source['proxyMode'] if source else 'direct')
+                        source['proxyMode'] if source else 'direct',
+                        proxy_mode_explicit=source.get('proxyModeExplicit') if source else None)
         config['apiKey'] = connection_key(config['url'], config['apiKey'], config['authMode'], source)
         return config, source
 

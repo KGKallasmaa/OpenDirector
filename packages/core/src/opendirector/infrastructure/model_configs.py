@@ -14,7 +14,7 @@ from opendirector.domain.creation.models import STORAGE_KEYS, storage_ready
 from opendirector.domain.input_rules import input_rules, model_input_rules
 from opendirector.domain.providers.capabilities import agent_input_modalities
 from opendirector.domain.providers.local_models import local_error
-from opendirector.domain.providers.model_connection import connection_fields, connection_key, model_fields
+from opendirector.domain.providers.model_connection import connection_fields, connection_key, explicit_proxy_mode, model_fields
 from opendirector.domain.providers.video_capabilities import check_video_config
 from opendirector.infrastructure.local_projects import child, read_json, write_json
 from opendirector.installation import legacy_state_file
@@ -213,9 +213,10 @@ class ModelConfigs:
                                   service['id'] if service else None, append_only=True,
                                   connection_type=config['connectionType'], protocol=config['protocol'],
                                   auth_mode=config['authMode'], proxy_mode=config['proxyMode'],
-                                  capability_auto_check=source.get('capabilityAutoCheck') if source else None)[0]
+                                  capability_auto_check=source.get('capabilityAutoCheck') if source else None,
+                                  proxy_mode_explicit=config.get('proxyModeExplicit'))[0]
 
-    def save(self, kind: str, url: str, model_id: str, api_key: str, config_id: str | None = None, *, connection_type='api', protocol=None, auth_mode=None, proxy_mode=None, video_adapter=None, video_capabilities=None, capabilities_supplied=False, input_modalities=None, capability_auto_check=None, next_labs_token=None, local_capabilities=None, _create=False) -> dict:
+    def save(self, kind: str, url: str, model_id: str, api_key: str, config_id: str | None = None, *, connection_type='api', protocol=None, auth_mode=None, proxy_mode=None, video_adapter=None, video_capabilities=None, capabilities_supplied=False, input_modalities=None, capability_auto_check=None, next_labs_token=None, local_capabilities=None, _create=False, proxy_mode_explicit=None) -> dict:
         if capability_auto_check is not None and type(capability_auto_check) is not bool:
             raise ProjectError('自动能力检查设置必须为布尔值。')
         if kind not in MODEL_KINDS:
@@ -229,8 +230,10 @@ class ModelConfigs:
             existing = next((item for item in models if item["id"] == config_id), None)
             if proxy_mode is None and existing:
                 connection['proxyMode'] = existing['proxyMode']
-            explicit_proxy = connection['proxyMode'] == 'system' and (
-                proxy_mode == 'system' or (proxy_mode is None and bool(existing and existing.get('proxyModeExplicit'))))
+            explicit_proxy = (bool(proxy_mode_explicit) if proxy_mode_explicit is not None
+                              else explicit_proxy_mode(connection['proxyMode'], connection['connectionType'], existing))
+            explicit_proxy = (explicit_proxy and connection['proxyMode'] == 'system'
+                              and connection['connectionType'] == 'self_hosted')
             if config_id and not existing and not _create:
                 raise ProjectError("模型配置已被删除，请重新加载。", 404)
             # An old standalone SAM entry may be edited through either media
@@ -345,7 +348,7 @@ class ModelConfigs:
 
     def save_many(self, kind: str, url: str, model_ids: list[str], api_key: str,
                   config_id: str | None = None, *, connection_type='api', protocol=None,
-                  auth_mode=None, proxy_mode=None, video_adapter=None, video_capabilities=None, input_modalities=None, model_options=None, capabilities_supplied=False, capability_auto_check=None, storage=None, next_labs_token=None, append_only=False) -> list[dict]:
+                  auth_mode=None, proxy_mode=None, video_adapter=None, video_capabilities=None, input_modalities=None, model_options=None, capabilities_supplied=False, capability_auto_check=None, storage=None, next_labs_token=None, append_only=False, proxy_mode_explicit=None) -> list[dict]:
         if capability_auto_check is not None and type(capability_auto_check) is not bool:
             raise ProjectError('自动能力检查设置必须为布尔值。')
         if kind not in MODEL_KINDS or not 1 <= len(model_ids) <= 200:
@@ -367,8 +370,6 @@ class ModelConfigs:
             existing = next((item for item in models if item['id'] == config_id), None)
             if proxy_mode is None and existing:
                 connection['proxyMode'] = existing['proxyMode']
-            explicit_proxy = connection['proxyMode'] == 'system' and (
-                proxy_mode == 'system' or (proxy_mode is None and bool(existing and existing.get('proxyModeExplicit'))))
             if config_id and not existing:
                 raise ProjectError('模型配置已被删除，请重新加载。', 404)
             legacy_segmentation = existing and existing['kind'] == 'vision' and kind in {'image', 'video'}
@@ -386,6 +387,12 @@ class ModelConfigs:
                         raise ProjectError('此操作只能添加模型，请在设置中修改服务连接。', 409, code='model_append_conflict')
                     capability_auto_check = existing.get('capabilityAutoCheck')
                     storage = None
+            if proxy_mode is None and existing:
+                connection['proxyMode'] = existing['proxyMode']
+            explicit_proxy = (bool(proxy_mode_explicit) if proxy_mode_explicit is not None
+                              else explicit_proxy_mode(connection['proxyMode'], connection['connectionType'], existing))
+            explicit_proxy = (explicit_proxy and connection['proxyMode'] == 'system'
+                              and connection['connectionType'] == 'self_hosted')
             provider_id = existing.get('providerId', existing['id']) if existing else str(uuid4())
             auto_check = capability_auto_check if capability_auto_check is not None else (existing or {}).get('capabilityAutoCheck')
             previous = [item for item in models if item.get('providerId', item['id']) == provider_id]

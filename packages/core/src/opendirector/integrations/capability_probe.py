@@ -41,6 +41,7 @@ def identity(config, *, service=False):
         keys += ('id', 'providerId', 'kind', 'modelId', 'protocol', 'videoAdapter', 'inputModalities',
                  'videoCapabilities', 'capabilityAutoCheck')
     value = {key: config.get(key) for key in keys}
+    value['proxyModeExplicit'] = config.get('proxyModeExplicit') is True
     value['serviceId'] = config.get('providerId') or config.get('id')
     return hmac.digest(_IDENTITY_KEY, json.dumps(value, sort_keys=True).encode(), 'sha256').hex()
 

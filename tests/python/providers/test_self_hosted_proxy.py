@@ -33,7 +33,8 @@ def test_self_hosted_origin_is_direct_for_vpn_lan_and_public_services(base, equi
 
 def test_self_hosted_system_proxy_overrides_origin_bypass_but_keeps_loopback_direct():
     base = 'https://api.openai.com/v1'
-    config = {'connectionType': 'self_hosted', 'proxyMode': 'system', 'url': base}
+    config = {'connectionType': 'self_hosted', 'proxyMode': 'system',
+              'proxyModeExplicit': True, 'url': base}
     assert trust_environment(base, config=config) is True
     assert trust_environment('https://api.openai.com/v1/models', config=config) is True
     assert trust_environment('https://cdn.example/content', config=config) is True
@@ -44,6 +45,19 @@ def test_self_hosted_system_proxy_overrides_origin_bypass_but_keeps_loopback_dir
         'http://[::ffff:127.0.0.1]:9000/v1',
     ):
         assert trust_environment(url, config=config) is False
+
+
+def test_self_hosted_saved_system_without_explicit_marker_keeps_legacy_routing():
+    base = 'https://api.openai.com/v1'
+    for marker in (None, False):
+        config = {'connectionType': 'self_hosted', 'proxyMode': 'system', 'url': base}
+        if marker is not None:
+            config['proxyModeExplicit'] = marker
+        assert trust_environment(base, config=config) is False
+        assert trust_environment('https://api.openai.com/v1/models', config=config) is False
+        assert trust_environment('https://cdn.example/content', config=config) is True
+        assert trust_environment('http://127.0.0.1:9000/v1', config=config) is False
+        assert trust_environment('https://api.openai.com/v1', config={**config, 'proxyModeExplicit': True}) is True
 
 
 @pytest.mark.parametrize('proxy_mode,external', [('direct', False), (None, True)])
@@ -86,7 +100,7 @@ def test_non_loopback_service_works_with_broken_system_proxy(monkeypatch, connec
         async with httpx.AsyncClient(trust_env=trust_environment(config['url'], config=config)) as client:
             assert (await client.get(config['url'])).text == 'ok'
         for proxied in (
-            {**config, 'connectionType': 'self_hosted', 'proxyMode': 'system'},
+            {**config, 'connectionType': 'self_hosted', 'proxyMode': 'system', 'proxyModeExplicit': True},
             {**config, 'connectionType': 'api', 'proxyMode': 'system'},
         ):
             async with httpx.AsyncClient(trust_env=trust_environment(proxied['url'], config=proxied), timeout=2) as client:

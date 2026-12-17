@@ -1164,6 +1164,7 @@ export interface ModelSnapshotInput extends ContractInput {
   readonly protocol: "openai" | "volcengine" | "higgsfield_open" | "opendev_magi" | "bigmodel_video" | "happywan_video" | "kling_video" | "runninghub" | "minimax_video_v2" | "vllm_omni" | "vllm_omni_segmentation" | "vllm_omni_music" | "vllm_omni_depth" | "vllm_omni_score" | "vllm_omni_bodies" | "vllm_omni_asr" | "comfyui";
   readonly connectionType: "api" | "self_hosted";
   readonly proxyMode?: "system" | "direct";
+  readonly proxyModeExplicit?: boolean;
   readonly inputModalities?: ReadonlyArray<"text" | "image" | "video" | "audio"> | null;
   readonly videoAdapter?: "auto" | "fasth3" | "fasth3_dual" | "minimax_h3" | "standard";
   readonly inputRules?: InputRulesInput | null;
@@ -3516,6 +3517,7 @@ export interface ModelSnapshot extends Contract {
   readonly protocol: "openai" | "volcengine" | "higgsfield_open" | "opendev_magi" | "bigmodel_video" | "happywan_video" | "kling_video" | "runninghub" | "minimax_video_v2" | "vllm_omni" | "vllm_omni_segmentation" | "vllm_omni_music" | "vllm_omni_depth" | "vllm_omni_score" | "vllm_omni_bodies" | "vllm_omni_asr" | "comfyui";
   readonly connectionType: "api" | "self_hosted";
   readonly proxyMode?: "system" | "direct";
+  readonly proxyModeExplicit?: boolean;
   readonly inputModalities?: ReadonlyArray<"text" | "image" | "video" | "audio"> | null;
   readonly videoAdapter: "auto" | "fasth3" | "fasth3_dual" | "minimax_h3" | "standard";
   readonly inputRules: InputRules | null;

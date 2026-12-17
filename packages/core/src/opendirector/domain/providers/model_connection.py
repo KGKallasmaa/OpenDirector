@@ -21,6 +21,17 @@ def connection_fields(kind, connection_type='api', protocol=None, auth_mode=None
     return {'connectionType': connection_type, 'protocol': protocol, 'authMode': auth_mode, 'proxyMode': proxy_mode}
 
 
+def explicit_proxy_mode(proxy_mode, connection_type, existing: dict | None) -> bool:
+    """Whether self-hosted system routing is an explicit opt-in rather than a legacy saved default."""
+    if proxy_mode != 'system' or connection_type != 'self_hosted':
+        return False
+    if existing is None:
+        return True
+    if existing.get('proxyMode') == 'system':
+        return existing.get('proxyModeExplicit') is True
+    return True
+
+
 def model_fields(url: str, model_id: str, api_key: str) -> dict:
     url, model_id, api_key = url.strip(), model_id.strip(), api_key.strip()
     try:

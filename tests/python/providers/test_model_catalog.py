@@ -1,5 +1,6 @@
 """Model discovery, capability probes, and agent connection tests."""
 import asyncio
+import json
 from uuid import uuid4
 
 import pytest
@@ -150,6 +151,39 @@ def test_discover_proxy_mode_defaults_and_explicit_self_hosted_system_proxy(monk
         'agent', url, 'draft', 'typed-secret', connection_type='api', auth_mode='bearer'))
     assert calls[-1]['proxyMode'] == 'system'
     assert trust_environment(url, config=calls[-1]) is True
+
+
+@pytest.mark.parametrize('explicit', [False, True])
+def test_discover_and_test_with_saved_proxy_marker_preserve_legacy_or_explicit(tmp_path, monkeypatch, explicit):
+    configs = ModelConfigs(tmp_path)
+    config_id, provider_id = str(uuid4()), str(uuid4())
+    url = 'http://192.168.1.20:8093/v1'
+    document = {
+        'version': 1,
+        'services': {provider_id: {'url': url, 'apiKey': '', 'connectionType': 'self_hosted', 'authMode': 'none'}},
+        'models': [{'id': config_id, 'kind': 'agent', 'providerId': provider_id,
+                    'modelId': 'demo', 'protocol': 'openai', 'proxyMode': 'system'}],
+    }
+    if explicit:
+        document['explicitProxyModeIds'] = [config_id]
+    configs.path.write_text(json.dumps(document))
+    calls, read = _reader([{'id': 'only'}])
+    monkeypatch.setattr('opendirector.application.providers.model_catalog.read_service_models', read)
+    found = asyncio.run(ModelCatalog(configs).discover(
+        'agent', url, '', '', config_id, connection_type='self_hosted',
+        auth_mode='none', proxy_mode='system'))
+    assert found == ['only']
+    draft = calls[-1]
+    assert draft['proxyMode'] == 'system' and draft['proxyModeExplicit'] is explicit
+    assert trust_environment(url, config=draft) is explicit
+    assert trust_environment('https://cdn.example/result.png', config=draft) is True
+    tester = Scripted([{'type': 'delta', 'text': 'OK'}])
+    asyncio.run(ModelCatalog(configs, tester).test_agent(
+        url, 'demo', '', config_id, connection_type='self_hosted',
+        auth_mode='none', proxy_mode='system'))
+    tested = tester.calls[0][0]
+    assert tested['proxyModeExplicit'] is explicit
+    assert trust_environment(url, config=tested) is explicit
 
 
 def test_agent_test_reuses_key_and_requires_visible_text(tmp_path):

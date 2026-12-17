@@ -20,7 +20,7 @@ def trust_environment(url, *, config=None):
         return False
     target = urlsplit(url)
     if config and config.get('connectionType') == 'self_hosted' and (
-            proxy_mode != 'system' or config.get('proxyModeExplicit') is False):
+            proxy_mode != 'system' or config.get('proxyModeExplicit') is not True):
         base = urlsplit(config.get('url', ''))
         def origin(parts):
             return (parts.scheme, parts.hostname,
