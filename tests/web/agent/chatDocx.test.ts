@@ -99,6 +99,7 @@ for (const format of ["xlsx", "csv"]) {
       assert.equal(init.method, "PUT");
       assert.equal(init.body, file);
       assert.equal(new Headers(init.headers).get("X-Asset-Kind"), "file");
+      assert.equal(new Headers(init.headers).get("X-Chat-Document"), "true");
       return Response.json({ code: format + "_invalid", detail: "Invalid document" }, { status: 422 });
     });
     await assert.rejects(

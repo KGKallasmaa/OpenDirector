@@ -909,6 +909,7 @@ export class CreationClient {
     handle: string = crypto.randomUUID(),
     importedFrom?: "generated" | "edited",
     signal?: AbortSignal,
+    purpose?: "chat-document",
   ) {
     signal?.throwIfAborted();
     const path = `${creationPath(this.id)}/uploads/${handle}`;
@@ -920,6 +921,7 @@ export class CreationClient {
         headers: {
           "X-Asset-Name": encodeURIComponent(name),
           "X-Asset-Kind": kind,
+          ...(purpose === "chat-document" && { "X-Chat-Document": "true" }),
         },
         body: blob,
         signal,

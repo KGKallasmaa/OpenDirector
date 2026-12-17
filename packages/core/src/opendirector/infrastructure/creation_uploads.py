@@ -53,10 +53,14 @@ class UploadRecord(Contract):
     metadata: MediaMetadata = Field(description='Verified media properties.')
 
 
-def inspect_file(path: Path, name: str, *, expected_kind=None, verify_packets=False):
+def inspect_file(path: Path, name: str, *, expected_kind=None, verify_packets=False, chat_document=False):
     """Reuse OpenDirector media limits and ffprobe, while keeping large files on disk."""
     suffix = Path(name).suffix.lower()
     size = path.stat().st_size
+    if chat_document and suffix == '.csv':
+        with path.open('rb') as stream:
+            read_csv(stream, size)
+        return 'file', MediaMetadata(size=size, mimeType='text/csv')
     if suffix == '.xlsx':
         with path.open('rb') as stream:
             read_xlsx(stream, size)
@@ -243,18 +247,15 @@ class UploadWriter:
         self.digest.update(chunk)
         self.stream.write(chunk)
 
-    def finish(self, *, direct_upload=False):
+    def finish(self, *, chat_document=False):
         try:
             self.stream.flush()
             os.fsync(self.stream.fileno())
             self.stream.close()
-            kind, metadata = inspect_file(self.path, self.owner.name, expected_kind=self.owner.expectedKind)
+            kind, metadata = inspect_file(self.path, self.owner.name, expected_kind=self.owner.expectedKind,
+                                          chat_document=chat_document)
             if self.owner.expectedKind is not None and kind != self.owner.expectedKind:
                 raise ProjectError('文件实际类型与声明类型不一致。')
-            if direct_upload and self.owner.expectedKind == 'file' and self.owner.name.lower().endswith('.csv'):
-                with self.path.open('rb') as stream:
-                    read_csv(stream, self.size)
-                metadata = MediaMetadata(size=self.size, mimeType='text/csv')
             record = UploadRecord(kind=kind, metadata=metadata, fingerprint='sha256:' + self.digest.hexdigest())
             snapshot = self.uploads._scope(self.owner.projectId, str(self.owner.sessionId) if self.owner.sessionId else None, self.trusted)
             ready = child(self.folder, 'ready.json')

@@ -71,6 +71,8 @@ export async function uploadReferenceFile(
       file,
       file.name.replace(/\.markdown$/i, ".md"),
       kind as "image" | "video" | "audio" | "text" | "file",
+      undefined, undefined, signal,
+      format ? "chat-document" : undefined,
     );
     signal.throwIfAborted();
     const asset = client.snapshot.assets.find(

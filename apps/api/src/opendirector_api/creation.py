@@ -605,13 +605,13 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
     @router.put('/projects/{project_id}/uploads/{handle_id}', response_model=UploadInfo)
     async def upload(project_id: UUID, handle_id: UUID, request: Request,
                      x_opendirector_session: UUID = Header(), x_asset_name: str = Header(max_length=4096),
-                     x_asset_kind: MediaKind | None = Header(default=None)):
+                     x_asset_kind: MediaKind | None = Header(default=None), x_chat_document: bool = Header(default=False)):
         writer = await run_in_threadpool(assets.uploads.begin, project_id, handle_id, str(x_opendirector_session),
                                         unquote(x_asset_name), expected_kind=x_asset_kind)
         try:
             async for chunk in request.stream():
                 await run_in_threadpool(writer.write, chunk)
-            return await run_in_threadpool(writer.finish, direct_upload=True)
+            return await run_in_threadpool(writer.finish, chat_document=x_chat_document)
         finally:
             # Also runs on ClientDisconnect and cancelled request bodies.
             writer.abort()

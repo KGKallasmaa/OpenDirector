@@ -466,7 +466,7 @@ def api_upload(client, base, *, data=None, name='frame.png'):
 def upload_document(client, base, data, name='留灯.docx', locale='zh-CN'):
     handle = uuid4()
     response = client.put(base + '/uploads/' + str(handle), content=data, headers={
-        'X-Asset-Name': quote(name, safe=''), 'X-Asset-Kind': 'file', 'Accept-Language': locale})
+        'X-Asset-Name': quote(name, safe=''), 'X-Asset-Kind': 'file', 'X-Chat-Document': 'true', 'Accept-Language': locale})
     return handle, response
 
 
@@ -529,6 +529,14 @@ def test_docx_upload_admission_rejects_invalid_content_in_both_languages(api, ca
             assert phrase in body['detail'], (locale, body)
         assert projects.snapshot(project_id).assets == ()
         assert client.get(base + '/uploads/' + str(handle)).json()['status'] == 'uploading'
+
+
+@pytest.mark.parametrize('first_field', [b'true', b'GIF89a'])
+def test_chat_csv_validates_before_media_signature_detection(api, first_field):
+    client, base, _, _ = api
+    _, response = upload_document(client, base, first_field + b',07,07\nfalse,08,08\n', 'audio.CSV')
+    assert response.status_code == 200, response.text
+    assert response.json()['metadata']['mimeType'] == 'text/csv'
 
 
 def test_spreadsheet_upload_validates_before_registration(api):
@@ -618,7 +626,10 @@ def test_public_sources_and_file_paths_cannot_be_forged(api):
 def test_copy_stages_another_projects_asset_on_the_server(api, name, kind, data):
     client, base, projects, source_id = api
     content = png() if data is None else data
-    _, _, source_asset = api_upload(client, base, name=name, data=content)
+    client.headers['X-Asset-Kind'] = kind
+    info, _, source_asset = api_upload(client, base, name=name, data=content)
+    if kind == 'file':
+        assert info['metadata']['mimeType'] == 'application/octet-stream'
     target_id = uuid4()
     projects.execute(command(target_id, name='Target'))
     session = client.headers['X-OpenDirector-Session']
