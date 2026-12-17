@@ -260,7 +260,7 @@ if args.assistant_fixture:
                     result = await gateway.call(str(ref.id), 'read', {'path': f"asset:{ref.asset.assetId}"})
                     text = result.error or result.value.get('text')
                     if not text:
-                        text = json.dumps(result.value['sheets'], ensure_ascii=False)
+                        text = json.dumps(result.value, ensure_ascii=False)
                     documents.append(f'{ref.name}: {text}')
                 yield {'type': 'delta', 'text': '\n'.join(documents)}
             finally:

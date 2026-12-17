@@ -213,6 +213,25 @@ try {
   assert.equal((await draft(1))[0].id, revision.id);
   await send(revision, '"H12": 8');
 
+  assert.match(await fileInput.getAttribute("accept"), /\.csv/);
+  const csv = "声音.CSV";
+  const sounds = (note) => Buffer.from("\uFEFF编号,起,止,备注\nS01,01,03,\nS02,04,04,\nS03,07,07," + note);
+  const sound = await select(csv, sounds("按拍摄本原句，不能加速"), "text/csv");
+  assert.equal(sound.type, "text/csv");
+  const update = sounds("保留停顿");
+  await drop(csv, "application/vnd.ms-excel", update);
+  const [, changed] = await draft(2);
+  assert.notEqual(changed.id, sound.id);
+  assert.equal((await removeLast(1))[0].id, sound.id);
+  await fileInput.setInputFiles({ name: csv, mimeType: "text/csv", buffer: sounds('"未闭合') });
+  await alert.waitFor();
+  assert.match(await alert.innerText(), /引号是否成对/);
+  await alert.getByRole("button", { name: "关闭助手提示", exact: true }).click();
+  await send(sound, '"startLine": 4, "endLine": 4, "fields": ["S03", "07", "07", "按拍摄本原句，不能加速"]');
+  await drop(csv, "", update);
+  assert.equal((await draft(1))[0].id, changed.id);
+  await send(changed, "保留停顿");
+
   const project = await api(projectPath);
   assert.equal(project.canvasItems.length, 0, "chat document uploads do not create canvas items");
   assert.equal(project.editorDocuments.length, 0, "chat document uploads do not create timelines");
@@ -222,6 +241,7 @@ try {
     JSON.stringify({
       selectedAndDroppedDocx: true,
       selectedAndDroppedXlsx: true,
+      selectedAndDroppedCsv: true,
       removableBeforeSend: true,
       sameNameDistinctFingerprints: true,
       turnReferencesUseSelectedAsset: true,

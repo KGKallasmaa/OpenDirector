@@ -1128,7 +1128,7 @@ export function AssistantPanel({
         type="file"
         disabled={readOnly}
         multiple
-        accept={`image/*,.heic,.heif,video/*,.mkv,audio/*,text/*,.md,.markdown,.txt,.docx,.xlsx,${XLSX_MIME},application/vnd.openxmlformats-officedocument.wordprocessingml.document`}
+        accept={`image/*,.heic,.heif,video/*,.mkv,audio/*,text/*,.md,.markdown,.txt,.docx,.xlsx,.csv,${XLSX_MIME},application/vnd.openxmlformats-officedocument.wordprocessingml.document`}
         aria-label={t("assistant.panel.selectFiles")}
         onChange={(event) => {
           if (event.target.files?.length) void upload([...event.target.files]);

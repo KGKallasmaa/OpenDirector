@@ -611,7 +611,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         try:
             async for chunk in request.stream():
                 await run_in_threadpool(writer.write, chunk)
-            return await run_in_threadpool(writer.finish)
+            return await run_in_threadpool(writer.finish, direct_upload=True)
         finally:
             # Also runs on ClientDisconnect and cancelled request bodies.
             writer.abort()

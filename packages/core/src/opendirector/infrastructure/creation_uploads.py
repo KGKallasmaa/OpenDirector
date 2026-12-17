@@ -13,6 +13,7 @@ from pydantic import Field
 from opendirector.domain.creation.assets import AssetInputError, MediaMetadata, UploadInfo
 from opendirector.domain.creation.base import Contract, Fingerprint, MediaKind
 from opendirector.domain.projects import ProjectError
+from opendirector.media.csv_reader import read_csv
 from opendirector.media.docx import DOCX_MIME, read_docx
 from opendirector.media.xlsx import XLSX_MIME, read_xlsx
 from opendirector.infrastructure.creation_files import file_identity, upload_directory
@@ -242,7 +243,7 @@ class UploadWriter:
         self.digest.update(chunk)
         self.stream.write(chunk)
 
-    def finish(self):
+    def finish(self, *, direct_upload=False):
         try:
             self.stream.flush()
             os.fsync(self.stream.fileno())
@@ -250,6 +251,10 @@ class UploadWriter:
             kind, metadata = inspect_file(self.path, self.owner.name, expected_kind=self.owner.expectedKind)
             if self.owner.expectedKind is not None and kind != self.owner.expectedKind:
                 raise ProjectError('文件实际类型与声明类型不一致。')
+            if direct_upload and self.owner.expectedKind == 'file' and self.owner.name.lower().endswith('.csv'):
+                with self.path.open('rb') as stream:
+                    read_csv(stream, self.size)
+                metadata = MediaMetadata(size=self.size, mimeType='text/csv')
             record = UploadRecord(kind=kind, metadata=metadata, fingerprint='sha256:' + self.digest.hexdigest())
             snapshot = self.uploads._scope(self.owner.projectId, str(self.owner.sessionId) if self.owner.sessionId else None, self.trusted)
             ready = child(self.folder, 'ready.json')
