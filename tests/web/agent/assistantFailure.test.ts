@@ -28,3 +28,11 @@ test("keeps the stored reason for a code the interface does not translate", () =
 test("a turn without a stored failure has nothing to say", () => {
   assert.equal(assistantFailureText({}, tNow), "");
 });
+test("translates a gateway reasoning-effort rejection in the current language", () => {
+  const message = { error: "模型网关拒绝了推理强度参数。", errorCode: "chat_reasoning_effort_rejected" };
+  const chinese = inLocale("zh-CN", () => assistantFailureText(message, tNow));
+  const english = inLocale("en-US", () => assistantFailureText(message, tNow));
+  assert.match(chinese, /推理强度/);
+  assert.match(english, /reasoning effort/i);
+  assert.notEqual(chinese, english);
+});

@@ -14,6 +14,8 @@ const BY_MESSAGE: Record<string, MessageKey> = {
   "原请求的 Higgsfield API Key ID 已变化，请恢复原连接后再恢复任务。": "errors.generationFailure.higgsfieldAccount",
   "供应商判定提示词或参考图片违反内容政策，已拒绝生成。": "errors.generationFailure.policy",
   "生成服务拒绝了输入内容或参数。": "errors.generationFailure.input",
+  "模型网关不支持或拒绝了推理强度参数（reasoning_effort）。":
+    "errors.generationFailure.reasoningEffort",
   "所选音色不存在或不可用。": "errors.generationFailure.voiceNotFound",
   "生成服务拒绝了参考素材。": "errors.generationFailure.reference",
   "生成服务鉴权失败。": "errors.generationFailure.authentication",
@@ -123,6 +125,8 @@ export function generationFailureMessage(
   if (capability) return capability;
   if (failure.providerCode === "voice_not_found")
     return t("errors.generationFailure.voiceNotFound");
+  if (failure.providerCode === "chat_reasoning_effort_rejected")
+    return t("errors.generationFailure.reasoningEffort");
   const exact = BY_MESSAGE[failure.message];
   if (exact) return t(exact);
   if (failure.stage === "download")

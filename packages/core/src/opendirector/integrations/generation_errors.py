@@ -11,6 +11,12 @@ from opendirector.integrations.http_settings import MODEL_JOB_CONTEXT
 
 logger = logging.getLogger(__name__)
 
+REASONING_EFFORT_REJECTED_CODE = 'chat_reasoning_effort_rejected'
+_REASONING_EFFORT_REJECTED_REASON = (
+    '模型网关不支持或拒绝了推理强度参数（reasoning_effort）。',
+    '请在模型设置中把思考强度改为自动，或更换支持该参数的模型网关。',
+)
+
 # HTTP statuses under which a polled vLLM video job may still carry its own failed status.
 _VIDEO_FAILURE_STATUSES = {400, 500}
 
@@ -44,7 +50,7 @@ def _identifier(value, limit, secrets):
     return value
 
 
-def provider_failure(value, *, stage, headers=None, http_status=None, secrets=(), expected_task_id=None, provider=None):
+def provider_failure(value, *, stage, headers=None, http_status=None, secrets=(), expected_task_id=None, provider=None, failure_kind=None):
     value = value if isinstance(value, dict) else {}
     error = value.get('error')
     error = error if isinstance(error, dict) else value
@@ -137,6 +143,10 @@ def provider_failure(value, *, stage, headers=None, http_status=None, secrets=()
     if stage == 'download':
         category, message = 'temporary', '生成结果下载失败。'
         suggestion = '请核对原任务和结果链接，恢复下载前不要直接重新生成。'
+    if failure_kind == 'reasoning_effort_rejected':
+        category = 'input'
+        code = REASONING_EFFORT_REJECTED_CODE
+        message, suggestion = _REASONING_EFFORT_REJECTED_REASON
     terminal_status = None
     if stage == 'poll' and value.get('status') in {'failed', 'cancelled', 'expired'}:
         # vLLM can return a failed Video object with HTTP 400 or 500. A gateway error
@@ -149,9 +159,17 @@ def provider_failure(value, *, stage, headers=None, http_status=None, secrets=()
         suggestion = '请排查任务失败原因，确认后可重新生成。'
     context = MODEL_JOB_CONTEXT.get()
     logger.error(f'model.error {json.dumps({"project_id": context[0] if context else None, "job_id": context[1] if context else None, "stage": stage, "error_type": "ProviderError", "status": http_status, "request_id": request_id, "provider_code": code})}')
-    return GenerationError(GenerationFailure(category=category, stage=stage, message=message,
+    failure = GenerationError(GenerationFailure(category=category, stage=stage, message=message,
         suggestion=suggestion, providerCode=code, requestId=request_id, httpStatus=http_status,
         providerStatus=terminal_status))
+    if failure_kind == 'reasoning_effort_rejected':
+        failure.code = REASONING_EFFORT_REJECTED_CODE
+    return failure
+
+
+def reasoning_effort_failure(value=None, *, headers=None, http_status=400, secrets=()):
+    return provider_failure(value, stage='submit', headers=headers, http_status=http_status,
+        secrets=secrets, failure_kind='reasoning_effort_rejected')
 
 
 async def checked(response, *, stage, secrets=()):

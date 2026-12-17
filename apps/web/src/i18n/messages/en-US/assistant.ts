@@ -179,6 +179,8 @@ export const assistant = {
     "The Agent CLI exited before this turn finished. Check its sign-in and configuration; this turn keeps its output in the trace.",
   "assistant.failure.output":
     "The Agent CLI returned output this app cannot read, so this turn has no reply. Check its version and this turn's trace, or choose another runtime.",
+  "assistant.failure.reasoningEffort":
+    "The model gateway rejected the reasoning effort parameter (reasoning_effort). Set the thinking level to Auto or choose a gateway or model that supports it.",
   "assistant.reply.copy": "Copy",
   "assistant.reply.suggestions": "Suggested replies",
   "assistant.reply.useSuggestion": "Use this suggestion as the draft text",

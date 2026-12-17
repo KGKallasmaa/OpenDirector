@@ -726,6 +726,8 @@ export const errors = {
   "errors.history.interrupted": "The service task was interrupted.",
   "errors.generationFailure.input":
     "The generation service rejected the input or parameters.",
+  "errors.generationFailure.reasoningEffort":
+    "The model gateway rejected the reasoning effort parameter (reasoning_effort). Set the thinking level to Auto or choose a gateway or model that supports it.",
   "errors.generationFailure.reference":
     "The generation service rejected the reference media.",
   "errors.generationFailure.authentication":

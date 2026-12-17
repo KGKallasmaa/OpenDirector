@@ -267,3 +267,15 @@ test("MiniMax missing voices use the shared localized message", () => {
     assert.doesNotMatch(generationFailureMessage(value), /MOSS/);
   } finally { setActiveLocale("zh-CN"); }
 });
+test("a gateway reasoning_effort rejection is explicit in both languages", () => {
+  const value = failure({
+    providerCode: "chat_reasoning_effort_rejected",
+    message: "模型网关不支持或拒绝了推理强度参数（reasoning_effort）。",
+  });
+  setActiveLocale("en-US");
+  assert.match(generationFailureMessage(value), /reasoning effort/i);
+  assert.doesNotMatch(generationFailureMessage(value), /暂时不可用|unavailable/i);
+  setActiveLocale("zh-CN");
+  assert.match(generationFailureMessage(value), /推理强度/);
+  assert.match(generationFailureMessage(value), /自动/);
+});

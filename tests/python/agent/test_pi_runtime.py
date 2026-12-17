@@ -296,6 +296,23 @@ def test_compaction_and_length_truncation_outcomes(
         assert 'compaction_end' in trace and 'agent_settled' in trace
 
 
+def test_pi_reasoning_effort_rejection_keeps_stable_code_and_bilingual_message():
+    from opendirector_api.localization import localized_error_for_language
+
+    state = {}
+    pi.events({'type': 'agent_end', 'willRetry': False, 'messages': [{
+        'role': 'assistant', 'stopReason': 'error',
+        'errorMessage': '400 {"error":{"code":"chat_reasoning_effort_rejected","message":"chat_reasoning_effort_rejected: rejected reasoning_effort"}}',
+    }]}, state)
+    with pytest.raises(ProjectError) as caught:
+        pi.finish(state)
+    assert caught.value.code == 'chat_reasoning_effort_rejected'
+    assert '推理强度' in str(caught.value) and 'reasoning_effort' in str(caught.value)
+    english = localized_error_for_language(
+        'en-US', chinese=str(caught.value), status=caught.value.status, code=caught.value.code)
+    assert 'reasoning effort' in english.lower() and 'unavailable' not in english.lower()
+
+
 def test_pi_context_limit_error_is_localized_in_english():
     from opendirector_api.localization import localized_error_for_language
 

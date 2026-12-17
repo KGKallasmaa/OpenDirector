@@ -293,3 +293,26 @@ def test_error_stream_is_not_read_beyond_diagnostic_limit(project):
         assert caught.value.details.requestId == 'bounded-id'
         assert caught.value.details.category == 'temporary'
     asyncio.run(run())
+
+def test_reasoning_effort_rejection_is_distinct_and_bilingual():
+    from opendirector.integrations.generation_errors import reasoning_effort_failure
+    from opendirector.integrations.generation_errors import provider_failure
+    from opendirector_api.localization import localized_error_for_language
+
+    rejected = reasoning_effort_failure(
+        {'error': {'message': "Unsupported parameters: ['reasoning_effort']"}},
+        http_status=400)
+    assert rejected.details.providerCode == 'chat_reasoning_effort_rejected'
+    assert rejected.code == 'chat_reasoning_effort_rejected'
+    assert '推理强度' in rejected.details.message and 'reasoning_effort' in rejected.details.message
+    english = localized_error_for_language(
+        'en-US', chinese=rejected.details.message, status=rejected.status, code=rejected.code)
+    assert 'reasoning effort' in english.lower() and 'unavailable' not in english.lower()
+
+    generic = provider_failure(
+        {'error': {'message': 'upstream overloaded'}}, stage='submit', http_status=503)
+    assert generic.details.providerCode != 'chat_reasoning_effort_rejected'
+    generic_english = localized_error_for_language(
+        'en-US', chinese=generic.details.message, status=generic.status, code='operation_rejected')
+    assert 'reasoning effort' not in generic_english.lower()
+    assert generic_english != english

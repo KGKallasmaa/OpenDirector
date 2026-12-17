@@ -3,6 +3,7 @@
 from base64 import b64encode
 import json
 import logging
+import re
 from urllib.parse import urlsplit
 
 import httpx
@@ -10,7 +11,12 @@ import httpx
 from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, trust_environment
 
 from opendirector.domain.projects import ProjectError
-from opendirector.integrations.generation_errors import checked, provider_failure, transport_failure
+from opendirector.integrations.generation_errors import (
+    checked,
+    provider_failure,
+    reasoning_effort_failure,
+    transport_failure,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -24,6 +30,53 @@ DEEPSEEK_THINKING_HEADROOM = {
 DEEPSEEK_THINKING_MAX_TOKENS_CAP = 65536
 DEEPSEEK_THINKING_MAX_EFFORT_CAP = 131072
 MAX_TOOL_CALLS_PER_STEP = 16
+ERROR_BODY_LIMIT = 64 * 1024
+_REASONING_EFFORT_FALLBACK_EXCLUDED_HOSTS = frozenset({
+    "api.deepseek.com",
+    "open.bigmodel.cn",
+    "api.atlascloud.ai",
+})
+_REASONING_EFFORT_REJECTION_RE = re.compile(
+    r"(?:unsupported|not\s+support(?:ed)?|does(?:n't|\s+not)\s+support|"
+    r"unknown|unrecognized|unexpected|invalid|extra|forbidden|not\s+allowed|"
+    r"not\s+permitted|rejected|cannot\s+(?:use|accept)|can't\s+(?:use|accept)|"
+    r"not\s+recognized|no\s+such|unused|omit|remove)",
+    re.IGNORECASE,
+)
+
+
+def reasoning_effort_fallback_allowed(config: dict) -> bool:
+    """Dedicated hosts keep their own reasoning mappings and never use the generic fallback."""
+    hostname = (urlsplit(str(config.get("url") or "")).hostname or "").lower()
+    return hostname not in _REASONING_EFFORT_FALLBACK_EXCLUDED_HOSTS
+
+
+def reasoning_effort_state_key(config: dict) -> tuple[str, str]:
+    return (str(config.get("url") or "").rstrip("/").lower(), str(config.get("modelId") or "").lower())
+
+
+def reasoning_effort_rejected(status_code: int, body: bytes) -> bool:
+    """Whether a bounded error response explicitly rejects reasoning_effort."""
+    if status_code != 400:
+        return False
+    text = body.decode("utf-8", errors="replace").lower()
+    return "reasoning_effort" in text and bool(_REASONING_EFFORT_REJECTION_RE.search(text))
+
+
+async def read_bounded_error_body(response) -> bytes:
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        body.extend(chunk[:max(0, ERROR_BODY_LIMIT - len(body))])
+        if len(body) >= ERROR_BODY_LIMIT:
+            break
+    return bytes(body)
+
+
+def _error_value(body: bytes):
+    try:
+        return json.loads(body)
+    except (ValueError, UnicodeError):
+        return None
 
 
 def model_studio(config: dict) -> bool:
@@ -291,6 +344,7 @@ def chat_payload(
 class ChatCompletions:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
         self.transport = transport
+        self._reasoning_effort_rejected: set[tuple[str, str]] = set()
 
     async def _stream_responses(self, config: dict, payload: dict):
         url = config["url"].rstrip("/") + "/responses"
@@ -506,6 +560,128 @@ class ChatCompletions:
         except (ValueError, TypeError, KeyError, AttributeError):
             raise ProjectError("模型返回了无法识别的流式数据，请检查 Responses API 兼容性。", 502) from None
 
+    async def _chat_events(self, config: dict, payload: dict, response, hostname: str):
+        finished = False
+        thinking_sent = False
+        tool_mode = bool(payload.get("tools"))
+        answer, reasoning, calls = "", "", {}
+        announced_calls: set[int] = set()
+        reported_call_chars: dict[int, int] = {}
+        reasoning_chars = 0
+        content_chars = 0
+        async for line in response.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                if not finished:
+                    raise ProjectError("模型流在完成标记前结束，请重试。", 502)
+                break
+            if not data or not data.startswith("{"):
+                continue
+            value = json.loads(data)
+            if value.get("error"):
+                raise provider_failure(value, stage='submit', headers=response.headers,
+                    http_status=response.status_code, secrets=(config.get('apiKey', ''),))
+            choices = value.get("choices", [])
+            if not choices:
+                continue
+            choice = choices[0]
+            delta = choice.get("delta", {})
+            reasoning_piece = delta.get("reasoning_content")
+            if isinstance(reasoning_piece, str) and reasoning_piece:
+                reasoning_chars += len(reasoning_piece)
+                if not thinking_sent:
+                    thinking_sent = True
+                    yield {"type": "thinking"}
+                if tool_mode:
+                    reasoning += reasoning_piece
+                    if len(reasoning) > 1_000_000:
+                        raise ProjectError("模型思考内容超过本次执行上限。", 502)
+            for part in delta.get("tool_calls") or []:
+                index = part["index"]
+                if not tool_mode or not isinstance(index, int) or not 0 <= index < MAX_TOOL_CALLS_PER_STEP:
+                    raise ProjectError("模型返回的工具调用无效或过多。", 502)
+                call = calls.setdefault(index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                call["id"] += part.get("id") or ""
+                function = part.get("function") or {}
+                call["function"]["name"] += function.get("name") or ""
+                call["function"]["arguments"] += function.get("arguments") or ""
+                arg_len = len(call["function"]["arguments"])
+                if len(call["id"]) > 200 or len(call["function"]["name"]) > 100 or arg_len > 1024 * 1024:
+                    raise ProjectError("工具调用参数超过上限。", 502)
+                if call["id"] and call["function"]["name"]:
+                    if index not in announced_calls:
+                        announced_calls.add(index)
+                        reported_call_chars[index] = arg_len
+                        yield {
+                            "type": "tool_call_delta",
+                            "id": call["id"],
+                            "name": call["function"]["name"],
+                            "chars": arg_len,
+                        }
+                    elif arg_len - reported_call_chars.get(index, 0) >= 800:
+                        reported_call_chars[index] = arg_len
+                        yield {
+                            "type": "tool_call_delta",
+                            "id": call["id"],
+                            "name": call["function"]["name"],
+                            "chars": arg_len,
+                        }
+            text = delta.get("content")
+            if isinstance(text, str) and text:
+                content_chars += len(text)
+                if tool_mode:
+                    answer += text
+                yield {"type": "delta", "text": text}
+            reason = choice.get("finish_reason")
+            if reason:
+                if reason != "stop" and not (tool_mode and reason == "tool_calls" and calls):
+                    logger.warning(
+                        "chat_completions.incomplete model=%s finish_reason=%r max_tokens=%s thinking_sent=%s reasoning_chars=%d content_chars=%d",
+                        payload.get("model"),
+                        reason,
+                        payload.get("max_tokens") or payload.get("max_completion_tokens"),
+                        thinking_sent,
+                        reasoning_chars,
+                        content_chars,
+                    )
+                    if reason == "length":
+                        if thinking_sent and content_chars == 0 and not calls:
+                            raise ProjectError(
+                                "模型思考内容达到最大输出长度上限，未能输出正文，请增大最大输出长度或调低思考强度后重试。",
+                                502,
+                                code="chat_thinking_length_limit",
+                            )
+                        raise ProjectError(
+                            "模型回复达到最大输出长度限制而提前截断，已生成内容已保留，请增大最大输出长度后重试。",
+                            502,
+                            code="chat_output_length_limit",
+                        )
+                    if reason == "content_filter":
+                        raise ProjectError(
+                            "模型回复被内容安全规则拦截，请调整描述后重试。",
+                            502,
+                            code="chat_content_filtered",
+                        )
+                    raise ProjectError(
+                        "模型回复未正常完成（可能达到长度限制或被内容规则拦截），已生成内容已保留。",
+                        502,
+                        code="chat_incomplete_response",
+                    )
+                finished = True
+        if not finished:
+            raise ProjectError("模型连接意外结束，已生成内容已保留。", 502)
+        if tool_mode:
+            message: dict = {"role": "assistant", "content": answer or None}
+            if reasoning or hostname == "api.deepseek.com":
+                message["reasoning_content"] = reasoning
+            if calls:
+                message["tool_calls"] = [calls[index] for index in sorted(calls)]
+                if any(not call["id"] or not call["function"]["name"] for call in message["tool_calls"]):
+                    raise ProjectError("模型工具调用不完整，未执行。", 502)
+            yield {"type": "assistant_message", "message": message}
+
     async def stream(self, config: dict, payload: dict):
         if payload.get("tools") and _uses_openai_responses_for_tools(config):
             async for event in self._stream_responses(config, payload):
@@ -514,132 +690,44 @@ class ChatCompletions:
 
         url = config["url"].rstrip("/") + "/chat/completions"
         hostname = (urlsplit(str(config.get("url") or "")).hostname or "").lower()
-        # No automatic retry: retrying a paid request after a timeout can duplicate it.
+        state_key = reasoning_effort_state_key(config)
+        fallback_allowed = reasoning_effort_fallback_allowed(config)
+        send_payload = dict(payload)
+        if state_key in self._reasoning_effort_rejected:
+            send_payload.pop("reasoning_effort", None)
+        headers = ({"Authorization": f"Bearer {config['apiKey']}"} if config.get("apiKey") and config.get("authMode") != "none" else {})
+        # No automatic retry: retrying a paid request after a timeout or an unrelated
+        # failure can duplicate it. Only an explicit HTTP 400 reasoning_effort refusal
+        # falls back once to the same request without that parameter.
         try:
             async with httpx.AsyncClient(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(config['url'], config=config), timeout=httpx.Timeout(120, connect=15), follow_redirects=False) as client:
-                async with client.stream("POST", url, headers=({"Authorization": f"Bearer {config['apiKey']}"} if config.get("apiKey") and config.get("authMode") != "none" else {}), json=payload) as response:
-                    if response.status_code != 200:
-                        await checked(response, stage='submit', secrets=(config.get('apiKey', ''),))
-                    finished = False
-                    thinking_sent = False
-                    tool_mode = bool(payload.get("tools"))
-                    answer, reasoning, calls = "", "", {}
-                    announced_calls: set[int] = set()
-                    reported_call_chars: dict[int, int] = {}
-                    reasoning_chars = 0
-                    content_chars = 0
-                    async for line in response.aiter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        data = line[5:].strip()
-                        if data == "[DONE]":
-                            if not finished:
-                                raise ProjectError("模型流在完成标记前结束，请重试。", 502)
-                            break
-                        if not data or not data.startswith("{"):
-                            continue
-                        value = json.loads(data)
-                        if value.get("error"):
-                            raise provider_failure(value, stage='submit', headers=response.headers,
-                                http_status=response.status_code, secrets=(config.get('apiKey', ''),))
-                        choices = value.get("choices", [])
-                        if not choices:
-                            continue
-                        choice = choices[0]
-                        delta = choice.get("delta", {})
-                        reasoning_piece = delta.get("reasoning_content")
-                        if isinstance(reasoning_piece, str) and reasoning_piece:
-                            reasoning_chars += len(reasoning_piece)
-                            if not thinking_sent:
-                                thinking_sent = True
-                                yield {"type": "thinking"}
-                            if tool_mode:
-                                reasoning += reasoning_piece
-                                if len(reasoning) > 1_000_000:
-                                    raise ProjectError("模型思考内容超过本次执行上限。", 502)
-                        for part in delta.get("tool_calls") or []:
-                            index = part["index"]
-                            if not tool_mode or not isinstance(index, int) or not 0 <= index < MAX_TOOL_CALLS_PER_STEP:
-                                raise ProjectError("模型返回的工具调用无效或过多。", 502)
-                            call = calls.setdefault(index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
-                            call["id"] += part.get("id") or ""
-                            function = part.get("function") or {}
-                            call["function"]["name"] += function.get("name") or ""
-                            call["function"]["arguments"] += function.get("arguments") or ""
-                            arg_len = len(call["function"]["arguments"])
-                            if len(call["id"]) > 200 or len(call["function"]["name"]) > 100 or arg_len > 1024 * 1024:
-                                raise ProjectError("工具调用参数超过上限。", 502)
-                            if call["id"] and call["function"]["name"]:
-                                if index not in announced_calls:
-                                    announced_calls.add(index)
-                                    reported_call_chars[index] = arg_len
-                                    yield {
-                                        "type": "tool_call_delta",
-                                        "id": call["id"],
-                                        "name": call["function"]["name"],
-                                        "chars": arg_len,
-                                    }
-                                elif arg_len - reported_call_chars.get(index, 0) >= 800:
-                                    reported_call_chars[index] = arg_len
-                                    yield {
-                                        "type": "tool_call_delta",
-                                        "id": call["id"],
-                                        "name": call["function"]["name"],
-                                        "chars": arg_len,
-                                    }
-                        text = delta.get("content")
-                        if isinstance(text, str) and text:
-                            content_chars += len(text)
-                            if tool_mode:
-                                answer += text
-                            yield {"type": "delta", "text": text}
-                        reason = choice.get("finish_reason")
-                        if reason:
-                            if reason != "stop" and not (tool_mode and reason == "tool_calls" and calls):
-                                logger.warning(
-                                    "chat_completions.incomplete model=%s finish_reason=%r max_tokens=%s thinking_sent=%s reasoning_chars=%d content_chars=%d",
-                                    payload.get("model"),
-                                    reason,
-                                    payload.get("max_tokens") or payload.get("max_completion_tokens"),
-                                    thinking_sent,
-                                    reasoning_chars,
-                                    content_chars,
-                                )
-                                if reason == "length":
-                                    if thinking_sent and content_chars == 0 and not calls:
-                                        raise ProjectError(
-                                            "模型思考内容达到最大输出长度上限，未能输出正文，请增大最大输出长度或调低思考强度后重试。",
-                                            502,
-                                            code="chat_thinking_length_limit",
-                                        )
-                                    raise ProjectError(
-                                        "模型回复达到最大输出长度限制而提前截断，已生成内容已保留，请增大最大输出长度后重试。",
-                                        502,
-                                        code="chat_output_length_limit",
-                                    )
-                                if reason == "content_filter":
-                                    raise ProjectError(
-                                        "模型回复被内容安全规则拦截，请调整描述后重试。",
-                                        502,
-                                        code="chat_content_filtered",
-                                    )
-                                raise ProjectError(
-                                    "模型回复未正常完成（可能达到长度限制或被内容规则拦截），已生成内容已保留。",
-                                    502,
-                                    code="chat_incomplete_response",
-                                )
-                            finished = True
-                    if not finished:
-                        raise ProjectError("模型连接意外结束，已生成内容已保留。", 502)
-                    if tool_mode:
-                        message: dict = {"role": "assistant", "content": answer or None}
-                        if reasoning or hostname == "api.deepseek.com":
-                            message["reasoning_content"] = reasoning
-                        if calls:
-                            message["tool_calls"] = [calls[index] for index in sorted(calls)]
-                            if any(not call["id"] or not call["function"]["name"] for call in message["tool_calls"]):
-                                raise ProjectError("模型工具调用不完整，未执行。", 502)
-                        yield {"type": "assistant_message", "message": message}
+                for attempt in range(2):
+                    async with client.stream("POST", url, headers=headers, json=send_payload) as response:
+                        if response.status_code != 200:
+                            if (response.status_code == 400 and fallback_allowed
+                                    and ("reasoning_effort" in send_payload
+                                         or attempt == 1 and state_key in self._reasoning_effort_rejected)):
+                                body = await read_bounded_error_body(response)
+                                value = _error_value(body)
+                                secrets = (config.get('apiKey', ''),)
+                                if reasoning_effort_rejected(response.status_code, body):
+                                    self._reasoning_effort_rejected.add(state_key)
+                                    if attempt == 0:
+                                        send_payload = {
+                                            key: item for key, item in send_payload.items()
+                                            if key != "reasoning_effort"
+                                        }
+                                        continue
+                                    raise reasoning_effort_failure(
+                                        value, headers=response.headers,
+                                        http_status=response.status_code, secrets=secrets)
+                                raise provider_failure(
+                                    value, stage='submit', headers=response.headers,
+                                    http_status=response.status_code, secrets=secrets)
+                            await checked(response, stage='submit', secrets=(config.get('apiKey', ''),))
+                        async for event in self._chat_events(config, send_payload, response, hostname):
+                            yield event
+                        break
         except httpx.TimeoutException:
             raise transport_failure('submit', timeout=True) from None
         except httpx.HTTPError:

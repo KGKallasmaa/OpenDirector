@@ -563,6 +563,7 @@ export const errors = {
   "errors.history.cancelled": "任务已取消。",
   "errors.history.interrupted": "服务任务已中断。",
   "errors.generationFailure.input": "生成服务拒绝了输入内容或参数。",
+  "errors.generationFailure.reasoningEffort": "模型网关不支持或拒绝了推理强度参数（reasoning_effort）：请在模型设置中把思考强度改为自动，或更换支持该参数的模型网关。",
   "errors.generationFailure.reference": "生成服务拒绝了参考素材。",
   "errors.generationFailure.authentication": "生成服务鉴权失败。",
   "errors.generationFailure.permission": "生成服务拒绝了访问请求。请检查 API Key 是否正确及有效、模型调用权限和服务安全策略。",

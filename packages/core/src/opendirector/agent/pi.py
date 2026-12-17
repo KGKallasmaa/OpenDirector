@@ -109,10 +109,14 @@ def events(raw: dict, state: dict) -> list[dict]:
                      if (item or {}).get('role') == 'assistant']
         last = assistant[-1] if assistant else {}
         if last.get('stopReason') == 'error':
-            state['terminal_error'] = (
-                last.get('errorMessage') or 'pi 模型调用失败，请检查登录、模型或原生轨迹。',
-                None,
-            )
+            message = last.get('errorMessage') or 'pi 模型调用失败，请检查登录、模型或原生轨迹。'
+            if 'chat_reasoning_effort_rejected' in message:
+                state['terminal_error'] = (
+                    '模型网关不支持或拒绝了推理强度参数（reasoning_effort）。请在模型设置中把思考强度改为自动，或更换支持该参数的模型网关。',
+                    'chat_reasoning_effort_rejected',
+                )
+            else:
+                state['terminal_error'] = (message, None)
         elif last.get('stopReason') == 'length' and not _has_visible_content(last):
             state['terminal_error'] = (
                 last.get('errorMessage') or 'Pi 输出达到上下文或长度上限且未生成回复，请新建对话或切换更大上下文的模型。',
