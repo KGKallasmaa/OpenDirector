@@ -499,6 +499,7 @@ def validate_required_render_media(
     web: dict[str, Any],
     resolved_bindings: list[dict[str, Any]],
     duration: float,
+    audio_volume: float = 1.0,
 ) -> list[dict[str, Any]]:
     missing: list[dict[str, Any]] = []
     for clip in _parse_effective_media_clips(web, duration):
@@ -521,6 +522,25 @@ def validate_required_render_media(
                     "reason": (binding or {}).get("missingReason") or "slot_not_found",
                 }
             )
+    bgm_vol = max(0.0, min(2.0, float(audio_volume)))
+    if bgm_vol > 0.001:
+        audio_bindings = [item for item in resolved_bindings if item.get("kind") == "audio"]
+        for idx, binding in enumerate(audio_bindings):
+            if binding.get("available") and str(binding.get("src") or "").strip():
+                continue
+            slot_id = str(binding.get("id") or "").strip()
+            if binding.get("available"):
+                reason = str(binding.get("missingReason") or "missing_source")
+            else:
+                reason = str(binding.get("missingReason") or "slot_not_found")
+            missing.append(
+                {
+                    "clipId": slot_id or f"audio-{idx}",
+                    "kind": "audio",
+                    "ref": f"slot:{slot_id}" if slot_id else f"audio[{idx}]",
+                    "reason": reason,
+                }
+            )
     return missing
 
 
@@ -540,8 +560,13 @@ def compile_motion_audio_plan(
     if bgm_vol > 0.001:
         audio_bindings = [b for b in resolved_bindings if b.get("kind") == "audio"]
         for idx, b in enumerate(audio_bindings):
-            if not b.get("available"):
-                continue
+            if not b.get("available") or not str(b.get("src") or "").strip():
+                slot_id = str(b.get("id") or f"audio-{idx}").strip() or f"audio-{idx}"
+                raise ProjectError(
+                    f"导出的动效引用了缺失或不可读取的音频素材：{slot_id}",
+                    status=422,
+                    code="motion_media_missing",
+                )
             spans.append(
                 {
                     "kind": "audio",
@@ -1569,7 +1594,7 @@ def _file_has_audio_stream(ffmpeg_bin: str, path: Path) -> bool:
             timeout=8,
             check=False,
         )
-        return "audio" in (proc.stdout or "")
+        return proc.returncode == 0 and "audio" in (proc.stdout or "")
     except Exception:
         return False
 
@@ -1707,9 +1732,13 @@ class MotionWebRenderManager:
                 web=web,
                 resolved_bindings=resolved_all,
                 duration=safe_dur,
+                audio_volume=audio_volume,
             )
             if missing_media:
-                details = "; ".join(f"{m['clipId']} -> {m['ref']} ({m['reason']})" for m in missing_media[:4])
+                details = "; ".join(
+                    f"{m.get('clipId') or m.get('slotId') or 'media'} -> {m.get('ref') or '?'} ({m.get('reason') or 'missing'})"
+                    for m in missing_media[:4]
+                )
                 raise ProjectError(
                     f"导出的动效引用了缺失或不可读取的关联素材：{details}",
                     status=422,
@@ -1835,31 +1864,59 @@ class MotionWebRenderManager:
                     if cancel_event.is_set():
                         return
                     binding = span["binding"]
+                    slot_label = (
+                        str(binding.get("id") or span.get("slotId") or f"audio-{span_idx}").strip()
+                        or f"audio-{span_idx}"
+                    )
                     dedup_key = str(binding.get("resolvedAssetId") or binding.get("src") or f"span-{span_idx}")
                     if dedup_key not in input_index_by_key:
-                        p = _materialize_audio_source(
-                            str(binding.get("src") or ""),
-                            base_url,
-                            tmp_dir,
-                            f"aud-{len(input_paths)}",
-                            extra_headers=request_headers,
-                            binding=binding,
-                            assets_service=assets_service,
-                            allowed_project_id=project_id,
-                        )
-                        if p and _file_has_audio_stream(ffmpeg_bin, p):
-                            input_index_by_key[dedup_key] = len(input_paths)
-                            input_paths.append(p)
-                            input_durations.append(_probe_audio_duration(ffmpeg_bin, p))
-                        else:
-                            input_index_by_key[dedup_key] = -1
+                        try:
+                            p = _materialize_audio_source(
+                                str(binding.get("src") or ""),
+                                base_url,
+                                tmp_dir,
+                                f"aud-{len(input_paths)}",
+                                extra_headers=request_headers,
+                                binding=binding,
+                                assets_service=assets_service,
+                                allowed_project_id=project_id,
+                            )
+                            if p is None or not p.is_file():
+                                raise ProjectError(
+                                    f"动效音频素材物化失败：{slot_label}",
+                                    status=422,
+                                    code="motion_media_missing",
+                                )
+                            if not _file_has_audio_stream(ffmpeg_bin, p):
+                                raise ProjectError(
+                                    f"动效音频素材不包含有效音频流：{slot_label}",
+                                    status=422,
+                                    code="motion_media_missing",
+                                )
+                            media_duration = _probe_audio_duration(ffmpeg_bin, p)
+                        except ProjectError:
+                            raise
+                        except Exception as exc:
+                            raise ProjectError(
+                                f"动效音频素材物化失败：{slot_label}",
+                                status=422,
+                                code="motion_media_missing",
+                            ) from exc
+                        input_index_by_key[dedup_key] = len(input_paths)
+                        input_paths.append(p)
+                        input_durations.append(media_duration)
                     mapped_idx = input_index_by_key[dedup_key]
-                    if mapped_idx >= 0:
-                        media_dur = input_durations[mapped_idx]
-                        src_in = float(span["sourceIn"])
-                        if not span["loop"] and media_dur is not None and src_in >= media_dur - 0.01:
-                            continue
-                        scheduled_spans.append((mapped_idx, span))
+                    if mapped_idx < 0:
+                        raise ProjectError(
+                            f"动效音频素材不可用：{slot_label}",
+                            status=422,
+                            code="motion_media_missing",
+                        )
+                    media_dur = input_durations[mapped_idx]
+                    src_in = float(span["sourceIn"])
+                    if not span["loop"] and media_dur is not None and src_in >= media_dur - 0.01:
+                        continue
+                    scheduled_spans.append((mapped_idx, span))
 
                 cmd = [
                     ffmpeg_bin,
