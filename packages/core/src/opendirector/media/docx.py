@@ -1,4 +1,5 @@
 """Read the main body of a verified Word document without extracting attachments."""
+import json
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 import zlib
@@ -25,6 +26,18 @@ def _paragraph(paragraph):
                     yield (item.text or '') if item.tag == W + 't' else BREAKS.get(item.tag, '')
 
 
+def _paragraphs(parent):
+    return '\n'.join(''.join(_paragraph(p)) for p in parent.findall(W + 'p'))
+
+
+def _table_rows(table):
+    unsupported = {W + name for name in ('gridSpan', 'vMerge', 'hMerge', 'gridBefore', 'gridAfter', 'sdt', 'customXml')}
+    if table.find('.//' + W + 'tbl') is not None or any(node.tag in unsupported for node in table.iter()):
+        return None
+    rows = [[_paragraphs(cell) for cell in row.findall(W + 'tc')] for row in table.findall(W + 'tr')]
+    return rows if rows and all(rows) else None
+
+
 def read_docx(stream, size):
     if size > DOCX_MAX_BYTES:
         raise ProjectError(contract_text('docx_size_limit'), 413, code='docx_size_limit')
@@ -45,9 +58,20 @@ def read_docx(stream, size):
             ET.ParseError, zlib.error) as error:
         raise ProjectError(contract_text('docx_invalid'), 422, code='docx_invalid') from error
 
-    text = '\n'.join(''.join(_paragraph(p)) for p in body.findall(W + 'p'))
-    if not text.strip():
+    text = _paragraphs(body)
+    tables = []
+    paragraphs = 0
+    for block in body:
+        if block.tag == W + 'p':
+            paragraphs += 1
+        elif block.tag == W + 'tbl':
+            tables.append({'afterParagraph': paragraphs, 'rows': _table_rows(block)})
+    if not text.strip() and not any(cell.strip() for table in tables for row in table['rows'] or [] for cell in row):
         raise ProjectError(contract_text('docx_empty'), 422, code='docx_empty')
-    if len(text.encode('utf-8')) > 65536:
+    result = {'text': text, 'skippedTables': sum(table['rows'] is None for table in tables)}
+    if tables:
+        result['tables'] = tables
+    output = json.dumps(result, ensure_ascii=False) if tables else text
+    if len(output.encode('utf-8')) > 65536:
         raise ProjectError(contract_text('docx_text_limit'), 413, code='docx_text_limit')
-    return {'text': text, 'skippedTables': len(body.findall(W + 'tbl'))}
+    return result

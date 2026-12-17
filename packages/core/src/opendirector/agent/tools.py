@@ -220,7 +220,8 @@ def tools() -> list[dict]:
                                          'description': 'Optional canvas item IDs to scope the returned project objects.'},
                          }, 'additionalProperties': False}),
               tool_schema('read', 'Read a discovered skill file/resource, or project text / DOCX / XLSX / CSV via asset:<UUID>. '
-                                  'DOCX returns body paragraphs only (text, skippedTables). Report skipped tables. '
+                                  'DOCX returns body text and optional tables in source order. afterParagraph counts preceding '
+                                  'body paragraphs. Cite 1-based table, row and cell in rows. Report skipped tables (rows=null). '
                                   'XLSX returns ordered sheets with cells keyed by A1 address and merge ranges. '
                                   'Cite sheet and cell. Hidden sheets are omitted except for names. '
                                   'Formula cells report cached values only. A null cache is unknown, never zero. '

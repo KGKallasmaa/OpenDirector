@@ -159,12 +159,12 @@ test("agent DOCX read error codes show concrete Chinese and English guidance", (
     /Cannot parse this DOCX file.*unencrypted copy/,
   );
   assert.match(
-    assistantToolText("文档正文超过 65,536 字节。", undefined, "docx_text_limit"),
+    assistantToolText("文档读取结果超过 65,536 字节。", undefined, "docx_text_limit"),
     /64 KiB.*Split the script by scene/,
   );
   assert.match(
-    assistantToolText("未找到可读的正文段落。", undefined, "docx_empty"),
-    /No readable body paragraphs.*Convert text/,
+    assistantToolText("未找到可读的正文段落或普通表格。", undefined, "docx_empty"),
+    /No readable body paragraphs or simple tables.*Convert text/,
   );
   setActiveLocale("zh-CN");
 });

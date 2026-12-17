@@ -182,6 +182,9 @@ try {
   assert.equal((await draft(1))[0].id, second.id);
   assert.doesNotMatch(await send(second, "老林：灯还亮着。"), /回家吧/);
 
+  const table = docx("", { body: "<w:p><w:r><w:t>角色</w:t></w:r></w:p>" +
+    "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>左手戴旧表</w:t></w:r></w:p></w:tc></w:tr></w:tbl>" });
+  await send(await select("造型.docx", table), '"afterParagraph": 1, "rows": [["左手戴旧表"]]');
   const utf16 = docx("UTF-16 正文可读。", { encoding: "utf-16" });
   await send(await select("utf16剧本.docx", utf16), "老林：UTF-16 正文可读。");
   const legacy = docx("CP437 附加条目可读。", { cp437_extra_without_utf8_flag: true });

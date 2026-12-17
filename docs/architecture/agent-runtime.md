@@ -56,9 +56,9 @@ The server validates the canvas session when it accepts a turn and grants the tu
 
 新文件通过 `opendirector asset import` 登记，再根据需要调用 `opendirector canvas add-material` 展示。发布回执、素材登记和画布展示分别表达，不以创建节点代替文件交付。
 
-Agent 工具 `read` 通过 `asset:<UUID>` 读取当前项目已登记的 DOCX，返回正文段落 `text` 和跳过的顶层表格数 `skippedTables`。不读取图片、页眉或文本框。文件、内容类型清单和正文 XML 上限分别为 8 MiB、256 KiB 和 4 MiB。正文按 UTF-8 计算，超过 64 KiB 时返回错误，建议按场次拆分。普通文本素材仍返回字符串。
+Agent 工具 `read` 按 `asset:<UUID>` 读取项目中的 DOCX。正文段落组成 `text`，正文表格按原顺序放在可选的 `tables` 中。`afterParagraph` 是表前正文段落数，含空段，不计段内换行。`rows` 按原顺序保留空格位和格内分段。引用时表、行、格均从 1 开始计数。合并、嵌套等复杂表格保留位置，`rows` 为 `null`，计入 `skippedTables`。不读取图片、页眉或文本框。文件、内容类型清单和正文 XML 上限分别为 8 MiB、256 KiB 和 4 MiB。无表时按正文、有表时按整个 JSON 结果计算 UTF-8 字节，超过 64 KiB 时提示拆分。
 
-The Agent `read` tool accepts `asset:<UUID>` for an existing DOCX in the current project. It returns body paragraphs as `text` and a count of omitted top-level tables as `skippedTables`. Images, headers and text boxes are excluded. Limits are 8 MiB for the file, 256 KiB for the content types manifest and 4 MiB for the main XML. UTF-8 text over 64 KiB fails with guidance to split the script by scene. Plain text assets still return a string.
+The Agent reads a project DOCX with `read(asset:<UUID>)`. Body paragraphs form `text`. Optional `tables` follow source order. Each `afterParagraph` counts preceding body paragraphs, including empty ones. Line breaks within a paragraph do not affect this count. The `rows` array preserves empty cells and paragraph breaks within cells. Cite table, row and cell numbers starting at 1. Complex tables such as merged or nested tables retain their position with `rows` set to `null` and count toward `skippedTables`. Images, headers and text boxes are excluded. Limits are 8 MiB for the file, 256 KiB for the content types manifest and 4 MiB for the main XML. The 64 KiB UTF-8 limit applies to the full JSON result for documents with tables and to body text otherwise.
 
 聊天窗口支持选择、拖放和移除 DOCX、XLSX、CSV 附件。浏览器按扩展名（不区分大小写）检查原件大小，Office 文档上限为 8 MiB，CSV 为 64 KiB。服务端在上传和读取时校验 Office 文档的包结构、内容类型、相关 XML 和输出大小。聊天附件上传携带 `X-Chat-Document: true`，CSV 在通用媒体识别前由读取工具共用的解析器校验，通过后标记为 `text/csv`，不影响普通素材库导入。旧的通用文件重新上传时须重新校验。Agent 通过本轮 `turnReferences` 的素材 ID 读取。上传与读取不创建画布节点、时间线或媒体任务，生成参考和项目素材提及入口仍拒绝 `file`。
 
