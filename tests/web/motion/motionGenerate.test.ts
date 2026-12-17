@@ -151,6 +151,59 @@ test("runWebMotionRenderJob times out a hung status request with a localized err
   }
 });
 
+test("runWebMotionRenderJob times out a hung start request without cancelling a job", async () => {
+  const originalFetch = globalThis.fetch;
+  const previousLocale = getActiveLocale();
+  const deletes: string[] = [];
+  let starts = 0;
+  let polls = 0;
+  globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
+    const url = String(input);
+    if (url === "/api/creation/motion/render-jobs" && init.method === "POST") {
+      starts += 1;
+      return await new Promise<Response>(() => {});
+    }
+    if (url.startsWith("/api/creation/motion/render-jobs")) {
+      if (init.method === "DELETE") {
+        deletes.push(url);
+        return jsonResponse({ ok: true });
+      }
+      if (init.method === "GET") {
+        polls += 1;
+        return jsonResponse({ jobId: "unexpected", status: "running" });
+      }
+    }
+    throw new Error(`Unexpected fetch: ${init.method ?? "GET"} ${url}`);
+  }) as typeof fetch;
+  setActiveLocale("zh-CN");
+  const safety = new Promise<never>((_, reject) => {
+    setTimeout(() => reject(new Error("render start did not time out")), 500);
+  });
+  try {
+    await assert.rejects(
+      Promise.race([
+        runWebMotionRenderJob(renderableMotion(), {
+          projectId: "project-1",
+          timeoutMs: 40,
+          pollIntervalMs: 1,
+        }),
+        safety,
+      ]),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, translate("zh-CN", "motion.error.renderStartTimedOut"));
+        return true;
+      },
+    );
+    assert.equal(starts, 1);
+    assert.equal(polls, 0);
+    assert.deepEqual(deletes, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+    setActiveLocale(previousLocale);
+  }
+});
+
 test("downloadWebMotionRenderBlob requests the render video for its project", async () => {
   const originalFetch = globalThis.fetch;
   const requested: string[] = [];
