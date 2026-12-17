@@ -24,6 +24,10 @@ const BY_MESSAGE: Record<string, MessageKey> = {
 };
 
 const DOCUMENT_BY_CODE: Record<string, MessageKey> = {
+  csv_encoding: "errors.read.csvEncoding",
+  csv_invalid: "errors.read.csvInvalid",
+  csv_empty: "errors.read.csvEmpty",
+  csv_limit: "errors.read.csvLimit",
   xlsx_invalid: "errors.read.xlsxInvalid",
   xlsx_empty: "errors.read.xlsxEmpty",
   xlsx_limit: "errors.read.xlsxLimit",

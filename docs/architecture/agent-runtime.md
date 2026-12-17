@@ -68,6 +68,10 @@ The chat window admits only DOCX and XLSX attachments as `file` assets: file sel
 
 For registered XLSX assets, `read(asset:<UUID>)` returns `sheets` in workbook order, skipping standalone chart sheets. Visible sheets contain `cells` keyed by original address and a list of `merges`. Hidden sheets expose only their name and `hidden: true`. Formulas return their cached value only. `cached: null` means no cache. The file and total uncompressed size are each limited to 8 MiB, with up to 1,024 entries, 4 MiB per XML part read and 64 KiB of UTF-8 JSON output. Exceeding a limit fails the entire read.
 
+对项目中已有的 UTF-8 CSV（可带 BOM），`read(asset:<UUID>)` 按原顺序返回 `records`，包含表头。`fields` 均为字符串，`startLine` 和 `endLine` 是从 1 开始的原文件行号，包含首尾。原件和 UTF-8 JSON 结果各限 64 KiB，超限时整次读取失败。
+
+For an existing UTF-8 CSV asset (optional BOM), `read(asset:<UUID>)` returns `records` in source order, including the header. Each record has string `fields` and inclusive, one-based `startLine` and `endLine` in the original file. The file and UTF-8 JSON result each have a 64 KiB limit. Exceeding either fails the entire read.
+
 ## Skill 加载与媒体输入
 
 技能发现范围包括工程和工作空间的 `.opendirector/skills/`，以及内置的 `packages/agent/skills/`。桌面版读取 SKILL.md 的 YAML 元数据，按工程、工作空间、内置的优先级处理同名技能。其他安装方式调用内置 OpenCode 的原生加载器；执行阶段将发现的技能复制到本轮目录，向所选 harness 提供目录和显式选择信息，由其加载正文与资源。

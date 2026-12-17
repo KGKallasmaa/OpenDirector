@@ -11,6 +11,7 @@ from threading import Lock
 from time import monotonic
 from uuid import UUID, uuid5
 
+from opendirector.media.csv_reader import read_csv
 from opendirector.media.docx import read_docx
 from opendirector.media.xlsx import read_xlsx
 from opendirector.domain.creation.assets import Asset, AssetDownloadFile, AssetDownloadReceipt, AssetInputError, AssetProvenance
@@ -262,6 +263,8 @@ class CreationAssets:
     def read_text(self, project_id, asset_id):
         stream, asset = self.open_media(project_id, asset_id)
         with stream:
+            if asset.kind in ('file', 'text') and asset.name.lower().endswith('.csv'):
+                return read_csv(stream, asset.metadata.size)
             if asset.kind == 'file' and asset.name.lower().endswith('.docx'):
                 return read_docx(stream, asset.metadata.size)
             if asset.kind == 'file' and asset.name.lower().endswith('.xlsx'):
