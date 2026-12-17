@@ -81,7 +81,7 @@ export const assistant = {
   "assistant.panel.send": "Send message",
   "assistant.panel.stop": "Stop reply",
   "assistant.panel.upload": "Upload reference",
-  "assistant.panel.uploadHint": "Upload images, video, audio, text or DOCX scripts",
+  "assistant.panel.uploadHint": "Upload images, video, audio, text, DOCX scripts or XLSX shot lists",
   "assistant.panel.mention": "Reference project assets",
   "assistant.panel.mentionHint": "Reference project assets (@)",
   "assistant.panel.insertReferenceFailed": "Could not insert the reference. Try again.",

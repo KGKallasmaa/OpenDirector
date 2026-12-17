@@ -80,7 +80,7 @@ export const assistant = {
   "assistant.panel.send": "发送消息",
   "assistant.panel.stop": "停止回复",
   "assistant.panel.upload": "上传参考",
-  "assistant.panel.uploadHint": "上传图片、视频、音频、文本或 DOCX 剧本",
+  "assistant.panel.uploadHint": "上传图片、视频、音频、文本、DOCX 剧本或 XLSX 分镜表",
   "assistant.panel.mention": "引用项目素材",
   "assistant.panel.mentionHint": "引用项目素材（@）",
   "assistant.panel.insertReferenceFailed": "参考插入失败，请重试。",

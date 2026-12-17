@@ -10,29 +10,30 @@ import {
 import { editContent, type Caret } from "./chatReferenceDOM.ts";
 import { referenceByteLimit } from "../../contracts/ruleFacts.generated.ts";
 import {
-  DOCX_MAX_BYTES,
-  isDocxName,
-} from "../library/chatDocx.ts";
+  CHAT_DOCUMENT_MAX_BYTES,
+  chatDocumentFormat,
+  chatDocumentSizeError,
+} from "../library/chatDocuments.ts";
 import type { Translate } from "../../i18n/I18nProvider.tsx";
 import { defaultTranslate } from "./assistantTranslate.ts";
 
 export interface ReferenceRules {
   availableIds?: string[];
   allowedKinds: string[];
-  allowDocx?: boolean;
+  allowChatDocuments?: boolean;
   maxImages: number;
   maxLength?: number;
   imageBytes: number;
 }
 export const CHAT_REFERENCE_RULES: ReferenceRules = {
   allowedKinds: ["image", "video", "audio", "text"],
-  allowDocx: true,
+  allowChatDocuments: true,
   maxImages: Infinity,
   imageBytes: 32 * 1024 * 1024,
 };
 export function referenceSizeLimit(asset: ReferenceAsset, imageBytes: number) {
-  if (assetKind(asset) === "file" && isDocxName(asset.name))
-    return DOCX_MAX_BYTES;
+  if (assetKind(asset) === "file" && chatDocumentFormat(asset.name))
+    return CHAT_DOCUMENT_MAX_BYTES;
   return referenceByteLimit({ kind: assetKind(asset), imageBytes });
 }
 
@@ -54,11 +55,11 @@ export function referenceInsertion(
         t("assistant.error.assetUnavailable", { name: asset.name }),
       );
     const kind = assetKind(asset);
-    const docx =
+    const chatDocument =
       kind === "file" &&
-      isDocxName(asset.name) &&
-      rules.allowDocx === true;
-    if (!rules.allowedKinds.includes(kind) && !docx)
+      chatDocumentFormat(asset.name) &&
+      rules.allowChatDocuments === true;
+    if (!rules.allowedKinds.includes(kind) && !chatDocument)
       throw new Error(
         t("assistant.error.unsupportedKind", { name: asset.name }),
       );
@@ -68,8 +69,8 @@ export function referenceInsertion(
       );
     if (asset.size > referenceSizeLimit(asset, rules.imageBytes))
       throw new Error(
-        docx
-          ? t("errors.upload.docxSize")
+        chatDocument
+          ? t(chatDocumentSizeError(asset.name))
           : t("assistant.error.tooLarge", { name: asset.name }),
       );
     if (

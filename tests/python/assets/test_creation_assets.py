@@ -15,6 +15,7 @@ from PIL import Image
 import pytest
 
 from docx_fixture import docx_bytes
+from xlsx_fixture import xlsx
 from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.domain.creation.assets import AssetProvenance, AssetRef
 from opendirector.domain.creation.commands import parse_command
@@ -462,7 +463,7 @@ def api_upload(client, base, *, data=None, name='frame.png'):
     return info, body, response.json()['changed'][0]['id']
 
 
-def upload_docx(client, base, data, name='留灯.docx', locale='zh-CN'):
+def upload_document(client, base, data, name='留灯.docx', locale='zh-CN'):
     handle = uuid4()
     response = client.put(base + '/uploads/' + str(handle), content=data, headers={
         'X-Asset-Name': quote(name, safe=''), 'X-Asset-Kind': 'file', 'Accept-Language': locale})
@@ -476,7 +477,7 @@ def test_docx_upload_and_read_agree(api, options):
     if options.get('cp437_extra_without_utf8_flag'):
         with ZipFile(BytesIO(data)) as package:
             assert package.getinfo('legacy-é-note.txt').flag_bits & 0x800 == 0
-    handle, response = upload_docx(client, base, data, locale='en-US')
+    handle, response = upload_document(client, base, data, locale='en-US')
     assert response.status_code == 200, response.text
     info = response.json()
     assert info['kind'] == 'file'
@@ -520,7 +521,7 @@ def test_docx_upload_admission_rejects_invalid_content_in_both_languages(api, ca
             'file_limit': lambda: b'x' * (8 * 1024 * 1024 + 1),
         }[case]()
     for locale, phrases in [('zh-CN', chinese), ('en-US', english)]:
-        handle, response = upload_docx(client, base, data, name=f'{case}.docx', locale=locale)
+        handle, response = upload_document(client, base, data, name=f'{case}.docx', locale=locale)
         assert response.status_code == status, response.text
         body = response.json()
         assert body['code'] == code
@@ -528,6 +529,24 @@ def test_docx_upload_admission_rejects_invalid_content_in_both_languages(api, ca
             assert phrase in body['detail'], (locale, body)
         assert projects.snapshot(project_id).assets == ()
         assert client.get(base + '/uploads/' + str(handle)).json()['status'] == 'uploading'
+
+
+def test_xlsx_upload_validates_workbook_before_registration(api):
+    client, base, projects, project_id = api
+    data = BytesIO()
+    xlsx(data, '')
+    for content, code, status, zh, en in [
+        (b'broken', 'xlsx_invalid', 422, '未加密', 'unencrypted'),
+        (docx_bytes('<w:p/>'), 'xlsx_invalid', 422, '未加密', 'unencrypted'),
+        (data.getvalue(), 'xlsx_empty', 422, '取消隐藏', 'unhide'),
+        (b'x' * (8 * 1024 * 1024 + 1), 'xlsx_limit', 413, '拆分', 'split'),
+    ]:
+        for locale, hint in [('zh-CN', zh), ('en-US', en)]:
+            _, response = upload_document(client, base, content, 'shots.XLSX', locale)
+            assert response.status_code == status, response.text
+            assert response.json()['code'] == code
+            assert hint in response.json()['detail'].lower()
+            assert projects.snapshot(project_id).assets == ()
 
 
 def test_canvas_thumbnail_retains_local_protection_and_project_scope(api):

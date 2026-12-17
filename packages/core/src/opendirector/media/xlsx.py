@@ -16,6 +16,7 @@ R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 REL = '{http://schemas.openxmlformats.org/package/2006/relationships}'
 TYPES = '{http://schemas.openxmlformats.org/package/2006/content-types}'
 MAIN = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'
+XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 MAX_BYTES = 8 * 1024 * 1024
 MAX_OUTPUT = 65536
 

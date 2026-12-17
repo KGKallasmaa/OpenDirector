@@ -14,6 +14,7 @@ from opendirector.domain.creation.assets import AssetInputError, MediaMetadata, 
 from opendirector.domain.creation.base import Contract, Fingerprint, MediaKind
 from opendirector.domain.projects import ProjectError
 from opendirector.media.docx import DOCX_MIME, read_docx
+from opendirector.media.xlsx import XLSX_MIME, read_xlsx
 from opendirector.infrastructure.creation_files import file_identity, upload_directory
 from opendirector.ports.files import MAX_CREATION_TEXT_BYTES
 from opendirector.infrastructure.creation_projects import directory, durable_json, sync_directory
@@ -55,6 +56,10 @@ def inspect_file(path: Path, name: str, *, expected_kind=None, verify_packets=Fa
     """Reuse OpenDirector media limits and ffprobe, while keeping large files on disk."""
     suffix = Path(name).suffix.lower()
     size = path.stat().st_size
+    if suffix == '.xlsx':
+        with path.open('rb') as stream:
+            read_xlsx(stream, size)
+        return 'file', MediaMetadata(size=size, mimeType=XLSX_MIME)
     if suffix == '.docx':
         with path.open('rb') as stream:
             read_docx(stream, size)

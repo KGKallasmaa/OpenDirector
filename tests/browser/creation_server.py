@@ -250,7 +250,7 @@ if args.assistant_fixture:
         if run.runtime == 'codex' and not run.runtime_model:
             yield {'type': 'model', 'model': 'gpt-fixture'}
         prompt = run.messages[-1]['content'].partition('\n')[0]
-        if '读取本轮DOCX' in run.messages[-1]['content']:
+        if '读取本轮附件' in run.messages[-1]['content']:
             gateway = ToolGateway(self.business, run)
             try:
                 documents = []
@@ -258,12 +258,11 @@ if args.assistant_fixture:
                     if ref.asset.kind != 'file':
                         continue
                     result = await gateway.call(str(ref.id), 'read', {'path': f"asset:{ref.asset.assetId}"})
-                    documents.append({
-                        'name': ref.name,
-                        'assetId': str(ref.asset.assetId),
-                        'text': result.value.get('text') if isinstance(result.value, dict) else result.error,
-                    })
-                yield {'type': 'delta', 'text': '\n'.join(f"{item['name']}: {item['text']}" for item in documents)}
+                    text = result.error or result.value.get('text')
+                    if not text:
+                        text = json.dumps(result.value['sheets'], ensure_ascii=False)
+                    documents.append(f'{ref.name}: {text}')
+                yield {'type': 'delta', 'text': '\n'.join(documents)}
             finally:
                 await gateway.close()
             return

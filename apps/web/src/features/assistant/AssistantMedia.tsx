@@ -1,3 +1,4 @@
+import { chatDocumentFormat } from "../library/chatDocuments.ts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatAsset } from "../../backend/chat";
 import { assetSource } from "../../backend/assetSource.ts";
@@ -12,7 +13,7 @@ function mediaKind(asset: ChatAsset) {
   if (asset.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|avif)$/i.test(asset.name)) return "image";
   if (asset.type.startsWith("video/") || /\.(mp4|mov|webm|m4v)$/i.test(asset.name)) return "video";
   if (asset.type.startsWith("audio/") || /\.(mp3|wav|m4a|ogg|flac)$/i.test(asset.name)) return "audio";
-  if (/\.docx$/i.test(asset.name)) return "file";
+  if (chatDocumentFormat(asset.name)) return "file";
   return "text";
 }
 function useMediaSource(projectId: string, asset: ChatAsset, active: boolean) {
