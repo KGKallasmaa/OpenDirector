@@ -338,11 +338,11 @@
 
   function resolveFontStack(family) {
     if (!family || family === "inherit") return "";
-    if (family === "pixel") return '"Fusion Pixel", "Zpix", ui-monospace, Menlo, monospace';
-    if (family === "serif") return '"Songti SC", "Noto Serif CJK SC", Georgia, "Times New Roman", serif';
-    if (family === "mono") return '"SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace';
-    if (family === "sans") return '"PingFang SC", "SF Pro Display", "Helvetica Neue", system-ui, sans-serif';
-    return `"${family}", "PingFang SC", system-ui, sans-serif`;
+    if (family === "pixel") return '"Fusion Pixel", "Zpix", "Noto Sans CJK SC", ui-monospace, Menlo, monospace';
+    if (family === "serif") return '"Songti SC", "Noto Serif CJK SC", "Noto Sans CJK SC", Georgia, "Times New Roman", serif';
+    if (family === "mono") return '"SF Mono", ui-monospace, Menlo, Monaco, Consolas, "Noto Sans CJK SC", monospace';
+    if (family === "sans") return '"PingFang SC", "Noto Sans CJK SC", "SF Pro Display", "Helvetica Neue", system-ui, sans-serif';
+    return `"${family}", "Noto Sans CJK SC", "PingFang SC", system-ui, sans-serif`;
   }
 
   function restoreOrSet(styleObj, prop, hasOverride, value, baseVal) {
@@ -1815,6 +1815,13 @@
     return { items, overlaps };
   }
 
+  function getRuntimeErrors() {
+    const runtimeErrors = [];
+    if (scriptCompileError) runtimeErrors.push("compile: " + scriptCompileError);
+    for (const err of lastSeekErrors) runtimeErrors.push(err);
+    return runtimeErrors;
+  }
+
   async function inspectFrame(t, opts = {}) {
     await seekAndReady(t, { singleRaf: Boolean(opts.singleRaf) });
     const sampleT = clamp(t, 0, curDuration);
@@ -1823,9 +1830,7 @@
     const sy = stageRect.height > 0 ? (BOOT.baseHeight || 1080) / stageRect.height : 1;
     const clipId = typeof opts.clipId === "string" && opts.clipId.trim() ? opts.clipId.trim() : null;
     const rawTargets = Array.isArray(opts.targets) ? opts.targets.slice(0, 8) : [];
-    const runtimeErrors = [];
-    if (scriptCompileError) runtimeErrors.push("compile: " + scriptCompileError);
-    for (const err of lastSeekErrors) runtimeErrors.push(err);
+    const runtimeErrors = getRuntimeErrors();
 
     const out = {
       time: Number(sampleT.toFixed(3)),
@@ -2077,6 +2082,7 @@
     measureRects,
     getClipInterval,
     getTimelineSummary,
+    getRuntimeErrors,
     inspectFrame,
     getOppositeEdgePoint,
     measureEdgeResize,

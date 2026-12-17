@@ -312,6 +312,7 @@ ENGLISH_BY_CODE = {
     "motion_media_missing": "One or more connected media assets referenced by this composition are missing or unreadable. Reconnect the media node and try again.",
     "motion_chrome_not_found": "Chrome or Chromium is required for Web Motion MP4 export. Install Google Chrome or set OPENDIRECTOR_CHROME_BIN.",
     "motion_ffmpeg_not_found": "FFmpeg is required for Web Motion MP4 export. Install ffmpeg and ensure it is on PATH.",
+    "motion_script_runtime_error": "The motion script threw an error. Fix the script and try again.",
     "motion_render_not_found": "Render job not found.",
     "motion_render_not_ready": "Render job is not finished yet.",
     "motion_render_missing": "Rendered video file is missing.",

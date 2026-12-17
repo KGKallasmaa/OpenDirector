@@ -52,6 +52,7 @@
       "tests/python/media_tools/test_heif.py",
       "tests/python/motion/test_motion_document.py",
       "tests/python/motion/test_motion_generation.py",
+      "tests/python/motion/test_motion_headless_linux.py",
       "tests/python/motion/test_motion_inspect_v2.py",
       "tests/python/motion/test_motion_reference_assets.py",
       "tests/python/motion/test_motion_wave1.py",

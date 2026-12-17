@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from filelock import Timeout
 
 from opendirector.domain.creation.contract_messages import CONTRACT_MESSAGES, contract_message
+from opendirector import installation
 from opendirector.installation import data_root, web_root
 from opendirector.wiring import configure_runtime
 from opendirector.domain.projects import ProjectError, identifier
@@ -485,19 +486,25 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     register_tool_routes(creation_tools, '/api/creation/projects/{project_id}/tool-tasks')
 
     dist = web_root()
+    font_root = dist / "fonts"
+    font_parent = dist
+    if not font_root.is_dir() and installation.SOURCE_ROOT is not None:
+        source_public = installation.SOURCE_ROOT / "apps" / "web" / "public"
+        source_font_root = source_public / "fonts"
+        if source_font_root.is_dir():
+            font_root = source_font_root
+            font_parent = source_public
+    if font_root.is_dir() and not font_root.is_symlink() and font_root.resolve().is_relative_to(font_parent.resolve()):
+        class _CorsFontStaticFiles(StaticFiles):
+            async def get_response(self, path: str, scope):
+                response = await super().get_response(path, scope)
+                response.headers["Access-Control-Allow-Origin"] = "*"
+                return response
+
+        app.mount("/fonts", _CorsFontStaticFiles(directory=font_root), name="fonts")
+
     if dist.is_dir():
         app.mount("/assets", StaticFiles(directory=dist / "assets", check_dir=False), name="assets")
-        # Installed builds retain the same public font URLs as the dev server.
-        # StaticFiles confines reads to this directory and rejects escaping symlinks.
-        font_root = dist / "fonts"
-        if font_root.is_dir() and not font_root.is_symlink() and font_root.resolve().is_relative_to(dist.resolve()):
-            class _CorsFontStaticFiles(StaticFiles):
-                async def get_response(self, path: str, scope):
-                    response = await super().get_response(path, scope)
-                    response.headers["Access-Control-Allow-Origin"] = "*"
-                    return response
-
-            app.mount("/fonts", _CorsFontStaticFiles(directory=font_root), name="fonts")
 
         def workspace_page():
             path = dist / "index.html"

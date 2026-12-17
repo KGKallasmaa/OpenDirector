@@ -16,6 +16,17 @@ function escapeStyleClose(str: string): string {
   return str.replace(/<\/style/gi, "<\\/style");
 }
 
+function resolveDocumentOrigin(): string {
+  if (typeof window === "undefined" || !window.location) return "";
+  const location = window.location;
+  const protocol = typeof location.protocol === "string" ? location.protocol.trim().toLowerCase() : "";
+  const origin = typeof location.origin === "string" ? location.origin.trim() : "";
+  if (!origin || origin.toLowerCase() === "null") return "";
+  if (!/^[a-z][a-z0-9+.-]*:\/\/[^/?#\s"'<>]+$/i.test(origin)) return "";
+  if (protocol && !origin.toLowerCase().startsWith(`${protocol}//`)) return "";
+  return origin;
+}
+
 export function buildWebMotionSrcdoc(options: {
   web: MotionWebDoc;
   duration: number;
@@ -37,12 +48,7 @@ export function buildWebMotionSrcdoc(options: {
   const exportMode = Boolean(options.exportMode);
   const lang = options.locale === "en-US" ? "en-US" : "zh-CN";
 
-  const origin =
-    typeof window !== "undefined" &&
-    window.location &&
-    /^https?:$/i.test(window.location.protocol)
-      ? window.location.origin
-      : "";
+  const origin = resolveDocumentOrigin();
   const baseHref = origin ? `${origin}/` : "";
   const bootPayload = escapeScriptClose(
     JSON.stringify({
@@ -68,12 +74,13 @@ export function buildWebMotionSrcdoc(options: {
   const cspTag = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'${originAllowance}; style-src 'unsafe-inline'; img-src blob: data:${originAllowance}; media-src blob: data:${originAllowance}; font-src data:${originAllowance}; connect-src blob: data:;" />\n`;
   const needsThree = /\bTHREE\b/.test(web.script ?? "");
   const threeTag = needsThree
-    ? `<script src="/assets/motion-templates/three.min.js"></script>\n`
+    ? `<script src="${origin}/assets/motion-templates/three.min.js"></script>\n`
     : "";
 
   const baseCss = escapeStyleClose(
     motionRuntimeBaseCss
-      .replace(/__PIXEL_FONT_URL__/g, "/fonts/fusion-pixel-12px-proportional-zh_hans.woff2")
+      .replace(/__PIXEL_FONT_URL__/g, `${origin}/fonts/fusion-pixel-12px-proportional-zh_hans.woff2`)
+      .replace(/__NOTO_FONT_URL__/g, `${origin}/fonts/NotoSansCJKsc-Regular.otf`)
       .replace(/__BASE_WIDTH__/g, String(web.baseWidth))
       .replace(/__BASE_HEIGHT__/g, String(web.baseHeight)),
   );

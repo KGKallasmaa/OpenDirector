@@ -5,6 +5,13 @@
   font-style: normal;
   font-display: swap;
 }
+@font-face {
+  font-family: "Noto Sans CJK SC";
+  src: url("__NOTO_FONT_URL__") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
 *, *::before, *::after { box-sizing: border-box; }
 html, body {
   margin: 0;
@@ -37,7 +44,7 @@ html[data-export-mode="true"] *::after {
   transform-origin: center center;
   background: var(--bg-fill, var(--bg, #0B1120));
   color: var(--ink, #F2F5FA);
-  font-family: "PingFang SC", "SF Pro Display", "Helvetica Neue", -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif;
+  font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "SF Pro Display", "Helvetica Neue", -apple-system, BlinkMacSystemFont, sans-serif;
   user-select: none;
 }
 #od-viewport > #stage #stage {

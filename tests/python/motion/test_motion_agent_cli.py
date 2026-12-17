@@ -163,7 +163,7 @@ def test_http_cli_motion_save_files_scene_incremental_edits_cas_and_locks(tmp_pa
         encoding="utf-8",
     )
     js_path.write_text(
-        'const el = ctx.stage.querySelector(\'[data-clip-id="hero"]\');\n'
+        'const el = ctx.root.querySelector(\'[data-clip-id="hero"]\');\n'
         'if (el) el.style.opacity = String(Math.min(1, ctx.progress + 0.5));',
         encoding="utf-8",
     )

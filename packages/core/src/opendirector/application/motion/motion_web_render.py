@@ -29,7 +29,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from opendirector.domain.projects import ProjectError
-from opendirector.installation import SOURCE_ROOT, web_root
+from opendirector.installation import SOURCE_ROOT, default_timeline_font, web_root
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,7 @@ _MOTION_RENDER_ERROR_MESSAGES: dict[str, str] = {
     "motion_media_missing": "动效引用的媒体资产缺失或无法读取，请重新连接素材节点后重试。",
     "motion_chrome_not_found": "本机未找到 Chrome / Chromium 浏览器，无法渲染 Web 动效。请安装 Chrome 或设置 OPENDIRECTOR_CHROME_BIN。",
     "motion_ffmpeg_not_found": "本机未找到 FFmpeg，无法导出 MP4。请安装 ffmpeg 并确保其在 PATH 中。",
+    "motion_script_runtime_error": "动效脚本运行时出错，无法完成导出。请检查并修复脚本后重试。",
     "motion_render_failed": "Web 动效导出失败。",
     "motion_render_cancelled": "已取消 Web 动效导出。",
     "motion_inspect_failed": "动效帧检查失败，请稍后重试。",
@@ -154,7 +155,14 @@ def _default_allowed_file_roots(extra_dirs: list[Path] | None = None) -> tuple[P
     candidates: list[Path] = []
     if SOURCE_ROOT is not None:
         candidates.append(SOURCE_ROOT / "public")
+        candidates.append(SOURCE_ROOT / "apps" / "web" / "public")
     candidates.append(web_root())
+    try:
+        bundled_font = default_timeline_font()
+        if bundled_font.is_file():
+            candidates.append(bundled_font.parent)
+    except Exception:
+        pass
     if _COLD_THREE_DIR is not None:
         candidates.append(_COLD_THREE_DIR)
     if extra_dirs:
@@ -738,6 +746,11 @@ def resolve_bundled_static_file(rel_path: str) -> Path | None:
     if SOURCE_ROOT is not None:
         roots.append(SOURCE_ROOT / "dist")
         roots.append(SOURCE_ROOT / "public")
+        roots.append(SOURCE_ROOT / "apps" / "web" / "public")
+    try:
+        roots.append(default_timeline_font().parent)
+    except Exception:
+        pass
     for root in roots:
         try:
             root_resolved = root.resolve()
@@ -768,8 +781,27 @@ def _resolve_bundled_static_url(base_url: str | None, rel_path: str) -> str:
     return f"/{clean}"
 
 
+def _resolve_bundled_font_url(base_url: str | None, filename: str) -> str:
+    url = _resolve_bundled_static_url(base_url, f"fonts/{filename}")
+    if url.startswith("file://"):
+        return url
+    if base_url and _canonical_loopback_origin(base_url):
+        return url
+    try:
+        bundled = default_timeline_font()
+        if bundled.is_file() and bundled.name == filename:
+            return bundled.resolve().as_uri()
+    except Exception:
+        pass
+    return url
+
+
 def _resolve_bundled_pixel_font_url(base_url: str | None) -> str:
-    return _resolve_bundled_static_url(base_url, "fonts/fusion-pixel-12px-proportional-zh_hans.woff2")
+    return _resolve_bundled_font_url(base_url, "fusion-pixel-12px-proportional-zh_hans.woff2")
+
+
+def _resolve_bundled_noto_font_url(base_url: str | None) -> str:
+    return _resolve_bundled_font_url(base_url, "NotoSansCJKsc-Regular.otf")
 
 
 _RUNTIME_ASSET_CACHE: dict[str, str] = {}
@@ -960,6 +992,7 @@ def build_web_motion_render_html(
     safe_html = _strip_outer_stage_wrapper(_strip_script_elements(raw_html))
     safe_css = _escape_style_close(raw_css)
     pixel_font_url = _resolve_bundled_pixel_font_url(base_url)
+    noto_font_url = _resolve_bundled_noto_font_url(base_url)
     needs_three = bool(re.search(r"\bTHREE\b", raw_script))
     three_url = _resolve_bundled_static_url(base_url, "assets/motion-templates/three.min.js")
     three_tag = f'<script src="{three_url}"></script>\n' if needs_three else ""
@@ -990,6 +1023,7 @@ def build_web_motion_render_html(
     base_css = _escape_style_close(
         _load_motion_runtime_asset("motion-runtime-base.css")
         .replace("__PIXEL_FONT_URL__", pixel_font_url)
+        .replace("__NOTO_FONT_URL__", noto_font_url)
         .replace("__BASE_WIDTH__", str(base_w))
         .replace("__BASE_HEIGHT__", str(base_h))
     )
@@ -1165,6 +1199,61 @@ class _LoopbackWebSocket:
             pass
 
 
+def _chrome_platform_args(
+    *,
+    platform_name: str | None = None,
+    no_sandbox: bool | None = None,
+) -> list[str]:
+    plat = sys.platform if platform_name is None else str(platform_name)
+    sandbox_override = (
+        os.environ.get("OPENDIRECTOR_CHROME_NO_SANDBOX") == "1"
+        if no_sandbox is None
+        else bool(no_sandbox)
+    )
+    if plat.startswith("linux") or sandbox_override:
+        return [
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-gpu",
+            "--enable-unsafe-swiftshader",
+        ]
+    return []
+
+
+def _motion_runtime_errors(chrome: _ChromePipeSession) -> list[str]:
+    result = chrome.send(
+        "Runtime.evaluate",
+        {
+            "expression": (
+                "(window.__OD_MOTION__ && window.__OD_MOTION__.getRuntimeErrors) "
+                "? window.__OD_MOTION__.getRuntimeErrors() : []"
+            ),
+            "returnByValue": True,
+            "timeout": 5000,
+        },
+        chrome.session_id,
+    )
+    value = result.get("result", {}).get("value")
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if str(item).strip()]
+
+
+def _raise_motion_runtime_error_if_any(chrome: _ChromePipeSession) -> None:
+    errors = _motion_runtime_errors(chrome)
+    if not errors:
+        return
+    logger.warning(
+        "motion_web_render.script_runtime_error: %s",
+        " | ".join(errors[:3]),
+    )
+    raise ProjectError(
+        _MOTION_RENDER_ERROR_MESSAGES["motion_script_runtime_error"],
+        status=500,
+        code="motion_script_runtime_error",
+    )
+
+
 class _ChromePipeSession:
 
     def __init__(
@@ -1243,8 +1332,7 @@ class _ChromePipeSession:
             "--hide-scrollbars",
             "--mute-audio",
         ]
-        if sys.platform.startswith("linux") or os.environ.get("OPENDIRECTOR_CHROME_NO_SANDBOX") == "1":
-            chrome_args.extend(["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"])
+        chrome_args.extend(_chrome_platform_args())
         chrome_args.extend(
             [
                 f"--window-size={self.width},{self.height}",
@@ -1825,6 +1913,7 @@ class MotionWebRenderManager:
                     },
                     chrome.session_id,
                 )
+                _raise_motion_runtime_error_if_any(chrome)
 
                 input_paths: list[Path] = []
                 input_durations: list[float | None] = []
@@ -2024,6 +2113,7 @@ class MotionWebRenderManager:
                             },
                             chrome.session_id,
                         )
+                        _raise_motion_runtime_error_if_any(chrome)
                         shot, supports_fast_png = _capture_png_fast(
                             {"format": "png", "fromSurface": True},
                             supports_fast_png,
