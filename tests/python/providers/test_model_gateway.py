@@ -764,3 +764,153 @@ def test_chat_completions_unrelated_400_with_reasoning_effort_in_echo_does_not_r
     assert len(seen) == 2
     assert seen[0]['reasoning_effort'] == 'medium'
     assert seen[1]['reasoning_effort'] == 'medium'
+
+
+REASONING_EFFORT_FALSE_NEGATIVE_CASES = [
+    pytest.param(
+        b'{"error":{"message":"reasoning_effort: Extra inputs are not permitted"}}',
+        'application/json', id='colon-extra-inputs'),
+    pytest.param(
+        b"reasoning_effort='low' is not supported",
+        'text/plain', id='quoted-value-not-supported'),
+    pytest.param(
+        b'{"error":{"message":"invalid value for reasoning_effort: \'low\'"}}',
+        'application/json', id='invalid-value'),
+    pytest.param(
+        b'Unsupported parameter:\nreasoning_effort',
+        'text/plain', id='newline-unsupported-parameter'),
+]
+
+REASONING_EFFORT_FALSE_POSITIVE_CASES = [
+    pytest.param(
+        b'{"error":{"message":"Invalid value for temperature, reasoning_effort was also provided"}}',
+        'application/json', id='comma-other-field'),
+    pytest.param(
+        b'{"error":{"message":"Invalid value for parameter temperature: must be <= 2 (reasoning_effort was supplied by the client)."}}',
+        'application/json', id='parenthetical-other-field'),
+]
+
+
+@pytest.mark.parametrize(('body', 'content_type'), REASONING_EFFORT_FALSE_NEGATIVE_CASES)
+def test_reasoning_effort_rejection_detection_accepts_local_field_messages(body, content_type):
+    from opendirector.integrations.chat_completions import reasoning_effort_rejected
+
+    assert reasoning_effort_rejected(400, body)
+
+
+@pytest.mark.parametrize(('body', 'content_type'), REASONING_EFFORT_FALSE_POSITIVE_CASES)
+def test_reasoning_effort_rejection_detection_ignores_other_field_messages(body, content_type):
+    from opendirector.integrations.chat_completions import reasoning_effort_rejected
+
+    assert not reasoning_effort_rejected(400, body)
+
+
+@pytest.mark.parametrize(('body', 'content_type'), REASONING_EFFORT_FALSE_NEGATIVE_CASES)
+def test_chat_completions_retries_local_reasoning_effort_field_rejection(body, content_type):
+    from opendirector.integrations.chat_completions import ChatCompletions
+
+    config = {'modelId': 'fixture-local-rejection', 'url': 'https://gateway.example.com/v1', 'apiKey': 'secret'}
+    seen = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen.append(payload)
+        if 'reasoning_effort' in payload:
+            return httpx.Response(400, content=body, headers={'content-type': content_type})
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=SSE_OK)
+
+    async def run():
+        provider = ChatCompletions(httpx.MockTransport(handler))
+        payload = {'model': 'fixture-local-rejection', 'messages': [{'role': 'user', 'content': 'hi'}],
+                   'stream': True, 'max_tokens': 1024, 'reasoning_effort': 'low'}
+        for _ in range(2):
+            events = [event async for event in provider.stream(config, payload)]
+            assert events == [{'type': 'delta', 'text': 'OK'}]
+
+    asyncio.run(run())
+    assert len(seen) == 3
+    assert seen[0]['reasoning_effort'] == 'low'
+    assert 'reasoning_effort' not in seen[1]
+    assert 'reasoning_effort' not in seen[2]
+
+
+@pytest.mark.parametrize(('body', 'content_type'), REASONING_EFFORT_FALSE_POSITIVE_CASES)
+def test_chat_completions_other_field_rejection_does_not_retry_or_drop_reasoning_effort(body, content_type):
+    from opendirector.domain.generation import GenerationError
+    from opendirector.integrations.chat_completions import ChatCompletions
+
+    config = {'modelId': 'fixture-other-field', 'url': 'https://gateway.example.com/v1', 'apiKey': 'secret'}
+    seen = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen.append(payload)
+        if len(seen) == 1:
+            return httpx.Response(400, content=body, headers={'content-type': content_type})
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=SSE_OK)
+
+    async def run():
+        provider = ChatCompletions(httpx.MockTransport(handler))
+        payload = {'model': 'fixture-other-field', 'messages': [{'role': 'user', 'content': 'hi'}],
+                   'stream': True, 'max_tokens': 1024, 'reasoning_effort': 'medium'}
+        with pytest.raises(GenerationError):
+            async for _ in provider.stream(config, payload):
+                pass
+        events = [event async for event in provider.stream(config, payload)]
+        assert events == [{'type': 'delta', 'text': 'OK'}]
+
+    asyncio.run(run())
+    assert len(seen) == 2
+    assert seen[0]['reasoning_effort'] == 'medium'
+    assert seen[1]['reasoning_effort'] == 'medium'
+
+
+@pytest.mark.parametrize(('body', 'content_type'), REASONING_EFFORT_FALSE_NEGATIVE_CASES)
+def test_gateway_retries_local_reasoning_effort_field_rejection(tmp_path, body, content_type):
+    seen = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen.append(payload)
+        if 'reasoning_effort' in payload:
+            return httpx.Response(400, content=body, headers={'content-type': content_type})
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=SSE_OK)
+
+    async def run():
+        async with gateway_server(tmp_path, handler, thinking='low') as (_, url):
+            async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+                async with request(client, url) as response:
+                    assert response.status_code == 200
+                    assert await response.aread() == SSE_OK
+
+    asyncio.run(run())
+    assert len(seen) == 2
+    assert seen[0]['reasoning_effort'] == 'low'
+    assert 'reasoning_effort' not in seen[1]
+
+
+@pytest.mark.parametrize(('body', 'content_type'), REASONING_EFFORT_FALSE_POSITIVE_CASES)
+def test_gateway_other_field_rejection_does_not_retry_or_drop_reasoning_effort(tmp_path, body, content_type):
+    seen = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen.append(payload)
+        if len(seen) == 1:
+            return httpx.Response(400, content=body, headers={'content-type': content_type})
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=SSE_OK)
+
+    async def run():
+        async with gateway_server(tmp_path, handler, thinking='medium') as (_, url):
+            async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+                async with request(client, url) as response:
+                    assert response.status_code == 400
+                    assert await response.aread() == body
+                async with request(client, url) as response:
+                    assert response.status_code == 200
+                    assert await response.aread() == SSE_OK
+
+    asyncio.run(run())
+    assert len(seen) == 2
+    assert seen[0]['reasoning_effort'] == 'medium'
+    assert seen[1]['reasoning_effort'] == 'medium'
