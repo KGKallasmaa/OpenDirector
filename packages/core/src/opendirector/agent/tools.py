@@ -349,6 +349,7 @@ def tools() -> list[dict]:
           'seamAt': {'type': ['number', 'null'], 'minimum': 0},
           'mobilePreview': {'type': 'boolean'},
           'includeImage': {'type': 'boolean'},
+          'allowSoftwareWebgl': {'type': 'boolean'},
           'outputDir': {'type': ['string', 'null']}}, ['editorId']),
         ('motion_render', 'Export the final saved Motion document to MP4, publish a linked video result, or both. Use motion_inspect for iterative visual review before this final export.',
          {'editorId': {'type': 'string', 'format': 'uuid'},
@@ -356,7 +357,8 @@ def tools() -> list[dict]:
           'title': {'type': 'string', 'maxLength': 255},
           'operationId': {'type': 'string', 'format': 'uuid'},
           'path': {'type': 'string'},
-          'timeout': {'type': 'number', 'minimum': 5, 'maximum': 600, 'description': 'Maximum wait in seconds, not milliseconds.'}}, []),
+          'timeout': {'type': 'number', 'minimum': 5, 'maximum': 600, 'description': 'Maximum wait in seconds, not milliseconds.'},
+          'allowSoftwareWebgl': {'type': 'boolean'}}, []),
         ('voice_list', 'Read the selected model voice library and compatibility requirements. For large MOSS libraries use pageSize 150. '
          'Continue with nextCursor as after and the returned connectionId until nextCursor is null.',
          {'modelConfigId': {'type': 'string', 'format': 'uuid'},
@@ -668,6 +670,7 @@ class AgentTools:
                     count = TypeAdapter(int | None).validate_python(arguments.get('count'), strict=True)
                     seam_at = TypeAdapter(float | None).validate_python(arguments.get('seamAt'), strict=True)
                     output_dir = TypeAdapter(str | None).validate_python(arguments.get('outputDir'), strict=True)
+                    allow_software_webgl = TypeAdapter(bool).validate_python(arguments.get('allowSoftwareWebgl', False), strict=True)
                 except (KeyError, ValueError) as err:
                     err._invalid_tool_input = True
                     raise
@@ -723,6 +726,7 @@ class AgentTools:
                     media_bindings=visual_bindings,
                     project_id=str(project_id),
                     assets_service=self.assets,
+                    allow_software_webgl=allow_software_webgl,
                 )
                 if target_dir is not None and work_dir is not None and out_dir_str is not None and isinstance(inspect_res, dict) and inspect_res.get('ok'):
                     def _write_inspect_sheets() -> dict:
@@ -759,6 +763,7 @@ class AgentTools:
                 if editor_id is None and publish_item_id is None:
                     raise ProjectError('请提供动效文档 editorId 或发布目标 publishItemId。', 422, code='invalid_input')
                 timeout = TypeAdapter(float).validate_python(arguments.get('timeout', 300.0), strict=True)
+                allow_software_webgl = TypeAdapter(bool).validate_python(arguments.get('allowSoftwareWebgl', False), strict=True)
             except (ProjectError, ValueError) as err:
                 err._invalid_tool_input = True
                 raise
@@ -856,6 +861,7 @@ class AgentTools:
                     base_url=None,
                     project_id=str(project_id),
                     assets_service=self.assets,
+                    allow_software_webgl=allow_software_webgl,
                 )
             )
             job_id = str(started['jobId'])

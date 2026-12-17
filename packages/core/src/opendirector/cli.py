@@ -760,6 +760,7 @@ def motion_inspect(
     mobile_preview: Annotated[bool, typer.Option("--mobile-preview", help="Include a 360px phone-legibility contact sheet.")] = False,
     include_image: Annotated[bool, typer.Option("--include-image", help="Include Base64 filmstripDataUrl in JSON stdout.")] = False,
     output_dir: Annotated[Path | None, typer.Option("--output-dir", help="Write labeled JPEG contact sheets into this directory instead of inline Base64.")] = None,
+    allow_software_webgl: Annotated[bool, typer.Option("--allow-software-webgl", help="Enable Chrome's unsafe SwiftShader fallback for trusted, isolated no-GPU headless rendering.")] = False,
 ):
     client = ctx.obj
     client.command = ctx.command_path
@@ -774,6 +775,7 @@ def motion_inspect(
             "editorId": str(editor_id),
             "includeImage": include_image,
             "mobilePreview": mobile_preview,
+            "allowSoftwareWebgl": allow_software_webgl,
         }
         if mode is not None:
             args["mode"] = mode
@@ -824,6 +826,7 @@ def motion_inspect(
     if mobile_preview:
         body["mobilePreview"] = True
     body["includeImage"] = include_image or (output_dir is not None)
+    body["allowSoftwareWebgl"] = allow_software_webgl
     res = _motion_api_request(client, "POST", "/api/creation/motion/inspect-frames", json=body)
     if output_dir is not None and isinstance(res, dict) and res.get("ok"):
         from opendirector.application.motion.motion_composition import write_motion_inspect_sheets
@@ -918,6 +921,7 @@ def motion_render(
         typer.Option(help="Published video node and asset title; defaults to <Motion title>.mp4."),
     ] = None,
     timeout: Annotated[float, typer.Option(min=5.0, max=600.0, help="Maximum wait in seconds (not milliseconds).")] = 300.0,
+    allow_software_webgl: Annotated[bool, typer.Option("--allow-software-webgl", help="Enable Chrome's unsafe SwiftShader fallback for trusted, isolated no-GPU headless rendering.")] = False,
 ):
     if output is None and publish_item_id is None:
         raise typer.BadParameter("Pass --output, --publish-item-id, or both.")
@@ -926,7 +930,7 @@ def motion_render(
     client = ctx.obj
     client.command = ctx.command_path
     if client.live:
-        arguments: dict[str, object] = {"timeout": timeout}
+        arguments: dict[str, object] = {"timeout": timeout, "allowSoftwareWebgl": allow_software_webgl}
         if editor_id is not None:
             arguments["editorId"] = str(editor_id)
         if output is not None:
@@ -985,6 +989,7 @@ def motion_render(
     if output is not None and os.path.lexists(output):
         raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(output))
     body = _motion_editor_payload(client, resolved_editor_id)
+    body["allowSoftwareWebgl"] = allow_software_webgl
     started = _motion_api_request(client, "POST", "/api/creation/motion/render-jobs", json=body)
     job_id = str(started["jobId"])
     deadline = time.monotonic() + timeout

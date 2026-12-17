@@ -234,6 +234,7 @@ class MotionWebRenderRequest(BaseModel):
     mediaBindings: list[MotionWebRenderMediaInput] = Field(default_factory=list, max_length=24)
     audioVolume: float = Field(default=1.0, ge=0.0, le=2.0)
     videoAudioVolume: float = Field(default=1.0, ge=0.0, le=2.0)
+    allowSoftwareWebgl: bool = Field(default=False)
 
 
 class MotionStageUploadRequest(BaseModel):
@@ -278,6 +279,7 @@ class MotionInspectFramesRequest(BaseModel):
     seamAt: float | None = Field(default=None, ge=0.0, le=300.0)
     mobilePreview: bool = Field(default=False)
     mediaBindings: list[MotionWebRenderMediaInput] = Field(default_factory=list, max_length=24)
+    allowSoftwareWebgl: bool = Field(default=False)
 
 
 def motion_routes(
@@ -457,6 +459,7 @@ def motion_routes(
                 project_id=body.projectId,
                 assets_service=assets_svc,
                 cancel_event=cancel_ev,
+                allow_software_webgl=body.allowSoftwareWebgl,
             )
             if isinstance(result, dict) and result.get("ok") is False:
                 out = dict(result)
@@ -562,6 +565,7 @@ def motion_routes(
                 extra_headers=extra_headers,
                 project_id=body.projectId,
                 assets_service=assets_svc,
+                allow_software_webgl=body.allowSoftwareWebgl,
             )
         )
 

@@ -1199,17 +1199,6 @@ class _LoopbackWebSocket:
             pass
 
 
-def _web_motion_needs_webgl(web: Any) -> bool:
-    if not isinstance(web, dict):
-        return False
-    script = web.get("script", "")
-    if not isinstance(script, str) or not script:
-        return False
-    if re.search(r"\bTHREE\b", script):
-        return True
-    return bool(re.search(r"\bwebgl\w*", script, re.IGNORECASE))
-
-
 def _chrome_platform_args(
     *,
     platform_name: str | None = None,
@@ -1773,9 +1762,9 @@ class MotionWebRenderManager:
         extra_headers: dict[str, str] | None = None,
         project_id: str | None = None,
         assets_service: Any | None = None,
+        allow_software_webgl: bool = False,
     ) -> dict[str, Any]:
         _validate_render_web_doc(web)
-        allow_software_webgl = _web_motion_needs_webgl(web)
         chrome_bin = find_chrome_binary()
         ffmpeg_bin = find_ffmpeg_binary()
         request_headers = {"X-OpenDirector-Request": "1", **(extra_headers or {})}
@@ -3303,6 +3292,7 @@ def inspect_web_motion_frames(
     project_id: str | None = None,
     assets_service: Any | None = None,
     cancel_event: threading.Event | None = None,
+    allow_software_webgl: bool = False,
 ) -> dict[str, Any]:
     try:
         _validate_render_web_doc(web)
@@ -3312,7 +3302,6 @@ def inspect_web_motion_frames(
             "errorCode": exc.code or "invalid_input",
             "error": _MOTION_RENDER_ERROR_MESSAGES.get(exc.code or "invalid_input", "请求参数无效，请检查字段后重试。"),
         }
-    allow_software_webgl = _web_motion_needs_webgl(web)
     safe_w = max(128, min(3840, int(width)))
     safe_h = max(128, min(2160, int(height)))
     safe_fps = max(1, min(60, int(fps)))
@@ -4073,6 +4062,7 @@ async def render_web_motion_mp4_sync(
     base_url: str | None = None,
     project_id: str | None = None,
     assets_service: Any | None = None,
+    allow_software_webgl: bool = False,
 ) -> bytes:
     started = motion_web_render_manager.start_job(
         web=web,
@@ -4087,6 +4077,7 @@ async def render_web_motion_mp4_sync(
         base_url=base_url,
         project_id=project_id,
         assets_service=assets_service,
+        allow_software_webgl=allow_software_webgl,
     )
     job_id = started["jobId"]
     while True:

@@ -247,16 +247,9 @@ def test_headless_chrome_initializes_webgl_with_software_gl(tmp_path: Path) -> N
     assert value.get("renderer")
 
 
-def test_webgl_documents_enable_software_gl_for_inspect_paths_while_plain_docs_stay_default(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _require_chrome_and_ffmpeg()
-    assert mwr._web_motion_needs_webgl(_chinese_web(script="const t = ctx.clip('title');")) is False
-    assert mwr._web_motion_needs_webgl(_chinese_web(script="const scene = new THREE.Scene();")) is True
-    assert mwr._web_motion_needs_webgl(_chinese_web(script="const r = new WebGLRenderer();")) is True
-    assert mwr._web_motion_needs_webgl(_webgl_web()) is True
-
+def _record_chrome_sessions(monkeypatch: pytest.MonkeyPatch) -> tuple[list[bool], list[list[str]]]:
     recorded: list[bool] = []
+    args_seen: list[list[str]] = []
     real_session = mwr._ChromePipeSession
 
     class RecordingSession(real_session):
@@ -264,56 +257,112 @@ def test_webgl_documents_enable_software_gl_for_inspect_paths_while_plain_docs_s
             recorded.append(bool(kwargs.get("allow_software_webgl", False)))
             super().__init__(*args, **kwargs)
 
+        def start(self):
+            super().start()
+            args_seen.append([str(arg) for arg in (self.proc.args if self.proc is not None else [])])
+
     monkeypatch.setattr(mwr, "_ChromePipeSession", RecordingSession)
-    plain = _chinese_web(script="const t = ctx.clip('title'); if (t) t.style.opacity = '1';")
-    assert inspect_web_motion_frames(web=plain, width=320, height=180, duration=1.0, times=[0.5])["ok"] is True
-    assert inspect_web_motion_frames(web=_webgl_web(), width=320, height=180, duration=1.0, times=[0.5])["ok"] is True
-    assert recorded == [False, True]
+    return recorded, args_seen
+
+
+def test_inspect_requires_explicit_allow_software_webgl_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    _require_chrome_and_ffmpeg()
+    recorded, args_seen = _record_chrome_sessions(monkeypatch)
+    keyword_script = (
+        "// webgl THREE\n"
+        "const label = 'WebGLRenderer THREE'; const t = ctx.clip('title');"
+        " if (t && label) t.style.opacity = '1';"
+    )
+    res_default = inspect_web_motion_frames(
+        web=_chinese_web(script=keyword_script),
+        width=320,
+        height=180,
+        duration=1.0,
+        times=[0.5],
+    )
+    assert res_default["ok"] is True
+    assert recorded == [False]
+    assert "--disable-gpu" in args_seen[0]
+    assert "--enable-unsafe-swiftshader" not in args_seen[0]
 
     recorded.clear()
-    session = mwr.MotionInspectSession()
-    try:
-        assert (
-            inspect_web_motion_frames(
-                web=plain, width=320, height=180, duration=1.0, times=[0.5], chrome_session=session
-            )["ok"]
-            is True
+    args_seen.clear()
+    res_opt_in = inspect_web_motion_frames(
+        web=_webgl_web(),
+        width=320,
+        height=180,
+        duration=1.0,
+        times=[0.5],
+        include_image=True,
+        allow_software_webgl=True,
+    )
+    assert res_opt_in["ok"] is True
+    assert recorded == [True]
+    assert "--disable-gpu" in args_seen[0]
+    assert "--enable-unsafe-swiftshader" in args_seen[0]
+    filmstrip_url = str(res_opt_in.get("filmstripDataUrl") or "")
+    assert filmstrip_url.startswith("data:image/jpeg;base64,")
+    with Image.open(BytesIO(base64.b64decode(filmstrip_url.split(",", 1)[1]))) as image:
+        filmstrip = image.convert("RGB")
+        colored_pixels = sum(
+            1 for pixel in filmstrip.get_flattened_data() if pixel[2] > 100 and pixel[0] > 20
         )
-        assert (
-            inspect_web_motion_frames(
-                web=_webgl_web(), width=320, height=180, duration=1.0, times=[0.5], chrome_session=session
-            )["ok"]
-            is True
-        )
-        assert (
-            inspect_web_motion_frames(
-                web=_webgl_web(), width=320, height=180, duration=1.0, times=[0.5], chrome_session=session
-            )["ok"]
-            is True
-        )
-    finally:
-        session.close()
-    assert recorded == [False, True]
-    assert session.boot_count == 2
-    assert session.reuse_count >= 1
+    assert colored_pixels > 1000, f"Expected WebGL canvas color, got {colored_pixels} colored pixels"
 
 
-def test_export_worker_enables_software_gl_only_for_webgl_documents(
+def test_warm_inspect_session_rebuilds_when_allow_software_webgl_changes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _require_chrome_and_ffmpeg()
-    recorded: list[bool] = []
-    real_session = mwr._ChromePipeSession
-
-    class RecordingSession(real_session):
-        def __init__(self, *args, **kwargs):
-            recorded.append(bool(kwargs.get("allow_software_webgl", False)))
-            super().__init__(*args, **kwargs)
-
-    monkeypatch.setattr(mwr, "_ChromePipeSession", RecordingSession)
+    recorded, args_seen = _record_chrome_sessions(monkeypatch)
     plain = _chinese_web(script="const t = ctx.clip('title'); if (t) t.style.opacity = '1';")
+    session = mwr.MotionInspectSession()
+    try:
+        results = [
+            inspect_web_motion_frames(
+                web=plain, width=320, height=180, duration=1.0, times=[0.5], chrome_session=session
+            ),
+            inspect_web_motion_frames(
+                web=_webgl_web(),
+                width=320,
+                height=180,
+                duration=1.0,
+                times=[0.5],
+                chrome_session=session,
+                allow_software_webgl=True,
+            ),
+            inspect_web_motion_frames(
+                web=_webgl_web(),
+                width=320,
+                height=180,
+                duration=1.0,
+                times=[0.5],
+                chrome_session=session,
+                allow_software_webgl=True,
+            ),
+        ]
+        assert all(result["ok"] is True for result in results)
+        assert recorded == [False, True]
+        assert "--enable-unsafe-swiftshader" not in args_seen[0]
+        assert "--enable-unsafe-swiftshader" in args_seen[1]
+        assert session.boot_count == 2
+        assert session.reuse_count >= 1
+    finally:
+        session.close()
 
-    async def render(web: dict) -> bytes:
+
+def test_export_requires_explicit_allow_software_webgl_opt_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, ffmpeg_bin = _require_chrome_and_ffmpeg()
+    recorded, args_seen = _record_chrome_sessions(monkeypatch)
+    keyword_script = (
+        "// webgl THREE\n"
+        "const label = 'WebGLRenderer THREE'; const t = ctx.clip('title');"
+        " if (t && label) t.style.opacity = '1';"
+    )
+
+    async def render(web: dict, allow_software_webgl: bool) -> bytes:
         return await render_web_motion_mp4_sync(
             web=web,
             width=320,
@@ -324,13 +373,216 @@ def test_export_worker_enables_software_gl_only_for_webgl_documents(
             audio_sources=[],
             audio_volume=1.0,
             video_audio_volume=1.0,
+            allow_software_webgl=allow_software_webgl,
         )
 
-    plain_mp4 = asyncio.run(render(plain))
-    webgl_mp4 = asyncio.run(render(_webgl_web()))
-    assert len(plain_mp4) > 1000 and b"ftyp" in plain_mp4[:32]
+    default_mp4 = asyncio.run(render(_chinese_web(script=keyword_script), False))
+    assert len(default_mp4) > 1000 and b"ftyp" in default_mp4[:32]
+    assert recorded == [False]
+    assert "--disable-gpu" in args_seen[0]
+    assert "--enable-unsafe-swiftshader" not in args_seen[0]
+
+    recorded.clear()
+    args_seen.clear()
+    webgl_mp4 = asyncio.run(render(_webgl_web(), True))
     assert len(webgl_mp4) > 1000 and b"ftyp" in webgl_mp4[:32]
-    assert recorded == [False, True]
+    assert recorded == [True]
+    assert "--disable-gpu" in args_seen[0]
+    assert "--enable-unsafe-swiftshader" in args_seen[0]
+    out_mp4 = tmp_path / "webgl.mp4"
+    out_mp4.write_bytes(webgl_mp4)
+    frame_png = tmp_path / "webgl.png"
+    subprocess.run(
+        [ffmpeg_bin, "-y", "-v", "error", "-i", str(out_mp4), "-frames:v", "1", str(frame_png)],
+        check=True,
+    )
+    with Image.open(frame_png) as image:
+        rgb = image.convert("RGB")
+        colored_pixels = sum(1 for pixel in rgb.get_flattened_data() if pixel[2] > 100 and pixel[0] > 20)
+    assert colored_pixels > 1000, f"Expected WebGL canvas color, got {colored_pixels} colored pixels"
+
+
+def test_api_passes_explicit_allow_software_webgl_default_false(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi import FastAPI
+    from opendirector_api import motion as motion_api_mod
+
+    seen_inspect: list[dict] = []
+    seen_render: list[dict] = []
+
+    def fake_inspect(**kwargs):
+        seen_inspect.append(kwargs)
+        return {"ok": True, "frames": []}
+
+    def fake_start_job(**kwargs):
+        seen_render.append(kwargs)
+        return {"jobId": "stub-job", "status": "running", "percent": 0}
+
+    monkeypatch.setattr(motion_api_mod, "inspect_web_motion_frames", fake_inspect)
+    monkeypatch.setattr(motion_api_mod.motion_web_render_manager, "start_job", fake_start_job)
+    app = FastAPI()
+    app.include_router(motion_api_mod.motion_routes(SimpleNamespace()))
+    client = TestClient(app)
+    payload = {"web": _chinese_web(), "duration": 1.0}
+
+    assert client.post("/api/creation/motion/inspect-frames", json=payload).json()["ok"] is True
+    assert seen_inspect[-1]["allow_software_webgl"] is False
+    assert (
+        client.post(
+            "/api/creation/motion/inspect-frames", json={**payload, "allowSoftwareWebgl": True}
+        ).json()["ok"]
+        is True
+    )
+    assert seen_inspect[-1]["allow_software_webgl"] is True
+
+    assert client.post("/api/creation/motion/render-jobs", json=payload).json()["jobId"] == "stub-job"
+    assert seen_render[-1]["allow_software_webgl"] is False
+    assert (
+        client.post(
+            "/api/creation/motion/render-jobs", json={**payload, "allowSoftwareWebgl": True}
+        ).json()["jobId"]
+        == "stub-job"
+    )
+    assert seen_render[-1]["allow_software_webgl"] is True
+
+
+def test_cli_motion_commands_pass_explicit_allow_software_webgl_default_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from uuid import uuid4
+    from typer.testing import CliRunner
+    from opendirector import cli as cli_mod
+
+    editor_id = uuid4()
+    project_id = uuid4()
+    requests: list[tuple[str, str, dict]] = []
+    calls: list[tuple[str, dict]] = []
+
+    class _StreamResponse:
+        is_success = True
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def iter_bytes(self):
+            yield b"\x00\x00\x00\x18ftypmp42stub"
+
+    class _FakeHttp:
+        def stream(self, method: str, url: str):
+            requests.append(("STREAM", url, {}))
+            return _StreamResponse()
+
+    class _FakeClient:
+        def __init__(self, live: bool):
+            self.project = project_id
+            self.live = live
+            self.command = ""
+            self.opened = False
+            self.owns_session = False
+            self.session = "test-session"
+            self.operation_id = None
+            self._http = None
+
+        @property
+        def http(self):
+            return _FakeHttp()
+
+        def snapshot(self):
+            return {
+                "project": {"id": str(project_id)},
+                "editorDocuments": [
+                    {
+                        "id": str(editor_id),
+                        "kind": "motion",
+                        "data": {
+                            "width": 320,
+                            "height": 180,
+                            "fps": 30,
+                            "duration": 1.0,
+                            "web": _chinese_web(),
+                            "inputs": [],
+                        },
+                    }
+                ],
+            }
+
+        def request(self, method: str, path: str, **kwargs):
+            requests.append((method, path, kwargs))
+            if path.endswith("/inspect-frames"):
+                return {"ok": True}
+            if path.endswith("/render-jobs"):
+                return {"jobId": "stub-job", "status": "done", "percent": 100}
+            raise AssertionError(path)
+
+        def call(self, name: str, arguments: dict, **kwargs):
+            calls.append((name, arguments))
+            return {"ok": True}
+
+    runner = CliRunner()
+
+    def invoke(args: list[str], *, live: bool):
+        monkeypatch.setattr(cli_mod, "Client", lambda *a, **kw: _FakeClient(live))
+        result = runner.invoke(
+            cli_mod.app,
+            ["--project", str(project_id), "--url", "http://127.0.0.1:18000", "motion", *args],
+        )
+        assert result.exit_code == 0, result.output
+        return result
+
+    invoke(["inspect", "--editor-id", str(editor_id)], live=False)
+    assert requests[-1][1].endswith("/inspect-frames")
+    assert requests[-1][2]["json"]["allowSoftwareWebgl"] is False
+    invoke(["inspect", "--editor-id", str(editor_id), "--allow-software-webgl"], live=False)
+    assert requests[-1][2]["json"]["allowSoftwareWebgl"] is True
+
+    out_default = tmp_path / "default.mp4"
+    invoke(["render", "--editor-id", str(editor_id), "--output", str(out_default)], live=False)
+    assert requests[-2][1].endswith("/render-jobs")
+    assert requests[-2][2]["json"]["allowSoftwareWebgl"] is False
+    assert out_default.read_bytes() == b"\x00\x00\x00\x18ftypmp42stub"
+    out_opt_in = tmp_path / "opt-in.mp4"
+    invoke(
+        ["render", "--editor-id", str(editor_id), "--output", str(out_opt_in), "--allow-software-webgl"],
+        live=False,
+    )
+    assert requests[-2][2]["json"]["allowSoftwareWebgl"] is True
+    assert out_opt_in.read_bytes() == b"\x00\x00\x00\x18ftypmp42stub"
+
+    invoke(["inspect", "--editor-id", str(editor_id)], live=True)
+    assert calls[-1][0] == "motion_inspect"
+    assert calls[-1][1]["allowSoftwareWebgl"] is False
+    invoke(["inspect", "--editor-id", str(editor_id), "--allow-software-webgl"], live=True)
+    assert calls[-1][1]["allowSoftwareWebgl"] is True
+    invoke(
+        ["render", "--editor-id", str(editor_id), "--output", str(tmp_path / "live-default.mp4")],
+        live=True,
+    )
+    assert calls[-1][0] == "motion_render"
+    assert calls[-1][1]["allowSoftwareWebgl"] is False
+    invoke(
+        [
+            "render",
+            "--editor-id",
+            str(editor_id),
+            "--output",
+            str(tmp_path / "live-opt-in.mp4"),
+            "--allow-software-webgl",
+        ],
+        live=True,
+    )
+    assert calls[-1][1]["allowSoftwareWebgl"] is True
+
+
+def test_agent_motion_tool_schemas_expose_optional_allow_software_webgl() -> None:
+    from opendirector.agent.tools import tools
+
+    schemas = {item["function"]["name"]: item["function"]["parameters"] for item in tools()}
+    for name in ("motion_inspect", "motion_render"):
+        parameters = schemas[name]
+        assert parameters["properties"]["allowSoftwareWebgl"] == {"type": "boolean"}
+        assert "allowSoftwareWebgl" not in parameters["required"]
 
 
 def test_headless_inspect_shows_chinese_without_system_cjk_fonts(
