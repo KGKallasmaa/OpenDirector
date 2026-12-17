@@ -1022,7 +1022,12 @@ def motion_render(
             code=err_code,
         )
     if output is not None:
-        _stream_motion_download(client, f"/api/creation/motion/render-jobs/{job_id}/video", output)
+        project_id = str(body["projectId"])
+        _stream_motion_download(
+            client,
+            f"/api/creation/motion/render-jobs/{job_id}/video?projectId={quote(project_id, safe='')}",
+            output,
+        )
     if publish_item_id is not None:
         published = _motion_api_request(
             client,

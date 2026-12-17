@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
@@ -578,8 +578,11 @@ def motion_routes(
         return status
 
     @router.get("/render-jobs/{job_id}/video")
-    async def download_motion_render_video(job_id: str):
-        out_path = motion_web_render_manager.get_video_path(job_id)
+    async def download_motion_render_video(job_id: str, project_id: UUID = Query(alias="projectId")):
+        out_path = motion_web_render_manager.get_video_path(
+            job_id,
+            expected_project_id=str(project_id),
+        )
         return FileResponse(
             path=str(out_path),
             media_type="video/mp4",

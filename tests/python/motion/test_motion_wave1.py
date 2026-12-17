@@ -608,7 +608,12 @@ def test_wave1_real_headless_chrome_export_audio_sync_stage_upload_and_cancel(tm
         assert final_status and final_status["status"] == "done", final_status
 
         out_mp4 = tmp_path / "exported.mp4"
-        vid_resp = httpx.get(f"{base_url}/api/creation/motion/render-jobs/{job_id}/video", headers=HEADERS, timeout=15.0)
+        vid_resp = httpx.get(
+            f"{base_url}/api/creation/motion/render-jobs/{job_id}/video",
+            params={"projectId": str(pid)},
+            headers=HEADERS,
+            timeout=15.0,
+        )
         assert vid_resp.status_code == 200
         out_mp4.write_bytes(vid_resp.content)
 
@@ -677,6 +682,68 @@ def test_wave1_real_headless_chrome_export_audio_sync_stage_upload_and_cancel(tm
     finally:
         server.should_exit = True
         srv_thread.join(timeout=5.0)
+
+
+def test_motion_render_video_download_requires_owning_project(tmp_path):
+    from fastapi.testclient import TestClient
+    from opendirector_api.main import create_app
+
+    store = LocalProjects(tmp_path)
+    client = TestClient(create_app(store))
+    fake_mp4 = tmp_path / "done.mp4"
+    payload = b"\x00\x00\x00\x18ftypmp42"
+    fake_mp4.write_bytes(payload)
+    owner_pid = uuid4()
+    other_pid = uuid4()
+    job_id = uuid4().hex
+    anonymous_job_id = uuid4().hex
+    with motion_web_render_manager._lock:
+        motion_web_render_manager._jobs[job_id] = {
+            "jobId": job_id,
+            "projectId": str(owner_pid),
+            "status": "done",
+            "frame": 1,
+            "totalFrames": 1,
+            "percent": 100,
+            "error": None,
+            "outputPath": str(fake_mp4),
+            "updatedAt": time.monotonic(),
+        }
+        motion_web_render_manager._jobs[anonymous_job_id] = {
+            "jobId": anonymous_job_id,
+            "projectId": None,
+            "status": "done",
+            "frame": 1,
+            "totalFrames": 1,
+            "percent": 100,
+            "error": None,
+            "outputPath": str(fake_mp4),
+            "updatedAt": time.monotonic(),
+        }
+    try:
+        url = f"/api/creation/motion/render-jobs/{job_id}/video"
+        missing = client.get(url, headers={**HEADERS, "Accept-Language": "en-US"})
+        assert missing.status_code == 422, missing.text
+
+        wrong = client.get(url, params={"projectId": str(other_pid)}, headers={**HEADERS, "Accept-Language": "en-US"})
+        assert wrong.status_code == 403, wrong.text
+        assert wrong.json()["code"] == "motion_render_project_mismatch"
+
+        owned = client.get(url, params={"projectId": str(owner_pid)}, headers=HEADERS)
+        assert owned.status_code == 200, owned.text
+        assert owned.content == payload
+
+        anonymous = client.get(
+            f"/api/creation/motion/render-jobs/{anonymous_job_id}/video",
+            params={"projectId": str(owner_pid)},
+            headers=HEADERS,
+        )
+        assert anonymous.status_code == 403, anonymous.text
+        assert anonymous.json()["code"] == "motion_render_project_mismatch"
+    finally:
+        with motion_web_render_manager._lock:
+            motion_web_render_manager._jobs.pop(job_id, None)
+            motion_web_render_manager._jobs.pop(anonymous_job_id, None)
 
 
 def test_motion_resolve_media_bindings_rejects_unsafe_urls_and_file_uris():

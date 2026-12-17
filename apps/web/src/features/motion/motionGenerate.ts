@@ -519,14 +519,20 @@ export async function runWebMotionRenderJob(
   }
 }
 
+export function motionRenderVideoUrl(jobId: string, projectId?: string): string {
+  const url = `/api/creation/motion/render-jobs/${encodeURIComponent(jobId)}/video`;
+  return projectId ? `${url}?projectId=${encodeURIComponent(projectId)}` : url;
+}
+
 export async function downloadWebMotionRenderBlob(
   jobId: string,
+  projectId: string | undefined,
   signal?: AbortSignal,
 ): Promise<Blob> {
-  const videoResp = await fetch(
-    `/api/creation/motion/render-jobs/${encodeURIComponent(jobId)}/video`,
-    { headers, signal },
-  );
+  const videoResp = await fetch(motionRenderVideoUrl(jobId, projectId), {
+    headers,
+    signal,
+  });
   if (!videoResp.ok) {
     throw await responseError(videoResp);
   }

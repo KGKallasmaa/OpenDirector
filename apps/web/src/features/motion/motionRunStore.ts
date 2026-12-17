@@ -14,6 +14,7 @@ import type { MessageKey } from "../../i18n/types.ts";
 import type { MotionDirectorMessage } from "./MotionDirectorChat.tsx";
 import {
   downloadWebMotionRenderBlob,
+  motionRenderVideoUrl,
   resolveMotionImageRefs,
   resolveMotionTextRefs,
   resolveMotionVideoRefs,
@@ -1043,7 +1044,7 @@ export async function startMotionExport(
     });
     if (mode === "download") {
       const dlBlob = env.downloadBlobFn ?? downloadWebMotionRenderBlob;
-      const blob = await dlBlob(jobId, controller.signal);
+      const blob = await dlBlob(jobId, env.projectId, controller.signal);
       if (typeof document !== "undefined" && typeof URL !== "undefined") {
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
@@ -1062,7 +1063,7 @@ export async function startMotionExport(
       const result: LinkedMediaResult = {
         kind: "video",
         motionRenderJobId: jobId,
-        src: `/api/creation/motion/render-jobs/${encodeURIComponent(jobId)}/video`,
+        src: motionRenderVideoUrl(jobId, env.projectId),
         mimeType: "video/mp4",
         title: env.t("motion.editor.renderTitle", { title: env.nodeTitle }),
         media: {

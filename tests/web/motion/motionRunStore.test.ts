@@ -314,6 +314,10 @@ test("parallel MP4 exports track independent progress and isolate cancellation",
   await expY;
   assert.equal(publishedY.length, 1);
   assert.equal(publishedY[0].motionRenderJobId, "job-y");
+  assert.equal(
+    publishedY[0].src,
+    `/api/creation/motion/render-jobs/job-y/video?projectId=${encodeURIComponent(projectId)}`,
+  );
   assert.equal(getMotionRunSnapshot(projectId, "node-y")?.status, "motion.editor.renderDone");
 
   unsubX();

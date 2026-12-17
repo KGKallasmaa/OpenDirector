@@ -9,7 +9,10 @@ import {
   startMotionExport,
 } from "../../../apps/web/src/features/motion/motionRunStore.ts";
 import { defaultMotionData } from "../../../apps/web/src/features/motion/motionPresets.ts";
-import { runWebMotionRenderJob } from "../../../apps/web/src/features/motion/motionGenerate.ts";
+import {
+  downloadWebMotionRenderBlob,
+  runWebMotionRenderJob,
+} from "../../../apps/web/src/features/motion/motionGenerate.ts";
 import {
   getActiveLocale,
   setActiveLocale,
@@ -129,6 +132,35 @@ test("runWebMotionRenderJob times out a hung status request with a localized err
   } finally {
     globalThis.fetch = originalFetch;
     setActiveLocale(previousLocale);
+  }
+});
+
+test("downloadWebMotionRenderBlob requests the render video for its project", async () => {
+  const originalFetch = globalThis.fetch;
+  const requested: string[] = [];
+  let receivedSignal: AbortSignal | null | undefined;
+  globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
+    requested.push(String(input));
+    receivedSignal = init.signal;
+    return new Response(new Uint8Array([1, 2, 3]), {
+      status: 200,
+      headers: { "Content-Type": "video/mp4" },
+    });
+  }) as typeof fetch;
+  const controller = new AbortController();
+  try {
+    const blob = await downloadWebMotionRenderBlob(
+      "job id/x",
+      "project-a b",
+      controller.signal,
+    );
+    assert.equal(blob.size, 3);
+    assert.deepEqual(requested, [
+      "/api/creation/motion/render-jobs/job%20id%2Fx/video?projectId=project-a%20b",
+    ]);
+    assert.equal(receivedSignal, controller.signal);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 
