@@ -64,6 +64,15 @@ def test_an_empty_turn_writes_nothing(tmp_path):
     assert not (tmp_path / 'agent-runs').exists()
 
 
+def test_context_budget_is_written_without_tool_calls(tmp_path):
+    turn = uuid4()
+    path = timing.write(tmp_path, turn, {}, 1.0,
+                        details={'contextBudget': {'bytes': 123, 'omittedTurns': 0}})
+    stored = json.loads(path.read_text())
+    assert stored['summary']['contextBudget'] == {'bytes': 123, 'omittedTurns': 0}
+    assert stored['calls'] == []
+
+
 def test_the_ledger_lands_beside_the_other_runtime_state(tmp_path):
     ledger = {}
     timing.note(ledger, {'type': 'tool', 'id': 'cli:1', 'name': 'bash', 'status': 'complete'})

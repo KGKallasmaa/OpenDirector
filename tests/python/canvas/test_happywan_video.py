@@ -296,3 +296,38 @@ async def test_automatic_edit_duration_is_preserved_in_request_not_seconds_contr
     assert submission['parameters']['reference_task_type'] == 'edit'
     assert submission['parameters']['duration'] == -1
     assert submission['parameters']['audio'] is False
+
+
+@pytest.mark.anyio
+async def test_prime_4k_hdr_request_and_rejections(tmp_path, config, files):
+    project = new_project(tmp_path)
+    configs = ModelConfigs(tmp_path)
+    model = configs.save('video', WORKSPACE, config['modelId'], KEY, protocol='happywan_video')
+    standard = configs.save('video', WORKSPACE, 'happywan', KEY, protocol='happywan_video')
+    assert '4K' not in standard['inputRules']['outputResolutions']
+    assert '4K' in model['inputRules']['outputResolutions']
+    rules = model['inputRules']
+    assert '17:9' not in rules['aspectRatios']
+    assert '17:9' in rules['aspectRatiosByResolution']['4K']
+    assert not {'16:9', '17:9'}.intersection(rules['frameAspectRatiosByResolution']['4K'])
+    assert not standard['inputRules'].get('aspectRatiosByResolution')
+    runner = CreationGeneration(project[0], configs)
+    transport = FixtureTransport(files)
+    runner.provider = GenerationProviders(runner.store, httpx.MockTransport(transport))
+    options = dict(videoMode='first_frame', resolution='4K', durationSeconds=5, dynamicRange='hdr', aspectRatio='17:9')
+    for target, changes in [(standard, {}), (model, {'outputFormat': 'mov'}), (model, {'resolution': '720P'}),
+                            (model, {'resolution': '1080P', 'dynamicRange': None})]:
+        with pytest.raises(ProjectError):
+            prepared(runner, project, target, parameters={**options, **changes})
+    assert not project[0].snapshot(project[1]).jobs
+    task, directory, credentials = prepared(runner, project, model, parameters=options)
+    await runner._run(task, directory, credentials)
+    job, = project[0].snapshot(project[1]).jobs
+    assert job.status == 'succeeded', job.errorDetails
+    sent, = transport.submissions
+    assert sent['model'] == 'happywan-prime'
+    assert sent['parameters'] == job.adapterParameters
+    assert sent['parameters']['ratio'] == 'DCI'
+    assert sent['parameters']['dynamic_range'] == 'hdr'
+    assert sent['parameters']['resolution'] == '4K'
+    assert sent['parameters']['output_format'] == 'mp4'

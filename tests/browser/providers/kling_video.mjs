@@ -186,10 +186,12 @@ try {
     for (const [row, id] of [
       [standardRow, "kling-4.0"],
       [flashRow, "kling-4.0-flash"],
+      [modelRow("kling-4.5-preview"), "kling-4.5-preview"],
     ]) {
       await row.getByRole("checkbox", { name: id, exact: true }).check();
       await row.locator(".cw-model-row-toggle").click();
     }
+    await modelRow("kling-4.5-preview").getByText("480P / 1080P", { exact: true }).waitFor();
     await standardRow.getByText(text.summary, { exact: true }).waitFor();
     await standardRow.getByText("720P / 1080P", { exact: true }).waitFor();
     await flashRow.getByText(text.flashSummary, { exact: true }).waitFor();

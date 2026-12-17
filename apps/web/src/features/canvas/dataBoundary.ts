@@ -47,6 +47,7 @@ const SETTINGS_KEYS = [
   "audioEnabled",
   "videoMode",
   "videoAutoDuration",
+  "dynamicRange",
   "videoOutputFormat",
   "returnLastFrame",
   "firstFrameNodeId",
@@ -128,6 +129,7 @@ export function isGenerationSettings(
       value.videoMode === "edit" ||
       value.videoMode === "extend") &&
     (value.videoAutoDuration === undefined || typeof value.videoAutoDuration === "boolean") &&
+    (value.dynamicRange === undefined || value.dynamicRange === "sdr" || value.dynamicRange === "hdr") &&
     (value.videoOutputFormat === undefined || value.videoOutputFormat === "mp4" || value.videoOutputFormat === "mov") &&
     (value.returnLastFrame === undefined || typeof value.returnLastFrame === "boolean") &&
     (value.firstFrameNodeId === undefined ||

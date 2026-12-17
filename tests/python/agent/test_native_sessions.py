@@ -37,3 +37,18 @@ def test_native_session_directory_requires_owned_turn_identity(tmp_path, locatio
     assert run.native_session_directory() == (owned if location == 'valid' else None)
     assert record.read_bytes() == before
     assert json.loads(before)['sessionId'] == 'owned-session'
+
+
+def test_a_trimmed_context_does_not_resume_the_saved_session(tmp_path):
+    fields = dict(runtime='opencode', project_id=uuid4(), turn_id=uuid4(), session=str(uuid4()),
+                  conversation_id=uuid4(), directory=tmp_path / 'project', config=None,
+                  selected_skills=[])
+    first = RunContext(messages=[{'role': 'user', 'content': 'first'}], **fields)
+    first.save_native_session('saved-session', {})
+    resumed = RunContext(messages=[{'role': 'user', 'content': 'first'},
+                                   {'role': 'assistant', 'content': 'reply'},
+                                   {'role': 'user', 'content': 'next'}], **fields)
+    assert resumed.native_session({})['sessionId'] == 'saved-session'
+    trimmed = RunContext(messages=[{'role': 'user', 'content':
+                                    'Earlier 1 turn omitted to fit the context budget.\nnext'}], **fields)
+    assert trimmed.native_session({}) is None

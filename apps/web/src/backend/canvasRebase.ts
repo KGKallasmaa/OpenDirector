@@ -11,7 +11,7 @@ const groups = {
     "videoUrl", "lyrics", "scoreMode", "durationFromReference"],
   video_references: ["videoMode", "references", "frameRoles", "referenceIds", "referenceMediaUrls",
     "firstFrameNodeId", "lastFrameNodeId", "pinnedFrames", "frameSlotsInitialized",
-    "videoAutoDuration", "videoOutputFormat", "returnLastFrame"],
+    "videoAutoDuration", "videoOutputFormat", "dynamicRange", "returnLastFrame"],
   geometry_hierarchy: ["parentId", "position", "extent", "width", "height", "autoLayout"],
   prompt: ["prompt", "promptContent", "promptMentions"],
   media: ["backendAssetId", "src", "assetState", "text", "mimeType", "mediaRole", "media", "byteSize", "generationProvenance"],

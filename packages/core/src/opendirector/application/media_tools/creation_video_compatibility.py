@@ -225,6 +225,7 @@ class CreationVideoCompatibility:
             output_file = temp_dir / 'compatible.mp4'
             command = [
                 'ffmpeg', '-nostdin', '-v', 'error', '-y',
+                '-protocol_whitelist', 'file,pipe',
                 '-i', str(source_file),
                 '-map', '0:v:0',
                 '-map', '0:a?',

@@ -223,6 +223,8 @@ class GenerationRuntime(ABC):
         async def result_ready(suffix, url):
             nonlocal stage
             stage = 'save'
+            if task.get('klingDraftOutput'):
+                await save()
             await asyncio.to_thread(cache.locator, suffix, url)
             stage = 'download'
             if task['kind'] == 'video':
@@ -264,7 +266,8 @@ class GenerationRuntime(ABC):
                             await save()
                             inputs = task if prepared_score is None else dict(task, preparedScore=prepared_score)
                             produced = await self._produce(config, inputs, submitted, result_ready, cache)
-                            if task.get('runningHubSucceededAt'):
+                            if task.get('runningHubSucceededAt') or (task.get('klingDraftOutput')
+                                    and not isinstance(produced[0].data, PendingDownload)):
                                 await save()
                             suffix, data = produced[0].suffix, produced[0].data
                             extras = produced[1:]

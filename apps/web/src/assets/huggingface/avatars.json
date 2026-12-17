@@ -18,5 +18,9 @@
   "MiniMaxAI": {
     "source": "https://cdn-avatars.huggingface.co/v1/production/uploads/676e38ad04af5bec20bc9faf/dUd-LsZEX0H_d4qefO_g6.jpeg",
     "sha256": "4620fb75bcb082cf052911e3e89cb956178a9ad05509539adb8e3b46d3cf0a96"
+  },
+  "Wan-AI": {
+    "source": "https://cdn-avatars.huggingface.co/v1/production/uploads/67b610677ea7952def8b29c6/N6jQbbeaa_FcUY-wI1dgG.png",
+    "sha256": "38da3343b1b10f639a94db5818f3713973abdbbb20ad29ade5762c68c3d5af10"
   }
 }

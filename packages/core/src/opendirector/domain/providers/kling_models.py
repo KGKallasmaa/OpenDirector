@@ -1,14 +1,18 @@
-"""Kling 4.0 native video capabilities and creative operation selection."""
+"""Kling native video capabilities and creative operation selection."""
 from typing import Literal
 
 from opendirector.domain.projects import ProjectError
 
 KlingOperation = Literal['text', 'frames', 'reference']
+PREVIEW = 'kling-4.5-preview'
+DRAFT_ROUTE = f'/draft-to-video/{PREVIEW}'
 KLING_MODELS = {
     'kling-4.0': {'resolutions': ('720P', '1080P'), 'maxDuration': 30, 'frameRoles': ('first_frame', 'last_frame')},
     'kling-4.0-flash': {'resolutions': ('720P',), 'maxDuration': 20, 'frameRoles': ('first_frame',)},
+    PREVIEW: {'resolutions': ('480P', '1080P'), 'maxDuration': 45, 'frameRoles': ('first_frame', 'last_frame')},
 }
 KLING_RATIOS = ('21:9', '16:9', '9:16', '1:1')
+PREVIEW_RATIOS = ('21:9', '16:9', '4:3', '1:1', '3:4', '9:16')
 KLING_PATHS = {'text': 'text-to-video', 'frames': 'image-to-video', 'reference': 'omni-video'}
 
 
@@ -26,9 +30,14 @@ def kling_operation(mode, has_images) -> KlingOperation:
     return ('frames' if mode == 'first_frame' else 'reference') if has_images else 'text'
 
 
-def validate_kling_prompt(prompt):
+def validate_kling_prompt(prompt, preview=False):
     english = sum(ord(char) < 128 for char in prompt)
     other = len(prompt) - english
+    if preview:
+        if not prompt.strip() or english * 22 + other * 52 > 52000 * 22:
+            raise ProjectError('可灵 4.5 提示词不能为空，英文最多 52000 字符，非英文最多 22000 字符，混合文本按比例合计。',
+                               422, code='kling_preview_prompt')
+        return
     if not prompt.strip() or english * 11000 + other * 26000 > 26000 * 11000:
         raise ProjectError('可灵提示词不能为空，英文最多 26000 字符，非英文最多 11000 字符；混合文本按比例合计。',
                            422, code='kling_prompt')
@@ -37,10 +46,15 @@ def validate_kling_prompt(prompt):
 def kling_parameters(config, intent, has_images):
     capabilities = config.get('videoCapabilities') or kling_capabilities(config['modelId'])
     operation = kling_operation(intent.get('videoMode', 'first_frame'), has_images)
+    preview = config['modelId'] == PREVIEW
+    if preview and intent.get('videoMode', 'first_frame') != 'first_frame':
+        raise ProjectError('可灵 4.5 Preview 仅支持文生视频和首尾帧。', 422, code='kling_preview_mode')
     ratio = intent.get('aspectRatio') or 'adaptive'
-    if operation == 'frames' and ratio != 'adaptive':
+    if operation == 'frames' and not preview and ratio != 'adaptive':
         raise ProjectError('可灵首尾帧生成沿用图片画幅，请将比例设为自动。', 422, code='kling_aspect')
-    if ratio != 'adaptive' and ratio not in KLING_RATIOS:
+    if operation == 'frames':
+        ratio = 'adaptive'
+    if ratio != 'adaptive' and ratio not in (PREVIEW_RATIOS if preview else KLING_RATIOS):
         raise ProjectError('可灵不支持所选画幅比例。', 422, code='kling_aspect')
     seconds = intent.get('durationSeconds') or capabilities['defaultDuration']
     resolution = intent.get('resolution')

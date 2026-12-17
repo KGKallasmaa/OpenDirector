@@ -10,8 +10,8 @@ from .providers.moss_speech import is_moss_speech
 from .providers.minimax_speech import MINIMAX_SPEECH_MODELS, MINIMAX_SPEECH_TEXT_CHARACTERS, is_minimax_speech
 from .projects import ProjectError
 from .providers.higgsfield import AUDIO_BYTES, IMAGE_BYTES, VIDEO_BYTES, PROFILE, RATIOS, validate_model
-from .providers import opendev_magi, runninghub_models
-from .providers.kling_models import KLING_MODELS, KLING_RATIOS, kling_capabilities
+from .providers import higgsfield, opendev_magi, runninghub_models
+from .providers.kling_models import KLING_MODELS, KLING_RATIOS, PREVIEW, PREVIEW_RATIOS, kling_capabilities
 from .providers.bigmodel_image import is_bigmodel_image
 from .providers.zhipu_speech import ZHIPU_DEFAULT_VOICE, ZHIPU_SPEECH_CHARACTERS, is_zhipu_speech
 
@@ -31,6 +31,12 @@ def _adapter_rules(config):
     rules.update(maxVideos=0, videoBytes=DEFAULT_VIDEO_BYTES)
     if config.get('protocol') == 'higgsfield_open':
         validate_model(config)
+        if model == higgsfield.KLING:
+            rules.update(profile=higgsfield.KLING_PROFILE, maxImages=2, imageBytes=IMAGE_BYTES,
+                         requestBytes=2 * IMAGE_BYTES + 2 * 1024 * 1024, maxPromptCharacters=52000,
+                         frameRoles=['first_frame', 'last_frame'], aspectRatios=list(RATIOS),
+                         generateAudioOptions=[True])
+            return rules
         rules.update(profile=PROFILE, allowedKinds=['text', 'image', 'video', 'audio'],
                      maxImages=10, maxVideos=5, maxAudios=5, imageBytes=IMAGE_BYTES,
                      videoBytes=VIDEO_BYTES, audioBytes=AUDIO_BYTES,
@@ -125,6 +131,9 @@ def _adapter_rules(config):
                      referenceMediaMinSeconds=2, referenceMediaSeconds=45, maxPromptCharacters=25000,
                      videoModes=['first_frame', 'reference', 'edit', 'extend'], frameRoles=['first_frame', 'last_frame'],
                      audioReferenceStandalone=True, generateAudioOptions=[True, False], aspectRatios=list(happywan.RATIOS))
+        if config['modelId'] == 'happywan-prime':
+            rules['aspectRatiosByResolution'] = {'4K': list(happywan.PRIME_4K_RATIOS)}
+            rules['frameAspectRatiosByResolution'] = {'4K': list(happywan.FRAME_4K_RATIOS)}
         return rules
     if config.get('protocol') == 'runninghub':
         runninghub_models.validate_model(config)
@@ -140,6 +149,9 @@ def _adapter_rules(config):
                      imageBytes=30 * 1024 * 1024, requestBytes=64 * 1024 * 1024,
                      videoModes=['first_frame', 'reference'], frameRoles=list(KLING_MODELS[model]['frameRoles']),
                      aspectRatios=list(KLING_RATIOS))
+        if model == PREVIEW:
+            rules.update(maxImages=2, videoModes=['first_frame'], aspectRatios=list(PREVIEW_RATIOS),
+                         maxPromptCharacters=52000, generateAudioOptions=[True], requestBytes=82 * 1024 * 1024)
         return rules
     if kind == 'video' and config.get('protocol') == 'minimax_video_v2':
         rules.update(profile='minimax-h3-official', allowedKinds=['text', 'image', 'video', 'audio'],

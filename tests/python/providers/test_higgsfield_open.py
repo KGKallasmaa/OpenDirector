@@ -1,4 +1,4 @@
-"""MAGI-2 capabilities, exact requests and durable shared project jobs."""
+"""Higgsfield Open capabilities, exact requests and durable shared project jobs."""
 import asyncio
 import hashlib
 from io import BytesIO
@@ -16,7 +16,7 @@ from opendirector.application.creation.creation_generation import CreationGenera
 from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.generation import GenerationError
-from opendirector.domain.providers.higgsfield import BASE, MODEL, parameters
+from opendirector.domain.providers.higgsfield import BASE, KLING, MODEL, parameters
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.generation_results import GenerationResults
 from opendirector.infrastructure.model_configs import ModelConfigs
@@ -108,7 +108,7 @@ class Cloud:
             return httpx.Response(200, json=dict(upload_url=f'https://upload.example.test/{self.uploads}?signature=private',
                 public_url=f'https://cdn.example.test/input-{self.uploads}', upload_headers={'x-amz-tagging': 'source=fixture'}))
         if request.method == 'POST':
-            assert request.url.path.startswith('/sand/magi-2/')
+            assert request.url.path.startswith(('/sand/magi-2/', '/kling-video/v4.5-preview/'))
             return httpx.Response(202, json=accepted())
         assert str(request.url) == accepted()['status_url']
         return httpx.Response(200, json=complete())
@@ -142,7 +142,8 @@ async def test_catalog_does_not_claim_to_validate_credentials():
     def unexpected(request):
         pytest.fail('Higgsfield has no model-discovery endpoint in this integration')
     rows = await read_service_models(config(), httpx.MockTransport(unexpected))
-    assert [row['id'] for row in rows] == [MODEL]
+    assert [row['id'] for row in rows] == [MODEL, KLING]
+    assert rows[1]['videoCapabilities']['defaultDuration'] == 10
 
 
 @pytest.mark.parametrize('intent', [
@@ -378,19 +379,23 @@ def video_bytes(tmp_path_factory):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('source', ['ui', 'agent'])
-@pytest.mark.parametrize(('mode', 'roles'), [('first_frame', []), ('first_frame', ['first_frame', 'last_frame']), ('reference', ['reference'])])
-async def test_shared_commands_adopt_results_and_reopen_project(tmp_path, video_bytes, source, mode, roles):
+@pytest.mark.parametrize(('model_id', 'mode', 'roles'), [
+    (MODEL, 'first_frame', []), (MODEL, 'first_frame', ['first_frame', 'last_frame']),
+    (MODEL, 'reference', ['reference']), (KLING, 'first_frame', []),
+    (KLING, 'first_frame', ['first_frame']), (KLING, 'first_frame', ['first_frame', 'last_frame']),
+])
+async def test_shared_commands_adopt_results_and_reopen_project(tmp_path, video_bytes, source, model_id, mode, roles):
     project = new_project(tmp_path)
     projects, pid, session = project
     configs = ModelConfigs(tmp_path)
-    model = configs.save('video', BASE, MODEL, config()['apiKey'], protocol='higgsfield_open')
+    model = configs.save('video', BASE, model_id, config()['apiKey'], protocol='higgsfield_open')
     assets = CreationToolAssets(projects)
     media = Media()
     refs = [assets.import_file(str(pid), str(uuid4()), 'frame.png', media.asset(pid, media.add())[0], session) for _ in roles]
     spec_id, item_id = uuid4(), uuid4()
     receipt = send(projects, pid, 'canvas.createGeneration', session=session,
         spec=dict(id=spec_id, projectId=pid, kind='video', purpose='generation', modelConfigId=model['id'],
-                  prompt='Animate', parameters=dict(videoMode=mode, durationSeconds=4, resolution='1080P', generateAudio=False)),
+                  prompt='Animate', parameters=dict(videoMode=mode, durationSeconds=4, resolution='1080P', generateAudio=model_id == KLING)),
         item=dict(id=item_id, projectId=pid, kind='video', binding=dict(role='generation', objectRef=dict(id=spec_id))),
         references=[dict(id=uuid4(), projectId=pid, targetSpecId=spec_id, binding='pinned', role=role, order=index,
                         source=dict(assetId=asset['id'], revision=1, fingerprint=asset['fingerprint'], kind='image'))
@@ -424,13 +429,26 @@ async def test_shared_commands_adopt_results_and_reopen_project(tmp_path, video_
         if source == 'agent':
             assert job.agentRunId == turn and job.agentCallId == call_id
         assert job.adopted is True
-        assert job.execution.generateAudio is False
+        if model_id == KLING:
+            request, = [r for r in cloud.requests if r.url.path.startswith('/kling-video/')]
+            assert request.headers['Idempotency-Key'] == str(job.id)
+            assert request.url.path == f'/{KLING}/' + ('image-to-video' if roles else 'text-to-video')
+            body = dict(duration=4, draft=False, resolution='1080p', prompt='Animate')
+            if not roles:
+                body['aspect_ratio'] = '16:9'
+            else:
+                body['image_url'] = 'https://cdn.example.test/input-1'
+                if len(roles) == 2:
+                    body['end_image_url'] = 'https://cdn.example.test/input-2'
+            assert json.loads(request.content) == body
+        else:
+            assert job.execution.generateAudio is False
         assert current.results[-1].jobId == job.id
         assert current.assets[-1].metadata.durationSeconds == 4
         assert not GenerationResults(runner.directory(pid), str(job.id)).submission()
         reopened = type(projects)(type(projects.local)(tmp_path)).snapshot(pid)
         assert reopened.jobs == current.jobs and reopened.results == current.results
-        assert sum(r.url.path.startswith('/sand/magi-2/') for r in cloud.requests) == 1
+        assert sum(r.url.path.startswith(f'/{model_id}/') for r in cloud.requests) == 1
     finally:
         await runner.close()
 
@@ -549,3 +567,163 @@ async def test_cancel_distinguishes_request_from_remote_confirmation(tmp_path, c
             assert projects.snapshot(pid).jobs[-1].remoteCancellation == 'confirmed'
     finally:
         await runner.close()
+
+
+def test_preview_auto_filters_by_duration():
+    caps = dict(defaultResolution='480P', defaultDuration=4, outputs=[
+        dict(resolution='480P', durations=[4]), dict(resolution='1080P', durations=[4, 10])])
+    cfg = dict(config(), modelId=KLING, videoCapabilities=caps)
+    assert parameters(cfg, {'durationSeconds': 10}, 'first_frame', False)['resolution'] == '1080P'
+    assert parameters(cfg, {}, 'first_frame', False)['resolution'] == '480P'
+
+
+def test_preview_limits():
+    cfg = dict(config(), modelId=KLING)
+    for seconds in (3, 45):
+        assert parameters(cfg, {'durationSeconds': seconds}, 'first_frame', False)['duration'] == seconds
+    for intent in ({'durationSeconds': 2}, {'durationSeconds': 46}, {'durationSeconds': 3.5},
+                   {'resolution': '720P'}, {'generateAudio': False}, {'aspectRatio': '2:1'}):
+        with pytest.raises(ProjectError):
+            parameters(cfg, intent, 'first_frame', False)
+    with pytest.raises(ProjectError):
+        parameters(cfg, {}, 'reference', True)
+    adapter = HiggsfieldOpenGeneration(Media())
+    value = task(prompt='x' * 52000)
+    assert adapter.prepare_inputs(value['projectId'], value, cfg)['prompt'] == value['prompt']
+    value['prompt'] += 'x'
+    with pytest.raises(ProjectError) as error:
+        adapter.prepare_inputs(value['projectId'], value, cfg)
+    assert error.value.code == 'higgsfield_kling_prompt'
+
+
+@pytest.mark.parametrize('kinds', [('audio',), ('video',), ('image',) * 3])
+def test_preview_rejects_unsupported_media_before_upload(kinds):
+    media = Media()
+    value = task(referenceIds=[media.add(kind) for kind in kinds])
+    with pytest.raises(ProjectError) as error:
+        HiggsfieldOpenGeneration(media).prepare_inputs(value['projectId'], value, dict(config(), modelId=KLING))
+    assert error.value.code in {'higgsfield_kling_mode', 'higgsfield_frames'}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('outcome', ['success', 'expired', 'timeout'])
+async def test_preview_finalize_agent_historical_inputs_account_and_duplicate_guard(tmp_path, video_bytes, outcome):
+    expired = outcome == 'expired'
+    project = new_project(tmp_path)
+    projects, pid, session = project
+    configs = ModelConfigs(tmp_path)
+    model = configs.save('video', BASE, KLING, config()['apiKey'], protocol='higgsfield_open')
+    draft_id, final_id = str(uuid4()), str(uuid4())
+    calls = []
+
+    def cloud(request):
+        if request.headers['host'] == 'cdn.example.test':
+            assert 'authorization' not in request.headers
+            return httpx.Response(200, content=video_bytes)
+        if request.method == 'GET':
+            return httpx.Response(200, json={**complete(), 'request_id': request.url.path.split('/')[-1]})
+        calls.append((request.url.path, json.loads(request.content), request.headers['Idempotency-Key']))
+        if outcome == 'timeout' and len(calls) == 2:
+            raise httpx.ReadTimeout('response lost', request=request)
+        if expired and len(calls) == 2:
+            return httpx.Response(422, json={'error': {'code': 'draft_expired'}})
+        remote = draft_id if len(calls) == 1 else final_id
+        return httpx.Response(202, json=dict(request_id=remote, status='queued',
+            status_url=BASE + '/status/' + remote, cancel_url=BASE + '/cancel/' + remote))
+
+    def submit(snapshot):
+        spec, item = snapshot.generationSpecs[-1], snapshot.canvasItems[-1]
+        return parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+            expectedVersions=[ver('generation_spec', spec), ver('canvas_item', item)],
+            payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=item.id,
+                         sourceDraftJobId=snapshot.jobs[0].id, adoptionPolicy='candidate_only')))
+
+    runner = CreationGeneration(projects, configs)
+    runner.provider = GenerationProviders(runner.store, httpx.MockTransport(cloud), poll_interval=0)
+    try:
+        request = generation_command(project, model, prompt='original', parameters=dict(resolution='480P', durationSeconds=4))
+        assert (await runner.execute(request, session=session)).status == 'accepted'
+        await settled(runner)
+        saved = projects.snapshot(pid)
+        draft, spec = saved.jobs[0], saved.generationSpecs[-1]
+        assert draft.status == 'succeeded' and draft.externalTaskId == draft_id, draft.errorDetails
+        assert calls == [(f'/{KLING}/text-to-video', dict(prompt='original', duration=4, resolution='480p',
+                                                       aspect_ratio='16:9', draft=True), str(draft.id))]
+        assert send(projects, pid, 'generationSpec.update', session=session, versions=[ver('generation_spec', spec)],
+                    spec=spec.model_copy(update={'prompt': 'changed'})).status == 'applied'
+        saved = projects.snapshot(pid)
+        configs.save('video', BASE, KLING, 'different:secret', model['id'], protocol='higgsfield_open')
+        assert runner.prepare(submit(saved), session=session).issues[0].code == 'higgsfield_draft_account'
+        configs.save('video', BASE, KLING, 'synthetic-id:rotated', model['id'], protocol='higgsfield_open')
+        tools, turn = AgentTools(projects, runner, configs), uuid4()
+        args = submit(saved).model_dump(mode='json', include={'type', 'payload', 'expectedVersions'})
+        receipt = await tools.execute(pid, turn, session, 'finalize', 'execute_command', args, [], None)
+        assert receipt['status'] == 'accepted', receipt
+        if not expired:
+            assert runner.prepare(submit(saved), session=session).issues[0].code == 'draft_final_exists'
+        assert await tools.execute(pid, turn, session, 'finalize', 'execute_command', args, [], None) == receipt
+        await settled(runner)
+        reopened = type(projects)(type(projects.local)(tmp_path)).snapshot(pid)
+        final = reopened.jobs[-1]
+        if outcome == 'timeout':
+            assert final.status == 'interrupted' and final.errorDetails.category == 'submission_unknown'
+            assert final.resumeAllowed and final.recovery == 'submit' and not final.externalTaskId
+            assert runner.prepare(submit(reopened), session=session).issues[0].code == 'draft_final_exists'
+            assert len(calls) == 2
+            await runner.close()
+            runner = CreationGeneration(projects, configs)
+            runner.provider = GenerationProviders(runner.store, httpx.MockTransport(cloud), poll_interval=0)
+            await runner.start()
+            await settled(runner)
+            assert len(calls) == 2 and projects.snapshot(pid).jobs[-1] == final
+            recover = parse_command(dict(commandId=uuid4(), projectId=pid, type='job.recover',
+                expectedVersions=[ver('job', final)], payload=dict(jobId=final.id)))
+            await runner.execute(recover, session=session)
+            await settled(runner)
+            reopened = projects.snapshot(pid)
+            assert len(reopened.jobs) == 2 and reopened.jobs[-1].id == final.id
+            assert len(calls) == 3 and calls[1] == calls[2]
+            final = reopened.jobs[-1]
+        if expired:
+            assert final.status == 'failed' and final.errorDetails.providerCode == 'draft_expired'
+            assert runner.prepare(submit(reopened), session=session).issues[0].code == 'draft_expired'
+            assert len(calls) == 2 and len(reopened.results) == 1
+            return
+        assert final.status == 'succeeded' and final.externalTaskId == final_id
+        assert final.inputSnapshot.sourceDraftJobId == draft.id and final.inputSnapshot.spec.prompt == 'original'
+        assert final.execution.resolution == '1080P' and not final.adopted
+        assert reopened.generationSpecs[-1].currentResultId == spec.currentResultId
+        assert calls[1:] == [(f'/{KLING}/finalize-draft', {'draft_id': draft_id}, str(final.id))] * (2 if outcome == 'timeout' else 1)
+        assert runner.prepare(submit(reopened), session=session).issues[0].code == 'draft_final_exists'
+        assert 'synthetic-id' not in reopened.model_dump_json()
+    finally:
+        await runner.close()
+
+
+@pytest.mark.anyio
+async def test_finalize_unknown_submission_replays_only_the_original_draft(tmp_path):
+    calls = []
+    source = str(uuid4())
+    def handle(request):
+        if request.method == 'POST':
+            calls.append((request.url.path, request.content, request.headers['Idempotency-Key']))
+            if len(calls) == 1:
+                raise httpx.ReadTimeout('lost response', request=request)
+            return httpx.Response(202, json=accepted())
+        if request.headers['host'] == 'cdn.example.test':
+            return httpx.Response(200, content=b'video')
+        return httpx.Response(200, json=complete())
+
+    cfg = dict(config(), modelId=KLING)
+    value = task(parameters=dict(operation='finalize-draft', resolution='1080P', sourceTaskId=source))
+    adapter = HiggsfieldOpenGeneration(None, httpx.MockTransport(handle), poll_interval=0)
+    cache = GenerationResults(tmp_path, value['id'])
+    with pytest.raises(GenerationError):
+        await adapter.generate(cfg, value, ignore_submitted, recovery_cache=cache)
+    value['parameters']['sourceTaskId'] = str(uuid4())
+    with pytest.raises(GenerationError):
+        await adapter.generate(cfg, value, ignore_submitted, recovery_cache=cache)
+    value['parameters']['sourceTaskId'] = source
+    await adapter.generate(cfg, value, ignore_submitted, recovery_cache=cache)
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert json.loads(calls[0][1]) == {'draft_id': source}

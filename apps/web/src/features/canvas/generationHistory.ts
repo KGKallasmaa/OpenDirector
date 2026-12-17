@@ -45,6 +45,8 @@ export interface GenerationJob {
     protocol?: string | null;
     externalTaskId?: string | null;
     draftExpiresAt?: number;
+    unknownFinalJobId?: string;
+    draftState?: "available" | "unknown" | "pending" | "completed" | "recover" | "expired";
     sourceDraftJobId?: string;
     recovery?: string | null;
     resumeAllowed?: boolean;

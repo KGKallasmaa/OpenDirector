@@ -10,7 +10,7 @@ import {
 import { editContent, type Caret } from "./chatReferenceDOM.ts";
 import { referenceByteLimit } from "../../contracts/ruleFacts.generated.ts";
 import {
-  CHAT_DOCUMENT_MAX_BYTES,
+  chatDocumentMaxBytes,
   chatDocumentFormat,
   chatDocumentSizeError,
 } from "../library/chatDocuments.ts";
@@ -33,7 +33,7 @@ export const CHAT_REFERENCE_RULES: ReferenceRules = {
 };
 export function referenceSizeLimit(asset: ReferenceAsset, imageBytes: number) {
   if (assetKind(asset) === "file" && chatDocumentFormat(asset.name))
-    return CHAT_DOCUMENT_MAX_BYTES;
+    return chatDocumentMaxBytes(asset.name);
   return referenceByteLimit({ kind: assetKind(asset), imageBytes });
 }
 

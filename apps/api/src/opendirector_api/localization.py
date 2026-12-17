@@ -21,6 +21,7 @@ from opendirector.domain.creation.assets import ASSET_DOWNLOAD_ENGLISH
 from opendirector.domain.providers.local_models import ERRORS as LOCAL_MODEL_ERRORS
 
 ENGLISH_BY_CODE = {
+    "context_budget_exceeded": "This turn's context is over the request budget. Shorten the current message or remove some attachments or references; alternatively, start a new conversation or clear archived conversations, then retry.",
     "canvas_position_space_required": "Specify canvas or parent positionSpace when creating an item inside a group.",
     "h3_timeline_guides_single_model": "Configure native timeline guides for one FastH3 model at a time.",
     "h3_timeline_guides_mixed": "Use either generated-video guides or standalone keyframes for this segment.",
@@ -77,7 +78,7 @@ ENGLISH_BY_CODE = {
     'agent_cli_output_invalid': 'The Agent CLI produced no usable output. Check its sign-in and configuration; this turn\'s trace keeps its output.',
     'h3_duration': 'Choose an H3 video duration from 4 to 15 seconds.',
     'fasth3_duration': 'Choose a duration from 4 to 30 seconds that the FastH3 model supports.',
-    'higgsfield_model': 'Choose MAGI-2 with the official Higgsfield Open API address.',
+    'higgsfield_model': 'Choose a supported video model with the official Higgsfield Open API address.',
     'higgsfield_key': 'Enter your Higgsfield Open KEY_ID:KEY_SECRET.',
     'higgsfield_output': 'MAGI-2 supports 1080p and whole-second durations from 4 to 30 seconds.',
     'higgsfield_parameters': 'Choose an aspect ratio and audio option supported by MAGI-2.',
@@ -90,6 +91,10 @@ ENGLISH_BY_CODE = {
     'higgsfield_reference_changed': 'A reference asset changed. Review the inputs before submitting again.',
     'higgsfield_frames': 'Each frame slot accepts one image. A last frame requires a first frame.',
     'higgsfield_references': 'Reference mode requires at least one image, video, or audio clip. Check the reference roles.',
+    'higgsfield_kling_output': 'Kling 4.5 Preview supports 480p drafts, 1080p finals and whole seconds from 3 to 45.',
+    'higgsfield_kling_mode': 'Kling 4.5 Preview supports text or first/last frames only.',
+    'higgsfield_kling_parameters': 'Choose a supported aspect ratio. Kling 4.5 Preview has no audio switch.',
+    'higgsfield_kling_prompt': 'Kling 4.5 Preview allows up to 52,000 characters. Text-to-video requires a prompt.',
     'higgsfield_prompt': 'MAGI-2 prompts allow up to 15,000 characters. Text-to-video requires a prompt.',
     'nextlabs_token': 'The NextLabs upload token is invalid.',
     'opendev_magi_model': 'Choose OpenDev MAGI-2 with the official API address.',
@@ -110,6 +115,7 @@ ENGLISH_BY_CODE = {
     'prompt_optimization_too_large': 'The references are too large for prompt optimization. Reduce their size or number and try again.',
     'prompt_optimization_result': 'The model did not return a usable prompt. Your original text was kept.',
     'prompt_optimization_provider': 'The text model could not optimize the prompt. Check its settings and try again. Your original text was kept.',
+    'prompt_optimization_timeout': 'Prompt optimization timed out. Your original prompt was kept. Try again later.',
     'image_quality_unsupported': 'This model does not support the selected image quality. Choose Auto or select another model.',
     'audio_music_unsupported': 'Seed Audio creates narration and dialogue only. Use a music model for instrumental music.',
     'reference_image_too_small': 'A reference image is smaller than the service minimum. Use a larger image.',
@@ -162,9 +168,16 @@ ENGLISH_BY_CODE = {
     'runninghub_output': 'Choose 480P or 1080P and an integer duration from 3 to 45 seconds.',
     'runninghub_frames': 'Use one first frame, one last frame, or both.',
     'runninghub_cancel': 'RunningHub remote cancellation is unavailable. The task may continue and incur charges.',
-    'runninghub_draft': 'Select a successful 480P RunningHub draft from this node.',
+    'runninghub_draft': 'Select a successful 480p Kling 4.5 Preview draft from this node.',
+    'draft_expired': 'The provider reports this draft has expired. The saved video remains available.',
+    'submission_unknown': 'Finalization acceptance is unknown. Check with the provider and confirm before another paid submission.',
+    'draft_final_exists': 'This draft already has a finalization job. Check generation history or recover the existing job.',
+    'higgsfield_draft_account': 'Restore the original Higgsfield Open connection and API Key ID for this draft.',
     'runninghub_expired': 'Draft conversion is available for 14 days after successful generation.',
     'runninghub_account': 'Restore the original RunningHub connection and API key for this draft.',
+    'kling_preview_mode': 'Kling 4.5 Preview supports text or first/last frames only.',
+    'kling_preview_prompt': 'Enter a Kling 4.5 prompt. English allows 52,000 characters and other text 22,000. Mixed text shares the limits proportionally.',
+    'kling_draft_account': 'Restore the original Kling Open Platform connection and API key for this draft.',
     'kling_model': 'This Kling protocol does not support the selected model.',
     'kling_mode': 'Kling currently supports first/last frames and image-reference generation.',
     'kling_image': 'Kling requires valid PNG or JPEG images up to 30 MB, at least 300 pixels on each edge, with an aspect ratio of 0.4–2.5. Video and audio references are not supported here.',
@@ -172,7 +185,7 @@ ENGLISH_BY_CODE = {
     'kling_prompt': 'Enter a Kling prompt. English allows 26,000 characters and other text 11,000 characters; mixed text shares these limits proportionally.',
     'kling_aspect': 'Kling keyframe generation follows the image framing. Choose Auto for frames, or a supported ratio for text and image references.',
     'kling_output': 'Choose an output resolution and integer duration supported by the selected Kling model.',
-    'happywan_connection': 'Enter a valid Model Studio workspace ID and use an API key from the same region.',
+    'happywan_connection': 'Enter a valid Model Studio Base URL and use an API key from the same workspace.',
     'happywan_model': 'Choose HappyWan Standard or HappyWan Prime.',
     'happywan_options': 'The selected duration, aspect ratio or output options are unavailable for this model and mode.',
     'happywan_source': 'Video editing and extension require a single source video.',
@@ -461,6 +474,9 @@ def localized_error_for_language(
     code: str = "operation_rejected",
     required_capability: Capability | None = None,
 ) -> str:
+    if code == 'agent_dependency_unavailable' and 'git' in chinese.lower():
+        return (chinese if not wants_english_language(language) else
+                'Bundled Agent requires Git. Install Git and ensure git is on PATH, then restart the service.')
     specific = (timeline_error_message(code, language) or url_import_message(code, language, chinese)
                 or contract_message(code, language, chinese))
     if specific is not None:

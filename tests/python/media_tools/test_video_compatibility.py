@@ -153,6 +153,41 @@ def test_mkv_import_probes_codecs_and_converts_to_new_node_version(project_env, 
 
 
 @pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='requires local FFmpeg')
+def test_transcode_and_probe_use_the_same_protocol_whitelist(project_env, tmp_path, monkeypatch):
+    from opendirector.application.media_tools import creation_video_compatibility
+    from opendirector.application.media_tools.creation_video_compatibility import CreationVideoCompatibility
+
+    projects, project_id, session = project_env
+    source = tmp_path / 'whitelist.mkv'
+    subprocess.run([
+        'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=size=64x48:rate=24',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-shortest',
+        '-c:v', 'libx264', '-c:a', 'ac3', str(source),
+    ], check=True)
+    asset, item_id = _import_video_node(projects, project_id, session, source)
+    commands = []
+    run = subprocess.run
+    def capture(command, *args, **kwargs):
+        commands.append(list(command))
+        return run(command, *args, **kwargs)
+    monkeypatch.setattr(creation_video_compatibility.subprocess, 'run', capture)
+    asset_id, adopted = CreationVideoCompatibility(projects)._convert_and_adopt(
+        uuid4(), project_id, item_id, asset.id)
+    assert adopted is True and asset_id != asset.id
+    def source_command(program):
+        return next(command for command in commands
+                    if command[0] == program
+                    and any(str(part).endswith('.mkv') for part in command))
+    for program in ('ffprobe', 'ffmpeg'):
+        command = source_command(program)
+        index = command.index('-protocol_whitelist')
+        assert command[index:index + 2] == ['-protocol_whitelist', 'file,pipe']
+        source_input = command.index('-i') if program == 'ffmpeg' else next(
+            position for position, part in enumerate(command) if str(part).endswith('.mkv'))
+        assert index < source_input
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='requires local FFmpeg')
 def test_locked_video_node_rejects_conversion_and_localizes_error(project_env, tmp_path):
     projects, project_id, session = project_env
     source = tmp_path / 'locked.mkv'

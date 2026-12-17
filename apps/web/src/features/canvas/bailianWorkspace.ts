@@ -7,21 +7,24 @@ export const BAILIAN_REGIONS = [
   "cn-hongkong",
 ] as const;
 
-type BailianRegion = (typeof BAILIAN_REGIONS)[number];
+export type BailianRegion = (typeof BAILIAN_REGIONS)[number];
 
-export const BAILIAN_WORKSPACE_ID_PATTERN = "(?:llm|ws)-[a-z0-9]{1,59}";
-const workspaceIdPattern = new RegExp(`^${BAILIAN_WORKSPACE_ID_PATTERN}$`);
-const workspaceUrlPattern = /^https:\/\/([a-z0-9-]+)\.([a-z0-9-]+)\.maas\.aliyuncs\.com(?::443)?(?:\/api\/v1)?\/?$/;
+const workspaceOrigin = /^https:\/\/((?:llm|ws)-[a-z0-9]{1,59})\.([a-z0-9-]+)\.maas\.aliyuncs\.com(?::443)?$/i;
+const basePath = /^(?:\/compatible-mode\/v1|\/apps\/anthropic|\/api\/v1)?\/?$/;
 
-export function bailianWorkspace(url: string): { id: string; region: BailianRegion } {
-  const [, workspaceId = "", regionCode] = workspaceUrlPattern.exec(url) ?? [];
-  const region = BAILIAN_REGIONS.find((option) => option === regionCode) ?? BAILIAN_REGIONS[0];
-  return { id: workspaceIdPattern.test(workspaceId) ? workspaceId : "", region };
-}
-
-export function bailianWorkspaceUrl({ id, region }: ReturnType<typeof bailianWorkspace>): string {
-  const workspaceId = id.trim();
-  return workspaceIdPattern.test(workspaceId)
-    ? `https://${workspaceId}.${region}.maas.aliyuncs.com/api/v1`
-    : "";
+export function bailianWorkspace(input: string): {
+  id: string;
+  region: BailianRegion;
+  url: string;
+} | null {
+  const raw = input.trim();
+  const pathStart = raw.indexOf("/", "https://".length);
+  const origin = pathStart < 0 ? raw : raw.slice(0, pathStart);
+  if (pathStart >= 0 && !basePath.test(raw.slice(pathStart))) return null;
+  const match = workspaceOrigin.exec(origin);
+  if (!match) return null;
+  const id = match[1].toLowerCase();
+  const region = BAILIAN_REGIONS.find((item) => item === match[2].toLowerCase());
+  if (!region) return null;
+  return { id, region, url: `https://${id}.${region}.maas.aliyuncs.com/api/v1` };
 }

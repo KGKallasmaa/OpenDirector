@@ -93,6 +93,13 @@
       "note": "Real HEIC/HEIF import, orientation, reload, bilingual errors and original export; fixture generation. Imports /src through Vite."
     },
     {
+      "file": "providers/happywan.mjs",
+      "lanes": [
+        "extendedFixture"
+      ],
+      "note": "Bilingual HappyWan Prime setup, 4K HDR, HTTP doubles, FFmpeg playback and adoption after reload."
+    },
+    {
       "file": "providers/runninghub.mjs",
       "lanes": [
         "extendedFixture"

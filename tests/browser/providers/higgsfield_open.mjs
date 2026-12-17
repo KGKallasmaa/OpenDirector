@@ -56,6 +56,7 @@ const copy = {
 try {
   for (const locale of ["en-US", "zh-CN"]) {
     const text = copy[locale];
+    const en = locale === "en-US";
     for (const model of await call("/api/model-configs")) {
       if (model.protocol === "higgsfield_open") await call(`/api/model-configs/${model.id}`, undefined, "DELETE");
     }
@@ -90,20 +91,39 @@ try {
     await page.screenshot({ path: join(output, `provider-${locale}.png`), fullPage: true });
     await page.getByText(text.summary, { exact: true }).scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(output, `capabilities-${locale}.png`), fullPage: true });
+    const preview = page.getByRole("checkbox", { name: "kling-video/v4.5-preview", exact: true });
+    await preview.check();
+    const toggle = preview.locator("xpath=../..").locator(".cw-model-row-toggle");
+    if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+    await page.getByText(locale === "zh-CN" ? "Kling 4.5 Preview · 文生视频或首尾帧" : "Kling 4.5 Preview · Text or first/last frames", { exact: true }).waitFor();
+    await page.screenshot({ path: join(output, `preview-${locale}.png`), fullPage: true });
     await page.getByRole("button", { name: text.save, exact: true }).click();
     await page.getByRole("button", { name: text.add, exact: true }).waitFor();
     await page.getByRole("button", { name: text.close, exact: true }).click();
-    const model = (await call("/api/model-configs")).find((item) => item.protocol === "higgsfield_open");
+    const models = await call("/api/model-configs");
+    const model = models.find((item) => item.modelId === "sand/magi-2");
+    const kling = models.find((item) => item.modelId === "kling-video/v4.5-preview");
+    assert.equal(kling.inputRules.videoCapabilities.defaultDuration, 10);
     assert.equal(model.modelId, "sand/magi-2");
     assert.equal(model.inputRules.videoCapabilities.defaultDuration, 5);
 
+    const custom = await call(`/api/model-configs/${kling.id}`, {
+      kind: "video", protocol: kling.protocol, modelId: kling.modelId, url: kling.url,
+      videoCapabilities: { ...kling.inputRules.videoCapabilities, defaultResolution: "480P" },
+    }, "PATCH");
+    assert.equal(custom.inputRules.videoCapabilities.defaultResolution, "480P");
+
     for (const scenario of [
+      { name: "preview-text", mode: "first_frame", files: [], roles: [], prompt: "A blue sphere moves slowly" },
+      { name: "preview-frames", mode: "first_frame", files: ["image.png", "image.png"], roles: ["first_frame", "last_frame"], prompt: "" },
       { name: "text", mode: "reference", files: [], roles: [], prompt: "A blue sphere moves slowly" },
       { name: "frames", mode: "first_frame", files: ["image.png", "image.png"], roles: ["first_frame", "last_frame"], prompt: "" },
       { name: "mixed", mode: "reference", files: ["image.png", "video.mp4", "audio.wav"], roles: ["reference", "reference", "reference"], prompt: "" },
       { name: "unsupported", mode: "reference", files: ["unsupported.mp3"], roles: ["reference"], prompt: "Animate" },
     ]) {
-      const projectId = await newProject(`MAGI-2 ${scenario.name} ${locale}`);
+      const isPreview = scenario.name.startsWith("preview-");
+      const selected = isPreview ? kling : model;
+      const projectId = await newProject(`Higgsfield ${scenario.name} ${locale}`);
       const snapshot = () => call(`/api/creation/projects/${projectId}`);
       await page.goto(`${base}/ai-tool/ai-canvas/${projectId}?creation=unified`);
       await page.getByText(text.saved, { exact: true }).waitFor();
@@ -124,7 +144,7 @@ try {
         const receipt = await client.command("canvas.createGeneration", {
           spec: {
             id: specId, projectId, kind: "video", purpose: "generation", modelConfigId: modelId,
-            prompt: scenario.prompt, parameters: { videoMode: scenario.mode, resolution: "1080P", durationSeconds: 4, aspectRatio: scenario.name === "frames" ? "9:16" : "16:9", generateAudio: true },
+            prompt: scenario.prompt, parameters: { videoMode: scenario.mode, resolution: scenario.name === "preview-frames" ? "auto" : "1080P", durationSeconds: 4, aspectRatio: scenario.name.endsWith("frames") ? "9:16" : "16:9", generateAudio: true },
           },
           item: { id: itemId, projectId, kind: "video", position: { x: 450, y: 80 }, binding: { role: "generation", objectRef: { id: specId } } },
           references: scenario.roles.map((role, index) => ({ id: crypto.randomUUID(), projectId, targetSpecId: specId,
@@ -133,16 +153,26 @@ try {
         assertReceipt(receipt);
         function assertReceipt(value) { if (value.status !== "applied") throw Error(JSON.stringify(value)); }
         return { specId, itemId };
-      }, { projectId, modelId: model.id, sources, scenario });
+      }, { projectId, modelId: selected.id, sources, scenario });
       await page.reload();
       await page.locator(`.react-flow__node[data-id="${created.itemId}"]`).click();
       await page.getByRole("button", { name: text.settingsButton, exact: true }).click();
-      await page.getByLabel(text.audio, { exact: true }).uncheck();
-      await until(snapshot, (value) => value.generationSpecs.find((spec) => spec.id === created.specId)?.parameters.generateAudio === false, "audio disabled");
-      if (scenario.name === "frames")
+      const draft = scenario.name === "preview-frames";
+      if (isPreview) {
+        assert.equal(await page.getByLabel(text.audio, { exact: true }).count(), 0);
+      } else {
+        await page.getByLabel(text.audio, { exact: true }).uncheck();
+        await until(snapshot, (value) => value.generationSpecs.find((spec) => spec.id === created.specId)?.parameters.generateAudio === false, "audio disabled");
+      }
+      if (scenario.name.endsWith("frames"))
         await page.screenshot({ path: join(output, `parameters-${locale}.png`), fullPage: true });
       await page.getByRole("button", { name: text.settingsClose, exact: true }).click();
-      await page.getByRole("button", { name: text.generate, exact: true }).click();
+      if (isPreview) {
+        const note = page.locator(".cw-composer-provider-note");
+        await page.screenshot({ path: join(output, `${scenario.name}-estimate-${locale}.png`) });
+        assert.match(await note.innerText(), draft ? /\$0\.20/ : /\$0\.79/);
+      }
+      await page.getByRole("button", { name: draft ? (en ? "Generate draft" : "生成样片") : text.generate, exact: true }).click();
       if (scenario.name === "unsupported") {
         await page.getByText(text.error, { exact: false }).first().waitFor();
         assert.equal((await snapshot()).jobs.length, 0);
@@ -153,24 +183,69 @@ try {
       const result = await until(snapshot, (value) => value.jobs.some((job) => job.status === "succeeded"), scenario.name);
       const job = result.jobs[0];
       assert.equal(job.adopted, true);
-      assert.equal(job.execution.generateAudio, false);
-      const expected = scenario.name === "text" ? "text-to-video" : scenario.name === "frames" ? "image-to-video" : "reference-to-video";
+      if (!isPreview) assert.equal(job.execution.generateAudio, false);
+      const expected = scenario.name.endsWith("text") ? "text-to-video" : scenario.name.endsWith("frames") ? "image-to-video" : "reference-to-video";
       const sent = (await call("/api/magi2-test-health")).calls.find((request) => request.key === job.id);
-      assert.equal(sent.path, `/sand/magi-2/${expected}`);
-      assert.equal(sent.payload.generate_audio, false);
-      assert.equal(sent.payload.aspect_ratio, scenario.name === "frames" ? "9:16" : "16:9");
-      assert.equal("prompt" in sent.payload, scenario.name === "text");
+      assert.equal(sent.path, `/${selected.modelId}/${expected}`);
+      assert.equal(sent.payload.generate_audio, isPreview ? undefined : false);
+      if (isPreview) assert.equal(sent.payload.draft, draft);
+      assert.equal(sent.payload.aspect_ratio, scenario.name.endsWith("frames") ? (isPreview ? undefined : "9:16") : "16:9");
+      assert.equal("prompt" in sent.payload, scenario.name.endsWith("text"));
       if (scenario.name === "mixed") {
         for (const kind of ["image", "video", "audio"]) assert.equal(sent.payload[`${kind}_urls`].length, 1);
       }
       await page.reload();
       await page.getByText(text.saved, { exact: true }).waitFor();
-      await page.locator(`.react-flow__node[data-id="${created.itemId}"]`).click();
+      const resultNode = page.locator(`.react-flow__node[data-id="${created.itemId}"]`);
+      await resultNode.scrollIntoViewIfNeeded();
+      await resultNode.locator(".cw-video-frame").hover();
       await page.waitForFunction((id) => [...document.querySelectorAll(`.react-flow__node[data-id="${id}"] video`)]
         .some((video) => video.readyState >= 2), created.itemId);
+      if (draft) {
+        await resultNode.locator(".cw-node-type").click();
+        await page.mouse.move(12, 12);
+        await page.locator(".cw-composer .cw-kling-draft").waitFor();
+      }
       await page.screenshot({ path: join(output, `${scenario.name}-${locale}.png`), fullPage: true });
       assert.deepEqual((await snapshot()).jobs, result.jobs);
       assert.equal((await call("/api/magi2-test-health")).calls.filter((request) => request.key === job.id).length, 1);
+      if (draft) {
+        assert.equal(job.inputSnapshot.spec.parameters.resolution, "auto");
+        assert.equal(sent.payload.resolution, "480p");
+        assert.equal(result.assets.find((asset) => asset.id === job.asset.assetId).metadata.height, 480);
+        const finalize = en ? "Generate 1080p final" : "生成 1080p 正片";
+        await page.locator(".cw-composer").getByRole("button", { name: finalize, exact: true }).click();
+        const interrupted = await until(snapshot, (value) => value.jobs[1]?.resumeAllowed, "lost acknowledgement");
+        const attempt = interrupted.jobs[1];
+        assert.equal(attempt.errorDetails.category, "submission_unknown");
+        assert.equal(attempt.recovery, "submit");
+        await page.reload();
+        await page.getByRole("button", { name: en ? "Generation history" : "生成历史", exact: true }).click();
+        const recover = page.getByRole("button", { name: en ? "Check the original task again" : "继续查询原任务", exact: true });
+        await recover.waitFor();
+        assert.equal(await page.getByRole("button", { name: finalize, exact: true }).count(), 0);
+        await page.screenshot({ path: join(output, `recover-${locale}.png`), fullPage: true });
+        await recover.click();
+        const finished = await until(snapshot, (value) => value.jobs.filter((item) => item.status === "succeeded").length === 2, "final");
+        const final = finished.jobs.find((item) => item.id !== job.id);
+        assert.equal(final.inputSnapshot.sourceDraftJobId, job.id);
+        assert.equal(final.adopted, false);
+        assert.equal(finished.assets.find((asset) => asset.id === final.asset.assetId).metadata.height, 1080);
+        assert.equal(finished.jobs.length, 2);
+        assert.equal(final.id, attempt.id);
+        const posts = (await call("/api/magi2-test-health")).calls.filter((request) => request.key === final.id);
+        assert.equal(posts.length, 2);
+        const [post, replay] = posts;
+        assert.deepEqual(replay, post);
+        assert.equal(post.path, "/kling-video/v4.5-preview/finalize-draft");
+        assert.deepEqual(post.payload, { draft_id: job.externalTaskId });
+        await page.reload();
+        await page.getByRole("button", { name: en ? "Generation history" : "生成历史", exact: true }).click();
+        await page.getByText(en ? "480p draft · Final generated" : "480p 样片 · 已生成正片", { exact: true }).first().waitFor();
+        assert.equal(await page.getByRole("button", { name: finalize, exact: true }).count(), 0);
+        await page.screenshot({ path: join(output, `preview-final-${locale}.png`), fullPage: true });
+        evidence.push({ locale, scenario: "final", projectId, jobId: final.id, assetId: final.asset.assetId, path: post.path });
+      }
       evidence.push({ locale, scenario: scenario.name, projectId, jobId: job.id, assetId: job.asset.assetId, path: sent.path });
     }
     assert.deepEqual(errors, []);

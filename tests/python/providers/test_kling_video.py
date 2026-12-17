@@ -5,12 +5,14 @@ from io import BytesIO
 import json
 import socket
 import subprocess
+import time
 from uuid import uuid4
 
 import httpx
 from PIL import Image
 import pytest
 
+from opendirector.agent.tools import AgentTools
 from opendirector.application.creation.creation_generation import CreationGeneration
 from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
 from opendirector.domain.creation.commands import parse_command
@@ -102,7 +104,7 @@ async def test_catalog_is_a_supported_model_list_not_an_authentication_probe():
     def unexpected(request):
         pytest.fail('native model catalog must not query a guessed /models API')
     models = await read_service_models(config(), httpx.MockTransport(unexpected))
-    assert [item['id'] for item in models] == ['kling-4.0', 'kling-4.0-flash']
+    assert [item['id'] for item in models] == ['kling-4.0', 'kling-4.0-flash', 'kling-4.5-preview']
 
 
 def test_flash_native_capabilities_and_saved_limits(tmp_path):
@@ -422,12 +424,13 @@ async def test_shared_job_acceptance_snapshots_all_modes_and_adopts_real_media(i
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('failure_stage', ['submit', 'poll', 'download'])
+@pytest.mark.parametrize('failure_stage', ['submit', 'poll', 'download', 'draft_download'])
 async def test_restart_recovers_original_task_or_requires_review_without_reposting(tmp_path, video_bytes, failure_stage):
     project = new_project(tmp_path)
     projects, pid, session = project
     configs = ModelConfigs(tmp_path)
-    model = configs.save('video', config()['url'], 'kling-4.0', config()['apiKey'], protocol='kling_video')
+    draft = failure_stage == 'draft_download'
+    model = configs.save('video', config()['url'], 'kling-4.5-preview' if draft else 'kling-4.0', config()['apiKey'], protocol='kling_video')
     calls, healthy = [], False
     def handle(request):
         calls.append(request)
@@ -437,23 +440,25 @@ async def test_restart_recovers_original_task_or_requires_review_without_reposti
             return httpx.Response(200, json={'code': 0, 'data': {'id': 'original-task', 'status': 'submitted'}})
         if request.headers['host'] == 'cdn.example.test':
             assert 'authorization' not in request.headers
-            if failure_stage == 'download' and not healthy:
+            if failure_stage in {'download', 'draft_download'} and not healthy:
                 raise httpx.ReadTimeout('download interrupted', request=request)
             return httpx.Response(200, content=video_bytes)
         assert request.url.params['task_ids'] == 'original-task'
         if failure_stage == 'poll' and not healthy:
             return httpx.Response(503, json={'code': 5001})
         return httpx.Response(200, json={'code': 0, 'data': [{'id': 'original-task', 'status': 'succeeded',
-            'outputs': [{'type': 'video', 'url': 'https://cdn.example.test/video.mp4?signature=private-download'}]}]})
+            'outputs': [{'type': 'video', 'id': 'original-output', 'expires_at': 1999900000000, 'url': 'https://cdn.example.test/video.mp4?signature=private-download'}]}]})
     first = CreationGeneration(projects, configs)
     provider = GenerationProviders(first.store, httpx.MockTransport(handle), poll_interval=0, retry_delays=(0,))
     first.provider = provider
-    task_value, pinned, private = prepare_command(first, project, model, parameters={'durationSeconds': 3})
+    task_value, pinned, private = prepare_command(first, project, model, parameters={'durationSeconds': 3, 'resolution': '480P' if draft else '1080P'})
     first._launch(task_value, pinned, private)
     await settled(first)
     state = projects.snapshot(pid).jobs[-1]
     assert state.recovery == ('review' if failure_stage == 'submit' else 'remote')
     assert 'private-download' not in projects.snapshot(pid).model_dump_json()
+    if draft:
+        assert state.klingDraftOutput.id == 'original-output'
     await first.close()
     healthy = True
     restarted = CreationGeneration(projects, configs, provider)
@@ -467,6 +472,8 @@ async def test_restart_recovers_original_task_or_requires_review_without_reposti
             assert not current.jobs[-1].resumeAllowed and not current.assets
         else:
             assert current.jobs[-1].status == 'succeeded' and current.jobs[-1].adopted
+            if draft:
+                assert current.jobs[-1].klingDraftOutput == state.klingDraftOutput
             assert len(current.results) == len(current.assets) == 1
         assert sum(request.method == 'POST' for request in calls) == 1
     finally:
@@ -520,3 +527,91 @@ def test_response_logs_filter_echoed_keys_on_api_and_unauthenticated_cdn(caplog)
     asyncio.run(run())
     assert config()['apiKey'] not in caplog.text
     assert 'sensitive-base64-image' not in caplog.text
+
+
+def test_preview_text_and_frame_requests(images):
+    selected = config('kling-4.5-preview')
+    adapter = KlingVideoGeneration(images[1])
+    assert input_rules(selected)['videoModes'] == ['first_frame']
+    assert kling_parameters(selected, {}, False)['ratio'] == '16:9'
+    assert kling_parameters(selected, {'aspectRatio': '3:4'}, False)['ratio'] == '3:4'
+    assert kling_parameters(selected, {'aspectRatio': '3:4'}, True)['ratio'] == 'adaptive'
+    for roles in ([], ['first_frame'], ['last_frame', 'first_frame']):
+        value = request_task(images, 'first_frame', roles)
+        value['parameters'] = dict(duration=45, resolution='1080P', ratio='3:4')
+        prepared = adapter.prepare_inputs(value['projectId'], value, selected)
+        path, payload = adapter.payload(selected, value, prepared)
+        if roles:
+            assert path == '/image-to-video/kling-4.5-preview'
+            assert [part['type'] for part in payload['contents']] == ['prompt', 'first_frame', 'last_frame'][:len(roles)+1]
+            assert 'aspect_ratio' not in payload['settings']
+        else:
+            assert path == '/text-to-video/kling-4.5-preview'
+            assert payload['settings'] == dict(duration=45, resolution='1080p', aspect_ratio='3:4')
+    validate_kling_prompt('a' * 26000 + '中' * 11000, preview=True)
+    with pytest.raises(ProjectError):
+        validate_kling_prompt('a' * 26000 + '中' * 11001, preview=True)
+    for invalid in [dict(videoMode='reference'), dict(resolution='720P'), dict(durationSeconds=46)]:
+        with pytest.raises(ProjectError):
+            kling_parameters(selected, invalid, False)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('expired', [True, False])
+async def test_official_preview_finalize_from_persisted_output(tmp_path, video_bytes, expired):
+    project = new_project(tmp_path)
+    projects, pid, session = project
+    configs = ModelConfigs(tmp_path)
+    selected = config('kling-4.5-preview')
+    model = configs.save('video', selected['url'], selected['modelId'], selected['apiKey'], protocol='kling_video')
+    expiry = int(time.time() * 1000) + (-1000 if expired else 86400000)
+    posts = []
+
+    def handle(request):
+        if request.method == 'POST':
+            posts.append((request.url.path, json.loads(request.content)))
+            return httpx.Response(200, json=dict(code=0, data=dict(id=f'task-{len(posts)}', status='submitted')))
+        if request.headers['host'] == 'cdn.example.test':
+            return httpx.Response(200, content=video_bytes)
+        remote = request.url.params['task_ids']
+        output = dict(type='video', url='https://cdn.example.test/video.mp4')
+        if remote == 'task-1':
+            output.update(id='output-123', expires_at=expiry)
+        return httpx.Response(200, json=dict(code=0, data=[dict(id=remote, status='succeeded', outputs=[output])]))
+
+    runner = CreationGeneration(projects, configs)
+    runner.provider = GenerationProviders(runner.store, httpx.MockTransport(handle), poll_interval=0)
+    try:
+        command = generation_command(project, model, parameters=dict(resolution='480P', durationSeconds=3, aspectRatio='4:3'))
+        assert (await runner.execute(command, session=session)).status == 'accepted'
+        await settled(runner)
+        saved = type(projects)(type(projects.local)(tmp_path)).snapshot(pid)
+        draft, spec, item = saved.jobs[0], saved.generationSpecs[-1], saved.canvasItems[-1]
+        assert draft.status == 'succeeded', draft.errorDetails
+        assert draft.klingDraftOutput.id == 'output-123' and draft.klingDraftOutput.expiresAt == expiry
+        assert posts[0][1]['settings'] == dict(duration=3, resolution='480p', aspect_ratio='4:3')
+        submit = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+            expectedVersions=[ver('generation_spec', spec), ver('canvas_item', item)],
+            payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=item.id,
+                         sourceDraftJobId=draft.id, adoptionPolicy='candidate_only')))
+        if expired:
+            assert runner.prepare(submit, session=session).issues[0].code == 'draft_expired'
+            assert len(posts) == 1
+            return
+        configs.save('video', selected['url'], selected['modelId'], 'different', model['id'], protocol='kling_video')
+        assert runner.prepare(submit, session=session).issues[0].code == 'kling_draft_account'
+        configs.save('video', selected['url'], selected['modelId'], selected['apiKey'], model['id'], protocol='kling_video')
+        args = submit.model_dump(mode='json', include={'type', 'payload', 'expectedVersions'})
+        tools = AgentTools(projects, runner, configs)
+        receipt = await tools.execute(pid, uuid4(), session, 'finalize', 'execute_command', args, [], None)
+        assert receipt['status'] == 'accepted', receipt
+        await settled(runner)
+        final = projects.snapshot(pid).jobs[-1]
+        assert final.status == 'succeeded' and final.inputSnapshot.sourceDraftJobId == draft.id
+        assert not final.adopted and final.execution.resolution == '1080P'
+        assert len(posts) == 2 and posts[-1] == ('/draft-to-video/kling-4.5-preview',
+            dict(draft_id='output-123', options=dict(external_task_id=str(final.id))))
+        duplicate = submit.model_copy(update={'commandId': uuid4()})
+        assert runner.prepare(duplicate, session=session).issues[0].code == 'draft_final_exists'
+    finally:
+        await runner.close()

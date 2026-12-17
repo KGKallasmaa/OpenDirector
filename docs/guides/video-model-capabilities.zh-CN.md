@@ -71,6 +71,12 @@ H3 预设的时长为 4–15 秒。若服务支持分段接续长视频，可在
 
 Higgsfield Open 通过同一个视频连接支持 `sand/magi-2`：文本、首尾帧和图片、视频、音频混合参考。输出为 1080p，时长支持 4–30 秒，可以关闭生成音频。接入、输入限制与恢复说明见 [MAGI-2 指南](higgsfield-magi-2.zh-CN.md)。
 
+在**设置 → 模型接入 → 视频模型**里添加或编辑 **Higgsfield Open**，使用 `https://api.higgsfield.ai` 和 `KEY_ID:KEY_SECRET`，勾选 `kling-video/v4.5-preview` 后保存。画布和 Agent 都可直接生成 1080p 成片，时长为 3–45 秒的整数，默认 10 秒。[文生视频](https://open.higgsfield.ai/models/kling-video/v4.5-preview/text-to-video/api-reference)需输入提示词，可选画幅，默认 16:9。[图生视频](https://open.higgsfield.ai/models/kling-video/v4.5-preview/image-to-video/api-reference)需要首帧，尾帧和提示词可选，画幅跟随首帧。合并后的提示词上限为 52,000 字符。不支持混合参考和音频开关。
+
+要比较多个方案，先选 **480p 样片**。选中画布上的样片或打开**生成历史**，点击**生成 1080p 正片**。[Higgsfield 转正](https://open.higgsfield.ai/models/kling-video/v4.5-preview/finalize-draft/api-reference)使用原请求编号、账户和样片参数，之后的编辑不会改变这次转正。请保留原连接和 Key ID，有效期由 Higgsfield 判定。界面按公开美元单价估算，样片和正片分别计费。直接生成 1080p 只需支付成片费用。
+
+[RunningHub 可灵 4.5 Preview](runninghub.zh-CN.md) 也支持这一流程，使用独立的连接、首尾帧规则和 14 天转正期限。[可灵开放平台](kling-video.zh-CN.md) 使用 `kling-4.5-preview`，转正时使用样片输出 ID，截止时间以官方返回值为准。样片不能跨平台转正。可以让 Agent 转正指定样片。正片作为独立候选保留，点击**选用结果**后才会切换，已有时间线片段保持不变。中断时请在生成历史中恢复原任务。单个结果的下载上限为 50 MiB。
+
 OpenDev 视频预设支持通过 OpenDev API Key 调用 MAGI-2 和 Seedance。MAGI-2 可在视频创作面板中输入提示词和公网 HTTPS 素材链接。连接方式和输入限制见 [OpenDev 视频指南](opendev-video.zh-CN.md)。
 
 可灵 4.0 使用独立的 `kling_video` 协议，按文生、首尾帧和图片参考选择对应官方提交路径，共用现有任务查询、恢复和结果采用流程。固定能力由后端发布。`kling-4.0` 支持 720P / 1080P、3–30 秒及首尾帧；`kling-4.0-flash` 支持 720P、3–20 秒和首帧，不支持尾帧。两个型号均支持图片参考与原生音频，不填写自定义像素尺寸。接入与输入限制见[中文指南](kling-video.zh-CN.md)和[English guide](kling-video.md)。

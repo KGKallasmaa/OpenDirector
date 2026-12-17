@@ -121,12 +121,17 @@ In **General** settings, you can switch themes and adjust the watermark removal 
 
 ### HappyWan video in Alibaba Cloud Model Studio
 
-Choose **Alibaba Cloud Model Studio** under video model connections. Enter your workspace
-ID, select its region, and provide a key from that region. Select `happywan` or `happywan-prime`,
+Choose **Alibaba Cloud Model Studio** under video model connections. Paste the pay-as-you-go **Base URL**
+and **API Key** from the same workspace in the Model Studio console. Check the detected workspace
+and region. Open **Advanced connection settings** to see the request URL. Select `happywan` or `happywan-prime`,
 then choose it in a video node or ask the Agent to use it. Use **First/last frame**
 for either frame or both, **Reference** for mixed media, and **Edit video** or
 **Extend video** with a single source video. **Save final frame** adds a JPEG
 to the same generation's version history. [HappyWan API reference](https://docs.bailian.console.aliyun.com/zh/model-studio/happywan-video-generation-api-reference)
+
+In Beijing, Prime defaults to 1080P. Choose 4K in Generation settings to enable HDR. The output is an MP4 with 10-bit HEVC video. For text input, 16:9 selects UHD and 17:9 selects DCI. Frame-guided generation cannot request these two 4K formats. Editing and extension follow the source aspect ratio.
+
+![Search for happywan in the video model picker and select happywan-prime](assets/happywan-en-US.png)
 
 ## Make your first short film
 
@@ -225,9 +230,9 @@ Click a source number to view its full URL in a bordered information card, then 
 
 Use the chat in either creation mode, select a chat model, and describe what you want to create. If the chat is collapsed in **Canvas**, click **Chat with AI** to reopen it. You can upload, drag and drop, or paste assets, or type `@` to reference canvas content. The assistant can save text as requested and call configured generation models to create assets.
 
-In chat you can also choose or drop a `.docx` script up to 8 MiB and remove it before sending. The browser only checks the `.docx` type and 8 MiB size; the server validates the document package and body when the file is uploaded and again when the assistant reads its body paragraphs through that turn's asset ID, rejecting corrupt, spoofed, empty or oversized files with bilingual reasons and next steps. Uploading or reading does not change the canvas or timeline or create media tasks. Other files such as `.doc` are still rejected, and DOCX is not accepted as generation media.
+In chat you can also choose or drop a `.docx` script up to 8 MiB and remove it before sending. The browser only checks the `.docx` type and 8 MiB size; the server validates the document package and body when the file is uploaded and again when the assistant reads its paragraphs and simple tables through that turn's asset ID, rejecting corrupt, spoofed, empty or oversized files with bilingual reasons and next steps. Uploading or reading does not change the canvas or timeline or create media tasks. Ask for the table, row and cell number to check a detail in the original. Table-only documents work too. If scene headings use common Word heading styles or explicit outline levels, ask the assistant to cite each heading and its paragraph number. For common inline and floating pictures in body paragraphs, the assistant can locate the paragraph and quote nearby captions. It does not inspect the image or follow links. Convert merged or nested tables to simple tables before uploading. Split the document if the read result exceeds 64 KiB. Other files such as `.doc` are still rejected, and DOCX is not accepted as generation media.
 
-For a CSV already in your project, ask the Agent which lines mention a shot and what they say. Use a comma-separated UTF-8 file. Quoted line breaks and leading zeros in shot IDs are preserved. Split the file if the source or the result exceeds 64 KiB. CSV attachments in chat are outside this workflow.
+Choose or drop a UTF-8 CSV file into chat. You can remove it before sending. Ask the Agent which lines mention a shot and what they say. Use commas as separators. Quoted line breaks and leading zeros in shot IDs are preserved. Split the file if the source or the read result exceeds 64 KiB.
 
 Choose or drop an XLSX shot list up to 8 MiB into chat. You can remove it before sending. Ask the Agent which worksheet and cell contain a shot’s duration. It reads visible sheets and preserves text IDs such as `07`. It cannot recalculate formulas or follow external links. If a value is missing, recalculate and save a copy in Excel. The workbook is validated on upload and read. Legacy XLS files are unsupported.
 

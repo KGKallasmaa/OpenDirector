@@ -81,7 +81,7 @@ export const assistant = {
   "assistant.panel.send": "Send message",
   "assistant.panel.stop": "Stop reply",
   "assistant.panel.upload": "Upload reference",
-  "assistant.panel.uploadHint": "Upload images, video, audio, text, DOCX scripts or XLSX shot lists",
+  "assistant.panel.uploadHint": "Upload images, video, audio, text, DOCX scripts, XLSX shot lists or CSV files",
   "assistant.panel.mention": "Reference project assets",
   "assistant.panel.mentionHint": "Reference project assets (@)",
   "assistant.panel.insertReferenceFailed": "Could not insert the reference. Try again.",
@@ -179,6 +179,8 @@ export const assistant = {
     "The Agent CLI exited before this turn finished. Check its sign-in and configuration; this turn keeps its output in the trace.",
   "assistant.failure.output":
     "The Agent CLI returned output this app cannot read, so this turn has no reply. Check its version and this turn's trace, or choose another runtime.",
+  "assistant.failure.budget":
+    "This turn's context is over the request budget. Shorten the current message or remove some attachments or references; alternatively, start a new conversation or clear archived conversations, then retry.",
   "assistant.reply.copy": "Copy",
   "assistant.reply.suggestions": "Suggested replies",
   "assistant.reply.useSuggestion": "Use this suggestion as the draft text",

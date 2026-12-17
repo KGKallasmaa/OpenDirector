@@ -14,9 +14,11 @@ Select the RunningHub model on a video node. Choose 3 to 45 whole seconds. Use *
 
 ## Turn a draft into a final
 
-Open **Generation history**, find a successful 480P draft, and choose **Generate 1080p final**. Use the original connection and key within 14 days of draft completion. OpenDirector estimates the deadline from the first successful status check. RunningHub decides eligibility. This starts a separate provider job and can incur charges. [RunningHub uses the original draft task](https://www.runninghub.cn/call-api/api-detail/2131966498812147456) and keeps its prompt, frames, duration, and aspect ratio. To change them, generate a new video.
+Select a successful 480p draft on the canvas or in **Generation history** and choose **Generate 1080p final**. Use the original connection and key within 14 days of draft completion. OpenDirector estimates the deadline from the first successful status check. RunningHub decides eligibility. This starts a separate provider job and can incur charges. [RunningHub uses the original draft task](https://www.runninghub.cn/call-api/api-detail/2131966498812147456) and keeps its prompt, frames, duration, and aspect ratio. To change them, generate a new video.
 
-Review the new candidate and choose **Use result** to adopt it. The draft stays in history. You can also ask the assistant to finalize a specific draft. Identify the version and specify whether to adopt it.
+Review the new candidate and choose **Use result** to adopt it. The draft stays in history. A pending, resumable or completed final blocks another paid submission. Check history and recover a resumable job before trying again. You can also ask the assistant to finalize a specific draft. Identify the version and specify whether to adopt it.
+
+If a submission times out without a task ID, check the provider first. Choose **Generate 1080p final** again only if you accept a possible second charge. Cancel the confirmation to keep the original attempt without submitting again. If the assistant reports an unknown submission, check the provider and confirm in **Generation history**. The assistant cannot authorize another charge.
 
 RunningHub download links expire after 24 hours. If a download fails, retry recovery of the existing task promptly. If submission is uncertain, check the RunningHub console before starting another job. Expiration does not remove videos already saved in your project.
 

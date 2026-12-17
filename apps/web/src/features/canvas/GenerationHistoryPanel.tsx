@@ -1,3 +1,4 @@
+import { KlingDraft } from "./KlingDraft";
 import { useState } from "react";
 import { generationTaskActions, type GenerationJob } from "./generationHistory";
 import { CanvasIcon } from "./CanvasIcon";
@@ -57,10 +58,7 @@ export function GenerationHistoryPanel({
       setPending((ids) => ids.filter((id) => id !== job.id));
     }
   };
-  const pendingFinals = new Set(jobs.flatMap((job) =>
-    job.status === "running" && job.serviceTask?.sourceDraftJobId ? [job.serviceTask.sourceDraftJobId] : [],
-  ));
-  const now = Date.now();
+  const sources = new Map(jobs.map((job) => [job.id, job.createdAt]));
   const rows = jobs.filter(
     (job) =>
       filter === "all" ||
@@ -200,29 +198,23 @@ export function GenerationHistoryPanel({
             )}
           </div>
           {job.serviceTask?.sourceDraftJobId && (
-            <small>{t("generation.history.finalFromDraft")}</small>
+            <>
+              <small>{t("generation.history.finalFromDraft")}</small>
+              {sources.get(job.serviceTask.sourceDraftJobId) && (
+                <small>{t("generation.klingDraft.source", {
+                  date: new Date(sources.get(job.serviceTask.sourceDraftJobId)!).toLocaleString(locale),
+                })}</small>
+              )}
+            </>
           )}
-          {job.serviceTask?.draftExpiresAt !== undefined && (
-            <small>
-              {job.serviceTask.draftExpiresAt > now
-                ? t("generation.history.draftDeadline", {
-                    date: new Date(job.serviceTask.draftExpiresAt).toLocaleString(locale),
-                  })
-                : t("generation.history.draftExpired")}
-            </small>
+          {job.serviceTask?.draftState && onTaskAction && (
+            <KlingDraft job={job} disabled={readOnly || pending.includes(job.id)}
+              onFinalize={() => taskAction(job, "finalize")} />
           )}
           <div className="cw-history-actions">
             {onVideoLimitSettings && job.videoLimitExceeded && job.status === "failed" && (
               <button type="button" onClick={onVideoLimitSettings}>
                 {t("settings.generatedVideoLimitOpen")}
-              </button>
-            )}
-            {onTaskAction && job.serviceTask?.draftExpiresAt !== undefined && (
-              <button
-                disabled={readOnly || pending.includes(job.id) || pendingFinals.has(job.id) || job.serviceTask.draftExpiresAt <= now}
-                onClick={() => void taskAction(job, "finalize")}
-              >
-                {t("generation.history.finalizeDraft")}
               </button>
             )}
             {onTaskAction && taskActions(job).recover && (

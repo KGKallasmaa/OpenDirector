@@ -113,6 +113,7 @@ export const errors = {
   "errors.rules.audioDisable": "当前视频适配器不支持关闭生成音频。",
   "errors.rules.duration": "当前模型不支持所选时长，请重新选择。",
   "errors.rules.resolution": "当前模型或参考模式不支持所选分辨率，请重新选择。",
+  "errors.rules.videoAspectRatio": "当前分辨率或参考帧不支持该画幅，请选择自动或其他可用比例。",
   "errors.rules.videoMode": "当前模型不支持所选视频模式。",
   "errors.rules.lastFrame": "当前服务只支持首帧，请移除尾帧。",
   "errors.rules.lastFrameMissing": "尾帧素材未连接或已丢失，请重新选择。",
@@ -515,9 +516,9 @@ export const errors = {
   "errors.upload.docxInvalid":
     "无法解析此 DOCX 文件。请用 Word 打开文档，确认格式正确并另存为未加密的副本后重试。",
   "errors.upload.docxEmpty":
-    "DOCX 中没有可读取的正文段落。请将图片或表格中的文字转为正文段落后再试。",
+    "DOCX 中没有可读取的正文段落或普通表格。请将图片或复杂表格中的文字转为正文后再试。",
   "errors.upload.docxTextLimit":
-    "DOCX 正文超过 64 KiB 读取限制。请按场次拆分文档后重试。",
+    "DOCX 读取结果超过 64 KiB。请按场次拆分文档后重试。",
   "errors.pendingRef.unsupported": "该类型暂不支持作为对话参考。",
   "errors.pendingRef.mediaMissing": "素材已丢失，请先恢复原文件。",
   "errors.pendingRef.noAsset":

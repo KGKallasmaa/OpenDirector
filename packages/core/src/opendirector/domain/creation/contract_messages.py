@@ -36,16 +36,16 @@ CONTRACT_MESSAGES = {
         'Cannot parse this file. Open it in Word and save it as an unencrypted DOCX.',
     ),
     'docx_empty': (
-        '未找到可读的正文段落。请将图片或表格中的文字转为正文。',
-        'No readable DOCX body paragraphs. Convert text in images or tables to body paragraphs.',
+        '未找到可读的正文段落或普通表格。请将图片或复杂表格中的文字转为正文。',
+        'No readable DOCX body paragraphs or simple tables. Convert images or complex tables to body paragraphs.',
     ),
     'docx_size_limit': (
         '文档或其内部数据超出读取限制。请压缩图片或拆分文档。',
         'The DOCX file or its internal XML exceeds the read limit. Compress images or split the document.',
     ),
     'docx_text_limit': (
-        '文档正文超过 65,536 字节。请按场次拆分后重试。',
-        'DOCX body text exceeds 64 KiB. Split the script by scene and try again.',
+        '文档读取结果超过 65,536 字节。请按场次拆分后重试。',
+        'DOCX content exceeds 64 KiB. Split the script by scene and try again.',
     ),
     'session_expired': (
         '工程已关闭或会话已过期，请重新打开工程后再试。',

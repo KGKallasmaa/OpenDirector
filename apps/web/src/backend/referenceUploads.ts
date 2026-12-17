@@ -7,7 +7,7 @@ import {
   readEditorResource,
 } from "../features/media-tools/editorMedia.ts";
 import { assertReferenceSize, assertUpload } from "../features/library/uploadPolicy.ts";
-import { CHAT_DOCUMENT_MAX_BYTES, XLSX_MIME, chatDocumentFormat, chatDocumentSizeError } from "../features/library/chatDocuments.ts";
+import { CSV_MIME, XLSX_MIME, chatDocumentMaxBytes, chatDocumentFormat, chatDocumentSizeError } from "../features/library/chatDocuments.ts";
 import { creationClient } from "./creationClient.ts";
 import { tNow } from "../i18n/messages.ts";
 import { fingerprint } from "./generation.ts";
@@ -31,7 +31,7 @@ export async function uploadReferenceFile(
   const format = options.allowChatDocuments && chatDocumentFormat(file.name);
   const kind = format ? "file" : detected.kind;
   if (format) {
-    if (file.size > CHAT_DOCUMENT_MAX_BYTES)
+    if (file.size > chatDocumentMaxBytes(file.name))
       throw new Error(tNow(chatDocumentSizeError(file.name)));
   } else {
     assertUpload(kind, "reference");
@@ -45,6 +45,7 @@ export async function uploadReferenceFile(
     asset.available &&
     asset.kind === kind &&
     (!format || chatDocumentFormat(asset.name) === format) &&
+    (format !== "csv" || asset.type === CSV_MIME) &&
     (format !== "xlsx" || asset.type === XLSX_MIME) &&
     fingerprintMatches(asset, digest);
   const matches = (await loadReferenceCatalog(projectId, signal)).filter(matchesFile);
@@ -70,6 +71,8 @@ export async function uploadReferenceFile(
       file,
       file.name.replace(/\.markdown$/i, ".md"),
       kind as "image" | "video" | "audio" | "text" | "file",
+      undefined, undefined, signal,
+      format ? "chat-document" : undefined,
     );
     signal.throwIfAborted();
     const asset = client.snapshot.assets.find(

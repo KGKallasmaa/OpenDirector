@@ -86,7 +86,8 @@ export function assetKind(asset: ReferenceAsset) {
         ? "video"
         : asset.type.startsWith("audio/")
           ? "audio"
-          : /\.(txt|md)$/i.test(asset.name) || asset.type.startsWith("text/")
+          : /\.(txt|md)$/i.test(asset.name) ||
+              (asset.type.startsWith("text/") && !chatDocumentFormat(asset.name))
             ? "text"
             : chatDocumentFormat(asset.name) ||
                 asset.type ===
