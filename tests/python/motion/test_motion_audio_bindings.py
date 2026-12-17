@@ -69,6 +69,25 @@ def _minimal_web() -> dict:
     }
 
 
+def _silent_video_web() -> dict:
+    web = _minimal_web()
+    web["html"] = (
+        '<div data-clip-id="vid" data-track="video" data-media-kind="video" '
+        'data-start="0" data-end="1" style="position:absolute;inset:0;">'
+        '<video data-media-index="0" muted playsinline></video></div>'
+    )
+    return web
+
+
+def _silent_video_binding() -> dict:
+    return {
+        "id": "vid-1",
+        "kind": "video",
+        "title": "silent video",
+        "src": "data:video/mp4;base64,AAAA",
+    }
+
+
 def _install_fake_export(monkeypatch: pytest.MonkeyPatch) -> tuple[list, list]:
     created_chromes: list = []
     created_procs: list = []
@@ -390,6 +409,116 @@ def test_worker_audio_materialization_failure_fails_with_motion_media_missing(
         assert status["errorCode"] == "motion_media_missing"
         assert "private/secret" not in str(status.get("error") or "")
         assert procs == []
+    finally:
+        _discard_job(job_id)
+
+
+@pytest.mark.parametrize("failure_mode", ["returns_none", "no_audio_stream"])
+def test_silent_video_clip_exports_when_video_has_no_audio_stream(
+    monkeypatch: pytest.MonkeyPatch,
+    failure_mode: str,
+) -> None:
+    _chromes, procs = _install_fake_export(monkeypatch)
+    if failure_mode == "returns_none":
+        monkeypatch.setattr(mwr, "_materialize_audio_source", lambda *args, **kwargs: None)
+    else:
+        monkeypatch.setattr(mwr, "_file_has_audio_stream", lambda *args, **kwargs: False)
+
+    started = motion_web_render_manager.start_job(
+        web=_silent_video_web(),
+        width=160,
+        height=128,
+        fps=1,
+        duration=0.5,
+        media_bindings=[_silent_video_binding()],
+        audio_sources=[_silent_video_binding()],
+        audio_volume=1.0,
+        video_audio_volume=1.0,
+        base_url=None,
+    )
+    job_id = started["jobId"]
+    try:
+        status = _wait_job(job_id)
+        assert status["status"] == "done", status
+        assert status["errorCode"] is None
+        assert len(procs) == 1
+        cmd = procs[0].cmd
+        assert "[aout]" not in cmd
+        assert "-c:a" not in cmd
+    finally:
+        _discard_job(job_id)
+
+
+def test_video_audio_materialization_exception_preserves_generic_render_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _chromes, _procs = _install_fake_export(monkeypatch)
+
+    def _raise_materialize(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("video materialization failed")
+
+    monkeypatch.setattr(mwr, "_materialize_audio_source", _raise_materialize)
+    started = motion_web_render_manager.start_job(
+        web=_silent_video_web(),
+        width=160,
+        height=128,
+        fps=1,
+        duration=0.5,
+        media_bindings=[_silent_video_binding()],
+        audio_sources=[_silent_video_binding()],
+        audio_volume=1.0,
+        video_audio_volume=1.0,
+        base_url=None,
+    )
+    job_id = started["jobId"]
+    try:
+        status = _wait_job(job_id)
+        assert status["status"] == "failed", status
+        assert status["errorCode"] == "motion_render_failed"
+        assert status["errorCode"] != "motion_media_missing"
+    finally:
+        _discard_job(job_id)
+
+
+def test_silent_video_and_bgm_export_keeps_bgm_audio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _chromes, procs = _install_fake_export(monkeypatch)
+    monkeypatch.setattr(
+        mwr,
+        "_file_has_audio_stream",
+        lambda _ffmpeg_bin, path: path.suffix == ".wav",
+    )
+    monkeypatch.setattr(mwr, "_probe_audio_duration", lambda *args, **kwargs: 2.0)
+
+    started = motion_web_render_manager.start_job(
+        web=_silent_video_web(),
+        width=160,
+        height=128,
+        fps=1,
+        duration=0.5,
+        media_bindings=[_silent_video_binding()],
+        audio_sources=[
+            {"id": "bgm-1", "kind": "audio", "title": "BGM", "src": _make_wav_data_url()},
+            _silent_video_binding(),
+        ],
+        audio_volume=1.0,
+        video_audio_volume=1.0,
+        base_url=None,
+    )
+    job_id = started["jobId"]
+    try:
+        status = _wait_job(job_id)
+        assert status["status"] == "done", status
+        assert status["errorCode"] is None
+        assert len(procs) == 1
+        cmd = procs[0].cmd
+        assert cmd.count("-i") == 2, cmd
+        assert any(str(arg).endswith(".wav") for arg in cmd), cmd
+        assert not any("aud-" in str(arg) and str(arg).endswith(".mp4") for arg in cmd), cmd
+        assert "[aout]" in cmd
+        assert "-c:a" in cmd
+        assert "aac" in cmd
     finally:
         _discard_job(job_id)
 
