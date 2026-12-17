@@ -1,4 +1,4 @@
-import { chatDocumentFormat } from "../library/chatDocuments.ts";
+import { chatDocumentFormat, XLSX_MIME } from "../library/chatDocuments.ts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import openDirectorLogo from "../../assets/open_director_logo.png";
 import {
@@ -1128,7 +1128,7 @@ export function AssistantPanel({
         type="file"
         disabled={readOnly}
         multiple
-        accept="image/*,.heic,.heif,video/*,.mkv,audio/*,text/*,.md,.markdown,.txt,.docx,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        accept={`image/*,.heic,.heif,video/*,.mkv,audio/*,text/*,.md,.markdown,.txt,.docx,.xlsx,${XLSX_MIME},application/vnd.openxmlformats-officedocument.wordprocessingml.document`}
         aria-label={t("assistant.panel.selectFiles")}
         onChange={(event) => {
           if (event.target.files?.length) void upload([...event.target.files]);

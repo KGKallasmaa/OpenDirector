@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fingerprint } from "../../../apps/web/src/backend/generation.ts";
 import { uploadReferenceFile } from "../../../apps/web/src/backend/referenceUploads.ts";
 import type { ReferenceAsset } from "../../../apps/web/src/features/assistant/chatReferenceContent.ts";
 import {
@@ -81,6 +82,24 @@ test("only chat sends DOCX bytes to the server and preserves localized errors", 
     });
   }
   assert.equal(requests.mock.callCount(), 4);
+});
+
+test("re-uploading an unverified legacy XLSX still goes through server validation", async (t) => {
+  const file = new File(["broken"], "legacy.xlsx");
+  const asset = {
+    id: "old", name: file.name, kind: "file", type: "application/octet-stream",
+    fingerprint: await fingerprint(file), available: true,
+  };
+  t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+    if (path.endsWith("/reference-catalog")) return Response.json([asset]);
+    assert.equal(init.method, "PUT");
+    assert.equal(init.body, file);
+    return Response.json({ code: "xlsx_invalid", detail: "Invalid workbook" }, { status: 422 });
+  });
+  await assert.rejects(
+    uploadReferenceFile("project", file, new AbortController().signal, async () => assert.fail(), { allowChatDocuments: true }),
+    (error) => error instanceof ApiError && error.code === "xlsx_invalid",
+  );
 });
 
 test("only chat accepts DOCX references and removing one clears its ID", () => {
