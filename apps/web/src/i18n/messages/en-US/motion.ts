@@ -269,6 +269,7 @@ export const motion = {
   "motion.error.emptyStream": "Empty streaming response body.",
   "motion.error.emptyComposition": "Motion composition is empty.",
   "motion.error.renderFailed": "Web Motion MP4 render failed.",
+  "motion.error.renderTimedOut": "Web Motion MP4 render timed out and the job was cancelled.",
   "motion.editor.savedToast": "Changes saved",
   "motion.editor.saveFailed": "Could not save changes. Please try again.",
   "motion.editor.newChatSaveFailed": "Could not save the new conversation. Your previous conversation was kept; please try again.",

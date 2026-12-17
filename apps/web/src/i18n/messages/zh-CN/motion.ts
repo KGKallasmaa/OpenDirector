@@ -269,6 +269,7 @@ export const motion = {
   "motion.error.emptyStream": "流式响应内容为空。",
   "motion.error.emptyComposition": "当前动效合成内容为空。",
   "motion.error.renderFailed": "Web 动效导出失败。",
+  "motion.error.renderTimedOut": "Web 动效导出超时，已取消导出任务。",
   "motion.editor.savedToast": "已保存修改",
   "motion.editor.saveFailed": "保存修改失败，请重试。",
   "motion.editor.newChatSaveFailed": "新建对话保存失败，原有对话已保留，请重试。",

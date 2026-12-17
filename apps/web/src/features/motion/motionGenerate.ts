@@ -1,6 +1,7 @@
 import { headers, json, request, responseError } from "../../backend/api.ts";
 import { parseAssetSource } from "../../backend/assetSource.ts";
 import { resolveMediaSource } from "../../backend/creationClient.ts";
+import { abortable, readDelay } from "../../backend/resilientRead.ts";
 import { getActiveLocale, translate } from "../../i18n/messages.ts";
 import type { MotionData, MotionInputData } from "./motionPresets.ts";
 import type { MotionWebDoc } from "./motionWebDoc.ts";
@@ -389,16 +390,27 @@ function readRenderFraction(st: MotionRenderJobStatus): number {
   return 0;
 }
 
+export const DEFAULT_MOTION_RENDER_TIMEOUT_MS = 300_000;
+const DEFAULT_MOTION_RENDER_POLL_INTERVAL_MS = 280;
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("Aborted", "AbortError");
+}
+
 export async function runWebMotionRenderJob(
   motion: MotionData,
   options?: {
     projectId?: string;
     signal?: AbortSignal;
     onProgress?: (fraction: number) => void;
+    timeoutMs?: number;
+    pollIntervalMs?: number;
   },
 ): Promise<{ jobId: string }> {
   const signal = options?.signal;
   const onProgress = options?.onProgress;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_MOTION_RENDER_TIMEOUT_MS;
+  const pollIntervalMs = options?.pollIntervalMs ?? DEFAULT_MOTION_RENDER_POLL_INTERVAL_MS;
   if (!motion.web || !motion.web.html.trim()) {
     throw new Error(translate(getActiveLocale(), "motion.error.emptyComposition"));
   }
@@ -442,34 +454,49 @@ export async function runWebMotionRenderJob(
   const jobId = startRes.jobId;
   onProgress?.(readRenderFraction(startRes));
 
-  const abortListener = () => {
+  let cancelSent = false;
+  const cancelJob = () => {
+    if (cancelSent) return;
+    cancelSent = true;
     void fetch(`/api/creation/motion/render-jobs/${encodeURIComponent(jobId)}`, {
       method: "DELETE",
       headers,
     }).catch(() => {});
   };
-  signal?.addEventListener("abort", abortListener, { once: true });
+
+  const runController = new AbortController();
+  let timedOut = false;
+  const timeoutError = () => {
+    const error = new Error(translate(getActiveLocale(), "motion.error.renderTimedOut"));
+    error.name = "TimeoutError";
+    return error;
+  };
+  const onExternalAbort = () => {
+    cancelJob();
+    runController.abort(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+  };
+  if (signal) {
+    if (signal.aborted) onExternalAbort();
+    else signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  const timeoutTimer = setTimeout(() => {
+    timedOut = true;
+    cancelJob();
+    runController.abort(timeoutError());
+  }, timeoutMs);
 
   try {
     while (true) {
-      if (signal?.aborted) {
-        throw new DOMException("Aborted", "AbortError");
-      }
-      await new Promise<void>((resolve, reject) => {
-        const timer = window.setTimeout(() => {
-          signal?.removeEventListener("abort", onAbort);
-          resolve();
-        }, 280);
-        const onAbort = () => {
-          window.clearTimeout(timer);
-          reject(new DOMException("Aborted", "AbortError"));
-        };
-        signal?.addEventListener("abort", onAbort, { once: true });
-      });
+      const runSignal = runController.signal;
+      if (runSignal.aborted) throw abortReason(runSignal);
+      await readDelay(pollIntervalMs, runSignal);
 
-      const st = await request<MotionRenderJobStatus>(
-        `/creation/motion/render-jobs/${encodeURIComponent(jobId)}`,
-        { signal },
+      const st = await abortable(
+        request<MotionRenderJobStatus>(
+          `/creation/motion/render-jobs/${encodeURIComponent(jobId)}`,
+          { signal: runSignal },
+        ),
+        runSignal,
       );
       onProgress?.(readRenderFraction(st));
       if (st.status === "done") {
@@ -483,8 +510,12 @@ export async function runWebMotionRenderJob(
         throw new DOMException("Aborted", "AbortError");
       }
     }
+  } catch (error) {
+    if (timedOut) throw timeoutError();
+    throw error;
   } finally {
-    signal?.removeEventListener("abort", abortListener);
+    clearTimeout(timeoutTimer);
+    signal?.removeEventListener("abort", onExternalAbort);
   }
 }
 
