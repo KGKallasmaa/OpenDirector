@@ -46,6 +46,14 @@
       "note": "Requires creation_server.py --http-generation-fixture --assistant-fixture. Bilingual image-count admission through real HTTP requests and assistant parameter rejection with preserved drafts."
     },
     {
+      "file": "canvas/generated_video_save_limit.mjs",
+      "httpGenerationFixture": true,
+      "lanes": [
+        "extendedHttpFixture"
+      ],
+      "note": "Tests a real Host size-limit rejection with a loopback Omni provider, then changes the setting and resumes the same task without another submit."
+    },
+    {
       "file": "media-tools/video_review_regressions.mjs",
       "httpGenerationFixture": true,
       "lanes": [

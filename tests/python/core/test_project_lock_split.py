@@ -513,7 +513,7 @@ def test_close_and_tool_ledger_writes_serialize_under_l5_lease_check(tmp_path, m
         "createdAt": "2026-12-14T00:00:00Z",
     })
 
-    def publish_then_close(service, task, sess, policy):
+    def publish_then_close(service, task, sess, policy, *, operation_id=None):
         receipt = projects.execute(_create_text_node_command(pid, "Published Output"), session=sess)
         assert receipt.status == "applied"
         projects.local.release(sess)

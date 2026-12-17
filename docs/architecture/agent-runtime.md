@@ -68,6 +68,10 @@ The chat window admits only DOCX and XLSX attachments as `file` assets: file sel
 
 For registered XLSX assets, `read(asset:<UUID>)` returns `sheets` in workbook order, skipping standalone chart sheets. Visible sheets contain `cells` keyed by original address and a list of `merges`. Hidden sheets expose only their name and `hidden: true`. Formulas return their cached value only. `cached: null` means no cache. The file and total uncompressed size are each limited to 8 MiB, with up to 1,024 entries, 4 MiB per XML part read and 64 KiB of UTF-8 JSON output. Exceeding a limit fails the entire read.
 
+对项目中已有的 UTF-8 CSV（可带 BOM），`read(asset:<UUID>)` 按原顺序返回 `records`，包含表头。`fields` 均为字符串，`startLine` 和 `endLine` 是从 1 开始的原文件行号，包含首尾。原件和 UTF-8 JSON 结果各限 64 KiB，超限时整次读取失败。
+
+For an existing UTF-8 CSV asset (optional BOM), `read(asset:<UUID>)` returns `records` in source order, including the header. Each record has string `fields` and inclusive, one-based `startLine` and `endLine` in the original file. The file and UTF-8 JSON result each have a 64 KiB limit. Exceeding either fails the entire read.
+
 ## Skill 加载与媒体输入
 
 技能发现范围包括工程和工作空间的 `.opendirector/skills/`，以及内置的 `packages/agent/skills/`。桌面版读取 SKILL.md 的 YAML 元数据，按工程、工作空间、内置的优先级处理同名技能。其他安装方式调用内置 OpenCode 的原生加载器；执行阶段将发现的技能复制到本轮目录，向所选 harness 提供目录和显式选择信息，由其加载正文与资源。
@@ -102,6 +106,10 @@ Replies within a chat run in order. Include `conversationId` when following or s
 
 Normal and forced CLI shutdown both use bounded waits. If tree cleanup cannot be confirmed, the reply retains its partial text and records `interrupted` with `agent_cli_cleanup_failed`, even if a fallback stops the direct child. The conversation can continue. Check for surviving processes before retrying.
 
+用户开始修订或直接调整草稿后，旧回合的完成、中断和停止通知都不能改变当前计划的确认状态。只有当前规划回合或获准接续、执行的片段可以推进任务。重开工程后仍按已保存的回合与计划版本判断。已派发的执行片段停止或中断时，立即撤销该回合的写入权限，已有回执继续用于对账。
+
+English summary: Once the user starts a refinement or edits a draft, a late completion, interruption or stop from the previous turn cannot change the current plan’s approval state. The store checks the persisted turn and revision when finalizing the current planning turn or an authorized continuation or execution segment, including after reopening the project. Stopping or interrupting a dispatched execution turn revokes its permission to write immediately. Saved receipts remain available for reconciliation.
+
 原生 CLI 的 stdout 不保证每行都是事件：它会在事件之间输出警告、横幅、纯文本错误或结构化日志。事件按各运行时自己的类型集合与必需字段识别，其余行按诊断记入本轮轨迹（截断到 2000 字符，并替换本轮任务令牌与 provider 密钥），本轮继续；失败信息里保留它的首行，按 200 字符截断；只有整轮没有任何可读事件才判为失败。失败的一轮在助手消息上同时保存解释文字和稳定的 `errorCode`：`agent_cli_login` 表示命令行凭据被拒绝，`agent_cli_exit` 表示进程退出并附带它自己的首行输出，`agent_cli_output_invalid` 表示只有不可读输出而没有事件。界面按当前显示语言重新渲染该代码，事后切换语言仍是同一句解释；原始输出留在轨迹与错误文本里供排查。
 
 English summary: a native CLI line is not guaranteed to be an event. Events are recognized by each runtime's own type set and required fields; other lines are kept as diagnostics in the turn's trace, truncated to 2000 characters with the turn token and provider key redacted, and the turn continues; only a turn whose output holds no readable event fails. A failed turn stores both an explanatory text and a stable `errorCode` (`agent_cli_login` for a rejected CLI credential, `agent_cli_exit` for a process that exited, carrying its own first output line, and `agent_cli_output_invalid` for unreadable output only), so reopening the project still explains the failure. The UI renders that code in the language currently shown, and the raw output stays in the trace.
@@ -118,6 +126,8 @@ Ask 或仅规划任务在正常规划流程中保存计划后进入 `waiting_con
 
 用户移除已执行的写入步骤后，原回执继续保存在执行记录中。有成功的业务写入回执无法匹配当前步骤时，保存包含写入步骤的新版本须由用户在当前版本明确选择，即使新旧计划内容一致。原样重放保存请求可返回当前版本。读取、检查和可重试的拒绝记录不触发该要求。待核对的写入必须保留原操作标识，无法保留时需先核对执行结果。若待核对的写入没有对应的当前步骤，包含写入步骤的新版也须等到核对完成。执行层在派发写入前校验当前版本的确认及执行回合。
 
+执行中的 Ask 回合可用 `ask_user` 暂停并提出问题。仅提问时保留步骤操作标识和原有回执，撤销执行确认。已完成但脱离当前计划的回执允许这次暂停，实际改版仍需确认保留或重做的步骤。已匹配步骤的待核对写入随暂停保留，未匹配的待核对写入仍阻止含写入步骤的新版。等待回答时，工具网关拒绝 `plan save` 及其他后续工具调用。重放已答复或失效的问题返回已保存的状态，只有待回答的题组触发 Runtime 暂停和 `decision` 事件。
+
 已开启计划修订回合时，明确选择须通过 `expectedTurnId` 指向当前 `latestTurnId`。答复已保存或正在接续时，明确选择须绑定当前计划版本，并通过 `expectedTurnId` 指向 `pendingContinuationId`。存储层校验依赖版本，保留原答案回执、完成该次答复接续，并把新版置为待确认。旧接续不能再写计划。
 
 调整时可通过 `steps` 提交有序的结构化步骤，使用与 `update_plan` 相同的内容和类型字段。这可保留 `read` 和 `inspection` 类型。仅提交 `steps` 时沿用现有计划说明。使用 `prompt` 提交 Markdown 时，列表条目按写入步骤解析。
@@ -128,9 +138,23 @@ In a user adjustment, `retainStepIds` selects steps from the current `planRevisi
 
 After a user removes an executed write step, its receipt remains in the execution journal. If a successful business write receipt has no matching current step, a new revision containing a write requires an explicit selection for the current revision, even when the draft contents match. An exact save replay can return the current revision. Read and inspection results and retryable rejections do not trigger this requirement. An unresolved write must keep its operation ID or be reconciled before the revision can detach it. An unmatched unresolved write must also be reconciled before saving a new revision containing a write. The execution layer checks approval of the current revision and its bound execution turn before dispatching writes.
 
+An executing Ask turn can pause with `ask_user`. A question without a proposed plan preserves step operation IDs and receipts and revokes execution approval. Detached receipts for completed writes allow this pause. A later plan update still requires the user to choose which steps to retain or rerun. A pause carries unresolved writes that match a current step. Unmatched unresolved writes still block a new revision containing a write. While waiting for the answer, the gateway rejects `plan save` and other follow-up tool calls. Replaying an answered or invalidated question returns its saved status. Only a question awaiting an answer pauses the runtime and emits a `decision` event.
+
 An explicit selection during a planning refinement must set `expectedTurnId` to the current `latestTurnId`. While an answer is saved or resuming, the selection must bind the current plan revision and set `expectedTurnId` to `pendingContinuationId`. The store verifies the recorded dependencies, preserves the answer receipt, completes that continuation, and saves the new revision for confirmation. The old continuation loses plan-save authority.
 
 An adjustment can provide ordered `steps` with the same content and kind fields as `update_plan`, preserving `read` and `inspection` kinds. Providing `steps` alone keeps the current plan summary. When the adjustment uses `prompt` for Markdown, list items are interpreted as write steps.
+
+## 计划执行协议
+
+`opendirector plan save` 和 `update_plan` 共用计划写入规则。普通 Auto，包括 Antigravity，保存计划后可在同一轮按既有规则继续写入。Ask 的写入必须来自当前获准执行回合。仅规划任务保存后保留 `planOnly`，不能执行。发起、停止、发布媒体工具任务以及提交动效编辑或发布前，都按持久化任务校验执行授权。CLI 调用保存成功时，Runtime 通过 `task` 事件发送当前任务快照。
+
+显式传入 `stepOperationId` 的工具回执可关联对应的读写步骤。网关先校验聊天引用归属，再派发读取。只有成功读取才能完成读步骤。写入步骤根据业务回执及关联 Job 或媒体工具任务的状态推进。普通 Auto 只为显式匹配的写步骤保存派发记录。若业务已提交但 Agent 回执丢失，重开后首次读取会核对业务记录并更新步骤。普通 Auto 的任务阶段记录回合生命周期。回合结束或停止后，读取任务状态仍会根据持久化结果更新显式关联的异步步骤，不会恢复写权限。工具任务的入队回执只表示接受，完成状态从同一个任务的耐久日志恢复。媒体任务明确拒绝且未写入时，沿用原操作标识和输入可以重试。动效编辑和发布通过共享工程回执更新步骤，只有素材登记回执时仍须核对最终发布。`plan complete-step` 用来记录检查步骤的结果。对读写步骤调用时，工具返回 `422 plan_step_kind_mismatch`。确认重试和恢复沿用已保存的执行标识。参数校验在绑定输入前失败时可用原标识纠正，已绑定输入的操作只能按原输入重试，暂不能确定结果时先核对回执。
+
+English summary: `opendirector plan save` and `update_plan` share the save contract. Plain Auto, including Antigravity, can keep writing in the same turn under the usual project rules after saving a plan. Ask writes require the authorized turn and revision. A plan-only task retains `planOnly` and cannot execute. Media task submission, cancellation and publication, as well as Motion edits and publication, check persisted write authority before dispatch. Runtimes emit a `task` snapshot when the CLI saves a plan. An explicit `stepOperationId` links read and write receipts to the corresponding step. The gateway validates chat reference ownership before the read. A successful read receipt completes a read step. Business receipts and their jobs or media tasks drive write progress. Plain Auto journals dispatch only for explicitly matched write steps. If the Agent receipt is lost after a business commit, the first state read after reopening reconciles the durable record and refreshes the step. The Auto task stage tracks the turn. Even after the turn finishes or stops, reading task state refreshes explicitly linked asynchronous steps from durable results without restoring write authority. A queued media receipt records acceptance. Completion and restart recovery follow the same durable media task ledger. A media mutation that was explicitly rejected before any write can retry with the original operation ID and input. Motion edits and publication use project receipts to update their steps. A registered render asset alone leaves final publication pending reconciliation. `plan complete-step` records inspection results. It returns `422 plan_step_kind_mismatch` for read and write steps. Retries can correct inputs before binding. After binding, retry with the original inputs. Verify the receipt before repeating an operation with an uncertain outcome.
+
+`workshop run` 不带 `--file` 时可用全局 `--operation-id` 关联读取步骤。写入使用请求文件中独立的 `operationId`。写入时两个标识都不能复用计划步骤标识，异步动作获接受时不会自动完成步骤。
+
+For a `workshop run` read without `--file`, use the global `--operation-id` to link a read step. Writes use an independent `operationId` in the request file. Neither ID may reuse a plan step ID for a write. Accepting an asynchronous action does not complete a step.
 
 ## Agent 来源追溯
 

@@ -45,6 +45,23 @@ def test_decision_errors_are_localized_by_code(code, chinese, english):
     assert localized_error(request('en-US'), chinese=chinese, status=409, code=code) == english
 
 
+@pytest.mark.parametrize(('status', 'code', 'chinese', 'english'), [
+    (409, 'decision_not_answered', '当前问题尚未保存答案，无法接续。',
+     'Submit an answer to this question before resuming the task.'),
+    (409, 'plan_missing', '当前任务尚无可确认的计划版本。',
+     'The task has no plan to confirm. Save the plan first.'),
+    (422, 'plan_step_kind_mismatch', '只有检查步骤可以登记检查结果。',
+     'Only inspection steps can record an inspection result.'),
+    (409, 'continuation_resume_failed', '接续启动失败。',
+     'The assistant could not start the continuation. Retry using the saved answer.'),
+    (409, 'continuation_plan_missing', '接续没有保存新版计划。',
+     'The assistant did not save an updated plan. Retry using the saved answer.'),
+])
+def test_execution_errors_are_localized_by_code(status, code, chinese, english):
+    assert localized_error(request('zh-CN'), chinese=chinese, status=status, code=code) == chinese
+    assert localized_error(request('en-US'), chinese=chinese, status=status, code=code) == english
+
+
 def test_blank_custom_answer_validation_is_localized():
     question = QuestionItemModel(
         id='duration', question='How long?',

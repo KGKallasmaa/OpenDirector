@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import quote, urlsplit
 
@@ -25,7 +26,7 @@ from opendirector.integrations.happywan_video import HappyWanVideoGeneration
 from opendirector.integrations.higgsfield_open import HiggsfieldOpenGeneration
 from opendirector.integrations.opendev_magi import OpenDevMagiGeneration
 from opendirector.integrations.bigmodel_video import BigModelVideoGeneration
-from opendirector.integrations.vllm_omni import VllmOmniGeneration, _continuation_failure, _missing_latents, _upload, continuation_rejection, timeline_guide_parts, reference_upload
+from opendirector.integrations.vllm_omni import VllmOmniGeneration, download_omni_video, _continuation_failure, _missing_latents, _upload, continuation_rejection, timeline_guide_parts, reference_upload
 from opendirector.integrations.fasth3 import generation_fields as fasth3_generation_fields
 from opendirector.integrations.comfyui import ComfyLocalGeneration, ComfyMossGeneration
 from opendirector.integrations.vllm_omni_image import VllmOmniImageGeneration
@@ -38,7 +39,7 @@ from opendirector.media.probe import require_ffprobe
 class GeneratedArtifact(NamedTuple):
 
     suffix: str
-    data: bytes | PendingDownload | None
+    data: bytes | Path | PendingDownload | None
     role: str = 'primary'
     variant: str | None = None
     track: str | None = None
@@ -138,7 +139,12 @@ class GenerationProviders(VolcengineGeneration):
                     raise protocol_failure('poll' if method == 'GET' else 'submit')
             return json.loads(data)
 
-    async def resume_result(self, config, suffix, url):
+    async def resume_cached_result(self, config, suffix, url, cache):
+        return await self.resume_result(config, suffix, url, recovery_cache=cache)
+
+    async def resume_result(self, config, suffix, url, *, recovery_cache=None):
+        video_cache = (recovery_cache if suffix == 'mp4' and config
+                       and config.get('protocol') == 'vllm_omni' and config.get('kind') == 'video' else None)
         # Accepted results remain downloadable after a model leaves the catalog.
         if config and is_minimax_speech(config):
             result = await self.minimax_speech.download(config, url)
@@ -146,6 +152,8 @@ class GenerationProviders(VolcengineGeneration):
         if config and input_rules(config)['profile'] == 'bigmodel-glm-image':
             return 'png', await self.bigmodel_image.download(config, url)
         adapter = self._profile_adapter(config)
+        if adapter is self.vllm_omni:
+            return await adapter.resume_result(config, suffix, url, recovery_cache=video_cache)
         if adapter:
             return await adapter.resume_result(config, suffix, url)
         if config and input_rules(config)['profile'] == 'minimax-h3-image':
@@ -164,9 +172,14 @@ class GenerationProviders(VolcengineGeneration):
             async with download_client(pinned=not same_origin, event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15)) as client:
                 if not same_origin:
                     return suffix, await self._download(client, url, secrets=(config.get('apiKey', ''),), public_only=True)
+                headers = auth_headers(config)
+                if video_cache is not None:
+                    headers['Accept-Encoding'] = 'identity'
                 for attempt in range(len(self.retry_delays) + 1):
                     try:
-                        async with client.stream('GET', url, headers=auth_headers(config), follow_redirects=False) as response:
+                        async with client.stream('GET', url, headers=headers, follow_redirects=False) as response:
+                            if video_cache is not None:
+                                return suffix, await download_omni_video(response, video_cache, secrets=(config.get('apiKey', ''),))
                             return suffix, await bounded(response, stage='download', secrets=(config.get('apiKey', ''),))
                     except httpx.TransportError:
                         if attempt == len(self.retry_delays):
@@ -203,6 +216,8 @@ class GenerationProviders(VolcengineGeneration):
         adapter = self._profile_adapter(config)
         if task['kind'] == 'video' and (task.get('h3Segment') or task.get('h3Guide')) and input_rules(config)['profile'] == 'fasth3-omni':
             adapter = self.vllm_omni
+        if adapter is self.vllm_omni and task['kind'] == 'video':
+            return await adapter.generate(config, task, submitted, result_ready=result_ready, recovery_cache=recovery_cache)
         if adapter and task['kind'] != 'text':
             return await adapter.generate(config, task, submitted, result_ready=result_ready)
         if input_rules(config)['profile'] == 'minimax-h3-image':
@@ -297,7 +312,7 @@ class GenerationProviders(VolcengineGeneration):
                                 pending = await result_ready('mp4', content_url)
                                 if isinstance(pending, PendingDownload):
                                     return 'mp4', pending
-                            return await self.resume_result(config, 'mp4', content_url)
+                            return await self.resume_result(config, 'mp4', content_url, recovery_cache=recovery_cache)
                         if value.get('status') in {'failed', 'cancelled', 'expired'}:
                             if value.get('status') == 'failed' and task.get('videoMode') == 'continuation' and _missing_latents(value):
                                 raise _continuation_failure('poll')

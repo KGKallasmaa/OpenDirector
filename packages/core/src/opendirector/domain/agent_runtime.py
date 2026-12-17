@@ -18,3 +18,8 @@ class AssistantModel(BaseModel):
     runtimeModel: str | None = Field(default=None, max_length=200, description='Model name recognized by the selected runtime.')
     thinking: Literal['auto', 'low', 'medium', 'high'] = Field(
         default='auto', description='Reasoning effort requested from the runtime. Use auto for its default.')
+
+
+def supports_ask(runtime: str) -> bool:
+    """Only runtimes with a verified pause/resume protocol may admit Ask mode."""
+    return runtime in ASK_SUPPORTED_RUNTIMES

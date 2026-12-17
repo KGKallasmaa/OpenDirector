@@ -191,7 +191,7 @@ def test_chinese_templates_contain_no_english_prose(code):
     import re
     words = set(re.findall(r'[A-Za-z][\w.-]*', re.sub(r'\{\w+\}', '', CONTRACT_MESSAGES[code][0])))
     assert words <= {'expectedVersions', 'query', 'object.get', 'object-id', 'ID', 'CLI', 'canvas.update', 'position',
-                     'parentId', 'canvas.move', 'NEXT_REVISION'}
+                     'parentId', 'canvas.move', 'NEXT_REVISION', 'UTF-8'}
 
 
 def _update_error(item_id, **payload):

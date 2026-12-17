@@ -3,6 +3,22 @@ import re
 from pydantic_core import PydanticCustomError
 
 CONTRACT_MESSAGES = {
+    'csv_encoding': (
+        '文件编码不受支持。请另存为 UTF-8 编码的逗号分隔文件后重试。',
+        'Cannot decode this CSV. Save it as UTF-8 and try again.',
+    ),
+    'csv_invalid': (
+        '表格格式有误。请检查引号是否成对，或重新导出为逗号分隔的文本。',
+        'Invalid CSV. Check for unclosed quotes or export the file again as comma-separated text.',
+    ),
+    'csv_empty': (
+        '表格中没有可读内容。请添加数据后重试。',
+        'This CSV has no readable content. Add data and try again.',
+    ),
+    'csv_limit': (
+        '表格原件或读取结果超过 65,536 字节。请分成较小的文件后重试。',
+        'The CSV file or its read result exceeds 64 KiB. Split it into smaller files and try again.',
+    ),
     'xlsx_invalid': (
         '无法读取此工作簿。请检查文件是否损坏，另存为未加密的工作簿副本后重试。',
         'Cannot read this workbook. Check for damage, save an unencrypted copy and try again.',

@@ -24,8 +24,9 @@ REFERENCE_IDS = TypeAdapter(Annotated[list[UUID], Field(min_length=1)])
 class ToolResult:
     value: JsonValue
     error: str | None = None
-    wait_outcome: dict[str, JsonValue] | None = None
+    retryable: bool = False
     release_id: bool = False
+    wait_outcome: dict[str, JsonValue] | None = None
 
     def event(self, name: str) -> AgentEvent:
         code = self.value.get('code') if isinstance(self.value, dict) else None
@@ -143,6 +144,25 @@ def wait_outcome(name, arguments, value):
         return wait_outcome_for_query(query, value)
     return None
 
+READ_AND_PLANNING_TOOLS = frozenset({
+    'read_project',
+    'read',
+    'local_models',
+    'model_availability',
+    'query',
+    'command_schema',
+    'prompt_optimize',
+    'voice_list',
+    'timeline_package_export',
+    'asset_download',
+    'motion_skills',
+    'motion_skill_read',
+    'motion_scene',
+    'motion_inspect',
+    'ask_user',
+    'update_plan',
+})
+
 
 _LEASE_MUTATION_TOOLS = frozenset({
     'local_model_control',
@@ -160,6 +180,8 @@ _LEASE_MUTATION_TOOLS = frozenset({
 
 
 def _requires_edit_lease(name: str, arguments: object) -> bool:
+    if name == 'workshop':
+        return isinstance(arguments, dict) and 'request' in arguments
     if name in _LEASE_MUTATION_TOOLS:
         return True
     if name == 'motion_render':
@@ -261,12 +283,30 @@ class ToolGateway:
         self.closed = False
         self.stop_event = threading.Event()
         self.motion_inspect_session = None
-        self.calls: dict[str, tuple[str, asyncio.Task[ToolResult]]] = {}
+        self.waiting_input = False
+        self.waiting_decision: dict | None = None
+        self.waiting_task: dict | None = None
+        self.waiting_event = asyncio.Event()
+        self.attempted_after_waiting = asyncio.Event()
+        self.calls: dict[str, tuple[str, asyncio.Task[ToolResult] | None]] = {}
         self.lock = asyncio.Lock()
+        self._question_lock = asyncio.Lock()
         self._rw_lock = _AsyncRWLock()
         self._key_locks: dict[str, asyncio.Lock] = {}
         self._renewal = None
         self.names = {item['function']['name'] for item in tools()}
+
+    async def _current_stage(self) -> str:
+        if self.waiting_input:
+            return 'waiting_input'
+        if self.run.task_stage == 'running' and (self.waiting_task is None or self.waiting_task.get('stage') == 'running'):
+            return 'running'
+        decisions = getattr(self.business, 'decisions', None)
+        if decisions is not None:
+            task = await asyncio.to_thread(decisions.task_for_turn, self.run.project_id, self.run.turn_id)
+            if task is not None and isinstance(task.get('stage'), str):
+                return task['stage']
+        return self.run.task_stage
 
     async def call(self, call_id: str, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
         identity = json.dumps([name, arguments], ensure_ascii=False, sort_keys=True)
@@ -279,6 +319,8 @@ class ToolGateway:
                     return _command_conflict(call_id)
                 task = previous[1]
             else:
+                task = None
+            if task is None:
                 task = asyncio.create_task(self._execute_call(call_id, identity, name, deepcopy(arguments)))
                 self.calls[call_id] = (identity, task)
         # Transport cancellation must not discard an accepted write or its receipt.
@@ -286,15 +328,24 @@ class ToolGateway:
 
     async def _execute_call(self, call_id: str, identity: str, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
         outcome = await self.execute(call_id, name, arguments)
-        if outcome.release_id:
+        if outcome.retryable or outcome.release_id:
             async with self.lock:
                 if self.calls.get(call_id) == (identity, asyncio.current_task()):
-                    del self.calls[call_id]
+                    if outcome.retryable:
+                        self.calls[call_id] = (identity, None)
+                    else:
+                        del self.calls[call_id]
         return outcome
 
     async def execute(self, call_id: str, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
         async with AsyncExitStack() as stack:
-            if not _read_only(name, arguments):
+            if name == 'ask_user':
+                await stack.enter_async_context(self._question_lock)
+            if _read_only(name, arguments):
+                if self._question_lock.locked():
+                    async with self._question_lock:
+                        pass
+            else:
                 keys = _resource_keys(name, arguments) if isinstance(arguments, dict) else None
                 if keys is None:
                     await stack.enter_async_context(self._rw_lock.write_lock())
@@ -307,6 +358,21 @@ class ToolGateway:
                     raise ProjectError('本轮工具入口已关闭。', 409)
                 if not call_id or len(call_id) > 512 or name not in self.names:
                     raise ProjectError('工具调用标识或名称无效。')
+                if self.run.on_dispatched is not None and self.run.runtime != 'deepseek':
+                    await self.run.on_dispatched()
+                stage = await self._current_stage()
+                if stage == 'waiting_input':
+                    self.attempted_after_waiting.set()
+                    raise ProjectError('当前任务正在等待用户回答，已停止派发后续业务操作。', 409, code='task_waiting_input')
+                task_inspection = name in TASK_TOOLS and isinstance(arguments, dict) and arguments.get('action') == 'get'
+                workshop_read = name == 'workshop' and isinstance(arguments, dict) and 'request' not in arguments
+                if (stage in {'planning', 'resuming', 'waiting_confirmation'}
+                        and name not in READ_AND_PLANNING_TOOLS and not task_inspection and not workshop_read):
+                    raise ProjectError(
+                        '当前处于交互式计划阶段，需用户确认当前计划版本后才能修改工程或发起生成。',
+                        409,
+                        code='plan_confirmation_required',
+                    )
                 try:
                     arguments = TypeAdapter(dict[str, JsonValue]).validate_python(arguments, strict=True)
                 except ValidationError as failure:
@@ -331,6 +397,13 @@ class ToolGateway:
                 except ValidationError as failure:
                     failure._invalid_tool_input = True
                     raise
+                references = self.run.turn_references
+                if reference_ids is not None:
+                    known = {ref.id: ref for ref in (*self.run.earlier_references, *references)}
+                    unknown = next((identity for identity in reference_ids if identity not in known), None)
+                    if unknown is not None:
+                        raise ProjectError(f'聊天引用 {unknown} 不属于当前对话。', 409, code='reference_invalid')
+                    references = tuple(known[identity] for identity in dict.fromkeys(reference_ids))
                 if requires_edit_lease:
                     if self._renewal is None or self._renewal.done():
                         self._renewal = asyncio.create_task(asyncio.to_thread(
@@ -346,7 +419,7 @@ class ToolGateway:
                     call_id, name, forwarded, self.roots, self.run.config,
                     self.run.runtime if self.run.config is None else None,
                     self.execution_directory, **({'runtime_model': self.run.runtime_model, 'thinking': self.run.thinking}
-                        if name == 'prompt_optimize' else {}),
+                        if name in {'prompt_optimize', 'workshop'} else {}),
                     **({'stop_event': self.stop_event} if name in {'motion_inspect', 'motion_render'} else {}),
                     **({'motion_inspect_session': self.motion_inspect_session} if name == 'motion_inspect' else {}))
                 if name in {'execute_command', 'timeline_package_import', 'motion_edit'} and isinstance(value, dict):
@@ -357,15 +430,16 @@ class ToolGateway:
                                 self.run.edited_documents[changed['id']] = changed['revision']
                 if name == 'read_project':
                     value['modelSelections'] = dict(self.model_selections)
-                    references = self.run.turn_references
-                    if reference_ids is not None:
-                        known = {ref.id: ref for ref in (*self.run.earlier_references, *references)}
-                        unknown = next((identity for identity in reference_ids if identity not in known), None)
-                        if unknown is not None:
-                            raise ProjectError(f'聊天引用 {unknown} 不属于当前对话。', 409, code='reference_invalid')
-                        references = tuple(known[identity] for identity in dict.fromkeys(reference_ids))
                     if references:
                         value['turnReferences'] = [ref.observation() for ref in references]
+                elif name == 'ask_user' and isinstance(value, dict) and value.get('status') == 'waiting_input':
+                    self.waiting_input = True
+                    self.run.task_stage = 'waiting_input'
+                    self.waiting_decision = value.get('decision')
+                    self.waiting_task = value.get('task')
+                    self.waiting_event.set()
+                elif name == 'update_plan' and isinstance(value, dict):
+                    self.waiting_task = value.get('task')
                 error = None
                 if isinstance(value, dict):
                     if value.get('status') == 'rejected':
@@ -385,23 +459,32 @@ class ToolGateway:
                     if issue['type'] in CONTRACT_MESSAGES:
                         codes.append(issue['type'])
                 error = '; '.join(messages)
+                retryable = bool(getattr(failure, '_retryable_pre_write', False))
                 return ToolResult(value={'error': error, **({'code': codes[0]} if codes else {})}, error=error,
-                    release_id=bool(getattr(failure, '_invalid_tool_input', False)))
+                    retryable=retryable,
+                    release_id=not retryable and bool(getattr(failure, '_invalid_tool_input', False)))
             except (ProjectError, ValueError, KeyError, OSError, UnicodeError) as failure:
                 details = {'error': str(failure)}
                 if isinstance(failure, ProjectError):
                     details['code'] = failure.code
-                return ToolResult(value=details, error=str(failure),
-                    release_id=bool(getattr(failure, '_invalid_tool_input', False)))
+                retryable = bool(getattr(failure, '_retryable_pre_write', False))
+                return ToolResult(
+                    value=details,
+                    error=str(failure),
+                    retryable=retryable,
+                    release_id=not retryable and bool(getattr(failure, '_invalid_tool_input', False)),
+                )
 
     async def close(self) -> None:
         self.closed = True
         self.stop_event.set()
         for identity, task in self.calls.values():
+            if task is None:
+                continue
             name, arguments = json.loads(identity)
             if name == 'prompt_optimize' or _query_type(name, arguments) in WAITING_QUERIES:
                 task.cancel()
-        await asyncio.gather(*(task for _, task in self.calls.values()), return_exceptions=True)
+        await asyncio.gather(*(task for _, task in self.calls.values() if task is not None), return_exceptions=True)
         if self.motion_inspect_session is not None:
             session = self.motion_inspect_session
             self.motion_inspect_session = None

@@ -679,6 +679,10 @@ def test_decision_reads_remain_available_during_canvas_publication(project, monk
                 state = store.public_state(pid, cid)
                 if status == 'absent':
                     assert state == {'tasks': [], 'decisions': []}
+                    ordinary = {'commandId': str(uuid4()), 'type': 'asset.writeText'}
+                    assert store.record_pending_write(pid, tid, 'ordinary', ordinary, 'input', session=session) is None
+                    store.begin_pending_write(pid, tid, ordinary['commandId'], session)
+                    assert not file.is_file()
                 elif status == 'task':
                     assert state == {'tasks': [expected_task], 'decisions': []}
                 else:

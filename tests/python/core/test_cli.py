@@ -57,7 +57,7 @@ def test_cli_preserves_the_font_error_code_and_english_diagnostic(tmp_path, monk
 ])
 def test_voice_list_forwards_pagination(live, options, expected, monkeypatch):
     model = str(uuid4())
-    client = Mock(live=live, opened=False)
+    client = Mock(live=live, opened=False, operation_id=None)
     page = {'voices': [], 'connectionId': 'scope', 'nextCursor': 'next'}
     client.call.return_value = client.request.return_value = page
     monkeypatch.setattr(cli, 'Client', lambda *args: client)
@@ -108,7 +108,7 @@ def test_audio_transcribe_uses_project_tool_tasks(live, select_model, monkeypatc
 @pytest.mark.parametrize('action', ['get', 'cancel', 'publish'])
 def test_transcription_task_cli_uses_the_original_task(live, action, monkeypatch):
     task = str(uuid4())
-    client = Mock(live=live, opened=False)
+    client = Mock(live=live, opened=False, operation_id=None)
     client.path.side_effect = lambda suffix: '/api/creation/projects/current' + suffix
     client.call.return_value = client.request.return_value = {'id': task, 'tool': 'audio-transcribe'}
     monkeypatch.setattr(cli, 'Client', lambda *args: client)
@@ -154,14 +154,14 @@ def test_agent_voice_create_forwards_recording_path(tmp_path, monkeypatch):
     model = str(uuid4())
     recording = tmp_path / 'take.wav'
     recording.touch()
-    client = Mock(live=True, opened=False)
+    client = Mock(live=True, opened=False, operation_id=None)
     client.call.return_value = {'voiceId': 'confirmed-voice'}
     monkeypatch.setattr(cli, 'Client', lambda *args: client)
     result = CliRunner().invoke(cli.app, ['voice', 'create', str(recording), '--model', model,
         '--connection', 'scope', '--name', 'Voice'])
     assert result.exit_code == 0, result.exception
     client.call.assert_called_once_with('voice_create', {'modelConfigId': model, 'connectionId': 'scope',
-                                                       'name': 'Voice', 'path': str(recording.resolve())})
+                                                       'name': 'Voice', 'path': str(recording.resolve())}, identity=None)
     client.request.assert_not_called()
 
 
@@ -1220,6 +1220,291 @@ def test_cli_main_preserves_http_duplicate_project_id_command_conflict_message(t
     assert exited.value.code == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload == {"error": "This project ID is already in use.", "code": "command_conflict"}
+
+
+def _mock_live_client(monkeypatch, **attrs):
+    client = Mock(live=True, opened=False, operation_id=None, **attrs)
+
+    def build(_project, _url, _session, operation_id, take_over=False):
+        client.operation_id = operation_id
+        return client
+
+    monkeypatch.setattr(cli, 'Client', build)
+    return client
+
+
+def test_agent_voice_commands_forward_operation_id(tmp_path, monkeypatch):
+    model = str(uuid4())
+    op_id = uuid4()
+    recording = tmp_path / 'take.wav'
+    recording.write_bytes(b'audio')
+    client = _mock_live_client(monkeypatch)
+    client.call.return_value = {'voiceId': 'v-1', 'connectionId': 'scope'}
+    runner = CliRunner()
+    res_create = runner.invoke(cli.app, ['--operation-id', str(op_id), 'voice', 'create', str(recording),
+                                         '--model', model, '--connection', 'scope', '--name', 'Voice'])
+    assert res_create.exit_code == 0, res_create.output
+    client.call.assert_called_once_with(
+        'voice_create',
+        {'modelConfigId': model, 'connectionId': 'scope', 'name': 'Voice', 'path': str(recording.resolve())},
+        identity=op_id,
+    )
+    client.call.reset_mock()
+    res_delete = runner.invoke(cli.app, ['--operation-id', str(op_id), 'voice', 'delete', 'v-1',
+                                         '--model', model, '--connection', 'scope'])
+    assert res_delete.exit_code == 0, res_delete.output
+    client.call.assert_called_once_with(
+        'voice_delete',
+        {'modelConfigId': model, 'connectionId': 'scope', 'voiceId': 'v-1'},
+        identity=op_id,
+    )
+
+
+@pytest.mark.parametrize('has_operation_id', [False, True], ids=['absent', 'none'])
+def test_cli_reads_accept_clients_without_identity_support(capsys, has_operation_id):
+    from types import SimpleNamespace
+
+    identity = uuid4()
+    seen = []
+    models = [{'id': str(identity), 'modelId': 'example', 'kind': 'video', 'url': 'http://model.test'}]
+
+    def call(name, arguments):
+        seen.append(name)
+        return {'project': {'project': {'id': str(identity)}}, 'models': models}
+
+    def query(kind, *, objectId):
+        seen.append(kind)
+        return {'id': objectId, 'kind': 'text', 'revision': 1, 'width': 320, 'height': 180,
+                'binding': {'role': 'empty'}}
+
+    def read_models():
+        seen.append('models')
+        return models
+
+    client = SimpleNamespace(command='', live=True, call=call, query=query, models=read_models)
+    if has_operation_id:
+        client.operation_id = None
+    context = SimpleNamespace(command_path='read', obj=client)
+    for command, arguments in [
+        (cli.project_show, {}),
+        (cli.project_show, {'summary': True}),
+        (cli.project_show, {'view': 'summary', 'item_id': [identity]}),
+        (cli.timeline_export, {'editor_id': identity, 'revision': 1, 'output': Path('timeline.zip')}),
+        (cli.motion_skills, {}),
+        (cli.motion_skill_read, {'name': 'motion-director'}),
+        (cli.motion_scene, {'editor_id': identity}),
+        (cli.motion_inspect, {'editor_id': identity}),
+        (cli.model_availability, {}),
+        (cli.model_list, {}),
+        (cli.model_show, {'selector': str(identity)}),
+        (cli.asset_download, {'id': identity, 'revision': 1, 'output': Path('original.mp4')}),
+        (cli.text_show, {'id': identity}),
+        (cli.job_show, {'job_id': identity}),
+        (cli.query, {'kind': 'object.get', 'object_id': identity}),
+        (cli.voice_list, {'model': identity}),
+    ]:
+        before = len(seen)
+        command(context, **arguments)
+        assert len(seen) == before + 1
+        assert json.loads(capsys.readouterr().out)
+
+
+def test_client_read_methods_omit_unspecified_identity():
+    from types import SimpleNamespace
+
+    seen = []
+
+    def call(name, arguments):
+        seen.append((name, arguments))
+        return {'project': {}, 'models': []}
+
+    client = SimpleNamespace(live=True, call=call)
+    assert cli.Client.models(client) == []
+    assert cli.Client.snapshot(client) == {}
+    assert cli.Client.query(client, 'object.get', objectId='object') == {'project': {}, 'models': []}
+    assert seen == [('read_project', {}), ('read_project', {}),
+                    ('query', {'type': 'object.get', 'objectId': 'object'})]
+
+
+def test_agent_reads_forward_operation_id(monkeypatch):
+    op_id = uuid4()
+    item_id = uuid4()
+    job_id = uuid4()
+    client = _mock_live_client(monkeypatch)
+    client.call.return_value = []
+    client.models.return_value = [{'id': str(uuid4()), 'modelId': 'm1', 'kind': 'video', 'url': 'http://x'}]
+    client.query.side_effect = lambda kind, **kw: (
+        {'id': str(item_id), 'kind': 'text', 'revision': 1, 'width': 320, 'height': 180, 'binding': {'role': 'empty'}}
+        if kind == 'object.get' else {'job': {'id': str(job_id), 'status': 'running'}}
+    )
+    runner = CliRunner()
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'model', 'availability']).exit_code == 0
+    client.call.assert_called_once_with('model_availability', {'manual': False, 'refresh': False}, identity=op_id)
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'model', 'local']).exit_code == 0
+    client.call.assert_called_with('local_models', {}, identity=op_id)
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'model', 'list']).exit_code == 0
+    client.models.assert_called_with(identity=op_id)
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'canvas', 'text', 'show', '--id', str(item_id)]).exit_code == 0
+    client.query.assert_called_with('object.get', identity=op_id, objectId=str(item_id), revision=1)
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'job', 'show', str(job_id)]).exit_code == 0
+    client.query.assert_called_with('job.get', identity=op_id, objectId=str(job_id))
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'motion', 'skills']).exit_code == 0
+    client.call.assert_called_with('motion_skills', {}, identity=op_id)
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'motion', 'skill-read', 'motion-director']).exit_code == 0
+    client.call.assert_called_with('motion_skill_read', {'name': 'motion-director'}, identity=op_id)
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'motion', 'scene', '--editor-id', str(item_id)]).exit_code == 0
+    client.call.assert_called_with('motion_scene',
+        {'editorId': str(item_id), 'includeSource': False, 'scriptOffset': 0, 'scriptLimit': 65536}, identity=op_id)
+    assert runner.invoke(cli.app, ['--operation-id', str(op_id), 'motion', 'inspect', '--editor-id', str(item_id)]).exit_code == 0
+    client.call.assert_called_with('motion_inspect',
+        {'editorId': str(item_id), 'includeImage': False, 'mobilePreview': False}, identity=op_id)
+
+
+@pytest.mark.parametrize('command', ['receipt', 'generation'])
+def test_dedicated_query_forwards_step_id(monkeypatch, command):
+    client = _mock_live_client(monkeypatch)
+    client.query.return_value = {'allReady': True}
+    step_id, target = uuid4(), str(uuid4())
+    args = ['receipt', 'show', target] if command == 'receipt' else ['generation', 'precheck', '--spec-id', target]
+    result = CliRunner().invoke(cli.app, ['--operation-id', str(step_id), *args])
+    assert result.exit_code == 0
+    if command == 'receipt':
+        client.query.assert_called_once_with('receipt.get', identity=step_id, objectId=target)
+    else:
+        client.query.assert_called_once_with('generation.precheck', identity=step_id, specIds=[target])
+
+
+def test_motion_inspect_retry_preserves_relative_output_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    client = _mock_live_client(monkeypatch)
+    client.call.return_value = {'ok': True}
+    args = ['--operation-id', str(uuid4()), 'motion', 'inspect', '--editor-id', str(uuid4()), '--output-dir', 'sheets']
+    runner = CliRunner()
+    assert runner.invoke(cli.app, args).exit_code == 0
+    first = client.call.call_args
+    assert first.args[1]['outputDir'] == 'sheets'
+    (tmp_path / 'sheets').mkdir()
+    assert runner.invoke(cli.app, args).exit_code == 0
+    assert client.call.call_args == first
+
+
+@pytest.mark.parametrize('case', ['model_missing', 'wrong_kind', 'content_failure'])
+def test_unsuccessful_composite_read_never_binds_operation_id(monkeypatch, case):
+    client = _mock_live_client(monkeypatch)
+    operation, item = uuid4(), uuid4()
+    if case == 'model_missing':
+        client.models.return_value = []
+        command = ['model', 'show', 'missing-model']
+    else:
+        client.query.return_value = {
+            'id': str(item), 'kind': 'image' if case == 'wrong_kind' else 'text', 'revision': 3,
+            'width': 320, 'height': 180,
+            'binding': {'role': 'material', 'objectRef': {'assetId': str(uuid4())}},
+        }
+        def failed_content(*args):
+            raise ValueError('Cannot read complete Markdown')
+        monkeypatch.setattr(cli, 'text_content', failed_content)
+        command = ['canvas', 'text', 'show', '--id', str(item)]
+    result = CliRunner().invoke(cli.app, ['--operation-id', str(operation), *command])
+    assert result.exit_code != 0
+    if case == 'model_missing':
+        client.models.assert_called_once_with()
+    else:
+        client.query.assert_called_once_with('object.get', objectId=str(item))
+
+
+def test_compression_task_forwards_explicit_operation_id(monkeypatch):
+    client = _mock_live_client(monkeypatch)
+    client.call.return_value = {'placement': 'placed'}
+    operation, task = uuid4(), uuid4()
+    result = CliRunner().invoke(cli.app, ['--operation-id', str(operation), 'video', 'compression-task',
+                                          str(task), '--action', 'publish'])
+    assert result.exit_code == 0
+    client.call.assert_called_once_with('compression_task', {'taskId': str(task), 'action': 'publish'}, identity=operation)
+
+
+@pytest.mark.parametrize('summary', [False, True])
+def test_project_show_keeps_turn_references_and_step_identity(monkeypatch, summary):
+    operation = uuid4()
+    client = _mock_live_client(monkeypatch)
+    references = [{'id': str(uuid4()), 'name': 'Selected source'}]
+    client.call.return_value = {'project': {'project': {'id': str(uuid4())}}, 'turnReferences': references}
+    result = CliRunner().invoke(cli.app, ['--operation-id', str(operation), 'project', 'show',
+                                        *(['--summary'] if summary else [])])
+    assert result.exit_code == 0, result.exception
+    assert json.loads(result.output)['turnReferences'] == references
+    client.call.assert_called_once_with('read_project', {}, identity=operation)
+
+
+def test_asset_download_forwards_step_identity(monkeypatch):
+    operation, asset = uuid4(), uuid4()
+    client = _mock_live_client(monkeypatch)
+    client.call.return_value = {'path': 'source.mp4'}
+    result = CliRunner().invoke(cli.app, ['--operation-id', str(operation), 'asset', 'download',
+        '--id', str(asset), '--revision', '1', '--output', 'source.mp4'])
+    assert result.exit_code == 0, result.exception
+    client.call.assert_called_once_with('asset_download',
+        {'assetId': str(asset), 'revision': 1, 'path': 'source.mp4'}, identity=operation)
+
+
+@pytest.mark.parametrize(('terminal', 'exit_code'), [('succeeded', 0), ('failed', 1)])
+def test_agent_job_wait_uses_step_identity_only_for_successful_terminal_read(monkeypatch, terminal, exit_code):
+    op_id, job_id = uuid4(), str(uuid4())
+    client = _mock_live_client(monkeypatch)
+    finished = {'jobs': [{'id': job_id, 'status': terminal}]}
+    client.query.side_effect = [{'jobs': [{'id': job_id, 'status': 'running'}]}, finished]
+
+    result = CliRunner().invoke(cli.app, ['--operation-id', str(op_id), 'job', 'wait', job_id])
+
+    assert result.exit_code == exit_code, result.exception
+    emitted = json.loads(result.output)
+    assert emitted['jobs'] == finished['jobs']
+    assert len(client.query.call_args_list) == 2
+    assert all(item.args == ('job.status',) and item.kwargs['objectIds'] == [job_id] and item.kwargs['until'] == 'all'
+               for item in client.query.call_args_list)
+    if terminal == 'succeeded':
+        client.call.assert_called_once_with(
+            'query', {'type': 'job.status', 'objectIds': [job_id], 'waitSeconds': 0, 'until': 'all'}, identity=op_id,
+        )
+    else:
+        client.call.assert_not_called()
+
+
+@pytest.mark.parametrize(('arguments', 'body', 'tool'), [
+    (['ask-user', '--file', '-'], {'questions': [{
+        'id': 'duration', 'question': 'Duration?',
+        'options': [{'id': '8s', 'label': '8 seconds (Recommended)', 'impact': 'Compact story'}],
+    }]}, 'ask_user'),
+    (['plan', 'save', '--file', '-'], {'summary': 'Inspect and write', 'steps': [
+        {'content': 'Inspect media', 'kind': 'inspection'}, 'Write storyboard',
+    ]}, 'update_plan'),
+    (['plan', 'save', '--summary', '12 seconds', '--step', 'Write storyboard'], None, 'update_plan'),
+    (['plan', 'complete-step', '--step', 'step-1', '--summary', 'Verified media'], None, 'complete_step'),
+])
+def test_ask_plan_commands_validate_and_forward_step_identity(monkeypatch, arguments, body, tool):
+    from opendirector.agent.decisions import AskUserInput, CompleteStepInput, UpdatePlanInput
+    client = _mock_live_client(monkeypatch)
+    client.call.return_value = {'status': 'saved'}
+    operation = uuid4()
+    result = CliRunner().invoke(cli.app, ['--operation-id', str(operation), *arguments],
+                                input=json.dumps(body) if body else None)
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert json.loads(result.output) == {'status': 'saved'}
+    model = {'ask_user': AskUserInput, 'update_plan': UpdatePlanInput, 'complete_step': CompleteStepInput}[tool]
+    expected = body if body is not None else (
+        {'summary': '12 seconds', 'steps': ['Write storyboard']} if tool == 'update_plan'
+        else {'stepId': 'step-1', 'summary': 'Verified media'}
+    )
+    client.call.assert_called_once_with(tool, model.model_validate(expected).model_dump(mode='json'), identity=operation)
+    client.request.assert_not_called()
+
+
+@pytest.mark.parametrize('command', [['ask-user', '--file', '-'], ['plan', 'save', '--file', '-']])
+def test_invalid_ask_plan_input_never_reaches_gateway(monkeypatch, command):
+    client = _mock_live_client(monkeypatch)
+    result = CliRunner().invoke(cli.app, command, input='{}')
+    assert result.exit_code != 0
+    client.call.assert_not_called()
 
 
 def test_cli_version_is_local_unless_url_is_explicit(monkeypatch, tmp_path):

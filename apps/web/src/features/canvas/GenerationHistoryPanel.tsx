@@ -9,6 +9,7 @@ export function GenerationHistoryPanel({
   onLocate,
   onSync,
   onTaskAction,
+  onVideoLimitSettings,
   onRestoreConfiguration,
   authoritative = false,
   readOnly = false,
@@ -17,6 +18,7 @@ export function GenerationHistoryPanel({
   onRestore: (jobs: GenerationJob[], request?: boolean) => void;
   onLocate: (id: string) => void;
   onSync?: () => void;
+  onVideoLimitSettings?: () => void;
   onTaskAction?: (
     job: GenerationJob,
     action: "recover" | "cancel" | "finalize",
@@ -210,6 +212,11 @@ export function GenerationHistoryPanel({
             </small>
           )}
           <div className="cw-history-actions">
+            {onVideoLimitSettings && job.videoLimitExceeded && job.status === "failed" && (
+              <button type="button" onClick={onVideoLimitSettings}>
+                {t("settings.generatedVideoLimitOpen")}
+              </button>
+            )}
             {onTaskAction && job.serviceTask?.draftExpiresAt !== undefined && (
               <button
                 disabled={readOnly || pending.includes(job.id) || pendingFinals.has(job.id) || job.serviceTask.draftExpiresAt <= now}
@@ -223,7 +230,7 @@ export function GenerationHistoryPanel({
                 disabled={pending.includes(job.id)}
                 onClick={() => void taskAction(job, "recover")}
               >
-                {t("generation.history.query")}
+                {t(job.videoLimitExceeded ? "settings.generatedVideoLimitResume" : "generation.history.query")}
               </button>
             )}
             {onTaskAction && taskActions(job).cancel && (

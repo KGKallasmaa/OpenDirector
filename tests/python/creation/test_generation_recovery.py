@@ -2,6 +2,7 @@ import asyncio
 import base64
 import hashlib
 import io
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -618,4 +619,168 @@ def test_video_releases_provider_during_stream_and_never_persists_transient_phas
         assert store.snapshot(project['id']).jobs[0].status == 'succeeded'
         assert checked_download == [(0, 'download', 'poll')]
         assert 'save' in phases and phases[-1] is None and not store.execution.phases
+
+@pytest.mark.parametrize("model,size_mib", [
+    ("MiniMaxAI/MiniMax-H3", 1), ("FastH3-Omni", 1),
+    pytest.param("MiniMaxAI/MiniMax-H3", 80, marks=pytest.mark.skipif(
+        not os.environ.get("OPENDIRECTOR_TEST_LARGE_GENERATED_VIDEO"), reason="opt-in large disk fixture")),
+    pytest.param("FastH3-Omni", 1024, marks=pytest.mark.skipif(
+        not os.environ.get("OPENDIRECTOR_TEST_LARGE_GENERATED_VIDEO"), reason="opt-in large disk fixture")),
+])
+def test_saved_omni_video_recovers_without_resubmitting(context, video, model, size_mib, tmp_path):
+    from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
+
+    store, session, project, configs = context
+    config = configs.save('video', 'http://gpu-box:8000/v1', model, 'private',
+                          connection_type='self_hosted', protocol='vllm_omni', auth_mode='bearer')
+    mib = 1024 * 1024
+    size = size_mib * mib + (1 if size_mib == 1 else 0)
+    if size_mib > 1:
+        clip = tmp_path / '4k-fixture.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=3840x2160',
+                        '-frames:v', '3', '-preset', 'ultrafast', '-threads', '2',
+                        '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(clip)], check=True)
+        video = clip.read_bytes()
+    partial_clip = tmp_path / 'partial-mdat-source.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=15',
+                    '-t', '2', '-pix_fmt', 'yuv420p', '-threads', '1', '-movflags', '+faststart',
+                    str(partial_clip)], check=True)
+    complete_clip = partial_clip.read_bytes()
+    partial = complete_clip[:len(complete_clip) // 2]
+    assert b'moov' in partial and b'mdat' in partial
+    padding = size - len(video)
+
+    def chunks():
+        yield video + padding.to_bytes(4, 'big') + b'free'
+        page = bytes(65536)
+        full, tail = divmod(padding - 8, len(page))
+        for _ in range(full):
+            yield page
+        if tail:
+            yield page[:tail]
+
+    class NoLength(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for part in chunks():
+                yield part
+
+    calls = []
+    downloads = 0
+
+    def respond(request):
+        nonlocal downloads
+        calls.append(request.method)
+        if request.method == 'POST':
+            return httpx.Response(200, json={'id': 'same-video'})
+        if request.url.path.endswith('/content'):
+            assert request.headers['Authorization'] == 'Bearer private'
+            downloads += 1
+            if downloads == 2:
+                class InvalidNoLength(httpx.AsyncByteStream):
+                    async def __aiter__(self):
+                        yield partial
+
+                return httpx.Response(200, stream=InvalidNoLength())
+            return httpx.Response(200, stream=NoLength())
+        assert request.url.path.endswith('/same-video')
+        return httpx.Response(200, json={'status': 'completed'})
+
+    async def run():
+        service = CreationGeneration(store, configs)
+        service.provider = GenerationProviders(service.store, httpx.MockTransport(respond), poll_interval=0)
+        service.settings.update({'generatedVideoMaxMiB': 1})
+        options = {}
+        if model == 'FastH3-Omni':
+            image = io.BytesIO()
+            Image.new('RGB', (320, 320)).save(image, format='PNG')
+            ref = CreationToolAssets(store).import_file(project['id'], str(uuid4()), 'reference.png', image.getvalue(), session)
+            options = {'parameters': {'videoMode': 'reference'}, 'references': [ref['id']]}
+        job, pinned, private = prepare_command(service, (store, project['id'], session), config, **options)
+        service._launch(job, pinned, private)
+        await settled(service)
+        cache = GenerationResults(pinned, job['id'])
+        receipt = tasks(service, project['id'])[0]
+        assert receipt['status'] == 'failed' and receipt['errorDetails']['httpStatus'] == 413
+        assert receipt['errorDetails']['videoSaveLimit'] == {
+            'limitBytes': mib, 'bytes': min(size, 2 * mib), 'sizeKind': 'received'}
+        assert receipt['externalTaskId'] == 'same-video' and cache.metadata()['url'].endswith('/same-video/content')
+        assert not (cache.directory / 'output').exists() and not list(cache.directory.glob('.output-*'))
+        assert not [asset for asset in store.snapshot(project['id']).assets if asset.kind == 'video']
+
+        service.settings.update({'generatedVideoMaxMiB': max(2, size_mib)})
+        await service.recover(project['id'], job['id'])
+        await settled(service)
+        assert not (cache.directory / 'output').exists()
+        assert not list(cache.directory.glob('.output-*'))
+        assert cache.metadata().get('url', '').endswith('/same-video/content')
+        assert tasks(service, project['id'])[0]['status'] == 'failed'
+
+        await service.recover(project['id'], job['id'])
+        await settled(service)
+        snapshot = store.snapshot(project['id'])
+        assert snapshot.jobs[0].status == 'succeeded', tasks(service, project['id'])
+        assert calls.count('POST') == 1 and downloads == 3
+        [saved] = [asset for asset in snapshot.assets if asset.kind == 'video']
+        await service.close()
+        reopened = CreationGeneration(store, configs)
+        stream, asset = reopened.assets.open_media(project['id'], saved.id)
+        expected, actual = hashlib.sha256(), hashlib.sha256()
+        for chunk in chunks():
+            expected.update(chunk)
+        with stream:
+            while chunk := stream.read(mib):
+                actual.update(chunk)
+            if size_mib > 1:
+                stream.seek(0)
+                subprocess.run(['ffmpeg', '-v', 'error', '-i', 'pipe:0', '-frames:v', '1',
+                                '-f', 'null', '-'], input=stream.read(len(video)), check=True)
+        assert asset.metadata.size == size and actual.digest() == expected.digest()
+        await reopened.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("result", ["equal", "early_over", "interrupted", "cancelled"])
+def test_generated_video_stream_checkpoint(tmp_path, video, result):
+    from opendirector.domain.projects import ProjectError
+
+    cache = GenerationResults(tmp_path, str(uuid4()), video_limit_mib=lambda: 1)
+    mib = 1024 * 1024
+
+    async def run():
+        yielded = asyncio.Event()
+
+        async def chunks():
+            padding = mib - len(video)
+            yield video + padding.to_bytes(4, 'big') + b'free' + bytes(mib // 2 - len(video) - 8)
+            yielded.set()
+            if result == 'interrupted':
+                raise OSError('stream broke')
+            if result == 'cancelled':
+                await asyncio.Event().wait()
+            yield bytes(mib // 2)
+
+        cache.locator('mp4', 'https://gpu.test/result')
+        if result == 'equal':
+            output = await cache.stream_video(chunks(), mib)
+            assert cache.data() == ('mp4', output) and output.stat().st_size == mib
+        elif result == 'early_over':
+            with pytest.raises(ProjectError) as rejected:
+                await cache.stream_video(chunks(), mib + 1)
+            assert rejected.value.status == 413 and not yielded.is_set()
+            assert rejected.value.video_save_limit.model_dump() == {
+                'limitBytes': mib, 'bytes': mib + 1, 'sizeKind': 'total'}
+        elif result == 'interrupted':
+            with pytest.raises(OSError, match='stream broke'):
+                await cache.stream_video(chunks())
+        else:
+            task = asyncio.create_task(cache.stream_video(chunks()))
+            await yielded.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert not list(cache.directory.glob('.output-*'))
+        assert (cache.directory / 'output').exists() == (result == 'equal')
+        assert cache.metadata()['url'] == 'https://gpu.test/result'
+
     asyncio.run(run())

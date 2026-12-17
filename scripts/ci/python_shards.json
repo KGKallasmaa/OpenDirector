@@ -6,6 +6,7 @@
     "agent-cli": [
       "tests/python/agent/test_agent_artifacts.py",
       "tests/python/agent/test_agent_citations.py",
+      "tests/python/agent/test_agent_decision_execution.py",
       "tests/python/agent/test_agent_decision_state.py",
       "tests/python/agent/test_agent_gateway.py",
       "tests/python/agent/test_agent_job_lineage.py",

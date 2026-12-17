@@ -5,7 +5,7 @@ import {
   GENERATION_LABELS,
   generationPhase,
 } from "../features/canvas/generationActivity.ts";
-import { generationFailureMessage } from "../features/canvas/generationFailureText.ts";
+import { generatedVideoLimitFailure, generationFailureMessage } from "../features/canvas/generationFailureText.ts";
 import { getActiveLocale, tNow } from "../i18n/messages.ts";
 
 /** Activity is snapshot metadata: it must never wait for historical media. */
@@ -47,6 +47,7 @@ export function creationJobs(
         ? asset.id
         : undefined;
     const phase = generationPhase(job);
+    const videoLimitExceeded = generatedVideoLimitFailure(job.errorDetails) !== null;
     const failureMessage = job.errorDetails
       ? generationFailureMessage(job.errorDetails)
       : undefined;
@@ -78,7 +79,8 @@ export function creationJobs(
         preview ??
         (asset ? { assetId: asset.id, state: "pending" } : undefined),
       outputs: preview ? prior?.outputs : undefined,
-      failure: getActiveLocale() === "zh-CN"
+      videoLimitExceeded,
+      failure: getActiveLocale() === "zh-CN" && !videoLimitExceeded
         ? job.errorDetails?.message ?? undefined
         : failureMessage,
       message:

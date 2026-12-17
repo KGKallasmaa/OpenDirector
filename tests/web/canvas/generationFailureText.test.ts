@@ -267,3 +267,41 @@ test("MiniMax missing voices use the shared localized message", () => {
     assert.doesNotMatch(generationFailureMessage(value), /MOSS/);
   } finally { setActiveLocale("zh-CN"); }
 });
+
+test("generated video save-limit errors distinguish known totals, received bytes, and legacy records", () => {
+  const limitBytes = 1024 * 1024;
+  const oversized = (videoSaveLimit?: GenerationFailure["videoSaveLimit"]) => failure({
+    category: "local",
+    stage: "download",
+    httpStatus: 413,
+    message: "生成视频超限 / Generated video exceeds the limit (1 MiB; 2097152 bytes).",
+    videoSaveLimit,
+  });
+  const received = oversized({ limitBytes, bytes: limitBytes + 1, sizeKind: "received" });
+  const total = oversized({ limitBytes, bytes: 2 * limitBytes, sizeKind: "total" });
+  const legacy = oversized();
+  const count = new Intl.NumberFormat().format(limitBytes + 1);
+  const totalCount = new Intl.NumberFormat().format(2 * limitBytes);
+
+  try {
+    for (const [locale, receivedText, totalText, legacyText, resumeText] of [
+      ["en-US", `Received at least ${count} bytes, above the 1 MiB save limit. The total size is unknown.`,
+        `The result is about 2 MiB (${totalCount} bytes), above the 1 MiB save limit.`,
+        "The generated video is above the 1 MiB save limit.", "without generating again"],
+      ["zh-CN", `已接收至少 ${count} 字节，超过 1 MiB 的保存上限；成片总大小未知。`,
+        `已知成片大小约 2 MiB（${totalCount} 字节），超过 1 MiB 的保存上限。`,
+        "生成视频超过 1 MiB 的保存上限。", "无需重新生成"],
+    ] as const) {
+      setActiveLocale(locale);
+      for (const [value, prefix] of [[received, receivedText], [total, totalText], [legacy, legacyText]] as const) {
+        const message = generationFailureMessage(value);
+        assert.ok(message.startsWith(prefix), message);
+        assert.ok(message.includes(resumeText), message);
+      }
+      const legacyMessage = generationFailureMessage(legacy);
+      assert.ok(!legacyMessage.includes("2097152") && !legacyMessage.includes(totalCount), legacyMessage);
+    }
+  } finally {
+    setActiveLocale("zh-CN");
+  }
+});
