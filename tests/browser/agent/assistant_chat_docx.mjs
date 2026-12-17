@@ -206,7 +206,9 @@ try {
   assert.match(await alert.innerText(), /无法读取此工作簿.*未加密/);
   await alert.getByRole("button", { name: "关闭助手提示", exact: true }).click();
   assert.equal((await draft(1))[0].id, original.id);
-  assert.match(await send(original, '"B12": "07"'), /"H12": 4/);
+  const reply = await send(original, '"B12": "07"');
+  assert.match(reply, /"H12": 4/);
+  assert.doesNotMatch(reply, /时长图/);
   await drop(name, type, revised);
   assert.equal((await draft(1))[0].id, revision.id);
   await send(revision, '"H12": 8');

@@ -76,7 +76,7 @@ def _sheets(book):
     paths, shared = {}, None
     for rel in rels.findall(REL + 'Relationship'):
         kind = rel.get('Type')
-        if kind not in (R + '/worksheet', R + '/sharedStrings'):
+        if kind not in (R + '/worksheet', R + '/chartsheet', R + '/sharedStrings'):
             continue
         path = rel.attrib['Target'].removeprefix('/xl/')
         if (rel.get('TargetMode', 'Internal') != 'Internal' or '..' in path
@@ -89,17 +89,20 @@ def _sheets(book):
         else:
             if rel.attrib['Id'] in paths:
                 raise ValueError('Duplicate relationship')
-            paths[rel.attrib['Id']] = 'xl/' + path
+            paths[rel.attrib['Id']] = ('xl/' + path, kind)
 
     strings = [_text(item) for item in _part(book, shared, S + 'sst').findall(S + 'si')] if shared else []
     sheets, seen = [], set()
     cell_bytes = 0
     for sheet in workbook.findall(f'{S}sheets/{S}sheet'):
         name = sheet.attrib['name']
-        path = paths[sheet.attrib[f'{{{R}}}id']]
+        path, kind = paths[sheet.attrib[f'{{{R}}}id']]
         if path in seen or not name or sheet.get('state', 'visible') not in ('visible', 'hidden', 'veryHidden'):
             raise ValueError('Invalid worksheet')
         seen.add(path)
+        if kind == R + '/chartsheet':
+            _part(book, path, S + 'chartsheet')
+            continue
         if sheet.get('state', 'visible') != 'visible':
             sheets.append({'name': name, 'hidden': True})
             continue

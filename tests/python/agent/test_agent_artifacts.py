@@ -298,14 +298,15 @@ def test_read_docx_failures(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_read_xlsx_by_sheet_and_original_coordinate(publication):
+@pytest.mark.parametrize('chart', [False, True])
+async def test_read_xlsx_by_sheet_and_original_coordinate(publication, chart):
     business, run, work = publication
     xlsx(work / 'shots.XLSX',
          '<row r="12"><c r="B12" t="s"><v>0</v></c><c r="D12" t="inlineStr"><is><t>日</t></is></c>'
          '<c r="H12"><v>4</v></c></row><row r="16"><c r="B16" t="str"><v>07</v></c></row>'
          '<row r="17"><c r="B17" t="str"><v>12</v></c><c r="C17"><f>1+1</f><v>2</v></c></row>'
          '<row r="1048576"><c r="XFD1048576"><f>1/0</f></c></row>',
-         merges='<mergeCells><mergeCell ref="D12:E12"/></mergeCells>')
+         merges='<mergeCells><mergeCell ref="D12:E12"/></mergeCells>', chart=chart)
     asset = publish(publication, 'shots.XLSX')['asset']
     before = business.projects.snapshot(run.project_id)
     gateway = ToolGateway(business, run)
@@ -357,6 +358,12 @@ async def test_xlsx_read_failures_preserve_project(publication):
         encrypted = bytearray(file.read_bytes())
         encrypted[encrypted.index(b'PK\x01\x02') + 8] |= 1
         file.write_bytes(encrypted)
+        await rejected('xlsx_invalid')
+        xlsx(file, row, chart=True, target='worksheets/missing.xml')
+        await rejected('xlsx_invalid')
+        xlsx(file, row, chart=True, target='sharedStrings.xml')
+        await rejected('xlsx_invalid')
+        xlsx(file, row, chart=True, prefix='<broken>')
         await rejected('xlsx_invalid')
         xlsx(file, row, prefix='<!DOCTYPE worksheet>')
         await rejected('xlsx_invalid')
