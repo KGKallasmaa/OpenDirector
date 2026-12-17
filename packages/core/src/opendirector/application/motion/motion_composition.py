@@ -4,13 +4,13 @@ import asyncio
 import copy
 import os
 from pathlib import Path
-from typing import Annotated, Any, Callable, Literal
+from typing import Annotated, Any, Awaitable, Callable, Literal
 from uuid import UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, TypeAdapter, ValidationError
 
 from opendirector.application.creation.creation_canvas import CreationCanvas
-from opendirector.domain.creation.commands import Query, parse_command
+from opendirector.domain.creation.commands import Command, CommandReceipt, Query, parse_command
 
 from opendirector.application.motion.motion_web_edit import (
     MotionEditInputRejection,
@@ -78,7 +78,8 @@ class MotionEditInput(BaseModel):
 
 
 async def edit_motion_document(projects, project_id: UUID, command_id: UUID, edit: MotionEditInput,
-                               *, session: str, source: str) -> dict[str, Any]:
+                               *, session: str, source: str,
+                               execute: Callable[[Command], Awaitable[CommandReceipt]] | None = None) -> dict[str, Any]:
     params = edit.model_dump(mode="json", exclude_unset=True)
     is_create = edit.create or (edit.action == "save_files" and edit.editorId is None)
     item_id = None
@@ -137,9 +138,11 @@ async def edit_motion_document(projects, project_id: UUID, command_id: UUID, edi
         document, result = apply_motion_document_edit(
             document, "replace_composition" if edit.action == "save_files" else edit.action, params)
         command = {"type": "editor.save", "payload": {"document": document}, "expectedVersions": [version]}
-    receipt = await asyncio.to_thread(projects.execute, parse_command({
-        **command, "commandId": command_id, "projectId": project_id,
-    }), session=session, source=source)
+    request = parse_command({**command, "commandId": command_id, "projectId": project_id})
+    if execute is None:
+        receipt = await asyncio.to_thread(projects.execute, request, session=session, source=source)
+    else:
+        receipt = await execute(request)
     value = receipt.model_dump(mode="json")
     if receipt.status == "rejected":
         if receipt.issues:

@@ -36,6 +36,28 @@ def test_missing_install(monkeypatch):
     assert asyncio.run(runtime.runtime_readiness('codex')) == 'not_installed'
 
 
+@pytest.mark.parametrize('engine', ['default', 'opencode'])
+def test_missing_git_is_not_reported_ready(engine, monkeypatch):
+    class Process:
+        returncode = 0
+
+        async def communicate(self):
+            return b'1.19.5\n', b''
+
+        async def wait(self):
+            return 0
+
+    async def spawn(*args, **kwargs):
+        if args[0] == 'git':
+            raise FileNotFoundError('git')
+        return Process()
+
+    monkeypatch.setattr(runtime.native, 'bundled_engine', lambda: 'opencode')
+    monkeypatch.setattr(runtime.native, 'executable', lambda _: '/bin/opencode')
+    monkeypatch.setattr(runtime.native.asyncio, 'create_subprocess_exec', spawn)
+    assert asyncio.run(runtime.runtime_readiness(engine)) == 'unknown'
+
+
 def test_catalog_probes_cli_and_bundled_separately(monkeypatch):
     calls = []
 

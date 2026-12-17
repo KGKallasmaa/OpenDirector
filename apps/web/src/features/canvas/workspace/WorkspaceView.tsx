@@ -85,6 +85,7 @@ import { LocalMediaEditor } from "../../media-tools/LocalMediaEditor";
 import { canAddReference, MAX_ZOOM, MIN_ZOOM } from "../../providers/model";
 import { gridSplitImage } from "../nodeActionWorkflow";
 import { NodeComposer } from "../NodeComposer";
+import type { PromptOptimizationResult } from "../promptOptimization.ts";
 import { incomingReferenceNodes } from "../generationReferenceContent.ts";
 import { pinnedPrecheckNodes, presetReferenceSources } from "../workspaceInteraction.ts";
 
@@ -378,6 +379,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     zoomMenu,
   } = rt;
 
+  const [focusVideoLimit, setFocusVideoLimit] = useState(false);
   const canvasEntry = useRef<((ready: boolean) => void) | null>(null);
   const historyLabel = (action: "undo" | "redo", source?: string) =>
     source === "external" || source === "agent"
@@ -426,6 +428,27 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     },
     [pendingRebase, doc.id, historyRef, saveQueue, setHistory, t],
   );
+  const currentDraft = useMemo(() => composerNode?.type === "video"
+    ? jobs.find((job) => job.nodeId === composerNode.id && job.deliveredAssetId && job.serviceTask?.draftState)
+    : undefined, [jobs, composerNode?.id, composerNode?.type]);
+  const retryDialog = useRef<HTMLDialogElement>(null);
+  const [retry, setRetry] = useState<{ id: string; unknown: string } | null>(null);
+  async function finalizeDraft(id: string, confirmed?: string) {
+    try {
+      if (readOnly || !(await persist(historyRef.current.present))) return;
+      const unknown = jobs.find((job) => job.taskId === id)?.serviceTask?.unknownFinalJobId;
+      if (confirmed && unknown !== confirmed) return;
+      if (unknown && !confirmed) {
+        setRetry({ id, unknown });
+        retryDialog.current?.showModal();
+        return;
+      }
+      const receipt = await creationClient(doc.id).finalizeDraft(id, unknown);
+      if (receipt.status === "accepted") notify(t("canvas.workspace.toast.generationSubmitted"));
+    } catch (error) {
+      notify(errorMessage(error));
+    }
+  }
   const origins = useMemo(() => videoOrigins(jobs), [jobs]);
   const videoContext = useMemo(() => videoSelection(
     single ? [single] : selectedNodes, doc.nodes, origins,
@@ -2300,6 +2323,9 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                     },
                   })
                 }
+                currentDraft={currentDraft}
+                onFinalizeDraft={backendCatalog.connected && !readOnly ? finalizeDraft : undefined}
+                onDraftHistory={() => setPanel("history")}
                 onRun={() => prepareGeneration(composerNode.id)}
                 onCancel={() => {
                   cancelServiceRuns(composerNode.id);
@@ -2337,7 +2363,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                   if (!(await persist(current, false)))
                     throw new Error(t("generation.optimize.saveFailed"));
                   signal.throwIfAborted();
-                  return apiRequest<{ prompt: string; audioOmitted: boolean }>(
+                  return apiRequest<PromptOptimizationResult>(
                     `/creation/projects/${current.id}/items/${composerNode.id}/optimize-prompt`,
                     {
                       ...apiJson("POST", {
@@ -2736,16 +2762,18 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                   ? () => void syncServiceResults()
                   : undefined
               }
+              onVideoLimitSettings={backendCatalog.connected ? () => {
+                setFocusVideoLimit(true);
+                setSettingsCategory("general");
+                setSettingsOpen(true);
+              } : undefined}
               onTaskAction={
                 backendCatalog.connected
                   ? async (job, action) => {
                       if (!job.taskId) return;
                       try {
                         if (action === "finalize") {
-                          if (readOnly || !(await persist(historyRef.current.present))) return;
-                          const receipt = await creationClient(doc.id).finalizeDraft(job.taskId);
-                          if (receipt.status === "accepted") notify(t("canvas.workspace.toast.generationSubmitted"));
-                          return;
+                          return finalizeDraft(job.taskId);
                         }
                         if (job.tool) {
                           if (action === "cancel")
@@ -3032,6 +3060,18 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           onEndEdit={end}
         />
       )}
+      <dialog ref={retryDialog} className="cw-project-dialog" aria-labelledby="draft-retry-title"
+        onClose={() => setRetry(null)}>
+        <h2 id="draft-retry-title">{t("generation.history.finalizeDraft")}</h2>
+        <p>{t("generation.klingDraft.confirm")}</p>
+        <div className="cw-project-dialog-actions">
+          <button type="button" onClick={() => retryDialog.current?.close()}>{t("common.cancel")}</button>
+          <button type="button" className="cw-danger-button" disabled={!retry || readOnly} onClick={() => {
+            retryDialog.current?.close();
+            if (retry) void finalizeDraft(retry.id, retry.unknown);
+          }}>{t("generation.klingDraft.retryPaid")}</button>
+        </div>
+      </dialog>
       {preview && (
         <WorkspacePreview key={preview.id} preview={preview}
           onDownloadNode={downloadNode} onClose={() => setPreview(null)} />
@@ -3480,6 +3520,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           theme={theme}
           initialCategory={settingsCategory}
           initialModelKind={settingsModelKind}
+          focusVideoLimit={focusVideoLimit}
           canvasEntry={canvasEntry.current ? {
             ready: canvasModelReady(),
             onContinue: () => {
@@ -3490,6 +3531,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
             },
           } : undefined}
           onClose={() => {
+            setFocusVideoLimit(false);
             resolveCanvasEntry(false);
             setSettingsModelKind(null);
             setSettingsOpen(false);

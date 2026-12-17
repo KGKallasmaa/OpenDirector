@@ -98,6 +98,10 @@ class InputRules(Contract):
         description='Accepted reference image edge range; images outside it are scaled down before transmission.')
     videoCapabilities: VideoCapabilities | None = Field(default=None, description='Supported video generation capabilities.')
 
+    aspectRatiosByResolution: dict[str, tuple[str, ...]] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Replaces aspectRatios for the effective resolution. Auto uses the model default.')
+    frameAspectRatiosByResolution: dict[str, tuple[str, ...]] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Overrides aspectRatiosByResolution when a first or last frame is supplied.')
     aspectRatios: tuple[str, ...] | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Supported explicit video output aspect ratios; unset uses existing protocol rules.')
     frameRoles: tuple[Literal['first_frame', 'last_frame'], ...] | None = Field(
@@ -196,7 +200,7 @@ class ModelConnection(Contract):
         try:
             agent_input_modalities(self.kind, self.inputModalities)
             check_video_config(self.kind, self.protocol, self.videoAdapter,
-                               self.videoCapabilities.model_dump(exclude_none=True) if self.videoCapabilities else None)
+                               self.videoCapabilities.model_dump(exclude_none=True) if self.videoCapabilities else None, self.modelId)
         except ProjectError as error:
             raise ValueError(str(error)) from None
         return self

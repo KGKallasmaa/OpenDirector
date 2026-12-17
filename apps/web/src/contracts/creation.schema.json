@@ -5434,10 +5434,16 @@
               "runninghub_aspect",
               "runninghub_output",
               "runninghub_frames",
+              "draft_expired",
+              "draft_final_exists",
+              "higgsfield_draft_account",
               "runninghub_cancel",
               "runninghub_draft",
               "runninghub_expired",
               "runninghub_account",
+              "kling_preview_mode",
+              "kling_preview_prompt",
+              "kling_draft_account",
               "kling_model",
               "kling_mode",
               "kling_image",
@@ -5446,6 +5452,10 @@
               "kling_aspect",
               "kling_output",
               "kling_cancel",
+              "higgsfield_kling_output",
+              "higgsfield_kling_mode",
+              "higgsfield_kling_parameters",
+              "higgsfield_kling_prompt",
               "higgsfield_model",
               "higgsfield_key",
               "higgsfield_output",
@@ -7472,6 +7482,18 @@
             "description": "Provider HTTP response status.",
             "title": "Httpstatus"
           },
+          "videoSaveLimit": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/VideoSaveLimit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Generated video save-limit observation when available."
+          },
           "providerStatus": {
             "anyOf": [
               {
@@ -7712,8 +7734,22 @@
               }
             ],
             "default": null,
-            "description": "Finalize a successful RunningHub 480P job of this spec within 14 days. Uses the original inputs and returns a 1080P candidate.",
+            "description": "Finalize a successful Kling 4.5 Preview 480P job of this spec on its original account (Kling Open Platform before the output deadline, RunningHub within 14 days, Higgsfield until provider expiry). Separate charge. Returns a 1080P candidate with the original inputs.",
             "title": "Sourcedraftjobid"
+          },
+          "confirmedUnknownJobId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reserved for the canvas confirmation endpoint. Agent and ordinary command submissions cannot authorize a new charge. Ask the user to check the provider and confirm in generation history.",
+            "title": "Confirmedunknownjobid"
           },
           "previousJobId": {
             "anyOf": [
@@ -9807,6 +9843,44 @@
             "default": null,
             "description": "Supported video generation capabilities."
           },
+          "aspectRatiosByResolution": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Replaces aspectRatios for the effective resolution. Auto uses the model default.",
+            "title": "Aspectratiosbyresolution"
+          },
+          "frameAspectRatiosByResolution": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Overrides aspectRatiosByResolution when a first or last frame is supplied.",
+            "title": "Frameaspectratiosbyresolution"
+          },
           "aspectRatios": {
             "anyOf": [
               {
@@ -9941,7 +10015,7 @@
               }
             ],
             "default": null,
-            "description": "Original RunningHub draft job used to produce this final video.",
+            "description": "Original Kling 4.5 Preview draft job used to produce this final video.",
             "title": "Sourcedraftjobid"
           },
           "spec": {
@@ -10130,6 +10204,18 @@
             "default": null,
             "description": "Provider task ID for polling or recovery.",
             "title": "Externaltaskid"
+          },
+          "klingDraftOutput": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/KlingDraftOutput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Official Kling 480p output and conversion deadline."
           },
           "runningHubSucceededAt": {
             "anyOf": [
@@ -10640,6 +10726,30 @@
         "type": "object"
       },
       "JsonValue": {},
+      "KlingDraftOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Official Kling output ID for draft conversion.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "expiresAt": {
+            "description": "Conversion deadline in Unix milliseconds.",
+            "exclusiveMinimum": 0,
+            "maximum": 8640000000000000,
+            "title": "Expiresat",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "expiresAt"
+        ],
+        "title": "KlingDraftOutput",
+        "type": "object"
+      },
       "LayerContentBase": {
         "additionalProperties": false,
         "properties": {
@@ -20672,6 +20782,23 @@
             "description": "Requested video container.",
             "title": "Outputformat"
           },
+          "dynamicRange": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sdr",
+                  "hdr"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Alibaba Cloud HappyWan Prime 4K only. Use 17:9 for DCI or 16:9 for UHD with text input.",
+            "title": "Dynamicrange"
+          },
           "returnLastFrame": {
             "default": false,
             "description": "Save the returned final frame as a separate image.",
@@ -20778,6 +20905,39 @@
           "url"
         ],
         "title": "VideoReferenceUrl",
+        "type": "object"
+      },
+      "VideoSaveLimit": {
+        "additionalProperties": false,
+        "properties": {
+          "limitBytes": {
+            "description": "Configured limit for saving a generated video, in bytes.",
+            "exclusiveMinimum": 0,
+            "title": "Limitbytes",
+            "type": "integer"
+          },
+          "bytes": {
+            "description": "Known total size or the number of bytes received when the limit was exceeded.",
+            "exclusiveMinimum": 0,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "sizeKind": {
+            "description": "Whether bytes is the known total or only a lower bound on the total size.",
+            "enum": [
+              "total",
+              "received"
+            ],
+            "title": "Sizekind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "limitBytes",
+          "bytes",
+          "sizeKind"
+        ],
+        "title": "VideoSaveLimit",
         "type": "object"
       },
       "VideoTrim": {
@@ -28545,10 +28705,16 @@
               "runninghub_aspect",
               "runninghub_output",
               "runninghub_frames",
+              "draft_expired",
+              "draft_final_exists",
+              "higgsfield_draft_account",
               "runninghub_cancel",
               "runninghub_draft",
               "runninghub_expired",
               "runninghub_account",
+              "kling_preview_mode",
+              "kling_preview_prompt",
+              "kling_draft_account",
               "kling_model",
               "kling_mode",
               "kling_image",
@@ -28557,6 +28723,10 @@
               "kling_aspect",
               "kling_output",
               "kling_cancel",
+              "higgsfield_kling_output",
+              "higgsfield_kling_mode",
+              "higgsfield_kling_parameters",
+              "higgsfield_kling_prompt",
               "higgsfield_model",
               "higgsfield_key",
               "higgsfield_output",
@@ -30641,6 +30811,18 @@
             "description": "Provider HTTP response status.",
             "title": "Httpstatus"
           },
+          "videoSaveLimit": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/VideoSaveLimit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Generated video save-limit observation when available."
+          },
           "providerStatus": {
             "anyOf": [
               {
@@ -30888,8 +31070,22 @@
               }
             ],
             "default": null,
-            "description": "Finalize a successful RunningHub 480P job of this spec within 14 days. Uses the original inputs and returns a 1080P candidate.",
+            "description": "Finalize a successful Kling 4.5 Preview 480P job of this spec on its original account (Kling Open Platform before the output deadline, RunningHub within 14 days, Higgsfield until provider expiry). Separate charge. Returns a 1080P candidate with the original inputs.",
             "title": "Sourcedraftjobid"
+          },
+          "confirmedUnknownJobId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reserved for the canvas confirmation endpoint. Agent and ordinary command submissions cannot authorize a new charge. Ask the user to check the provider and confirm in generation history.",
+            "title": "Confirmedunknownjobid"
           },
           "previousJobId": {
             "anyOf": [
@@ -33073,6 +33269,44 @@
             "default": null,
             "description": "Supported video generation capabilities."
           },
+          "aspectRatiosByResolution": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Replaces aspectRatios for the effective resolution. Auto uses the model default.",
+            "title": "Aspectratiosbyresolution"
+          },
+          "frameAspectRatiosByResolution": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Overrides aspectRatiosByResolution when a first or last frame is supplied.",
+            "title": "Frameaspectratiosbyresolution"
+          },
           "aspectRatios": {
             "anyOf": [
               {
@@ -33211,7 +33445,7 @@
               }
             ],
             "default": null,
-            "description": "Original RunningHub draft job used to produce this final video.",
+            "description": "Original Kling 4.5 Preview draft job used to produce this final video.",
             "title": "Sourcedraftjobid"
           },
           "spec": {
@@ -33401,6 +33635,18 @@
             "default": null,
             "description": "Provider task ID for polling or recovery.",
             "title": "Externaltaskid"
+          },
+          "klingDraftOutput": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/KlingDraftOutput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Official Kling 480p output and conversion deadline."
           },
           "runningHubSucceededAt": {
             "anyOf": [
@@ -33942,6 +34188,30 @@
         "type": "object"
       },
       "JsonValue": {},
+      "KlingDraftOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Official Kling output ID for draft conversion.",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "expiresAt": {
+            "description": "Conversion deadline in Unix milliseconds.",
+            "exclusiveMinimum": 0,
+            "maximum": 8640000000000000,
+            "title": "Expiresat",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "expiresAt"
+        ],
+        "title": "KlingDraftOutput",
+        "type": "object"
+      },
       "LayerContentBase": {
         "additionalProperties": false,
         "properties": {
@@ -44314,6 +44584,23 @@
             "description": "Requested video container.",
             "title": "Outputformat"
           },
+          "dynamicRange": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sdr",
+                  "hdr"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Alibaba Cloud HappyWan Prime 4K only. Use 17:9 for DCI or 16:9 for UHD with text input.",
+            "title": "Dynamicrange"
+          },
           "returnLastFrame": {
             "default": false,
             "description": "Save the returned final frame as a separate image.",
@@ -44427,6 +44714,39 @@
           "url"
         ],
         "title": "VideoReferenceUrl",
+        "type": "object"
+      },
+      "VideoSaveLimit": {
+        "additionalProperties": false,
+        "properties": {
+          "limitBytes": {
+            "description": "Configured limit for saving a generated video, in bytes.",
+            "exclusiveMinimum": 0,
+            "title": "Limitbytes",
+            "type": "integer"
+          },
+          "bytes": {
+            "description": "Known total size or the number of bytes received when the limit was exceeded.",
+            "exclusiveMinimum": 0,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "sizeKind": {
+            "description": "Whether bytes is the known total or only a lower bound on the total size.",
+            "enum": [
+              "total",
+              "received"
+            ],
+            "title": "Sizekind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "limitBytes",
+          "bytes",
+          "sizeKind"
+        ],
+        "title": "VideoSaveLimit",
         "type": "object"
       },
       "VideoTrim": {

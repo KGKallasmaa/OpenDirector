@@ -39,11 +39,14 @@ export interface GenerationJob {
   message?: string;
   /** Service-reported reason for a failed or interrupted execution. */
   failure?: string;
+  videoLimitExceeded?: boolean;
   taskId?: string;
   serviceTask?: {
     protocol?: string | null;
     externalTaskId?: string | null;
     draftExpiresAt?: number;
+    unknownFinalJobId?: string;
+    draftState?: "available" | "unknown" | "pending" | "completed" | "recover" | "expired";
     sourceDraftJobId?: string;
     recovery?: string | null;
     resumeAllowed?: boolean;

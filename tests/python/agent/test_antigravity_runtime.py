@@ -105,7 +105,8 @@ step(2, 'tool', 'ACTIVE', tool_name='run_command', tool_info={'name': 'run_comma
 step(2, 'tool', 'DONE', tool_name='run_command', tool_info={'name': 'run_command', 'parameters': {'CommandLine': 'opendirector project show'}, 'output': '{}'})
 step(3, 'agent_response', 'ACTIVE', text_delta='It has ')
 step(3, 'agent_response', 'DONE', text_delta='two nodes.')
-result(response={'longer': 'It has two nodes. Done.', 'revised': 'The project has three nodes.'}.get(mode, 'It has two nodes.'))
+if mode != 'incomplete':
+    result(response={'longer': 'It has two nodes. Done.', 'revised': 'The project has three nodes.'}.get(mode, 'It has two nodes.'))
 '''
 
 
@@ -342,6 +343,18 @@ def test_resume_keeps_the_workspace_and_skips_history(cli, tmp_path):
     prompt = json.loads(record['stdin'])['message']['content']
     assert 'Make a video' not in prompt and 'And a title' in prompt
     assert 'read_file' not in prompt and 'opendirector --operation-id' not in prompt
+
+
+def test_missing_completion_does_not_save_a_resumable_session(cli, tmp_path, monkeypatch):
+    monkeypatch.setenv('AGY_TEST', 'incomplete')
+    context = run(tmp_path)
+    assert body(collect(context)) == 'Checking the project.\n\nIt has two nodes.'
+    assert not (context.native_session_path() / 'session.json').exists()
+    collect(follow_up(tmp_path, context.conversation_id))
+    record = json.loads(cli.read_text())
+    assert '--conversation' not in record['argv']
+    prompt = json.loads(record['stdin'])['message']['content']
+    assert 'Make a video' in prompt and 'And a title' in prompt
 
 
 def test_missing_native_conversation_replays_the_history(cli, tmp_path):

@@ -23,14 +23,14 @@ def test_default_and_saved_settings_survive_application_restart(tmp_path):
     headers = {'X-OpenDirector-Request': '1'}
     store = LocalProjects(tmp_path)
     with TestClient(create_app(store), headers=headers) as client:
-        assert client.get('/api/settings').json() == {'removeWatermark': True}
+        assert client.get('/api/settings').json() == {'removeWatermark': True, 'generatedVideoMaxMiB': 256}
         assert not (store.state_dir / 'settings.json').exists()
         for value in (False, True, False):
             response = client.patch('/api/settings', json={'removeWatermark': value})
             assert response.status_code == 200
-            assert response.json() == {'removeWatermark': value}
+            assert response.json() == {'removeWatermark': value, 'generatedVideoMaxMiB': 256}
     with TestClient(create_app(LocalProjects(tmp_path)), headers=headers) as client:
-        assert client.get('/api/settings').json() == {'removeWatermark': False}
+        assert client.get('/api/settings').json() == {'removeWatermark': False, 'generatedVideoMaxMiB': 256}
     assert read_json(store.state_dir / 'settings.json') == {'version': 1, 'removeWatermark': False}
     assert not store.root.exists()
 
@@ -44,7 +44,7 @@ def test_invalid_requests_do_not_change_saved_settings(tmp_path, invalid):
     with TestClient(create_app(LocalProjects(tmp_path)), headers={'X-OpenDirector-Request': '1'}) as client:
         assert client.patch('/api/settings', json=invalid).status_code == 422
         assert settings.path.read_bytes() == before
-        assert client.get('/api/settings').json() == {'removeWatermark': False}
+        assert client.get('/api/settings').json() == {'removeWatermark': False, 'generatedVideoMaxMiB': 256}
 
 
 def test_settings_routes_keep_local_request_protection(tmp_path):
@@ -52,7 +52,7 @@ def test_settings_routes_keep_local_request_protection(tmp_path):
         assert client.get('/api/settings', headers={'Origin': 'https://untrusted.example'}).status_code == 403
         assert client.get('/api/settings', headers={'Host': 'untrusted.example'}).status_code == 403
         assert client.patch('/api/settings', json={'removeWatermark': False}, headers={'X-OpenDirector-Request': ''}).status_code == 403
-        assert client.get('/api/settings').json() == {'removeWatermark': True}
+        assert client.get('/api/settings').json() == {'removeWatermark': True, 'generatedVideoMaxMiB': 256}
 
 
 @pytest.mark.parametrize('contents', ['{broken', '[]', '{"version":2,"removeWatermark":true}',
@@ -79,7 +79,7 @@ def test_failed_atomic_replace_preserves_settings_and_removes_temporary_file(tmp
         monkeypatch.setattr(local_projects.os, 'replace', fail)
         assert client.patch('/api/settings', json={'removeWatermark': True}).status_code == 503
         assert settings.path.read_bytes() == before
-        assert client.get('/api/settings').json() == {'removeWatermark': False}
+        assert client.get('/api/settings').json() == {'removeWatermark': False, 'generatedVideoMaxMiB': 256}
         assert not list(settings.path.parent.glob('.opendirector-*.tmp'))
 
 
@@ -133,3 +133,26 @@ def test_queued_task_recovery_uses_saved_parameters_after_restart(tmp_path):
         assert restarted.store.asset(pid, snapshot.assets[0].id)[0] == saved
         await restarted.close()
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("invalid", [None, True, 0, 1025, "512"])
+def test_invalid_video_limits_leave_saved_settings_unchanged(tmp_path, invalid):
+    with TestClient(create_app(LocalProjects(tmp_path)), headers={'X-OpenDirector-Request': '1'}) as client:
+        assert client.patch('/api/settings', json={'generatedVideoMaxMiB': 512}).status_code == 200
+        assert client.patch('/api/settings', json={'generatedVideoMaxMiB': invalid}).status_code == 422
+        assert client.get('/api/settings').json()['generatedVideoMaxMiB'] == 512
+
+
+def test_video_limit_patch_preserves_watermark_and_overrides_deployment_default(tmp_path, monkeypatch):
+    settings = AppSettings(tmp_path)
+    settings.path.write_text('{"version": 1, "removeWatermark": false}')
+    monkeypatch.setenv('OPENDIRECTOR_GENERATED_VIDEO_MAX_MIB', '768')
+    with TestClient(create_app(LocalProjects(tmp_path)), headers={'X-OpenDirector-Request': '1'}) as client:
+        assert client.get('/api/settings').json() == {'removeWatermark': False, 'generatedVideoMaxMiB': 768}
+        assert client.patch('/api/settings', json={'generatedVideoMaxMiB': 1024}).json() == {
+            'removeWatermark': False, 'generatedVideoMaxMiB': 1024,
+        }
+        assert client.patch('/api/settings', json={'removeWatermark': True}).json() == {
+            'removeWatermark': True, 'generatedVideoMaxMiB': 1024,
+        }
+    assert AppSettings(tmp_path).generated_video_limit_mib() == 1024

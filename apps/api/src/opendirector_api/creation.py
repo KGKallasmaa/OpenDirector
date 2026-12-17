@@ -293,6 +293,18 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
             hub.publish_edit_session(project_id)
         return {'ok': True}
 
+    @router.post('/projects/{project_id}/jobs/{job_id}/confirm-finalization', response_model=CommandReceipt)
+    async def confirm_finalization(project_id: UUID, job_id: UUID, value: Command, request: Request,
+                                   x_opendirector_session: UUID = Header()):
+        if value.projectId != project_id or value.type != 'generation.submit' or value.payload.confirmedUnknownJobId != job_id:
+            raise ProjectError('确认的转正任务与请求不匹配。', 409, code='submission_unknown')
+        if generation is None:
+            raise ProjectError('任务服务不可用。', 503)
+        receipt = await generation.execute(value, session=str(x_opendirector_session), consent_job_id=job_id)
+        if receipt.status == 'accepted':
+            hub.publish_commit(project_id)
+        return localized_receipt(request, receipt)
+
     @router.post('/projects/{project_id}/commands', response_model=CommandReceipt)
     async def execute(project_id: UUID, value: Command, request: Request, x_opendirector_session: UUID | None = Header(default=None),
                       x_canvas_import: str | None = Header(default=None)):
@@ -605,13 +617,13 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
     @router.put('/projects/{project_id}/uploads/{handle_id}', response_model=UploadInfo)
     async def upload(project_id: UUID, handle_id: UUID, request: Request,
                      x_opendirector_session: UUID = Header(), x_asset_name: str = Header(max_length=4096),
-                     x_asset_kind: MediaKind | None = Header(default=None)):
+                     x_asset_kind: MediaKind | None = Header(default=None), x_chat_document: bool = Header(default=False)):
         writer = await run_in_threadpool(assets.uploads.begin, project_id, handle_id, str(x_opendirector_session),
                                         unquote(x_asset_name), expected_kind=x_asset_kind)
         try:
             async for chunk in request.stream():
                 await run_in_threadpool(writer.write, chunk)
-            return await run_in_threadpool(writer.finish)
+            return await run_in_threadpool(writer.finish, chat_document=x_chat_document)
         finally:
             # Also runs on ClientDisconnect and cancelled request bodies.
             writer.abort()

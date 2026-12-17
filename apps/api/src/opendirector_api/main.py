@@ -363,7 +363,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
 
     @app.patch('/api/settings', response_model=GeneralSettings)
     def update_settings(value: GeneralSettingsPatch):
-        return preferences.update(value.model_dump())
+        return preferences.update(value.model_dump(exclude_unset=True))
 
     @app.get('/api/model-services/{config_id}/storage', response_model=ModelStoragePublic)
     def read_model_storage(config_id: UUID):

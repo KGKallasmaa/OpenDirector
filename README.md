@@ -64,7 +64,7 @@
 
 OpenDirector is a local-first, open-source AI video harness for multimodal creation on desktop and in the browser. Generate assets with an agent, choose the versions you want, and edit them on the timeline before you export an MP4.
 
-Connect a self-hosted vLLM-Omni service or use commercial cloud APIs for Seedance 2.5, HappyWan, [Kling 4.5 Preview](docs/guides/runninghub.md), Kling 4.0, MAGI-2, and MiniMax-H3.
+Connect a self-hosted vLLM-Omni service or use commercial cloud APIs for Seedance 2.5, HappyWan, Kling 4.5 Preview, Kling 4.0, MAGI-2, and MiniMax-H3.
 
 [Local models](docs/guides/local-models.md) include [MiniMax H3 Lite](https://thinkflowlab.github.io/OpenDirector/en/guides/local-minimax-h3/), MOSS-Image, YuE2-3B, Breeze-TTS-2, MOSS-TTS-Nano, Qwen3-ASR, and MOSS-Transcribe-Diarize, depending on your platform and hardware.
 

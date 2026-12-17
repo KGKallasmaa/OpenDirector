@@ -247,4 +247,43 @@ test("only 480p RunningHub drafts expose a 14-day deadline based on remote succe
   assert.equal(eligibility({ ...job, status: "failed" }), undefined);
   assert.equal(eligibility({ ...job, execution: { ...job.execution, resolution: "1080P" } }), undefined);
   assert.equal(eligibility({ ...job, inputSnapshot: active.inputSnapshot }), undefined);
+  const draft = {
+    ...job, runningHubSucceededAt: undefined, adapterParameters: { draft: true },
+    inputSnapshot: { ...active.inputSnapshot, model: { ...active.inputSnapshot.model,
+      protocol: "higgsfield_open" as const, modelId: "kling-video/v4.5-preview" } },
+  };
+  const official = {
+    ...draft, klingDraftOutput: { id: "output", expiresAt: 1796781696000 },
+    inputSnapshot: { ...draft.inputSnapshot, model: { ...draft.inputSnapshot.model,
+      protocol: "kling_video" as const, modelId: "kling-4.5-preview" } },
+  };
+  assert.equal(eligibility(official), 1796781696000);
+  assert.equal(eligibility({ ...official, klingDraftOutput: undefined }), undefined);
+  assert.equal(eligibility({ ...official, status: "failed" }), undefined);
+  assert.equal(eligibility(draft), undefined);
+  assert.equal(creationJobs({ ...snapshot, jobs: [draft] })[0]!.serviceTask?.draftState, "available");
+  const unknown = {
+    ...active, id: crypto.randomUUID(), status: "interrupted" as const, recovery: "review" as const,
+    externalTaskId: null, inputSnapshot: { ...official.inputSnapshot, sourceDraftJobId: official.id },
+    errorDetails: { category: "submission_unknown" as const, stage: "submit" as const, message: "", suggestion: "" },
+  };
+  const resumable = { ...unknown, recovery: "submit" as const, resumeAllowed: true,
+    inputSnapshot: { ...draft.inputSnapshot, sourceDraftJobId: draft.id } };
+  const projected = creationJobs({ ...snapshot, jobs: [draft, resumable] });
+  assert.equal(projected[0]!.serviceTask?.resumeAllowed, true);
+  assert.equal(projected[1]!.serviceTask?.draftState, "recover");
+  assert.equal(projected[1]!.serviceTask?.unknownFinalJobId, undefined);
+  const latest = { ...unknown, id: crypto.randomUUID() };
+  const history = creationJobs({ ...snapshot, jobs: [official, unknown, latest] });
+  const source = history.find((row) => row.id === official.id)?.serviceTask;
+  assert.equal(source?.draftState, "unknown");
+  assert.equal(source?.unknownFinalJobId, latest.id);
+  for (const [status, expected] of [
+    ["running", "pending"], ["succeeded", "completed"], ["interrupted", "recover"],
+  ] as const) {
+    const final = { ...active, id: crypto.randomUUID(), status, recovery: "remote" as const,
+      inputSnapshot: { ...draft.inputSnapshot, sourceDraftJobId: draft.id } };
+    const rows = creationJobs({ ...snapshot, jobs: [draft, final] });
+    assert.equal(rows.find((row) => row.id === draft.id)?.serviceTask?.draftState, expected);
+  }
 });

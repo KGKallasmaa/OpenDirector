@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { uploadReferenceFile } from "../../backend/referenceUploads.ts";
+import {
+  uploadReferenceFile,
+  type ReferenceUploadOptions,
+} from "../../backend/referenceUploads.ts";
 import type { ReferenceAsset } from "../assistant/chatReferenceContent.ts";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 
-export function useReferenceUploads(projectId: string) {
+export function useReferenceUploads(
+  projectId: string,
+  options: ReferenceUploadOptions = {},
+) {
   const { t } = useI18n();
   const [choice, setChoice] = useState<{
     matches: ReferenceAsset[];
@@ -43,7 +49,7 @@ export function useReferenceUploads(projectId: string) {
     const saved: ReferenceAsset[] = [];
     try {
       for (const file of files)
-        saved.push(await uploadReferenceFile(projectId, file, signal, choose));
+        saved.push(await uploadReferenceFile(projectId, file, signal, choose, options));
       return saved;
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {

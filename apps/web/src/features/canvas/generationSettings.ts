@@ -1,3 +1,4 @@
+import { normalizeFrameRatio } from "./frameReferences.ts";
 import {
   backendModel,
   serviceAudioSettings,
@@ -49,7 +50,7 @@ export function getNodeGenerationSettings(
     mode,
     model: sameMode?.model && !legacyModel ? sameMode.model : defaults.model,
     aspectRatio:
-      previous?.aspectRatio === "auto" ||
+      previous?.aspectRatio === "auto" || (mode === "video" && previous?.aspectRatio === "17:9") ||
       GENERATION_RATIOS.some((ratio) => ratio === previous?.aspectRatio)
         ? previous!.aspectRatio
         : defaults.aspectRatio,
@@ -75,6 +76,7 @@ export function getNodeGenerationSettings(
     resolveGenerationModel(next, mode, models),
   );
   const config = backendModel(resolved, models);
+  if (config && resolved.mode === "video") return normalizeFrameRatio(resolved, config.inputRules);
   return config
     ? serviceImageSettings(serviceAudioSettings(resolved, config), config)
     : resolved;

@@ -41,3 +41,5 @@ OpenMOSS-Team, BreezeBlue, Qwen, MiniMaxAI and m-a-p for identification.
 See apps/web/src/assets/huggingface/avatars.json for sources and digests.
 The MOSS integration shares the OpenMOSS-Team avatar. MiniMax H3 Lite
 uses the MiniMaxAI publisher avatar from Hugging Face.
+The HappyWan integration uses the Wan-AI publisher avatar from Hugging Face
+for identification.

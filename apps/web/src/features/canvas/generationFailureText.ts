@@ -115,10 +115,32 @@ const BY_CATEGORY: Record<string, MessageKey> = {
   provider: "errors.generationFailure.provider",
 };
 
+export function generatedVideoLimitFailure(failure?: GenerationFailure | null) {
+  if (failure?.category !== "local" || failure.httpStatus !== 413) return null;
+  const details = failure.videoSaveLimit;
+  if (!details) {
+    const legacy = /^生成视频超限 \/ Generated video exceeds the limit \((\d+) MiB; \d+ bytes\)\.$/.exec(failure.message);
+    return legacy ? { kind: "legacy" as const, limit: Number(legacy[1]), bytes: "", size: 0 } : null;
+  }
+  return {
+    kind: details.sizeKind,
+    limit: details.limitBytes / (1024 * 1024),
+    bytes: new Intl.NumberFormat().format(details.bytes),
+    size: Number((details.bytes / (1024 * 1024)).toFixed(2)),
+  };
+}
+
 export function generationFailureMessage(
   failure: GenerationFailure,
   t: Translate = defaultTranslate,
 ): string {
+  const size = generatedVideoLimitFailure(failure);
+  if (size) {
+    const key = size.kind === "received" ? "settings.generatedVideoLimitReceived"
+      : size.kind === "legacy" ? "settings.generatedVideoLimitLegacy"
+      : "settings.generatedVideoLimitFailure";
+    return t(key, size);
+  }
   const capability = capabilityErrorText(failure.message, t);
   if (capability) return capability;
   if (failure.providerCode === "voice_not_found")

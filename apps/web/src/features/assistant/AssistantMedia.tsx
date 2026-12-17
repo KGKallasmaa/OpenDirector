@@ -1,3 +1,4 @@
+import { chatDocumentFormat } from "../library/chatDocuments.ts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatAsset } from "../../backend/chat";
 import { assetSource } from "../../backend/assetSource.ts";
@@ -12,10 +13,12 @@ function mediaKind(asset: ChatAsset) {
   if (asset.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|avif)$/i.test(asset.name)) return "image";
   if (asset.type.startsWith("video/") || /\.(mp4|mov|webm|m4v)$/i.test(asset.name)) return "video";
   if (asset.type.startsWith("audio/") || /\.(mp3|wav|m4a|ogg|flac)$/i.test(asset.name)) return "audio";
+  if (chatDocumentFormat(asset.name)) return "file";
   return "text";
 }
 function useMediaSource(projectId: string, asset: ChatAsset, active: boolean) {
-  const media = useAssetMedia(mediaKind(asset) === "text" ? undefined : assetSource(projectId, asset.id), active);
+  const kind = mediaKind(asset);
+  const media = useAssetMedia(kind === "text" || kind === "file" ? undefined : assetSource(projectId, asset.id), active);
   const [failed, setFailed] = useState(false);
   return {src: media.src ?? "", failed: failed || media.state === "failed", setFailed};
 }
@@ -87,7 +90,7 @@ export function AttachmentHover({projectId, asset, anchor}: {projectId: string; 
   }, [src, playback]);
   return <div ref={panel} popover="manual" className="cw-chat-media-preview" role="tooltip">
     <div className="cw-chat-media-preview-heading"><strong>{assetDisplayName(asset.name)}</strong>{duration > 0 && <span>{duration.toFixed(1)}s</span>}</div>
-    {failed ? <p>{t("assistant.media.unavailable")}</p> : !src && kind !== "text" ? <p role="status">{t("assistant.media.loading")}</p>
+    {failed ? <p>{t("assistant.media.unavailable")}</p> : !src && kind !== "text" && kind !== "file" ? <p role="status">{t("assistant.media.loading")}</p>
       : kind === "image" ? <img src={src} alt={assetDisplayName(asset.name)} onLoad={event => {const image = event.currentTarget; if (image.naturalWidth && image.naturalHeight) setDimensions({width: image.naturalWidth, height: image.naturalHeight});}} onError={() => setFailed(true)} />
       : kind === "video" ? <video ref={video} src={src} muted playsInline preload="auto" onLoadedMetadata={event => {const media = event.currentTarget; if (media.videoWidth && media.videoHeight) setDimensions({width: media.videoWidth, height: media.videoHeight}); const duration = media.duration; setDuration(Number.isFinite(duration) ? duration : 0);}} onError={() => setFailed(true)} />
       : <p>{kind === "audio" ? t("assistant.media.audio") : t("assistant.media.file")} · {Math.ceil(asset.size / 1024)} KB</p>}

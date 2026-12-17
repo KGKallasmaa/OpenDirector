@@ -32,7 +32,10 @@ import {
   selection,
   type Caret,
 } from "./chatReferenceDOM.ts";
-import { referenceInsertion } from "./chatReferenceInsertion.ts";
+import {
+  CHAT_REFERENCE_RULES,
+  referenceInsertion,
+} from "./chatReferenceInsertion.ts";
 import { presetPart, withoutPresetParts, withPresetPart } from "./promptSkill.ts";
 import type { ReferenceRules } from "./chatReferenceInsertion.ts";
 import {
@@ -153,11 +156,7 @@ interface Props {
 }
 type Snapshot = { content: ReferenceContent; caret: Caret };
 const CLIPBOARD = "application/x-opendirector-references";
-const defaultRules: ReferenceRules = {
-  allowedKinds: ["image", "video", "audio", "text"],
-  maxImages: Infinity,
-  imageBytes: 32 * 1024 * 1024,
-};
+const defaultRules: ReferenceRules = CHAT_REFERENCE_RULES;
 const CATEGORY_LABELS: Record<ReferenceCategory, MessageKey> = {
   all: "assistant.reference.category.all",
   image: "assistant.kind.image",
@@ -1022,7 +1021,7 @@ export function ChatReferenceEditor({
   return (
     <>
       <span ref={iconTemplates} hidden aria-hidden="true">
-        {["image", "video", "audio", "text", "subject"].map((kind) => (
+        {["image", "video", "audio", "text", "subject", "file"].map((kind) => (
           <CanvasIcon key={kind} name={kind} data-kind={kind} size={20} />
         ))}
         <CanvasIcon name="sliders" data-kind="sliders" size={14} />

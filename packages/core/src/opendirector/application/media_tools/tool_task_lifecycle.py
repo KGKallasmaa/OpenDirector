@@ -17,6 +17,16 @@ logger = logging.getLogger(__name__)
 TERMINAL = {'succeeded', 'failed', 'cancelled', 'interrupted'}
 
 
+class ToolTaskWriteRejected(ProjectError):
+    pass
+
+
+def cancel_has_no_effect(task: dict) -> bool:
+    return task['status'] in TERMINAL and not any(
+        call['state'] not in {'succeeded', 'failed', 'cancelled'} for call in task.get('modelCalls', [])
+    )
+
+
 def cancellation_state(task):
     """Remote facts never follow from stopping the local coroutine."""
     calls = task.get('modelCalls', [])
@@ -216,8 +226,7 @@ class ToolTaskLifecycle:
         with self.projects._tool_lock(project_id):
             self._directory(project_id, session)
             task = self.get(project_id, task_id)
-            outstanding = any(call['state'] not in {'succeeded', 'failed', 'cancelled'} for call in task.get('modelCalls', []))
-            if task.get('cancelRequested') or task['status'] in TERMINAL and not outstanding:
+            if task.get('cancelRequested') or cancel_has_no_effect(task):
                 return task
             return self._change(project_id, task_id, dict(cancelRequested=True,
                 cancelOperationId=str(uuid5(UUID(task_id), 'cancel')), cancelRequestedAt=_now(),

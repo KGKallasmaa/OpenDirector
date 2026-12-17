@@ -13,6 +13,9 @@ from pydantic import Field
 from opendirector.domain.creation.assets import AssetInputError, MediaMetadata, UploadInfo
 from opendirector.domain.creation.base import Contract, Fingerprint, MediaKind
 from opendirector.domain.projects import ProjectError
+from opendirector.media.csv_reader import read_csv
+from opendirector.media.docx import DOCX_MIME, read_docx
+from opendirector.media.xlsx import XLSX_MIME, read_xlsx
 from opendirector.infrastructure.creation_files import file_identity, upload_directory
 from opendirector.ports.files import MAX_CREATION_TEXT_BYTES
 from opendirector.infrastructure.creation_projects import directory, durable_json, sync_directory
@@ -50,10 +53,22 @@ class UploadRecord(Contract):
     metadata: MediaMetadata = Field(description='Verified media properties.')
 
 
-def inspect_file(path: Path, name: str, *, expected_kind=None, verify_packets=False):
+def inspect_file(path: Path, name: str, *, expected_kind=None, verify_packets=False, chat_document=False):
     """Reuse OpenDirector media limits and ffprobe, while keeping large files on disk."""
     suffix = Path(name).suffix.lower()
     size = path.stat().st_size
+    if chat_document and suffix == '.csv':
+        with path.open('rb') as stream:
+            read_csv(stream, size)
+        return 'file', MediaMetadata(size=size, mimeType='text/csv')
+    if suffix == '.xlsx':
+        with path.open('rb') as stream:
+            read_xlsx(stream, size)
+        return 'file', MediaMetadata(size=size, mimeType=XLSX_MIME)
+    if suffix == '.docx':
+        with path.open('rb') as stream:
+            read_docx(stream, size)
+        return 'file', MediaMetadata(size=size, mimeType=DOCX_MIME)
     with path.open('rb') as stream:
         prefix = stream.read(16)
     if suffix in {'.ttf', '.otf', '.ttc', '.otc', '.woff', '.woff2'} or prefix[:4] in FONT_SIGNATURES:
@@ -232,12 +247,13 @@ class UploadWriter:
         self.digest.update(chunk)
         self.stream.write(chunk)
 
-    def finish(self):
+    def finish(self, *, chat_document=False):
         try:
             self.stream.flush()
             os.fsync(self.stream.fileno())
             self.stream.close()
-            kind, metadata = inspect_file(self.path, self.owner.name, expected_kind=self.owner.expectedKind)
+            kind, metadata = inspect_file(self.path, self.owner.name, expected_kind=self.owner.expectedKind,
+                                          chat_document=chat_document)
             if self.owner.expectedKind is not None and kind != self.owner.expectedKind:
                 raise ProjectError('文件实际类型与声明类型不一致。')
             record = UploadRecord(kind=kind, metadata=metadata, fingerprint='sha256:' + self.digest.hexdigest())

@@ -41,16 +41,16 @@ async function seedProjects(browser) {
       });
     const suffix = crypto.randomUUID().slice(0, 8);
     const first = createDocument(`Progressive A ${suffix}`);
-    const delayed = image("Delayed", 40, 10 + Math.random() * 40);
-    const failed = image("Failed", 460, 90 + Math.random() * 40);
-    const ready = image("Ready", 880, 170 + Math.random() * 40);
-    const hidden = image("Hidden", 40, 250 + Math.random() * 40);
+    const delayed = image("Delayed", 40, 20);
+    const failed = image("Failed", 460, 110);
+    const ready = image("Ready", 880, 190);
+    const hidden = image("Hidden", 40, 270);
     const text = createNode("text", { x: 40, y: 520 }, { title: "Words", text: "Authoritative text" });
-    const far = image("Far", 3000, 45 + Math.random() * 20);
+    const far = image("Far", 3000, 60);
     first.nodes = [delayed, failed, ready, text, far];
     first.hiddenNodes = [hidden];
     const second = createDocument(`Progressive B ${suffix}`);
-    const other = image("Other", 40, 320 + Math.random() * 30);
+    const other = image("Other", 40, 335);
     second.nodes = [other];
     const a = await importWorkspaceDocument(first);
     // A saved viewport keeps the far node off screen when the canvas opens.
@@ -77,6 +77,9 @@ async function verifyLocale(browser, locale) {
   const failedAsset = assetOf(before, fixture.failed);
   const hiddenAsset = assetOf(before, fixture.hidden);
   const farAsset = assetOf(before, fixture.far);
+  const assetIds = [fixture.delayed, fixture.failed, fixture.ready, fixture.hidden, fixture.far]
+    .map((id) => assetOf(before, id));
+  assert.equal(new Set(assetIds).size, assetIds.length, "Media request probes require distinct assets");
   const context = await browser.newContext({ locale, viewport: { width: 1500, height: 1000 } });
   const page = await context.newPage();
   page.setDefaultTimeout(20000);

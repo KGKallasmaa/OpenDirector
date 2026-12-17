@@ -88,7 +88,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     protocol: "higgsfield_open",
     connectionType: "api",
     authMode: "bearer",
-    modelsByKind: { video: ["sand/magi-2"] },
+    modelsByKind: { video: ["sand/magi-2", "kling-video/v4.5-preview"] },
   },
   {
     id: "bigmodel-video",
@@ -211,7 +211,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     protocol: "kling_video",
     connectionType: "api",
     authMode: "bearer",
-    modelsByKind: { video: ["kling-4.0", "kling-4.0-flash"] },
+    modelsByKind: { video: ["kling-4.0", "kling-4.0-flash", "kling-4.5-preview"] },
   },
   {
     id: "deepseek",

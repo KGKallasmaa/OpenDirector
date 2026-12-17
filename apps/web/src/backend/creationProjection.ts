@@ -932,6 +932,7 @@ export class CreationProjection {
                       ? { referenceMediaUrls: spec.parameters.referenceMediaUrls }
                       : {}),
                     videoAutoDuration: spec.parameters.autoDuration,
+                    dynamicRange: spec.parameters.dynamicRange ?? undefined,
                     videoOutputFormat: spec.parameters.outputFormat ?? undefined,
                     returnLastFrame: spec.parameters.returnLastFrame,
                     resolution:
@@ -1234,6 +1235,7 @@ export class CreationProjection {
               ? null
               : (settings?.durationSeconds ?? null),
             ...(settings?.videoAutoDuration ? { autoDuration: true } : {}),
+            ...(settings?.dynamicRange ? { dynamicRange: settings.dynamicRange } : {}),
             ...(settings?.videoOutputFormat ? { outputFormat: settings.videoOutputFormat } : {}),
             ...(settings?.returnLastFrame ? { returnLastFrame: true } : {}),
             aspectRatio:

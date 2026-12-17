@@ -10,7 +10,7 @@ from opendirector.domain.providers.minimax_models import MINIMAX_MODELS, minimax
 from opendirector.domain.providers.kling_models import kling_capabilities
 from opendirector.domain.providers.bigmodel_video import cogvideo_capabilities, validate_cogvideo_outputs
 from opendirector.domain.providers.higgsfield import magi2_capabilities, validate_outputs as validate_magi2_outputs
-from opendirector.domain.providers import opendev_magi, runninghub_models
+from opendirector.domain.providers import higgsfield, opendev_magi, runninghub_models
 
 VideoAdapter = Literal['auto', 'fasth3', 'fasth3_dual', 'minimax_h3', 'standard']
 Second = Annotated[StrictInt, Field(ge=1, le=60)]
@@ -81,13 +81,15 @@ def seedance_25_variant(model):
 
 
 def preset_capabilities(profile, model=''):
+    if profile == higgsfield.KLING_PROFILE:
+        return higgsfield.kling_capabilities()
     if profile in {'higgsfield-magi-2', opendev_magi.PROFILE}:
         return magi2_capabilities()
     if profile == 'bigmodel-cogvideox-3':
         return cogvideo_capabilities(model)
     if profile == 'happywan':
         from opendirector.domain.providers.happywan import capabilities
-        return capabilities()
+        return capabilities(model)
     if profile == 'runninghub':
         return runninghub_models.capabilities()
     if profile == 'kling-official':
@@ -146,6 +148,8 @@ def capability_fields(config, rules):
         validate_cogvideo_outputs(capabilities)
     if rules['profile'] == 'kling-official':
         validate_kling_outputs(capabilities, config['modelId'])
+    if rules['profile'] == higgsfield.KLING_PROFILE:
+        higgsfield.validate_outputs(capabilities, config['modelId'])
     if rules['profile'] in {'higgsfield-magi-2', opendev_magi.PROFILE}:
         validate_magi2_outputs(capabilities)
     if rules['profile'] in {'vllm-omni-h3', 'fasth3-omni', 'comfyui-h3'}:
@@ -163,7 +167,7 @@ def validate_kling_outputs(capabilities, model_id='kling-4.0'):
         raise ProjectError('可灵输出规格无效，请选择所选型号支持的分辨率和整数时长。', 422, code='kling_output')
 
 
-def check_video_config(kind, protocol, adapter, capabilities):
+def check_video_config(kind, protocol, adapter, capabilities, model_id=None):
     if adapter not in {'auto', 'fasth3', 'fasth3_dual', 'minimax_h3', 'standard'}:
         raise ProjectError('无效的视频适配方式。')
     if kind != 'video' and (adapter != 'auto' or capabilities is not None):
@@ -186,19 +190,22 @@ def check_video_config(kind, protocol, adapter, capabilities):
         if protocol == 'bigmodel_video':
             validate_cogvideo_outputs(capabilities)
             return capabilities
-        if protocol in {'higgsfield_open', opendev_magi.PROTOCOL}:
+        if protocol == 'higgsfield_open':
+            higgsfield.validate_outputs(capabilities, model_id)
+            return capabilities
+        if protocol == opendev_magi.PROTOCOL:
             validate_magi2_outputs(capabilities)
             return capabilities
         if protocol == 'happywan_video':
             from opendirector.domain.providers.happywan import validate_outputs
-            validate_outputs(capabilities)
+            validate_outputs(capabilities, model_id)
             return capabilities
         if protocol == 'runninghub':
             if capabilities != runninghub_models.capabilities():
                 raise runninghub_models.output_error()
             return capabilities
         if protocol == 'kling_video':
-            validate_kling_outputs(capabilities)
+            validate_kling_outputs(capabilities, model_id or 'kling-4.0')
             return capabilities
         if protocol == 'minimax_video_v2':
             if any(item['resolution'].upper() not in {'480P', '768P', '2K'} or

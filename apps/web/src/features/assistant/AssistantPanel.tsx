@@ -1,3 +1,4 @@
+import { chatDocumentFormat, XLSX_MIME } from "../library/chatDocuments.ts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import openDirectorLogo from "../../assets/open_director_logo.png";
 import {
@@ -76,7 +77,9 @@ function kindOf(asset: ChatAsset) {
       ? "video"
       : asset.type.startsWith("audio/")
         ? "audio"
-        : "text";
+        : chatDocumentFormat(asset.name)
+          ? "file"
+          : "text";
 }
 
 function submittedJobs(message: ChatMessage) {
@@ -159,7 +162,7 @@ export function AssistantPanel({
     return () => { active = false; abort.abort(); };
   }, [documentId, catalogRuntimes, open]);
 
-  const uploads = useReferenceUploads(documentId);
+  const uploads = useReferenceUploads(documentId, { allowChatDocuments: true });
   const projectReferences = useProjectMentionAssets(documentId);
   const editor = useRef<ChatReferenceEditorHandle>(null);
   const assetListAnchor = useRef<HTMLSpanElement>(null);
@@ -1125,7 +1128,7 @@ export function AssistantPanel({
         type="file"
         disabled={readOnly}
         multiple
-        accept="image/*,.heic,.heif,video/*,.mkv,audio/*,text/*,.md,.markdown,.txt"
+        accept={`image/*,.heic,.heif,video/*,.mkv,audio/*,text/*,.md,.markdown,.txt,.docx,.xlsx,.csv,${XLSX_MIME},application/vnd.openxmlformats-officedocument.wordprocessingml.document`}
         aria-label={t("assistant.panel.selectFiles")}
         onChange={(event) => {
           if (event.target.files?.length) void upload([...event.target.files]);

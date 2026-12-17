@@ -4,13 +4,14 @@ from abc import ABC, abstractmethod
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from functools import partial
+from pathlib import Path
 from opendirector.ports.execution import provider_slot
 from opendirector.integrations.downloads import PendingDownload, DownloadPool, download_target
 
 import anyio
 from filelock import Timeout as StorageLockTimeout
 from opendirector.domain.projects import ProjectError
-from opendirector.domain.generation import GenerationError, GenerationFailure
+from opendirector.domain.generation import GeneratedVideoTooLarge, GenerationError, GenerationFailure
 from opendirector.ports.gateway import gateway
 from opendirector.integrations.http_settings import MODEL_JOB_CONTEXT
 from opendirector.integrations.generation_errors import transport_failure
@@ -152,6 +153,8 @@ class GenerationRuntime(ABC):
         sink = (partial(cache.stream, pending.suffix, artifact=artifact)
                 if pending.suffix in {'mp4', 'mov', 'webm'} or artifact else None)
         with download_target(self.downloads, sink):
+            if not artifact and hasattr(self.provider, 'resume_cached_result'):
+                return await self.provider.resume_cached_result(config, pending.suffix, pending.url, cache)
             return await self.provider.resume_result(config, pending.suffix, pending.url)
 
     async def _resume_artifacts(self, config, task, cache, primary):
@@ -179,7 +182,7 @@ class GenerationRuntime(ABC):
 
     async def _run(self, task, pinned, config, mode='submit'):
         stage = 'save'
-        cache = gateway().results(pinned, task['id'])
+        cache = gateway().results(pinned, task['id'], video_limit_mib=self.settings.generated_video_limit_mib)
         trace_token = MODEL_JOB_CONTEXT.set((str(task['projectId']), str(task['id'])))
         async def save():
             async def write_checkpoint():
@@ -220,6 +223,8 @@ class GenerationRuntime(ABC):
         async def result_ready(suffix, url):
             nonlocal stage
             stage = 'save'
+            if task.get('klingDraftOutput'):
+                await save()
             await asyncio.to_thread(cache.locator, suffix, url)
             stage = 'download'
             if task['kind'] == 'video':
@@ -261,7 +266,8 @@ class GenerationRuntime(ABC):
                             await save()
                             inputs = task if prepared_score is None else dict(task, preparedScore=prepared_score)
                             produced = await self._produce(config, inputs, submitted, result_ready, cache)
-                            if task.get('runningHubSucceededAt'):
+                            if task.get('runningHubSucceededAt') or (task.get('klingDraftOutput')
+                                    and not isinstance(produced[0].data, PendingDownload)):
                                 await save()
                             suffix, data = produced[0].suffix, produced[0].data
                             extras = produced[1:]
@@ -290,7 +296,11 @@ class GenerationRuntime(ABC):
                         self._phase(task, 'save')
                         await self._save_artifacts(cache, extras)
                         if cached is None and data is not None:
-                            await asyncio.to_thread(cache.save, suffix, data)
+                            if isinstance(data, Path):
+                                if data != cache.directory / 'output':
+                                    raise ProjectError('生成结果未写入任务缓存。', 409)
+                            else:
+                                await asyncio.to_thread(cache.save, suffix, data)
                     try:
                         asset = await retry_storage_lock(self._commit_output, task, pinned, suffix if asset is None else None, data if asset is None else None)
                     except BaseException:
@@ -331,6 +341,10 @@ class GenerationRuntime(ABC):
                 details = failure.details
                 if details.stage == 'check':
                     task['technicalCheck'] = {'status': 'failed', 'facts': {}, 'message': details.message, 'humanReviewRequired': True}
+            elif isinstance(failure, GeneratedVideoTooLarge):
+                details = GenerationFailure(category='local', stage=stage, httpStatus=413, message=task['error'],
+                    videoSaveLimit=failure.video_save_limit,
+                    suggestion='请在通用设置里调高上限，再恢复原任务。 / Raise the limit in General settings and resume the original job.')
             elif isinstance(failure, TimeoutError) and stage not in {'save', 'adopt'}:
                 details = transport_failure('poll' if task.get('externalTaskId') else stage, timeout=True).details
                 if task.get('externalTaskId'):

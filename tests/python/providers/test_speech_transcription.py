@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 from opendirector.application.creation.creation_canvas import asset_ref
 from opendirector.domain.creation.commands import parse_command
 import wave
@@ -221,6 +221,94 @@ def test_transcription_tool_saves_project_assets(tmp_path, entry, target, model_
     assert reopened.read_bytes(project_id, outputs['txt']['id']).decode() == response['text']
     if model_id == MOSS_MODEL:
         assert json.loads(reopened.read_bytes(project_id, outputs['json']['id'])) == RESULT
+
+
+@pytest.mark.parametrize('mode', ['ask', 'auto'])
+@pytest.mark.parametrize(('selection', 'lose_receipt'), [
+    ('explicit', False), ('explicit', True),
+    ('implicit', False), ('implicit', True),
+    ('missing', False),
+])
+def test_transcription_step_preserves_model_identity(tmp_path, monkeypatch, mode, selection, lose_receipt):
+    from opendirector.agent.decisions import DecisionStore, PlanConfirmInput, UpdatePlanInput, step_operation_id
+    from opendirector.infrastructure.creation_projects import CreationProjects
+    from opendirector.infrastructure.local_projects import LocalProjects
+
+    projects, pid, session = new_project(tmp_path)
+    directory, _ = projects._published_manifest(pid)
+    assets = CreationToolAssets(projects)
+    source = assets.import_file(str(pid), uuid4(), 'speech.wav', wav(), session)['id']
+    configs = ModelConfigs(tmp_path)
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json={'text': 'Hello'})
+
+    async def run():
+        service = ToolTasks(projects.local, configs, assets, projects=projects, transport=httpx.MockTransport(respond))
+        tools = AgentTools(projects, SimpleNamespace(tool_tasks=service), configs)
+        store = tools.decisions
+        task_id, conversation = uuid4(), uuid5(pid, 'assistant')
+        store.begin_task(pid, conversation, task_id, mode=mode, runtime='codex', referenced_asset_ids=[])
+        task = store.save_plan(pid, task_id, UpdatePlanInput(summary='Transcribe', steps=['Transcribe']))['task']
+        turn = task_id
+        if mode == 'ask':
+            claim = store.claim_plan_execution(pid, session, task_id, PlanConfirmInput(planRevision=1))
+            turn = UUID(claim['continuationId'])
+            store.mark_model_dispatched(pid, task_id, turn)
+        operation = str(step_operation_id(task, task['plan']['steps'][0]))
+        args = dict(taskId=operation, sourceAssetId=str(source))
+
+        async def submit(arguments):
+            gateway = ToolGateway(tools, RunContext(runtime='codex', project_id=pid, turn_id=turn, session=session,
+                directory=directory, config=None, messages=[], selected_skills=[], mode=mode))
+            try:
+                return await gateway.call(f'cli:{operation}', 'audio_transcribe', arguments)
+            finally:
+                await gateway.close()
+
+        try:
+            if selection == 'missing':
+                rejected = await submit(args)
+                assert rejected.value['code'] == 'tool_model_missing'
+                assert rejected.retryable is True and rejected.release_id is False
+                assert not store.get_task(pid, task_id)['pendingWrites']
+                assert not service.list(str(pid)) and not calls
+
+            model = configs.save('audio', 'http://asr.test/v1', QWEN_MODEL, '',
+                                 connection_type='self_hosted', protocol='vllm_omni_asr', capability_auto_check=False)
+            explicit = selection == 'explicit'
+            if explicit:
+                args['modelConfigId'] = model['id']
+            if lose_receipt:
+                def interrupt(*args):
+                    raise OSError('Lost agent receipt')
+
+                with monkeypatch.context() as failure:
+                    failure.setattr(store, 'record_accepted_receipt', interrupt)
+                    assert (await submit(args)).error == 'Lost agent receipt'
+            else:
+                first = await submit(args)
+                assert first.value['status'] == 'queued'
+                assert (await submit(args)).value == first.value
+                changed = await submit({**args, 'modelConfigId': str(uuid4())})
+                assert changed.value.get('code') == 'command_conflict'
+            await asyncio.gather(*service.jobs.values())
+            reopened = DecisionStore(CreationProjects(LocalProjects(tmp_path)))
+            saved, = reopened.public_state(pid, conversation)['tasks']
+            receipt, = saved['acceptedReceipts']
+            assert receipt['status'] == 'accepted' and receipt['receipt']['toolTaskId'] == operation
+            assert not saved['pendingWrites']
+            assert saved['plan']['steps'][0]['status'] == 'completed'
+            record, = service.list(str(pid))
+            assert record['status'] == 'succeeded' and record['id'] == operation
+            assert record['requestedModelConfigIds'] == ({'audio.transcribe': model['id']} if explicit else {})
+            assert len(calls) == 1
+        finally:
+            await service.close()
+
+    asyncio.run(run())
 
 
 def test_transcription_default_skips_stopped_models_and_replay_keeps_the_receipt(tmp_path):

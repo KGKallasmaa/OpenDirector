@@ -1,5 +1,6 @@
 import asyncio
 import os
+import threading
 from uuid import uuid4
 
 import pytest
@@ -543,6 +544,15 @@ async def test_voice_create_keeps_missing_host_directory_failure_bound(gateway, 
     await gateway.close()
 
 
+@pytest.fixture
+def voice_project(gateway):
+    run = gateway.run
+    projects = gateway.business.projects
+    projects.execute(parse_command(dict(type='project.create', projectId=run.project_id,
+        commandId=uuid4(), payload={'name': 'Voice tools'})))
+    projects.open(run.project_id, run.session)
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(('tool', 'invalid', 'corrected', 'code'), [
     pytest.param('voice_list', {'pageSize': 0}, {'pageSize': 1}, 'invalid_input', id='page-size'),
@@ -568,7 +578,7 @@ async def test_voice_create_keeps_missing_host_directory_failure_bound(gateway, 
     pytest.param('voice_create', {'path': 'too-long.wav'}, {'refText': 'hello'}, 'voice_duration', id='duration'),
     pytest.param('voice_create', {'path': 'oversized.wav'}, {'refText': 'hello'}, 'voice_size', id='byte-limit'),
 ])
-async def test_voice_library_argument_retry_precedes_provider(gateway, tmp_path, tool, invalid, corrected, code):
+async def test_voice_library_argument_retry_precedes_provider(gateway, voice_project, tmp_path, tool, invalid, corrected, code):
     import httpx
     from test_voice_library import config, library, wav
 
@@ -696,11 +706,15 @@ async def test_voice_create_service_file_error_keeps_call_id_bound(gateway, tmp_
 
 
 @pytest.mark.anyio
-async def test_voice_provider_failure_keeps_call_id_bound(gateway):
+async def test_voice_provider_failure_keeps_call_id_bound(gateway, voice_project):
     from unittest.mock import Mock
 
+    def fail_after_submit(*args, before_submit):
+        before_submit()
+        raise ValueError('no provider confirmation')
+
     registry = Mock()
-    registry.delete.side_effect = ValueError('no provider confirmation')
+    registry.delete.side_effect = fail_after_submit
     gateway.business.voices = registry
     valid = {'modelConfigId': str(uuid4()), 'voiceId': 'voice', 'connectionId': 'scope'}
     failed = await gateway.call('voice', 'voice_delete', valid)
@@ -708,12 +722,13 @@ async def test_voice_provider_failure_keeps_call_id_bound(gateway):
     assert (await gateway.call('voice', 'voice_delete', valid)).value == failed.value
     conflict = await gateway.call('voice', 'voice_delete', {**valid, 'voiceId': 'other'})
     assert conflict.value['code'] == 'command_conflict'
-    registry.delete.assert_called_once_with(valid['modelConfigId'], 'voice', 'scope')
+    registry.delete.assert_called_once()
+    assert registry.delete.call_args.args == (valid['modelConfigId'], 'voice', 'scope')
     await gateway.close()
 
 
 @pytest.mark.anyio
-async def test_voice_delete_retries_invalid_identity_before_provider_lookup(gateway):
+async def test_voice_delete_retries_invalid_identity_before_provider_lookup(gateway, voice_project):
     import httpx
     from test_voice_library import config, library
 
@@ -1632,7 +1647,7 @@ async def test_invalid_query_allows_corrected_input_with_same_call_id(gateway, a
 
 @pytest.mark.anyio
 @pytest.mark.parametrize('validation_error', [False, True])
-async def test_post_dispatch_failure_keeps_call_id_bound(gateway, monkeypatch, validation_error):
+async def test_post_dispatch_failure_recovers_receipt_and_keeps_call_id_bound(gateway, monkeypatch, validation_error):
     from pydantic import TypeAdapter
     from opendirector.domain.creation.commands import parse_command
 
@@ -1656,7 +1671,8 @@ async def test_post_dispatch_failure_keeps_call_id_bound(gateway, monkeypatch, v
         'id': spec_id, 'projectId': str(run.project_id), 'kind': 'image', 'purpose': 'generation',
     }}}
     failed = await gateway.call('bound', 'execute_command', arguments)
-    assert failed.error and not failed.release_id
+    assert failed.error is None and failed.value['status'] == 'applied'
+    assert not failed.release_id
     assert [str(spec.id) for spec in projects.snapshot(run.project_id).generationSpecs] == [spec_id]
     assert (await gateway.call('bound', 'execute_command', arguments)).value == failed.value
     changed = {'type': 'generationSpec.create', 'payload': {'spec': {
@@ -1688,6 +1704,10 @@ async def test_post_dispatch_failure_keeps_call_id_bound(gateway, monkeypatch, v
 async def test_task_tool_input_failure_releases_id_before_service_dispatch(gateway, name, parameters, tool):
     from types import SimpleNamespace
 
+    run, projects = gateway.run, gateway.business.projects
+    projects.execute(parse_command(dict(type='project.create', projectId=run.project_id,
+        commandId=uuid4(), payload={'name': 'Media task tool'})))
+    projects.open(run.project_id, run.session)
     calls = []
 
     async def submit(project_id, request, session):
@@ -1740,6 +1760,11 @@ async def test_audio_transcribe_retries_invalid_model_by_omitting_it(gateway):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
+    run, projects = gateway.run, gateway.business.projects
+    projects.execute(parse_command(dict(type='project.create', projectId=run.project_id,
+        commandId=uuid4(), payload={'name': 'Media task tool'})))
+    projects.open(run.project_id, run.session)
+
     args = {'taskId': str(uuid4()), 'sourceAssetId': str(uuid4())}
     submit = AsyncMock(return_value={'id': args['taskId'], 'tool': 'audio-transcribe', 'status': 'queued'})
     gateway.business.generation = SimpleNamespace(tool_tasks=SimpleNamespace(submit=submit))
@@ -1764,6 +1789,10 @@ async def test_task_service_failure_keeps_id_bound(gateway, failure_kind):
     from types import SimpleNamespace
     from pydantic import TypeAdapter
 
+    run, projects = gateway.run, gateway.business.projects
+    projects.execute(parse_command(dict(type='project.create', projectId=run.project_id,
+        commandId=uuid4(), payload={'name': 'Media task tool'})))
+    projects.open(run.project_id, run.session)
     calls = []
 
     async def submit(project_id, request, session):
@@ -2528,3 +2557,36 @@ async def test_tool_keys_overlap_but_global_write_waits_for_both(gateway, monkey
     await asyncio.gather(first, second, duplicate, barrier)
     assert [entered.get_nowait(), entered.get_nowait()] == ['c', 'd']
     await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_independent_canvas_writes_overlap_at_project_dispatch(gateway, monkeypatch):
+    projects, run = gateway.business.projects, gateway.run
+    pid = str(run.project_id)
+    projects.execute(parse_command({
+        'type': 'project.create', 'projectId': pid, 'commandId': uuid4(), 'payload': {'name': 'Parallel writes'},
+    }))
+    projects.open(run.project_id, run.session)
+    entered, release = threading.Event(), threading.Event()
+    execute = projects.execute
+
+    def pause_first(command, **kwargs):
+        if command.payload.item.title == 'First':
+            entered.set()
+            assert release.wait(10)
+        return execute(command, **kwargs)
+
+    def show(title):
+        item = {'id': str(uuid4()), 'projectId': pid, 'kind': 'text', 'title': title, 'binding': {'role': 'empty'}}
+        return gateway.call(title, 'execute_command', {'type': 'canvas.show', 'payload': {'item': item}})
+
+    monkeypatch.setattr(projects, 'execute', pause_first)
+    first = asyncio.create_task(show('First'))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        second = await asyncio.wait_for(show('Second'), 5)
+        assert second.value['status'] == 'applied'
+    finally:
+        release.set()
+        await gateway.close()
+    assert (await first).value['status'] == 'applied'

@@ -157,6 +157,7 @@ export const errors = {
     "The model does not support the selected duration. Choose again.",
   "errors.rules.resolution":
     "The model or reference mode does not support the selected resolution. Choose again.",
+  "errors.rules.videoAspectRatio": "Choose Auto or an aspect ratio supported by the resolution and input frames.",
   "errors.rules.videoMode":
     "The model does not support the selected video mode.",
   "errors.rules.lastFrame":
@@ -653,6 +654,21 @@ export const errors = {
     "This operation does not support this media type.",
   "errors.upload.size":
     "The reference file exceeds the size limit ({kib} KiB).",
+  "errors.read.csvEncoding": "Cannot decode this CSV. Save it as UTF-8 and try again.",
+  "errors.read.csvInvalid": "Invalid CSV. Check for unclosed quotes or export the file again as comma-separated text.",
+  "errors.read.csvEmpty": "This CSV has no readable content. Add data and try again.",
+  "errors.read.csvLimit": "The CSV file or its read result exceeds 64 KiB. Split it into smaller files and try again.",
+  "errors.read.xlsxInvalid": "Cannot read this workbook. Check for damage, save an unencrypted copy and try again.",
+  "errors.read.xlsxEmpty": "No readable cells in visible sheets. Check the contents or unhide the required sheet.",
+  "errors.read.xlsxLimit": "Workbook exceeds the read limit. Split the sheets or reduce the data range and try again.",
+  "errors.upload.docxSize":
+    "DOCX scripts cannot exceed 8 MiB, including internal read limits. Compress the images or split the document by scene, then try again.",
+  "errors.upload.docxInvalid":
+    "Cannot parse this DOCX file. Open it in Word, confirm the format, and save an unencrypted copy before trying again.",
+  "errors.upload.docxEmpty":
+    "No readable body paragraphs or simple tables were found in the DOCX. Convert text in images or complex tables to body paragraphs and try again.",
+  "errors.upload.docxTextLimit":
+    "The DOCX content exceeds the 64 KiB read limit. Split the script by scene and try again.",
   "errors.pendingRef.unsupported":
     "This type cannot be used as a chat reference yet.",
   "errors.pendingRef.mediaMissing":

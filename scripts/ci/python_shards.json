@@ -6,6 +6,7 @@
     "agent-cli": [
       "tests/python/agent/test_agent_artifacts.py",
       "tests/python/agent/test_agent_citations.py",
+      "tests/python/agent/test_agent_decision_execution.py",
       "tests/python/agent/test_agent_decision_state.py",
       "tests/python/agent/test_agent_gateway.py",
       "tests/python/agent/test_agent_job_lineage.py",
@@ -23,6 +24,7 @@
       "tests/python/agent/test_assistant_revision.py",
       "tests/python/core/test_cli.py",
       "tests/python/agent/test_cli_discovery.py",
+      "tests/python/agent/test_context_budget.py",
       "tests/python/agent/test_deepseek_engine.py",
       "tests/python/agent/test_deepseek_runtime.py",
       "tests/python/agent/test_jiuwenswarm_engine.py",

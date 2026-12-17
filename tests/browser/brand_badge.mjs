@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import avatars from "../../apps/web/src/assets/huggingface/avatars.json" with { type: "json" };
 import approved from "../../apps/web/src/assets/provider-logos/approved.json" with { type: "json" };
 import catalog from "../../apps/web/src/features/providers/modelBrands.json" with { type: "json" };
 
@@ -6,7 +7,9 @@ export async function checkBadge(locator, expected) {
   await locator.waitFor();
   const brand = catalog.logos.find(({ badge }) => badge === expected);
   assert.ok(brand, String(locator));
-  const file = expected === "MO" ? "openmoss-team.webp" : approved.find(({ org }) => org.toLowerCase() === brand.org.toLowerCase())?.file;
+  const owner = brand.org.toLowerCase();
+  const file = approved.find(({ org }) => org.toLowerCase() === owner)?.file ??
+    (Object.keys(avatars).some((org) => org.toLowerCase() === owner) ? owner + ".webp" : undefined);
   const rendered = await locator.evaluate(async (element, file) => {
     const badge = element.getAttribute("data-badge");
     if (!element.matches("span[aria-hidden=true]") ||

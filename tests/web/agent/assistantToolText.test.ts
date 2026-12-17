@@ -75,3 +75,20 @@ test("Antigravity denied actions localize by code", () => {
     "已拒绝：超出 OpenDirector 的放行范围。",
   );
 });
+
+test("CSV and XLSX read errors include recovery steps in the active locale", () => {
+  for (const [code, chinese, english] of [
+    ["csv_encoding", /另存为 UTF-8/, /Save it as UTF-8/],
+    ["csv_invalid", /引号是否成对/, /unclosed quotes/],
+    ["csv_empty", /添加数据/, /Add data/],
+    ["csv_limit", /分成较小/, /Split it into smaller/],
+    ["xlsx_invalid", /另存为未加密/, /save an unencrypted/],
+    ["xlsx_empty", /取消隐藏/, /unhide/],
+    ["xlsx_limit", /拆分工作表/, /Split the sheets/],
+  ] as const) {
+    setActiveLocale("en-US");
+    assert.match(assistantToolText("error", undefined, code), english);
+    setActiveLocale("zh-CN");
+    assert.match(assistantToolText("error", undefined, code), chinese);
+  }
+});

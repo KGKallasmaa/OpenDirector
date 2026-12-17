@@ -1,3 +1,5 @@
+import { backendAspectRatios, type ModelConfig } from "../../../apps/web/src/backend/rules.ts";
+import { getNodeGenerationSettings } from "../../../apps/web/src/features/canvas/generationSettings.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -328,4 +330,39 @@ test("over-limit reference mode cannot switch to frames or submit a legacy over-
     switched.nodes.at(-1)!.data.settings!.lastFrameNodeId,
     images[1]!.id,
   );
+});
+
+test("Prime normalizes UHD and DCI on frame connection and reload, including Auto at 4K", () => {
+  const source = image();
+  const target = video(true);
+  const initial = target.data.settings!;
+  const config = {
+    id: initial.modelConfigId!, kind: "video", modelId: "happywan-prime", protocol: "happywan_video",
+    inputRules: {
+      profile: "happywan", frameRoles: ["first_frame", "last_frame"], videoModes: ["first_frame"],
+      aspectRatios: ["16:9", "9:16"], aspectRatiosByResolution: { "4K": ["16:9", "17:9", "9:16"] },
+      frameAspectRatiosByResolution: { "4K": ["9:16"] },
+      videoCapabilities: { defaultResolution: "4K", outputs: [] },
+    },
+  } as unknown as ModelConfig;
+  const frames = modelFrameCapabilities([config]);
+  for (const resolution of ["4K", "auto", "1080P"]) {
+    for (const aspectRatio of ["16:9", "17:9", "9:16"]) {
+      const settings = { ...initial, resolution, aspectRatio };
+      const fourK = resolution !== "1080P";
+      assert.equal(backendAspectRatios(settings, config).includes("17:9"), fourK);
+      if (!fourK && aspectRatio === "17:9") continue;
+      const node = { ...target, data: { ...target.data, settings } };
+      const doc = applyCommand({ ...createDocument(), nodes: [source, node] }, {
+        type: "add-edge", edge: { id: crypto.randomUUID(), source: source.id, target: node.id },
+      }, frames);
+      const connected = doc.nodes.at(-1)!.data.settings!;
+      const expected = fourK && aspectRatio !== "9:16" ? "auto" : aspectRatio;
+      assert.equal(connected.firstFrameNodeId, source.id);
+      assert.equal(connected.aspectRatio, expected);
+      assert.equal(backendAspectRatios(connected, config).includes("16:9"), !fourK);
+      node.data.settings = { ...settings, lastFrameNodeId: source.id };
+      assert.equal(getNodeGenerationSettings(node, [config]).aspectRatio, expected);
+    }
+  }
 });

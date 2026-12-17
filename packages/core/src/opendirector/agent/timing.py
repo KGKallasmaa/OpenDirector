@@ -62,9 +62,9 @@ def summary(ledger, turn_seconds=None):
             'p50Seconds': _percentile(durations, 0.5), 'p90Seconds': _percentile(durations, 0.9)}
 
 
-def write(directory, turn_id, ledger, turn_seconds):
+def write(directory, turn_id, ledger, turn_seconds, *, details=None):
     """Persist the turn's raw numbers, never at the cost of the turn itself."""
-    if not ledger:
+    if not ledger and not details:
         return None
     root = Path(directory)
     if not root.is_dir():
@@ -73,9 +73,12 @@ def write(directory, turn_id, ledger, turn_seconds):
     timing_dir = runs_dir / 'timing'
     path = timing_dir / f'{turn_id}.json'
     try:
+        measured = summary(ledger, turn_seconds)
+        if details:
+            measured.update(details)
         runs_dir.mkdir(exist_ok=True)
         timing_dir.mkdir(exist_ok=True)
-        path.write_text(json.dumps({'summary': summary(ledger, turn_seconds),
+        path.write_text(json.dumps({'summary': measured,
                                     'calls': list(ledger.values())}, ensure_ascii=False), encoding='utf-8')
         return path
     except OSError:

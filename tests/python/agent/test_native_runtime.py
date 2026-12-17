@@ -371,6 +371,55 @@ def test_an_event_matches_its_runtime_contract():
     assert not native.event_like('antigravity', {'event': 'heartbeat'})
 
 
+@pytest.mark.parametrize('runtime,mode,events', [
+    ('pi', mode, [
+        dict(type='session', id='new'),
+        dict(type='agent_end', messages=[dict(role='assistant', stopReason='length', content=[])]),
+    ]) for mode in ('ask', 'auto')
+] + [
+    ('codex', 'auto', [
+        dict(type='thread.started', thread_id='new'),
+        dict(type='item.completed', item=dict(type='agent_message', text='partial')),
+        dict(type='turn.failed'),
+    ]),
+    ('claude', 'auto', [
+        dict(type='assistant', session_id='new', message=dict(content=[dict(type='text', text='partial')])),
+        dict(type='result', is_error=True),
+    ]),
+    ('opencode', 'auto', [
+        dict(type='text', sessionID='new', part=dict(text='partial')),
+        dict(type='error', error=dict(message='failed')),
+    ]),
+])
+def test_failed_turn_does_not_save_native_session(tmp_path, monkeypatch, runtime, mode, events):
+    from opendirector.infrastructure.creation_projects import CreationProjects
+    run = RunContext(runtime=runtime, project_id=uuid4(), turn_id=uuid4(),
+        session=str(uuid4()), conversation_id=uuid4(), runtime_model='test-model',
+        directory=tmp_path, config=None, selected_skills=[], mode=mode,
+        task_stage='planning' if mode == 'ask' else 'running',
+        messages=[{'role': 'user', 'content': 'first'}])
+    source = 'print(' + repr('\n'.join(map(json.dumps, events))) + ')'
+    monkeypatch.setattr(native, 'command', lambda *args, **kwargs:
+        ([sys.executable, '-c', source], dict(os.environ)))
+    instance = AgentRuntimes(CreationProjects(LocalProjects(tmp_path)), None, ModelConfigs(tmp_path))
+
+    async def consume():
+        deltas = []
+        with pytest.raises(ProjectError) as error:
+            async for event in instance.stream(run):
+                if event['type'] == 'delta':
+                    deltas.append(event['text'])
+                    await asyncio.sleep(0.2)
+        if runtime == 'pi':
+            assert error.value.code == 'pi_context_limit'
+        else:
+            assert deltas == ['partial']
+            assert '运行失败' in str(error.value)
+
+    asyncio.run(consume())
+    assert not (run.native_session_path() / 'session.json').exists()
+
+
 @pytest.mark.parametrize('identities', [['unexpected'], ['original', 'unexpected']])
 def test_opencode_resume_rejects_unexpected_or_changing_session_ids(tmp_path, monkeypatch, identities):
     from opendirector.infrastructure.creation_projects import CreationProjects
@@ -953,6 +1002,37 @@ def test_bundled_launch_reports_incomplete_install(tmp_path, monkeypatch):
                 pass
         assert caught.value.code == 'agent_dependency_unavailable'
         assert caught.value.status == 503
+    asyncio.run(check())
+
+
+def test_bundled_launch_reports_missing_git_dependency(tmp_path, monkeypatch):
+    from opendirector_api.localization import localized_error_for_language
+    from opendirector.infrastructure.creation_projects import CreationProjects
+
+    monkeypatch.setattr(native, 'bundled_engine', lambda: 'opencode')
+    monkeypatch.setattr(native, 'executable', lambda _: sys.executable)
+    spawn = asyncio.create_subprocess_exec
+    async def guarded_spawn(*args, **kwargs):
+        if args[0] == 'git':
+            raise FileNotFoundError('git')
+        return await spawn(*args, **kwargs)
+    monkeypatch.setattr(native.asyncio, 'create_subprocess_exec', guarded_spawn)
+    instance = AgentRuntimes(CreationProjects(LocalProjects(tmp_path)), None, ModelConfigs(tmp_path))
+    async def check():
+        with pytest.raises(ProjectError) as caught:
+            async for _ in instance.stream(RunContext(runtime='default', project_id=uuid4(),
+                    turn_id=uuid4(), session=str(uuid4()), directory=tmp_path,
+                    config={'modelId': 'test', 'apiKey': '', 'url': 'http://localhost/v1', 'protocol': 'openai'},
+                    messages=[{'role': 'user', 'content': 'hello'}], selected_skills=[])):
+                pass
+        assert caught.value.code == 'agent_dependency_unavailable'
+        assert caught.value.status == 503
+        assert 'Git' in str(caught.value) and 'PATH' in str(caught.value)
+        assert localized_error_for_language('zh-CN', chinese=str(caught.value),
+            status=caught.value.status, code=caught.value.code) == str(caught.value)
+        english = localized_error_for_language('en-US', chinese=str(caught.value),
+            status=caught.value.status, code=caught.value.code)
+        assert 'Git' in english and 'PATH' in english and 'pip install' not in english
     asyncio.run(check())
 
 
