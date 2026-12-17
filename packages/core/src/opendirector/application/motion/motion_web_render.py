@@ -1594,9 +1594,11 @@ def _file_has_audio_stream(ffmpeg_bin: str, path: Path) -> bool:
             timeout=8,
             check=False,
         )
-        return proc.returncode == 0 and "audio" in (proc.stdout or "")
-    except Exception:
-        return False
+    except Exception as exc:
+        raise RuntimeError("audio stream probe failed") from exc
+    if proc.returncode != 0:
+        raise RuntimeError(f"audio stream probe failed (rc={proc.returncode})")
+    return "audio" in (proc.stdout or "")
 
 
 def _probe_audio_duration(ffmpeg_bin: str, path: Path) -> float | None:
@@ -1918,7 +1920,21 @@ class MotionWebRenderManager:
                                 assets_service=assets_service,
                                 allowed_project_id=project_id,
                             )
-                            if p and _file_has_audio_stream(ffmpeg_bin, p):
+                            if p is None or not p.is_file():
+                                raise ProjectError(
+                                    f"动效视频素材不可读取：{slot_label}",
+                                    status=422,
+                                    code="motion_media_missing",
+                                )
+                            try:
+                                has_audio_stream = _file_has_audio_stream(ffmpeg_bin, p)
+                            except Exception as exc:
+                                raise ProjectError(
+                                    f"动效视频素材音频探测失败：{slot_label}",
+                                    status=422,
+                                    code="motion_media_missing",
+                                ) from exc
+                            if has_audio_stream:
                                 input_index_by_key[dedup_key] = len(input_paths)
                                 input_paths.append(p)
                                 input_durations.append(_probe_audio_duration(ffmpeg_bin, p))

@@ -366,7 +366,7 @@ def test_audio_volume_zero_does_not_block_export_with_unavailable_audio(
         _discard_job(job_id)
 
 
-@pytest.mark.parametrize("failure_mode", ["returns_none", "raises", "no_audio_stream"])
+@pytest.mark.parametrize("failure_mode", ["returns_none", "raises", "no_audio_stream", "probe_error"])
 def test_worker_audio_materialization_failure_fails_with_motion_media_missing(
     monkeypatch: pytest.MonkeyPatch,
     failure_mode: str,
@@ -380,6 +380,12 @@ def test_worker_audio_materialization_failure_fails_with_motion_media_missing(
             raise RuntimeError("corrupt audio at /private/secret/local/bgm.bin")
 
         monkeypatch.setattr(mwr, "_materialize_audio_source", _raise_materialize)
+    elif failure_mode == "probe_error":
+
+        def _raise_probe(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("ffprobe failed at /private/secret/local/bgm.bin")
+
+        monkeypatch.setattr(mwr, "_file_has_audio_stream", _raise_probe)
     else:
         monkeypatch.setattr(mwr, "_file_has_audio_stream", lambda *args, **kwargs: False)
 
@@ -413,16 +419,11 @@ def test_worker_audio_materialization_failure_fails_with_motion_media_missing(
         _discard_job(job_id)
 
 
-@pytest.mark.parametrize("failure_mode", ["returns_none", "no_audio_stream"])
 def test_silent_video_clip_exports_when_video_has_no_audio_stream(
     monkeypatch: pytest.MonkeyPatch,
-    failure_mode: str,
 ) -> None:
     _chromes, procs = _install_fake_export(monkeypatch)
-    if failure_mode == "returns_none":
-        monkeypatch.setattr(mwr, "_materialize_audio_source", lambda *args, **kwargs: None)
-    else:
-        monkeypatch.setattr(mwr, "_file_has_audio_stream", lambda *args, **kwargs: False)
+    monkeypatch.setattr(mwr, "_file_has_audio_stream", lambda *args, **kwargs: False)
 
     started = motion_web_render_manager.start_job(
         web=_silent_video_web(),
@@ -445,6 +446,97 @@ def test_silent_video_clip_exports_when_video_has_no_audio_stream(
         cmd = procs[0].cmd
         assert "[aout]" not in cmd
         assert "-c:a" not in cmd
+    finally:
+        _discard_job(job_id)
+
+
+@pytest.mark.parametrize("materialization_result", ["returns_none", "missing_file"])
+def test_video_materialization_failure_fails_explicitly(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    materialization_result: str,
+) -> None:
+    _chromes, procs = _install_fake_export(monkeypatch)
+    if materialization_result == "returns_none":
+        monkeypatch.setattr(mwr, "_materialize_audio_source", lambda *args, **kwargs: None)
+    else:
+        missing_path = tmp_path / "missing-video.mp4"
+        monkeypatch.setattr(mwr, "_materialize_audio_source", lambda *args, **kwargs: missing_path)
+        monkeypatch.setattr(mwr, "_file_has_audio_stream", lambda *args, **kwargs: False)
+
+    started = motion_web_render_manager.start_job(
+        web=_silent_video_web(),
+        width=160,
+        height=128,
+        fps=1,
+        duration=0.5,
+        media_bindings=[_silent_video_binding()],
+        audio_sources=[_silent_video_binding()],
+        audio_volume=1.0,
+        video_audio_volume=1.0,
+        base_url=None,
+    )
+    job_id = started["jobId"]
+    try:
+        status = _wait_job(job_id)
+        assert status["status"] == "failed", status
+        assert status["errorCode"] == "motion_media_missing"
+        assert procs == []
+    finally:
+        _discard_job(job_id)
+
+
+def test_video_audio_probe_failure_fails_explicitly(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _chromes, procs = _install_fake_export(monkeypatch)
+    fake_ffprobe = tmp_path / "ffprobe"
+    fake_ffprobe.write_text("", encoding="utf-8")
+    monkeypatch.setattr(mwr, "find_ffmpeg_binary", lambda: str(tmp_path / "ffmpeg"))
+
+    orig_which = shutil.which
+    monkeypatch.setattr(
+        mwr.shutil,
+        "which",
+        lambda name: None if name == "ffprobe" else orig_which(name),
+    )
+
+    class _ProbeFailure:
+        returncode = 1
+        stdout = ""
+        stderr = "Invalid data found when processing input"
+
+    orig_run = subprocess.run
+    probe_calls: list[list[str]] = []
+
+    def _fake_run(args: list[str], *arg: object, **kwargs: object) -> object:
+        if args and str(args[0]).endswith("ffprobe"):
+            probe_calls.append(list(args))
+            return _ProbeFailure()
+        return orig_run(args, *arg, **kwargs)
+
+    monkeypatch.setattr(mwr.subprocess, "run", _fake_run)
+
+    started = motion_web_render_manager.start_job(
+        web=_silent_video_web(),
+        width=160,
+        height=128,
+        fps=1,
+        duration=0.5,
+        media_bindings=[_silent_video_binding()],
+        audio_sources=[_silent_video_binding()],
+        audio_volume=1.0,
+        video_audio_volume=1.0,
+        base_url=None,
+    )
+    job_id = started["jobId"]
+    try:
+        status = _wait_job(job_id)
+        assert status["status"] == "failed", status
+        assert status["errorCode"] == "motion_media_missing"
+        assert probe_calls
+        assert procs == []
     finally:
         _discard_job(job_id)
 
