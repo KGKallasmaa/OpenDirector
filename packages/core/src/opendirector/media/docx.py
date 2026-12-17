@@ -46,8 +46,12 @@ def _heading_level(paragraph):
         return None
     outline = properties.find(W + 'outlineLvl')
     if outline is not None:
-        value = outline.get(W + 'val', '')
-        return int(value) + 1 if re.fullmatch('[0-8]', value) else None
+        value = outline.get(W + 'val', '').strip(' \t\r\n')
+        match = re.fullmatch(r'([+-]?)0*([0-9])', value)
+        if match is None:
+            return None
+        level = int(match[1] + match[2])
+        return level + 1 if 0 <= level <= 8 else None
     style = properties.find(W + 'pStyle')
     if style is not None and (match := re.fullmatch('Heading([1-9])', style.get(W + 'val', ''))):
         return int(match[1])

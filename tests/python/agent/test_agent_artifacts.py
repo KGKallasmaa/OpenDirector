@@ -300,6 +300,19 @@ async def test_same_name_docx_chat_references_keep_versions_and_bodies_distinct(
     assert {str(asset.id) for asset in after.assets} == {first['id'], second['id']}
 
 
+def test_docx_outline_integer_spellings(tmp_path):
+    values = ['01', '+1', '-0', ' 1 ', '008', '+09', '-1', '1_0', '1.0', '8' * 5000]
+    script = tmp_path / 'outline.docx'
+    docx(script, ''.join(
+        f'<w:p><w:pPr><w:pStyle w:val="Heading4"/><w:outlineLvl w:val="{value}"/></w:pPr>'
+        '<w:r><w:t>Scene</w:t></w:r></w:p>' for value in values))
+    with script.open('rb') as stream:
+        result = read_docx(stream, script.stat().st_size)
+    assert result['headings'] == [
+        {'level': level, 'paragraph': index, 'textLine': index}
+        for index, level in enumerate([2, 2, 1, 2, 9], 1)]
+
+
 def test_read_docx_failures(tmp_path):
     script = tmp_path / 'script.docx'
 
