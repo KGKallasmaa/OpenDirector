@@ -39,6 +39,7 @@ export interface GenerationJob {
   message?: string;
   /** Service-reported reason for a failed or interrupted execution. */
   failure?: string;
+  videoLimitExceeded?: boolean;
   taskId?: string;
   serviceTask?: {
     protocol?: string | null;

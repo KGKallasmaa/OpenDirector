@@ -13,7 +13,9 @@ import pytest
 from PIL import Image
 
 from opendirector.agent.tools import AgentTools
+from opendirector.application.media_tools.tool_task_lifecycle import ToolTaskWriteRejected
 from opendirector.application.media_tools.tool_tasks import ToolTasks
+from opendirector.domain.providers.capability_messages import MissingToolModelError
 from opendirector.domain.providers.capabilities import TrackRequest
 from opendirector.domain.projects import ProjectError
 from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
@@ -349,9 +351,14 @@ def test_submission_rejects_tools_without_a_capable_model(project):
     store, project_id, session = project
     source = upload(store, project_id, session, 'blue.png', png())
     tools = ToolTasks(store.local, configure(store, TTS), CreationToolAssets(store), projects=store)
-    for tool, message in (('outpaint', '没有可用的「图生图/图片编辑」模型'), ('layer-decompose', '图像分割')):
-        with pytest.raises(ProjectError, match=message):
+    for tool, capability, message in (
+        ('outpaint', 'image.edit', '没有可用的「图生图/图片编辑」模型'),
+        ('layer-decompose', 'image.segment', '图像分割'),
+    ):
+        with pytest.raises(ToolTaskWriteRejected, match=message) as rejected:
             asyncio.run(tools.submit(project_id, {'id': str(uuid4()), 'tool': tool, 'sourceAssetIds': [source], 'parameters': {}}, session))
+        assert isinstance(rejected.value, MissingToolModelError)
+        assert rejected.value.capability == capability
     with pytest.raises(ProjectError, match='类型与工具不匹配'):
         asyncio.run(ToolTasks(store.local, configure(store, ZIMAGE), CreationToolAssets(store), projects=store).submit(
             project_id, {'id': str(uuid4()), 'tool': 'video-upscale', 'sourceAssetIds': [source], 'parameters': {}}, session))

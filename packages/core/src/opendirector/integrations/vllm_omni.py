@@ -9,6 +9,7 @@ describes only the clip it returns, whose length lands on 17-frame groups.
 import asyncio
 import base64
 import json
+import re
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -117,6 +118,17 @@ async def continuation_rejection(response, stage, secrets):
         value, stage=stage, headers=response.headers, http_status=400, secrets=secrets)
 
 
+async def download_omni_video(response, cache, *, secrets=()):
+    if cache is None:
+        return await bounded(response, stage='download', secrets=secrets)
+    await checked(response, stage='download', secrets=secrets)
+    if response.status_code != 200 or response.headers.get('content-encoding', 'identity').lower() != 'identity':
+        raise protocol_failure('download')
+    text = response.headers.get('content-length', '')
+    size = int(text) if re.fullmatch(r'[0-9]{1,18}', text) else None
+    return await cache.stream_video(response.aiter_bytes(chunk_size=1024 * 1024), size)
+
+
 class VllmOmniGeneration:
     def __init__(self, store, transport=None, poll_interval=3, retry_delays=DEFAULT_POLL_RETRY_DELAYS):
         self.store, self.transport, self.poll_interval = store, transport, poll_interval
@@ -171,7 +183,7 @@ class VllmOmniGeneration:
         fields['extra_params'] = json.dumps(extra)
         return fields, files
 
-    async def generate(self, config, task, submitted, *, result_ready=None):
+    async def generate(self, config, task, submitted, *, result_ready=None, recovery_cache=None):
         headers = auth_headers(config)
         secrets = (config.get('apiKey', ''),)
         base = endpoint(config['url'], '/videos')
@@ -206,7 +218,7 @@ class VllmOmniGeneration:
                             pending = await result_ready('mp4', url + '/content')
                             if isinstance(pending, PendingDownload):
                                 return 'mp4', pending
-                        return 'mp4', await self._download(client, config, url + '/content')
+                        return 'mp4', await self._download(client, config, url + '/content', recovery_cache)
                     if status in {'failed', 'cancelled', 'expired'}:
                         if status == 'failed' and _missing_latents(value):
                             raise _continuation_failure(stage)
@@ -221,17 +233,21 @@ class VllmOmniGeneration:
         except (ValueError, TypeError, KeyError, IndexError, AttributeError):
             raise protocol_failure(stage) from None
 
-    async def _download(self, client, config, url):
+    async def _download(self, client, config, url, recovery_cache=None):
         # Results come from the configured service itself, never a third-party host.
-        if urlsplit(url).netloc != urlsplit(config['url']).netloc:
+        target, origin = urlsplit(url), urlsplit(config['url'])
+        if (target.scheme, target.netloc) != (origin.scheme, origin.netloc):
             raise protocol_failure('download')
-        async with client.stream('GET', url, headers=auth_headers(config)) as response:
-            return await bounded(response, stage='download', secrets=(config.get('apiKey', ''),))
+        headers = auth_headers(config)
+        if recovery_cache is not None:
+            headers['Accept-Encoding'] = 'identity'
+        async with client.stream('GET', url, headers=headers, follow_redirects=False) as response:
+            return await download_omni_video(response, recovery_cache, secrets=(config.get('apiKey', ''),))
 
-    async def resume_result(self, config, suffix, url):
+    async def resume_result(self, config, suffix, url, *, recovery_cache=None):
         try:
             async with download_client(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(config['url'], config=config), timeout=httpx.Timeout(240, connect=15)) as client:
-                return suffix, await self._download(client, config, url)
+                return suffix, await self._download(client, config, url, recovery_cache if suffix == 'mp4' else None)
         except httpx.TimeoutException:
             raise transport_failure('download', timeout=True) from None
         except httpx.HTTPError:

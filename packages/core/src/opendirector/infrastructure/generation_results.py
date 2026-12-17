@@ -9,10 +9,14 @@ import re
 import tempfile
 from urllib.parse import urlsplit
 
+from opendirector.domain.generation import GeneratedVideoTooLarge
 from opendirector.domain.library.assets import MAX_ASSET_BYTES
 from opendirector.domain.projects import ProjectError, identifier
+from opendirector.infrastructure.app_settings import default_video_limit_mib
 from opendirector.infrastructure.creation_uploads import inspect_file
 from opendirector.infrastructure.local_projects import child, read_json, write_json
+from opendirector.media.async_work import blocking
+from opendirector.media.probe import probe_file
 
 
 def _submission_digest(value):
@@ -42,7 +46,8 @@ def _locator_url(url):
 
 
 class GenerationResults:
-    def __init__(self, directory, task_id):
+    def __init__(self, directory, task_id, *, video_limit_mib=default_video_limit_mib):
+        self.video_limit_mib = video_limit_mib
         self.root = child(Path(directory), '.generation-results')
         self.directory = child(self.root, identifier(task_id))
 
@@ -133,9 +138,55 @@ class GenerationResults:
         path = child(self.directory, 'output')
         if not metadata or not path.exists():
             return None
-        if path.stat().st_size > MAX_ASSET_BYTES:
+        size = path.stat().st_size
+        if metadata['suffix'] == 'mp4' and metadata.get('fileBacked') is True:
+            limit = self.video_limit_mib() * 1024 * 1024
+            if size > limit:
+                raise GeneratedVideoTooLarge(limit, size, 'total')
+            return 'mp4', path
+        if size > MAX_ASSET_BYTES:
             raise ProjectError('生成恢复缓存超过大小限制。', 409)
         return metadata['suffix'], path.read_bytes() if load else None
+
+    async def stream_video(self, chunks, declared_size=None):
+        limit = await blocking(self.video_limit_mib) * 1024 * 1024
+        if declared_size is not None and declared_size > limit:
+            raise GeneratedVideoTooLarge(limit, declared_size, 'total')
+        self._prepare()
+        metadata = self.metadata() or {}
+        if metadata.get('suffix', 'mp4') != 'mp4':
+            raise ProjectError('生成结果格式与恢复记录不一致。', 409)
+        output = child(self.directory, 'output')
+        fd, temporary = tempfile.mkstemp(prefix='.output-', dir=self.directory)
+        try:
+            size = 0
+            with os.fdopen(fd, 'wb') as stream:
+                async for chunk in chunks:
+                    size += len(chunk)
+                    if size > limit:
+                        raise GeneratedVideoTooLarge(limit, size, 'received')
+                    await blocking(stream.write, chunk)
+                if not size or (declared_size is not None and size != declared_size):
+                    raise ProjectError('成片下载不完整，请恢复原任务。', 502)
+
+                def sync():
+                    stream.flush()
+                    os.fsync(stream.fileno())
+
+                await blocking(sync)
+            try:
+                media = await blocking(probe_file, Path(temporary), 'video',
+                                       include_container=True, verify_packets=True)
+                if 'mp4' not in media['container'].split(',') or media['majorBrand'] == 'qt':
+                    raise ValueError()
+            except (ProjectError, ValueError):
+                raise ProjectError('无法读取生成的 MP4，请恢复原任务。', 502, code='invalid_generated_video') from None
+            write_json(child(self.directory, 'result.json'),
+                       {**metadata, 'suffix': 'mp4', 'fileBacked': True})
+            await blocking(replace_file_atomic, Path(temporary), output)
+            return output
+        finally:
+            Path(temporary).unlink(missing_ok=True)
 
     def artifact_file(self, record):
         return child(self.directory, f"artifact-{_artifact_key(record['role'], record.get('variant'), record.get('track'))}")

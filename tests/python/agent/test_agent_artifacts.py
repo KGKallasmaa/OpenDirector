@@ -298,6 +298,52 @@ def test_read_docx_failures(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_read_csv_records_with_source_lines(publication):
+    business, run, work = publication
+    data = ('声音编号,起始镜号,结束镜号,备注\r\nS01,01,03,\r\nS02,04,04,敲门\r\nS03,07,07,按拍摄本原句，不能加速\r\n'
+            'S04,07,07,"保留 ""原声"",\r\n不变速"\r\nS04,07,07,=1+1\r\nS04,07,07,=1+1')
+    (work / 'sound.CSV').write_bytes(data.encode('utf-8-sig'))
+    asset = publish(publication, 'sound.CSV')['asset']
+    before = business.projects.snapshot(run.project_id)
+    gateway = ToolGateway(business, run)
+    try:
+        result = await gateway.call('sound', 'read', {'path': f"asset:{asset['id']}"})
+        assert not result.error, result
+        records = result.value['records']
+        assert [(r['startLine'], r['endLine']) for r in records] == [
+            (1, 1), (2, 2), (3, 3), (4, 4), (5, 6), (7, 7), (8, 8)]
+        assert [r['fields'] for r in records] == [
+            ['声音编号', '起始镜号', '结束镜号', '备注'], ['S01', '01', '03', ''], ['S02', '04', '04', '敲门'],
+            ['S03', '07', '07', '按拍摄本原句，不能加速'], ['S04', '07', '07', '保留 "原声",\r\n不变速'],
+            ['S04', '07', '07', '=1+1'], ['S04', '07', '07', '=1+1']]
+        assert business.projects.snapshot(run.project_id) == before
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_csv_read_failures_preserve_project(publication):
+    business, run, work = publication
+    gateway = ToolGateway(business, run)
+    try:
+        for data, code in [
+            (b'\xff,07', 'csv_encoding'), (b'a,b\n07,"unfinished', 'csv_invalid'),
+            (b'a,\x00b', 'csv_invalid'), (b'\xef\xbb\xbf', 'csv_empty'), (b',,\n', 'csv_empty'),
+            (b'x' * 65537, 'csv_limit'), (b'07\n' * 2000, 'csv_limit'),
+        ]:
+            (work / 'sound.csv').write_bytes(data)
+            asset = publish(publication, 'sound.csv')['asset']
+            before = business.projects.snapshot(run.project_id)
+            result = await gateway.call(str(uuid4()), 'read', {'path': f"asset:{asset['id']}"})
+            assert result.error and result.value['code'] == code, result
+            assert '请' in contract_message(code, 'zh-CN', result.error)
+            assert contract_message(code, 'en-US', result.error) == result.error
+            assert business.projects.snapshot(run.project_id) == before
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize('chart', [False, True])
 async def test_read_xlsx_by_sheet_and_original_coordinate(publication, chart):
     business, run, work = publication

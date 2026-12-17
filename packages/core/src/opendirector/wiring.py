@@ -72,8 +72,10 @@ class InfrastructureGateway:
     def settings(self, repository: Path):
         return AppSettings(repository)
 
-    def results(self, directory, task_id):
-        return GenerationResults(directory, task_id)
+    def results(self, directory, task_id, *, video_limit_mib=None):
+        if video_limit_mib is None:
+            return GenerationResults(directory, task_id)
+        return GenerationResults(directory, task_id, video_limit_mib=video_limit_mib)
 
     def library(self, state_dir: Path):
         return LibraryStore(state_dir)

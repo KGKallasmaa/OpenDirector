@@ -30,11 +30,15 @@ from opendirector.integrations.model_adapters import adapter_for, capabilities_o
 from opendirector.media import processing as media
 from opendirector.media.filenames import with_extension
 from opendirector.media.async_work import blocking
-from .tool_task_lifecycle import ToolTaskLifecycle
+from .tool_task_lifecycle import ToolTaskLifecycle, ToolTaskWriteRejected
 from .tool_video_inputs import video_execution
 
 ACTIVE = {'queued', 'running'}
 MAX_SOURCES = 20
+
+
+class _MissingToolModelRejected(MissingToolModelError, ToolTaskWriteRejected):
+    pass
 
 
 def _now():
@@ -55,6 +59,40 @@ def output_item_id(task, index, kind):
     if index == 0 and canvas.get('targetNodeId') and canvas.get('targetKind') == kind:
         return canvas['targetNodeId']
     return str(uuid5(UUID(task['id']), f'canvas-output-{index}'))
+
+
+def matches_tool_task_submission(task: dict, request: dict) -> bool:
+    return (
+        task['tool'] == request['tool']
+        and task['sourceAssetIds'] == [str(item) for item in request.get('sourceAssetIds') or []]
+        and task['parameters'] == (request.get('parameters') or {})
+        and task.get('maskAssetId') == (str(request['maskAssetId']) if request.get('maskAssetId') else None)
+        and task.get('annotationAssetId') == (str(request['annotationAssetId']) if request.get('annotationAssetId') else None)
+        and task.get('boxes', []) == (request.get('boxes') or [])
+        and task.get('canvas') == request.get('canvas')
+        and task.get('draftBinding') == request.get('draft')
+        and task.get('requestedModelConfigIds', task.get('modelConfigIds', {})) == (request.get('modelConfigIds') or {})
+    )
+
+
+def reconcile_tool_task_publication(projects, task, operation_id):
+    publication = task.get('publicationOperations', {}).get(str(operation_id))
+    if publication is None:
+        return None
+    if command_id := publication['commandId']:
+        try:
+            receipt = projects.receipt(task['projectId'], UUID(command_id))
+        except ProjectError as error:
+            if error.status != 404:
+                raise
+            return 'rejected', task
+        if receipt.status not in {'applied', 'noop'}:
+            return 'rejected', task
+    outputs = [
+        {**output, 'canvasItemId': item_id}
+        for output, item_id in zip(task['outputs'], publication['canvasItemIds'], strict=True)
+    ]
+    return 'placed', {**task, 'placement': 'placed', 'outputs': outputs}
 
 
 class ToolTasks(ToolTaskLifecycle):
@@ -242,23 +280,30 @@ class ToolTasks(ToolTaskLifecycle):
         tasks = [self._read_task(project_id, gateway().child(folder, path.name)) for path in folder.glob('*.json')]
         return sorted(tasks, key=lambda task: (task['createdAt'], task['id']), reverse=True)
 
-    def placement(self, project_id, task_id, state, session, *, policy="if_current"):
+    def placement(self, project_id, task_id, state, session, *, policy="if_current", operation_id=None):
         # Serialize acknowledgement with task writes/project moves. This never
         # adopts a GenerationSpec result or changes a terminal execution state.
         with self.projects._tool_lock(project_id):
-            self._directory(project_id, session)
-            task = self.get(project_id, task_id)
+            try:
+                self._directory(project_id, session)
+                task = self.get(project_id, task_id)
+            except ProjectError as error:
+                raise ToolTaskWriteRejected(str(error), error.status, code=error.code) from error
             if task['status'] in {'failed', 'cancelled', 'interrupted'} and state == 'unplaced':
                 return self._settle_terminal(project_id, task_id, session)
             explicit_retained = (state == 'placed' and policy == 'explicit' and task.get('outputs')
                                  and task['status'] in {'failed', 'cancelled', 'interrupted'} and task.get('localState') == 'stopped')
             if task['status'] != 'succeeded' and not explicit_retained:
-                raise ProjectError('工具任务尚未完成。', 409)
+                raise ToolTaskWriteRejected('工具任务尚未完成。', 409)
             if task.get('placement') == 'placed' and policy != 'explicit':
                 return task
             if state == 'placed':
                 from .creation_tool_drafts import publish_outputs
-                state = publish_outputs(self, task, session, policy)
+                recovered = reconcile_tool_task_publication(self.projects, task, operation_id) if operation_id else None
+                if recovered is not None and recovered[0] == 'placed':
+                    _, task = recovered
+                else:
+                    state = publish_outputs(self, task, session, policy, operation_id=operation_id)
                 return self._change(project_id, task_id, {'placement': state, 'outputs': task['outputs']})
             return self._change(project_id, task_id, {'placement': state, 'outputs': task['outputs']}, session=session)
 
@@ -318,7 +363,12 @@ class ToolTasks(ToolTaskLifecycle):
         # Snapshot validation and accepted ledger publication share the project
         # lock. A source cannot be replaced between checking and acceptance.
         with self.projects._tool_lock(project_id):
-            initial = self._prepare_locked(project_id, value, session, inspect=True)
+            try:
+                initial = self._prepare_locked(project_id, value, session, inspect=True)
+            except MissingToolModelError as error:
+                raise _MissingToolModelRejected(error.capability) from error
+            except ProjectError as error:
+                raise ToolTaskWriteRejected(str(error), error.status, code=error.code) from error
         if isinstance(initial, tuple):
             return initial  # A replay does not query or reaccept its frozen job.
         uses_mask = (value.get('tool') == 'inpainting-remove' or
@@ -369,14 +419,8 @@ class ToolTasks(ToolTaskLifecycle):
         path = gateway().child(self._folder(directory), task_id + '.json')
         if path.is_file():
             existing = gateway().read_json(path)
-            if (existing['tool'] != spec.id or existing['sourceAssetIds'] != source_ids
-                    or existing['parameters'] != parameters or existing.get('maskAssetId') != mask_id
-                    or existing.get('boxes', []) != (value.get('boxes') or [])
-                    or existing.get('canvas') != value.get('canvas')
-                    or existing.get('annotationAssetId') != annotation_id
-                    or existing.get('draftBinding') != value.get('draft')
-                    or existing.get('requestedModelConfigIds', existing.get('modelConfigIds', {})) != chosen):
-                raise ProjectError('工具任务标识已使用。', 409)
+            if not matches_tool_task_submission(existing, value):
+                raise ToolTaskWriteRejected('工具任务标识已使用。', 409)
             return existing, directory, None
         records = self.assets._records(directory, project_id)
         for asset_id in [*source_ids, *([mask_id] if mask_id else []), *([annotation_id] if annotation_id else [])]:

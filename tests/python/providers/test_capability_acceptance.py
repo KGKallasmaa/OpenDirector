@@ -496,7 +496,7 @@ def test_loopback_http_discovery_checks_real_route_without_inference(tmp_path):
 
 @pytest.mark.parametrize('live', [False, True])
 def test_cli_availability_uses_shared_read_or_refresh(live, monkeypatch):
-    client = Mock(live=live, opened=False)
+    client = Mock(live=live, opened=False, operation_id=None)
     client.request.return_value = client.call.return_value = {'revision': 'test', 'models': []}
     monkeypatch.setattr(cli, 'Client', Mock(return_value=client))
     model = str(uuid4())
@@ -692,7 +692,7 @@ async def test_local_engine_choice_survives_agent_control_and_project_reopen(
 
 @pytest.mark.parametrize('live', [False, True])
 def test_cli_local_model_control(live: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = Mock(live=live, opened=False)
+    client = Mock(live=live, opened=False, operation_id=None)
     client.request.return_value = client.call.return_value = {'deployments': []}
     monkeypatch.setattr(cli, 'Client', Mock(return_value=client))
     runner = CliRunner()

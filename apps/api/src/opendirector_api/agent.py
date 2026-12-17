@@ -18,7 +18,6 @@ from fastapi import APIRouter, Header, Query
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from opendirector.agent.decisions import DecisionStore
 from opendirector.agent.conversations import ConversationIndex, conversation_summary, reused_ids
 from opendirector.agent.catalog import model_choices
 from opendirector.agent.context import RunContext, RuntimeId
@@ -689,7 +688,8 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         turn = running_turn(project_id, UUID(value['conversationId']))
         return {**value, 'activeTurnId': str(turn)} if turn else value
 
-    projects.decisions = DecisionStore(projects, is_running_turn=lambda pid, cid, tid: running_turn(pid, cid) == tid)
+    projects.decisions = runtimes.business.decisions
+    projects.decisions.is_running_turn = lambda pid, cid, tid: running_turn(pid, cid) == tid
 
     @router.get('/conversations/{conversation_id}/trace')
     def conversation_trace(project_id: UUID, conversation_id: UUID):

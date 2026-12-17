@@ -1,6 +1,6 @@
 """CLI runtimes use native skills and a turn-scoped business CLI."""
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 import json
 import os
 from pathlib import Path
@@ -10,7 +10,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from urllib.request import getproxies
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from opendirector.agent.model_gateway import ModelGateway
 from opendirector.agent import antigravity, cli_transport, deepseek, pi, windows_powershell
@@ -19,7 +19,15 @@ from opendirector.agent.context import RunContext
 from opendirector.agent.citations import search_sources
 from opendirector.agent.gateway import ToolGateway
 from opendirector.agent.process import ProcessCleanupError, terminate
-from opendirector.agent.tools import CLI_DISCOVERY, ROOT, SUGGESTED_REPLIES, SYSTEM, runtime_instructions
+from opendirector.agent.tools import (
+    AUTO_MODE_GUIDANCE,
+    CLI_DISCOVERY,
+    ROOT,
+    SUGGESTED_REPLIES,
+    SYSTEM,
+    build_ask_mode_guidance,
+    runtime_instructions,
+)
 from opendirector.installation import BUNDLED
 from opendirector.agent.skill_snapshot import prepare_skills
 from opendirector.agent.directory_links import link_directory, unlink_directory
@@ -392,10 +400,16 @@ class NativeRuntime:
         queue = _RunQueue(maxsize=128)
         pending = set()
         token = secrets.token_urlsafe(32)
-        process = pump = stderr_task = None
+        process = pump = stderr_task = waiting_guard = None
         with TemporaryDirectory(prefix='od-agent-', dir=None if os.name == 'nt' else '/tmp') as temporary:
             reuse_workspace = session_directory is not None and runtime in {'codex', 'claude', 'workbuddy', 'deepseek', 'pi', 'antigravity'}
-            work = session_directory if reuse_workspace else (directory / 'agent-runs' / str(turn_id) / 'work').resolve()
+            candidate_work = (directory / 'agent-runs' / str(turn_id) / 'work').resolve()
+            if reuse_workspace:
+                work = session_directory
+            elif not candidate_work.exists():
+                work = candidate_work
+            else:
+                work = (directory / 'agent-runs' / str(uuid4()) / 'work').resolve()
             work.mkdir(parents=True, exist_ok=reuse_workspace)
             gateway.execution_directory = work
             # OpenCode emits session events in the session's original instance
@@ -460,12 +474,23 @@ class NativeRuntime:
                         args += ['--session-id', session_id]
                     else:
                         args += ['--session' if runtime == 'opencode' else '--resume', session_id]
+                mode_guidance = ''
+                if run.mode == 'ask' and run.task_stage == 'planning':
+                    mode_guidance = build_ask_mode_guidance(run.current_plan)
+                elif run.mode == 'auto' and run.task_stage == 'running':
+                    mode_guidance = AUTO_MODE_GUIDANCE
+                include_suggestions = (
+                    run.mode == 'auto'
+                    and run.task_stage not in {'planning', 'waiting_input', 'resuming', 'waiting_confirmation'}
+                )
                 execution_context = (f'Execution directory: {work}\nNative session directory: {native_work}\n'
                     'Set the native shell workdir to this execution directory for file and media operations. '
                     'Use inherited PATH to discover installed programs with Get-Command in PowerShell or command -v in POSIX shells. '
                     'Read source assets at their supplied absolute paths; do not move or modify them. '
                     'Write all intermediate files and outputs into the execution directory. '
-                    + CLI_DISCOVERY + SUGGESTED_REPLIES)
+                    + CLI_DISCOVERY
+                    + mode_guidance
+                    + (SUGGESTED_REPLIES if include_suggestions else ''))
                 prompt = execution_context + '\n' + json.dumps(context[-1:] if session_id else context, ensure_ascii=False)
                 skill_instruction = ''
                 if selected:
@@ -508,6 +533,8 @@ class NativeRuntime:
                     if pending:
                         stderr_lines.append(redacted(pending.decode('utf-8', errors='replace'), config, token))
                 stderr_task = asyncio.create_task(drain_stderr())
+                if runtime != 'deepseek' and run.on_dispatched is not None:
+                    await run.on_dispatched()
                 if runtime == 'antigravity':
                     instructions = '' if session_id else runtime_instructions(runtime) + '\n' + antigravity.APPENDIX + '\n'
                     process.stdin.write(antigravity.message(instructions + prompt))
@@ -527,13 +554,30 @@ class NativeRuntime:
                     diagnostic = ''.join(stderr_lines)[-8192:]
                     await queue.put({'native': {'type': 'diagnostic', 'stderr': diagnostic,
                                                 'exitCode': process.returncode}})
+                terminated_for_waiting = False
+                async def finish_waiting():
+                    nonlocal terminated_for_waiting
+                    await gateway.waiting_event.wait()
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(process.wait(), 10)
+                        return
+                    terminated_for_waiting = True
+                    await terminate(process, group=True)
+
+                waiting_guard = asyncio.create_task(finish_waiting()) if hasattr(gateway, 'waiting_event') else None
                 async def output():
+                    nonlocal terminated_for_waiting
                     try:
                         reported_session = None
+                        saw_completion_event = False
                         plain, parsed = None, False
                         if runtime == 'deepseek':
                             async def observe(raw):
+                                nonlocal terminated_for_waiting
                                 await queue.put({'native': raw})
+                                if hasattr(gateway, 'attempted_after_waiting') and gateway.attempted_after_waiting.is_set():
+                                    terminated_for_waiting = True
+                                    await terminate(process, group=True)
                             blocks = [execution_context] if session_id else [SYSTEM, execution_context]
                             if skill_instruction:
                                 blocks.append(skill_instruction)
@@ -541,8 +585,15 @@ class NativeRuntime:
                                 blocks.append('Conversation history\n' + json.dumps(context[:-1], ensure_ascii=False))
                             if context:
                                 blocks.append('Current user request\n' + context[-1]['content'])
-                            reported_session = await deepseek.run(process, work, blocks, runtime_model, thinking,
-                                                            deepseek_server, observe, session_id)
+                            try:
+                                reported_session = await deepseek.run(
+                                    process, work, blocks, runtime_model, thinking, deepseek_server, observe,
+                                    session_id, before_prompt=run.on_dispatched,
+                                )
+                                saw_completion_event = reported_session is not None
+                            except ProjectError:
+                                if not terminated_for_waiting:
+                                    raise
                         else:
                             while line := await process.stdout.readline():
                                 raw, text = native_line(line)
@@ -568,25 +619,45 @@ class NativeRuntime:
                                     reported_session = raw.get('id') or reported_session
                                 elif runtime == 'antigravity' and raw.get('event') == 'init':
                                     reported_session = raw.get('conversation_id') or reported_session
+                                event_type = raw.get('type')
+                                if runtime == 'antigravity' and raw.get('event') == 'result':
+                                    result = raw.get('result') or {}
+                                    saw_completion_event = result.get('status') == 'SUCCESS' and bool((result.get('response') or '').strip())
+                                elif runtime == 'codex' and event_type == 'turn.completed':
+                                    saw_completion_event = True
+                                elif runtime == 'opencode' and event_type == 'step_finish':
+                                    saw_completion_event = raw.get('part', {}).get('reason') == 'stop'
+                                elif runtime in CLAUDE_PROTOCOL and event_type == 'result' and not raw.get('is_error'):
+                                    saw_completion_event = True
+                                elif runtime == 'pi' and event_type == 'agent_end':
+                                    assistant = [item for item in raw.get('messages') or []
+                                                 if (item or {}).get('role') == 'assistant']
+                                    last = assistant[-1] if assistant else {}
+                                    if last.get('stopReason') != 'error':
+                                        saw_completion_event = True
+                                elif run.mode == 'auto' and run.task_stage == 'running' and event_type in {'item.completed', 'text', 'assistant', 'message_end'}:
+                                    saw_completion_event = True
                                 if (previous_session and reported_session != previous_session
                                         or session_id and reported_session and reported_session != session_id):
                                     raise ProjectError('Harness 返回了不同的会话 ID。', 502)
                                 await queue.put({'native': raw})
-                        if await process.wait():
+                                if hasattr(gateway, 'attempted_after_waiting') and gateway.attempted_after_waiting.is_set():
+                                    terminated_for_waiting = True
+                                    await terminate(process, group=True)
+                                    break
+                        exit_code = await process.wait()
+                        if exit_code and not terminated_for_waiting:
                             await record_exit()
                             raise ProjectError(f'{runtime} 进程退出（{process.returncode}），请检查 CLI 登录和配置。'
                                                f'{cli_detail(plain, config, token)}', 502, code='agent_cli_exit')
-                        if runtime != 'deepseek' and not parsed:
+                        if runtime != 'deepseek' and not parsed and not terminated_for_waiting:
                             await record_exit()
                             raise ProjectError(f'{runtime} 未返回可识别的输出，请检查 CLI 登录和配置。'
                                                f'{cli_detail(plain, config, token)}', 502,
                                                code='agent_cli_output_invalid')
-                        if reported_session:
-                            run.save_native_session(reported_session, selection,
-                                engine_directory=native_work,
-                                work_turn_id=run.turn_id if native_work == work and not reuse_workspace else UUID(native_work.parent.name))
+                        return reported_session if saw_completion_event and not terminated_for_waiting else None
                     except ProjectError:
-                        if runtime == 'deepseek' and process.returncode:
+                        if runtime == 'deepseek' and process.returncode and not terminated_for_waiting:
                             await record_exit()
                         raise
                     finally:
@@ -615,11 +686,18 @@ class NativeRuntime:
                             if runtime == 'antigravity':
                                 antigravity.note_bridge(event, antigravity_state)
                             yield event
-                    await pump
+                    completed_session = await pump
                     if runtime == 'pi':
                         pi.finish(pi_state)
+                    if completed_session:
+                        run.save_native_session(completed_session, selection,
+                            engine_directory=native_work,
+                            work_turn_id=UUID(native_work.parent.name))
             finally:
                 primary = sys.exc_info()[1]
+                if waiting_guard is not None:
+                    waiting_guard.cancel()
+                    await asyncio.gather(waiting_guard, return_exceptions=True)
                 try:
                     queue.close()
                     await gateway.close()

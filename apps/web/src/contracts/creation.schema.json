@@ -7472,6 +7472,18 @@
             "description": "Provider HTTP response status.",
             "title": "Httpstatus"
           },
+          "videoSaveLimit": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/VideoSaveLimit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Generated video save-limit observation when available."
+          },
           "providerStatus": {
             "anyOf": [
               {
@@ -20774,6 +20786,39 @@
         "title": "VideoReferenceUrl",
         "type": "object"
       },
+      "VideoSaveLimit": {
+        "additionalProperties": false,
+        "properties": {
+          "limitBytes": {
+            "description": "Configured limit for saving a generated video, in bytes.",
+            "exclusiveMinimum": 0,
+            "title": "Limitbytes",
+            "type": "integer"
+          },
+          "bytes": {
+            "description": "Known total size or the number of bytes received when the limit was exceeded.",
+            "exclusiveMinimum": 0,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "sizeKind": {
+            "description": "Whether bytes is the known total or only a lower bound on the total size.",
+            "enum": [
+              "total",
+              "received"
+            ],
+            "title": "Sizekind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "limitBytes",
+          "bytes",
+          "sizeKind"
+        ],
+        "title": "VideoSaveLimit",
+        "type": "object"
+      },
       "VideoTrim": {
         "additionalProperties": false,
         "properties": {
@@ -30634,6 +30679,18 @@
             "default": null,
             "description": "Provider HTTP response status.",
             "title": "Httpstatus"
+          },
+          "videoSaveLimit": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/VideoSaveLimit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Generated video save-limit observation when available."
           },
           "providerStatus": {
             "anyOf": [
@@ -44415,6 +44472,39 @@
           "url"
         ],
         "title": "VideoReferenceUrl",
+        "type": "object"
+      },
+      "VideoSaveLimit": {
+        "additionalProperties": false,
+        "properties": {
+          "limitBytes": {
+            "description": "Configured limit for saving a generated video, in bytes.",
+            "exclusiveMinimum": 0,
+            "title": "Limitbytes",
+            "type": "integer"
+          },
+          "bytes": {
+            "description": "Known total size or the number of bytes received when the limit was exceeded.",
+            "exclusiveMinimum": 0,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "sizeKind": {
+            "description": "Whether bytes is the known total or only a lower bound on the total size.",
+            "enum": [
+              "total",
+              "received"
+            ],
+            "title": "Sizekind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "limitBytes",
+          "bytes",
+          "sizeKind"
+        ],
+        "title": "VideoSaveLimit",
         "type": "object"
       },
       "VideoTrim": {

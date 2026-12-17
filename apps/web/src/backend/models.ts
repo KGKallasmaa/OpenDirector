@@ -144,6 +144,7 @@ export function readModelCapabilities(
 
 export interface GeneralSettings {
   removeWatermark: boolean;
+  generatedVideoMaxMiB: number;
 }
 
 export function checkDraftAvailability(
@@ -386,7 +387,7 @@ export function useBackendModels() {
     await request(`/model-configs/${id}`, { method: "DELETE" });
     storeModels(modelsRef.current.filter((item) => item.id !== id));
   };
-  const updateSettings = async (patch: GeneralSettings) => {
+  const updateSettings = async (patch: Partial<GeneralSettings>) => {
     try {
       setSettings(
         await request<GeneralSettings>("/settings", json("PATCH", patch)),

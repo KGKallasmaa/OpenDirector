@@ -7,6 +7,12 @@ from opendirector.domain.creation.commands import COMMAND_MODELS
 from opendirector.domain.creation.contract_messages import contract_text, kebab
 from opendirector.domain.projects import ProjectError
 
+PLAN_SAVE_HELP = (
+    'Save a versioned plan for the active task. Ask and plan-only tasks await confirmation. '
+    'Plain Auto remains writable in the same turn under the existing project permissions and validation.'
+)
+PLAN_COMPLETE_STEP_HELP = 'Record the result of an inspection step during an authorized turn.'
+
 EXCLUDED = {'project.create', 'project.trash', 'project.restore', 'asset.import', 'job.checkpoint',
             'canvas.applyEdit', 'canvas.publishMedia', 'timeline.publishRender'}
 

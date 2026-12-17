@@ -225,8 +225,13 @@ def test_capability_probe_accepts_a_saved_blank_key_that_discovery_rejects(monke
     assert store.calls == [('config', 'video')]
 
 
-def test_preferences_round_trip_through_the_settings_store(tmp_path):
+def test_preferences_round_trip_through_the_settings_store(tmp_path, monkeypatch):
+    monkeypatch.delenv('OPENDIRECTOR_GENERATED_VIDEO_MAX_MIB', raising=False)
     service = Preferences(tmp_path)
-    assert service.get() == {'removeWatermark': True}
-    assert service.update({'removeWatermark': False}) == {'removeWatermark': False}
-    assert Preferences(tmp_path).get() == {'removeWatermark': False}
+    assert service.get() == {'removeWatermark': True, 'generatedVideoMaxMiB': 256}
+    assert service.update({'removeWatermark': False}) == {
+        'removeWatermark': False, 'generatedVideoMaxMiB': 256,
+    }
+    expected = {'removeWatermark': False, 'generatedVideoMaxMiB': 512}
+    assert service.update({'generatedVideoMaxMiB': 512}) == expected
+    assert Preferences(tmp_path).get() == expected

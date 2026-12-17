@@ -371,6 +371,55 @@ def test_an_event_matches_its_runtime_contract():
     assert not native.event_like('antigravity', {'event': 'heartbeat'})
 
 
+@pytest.mark.parametrize('runtime,mode,events', [
+    ('pi', mode, [
+        dict(type='session', id='new'),
+        dict(type='agent_end', messages=[dict(role='assistant', stopReason='length', content=[])]),
+    ]) for mode in ('ask', 'auto')
+] + [
+    ('codex', 'auto', [
+        dict(type='thread.started', thread_id='new'),
+        dict(type='item.completed', item=dict(type='agent_message', text='partial')),
+        dict(type='turn.failed'),
+    ]),
+    ('claude', 'auto', [
+        dict(type='assistant', session_id='new', message=dict(content=[dict(type='text', text='partial')])),
+        dict(type='result', is_error=True),
+    ]),
+    ('opencode', 'auto', [
+        dict(type='text', sessionID='new', part=dict(text='partial')),
+        dict(type='error', error=dict(message='failed')),
+    ]),
+])
+def test_failed_turn_does_not_save_native_session(tmp_path, monkeypatch, runtime, mode, events):
+    from opendirector.infrastructure.creation_projects import CreationProjects
+    run = RunContext(runtime=runtime, project_id=uuid4(), turn_id=uuid4(),
+        session=str(uuid4()), conversation_id=uuid4(), runtime_model='test-model',
+        directory=tmp_path, config=None, selected_skills=[], mode=mode,
+        task_stage='planning' if mode == 'ask' else 'running',
+        messages=[{'role': 'user', 'content': 'first'}])
+    source = 'print(' + repr('\n'.join(map(json.dumps, events))) + ')'
+    monkeypatch.setattr(native, 'command', lambda *args, **kwargs:
+        ([sys.executable, '-c', source], dict(os.environ)))
+    instance = AgentRuntimes(CreationProjects(LocalProjects(tmp_path)), None, ModelConfigs(tmp_path))
+
+    async def consume():
+        deltas = []
+        with pytest.raises(ProjectError) as error:
+            async for event in instance.stream(run):
+                if event['type'] == 'delta':
+                    deltas.append(event['text'])
+                    await asyncio.sleep(0.2)
+        if runtime == 'pi':
+            assert error.value.code == 'pi_context_limit'
+        else:
+            assert deltas == ['partial']
+            assert '运行失败' in str(error.value)
+
+    asyncio.run(consume())
+    assert not (run.native_session_path() / 'session.json').exists()
+
+
 @pytest.mark.parametrize('identities', [['unexpected'], ['original', 'unexpected']])
 def test_opencode_resume_rejects_unexpected_or_changing_session_ids(tmp_path, monkeypatch, identities):
     from opendirector.infrastructure.creation_projects import CreationProjects

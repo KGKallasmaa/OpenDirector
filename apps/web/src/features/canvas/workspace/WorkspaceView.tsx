@@ -378,6 +378,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     zoomMenu,
   } = rt;
 
+  const [focusVideoLimit, setFocusVideoLimit] = useState(false);
   const canvasEntry = useRef<((ready: boolean) => void) | null>(null);
   const historyLabel = (action: "undo" | "redo", source?: string) =>
     source === "external" || source === "agent"
@@ -2736,6 +2737,11 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                   ? () => void syncServiceResults()
                   : undefined
               }
+              onVideoLimitSettings={backendCatalog.connected ? () => {
+                setFocusVideoLimit(true);
+                setSettingsCategory("general");
+                setSettingsOpen(true);
+              } : undefined}
               onTaskAction={
                 backendCatalog.connected
                   ? async (job, action) => {
@@ -3480,6 +3486,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           theme={theme}
           initialCategory={settingsCategory}
           initialModelKind={settingsModelKind}
+          focusVideoLimit={focusVideoLimit}
           canvasEntry={canvasEntry.current ? {
             ready: canvasModelReady(),
             onContinue: () => {
@@ -3490,6 +3497,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
             },
           } : undefined}
           onClose={() => {
+            setFocusVideoLimit(false);
             resolveCanvasEntry(false);
             setSettingsModelKind(null);
             setSettingsOpen(false);

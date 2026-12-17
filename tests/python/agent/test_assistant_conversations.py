@@ -10,6 +10,7 @@ from uuid import UUID, uuid4, uuid5
 from fastapi.testclient import TestClient
 import pytest
 
+from opendirector.agent.decisions import AskUserInput, UpdatePlanInput
 from opendirector.agent.native import NativeRuntime
 from opendirector.infrastructure import local_projects
 from opendirector.infrastructure.creation_projects import CreationProjects
@@ -717,8 +718,23 @@ def test_concurrent_turns_are_scoped_to_their_conversation(assistant, monkeypatc
     new_id = str(uuid4())
 
     async def stream(self, run):
-        (started if str(run.conversation_id) == old_id else second).set()
+        original = str(run.conversation_id) == old_id
+        if original:
+            store = self.business.decisions
+            store.begin_task(run.project_id, run.conversation_id, run.turn_id,
+                             mode='ask', runtime='codex', referenced_asset_ids=[])
+        (started if original else second).set()
         await asyncio.to_thread(release.wait, 10)
+        if original:
+            plan = store.save_plan(run.project_id, run.turn_id, UpdatePlanInput(summary='Background'))
+            assert plan['task']['conversationId'] == old_id
+            answer = store.record_question(run.project_id, run.turn_id, 'duration', AskUserInput(questions=[{
+                'id': 'duration', 'question': 'Duration?', 'options': [
+                    {'id': '8s', 'label': '8s (recommended)', 'impact': 'standard'},
+                    {'id': '5s', 'label': '5s', 'impact': 'fast'},
+                ],
+            }]))
+            assert answer['decision']['conversationId'] == old_id
         yield {'type': 'delta', 'text': str(run.conversation_id)}
 
     monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
