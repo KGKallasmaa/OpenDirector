@@ -222,6 +222,8 @@ def tools() -> list[dict]:
               tool_schema('read', 'Read a discovered skill file/resource, or project text / DOCX / XLSX / CSV via asset:<UUID>. '
                                   'DOCX returns body text and optional tables in source order. afterParagraph counts preceding '
                                   'body paragraphs. Cite 1-based table, row and cell in rows. Report skipped tables (rows=null). '
+                                  'DOCX headings give level and 1-based paragraph and starting textLine. '
+                                  'Use headings as clues and check the text before identifying scenes. '
                                   'DOCX imageAnchors mark 1-based paragraph and textLine positions only. Images are unread. '
                                   'Cite caption text as text evidence. Do not infer visual content from an anchor. '
                                   'XLSX returns ordered sheets with cells keyed by A1 address and merge ranges. '
