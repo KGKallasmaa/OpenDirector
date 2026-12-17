@@ -1044,3 +1044,72 @@ def test_gateway_timeout_does_not_retry_or_drop_reasoning_effort(tmp_path):
     assert len(seen) == 2
     assert seen[0]['reasoning_effort'] == 'low'
     assert seen[1]['reasoning_effort'] == 'low'
+
+
+def test_reasoning_effort_state_key_normalizes_only_scheme_and_host():
+    from opendirector.integrations.chat_completions import reasoning_effort_state_key
+
+    assert reasoning_effort_state_key({
+        'url': 'HTTPS://Gateway.Example.COM:8443/V1/Models/',
+        'modelId': 'Provider/Model-A',
+    }) == ('https://gateway.example.com:8443/V1/Models', 'Provider/Model-A')
+    assert reasoning_effort_state_key({
+        'url': 'https://User:Pass@Gateway.Example.COM:8443/V1',
+        'modelId': 'Provider/Model-A',
+    }) == ('https://User:Pass@gateway.example.com:8443/V1', 'Provider/Model-A')
+    assert reasoning_effort_state_key({
+        'url': 'https://gateway.example.com/V1', 'modelId': 'Provider/Model-A',
+    }) != reasoning_effort_state_key({
+        'url': 'https://gateway.example.com/v1', 'modelId': 'Provider/Model-A',
+    })
+    assert reasoning_effort_state_key({
+        'url': 'https://gateway.example.com/V1', 'modelId': 'Provider/Model-A',
+    }) != reasoning_effort_state_key({
+        'url': 'https://gateway.example.com/V1', 'modelId': 'provider/model-a',
+    })
+    assert reasoning_effort_state_key({
+        'url': 'HTTPS://Gateway.Example.COM/V1/', 'modelId': 'Provider/Model-A',
+    }) == reasoning_effort_state_key({
+        'url': 'https://gateway.example.com/V1', 'modelId': 'Provider/Model-A',
+    })
+
+
+def test_chat_completions_rejection_memory_isolated_by_url_path_and_model_case():
+    from opendirector.integrations.chat_completions import ChatCompletions
+
+    seen = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen.append(payload)
+        if 'reasoning_effort' in payload:
+            return httpx.Response(400, json=REASONING_EFFORT_REJECTION)
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=SSE_OK)
+
+    payload = {'model': 'fixture', 'messages': [{'role': 'user', 'content': 'hi'}],
+               'stream': True, 'max_tokens': 1024, 'reasoning_effort': 'low'}
+
+    async def run():
+        provider = ChatCompletions(httpx.MockTransport(handler))
+        for config in (
+            {'modelId': 'Provider/Model-A', 'url': 'https://gateway.example.com/V1', 'apiKey': 'secret'},
+            {'modelId': 'Provider/Model-A', 'url': 'https://gateway.example.com/v1', 'apiKey': 'secret'},
+            {'modelId': 'provider/model-a', 'url': 'https://gateway.example.com/v1', 'apiKey': 'secret'},
+        ):
+            before = len(seen)
+            events = [event async for event in provider.stream(config, payload)]
+            assert events == [{'type': 'delta', 'text': 'OK'}]
+            assert len(seen) == before + 2
+            assert seen[before]['reasoning_effort'] == 'low'
+            assert 'reasoning_effort' not in seen[before + 1]
+
+        before = len(seen)
+        events = [event async for event in provider.stream(
+            {'modelId': 'Provider/Model-A', 'url': 'HTTPS://Gateway.Example.COM/V1/', 'apiKey': 'secret'},
+            payload,
+        )]
+        assert events == [{'type': 'delta', 'text': 'OK'}]
+        assert len(seen) == before + 1
+        assert 'reasoning_effort' not in seen[before]
+
+    asyncio.run(run())

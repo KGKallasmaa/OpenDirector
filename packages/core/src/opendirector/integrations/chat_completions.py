@@ -4,7 +4,7 @@ from base64 import b64encode
 import json
 import logging
 import re
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -156,8 +156,38 @@ def reasoning_effort_fallback_allowed(config: dict) -> bool:
     return hostname not in _REASONING_EFFORT_FALLBACK_EXCLUDED_HOSTS
 
 
+def _normalized_reasoning_effort_url(raw_url: str) -> str:
+    parts = urlsplit(raw_url)
+    if not parts.scheme and not parts.netloc:
+        return raw_url.rstrip("/")
+    netloc = parts.netloc
+    if "@" in netloc:
+        userinfo, host_port = netloc.rsplit("@", 1)
+        netloc_prefix = userinfo + "@"
+    else:
+        host_port = netloc
+        netloc_prefix = ""
+    if host_port.startswith("["):
+        closing = host_port.find("]")
+        if closing >= 0:
+            host_port = host_port[:closing + 1].lower() + host_port[closing + 1:]
+        else:
+            host_port = host_port.lower()
+    else:
+        host, separator, port = host_port.partition(":")
+        host_port = host.lower() + (separator + port if separator else "")
+    return urlunsplit((
+        parts.scheme.lower(),
+        netloc_prefix + host_port,
+        parts.path.rstrip("/"),
+        parts.query,
+        parts.fragment,
+    ))
+
+
 def reasoning_effort_state_key(config: dict) -> tuple[str, str]:
-    return (str(config.get("url") or "").rstrip("/").lower(), str(config.get("modelId") or "").lower())
+    return (_normalized_reasoning_effort_url(str(config.get("url") or "")),
+            str(config.get("modelId") or ""))
 
 
 def reasoning_effort_rejection_remembered(config: dict) -> bool:
