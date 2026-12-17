@@ -37,10 +37,27 @@ from opendirector.integrations.chat_completions import ChatCompletions
 
 
 BUNDLED_INSTALL_ERROR = ('内置 Agent 依赖安装不完整或无法运行，请重新执行 pip install --force-reinstall opendirector；源码安装使用 pip install -e .。')
+GIT_DEPENDENCY_ERROR = '内置 Agent 需要 Git：请安装 Git 并确保 git 在 PATH 中，然后重启服务。'
 
 
 def bundled_engine() -> str:
     return 'pi' if (BUNDLED / 'pi').is_dir() else 'opencode'
+
+
+async def git_available() -> bool:
+    try:
+        process = await asyncio.create_subprocess_exec(
+            'git', '--version', stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True)
+    except OSError:
+        return False
+    try:
+        await asyncio.wait_for(process.communicate(), 5)
+    except (OSError, TimeoutError):
+        await terminate(process, group=True)
+        return False
+    return process.returncode == 0
 
 
 def pi_entry() -> Path:
@@ -426,13 +443,15 @@ class NativeRuntime:
                     await permissions.enter_async_context(native_owner_access(work,
                         **({'initialized': True} if reuse_workspace else {})))
                 if runtime == 'opencode':
-                    git = await asyncio.create_subprocess_exec(
-                        'git', 'init', '--quiet', '--template=', cwd=work,
-                        # The desktop host is already reading its control pipe.
-                        # Git for Windows can block inspecting that inherited handle.
-                        stdin=asyncio.subprocess.DEVNULL,
-                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
-                    )
+                    try:
+                        git = await asyncio.create_subprocess_exec(
+                            'git', 'init', '--quiet', '--template=', cwd=work,
+                            stdin=asyncio.subprocess.DEVNULL,
+                            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+                        )
+                    except OSError as error:
+                        raise ProjectError(GIT_DEPENDENCY_ERROR, 503,
+                                           code='agent_dependency_unavailable') from error
                     _, error = await git.communicate()
                     if git.returncode:
                         raise ProjectError(f'无法初始化画布执行目录：{error.decode(errors="replace").strip()}', 503)

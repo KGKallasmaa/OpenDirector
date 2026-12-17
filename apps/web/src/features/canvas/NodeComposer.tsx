@@ -101,6 +101,10 @@ import {
   frameImageLimitMessage,
 } from "./frameReferences.ts";
 import { composerReferenceVisibility } from "./composerReferenceVisibility.ts";
+import {
+  promptOptimizationNoticeKeys,
+  type PromptOptimizationResult,
+} from "./promptOptimization.ts";
 
 export interface NodeComposerProps {
   selectedNode: CanvasNode | null;
@@ -117,7 +121,7 @@ export interface NodeComposerProps {
   onOptimizePrompt?: (
     data: { prompt: string; inlineReferences: string[] },
     signal: AbortSignal,
-  ) => Promise<{ prompt: string; audioOmitted: boolean }>;
+  ) => Promise<PromptOptimizationResult>;
   onCancel: () => void;
   onPickReference: () => void;
   /** Failures and warnings worth a canvas toast instead of an inline note. */
@@ -383,11 +387,10 @@ export function NodeComposer({
       const text = promptText(rewritten);
       setOptimizedText(text);
       onPromptOptimized?.(text);
-      // The completion notice is the toast; only an omitted audio caveat is
-      // extra, and it is a warning rather than a failure.
-      if (result.audioOmitted)
+      const notices = promptOptimizationNoticeKeys(result);
+      if (notices.length)
         onOptimizationNotice?.(
-          t("generation.optimize.doneAudioOmitted"),
+          notices.map((key) => t(key)).join(" "),
           false,
         );
     } catch (error) {

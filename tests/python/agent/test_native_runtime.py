@@ -1005,6 +1005,37 @@ def test_bundled_launch_reports_incomplete_install(tmp_path, monkeypatch):
     asyncio.run(check())
 
 
+def test_bundled_launch_reports_missing_git_dependency(tmp_path, monkeypatch):
+    from opendirector_api.localization import localized_error_for_language
+    from opendirector.infrastructure.creation_projects import CreationProjects
+
+    monkeypatch.setattr(native, 'bundled_engine', lambda: 'opencode')
+    monkeypatch.setattr(native, 'executable', lambda _: sys.executable)
+    spawn = asyncio.create_subprocess_exec
+    async def guarded_spawn(*args, **kwargs):
+        if args[0] == 'git':
+            raise FileNotFoundError('git')
+        return await spawn(*args, **kwargs)
+    monkeypatch.setattr(native.asyncio, 'create_subprocess_exec', guarded_spawn)
+    instance = AgentRuntimes(CreationProjects(LocalProjects(tmp_path)), None, ModelConfigs(tmp_path))
+    async def check():
+        with pytest.raises(ProjectError) as caught:
+            async for _ in instance.stream(RunContext(runtime='default', project_id=uuid4(),
+                    turn_id=uuid4(), session=str(uuid4()), directory=tmp_path,
+                    config={'modelId': 'test', 'apiKey': '', 'url': 'http://localhost/v1', 'protocol': 'openai'},
+                    messages=[{'role': 'user', 'content': 'hello'}], selected_skills=[])):
+                pass
+        assert caught.value.code == 'agent_dependency_unavailable'
+        assert caught.value.status == 503
+        assert 'Git' in str(caught.value) and 'PATH' in str(caught.value)
+        assert localized_error_for_language('zh-CN', chinese=str(caught.value),
+            status=caught.value.status, code=caught.value.code) == str(caught.value)
+        english = localized_error_for_language('en-US', chinese=str(caught.value),
+            status=caught.value.status, code=caught.value.code)
+        assert 'Git' in english and 'PATH' in english and 'pip install' not in english
+    asyncio.run(check())
+
+
 def test_codex_resume_requires_a_persisted_rollout(tmp_path, monkeypatch):
     monkeypatch.setenv('CODEX_HOME', str(tmp_path))
     session = '01a1b721-ec28-7f33-85a6-0cf1355f6627'

@@ -243,6 +243,7 @@ export const generation = {
   "generation.optimize.running": "Optimizing prompt...",
   "generation.optimize.toast": "Prompt optimized. Press {shortcut} to undo.",
   "generation.optimize.doneAudioOmitted": "Some audio was omitted.",
+  "generation.optimize.doneVideoOmitted": "The reference video was sent as sampled frames.",
   "generation.optimize.changed":
     "The prompt or node changed. Your latest input was kept.",
   "generation.optimize.failed":

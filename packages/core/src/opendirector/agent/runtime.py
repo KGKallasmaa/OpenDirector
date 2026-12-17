@@ -136,8 +136,10 @@ async def runtime_readiness(engine: str) -> str:
         from opendirector.agent.antigravity import readiness as antigravity_readiness
         return await antigravity_readiness(executable)
     if engine == 'opencode':
-        return 'ready'
+        return 'ready' if await native.git_available() else 'unknown'
     if engine == 'default':
+        if native.bundled_engine() == 'opencode' and not await native.git_available():
+            return 'unknown'
         args, env = native.version_command(str(executable))
     else:
         probe = (['login', 'status'] if engine == 'codex'

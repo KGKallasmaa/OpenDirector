@@ -227,6 +227,7 @@ export const generation = {
   "generation.optimize.running": "正在优化提示词...",
   "generation.optimize.toast": "提示词已优化，按 {shortcut} 可撤销优化",
   "generation.optimize.doneAudioOmitted": "部分音频未发送给模型。",
+  "generation.optimize.doneVideoOmitted": "参考视频已改为抽样帧发送。",
   "generation.optimize.changed": "提示词或节点已变化，未覆盖当前输入。",
   "generation.optimize.failed": "优化失败，原提示词已保留。",
   "generation.optimize.saveFailed": "画布尚未保存，无法读取最新参考素材。",

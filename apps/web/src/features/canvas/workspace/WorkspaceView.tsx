@@ -85,6 +85,7 @@ import { LocalMediaEditor } from "../../media-tools/LocalMediaEditor";
 import { canAddReference, MAX_ZOOM, MIN_ZOOM } from "../../providers/model";
 import { gridSplitImage } from "../nodeActionWorkflow";
 import { NodeComposer } from "../NodeComposer";
+import type { PromptOptimizationResult } from "../promptOptimization.ts";
 import { incomingReferenceNodes } from "../generationReferenceContent.ts";
 import { pinnedPrecheckNodes, presetReferenceSources } from "../workspaceInteraction.ts";
 
@@ -2338,7 +2339,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                   if (!(await persist(current, false)))
                     throw new Error(t("generation.optimize.saveFailed"));
                   signal.throwIfAborted();
-                  return apiRequest<{ prompt: string; audioOmitted: boolean }>(
+                  return apiRequest<PromptOptimizationResult>(
                     `/creation/projects/${current.id}/items/${composerNode.id}/optimize-prompt`,
                     {
                       ...apiJson("POST", {
