@@ -513,6 +513,8 @@ def localized_error_for_language(
         from opendirector.domain.voices import VOICE_MESSAGES
         detail = chinese.removeprefix(VOICE_MESSAGES[code]).strip()
         return specific + (' ' + detail if detail else '')
+    if code == 'chat_reasoning_effort_rejected' and '原提示词已保留' in chinese:
+        return specific + ' Your original prompt was kept.'
     return (
         specific
         or ENGLISH_BY_STATUS.get(status)

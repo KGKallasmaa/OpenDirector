@@ -24,6 +24,7 @@ from opendirector.installation import (
     H3_IMAGE_PROMPT_SKILL, H3_OFFICIAL_PROMPT_SKILL, builtin_skills, h3_image_prompt_guidance,
 )
 from opendirector.integrations.chat_completions import chat_audio_input, chat_payload
+from opendirector.integrations.generation_errors import REASONING_EFFORT_REJECTED_CODE
 from opendirector.integrations.reference_inputs import data_uri, reference_text
 from opendirector.integrations.workshop_prompt_writer import (
     InvalidWorkshopDirections, image_part, rewrite_h3_prompt, write_directions,
@@ -263,7 +264,15 @@ class PromptOptimization:
                                                     thinking, messages)
                 else:
                     result = await self._configured_reply(config, messages, thinking)
-        except (GenerationError, TimeoutError):
+        except GenerationError as failure:
+            if failure.details.providerCode == REASONING_EFFORT_REJECTED_CODE:
+                raise ProjectError(
+                    '模型网关不支持或拒绝了推理强度参数（reasoning_effort）。请在模型设置中把思考强度改为自动，'
+                    '或更换支持该参数的模型网关；原提示词已保留。',
+                    502, code=REASONING_EFFORT_REJECTED_CODE) from None
+            raise ProjectError('文本模型优化失败，原提示词已保留。请检查文本模型配置后重试。',
+                               502, code='prompt_optimization_provider') from None
+        except TimeoutError:
             raise ProjectError('文本模型优化失败，原提示词已保留。请检查文本模型配置后重试。',
                                502, code='prompt_optimization_provider') from None
         except (OSError, ValueError, KeyError, TypeError):

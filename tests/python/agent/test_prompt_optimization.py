@@ -490,3 +490,37 @@ def test_video_and_audio_delivery_follows_selected_chat_model_inputs(tmp_path):
         parts = optimize('frames-only', audio_omitted=True)
         assert [p['type'] for p in parts if p['type'] != 'text'] == ['image_url'] * 3
         assert wav.name not in json.dumps(parts)
+
+@pytest.mark.anyio
+async def test_prompt_optimization_preserves_reasoning_effort_rejection(monkeypatch):
+    from opendirector.application.prompt_optimization import PromptOptimization
+    from opendirector.domain.generation import GenerationError, GenerationFailure
+    from opendirector_api.localization import localized_error_for_language
+
+    optimization = PromptOptimization(None, None, ChatCompletions())
+
+    def prepare(*_args, **_kwargs):
+        return ({'url': 'https://gateway.example.com/v1', 'modelId': 'fixture'},
+                [{'role': 'user', 'content': 'Edit text.'}], None, False)
+
+    async def reply(*_args, **_kwargs):
+        raise GenerationError(GenerationFailure(
+            category='input', stage='submit',
+            message='模型网关不支持或拒绝了推理强度参数（reasoning_effort）。',
+            suggestion='请在模型设置中把思考强度改为自动，或更换支持该参数的模型网关。',
+            providerCode='chat_reasoning_effort_rejected', httpStatus=400,
+        ))
+
+    monkeypatch.setattr(optimization, '_prepare', prepare)
+    monkeypatch.setattr(optimization, '_configured_reply', reply)
+    with pytest.raises(ProjectError) as caught:
+        await optimization.rewrite(uuid4(), uuid4(), 'Edit text.', [], model_id='fixture')
+    assert caught.value.code == 'chat_reasoning_effort_rejected'
+    chinese = str(caught.value)
+    assert '推理强度' in chinese and '原提示词已保留' in chinese
+    assert '文本模型优化失败' not in chinese
+    english = localized_error_for_language(
+        'en-US', chinese=chinese, status=caught.value.status, code=caught.value.code)
+    assert 'reasoning effort' in english.lower()
+    assert 'original prompt was kept' in english.lower()
+    assert 'text model could not optimize' not in english.lower()

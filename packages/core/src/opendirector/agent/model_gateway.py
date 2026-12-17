@@ -16,7 +16,8 @@ from opendirector.integrations.chat_completions import (
     gateway_chat_payload,
     reasoning_effort_fallback_allowed,
     reasoning_effort_rejected,
-    reasoning_effort_state_key,
+    reasoning_effort_rejection_remembered,
+    remember_reasoning_effort_rejection,
 )
 from opendirector.integrations.generation_errors import REASONING_EFFORT_REJECTED_CODE
 from opendirector.integrations.http_settings import (
@@ -145,7 +146,6 @@ class ModelGateway:
         self.config, self.thinking, self.token = config, thinking, token
         self.project_id, self.turn_id, self.transport = project_id, turn_id, transport
         self.trace_path = trace_path
-        self._reasoning_effort_rejected: set[tuple[str, str]] = set()
         self.active: set[asyncio.Task] = set()
         self.closed = False
         self._summary_written = False
@@ -277,9 +277,8 @@ class ModelGateway:
                 )
                 payload["model"] = self.config["modelId"]
                 url = self.config["url"].rstrip("/") + "/chat/completions"
-                state_key = reasoning_effort_state_key(self.config)
                 fallback_allowed = reasoning_effort_fallback_allowed(self.config)
-                if state_key in self._reasoning_effort_rejected:
+                if reasoning_effort_rejection_remembered(self.config):
                     payload.pop("reasoning_effort", None)
                 async with httpx.AsyncClient(
                     transport=self.transport,
@@ -312,11 +311,10 @@ class ModelGateway:
                                 "content-type", "application/json"
                             )
                             if (response_status == 400 and fallback_allowed
-                                    and ("reasoning_effort" in payload
-                                         or attempt == 1 and state_key in self._reasoning_effort_rejected)):
+                                    and ("reasoning_effort" in payload or attempt == 1)):
                                 preview, replay_chunks, remaining = await _read_error_prefix(response)
                                 if reasoning_effort_rejected(response_status, preview):
-                                    self._reasoning_effort_rejected.add(state_key)
+                                    remember_reasoning_effort_rejection(self.config)
                                     if attempt == 0:
                                         payload = {
                                             key: item for key, item in payload.items()

@@ -36,6 +36,12 @@ _REASONING_EFFORT_FALLBACK_EXCLUDED_HOSTS = frozenset({
     "open.bigmodel.cn",
     "api.atlascloud.ai",
 })
+_REASONING_EFFORT_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])reasoning_effort(?![A-Za-z0-9_])", re.IGNORECASE
+)
+_REASONING_EFFORT_ASSIGNMENT_RE = re.compile(
+    r"[\"']?reasoning_effort[\"']?\s*[:=]", re.IGNORECASE
+)
 _REASONING_EFFORT_REJECTION_RE = re.compile(
     r"(?:unsupported|not\s+support(?:ed)?|does(?:n't|\s+not)\s+support|"
     r"unknown|unrecognized|unexpected|invalid|extra|forbidden|not\s+allowed|"
@@ -43,6 +49,14 @@ _REASONING_EFFORT_REJECTION_RE = re.compile(
     r"not\s+recognized|no\s+such|unused|omit|remove)",
     re.IGNORECASE,
 )
+_REASONING_EFFORT_REQUIRED_RE = re.compile(r"\b(?:required|missing)\b", re.IGNORECASE)
+_TEXT_SEGMENT_SPLIT_RE = re.compile(r"[;\n\r]+|(?<=[.!?])\s+")
+_REASONING_EFFORT_REJECTED_KEYS: set[tuple[str, str]] = set()
+
+
+def reset_reasoning_effort_rejections() -> None:
+    """Clear process-wide rejection memory; tests call this between cases."""
+    _REASONING_EFFORT_REJECTED_KEYS.clear()
 
 
 def reasoning_effort_fallback_allowed(config: dict) -> bool:
@@ -55,12 +69,115 @@ def reasoning_effort_state_key(config: dict) -> tuple[str, str]:
     return (str(config.get("url") or "").rstrip("/").lower(), str(config.get("modelId") or "").lower())
 
 
+def reasoning_effort_rejection_remembered(config: dict) -> bool:
+    return reasoning_effort_state_key(config) in _REASONING_EFFORT_REJECTED_KEYS
+
+
+def remember_reasoning_effort_rejection(config: dict) -> None:
+    _REASONING_EFFORT_REJECTED_KEYS.add(reasoning_effort_state_key(config))
+
+
+def _mentions_rejected_reasoning_effort(text: str) -> bool:
+    if not isinstance(text, str) or not text:
+        return False
+    for segment in _TEXT_SEGMENT_SPLIT_RE.split(text):
+        if not _REASONING_EFFORT_TOKEN_RE.search(segment):
+            continue
+        if _REASONING_EFFORT_ASSIGNMENT_RE.search(segment):
+            continue
+        if _REASONING_EFFORT_REJECTION_RE.search(segment):
+            return True
+    return False
+
+
+def _flatten_error_strings(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        result: list[str] = []
+        for child in value.values():
+            result.extend(_flatten_error_strings(child))
+        return result
+    if isinstance(value, (list, tuple, set)):
+        result = []
+        for child in value:
+            result.extend(_flatten_error_strings(child))
+        return result
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return [str(value)]
+    return []
+
+
+def _error_item_rejects_reasoning_effort(item) -> bool:
+    if isinstance(item, str):
+        return _mentions_rejected_reasoning_effort(item)
+    if isinstance(item, (list, tuple)):
+        return any(_error_item_rejects_reasoning_effort(child) for child in item)
+    if not isinstance(item, dict):
+        return False
+    field_parts: list[str] = []
+    for key in ("param", "parameter", "field", "argument", "property", "loc", "path", "location"):
+        if key in item:
+            field_parts.extend(_flatten_error_strings(item[key]))
+    field_text = " ".join(field_parts)
+    message_parts: list[str] = []
+    for key in ("message", "msg", "detail", "description", "reason", "type", "code"):
+        if key in item:
+            message_parts.extend(_flatten_error_strings(item[key]))
+    if field_parts:
+        if not _REASONING_EFFORT_TOKEN_RE.search(field_text):
+            return False
+        if any(_REASONING_EFFORT_REQUIRED_RE.search(part) for part in message_parts):
+            return False
+        return True
+    if any(_mentions_rejected_reasoning_effort(part) for part in message_parts):
+        return True
+    for key in ("error", "errors", "detail", "details"):
+        child = item.get(key)
+        if isinstance(child, (dict, list)) and _error_item_rejects_reasoning_effort(child):
+            return True
+    return False
+
+
+def _structured_rejection(value) -> bool:
+    if isinstance(value, str):
+        return _mentions_rejected_reasoning_effort(value)
+    if isinstance(value, list):
+        return any(_error_item_rejects_reasoning_effort(item) for item in value)
+    if not isinstance(value, dict):
+        return False
+    for key in ("error", "errors", "detail", "details", "message", "msg"):
+        if key not in value:
+            continue
+        child = value[key]
+        if isinstance(child, str):
+            if _mentions_rejected_reasoning_effort(child):
+                return True
+        elif isinstance(child, (dict, list)) and _error_item_rejects_reasoning_effort(child):
+            return True
+    if any(key in value for key in ("param", "parameter", "field", "argument", "property",
+                                    "loc", "path", "location", "code", "type")):
+        if _error_item_rejects_reasoning_effort(value):
+            return True
+    if any(key in value for key in ("error", "errors", "detail", "details", "message", "msg",
+                                    "request", "payload", "body", "input")):
+        return False
+    return any(isinstance(child, str) and _mentions_rejected_reasoning_effort(child)
+               for child in value.values())
+
+
 def reasoning_effort_rejected(status_code: int, body: bytes) -> bool:
-    """Whether a bounded error response explicitly rejects reasoning_effort."""
+    """Whether a bounded error response explicitly rejects reasoning_effort itself."""
     if status_code != 400:
         return False
-    text = body.decode("utf-8", errors="replace").lower()
-    return "reasoning_effort" in text and bool(_REASONING_EFFORT_REJECTION_RE.search(text))
+    try:
+        value = json.loads(body)
+    except (ValueError, UnicodeError):
+        text = body.decode("utf-8", errors="replace")
+        if text.lstrip().startswith(("{", "[")):
+            return False
+        return _mentions_rejected_reasoning_effort(text)
+    return _structured_rejection(value)
 
 
 async def read_bounded_error_body(response) -> bytes:
@@ -344,7 +461,6 @@ def chat_payload(
 class ChatCompletions:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
         self.transport = transport
-        self._reasoning_effort_rejected: set[tuple[str, str]] = set()
 
     async def _stream_responses(self, config: dict, payload: dict):
         url = config["url"].rstrip("/") + "/responses"
@@ -690,10 +806,9 @@ class ChatCompletions:
 
         url = config["url"].rstrip("/") + "/chat/completions"
         hostname = (urlsplit(str(config.get("url") or "")).hostname or "").lower()
-        state_key = reasoning_effort_state_key(config)
         fallback_allowed = reasoning_effort_fallback_allowed(config)
         send_payload = dict(payload)
-        if state_key in self._reasoning_effort_rejected:
+        if reasoning_effort_rejection_remembered(config):
             send_payload.pop("reasoning_effort", None)
         headers = ({"Authorization": f"Bearer {config['apiKey']}"} if config.get("apiKey") and config.get("authMode") != "none" else {})
         # No automatic retry: retrying a paid request after a timeout or an unrelated
@@ -705,13 +820,12 @@ class ChatCompletions:
                     async with client.stream("POST", url, headers=headers, json=send_payload) as response:
                         if response.status_code != 200:
                             if (response.status_code == 400 and fallback_allowed
-                                    and ("reasoning_effort" in send_payload
-                                         or attempt == 1 and state_key in self._reasoning_effort_rejected)):
+                                    and ("reasoning_effort" in send_payload or attempt == 1)):
                                 body = await read_bounded_error_body(response)
                                 value = _error_value(body)
                                 secrets = (config.get('apiKey', ''),)
                                 if reasoning_effort_rejected(response.status_code, body):
-                                    self._reasoning_effort_rejected.add(state_key)
+                                    remember_reasoning_effort_rejection(config)
                                     if attempt == 0:
                                         send_payload = {
                                             key: item for key, item in send_payload.items()

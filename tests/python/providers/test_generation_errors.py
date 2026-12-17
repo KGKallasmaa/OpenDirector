@@ -308,6 +308,9 @@ def test_reasoning_effort_rejection_is_distinct_and_bilingual():
     english = localized_error_for_language(
         'en-US', chinese=rejected.details.message, status=rejected.status, code=rejected.code)
     assert 'reasoning effort' in english.lower() and 'unavailable' not in english.lower()
+    kept = localized_error_for_language(
+        'en-US', chinese=rejected.details.message + '原提示词已保留。', status=rejected.status, code=rejected.code)
+    assert 'reasoning effort' in kept.lower() and 'original prompt was kept' in kept.lower()
 
     generic = provider_failure(
         {'error': {'message': 'upstream overloaded'}}, stage='submit', http_status=503)

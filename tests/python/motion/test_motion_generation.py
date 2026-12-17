@@ -1897,6 +1897,49 @@ def test_deepseek_thinking_cap_and_parallel_tool_call_limit():
     assert len(asst_ev["message"]["tool_calls"]) == 10
 
 
+def test_motion_api_localizes_reasoning_effort_rejection(tmp_path: Path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from opendirector.domain.generation import GenerationError, GenerationFailure
+    from opendirector_api.motion import motion_routes
+
+    class ReasoningRejectedChat:
+        async def stream(self, config, payload):
+            raise GenerationError(GenerationFailure(
+                category="input",
+                stage="submit",
+                message="模型网关不支持或拒绝了推理强度参数（reasoning_effort）。",
+                suggestion="请在模型设置中把思考强度改为自动，或更换支持该参数的模型网关。",
+                providerCode="chat_reasoning_effort_rejected",
+                httpStatus=400,
+            ))
+            yield  # pragma: no cover
+
+    configs = ModelConfigs(tmp_path)
+    created = configs.save("agent", "https://api.openai.com/v1", "gpt-5.6-luna", "sk-test")
+    app = FastAPI()
+    app.include_router(motion_routes(MotionGeneration(configs, ReasoningRejectedChat())))
+    client = TestClient(app)
+    for lang, expected in (
+        ("zh-CN", "推理强度"),
+        ("en-US", "reasoning effort"),
+    ):
+        resp = client.post(
+            "/api/creation/motion/chat",
+            headers={"Accept-Language": lang},
+            json={"messages": [{"role": "user", "content": "test"}], "modelId": created["id"],
+                  "language": lang, "duration": 6.0},
+        )
+        assert resp.status_code == 200
+        events = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
+        assert events[-1]["type"] == "error"
+        assert expected in events[-1]["message"].lower() if lang == "en-US" else expected in events[-1]["message"]
+        if lang == "en-US":
+            assert "rejected the input or parameters" not in events[-1]["message"]
+        else:
+            assert "生成服务拒绝了输入内容或参数" not in events[-1]["message"]
+
+
 def test_motion_api_redacts_exception_text_and_localizes_provider_errors(tmp_path: Path, monkeypatch):
     from opendirector.domain.generation import GenerationError, GenerationFailure
     from opendirector.domain.projects import ProjectError

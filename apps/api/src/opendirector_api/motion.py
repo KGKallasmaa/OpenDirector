@@ -33,6 +33,7 @@ from opendirector.application.motion.motion_web_render import (
 )
 from opendirector.domain.creation.assets import UploadInfo
 from opendirector.domain.generation import GenerationError
+from opendirector.integrations.generation_errors import REASONING_EFFORT_REJECTED_CODE
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_files import file_identity
 from opendirector.infrastructure.creation_projects import CreationProjects
@@ -62,6 +63,7 @@ _CHINESE_MOTION_ERROR_BY_CODE: dict[str, str] = {
     "motion_skill_invalid": "动效导演技能读取参数无效。",
     "motion_edit_failed": "动效编辑未通过校验，请检查片段或脚本内容后重试。",
     "motion_chat_failed": "AI 动效导演对话失败，请稍后重试。",
+    "chat_reasoning_effort_rejected": "模型网关不支持或拒绝了推理强度参数（reasoning_effort）：请在模型设置中把思考强度改为自动，或更换支持该参数的模型网关。",
     "motion_output_length_limit": "本次生成的动效代码超过模型单次输出长度上限而被截断。建议将左下角「思考强度」调低或关闭，或分步生成。",
     "motion_thinking_length_limit": "模型思考过程耗尽了单次输出上限，未能输出动效代码。请将左下角「思考强度」调为「关闭」或「低」后重试。",
     "chat_content_filtered": "模型回复被内容安全规则拦截，请调整描述后重试。",
@@ -373,10 +375,14 @@ def motion_routes(
                 raise
             except GenerationError as exc:
                 lang_pref = request.headers.get("accept-language") or body.language
-                err_code, chinese_msg = _CHINESE_GENERATION_FAILURE_BY_CATEGORY.get(
-                    exc.details.category,
-                    ("motion_provider_error", "模型服务未能完成当前操作，请稍后重试。"),
-                )
+                if exc.details.providerCode == REASONING_EFFORT_REJECTED_CODE:
+                    err_code = REASONING_EFFORT_REJECTED_CODE
+                    chinese_msg = _CHINESE_MOTION_ERROR_BY_CODE[err_code]
+                else:
+                    err_code, chinese_msg = _CHINESE_GENERATION_FAILURE_BY_CATEGORY.get(
+                        exc.details.category,
+                        ("motion_provider_error", "模型服务未能完成当前操作，请稍后重试。"),
+                    )
                 err_msg = localized_error_for_language(lang_pref, chinese=chinese_msg, status=exc.status, code=err_code)
                 yield f"data: {json.dumps({'type': 'error', 'message': err_msg}, ensure_ascii=False)}\n\n"
             except ProjectError as exc:
