@@ -159,3 +159,68 @@ def test_complete_source_read_is_bounded_and_preserves_http_errors():
         with pytest.raises(ProjectError, match='Missing text asset') as error:
             cli.text_content(client, asset)
         assert error.value.status == 404 and error.value.code == 'asset_missing'
+
+
+def test_storyboard_preview_keeps_order_sources_and_project_state(canvas_cli, tmp_path, monkeypatch):
+    invoke, projects, project = canvas_cli
+    invoke(['canvas', 'text', 'create', '--file', '-', '--x', '80', '--y', '0'], content='《留灯》')
+    before = projects.snapshot(project)
+    source = str(before.assets[0].id)
+    monkeypatch.setattr(cli.Client, 'open', lambda *_: pytest.fail('preview requested an edit session'))
+    path = tmp_path / 'plan.json'
+    args = ['canvas', 'storyboard-preview', '--file', str(path)]
+
+    def shot(i, seconds):
+        return dict(number=f'{i:02}', durationMs=seconds * 1000, text=f'镜头 {i}',
+                    sources=[dict(assetId=source, locator=f'R{i + 5}')])
+
+    shots = [shot(i, seconds) for i, seconds in enumerate((4, 3, 5, 4, 6, 5, 8, 5, 6, 4, 5, 5), 1)]
+    scenes = [dict(title=f'场 {i + 1}', shots=shots[4 * i:4 * i + 4]) for i in range(3)]
+    plan = dict(title='留灯', overview='夜景', scenes=scenes)
+    path.write_text(json.dumps(plan), encoding='utf-8')
+    preview = invoke(args)
+    assert preview == invoke([*args[:-1], '-'], content=json.dumps(plan))
+    assert (preview['shotCount'], preview['durationMs']) == (12, 60000)
+    assert [s['durationMs'] for s in preview['scenes']] == [16000, 24000, 20000]
+    assert [s['firstShot']['number'] for s in preview['scenes']] == ['01', '05', '09']
+    assert preview['sources'][0]['assetId'] == source
+    assert preview['sources'][0]['fingerprint'] == before.assets[0].fingerprint
+    detail = invoke([*args, '--shot', '7'])
+    assert detail['version'] == preview['version']
+    assert detail['shot'] == shots[6]
+    assert detail['position'] == dict(x=792, y=40)
+    assert detail['parentId'] == preview['scenes'][1]['id']
+    shots[6]['text'] = '老林捋平红线'
+    path.write_text(json.dumps(plan), encoding='utf-8')
+    assert invoke(args)['version'] != preview['version']
+
+    rows = [shot(i, 3) for i in range(1, 61)]
+    rows[36]['number'] = rows[37]['number'] = '037'
+    plan['scenes'] = [dict(title='粗剪', shots=rows)]
+    path.write_text(json.dumps(plan), encoding='utf-8')
+    a, b = [invoke([*args, '--shot', str(i)]) for i in (37, 38)]
+    assert a['shot']['number'] == b['shot']['number'] == '037'
+    assert a['id'] != b['id'] and a['position'] != b['position']
+    assert a['shot']['sources'] != b['shot']['sources']
+    assert projects.snapshot(project) == before
+
+
+def test_storyboard_rejects_invalid_input_without_writing(canvas_cli):
+    _, projects, project = canvas_cli
+    before = projects.snapshot(project)
+    shot = dict(number='01', durationMs=4000, text='Door', sources=[dict(assetId=str(uuid4()), locator='P4')])
+    plan = dict(title='Scene', overview='Night', scenes=[dict(title='Shop', shots=[shot])])
+    args = ['--project', str(project), 'canvas', 'storyboard-preview', '--file', '-']
+
+    def rejected(code, *extra):
+        result = CliRunner().invoke(cli.app, [*args, *extra], input=json.dumps(plan))
+        assert result.exit_code == 1 and result.exception.code == code
+
+    rejected('storyboard_range', '--shot', '2')
+    rejected('storyboard_source')
+    shot['durationMs'] = 0
+    rejected('storyboard_input')
+    shot['durationMs'] = 4000
+    plan['scenes'][0]['shots'] = [shot] * 498
+    rejected('storyboard_limit')
+    assert projects.snapshot(project) == before

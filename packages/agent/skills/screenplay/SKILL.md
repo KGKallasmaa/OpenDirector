@@ -17,6 +17,8 @@ Work from the attachments without requiring a canvas item. Follow the active int
 4. Reread conflicting passages. Group only unresolved choices affecting the story or timing into one clarification with sources, options and a recommendation. Use the current mode's question flow. An answer revises the preview only.
 5. Show the grouped shots and total estimate in chat. Ask for separate confirmation of this version before placing text on the canvas. Stop here. Do not write assets or nodes, submit media jobs or change the timeline during preview.
 
+With Agent Shell, run `opendirector canvas storyboard-preview --help` for the JSON example. Prepare a UTF-8 plan in the execution directory with the title, overview and ordered scenes. Keep each shot number as a string, use positive integer durationMs and cite each source by assetId and locator. Run `opendirector canvas storyboard-preview --file plan.json`. Check the returned totals, version and first shot of each scene. To expand a shot, add `--shot N` counting from 1 across all scenes, even when labels repeat. Check the returned version before combining details. Preview again after changes. A version identifies a preview and grants no permission to write.
+
 ### Reconcile a shot list with the script and sound cues
 
 - Identify shot rows by their headers and content. Skip totals and unrelated sheets. Keep the original shot IDs, leading zeros and repeated rows. Cite sheet and cell addresses or CSV line ranges.

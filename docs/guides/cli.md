@@ -37,6 +37,25 @@ opendirector --project PROJECT_UUID video create   --model MODEL_CONFIG_UUID   -
 
 In Agent Shell, select the asset ID from `turnReferences` in `opendirector project show --summary` and run `opendirector asset read --id ASSET_UUID`. In a standalone terminal, use the `--project` form above. The command prints JSON without downloading the original. Plain text returns a string. DOCX returns body text and available headings, tables and picture positions. XLSX returns sheets and cells. CSV returns records with source line numbers. Split files that exceed the existing read limits.
 
+### 逐镜预览 / Preview individual shots
+
+在 Agent Shell 中用下列命令预览。独立终端在 `canvas` 前加 `--project PROJECT_UUID`。用项目素材 ID 替换示例中的 UUID，`locator` 填原文段落、表格坐标或行号。出处由制作者提供，命令只核对素材归属。
+
+Run the commands below in Agent Shell. In a standalone terminal add `--project PROJECT_UUID` before `canvas`. Replace UUID with a project asset ID. Supply a passage, cell or line range as the locator. The command checks asset membership. Check the cited passages yourself.
+
+```json
+{"title":"留灯","overview":"夜景","scenes":[{"title":"修表铺","shots":[{"number":"07","durationMs":8000,"text":"老林捋平红线","sources":[{"assetId":"UUID","locator":"分镜!A12"}]}]}]}
+```
+
+```bash
+opendirector canvas storyboard-preview --file plan.json
+opendirector canvas storyboard-preview --file plan.json --shot 1
+```
+
+方案使用 UTF-8 JSON，最多 512 KiB，可用 `--file -` 从标准输入读取。时长按正整数毫秒填写。来源卡、概览卡、场次组和镜头合计最多 500 个节点。按全片顺序从 1 开始展开，示例第一镜的原镜号为 07。场次坐标相对画布，镜头坐标相对场次。方案或项目事件变化后重新预览。预览不修改项目，放入画布需另行确认。
+
+Supply up to 512 KiB of UTF-8 JSON or use `--file -` for stdin. Use positive integer milliseconds. The 500-node batch limit includes two sidebar cards, scenes and shots. Count from 1 across scenes, so the first shot above has label 07. Scene positions are on the canvas and shots are relative to their scene. Preview again after plan edits or project events. Preview leaves the project unchanged. Ask separately before placement.
+
 ### 画布坐标与分组 / Canvas coordinates and groups
 
 `canvas.show` 和 `canvas.createGeneration` 接受 `positionSpace: "canvas"`，`canvas.move` 可在每个 `items` 条目中指定它。服务端会减去所有祖先分组的偏移。传 `"parent"` 时使用组内坐标。新建分组子节点必须显式指定坐标空间。顶层节点的两种坐标相同。在 `creation batch` 中，使用画布坐标的子节点应排在其父组之后。例如父组在 `(1600, 620)`，子节点用 `"canvas"` 提交 `(1650, 700)`，保存的组内坐标为 `(50, 80)`。

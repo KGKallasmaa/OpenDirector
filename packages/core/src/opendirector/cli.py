@@ -1805,6 +1805,24 @@ def asset_read(ctx: typer.Context, id: Annotated[UUID, typer.Option(help="Regist
     emit(value, compact=True)
 
 
+@group("canvas").command("storyboard-preview", help="Preview grouped text shots without editing the project.",
+    epilog='JSON: {"title":"Film","overview":"Night","scenes":[{"title":"Shop","shots":[{"number":"01",'
+           '"durationMs":4000,"text":"Door opens","sources":[{"assetId":"UUID","locator":"P4"}]}]}]}')
+def storyboard_preview(ctx: typer.Context,
+                       file: Annotated[Path, typer.Option(help="UTF-8 JSON up to 512 KiB. Use - for stdin.")],
+                       shot: Annotated[int | None, typer.Option(help="One-based position across all scenes.")] = None):
+    from opendirector.domain.creation.project import ProjectSnapshot
+    from opendirector.domain.creation.storyboard import Storyboard, preview_storyboard, storyboard_error
+
+    client = ctx.obj
+    client.command = ctx.command_path
+    try:
+        plan = Storyboard.model_validate_json(_read_cli_text_source(file))
+    except ValueError as error:
+        raise storyboard_error('storyboard_input') from error
+    emit(preview_storyboard(ProjectSnapshot.model_validate(client.snapshot()), plan, shot))
+
+
 @group("asset").command("download", help="Download the original bytes of an exact project asset revision to a new file.")
 def asset_download(ctx: typer.Context,
                    id: Annotated[UUID, typer.Option(help="Registered project asset ID.")],

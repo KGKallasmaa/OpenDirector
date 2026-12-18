@@ -87,5 +87,7 @@ def test_screenplay_snapshot_keeps_shot_list_checks_and_preview_boundary(tmp_pat
     assert '3.5 Chinese characters or 2.5 English words per second' in rules
     assert 'Group only unresolved choices' in rules
     assert 'one clarification with sources' in rules
+    assert 'opendirector canvas storyboard-preview --file plan.json' in rules
+    assert 'counting from 1 across all scenes' in rules
     assert 'An answer revises the preview only' in rules
     assert 'separate confirmation of this version before placing text on the canvas' in rules

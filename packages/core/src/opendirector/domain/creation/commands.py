@@ -629,8 +629,11 @@ _OPERATIONS = tuple(create_model(name + 'Operation', __base__=Contract,
 Operation = Annotated[Union[_OPERATIONS], Field(discriminator='type')]
 
 
+MAX_BATCH_OPERATIONS = 500
+
+
 class BatchPayload(Contract):
-    operations: tuple[Operation, ...] = Field(min_length=1, max_length=500, description='Ordered operations committed as one atomic transaction.')
+    operations: tuple[Operation, ...] = Field(min_length=1, max_length=MAX_BATCH_OPERATIONS, description='Ordered operations committed as one atomic transaction.')
 
 
 BatchCommand = create_model('BatchCommand', __base__=CommandBase,
