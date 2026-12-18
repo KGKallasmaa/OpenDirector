@@ -1608,6 +1608,87 @@ def test_non_owner_cannot_recover_interrupted_segment(fake_default_agent, segmen
         assert read_decision(client, root, asked['decisions'][0]['requestId'])['status'] == 'status_unknown'
 
 
+@pytest.mark.parametrize('scenario', ['stop', 'read_only', 'busy'])
+def test_undispatched_continuation_retries_once(fake_default_agent, monkeypatch, scenario):
+    headers = session_headers()
+    entered = threading.Event()
+    dispatched = []
+
+    async def stream(self, run):
+        if scenario == 'stop' and not entered.is_set():
+            entered.set()
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=10)
+        await run.on_dispatched()
+        dispatched.append(run.turn_id)
+        self.business.decisions.save_plan(run.project_id, run.turn_id, UpdatePlanInput(summary='Inspect', steps=['Inspect']))
+        yield {'type': 'delta', 'text': 'Inspect'}
+
+    with TestClient(create_app(fake_default_agent), headers=headers) as client:
+        pid, root = open_project(client, 'Retry continuation')
+        asked = ask_turn(client, root, 'Plan')
+        answer = submit_answer(client, root, asked['decisions'][0], 'duration', 'options', selectedOptionIds=['8s'])
+        cid = UUID(answer['continuationId'])
+        path = root + f'/assistant/continuations/{cid}'
+        monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+        if scenario == 'stop':
+            with ThreadPoolExecutor() as pool:
+                request = pool.submit(client.post, path)
+                assert entered.wait(5)
+                assert client.post(root + f'/assistant/turns/{cid}/stop').status_code == 200
+                stopped = frames(request.result(timeout=5))[-1]['conversation']
+            task, decision = stopped['tasks'][0], stopped['decisions'][0]
+            assert task['stage'] == decision['status'] == 'answer_saved'
+            for record in (task, decision):
+                assert record.get('error') is None and record.get('errorCode') is None
+        else:
+            store = DecisionStore(CreationProjects(fake_default_agent))
+            store.claim_continuation(UUID(pid), headers['X-OpenDirector-Session'], cid)
+            public_state = DecisionStore.public_state
+
+            def read_only(self, *args, **kwargs):
+                if scenario == 'read_only':
+                    monkeypatch.setattr(DecisionStore, 'public_state', public_state)
+                return public_state(self, *args, **kwargs, read_only=True)
+
+            monkeypatch.setattr(DecisionStore, 'public_state', read_only)
+            if scenario == 'busy':
+                busy = client.post(path)
+                assert busy.status_code == 409 and busy.json()['code'] == 'storage_busy'
+                assert not dispatched
+                monkeypatch.setattr(DecisionStore, 'public_state', public_state)
+
+        for _ in range(2):
+            response = client.post(path)
+            assert response.status_code == 200
+            assert frames(response)[-1]['conversation']['decisions'][0]['status'] == 'completed'
+            assert dispatched == [cid]
+
+
+@pytest.mark.parametrize(('language', 'detail'), [
+    ('zh-CN', '计划执行已受理，请查询原执行片段。'),
+    ('en-US', 'Plan execution has already been accepted. Check the original execution segment.'),
+])
+def test_plan_claim_race_reports_accepted_execution(fake_default_agent, monkeypatch, language, detail):
+    headers, root, pid, task_id, _, cid, store = begin_answer_continuation(fake_default_agent, 'ask')
+    store.save_plan(pid, cid, UpdatePlanInput(summary='Inspect', steps=['Inspect']))
+    store.finalize_segment(pid, cid, reply_text='Inspect', segment_status='complete')
+    claim = DecisionStore.claim_plan_execution
+
+    def competing_claim(self, *args, **kwargs):
+        result = claim(self, *args, **kwargs)
+        if kwargs.get('inspect_only'):
+            assert claim(self, *args)['state'] == 'claimed'
+        return result
+
+    monkeypatch.setattr(DecisionStore, 'claim_plan_execution', competing_claim)
+    with TestClient(create_app(fake_default_agent), headers=headers) as client:
+        response = client.post(root + f'/assistant/tasks/{task_id}/confirm-plan',
+                               json={'planRevision': 1}, headers={'Accept-Language': language})
+        assert response.status_code == 409
+        assert response.json()['code'] == 'plan_execution_already_claimed'
+        assert response.json()['detail'] == detail
+
+
 def test_unknown_continuation_dispatch_is_never_resubmitted(fake_default_agent, monkeypatch):
     headers = session_headers()
     with TestClient(create_app(fake_default_agent), headers=headers) as client:

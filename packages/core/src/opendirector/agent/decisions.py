@@ -820,9 +820,12 @@ class DecisionStore:
 
             if segment_status in {'interrupted', 'stopped'} and not saved_continuation_plan:
                 if decision is not None and decision['status'] == 'resuming':
-                    decision['status'] = 'resume_failed' if before_model else 'status_unknown'
-                    decision['error'] = None
-                    decision['errorCode'] = 'continuation_resume_failed' if before_model else 'continuation_status_unknown'
+                    if before_model and segment_status == 'stopped':
+                        decision.update(status='answer_saved', error=None, errorCode=None)
+                    elif before_model:
+                        decision.update(status='resume_failed', error=None, errorCode='continuation_resume_failed')
+                    else:
+                        decision.update(status='status_unknown', error=None, errorCode='continuation_status_unknown')
                     task['stage'] = 'answer_saved' if before_model else 'status_unknown'
                     task.update(error=None, errorCode=decision['errorCode'] if segment_status == 'interrupted' else None)
                 elif task.get('executionContinuationId') == tid:

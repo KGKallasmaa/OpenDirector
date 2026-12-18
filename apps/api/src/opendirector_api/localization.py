@@ -379,6 +379,7 @@ ENGLISH_BY_CODE = {
     "plan_step_kind_mismatch": "Only inspection steps can record an inspection result.",
     "continuation_status_unknown": "Verify the status of the previous operation before running a revised plan.",
     "continuation_resume_failed": "The assistant could not start the continuation. Retry using the saved answer.",
+    "plan_execution_already_claimed": "Plan execution has already been accepted. Check the original execution segment.",
     "plan_execution_start_failed": "The assistant could not start plan execution. Retry by confirming the plan again.",
     "continuation_plan_missing": "The assistant did not save an updated plan. Retry using the saved answer.",
     "preview_expired": "The preview expired. Generate it again.",

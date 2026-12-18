@@ -1838,7 +1838,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                 await asyncio.to_thread(check)
             claimed = await asyncio.to_thread(claim_execution)
             if claimed['state'] != 'claimed':
-                raise ProjectError('计划执行已受理，请查询原执行片段。', 409, code='project_assistant_busy')
+                raise ProjectError('计划执行已受理，请查询原执行片段。', 409, code='plan_execution_already_claimed')
             current_segment_meta = {**current_segment_meta, 'task': claimed['task']}
         run_session = str(uuid4())
         seg = {
@@ -1893,14 +1893,14 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             launching[project_id, cid] = continuation_id
             try:
                 claimed = await asyncio.to_thread(decisions.claim_continuation, project_id, session, continuation_id)
+                if claimed['state'] == 'already_resuming':
+                    await asyncio.to_thread(decisions.public_state, project_id, cid)
+                    claimed = await asyncio.to_thread(decisions.claim_continuation, project_id, session, continuation_id)
                 if claimed['state'] == 'already_completed':
                     return _completed_sse(continuation_id, await _read_enriched_conversation(project_id), accept_language)
                 if claimed['state'] == 'already_resuming':
-                    await asyncio.to_thread(decisions.public_state, project_id, cid)
-                    current = await _read_enriched_conversation(project_id)
-                    dec = next((d for d in current.get('decisions', []) if d.get('continuationId') == str(continuation_id)), None)
-                    if dec and dec.get('status') == 'completed':
-                        return _completed_sse(continuation_id, current, accept_language)
+                    if claimed['task'].get('pendingModelTurnId') == str(continuation_id):
+                        raise ProjectError('项目存储正忙，请稍后重试。', 409, code='storage_busy')
                     raise ProjectError(
                         '上一次接续执行状态待核对，为避免重复付费调用，未自动重发。',
                         409,
