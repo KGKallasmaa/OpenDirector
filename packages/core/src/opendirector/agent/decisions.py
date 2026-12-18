@@ -425,11 +425,8 @@ class DecisionStore:
                         error=None,
                         errorCode=None,
                     )
-                    existing_refs = list(reusable.get('referencedAssetIds') or [])
-                    for aid in referenced_asset_ids:
-                        if str(aid) not in existing_refs:
-                            existing_refs.append(str(aid))
-                    reusable['referencedAssetIds'] = existing_refs
+                    if referenced_asset_ids:
+                        reusable['referencedAssetIds'] = list(dict.fromkeys(map(str, referenced_asset_ids)))
                     if tid not in reusable.setdefault('segmentTurnIds', []):
                         reusable['segmentTurnIds'].append(tid)
                     self._write_raw(directory, data)

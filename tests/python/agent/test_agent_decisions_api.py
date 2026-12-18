@@ -237,9 +237,7 @@ def test_task_segments_preserve_turn_references(configured_agent, monkeypatch, f
                 assert 'Latest user refinement request for this decision:\nRefine the same plan' in run.messages[-1]['content']
 
 
-@pytest.mark.parametrize(('initial_file', 'ask_again'), [(True, True), (False, False)])
-def test_text_refinements_keep_latest_task_reference_group(configured_agent, monkeypatch, initial_file, ask_again):
-    final_id = str(uuid4())
+def record_plan_references(monkeypatch, question_turn_id=None):
     reads = []
 
     async def stream(runtimes, run):
@@ -254,7 +252,7 @@ def test_text_refinements_keep_latest_task_reference_group(configured_agent, mon
                 })
                 assert history.error is None, history.error
                 assert history.value['turnReferences'] == [ref.observation() for ref in run.earlier_references]
-            if ask_again and str(run.turn_id) == final_id:
+            if str(run.turn_id) == question_turn_id:
                 yield await ask_event(gateway, 'ask-duration')
             elif run.task_stage in ('planning', 'resuming'):
                 saved = await gateway.call('plan', 'update_plan', {
@@ -273,6 +271,13 @@ def test_text_refinements_keep_latest_task_reference_group(configured_agent, mon
             await gateway.close()
 
     monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    return reads
+
+
+@pytest.mark.parametrize(('initial_file', 'ask_again'), [(True, True), (False, False)])
+def test_text_refinements_keep_latest_task_reference_group(configured_agent, monkeypatch, initial_file, ask_again):
+    final_id = str(uuid4())
+    reads = record_plan_references(monkeypatch, final_id if ask_again else None)
     with TestClient(create_app(configured_agent), headers=session_headers()) as client:
         pid, root = open_project(client, 'Text refinements')
         assets = []
@@ -299,6 +304,7 @@ def test_text_refinements_keep_latest_task_reference_group(configured_agent, mon
         conv = ask_turn(client, root, final_text, turn_id=final_id)
         if ask_again:
             decision = next(item for item in conv['decisions'] if item['turnId'] == final_id)
+            assert [v['id'] for v in decision['relatedVersions'] if v['objectType'] == 'asset'] == assets[1:3]
             answer = submit_answer(client, root, decision, 'duration', 'options', selectedOptionIds=['8s'])
             continued = frames(client.post(root + f"/assistant/continuations/{answer['continuationId']}"))[-1]
             assert continued['error'] is None
@@ -672,12 +678,12 @@ def test_ask_refinement_preserves_plan_only(configured_agent, monkeypatch):
         assert stages == ['planning', 'planning']
 
 
-def write_script(client, pid, root):
+def write_script(client, pid, root, name='script'):
     written = client.post(root + '/commands', json={
         'type': 'asset.writeText',
         'projectId': pid,
         'commandId': str(uuid4()),
-        'payload': {'name': 'script.md', 'text': 'v1'},
+        'payload': {'name': f'{name}.md', 'text': 'v1'},
     }).json()
     return written['changed'][0]['id']
 
@@ -694,6 +700,40 @@ def delete_script(client, pid, root, asset_id):
         'expectedVersions': [{'objectType': 'asset', 'id': asset_id, 'revision': asset_obj['revision']}],
         'expectedPreview': preview['fingerprint'],
     }).status_code == 200
+
+
+@pytest.mark.parametrize('action', ['confirm-plan', 'adjust-plan'])
+@pytest.mark.parametrize('removed', [None, 'original', 'current', 'unused'])
+def test_plan_actions_use_latest_selection(configured_agent, monkeypatch, action, removed):
+    reads = record_plan_references(monkeypatch)
+    with TestClient(create_app(configured_agent), headers=session_headers()) as client:
+        pid, root = open_project(client, 'Replace plan input')
+        assets = {name: write_script(client, pid, root, name) for name in ('original', 'current', 'unused')}
+        first, = ask_turn(client, root, 'Inspect A', assets=[assets['original']])['tasks']
+        ask_turn(client, root, 'Use only B instead', assets=[assets['current']])
+        task, = ask_turn(client, root, 'Keep the selection and shorten the plan')['tasks']
+        assert task['taskId'] == first['taskId'] and task['planRevision'] == 3
+        if removed:
+            delete_script(client, pid, root, assets[removed])
+        path = root + f"/assistant/tasks/{task['taskId']}/"
+        result = client.post(path + action, json={'planRevision': 3})
+        if removed == 'current':
+            assert result.status_code == 409 and result.json()['code'] == 'plan_revision_stale'
+            assert len(reads) == 3
+            return
+        assert result.status_code == 200, result.text
+        if action == 'adjust-plan':
+            assert result.json()['task']['planRevision'] == 4
+            result = client.post(path + 'confirm-plan', json={'planRevision': 4})
+        completed = frames(result)[-1]
+        assert completed['error'] is None
+        assert completed['conversation']['tasks'][0]['stage'] == 'completed'
+        run, references = reads[-1]
+        assert run.task_stage == 'executing'
+        assert [str(ref.asset.assetId) for ref in run.turn_references] == [assets['current']]
+        assert references == [ref.observation() for ref in run.turn_references]
+        if removed is None:
+            assert run.earlier_references == reads[0][0].turn_references
 
 
 @pytest.mark.parametrize('read_first', [False, True])
