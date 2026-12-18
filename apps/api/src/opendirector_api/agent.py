@@ -1965,8 +1965,6 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                 launching[project_id, cid] = exec_cid
                 chain = running(project_id, cid)
                 is_live = chain is not None and chain.task is not None and not chain.task.done()
-                if claimed['state'] == 'already_completed':
-                    return _completed_sse(exec_cid, await _read_enriched_conversation(project_id), accept_language)
                 if claimed['state'] == 'already_executing':
                     if is_live and chain.turn == exec_cid:
                         return StreamingResponse(chain.events.follow(language=accept_language), media_type='text/event-stream')
@@ -1974,6 +1972,14 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                     reconciled_task = await asyncio.to_thread(decisions.get_task, project_id, task_id)
                     if reconciled_task and reconciled_task.get('stage') in {'completed', 'waiting_jobs', 'execution_failed'}:
                         return _completed_sse(exec_cid, await _read_enriched_conversation(project_id), accept_language)
+                    claimed = await asyncio.to_thread(
+                        decisions.claim_plan_execution, project_id, session, task_id, value, inspect_only=True
+                    )
+                if claimed['state'] == 'already_completed':
+                    return _completed_sse(exec_cid, await _read_enriched_conversation(project_id), accept_language)
+                if claimed['state'] == 'already_executing':
+                    if claimed['task'].get('pendingModelTurnId') == str(exec_cid):
+                        raise ProjectError('项目存储正忙，请稍后重试。', 409, code='storage_busy')
                     raise ProjectError(
                         '当前任务执行状态待核对，请先核对已生成产物或回执。',
                         409,

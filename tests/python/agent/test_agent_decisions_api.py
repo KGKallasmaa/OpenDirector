@@ -1664,6 +1664,60 @@ def test_undispatched_continuation_retries_once(fake_default_agent, monkeypatch,
             assert dispatched == [cid]
 
 
+@pytest.mark.parametrize('scenario', ['transient', 'busy', 'dispatched'])
+def test_confirm_plan_after_read_only_recovery(fake_default_agent, monkeypatch, scenario):
+    headers, root, pid, task_id, _, cid, store = begin_answer_continuation(fake_default_agent, 'ask')
+    store.save_plan(pid, cid, UpdatePlanInput(summary='Inspect', steps=[{'content': 'Inspect', 'kind': 'inspection'}]))
+    store.finalize_segment(pid, cid, reply_text='Inspect', segment_status='complete')
+    claim = store.claim_plan_execution(pid, headers['X-OpenDirector-Session'], task_id, agent.PlanConfirmInput(planRevision=1))
+    execution_id = UUID(claim['continuationId'])
+    if scenario == 'dispatched':
+        store.mark_model_dispatched(pid, task_id, execution_id)
+    public_state = DecisionStore.public_state
+    dispatched = []
+
+    def read_only(self, *args, **kwargs):
+        if scenario != 'busy':
+            monkeypatch.setattr(DecisionStore, 'public_state', public_state)
+        kwargs['read_only'] = True
+        return public_state(self, *args, **kwargs)
+
+    async def stream(self, run):
+        dispatched.append(run.turn_id)
+        await run.on_dispatched()
+        gateway = ToolGateway(self.business, run)
+        try:
+            step = run.current_plan['steps'][0]
+            result = await gateway.call(f"cli:{step['operationId']}", 'complete_step', {
+                'stepId': step['id'], 'summary': 'Inspected',
+            })
+            assert result.error is None
+            yield {'type': 'delta', 'text': 'Done'}
+        finally:
+            await gateway.close()
+
+    monkeypatch.setattr(DecisionStore, 'public_state', read_only)
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    path = root + f'/assistant/tasks/{task_id}/confirm-plan'
+    with TestClient(create_app(fake_default_agent), headers=headers) as client:
+        if scenario == 'busy':
+            busy = client.post(path, json={'planRevision': 1})
+            assert busy.status_code == 409 and busy.json()['code'] == 'storage_busy'
+            assert not dispatched
+            assert store.get_task(pid, task_id)['pendingModelTurnId'] == str(execution_id)
+            monkeypatch.setattr(DecisionStore, 'public_state', public_state)
+
+        for _ in range(2):
+            response = client.post(path, json={'planRevision': 1})
+            if scenario == 'dispatched':
+                assert response.status_code == 409 and response.json()['code'] == 'continuation_status_unknown'
+                assert not dispatched
+            else:
+                assert response.status_code == 200, response.text
+                assert frames(response)[-1]['conversation']['tasks'][0]['stage'] == 'completed'
+                assert dispatched == [execution_id]
+
+
 @pytest.mark.parametrize(('language', 'detail'), [
     ('zh-CN', '计划执行已受理，请查询原执行片段。'),
     ('en-US', 'Plan execution has already been accepted. Check the original execution segment.'),
