@@ -450,6 +450,89 @@ def test_self_hosted_recovery_uses_accepted_proxy_marker(context, explicit, conf
     asyncio.run(run())
 
 
+@pytest.mark.parametrize('accepted_type, current_type, explicit, origin_proxy', [
+    ('self_hosted', 'api', False, False),
+    ('self_hosted', 'api', True, True),
+    ('api', 'self_hosted', False, True),
+])
+def test_recovery_keeps_accepted_connection_type_for_routing(context, accepted_type, current_type, explicit, origin_proxy):
+    store, session, project, configs = context
+    url = 'http://192.168.1.20:9000/v1'
+    if accepted_type == 'self_hosted' and not explicit:
+        config_id, provider_id = str(uuid4()), str(uuid4())
+        configs.path.parent.mkdir(parents=True, exist_ok=True)
+        configs.path.write_text(json.dumps({
+            'version': 1,
+            'services': {provider_id: {'url': url, 'apiKey': 'original-key',
+                                       'connectionType': 'self_hosted', 'authMode': 'none'}},
+            'models': [{'id': config_id, 'kind': 'image', 'providerId': provider_id,
+                        'modelId': 'custom-image', 'protocol': 'openai', 'proxyMode': 'system'}],
+        }))
+        config = configs.resolve(config_id, 'image')
+    else:
+        saved = configs.save('image', url, 'custom-image', 'original-key',
+                             connection_type=accepted_type, protocol='openai', proxy_mode='system')
+        config = configs.resolve(saved['id'], 'image')
+    assert config['connectionType'] == accepted_type
+    assert config['proxyModeExplicit'] is explicit
+
+    class RecoveryProbe:
+        def __init__(self):
+            self.calls = []
+
+        def validate(self, kind, config):
+            pass
+
+        async def generate_all(self, config, task, submitted, *, result_ready=None, recovery_cache=None):
+            self.calls.append(('generate', dict(config)))
+            await result_ready('png', 'https://cdn.test/result.png')
+            raise transport_failure('download')
+
+        async def resume_result(self, config, suffix, url):
+            self.calls.append(('resume', dict(config)))
+            return suffix, png()
+
+        async def resume_artifacts(self, config, task, records, *, primary=None):
+            return ()
+
+    async def run():
+        first_probe = RecoveryProbe()
+        first = CreationGeneration(store, configs, first_probe)
+        try:
+            first._launch(*prepared(first, project, session, config))
+            await settled(first)
+            job = store.snapshot(project['id']).jobs[0]
+            assert job.recovery == 'download'
+            assert job.inputSnapshot.model.connectionType == accepted_type
+            assert job.inputSnapshot.model.proxyModeExplicit is explicit
+        finally:
+            await first.close()
+        if current_type == 'api':
+            configs.save('image', url, 'custom-image', 'changed-key', config['id'],
+                         connection_type='api', protocol='openai', proxy_mode='system')
+        else:
+            configs.save('image', url, 'custom-image', 'changed-key', config['id'],
+                         connection_type='self_hosted', protocol='openai', proxy_mode='direct')
+        probe = RecoveryProbe()
+        restarted = CreationGeneration(store, configs, probe)
+        try:
+            await restarted.start()
+            await settled(restarted)
+            snapshot = store.snapshot(project['id'])
+            assert snapshot.jobs[0].status == 'succeeded', snapshot.jobs[0].errorDetails
+            recovered = next(value for kind, value in probe.calls if kind == 'resume')
+            assert recovered['connectionType'] == accepted_type
+            assert recovered['proxyMode'] == 'system'
+            assert recovered['proxyModeExplicit'] is explicit
+            assert trust_environment(url, config=recovered) is origin_proxy
+            assert trust_environment('https://cdn.test/result.png', config=recovered) is True
+            assert trust_environment('http://127.0.0.1:9000/v1', config=recovered) is False
+        finally:
+            await restarted.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize('failure', ['before_publish', 'after_publish', 'receipt'])
 def test_saved_results_recover_locally_without_duplicate_assets_or_adoption(context, monkeypatch, failure):
     store, session, project, configs = context

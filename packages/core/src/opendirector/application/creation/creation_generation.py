@@ -1385,7 +1385,8 @@ class CreationGeneration(GenerationRuntime):
                     return job
         if config is not None:
             model = job.inputSnapshot.model
-            config = {**config, 'proxyMode': model.proxyMode,
+            config = {**config, 'connectionType': model.connectionType,
+                      'proxyMode': model.proxyMode,
                       'proxyModeExplicit': model.proxyModeExplicit}
         launch_mode = mode
         if mode == 'submit':
