@@ -187,10 +187,10 @@ class DecisionStore:
     @contextmanager
     def _open_store(
         self, project_id: UUID, *, session: str | None = None,
-        include_snapshot: bool = False,
+        include_snapshot: bool = False, wait_for_publication: bool = False,
     ):
         pub_lock = self.projects._publication_lock(project_id)
-        timeout = 0 if self.projects._journal(project_id).exists() else pub_lock.timeout
+        timeout = 0 if not wait_for_publication and self.projects._journal(project_id).exists() else pub_lock.timeout
         with pub_lock.acquire(timeout=timeout), self.projects._conv_lock(project_id):
             self.projects._recover_project(project_id)
             directory, manifest = self.projects._find(None, project_id)
@@ -314,14 +314,15 @@ class DecisionStore:
             command_id, call_id, turn_id, kind, receipt, input_fingerprint=input_fingerprint, retryable=True,
         )
 
-    def _require_current_conversation(self, directory: Path, task: dict, project_id: UUID, turn_id=None) -> None:
+    def _require_current_conversation(self, directory: Path, task: dict, project_id: UUID, turn_id=None) -> ConversationIndex:
         index = ConversationIndex(directory, project_id)
         cid = task['conversationId']
-        if cid != index.active:
-            if (turn_id and cid in index.data['items'] and self.is_running_turn
-                    and self.is_running_turn(project_id, UUID(cid), turn_id)):
-                return
+        if cid != index.active and not (
+            turn_id and cid in index.data['items'] and self.is_running_turn
+            and self.is_running_turn(project_id, UUID(cid), turn_id)
+        ):
             raise ProjectError('请切回任务所属对话后再继续。', 409, code='task_conversation_changed')
+        return index
 
     @staticmethod
     def _require_current_turn(data: dict, task: dict, turn_id: UUID) -> None:
@@ -368,10 +369,11 @@ class DecisionStore:
         initial_stage: TaskStage = 'planning' if (mode == 'ask' or plan_only) else 'running'
         with self._open_store(project_id) as (_, directory, _, data):
             tid, cid = str(turn_id), str(conversation_id)
-            self._require_current_conversation(directory, {'conversationId': cid}, project_id)
+            index = self._require_current_conversation(directory, {'conversationId': cid}, project_id, turn_id)
             existing = self._find_task(data, turn_id)
             if existing is not None:
-                self._require_current_conversation(directory, existing, project_id)
+                if existing['conversationId'] != cid:
+                    raise ProjectError('请切回任务所属对话后再继续。', 409, code='task_conversation_changed')
                 return existing
             if continue_existing and mode == 'ask':
                 candidate = next(
@@ -388,21 +390,23 @@ class DecisionStore:
                             if old_dec.get('status') == 'waiting_input':
                                 old_dec['status'] = 'invalidated'
                         candidate['activeDecisionId'] = None
-                        if candidate.get('plan') is not None:
-                            reusable = candidate
-                        else:
-                            candidate['stage'] = 'interrupted'
-                            reusable = None
-                    elif (
+                        candidate['stage'] = 'interrupted'
+                    if (
                         candidate.get('plan') is not None
-                        and stage in {'planning', 'waiting_confirmation', 'execution_failed', 'interrupted'}
+                        and candidate['stage'] in {'planning', 'waiting_confirmation', 'execution_failed', 'interrupted'}
+                        and candidate['latestTurnId'] not in index.superseded_turns(cid)
                     ):
                         reusable = candidate
+                        if refs := candidate.get('referencedAssetIds'):
+                            _, manifest = self.projects._find(None, project_id)
+                            snapshot = self.projects._current(None, project_id, directory, manifest).snapshot
+                            if not set(refs).issubset(str(asset.id) for asset in snapshot.assets):
+                                reusable = None
                 if reusable is not None:
                     reusable.update(
                         mode=mode,
                         runtime=runtime,
-                        planOnly=plan_only,
+                        planOnly=plan_only or bool(reusable.get('planOnly')),
                         stage='planning',
                         latestTurnId=tid,
                         confirmedPlanRevision=None,
@@ -472,7 +476,7 @@ class DecisionStore:
             task = self._find_task(data, turn_id) or self._lazy_auto_task(directory, data, project_id, turn_id)
             if task is None:
                 raise ProjectError('找不到当前对话任务上下文。', 404, code='missing_object')
-            self._require_current_conversation(directory, task, project_id, turn_id)
+            index = self._require_current_conversation(directory, task, project_id, turn_id)
 
             existing = data['decisions'].get(request_id)
             if existing is not None:
@@ -481,7 +485,10 @@ class DecisionStore:
                 if (
                     existing['status'] in _PENDING_DECISION_STATUSES
                     and task.get('activeDecisionId') == request_id
-                    and not related_versions_valid(snapshot.model_dump(mode='json'), task, existing)
+                    and not self._decision_is_current(
+                        snapshot.model_dump(mode='json'), task, existing,
+                        index.superseded_turns(task['conversationId']),
+                    )
                 ):
                     self._invalidate_decision(existing, task)
                     self._write_raw(directory, data)
@@ -744,7 +751,7 @@ class DecisionStore:
         before_model: bool = False,
     ) -> dict | None:
         """Update task and decision state when a turn or continuation segment ends."""
-        with self._open_store(project_id) as (_, directory, _, data):
+        with self._open_store(project_id, wait_for_publication=True) as (_, directory, _, data):
             task = self._find_task(data, turn_id)
             if task is None:
                 return None
@@ -814,15 +821,16 @@ class DecisionStore:
             if segment_status in {'interrupted', 'stopped'} and not saved_continuation_plan:
                 if decision is not None and decision['status'] == 'resuming':
                     decision['status'] = 'resume_failed' if before_model else 'status_unknown'
-                    decision['error'] = error
+                    decision['error'] = None
                     decision['errorCode'] = 'continuation_resume_failed' if before_model else 'continuation_status_unknown'
                     task['stage'] = 'answer_saved' if before_model else 'status_unknown'
-                    task['error'] = decision['error']
+                    task.update(error=None, errorCode=decision['errorCode'] if segment_status == 'interrupted' else None)
                 elif task.get('executionContinuationId') == tid:
                     task['stage'] = 'waiting_confirmation' if before_model else 'status_unknown'
                     if before_model:
                         task['confirmedPlanRevision'] = None
-                    task['error'] = error
+                    code = 'plan_execution_start_failed' if before_model else 'continuation_status_unknown'
+                    task.update(error=None, errorCode=code if segment_status == 'interrupted' else None)
                 else:
                     task['stage'] = 'interrupted'
                     task['error'] = error
@@ -867,10 +875,11 @@ class DecisionStore:
             return task
 
     @staticmethod
-    def _decision_is_current(snapshot: dict, task: dict | None, decision: dict) -> bool:
+    def _decision_is_current(snapshot: dict, task: dict | None, decision: dict, superseded: set[str]) -> bool:
         return (
             task is not None
             and task.get('activeDecisionId') == decision['requestId']
+            and decision['turnId'] not in superseded
             and related_versions_valid(snapshot, task, decision)
         )
 
@@ -878,6 +887,9 @@ class DecisionStore:
     def _invalidate_decision(decision: dict, task: dict | None) -> bool:
         changed = decision['status'] != 'invalidated'
         decision['status'] = 'invalidated'
+        if decision.get('errorCode') in {'continuation_resume_failed', 'continuation_plan_missing'}:
+            decision.update(error=None, errorCode=None)
+            changed = True
         if task is None:
             return changed
 
@@ -893,6 +905,8 @@ class DecisionStore:
         waiting_to_continue = task['stage'] == 'answer_saved' and not task.get('pendingContinuationId')
         if not task.get('activeDecisionId') and (waiting_for_answer or waiting_to_continue):
             task['stage'] = 'interrupted'
+            if task.get('errorCode') == 'continuation_resume_failed':
+                task.update(error=None, errorCode=None)
             changed = True
         return changed
 
@@ -912,13 +926,16 @@ class DecisionStore:
             if task is None:
                 raise ProjectError('所属对话任务不存在。', 404, code='missing_object')
 
-            self._require_current_conversation(directory, task, project_id)
+            index = self._require_current_conversation(directory, task, project_id)
             normalized, fingerprint = normalize_answers(decision['questions'], submission.answers)
 
             status = decision['status']
             if status == 'invalidated' or (
                 status in _PENDING_DECISION_STATUSES
-                and not self._decision_is_current(snapshot.model_dump(mode='json'), task, decision)
+                and not self._decision_is_current(
+                    snapshot.model_dump(mode='json'), task, decision,
+                    index.superseded_turns(task['conversationId']),
+                )
             ):
                 if self._invalidate_decision(decision, task):
                     self._write_raw(directory, data, publish_guard=lease_write)
@@ -975,14 +992,17 @@ class DecisionStore:
             if task is None:
                 raise ProjectError('所属对话任务不存在。', 404, code='missing_object')
 
-            self._require_current_conversation(directory, task, project_id)
+            index = self._require_current_conversation(directory, task, project_id)
             if decision['status'] == 'completed':
                 return {'state': 'already_completed', 'decision': decision, 'task': task}
             if decision['status'] == 'status_unknown':
                 raise ProjectError('上一次接续执行状态待核对，为避免重复付费调用，未自动重发。', 409, code='continuation_status_unknown')
             if decision['status'] == 'resuming':
                 return {'state': 'already_resuming', 'decision': decision, 'task': task}
-            if decision['status'] == 'invalidated' or not self._decision_is_current(snapshot.model_dump(mode='json'), task, decision):
+            if decision['status'] == 'invalidated' or not self._decision_is_current(
+                snapshot.model_dump(mode='json'), task, decision,
+                index.superseded_turns(task['conversationId']),
+            ):
                 if self._invalidate_decision(decision, task):
                     self._write_raw(directory, data, publish_guard=lease_write)
                 raise ProjectError('相关素材或计划版本已变更，旧问题已失效，不会覆盖新内容。', 409, code='decision_version_invalidated')
@@ -990,7 +1010,7 @@ class DecisionStore:
                 raise ProjectError('当前问题尚未保存答案，无法接续。', 409, code='decision_not_answered')
 
             decision.update(status='resuming', error=None, errorCode=None)
-            task['stage'] = 'resuming'
+            task.update(stage='resuming', error=None, errorCode=None)
             task['pendingModelTurnId'] = cid
             if cid not in task['segmentTurnIds']:
                 task['segmentTurnIds'].append(cid)
@@ -1047,7 +1067,7 @@ class DecisionStore:
                 step.setdefault('operationId', str(step_operation_id(task, step)))
             task['confirmedPlanRevision'] = payload.planRevision
             task['executionContinuationId'] = exec_cid
-            task['stage'] = 'executing'
+            task.update(stage='executing', error=None, errorCode=None)
             task['pendingModelTurnId'] = exec_cid
             if exec_cid not in task['segmentTurnIds']:
                 task['segmentTurnIds'].append(exec_cid)
@@ -1074,7 +1094,7 @@ class DecisionStore:
             task = data['tasks'].get(tid)
             if task is None:
                 raise ProjectError('对话任务不存在。', 404, code='missing_object')
-            self._require_current_conversation(directory, task, project_id)
+            index = self._require_current_conversation(directory, task, project_id)
             if payload.planRevision != task['planRevision']:
                 raise ProjectError('计划版本已变更，请按最新版本调整。', 409, code='plan_revision_stale')
             stage = task['stage']
@@ -1114,7 +1134,10 @@ class DecisionStore:
                     raise ProjectError('当前计划不能调整。', 409, code='plan_confirmation_required')
                 if (
                     decision['planRevision'] != task['planRevision']
-                    or not self._decision_is_current(snapshot.model_dump(mode='json'), task, decision)
+                    or not self._decision_is_current(
+                        snapshot.model_dump(mode='json'), task, decision,
+                        index.superseded_turns(task['conversationId']),
+                    )
                 ):
                     raise ProjectError('该问题已失效。请查看当前任务状态后再继续。', 409, code='decision_version_invalidated')
                 adjusted_turn = decision['continuationId']
@@ -1138,7 +1161,7 @@ class DecisionStore:
                 if task.get('pendingModelTurnId') == adjusted_turn:
                     task.pop('pendingModelTurnId')
             adjusted['modelAuthored'] = False
-            task['stage'] = 'running' if running_auto else 'waiting_confirmation'
+            task.update(stage='running' if running_auto else 'waiting_confirmation', error=None, errorCode=None)
             task.pop('pendingModelTurnId', None)
             self._write_raw(directory, data, publish_guard=lease_write)
             return task
@@ -1652,6 +1675,8 @@ class DecisionStore:
             if (decision is not None and decision['requestId'] == task.get('activeDecisionId')
                     and self._has_continuation_plan(task, decision)):
                 self._complete_continuation(task, decision)
+                if task['stage'] == 'resuming':
+                    task['stage'] = 'waiting_confirmation'
                 changed = True
             elif task['stage'] == 'resuming':
                 can_retry = decision is not None and decision.get('continuationId') == pending_model
@@ -1677,10 +1702,15 @@ class DecisionStore:
                     step['status'] for step in (task.get('plan') or {}).get('steps', [])
                 ]
                 task['stage'] = next_stage
+                if next_stage != 'status_unknown' and task.get('errorCode') == 'continuation_status_unknown':
+                    task.update(error=None, errorCode=None)
 
         return changed
 
-    def public_state(self, project_id: UUID, conversation_id: UUID | str, active_turn_id: UUID | None = None) -> dict:
+    def public_state(
+        self, project_id: UUID, conversation_id: UUID | str, active_turn_id: UUID | None = None,
+        *, read_only: bool = False,
+    ) -> dict:
         """Read published decision state and reconcile interrupted execution when writable."""
         cid = str(conversation_id)
 
@@ -1696,27 +1726,36 @@ class DecisionStore:
                 if (active_id is None or active_id not in (task['taskId'], *task.get('segmentTurnIds', [])))
                 and (
                     task.get('pendingWrites') or task.get('pendingReads') or task.get('pendingModelTurnId')
-                    or (task['stage'] == 'resuming' and task.get('pendingContinuationId'))
+                    or (task['stage'] in {'resuming', 'waiting_confirmation'} and task.get('pendingContinuationId'))
                     or (task['stage'] in {'executing', 'status_unknown', 'waiting_jobs'} and task.get('executionContinuationId'))
                 )
             ]
             snapshot = None
             changed = self._refresh_auto_steps(project_id, directory, tasks, manifest)
+            if reconcile and recovery_tasks:
+                if self._reconcile_tasks(project_id, directory, manifest, recovery_tasks, decisions):
+                    changed = True
+                    self._refresh_auto_steps(project_id, directory, recovery_tasks, manifest)
+            resuming = {
+                (d['taskId'], d['continuationId']): d for d in decisions
+                if d['status'] == 'resuming' and d.get('continuationId') != active_id
+            }
             for decision in decisions:
                 task = data['tasks'].get(decision['taskId'])
                 if decision['status'] in _PENDING_DECISION_STATUSES:
                     if snapshot is None:
                         snapshot = self.projects._current(None, project_id, directory, manifest).snapshot.model_dump(mode='json')
-                    if self._decision_is_current(snapshot, task, decision):
+                        superseded = ConversationIndex(directory, project_id).superseded_turns(cid)
+                    if self._decision_is_current(snapshot, task, decision, superseded):
+                        parent = resuming.get((decision['taskId'], decision['turnId']))
+                        if parent is not None:
+                            self._complete_continuation(task, parent)
+                            changed = True
                         continue
                 elif decision['status'] != 'invalidated':
                     continue
                 if self._invalidate_decision(decision, task):
                     changed = True
-            if reconcile and recovery_tasks:
-                if self._reconcile_tasks(project_id, directory, manifest, recovery_tasks, decisions):
-                    changed = True
-                    self._refresh_auto_steps(project_id, directory, recovery_tasks, manifest)
             return data, changed or (not reconcile and bool(recovery_tasks)), {
                 'tasks': tasks,
                 'decisions': decisions,
@@ -1726,7 +1765,7 @@ class DecisionStore:
         with self.projects._conv_lock(project_id):
             directory, manifest = self.projects._find(None, project_id)
             _, changed, state = evaluate(directory, manifest)
-        if changed:
+        if changed and not read_only:
             try:
                 with self.projects._publication_lock(project_id).acquire(timeout=0), self.projects._conv_lock(project_id):
                     self.projects._recover_project(project_id)
