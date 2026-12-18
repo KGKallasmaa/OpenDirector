@@ -1090,7 +1090,7 @@ def test_invalidated_answer_clears_resume_failure(fake_default_agent, monkeypatc
                 assert state[key][0]['errorCode'] is None and state[key][0]['error'] is None
 
 
-def begin_answer_continuation(fake_default_agent, mode, *, interrupt_first=False):
+def begin_answer_continuation(fake_default_agent, mode, *, interrupt_first=False, dispatched=True):
     headers = session_headers()
     with TestClient(create_app(fake_default_agent), headers=headers) as client:
         pid, root = open_project(client, 'Saved before restart')
@@ -1114,12 +1114,29 @@ def begin_answer_continuation(fake_default_agent, mode, *, interrupt_first=False
         saved = submit_answer(client, root, asked['decisions'][0], 'duration', 'custom', customText='12 seconds')
     cid = UUID(saved['continuationId'])
     store.claim_continuation(project_id, headers['X-OpenDirector-Session'], cid)
-    store.mark_model_dispatched(project_id, task_id, cid)
+    if dispatched:
+        store.mark_model_dispatched(project_id, task_id, cid)
     agent.Conversations(projects).update(
         project_id, headers['X-OpenDirector-Session'], conversation_id=UUID(asked['conversationId']),
         begin_segment={'turnId': str(cid), 'taskId': str(task_id), 'segmentKind': 'continuation'},
     )
     return headers, root, project_id, task_id, asked, cid, store
+
+
+@pytest.mark.parametrize('saved_plan', [False, True])
+def test_replay_answer_after_restart(fake_default_agent, saved_plan):
+    headers, root, pid, _, asked, cid, store = begin_answer_continuation(
+        fake_default_agent, 'ask', dispatched=saved_plan,
+    )
+    if saved_plan:
+        store.save_plan(pid, cid, UpdatePlanInput(summary='Draft'))
+    with TestClient(create_app(LocalProjects(fake_default_agent.repository)), headers=headers) as client:
+        assert client.post(root + '/open').status_code == 200
+        current = client.get(root + '/assistant').json()
+        replay = submit_answer(client, root, asked['decisions'][0], 'duration', 'custom', customText='12 seconds')
+        assert replay['replayed'] and replay['continuationId'] == str(cid)
+        assert replay['status'] == current['decisions'][0]['status'] == ('completed' if saved_plan else 'answer_saved')
+        assert replay['task']['stage'] == current['tasks'][0]['stage']
 
 
 @pytest.mark.parametrize('answered, interrupt_first', [(False, False), (True, False), (False, True)])
@@ -2149,7 +2166,7 @@ def test_revision_after_segment_keeps_the_followup_plan(configured_agent, monkey
                 assert state['tasks'][0]['stage'] == 'completed'
 
 
-async def note_stream(runtimes, run):
+async def note_stream(runtimes, run, *, partial=False):
     if run.on_dispatched:
         await run.on_dispatched()
     gateway = ToolGateway(runtimes.business, run)
@@ -2162,11 +2179,121 @@ async def note_stream(runtimes, run):
             assert result.error is None
             yield {'type': 'delta', 'text': 'Done'}
         else:
-            result = await gateway.call('plan', 'update_plan', {'summary': 'Storyboard', 'steps': ['Write notes']})
+            steps = ['Write notes', 'Write ending'] if partial else ['Write notes']
+            result = await gateway.call('plan', 'update_plan', {'summary': 'Storyboard', 'steps': steps})
             assert result.error is None
             yield {'type': 'task', 'task': result.value['task']}
     finally:
         await gateway.close()
+
+
+@pytest.mark.parametrize('action', ['confirm-plan', 'adjust-plan'])
+@pytest.mark.parametrize('reason', ['deleted', 'messages', 'turns'])
+def test_stale_plan_rejects_mutations(configured_agent, monkeypatch, reason, action):
+    def timeout(*args, **kwargs):
+        raise Timeout('publication.lock')
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', note_stream)
+    with TestClient(create_app(configured_agent), headers=session_headers()) as client:
+        pid, root = open_project(client, 'Stale plan')
+        api = root + '/assistant'
+        if reason == 'deleted':
+            asset = write_script(client, pid, root)
+            task, = ask_turn(client, root, 'Plan', assets=[asset])['tasks']
+            delete_script(client, pid, root, asset)
+        else:
+            with monkeypatch.context() as patch:
+                patch.setattr(DecisionStore, 'finalize_segment', timeout)
+                response = client.post(api + '/turns', json={'id': str(uuid4()), 'mode': 'ask', 'text': 'Plan'})
+                assert frames(response)[-1]['error']
+            current = client.get(api).json()
+            task, = current['tasks']
+            revised = client.post(api + '/' + reason, json={
+                'id': str(uuid4()), 'mode': 'ask', 'text': 'Replace', 'revisionOf': task['taskId'],
+                'expectedRevision': current['revision'],
+            })
+            assert frames(revised)[-1]['error'] is None
+        result = client.post(api + f"/tasks/{task['taskId']}/{action}", json={'planRevision': 1})
+        assert result.status_code == 409 and result.json()['code'] == 'plan_revision_stale'
+        assert not client.get(root).json()['assets']
+
+
+def test_completed_plan_replays_after_reference_deletion(configured_agent, monkeypatch):
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', note_stream)
+    with TestClient(create_app(configured_agent), headers=session_headers()) as client:
+        pid, root = open_project(client, 'Completed plan')
+        asset = write_script(client, pid, root)
+        task, = ask_turn(client, root, 'Plan', assets=[asset])['tasks']
+        confirm = root + f"/assistant/tasks/{task['taskId']}/confirm-plan"
+        first = frames(client.post(confirm, json={'planRevision': 1}))[-1]
+        assert first['error'] is None
+        delete_script(client, pid, root, asset)
+        replay, = frames(client.post(confirm, json={'planRevision': 1}))
+        assert replay['type'] == 'end' and replay['error'] is None
+        assert replay['conversation']['tasks'][0]['acceptedReceipts'] == first['conversation']['tasks'][0]['acceptedReceipts']
+        assert len(client.get(root).json()['assets']) == 1
+
+
+@pytest.mark.parametrize('dispatched', [False, True])
+def test_restart_before_plan_change(configured_agent, monkeypatch, dispatched):
+    headers = session_headers()
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', note_stream)
+    with TestClient(create_app(configured_agent), headers=headers) as client:
+        pid, root = open_project(client, 'Restart before plan change')
+        task_id = UUID(ask_turn(client, root, 'Plan')['tasks'][0]['taskId'])
+    store = DecisionStore(CreationProjects(configured_agent))
+    claim = store.claim_plan_execution(
+        UUID(pid), headers['X-OpenDirector-Session'], task_id, agent.PlanConfirmInput(planRevision=1),
+    )
+    if dispatched:
+        store.mark_model_dispatched(UUID(pid), task_id, UUID(claim['continuationId']))
+
+    async def revise(runtimes, run):
+        assert run.current_plan['revision'] == 1
+        saved = runtimes.business.decisions.save_plan(run.project_id, run.turn_id, UpdatePlanInput(summary='Revised'))
+        yield {'type': 'task', 'task': saved['task']}
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', revise)
+    with TestClient(create_app(LocalProjects(configured_agent.repository)), headers=headers) as client:
+        assert client.post(root + '/open').status_code == 200
+        path = root + f'/assistant/tasks/{task_id}'
+        if dispatched:
+            result = client.post(path + '/adjust-plan', json={'planRevision': 1})
+            assert result.status_code == 409 and result.json()['code'] == 'continuation_status_unknown'
+        else:
+            revised, = ask_turn(client, root, 'Revise')['tasks']
+            assert revised['taskId'] == str(task_id) and revised['planRevision'] == 2
+            result = client.post(path + '/confirm-plan', json={'planRevision': 1})
+            assert result.status_code == 409 and result.json()['code'] == 'plan_revision_stale'
+
+
+def test_adjust_after_live_write(configured_agent, monkeypatch):
+    written, release = threading.Event(), threading.Event()
+
+    async def stream(runtimes, run):
+        async for event in note_stream(runtimes, run):
+            if run.on_dispatched:
+                written.set()
+                assert await asyncio.to_thread(release.wait, 10)
+            yield event
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    with TestClient(create_app(configured_agent), headers=session_headers()) as client:
+        _, root = open_project(client, 'Adjust after write')
+        task, = ask_turn(client, root, 'Plan')['tasks']
+        path = root + f"/assistant/tasks/{task['taskId']}"
+        with ThreadPoolExecutor() as pool:
+            request = pool.submit(client.post, path + '/confirm-plan', json={'planRevision': 1})
+            try:
+                assert written.wait(5)
+                adjusted = client.post(path + '/adjust-plan', json={'planRevision': 1}).json()['task']
+            finally:
+                release.set()
+            assert frames(request.result(timeout=10))[-1]['error'] is None
+        for saved in (adjusted, client.get(root + '/assistant').json()['tasks'][0]):
+            assert saved['planRevision'] == 2 and len(saved['acceptedReceipts']) == 1
+            assert saved['plan']['steps'][0]['status'] == 'completed'
+        assert len(client.get(root).json()['assets']) == 1
 
 
 @pytest.fixture
@@ -2320,10 +2447,22 @@ def _exit_before_agent_receipt(repo, headers, confirm):
             client.post(confirm, json={'planRevision': 1})
 
 
-def test_reopen_after_process_exit_between_project_and_agent_receipts(configured_agent, monkeypatch):
+@pytest.mark.parametrize('partial', [False, True])
+def test_reopen_after_process_exit_between_project_and_agent_receipts(configured_agent, monkeypatch, partial):
     repo = configured_agent.repository
     headers = session_headers()
-    monkeypatch.setattr(agent.AgentRuntimes, 'stream', note_stream)
+    observed = []
+
+    async def stream(runtimes, run):
+        if run.on_dispatched:
+            await run.on_dispatched()
+            observed.append([step['status'] for step in run.current_plan['steps']])
+            yield {'type': 'delta', 'text': 'Inspect'}
+            return
+        async for event in note_stream(runtimes, run, partial=partial):
+            yield event
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
     with TestClient(create_app(configured_agent), headers=headers) as client:
         _, root = open_project(client, 'Interrupted after commit')
         asked = ask_turn(client, root, 'Plan')
@@ -2351,11 +2490,21 @@ def test_reopen_after_process_exit_between_project_and_agent_receipts(configured
             view = client.request(method, path).json()
             assert not view.get('activeTurnId') and view['messages'][-1]['status'] == 'interrupted'
             task, = view['tasks']
-            assert task['stage'] == task['plan']['steps'][0]['status'] == 'completed'
+            assert task['stage'] == ('status_unknown' if partial else 'completed')
+            assert task['plan']['steps'][0]['status'] == 'completed'
             assert not task['pendingWrites']
             entry, = task['acceptedReceipts']
             assert entry['commandId'] == pending['commandId'] and entry['receipt']['status'] == 'applied'
             assert decisions.read_bytes() == original
+        if partial:
+            adjusted = client.post(api + f'/tasks/{task_id}/adjust-plan', json={'planRevision': 1}).json()['task']
+            for saved in (adjusted, client.get(api).json()['tasks'][0]):
+                assert saved['planRevision'] == 2 and saved['acceptedReceipts'] == [entry]
+                assert [step['status'] for step in saved['plan']['steps']] == ['completed', 'pending']
+            assert frames(client.post(confirm, json={'planRevision': 2}))[-1]['error'] is None
+            assert observed == [['completed', 'pending']]
+            assert len(client.get(root).json()['assets']) == 1
+            return
         replay = frames(client.post(confirm, json={'planRevision': 1}))
         assert [event['type'] for event in replay] == ['end']
         assert json.loads(decisions.read_bytes())['tasks'][task_id]['acceptedReceipts'] == [entry]

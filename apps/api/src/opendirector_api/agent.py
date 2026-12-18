@@ -1105,7 +1105,9 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         x_opendirector_session: UUID = Header(),
     ):
         session = str(x_opendirector_session)
-        result = await asyncio.to_thread(decisions.submit_answer, project_id, session, request_id, value)
+        result = await asyncio.to_thread(
+            decisions.submit_answer, project_id, session, request_id, value, recover_if_idle=True,
+        )
         cid = UUID(result['task']['conversationId'])
         return {
             **result,
@@ -1123,7 +1125,9 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
     ):
         session = str(x_opendirector_session)
         async with runtimes.business.write_lock(project_id):
-            task = await asyncio.to_thread(decisions.adjust_plan, project_id, session, task_id, value)
+            task = await asyncio.to_thread(
+                decisions.adjust_plan, project_id, session, task_id, value, recover_if_idle=True,
+            )
         return {'task': task}
 
     @router.get('/runtimes')
@@ -1398,6 +1402,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                         referenced_asset_ids=[item['id'] for item in (message.get('assets') or [])],
                         plan_only=plan_only,
                         continue_existing=mode == 'ask' and not message.get('revisionOf'),
+                        owns_execution=True,
                     )
                     segment_claimed = True
                     effective_task_id = UUID(task_record['taskId'])

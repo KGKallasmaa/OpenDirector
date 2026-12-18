@@ -1568,7 +1568,7 @@ def test_revised_plan_keeps_unambiguous_step_receipt(
     for index, step in enumerate(reopened['plan']['steps']):
         if index == retained_index:
             assert step['content'] == 'Write storyboard'
-            assert step['status'] == step_status
+            assert step['status'] == 'completed'
             assert f"cli:{step['operationId']}" == reopened['acceptedReceipts'][0]['callId']
         else:
             assert step['status'] == 'pending'

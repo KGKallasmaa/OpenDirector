@@ -355,6 +355,17 @@ class DecisionStore:
         if current_turn != str(turn_id):
             raise ProjectError('此回合已无权更新任务，请查看当前任务状态。', 409, code='plan_revision_stale')
 
+    def _plan_inputs_current(self, project_id, directory, index, task, snapshot=None):
+        if task['latestTurnId'] in index.superseded_turns(task['conversationId']):
+            return False
+        refs = task.get('referencedAssetIds')
+        if not refs:
+            return True
+        if snapshot is None:
+            _, manifest = self.projects._find(None, project_id)
+            snapshot = self.projects._current(None, project_id, directory, manifest).snapshot
+        return set(refs).issubset(str(asset.id) for asset in snapshot.assets)
+
     def begin_task(
         self,
         project_id: UUID,
@@ -366,6 +377,7 @@ class DecisionStore:
         referenced_asset_ids: list[str],
         plan_only: bool = False,
         continue_existing: bool = False,
+        owns_execution: bool = False,
     ) -> dict:
         if mode == 'ask' and runtime not in ASK_SUPPORTED_RUNTIMES:
             raise ProjectError('当前 Agent 运行时暂不支持询问模式。', 409, code='ask_mode_runtime_unsupported')
@@ -384,6 +396,8 @@ class DecisionStore:
                     None,
                 )
                 reusable = None
+                if candidate is not None and owns_execution:
+                    self._recover_task(project_id, directory, data, candidate, owns_execution=True)
                 if candidate is not None and not candidate.get('pendingWrites'):
                     stage = candidate.get('stage')
                     if stage == 'waiting_input':
@@ -397,14 +411,9 @@ class DecisionStore:
                     if (
                         candidate.get('plan') is not None
                         and candidate['stage'] in {'planning', 'waiting_confirmation', 'execution_failed', 'interrupted'}
-                        and candidate['latestTurnId'] not in index.superseded_turns(cid)
+                        and self._plan_inputs_current(project_id, directory, index, candidate)
                     ):
                         reusable = candidate
-                        if refs := candidate.get('referencedAssetIds'):
-                            _, manifest = self.projects._find(None, project_id)
-                            snapshot = self.projects._current(None, project_id, directory, manifest).snapshot
-                            if not set(refs).issubset(str(asset.id) for asset in snapshot.assets):
-                                reusable = None
                 if reusable is not None:
                     reusable.update(
                         mode=mode,
@@ -715,11 +724,12 @@ class DecisionStore:
             self._write_raw(directory, data)
             return {'plan': plan_obj, 'task': task}
 
-    def _refresh_auto_steps(self, project_id, directory, tasks, manifest=None):
+    def _refresh_write_steps(self, project_id, directory, tasks, manifest=None):
         jobs = None
         changed = False
         for task in tasks:
-            if task.get('mode') != 'auto' or task.get('planOnly') or not task.get('acceptedReceipts'):
+            auto = task.get('mode') == 'auto' and not task.get('planOnly')
+            if not task.get('acceptedReceipts') or not (auto or task['stage'] == 'waiting_confirmation'):
                 continue
             steps = {
                 f'cli:{step_operation_id(task, step)}': step
@@ -816,7 +826,7 @@ class DecisionStore:
                 return task
 
             if stage == 'running':
-                self._refresh_auto_steps(project_id, directory, [task])
+                self._refresh_write_steps(project_id, directory, [task])
             if model_pending:
                 before_model = True
                 task.pop('pendingModelTurnId')
@@ -922,6 +932,7 @@ class DecisionStore:
         session: str,
         request_id: UUID | str,
         submission: DecisionAnswerSubmit,
+        *, recover_if_idle: bool = False,
     ) -> dict:
         req_id = str(request_id)
         with self._open_store(project_id, session=session, include_snapshot=True) as (lease_write, directory, snapshot, data):
@@ -935,6 +946,7 @@ class DecisionStore:
             index = self._require_current_conversation(directory, task, project_id)
             normalized, fingerprint = normalize_answers(decision['questions'], submission.answers)
 
+            recovered = recover_if_idle and self._recover_task(project_id, directory, data, task)
             status = decision['status']
             if status == 'invalidated' or (
                 status in _PENDING_DECISION_STATUSES
@@ -952,15 +964,19 @@ class DecisionStore:
 
             if decision.get('answers') is not None:
                 if decision.get('answerFingerprint') == fingerprint:
-                    with lease_write:
-                        return {
-                            'replayed': True,
-                            'requestId': req_id,
-                            'status': decision['status'],
-                            'continuationId': decision['continuationId'],
-                            'decision': decision,
-                            'task': task,
-                        }
+                    if recovered:
+                        self._write_raw(directory, data, publish_guard=lease_write)
+                    else:
+                        with lease_write:
+                            pass
+                    return {
+                        'replayed': True,
+                        'requestId': req_id,
+                        'status': decision['status'],
+                        'continuationId': decision['continuationId'],
+                        'decision': decision,
+                        'task': task,
+                    }
                 raise ProjectError('该问题已在其他页面提交了不同答案，已展示当前保存的结果。', 409, code='decision_answer_conflict')
 
             continuation_id = str(uuid5(UUID(req_id), 'continuation'))
@@ -1040,7 +1056,7 @@ class DecisionStore:
             task = data['tasks'].get(tid)
             if task is None:
                 raise ProjectError('对话任务不存在。', 404, code='missing_object')
-            self._require_current_conversation(directory, task, project_id, conversation_id=conversation_id)
+            index = self._require_current_conversation(directory, task, project_id, conversation_id=conversation_id)
             if task.get('planOnly'):
                 raise ProjectError('此任务只要求规划。', 409, code='plan_confirmation_required')
             if not task.get('plan') or int(task.get('planRevision', 0)) < 1:
@@ -1070,6 +1086,8 @@ class DecisionStore:
                 raise ProjectError('当前计划尚未准备好确认。', 409, code='plan_confirmation_required')
             if task.get('pendingWrites'):
                 raise ProjectError('原操作状态待核对，暂不能执行新版计划。', 409, code='continuation_status_unknown')
+            if not self._plan_inputs_current(project_id, directory, index, task):
+                raise ProjectError('计划版本已变更，旧确认已失效，请确认最新计划版本。', 409, code='plan_revision_stale')
             if inspect_only:
                 return {'state': 'ready', 'continuationId': exec_cid, 'task': task}
             for step in task['plan']['steps']:
@@ -1094,7 +1112,10 @@ class DecisionStore:
             task.pop('pendingModelTurnId')
             self._write_raw(directory, data)
 
-    def adjust_plan(self, project_id: UUID, session: str, task_id: UUID | str, payload: PlanAdjustInput) -> dict:
+    def adjust_plan(
+        self, project_id: UUID, session: str, task_id: UUID | str, payload: PlanAdjustInput,
+        *, recover_if_idle: bool = False,
+    ) -> dict:
         tid = str(task_id)
         explicit_selection = payload.retainStepIds is not None
         with self._open_store(
@@ -1106,6 +1127,8 @@ class DecisionStore:
             index = self._require_current_conversation(directory, task, project_id)
             if payload.planRevision != task['planRevision']:
                 raise ProjectError('计划版本已变更，请按最新版本调整。', 409, code='plan_revision_stale')
+            if recover_if_idle:
+                self._recover_task(project_id, directory, data, task)
             stage = task['stage']
             running_auto = stage == 'running' and task.get('mode') == 'auto' and not task.get('planOnly')
             resolving_planning = explicit_selection and stage == 'planning'
@@ -1151,6 +1174,8 @@ class DecisionStore:
                     raise ProjectError('该问题已失效。请查看当前任务状态后再继续。', 409, code='decision_version_invalidated')
                 adjusted_turn = decision['continuationId']
 
+            if not self._plan_inputs_current(project_id, directory, index, task, snapshot):
+                raise ProjectError('计划版本已变更，请按最新版本调整。', 409, code='plan_revision_stale')
             expected_turn = str(payload.expectedTurnId) if payload.expectedTurnId is not None else None
             if expected_turn != (adjusted_turn if bind_to_turn else None):
                 raise ProjectError('此回合已无权更新任务，请查看当前任务状态。', 409, code='plan_revision_stale')
@@ -1171,6 +1196,7 @@ class DecisionStore:
                     task.pop('pendingModelTurnId')
             adjusted['modelAuthored'] = False
             task.update(stage='running' if running_auto else 'waiting_confirmation', error=None, errorCode=None)
+            self._refresh_write_steps(project_id, directory, [task])
             task.pop('pendingModelTurnId', None)
             self._write_raw(directory, data, publish_guard=lease_write)
             return task
@@ -1335,6 +1361,8 @@ class DecisionStore:
                     task,
                     self._receipt_entry(command_id, call_id, turn_id, command_dict['type'], receipt, input_fingerprint=input_fingerprint),
                 )
+                if task['stage'] == 'waiting_confirmation':
+                    self._refresh_write_steps(project_id, directory, [task])
                 self._write_raw(directory, data)
         except ProjectError as err:
             if err.status == 404:
@@ -1561,6 +1589,23 @@ class DecisionStore:
         if task.get('pendingContinuationId') == decision['continuationId']:
             task['pendingContinuationId'] = None
 
+    @staticmethod
+    def _needs_recovery(task):
+        return (
+            task.get('pendingWrites') or task.get('pendingReads') or task.get('pendingModelTurnId')
+            or (task['stage'] in {'resuming', 'waiting_confirmation'} and task.get('pendingContinuationId'))
+            or (task['stage'] in {'executing', 'status_unknown', 'waiting_jobs'} and task.get('executionContinuationId'))
+        )
+
+    def _recover_task(self, project_id, directory, data, task, *, owns_execution=False):
+        if not self._needs_recovery(task):
+            return False
+        if not owns_execution and self.projects._assistant_execution_busy(project_id, UUID(task['conversationId'])):
+            return False
+        _, manifest = self.projects._find(None, project_id)
+        decisions = [d for d in data['decisions'].values() if d['taskId'] == task['taskId']]
+        return self._reconcile_tasks(project_id, directory, manifest, [task], decisions)
+
     def _reconcile_tasks(self, project_id, directory, manifest, tasks, decisions):
         changed = False
         for task in tasks:
@@ -1675,7 +1720,10 @@ class DecisionStore:
                 task['pendingWrites'] = remaining_pending
                 changed = True
 
-        return self._project_segments(project_id, directory, manifest, tasks, decisions) or changed
+        changed = self._project_segments(project_id, directory, manifest, tasks, decisions) or changed
+        if changed:
+            self._refresh_write_steps(project_id, directory, tasks, manifest)
+        return changed
 
     def _project_segments(self, project_id, directory, manifest, tasks, decisions):
         changed = False
@@ -1738,18 +1786,12 @@ class DecisionStore:
             recovery_tasks = [
                 task for task in tasks
                 if (active_id is None or active_id not in (task['taskId'], *task.get('segmentTurnIds', [])))
-                and (
-                    task.get('pendingWrites') or task.get('pendingReads') or task.get('pendingModelTurnId')
-                    or (task['stage'] in {'resuming', 'waiting_confirmation'} and task.get('pendingContinuationId'))
-                    or (task['stage'] in {'executing', 'status_unknown', 'waiting_jobs'} and task.get('executionContinuationId'))
-                )
+                and self._needs_recovery(task)
             ]
             snapshot = None
-            changed = self._refresh_auto_steps(project_id, directory, tasks, manifest)
+            changed = self._refresh_write_steps(project_id, directory, tasks, manifest)
             if reconcile and recovery_tasks:
-                if self._reconcile_tasks(project_id, directory, manifest, recovery_tasks, decisions):
-                    changed = True
-                    self._refresh_auto_steps(project_id, directory, recovery_tasks, manifest)
+                changed = self._reconcile_tasks(project_id, directory, manifest, recovery_tasks, decisions) or changed
             resuming = {
                 (d['taskId'], d['continuationId']): d for d in decisions
                 if d['status'] == 'resuming' and d.get('continuationId') != active_id
