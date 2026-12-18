@@ -4,7 +4,7 @@ from pydantic_core import PydanticCustomError
 
 CONTRACT_MESSAGES = {
     'storyboard_input': (
-        '请检查分镜 JSON、非空场次、镜号、文字、出处和正整数毫秒时长。文件上限为 512 KiB。',
+        '请检查分镜方案格式。每场至少一镜，须填写镜号、文字和出处，时长须为正整数毫秒。文件上限为 524,288 字节。',
         'Check the storyboard JSON, nonempty scenes, shot labels, text, citations and positive integer milliseconds. Maximum 512 KiB.',
     ),
     'storyboard_source': (
