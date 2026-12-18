@@ -31,6 +31,10 @@ CONTRACT_MESSAGES = {
         '工作簿超出读取限制。请拆分工作表或缩小数据范围后重试。',
         'Workbook exceeds the read limit. Split the sheets or reduce the data range and try again.',
     ),
+    'asset_not_readable': (
+        '无法读取该素材。请选择支持的文档、工作簿、逗号分隔文件或不超过 65,536 字节的文本素材。',
+        'Cannot read this asset. Choose DOCX, XLSX, CSV or a text asset up to 64 KB (65,536 bytes).',
+    ),
     'docx_invalid': (
         '无法解析此文件。请用文字处理软件打开文档，另存为未加密的副本后重试。',
         'Cannot parse this file. Open it in Word and save it as an unencrypted DOCX.',

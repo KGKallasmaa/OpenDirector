@@ -1792,6 +1792,19 @@ def optimize_prompt(ctx: typer.Context,
         emit(client.call("prompt_optimize", {"itemId": str(item), **data}))
     else:
         emit(client.request("POST", client.path(f"/items/{item}/optimize-prompt"), json=data))
+
+
+@group("asset").command("read", help="Read project text, DOCX, XLSX or CSV as JSON without downloading a file.")
+def asset_read(ctx: typer.Context, id: Annotated[UUID, typer.Option(help="Registered project asset ID.")]) -> None:
+    client = ctx.obj
+    client.command = ctx.command_path
+    if client.live:
+        value = _call_with_identity(client.call, "read", {"path": f"asset:{id}"}, identity=client.operation_id)
+    else:
+        value = client.request("GET", client.path(f"/assets/{id}/text"))
+    emit(value, compact=True)
+
+
 @group("asset").command("download", help="Download the original bytes of an exact project asset revision to a new file.")
 def asset_download(ctx: typer.Context,
                    id: Annotated[UUID, typer.Option(help="Registered project asset ID.")],
@@ -2035,7 +2048,7 @@ def video_create(ctx: typer.Context,
                  y: Annotated[float, typer.Option(help="Canvas Y coordinate. Choose using the current item positions and sizes.")],
                  first_frame: Annotated[UUID | None, typer.Option(help="Source image canvas item for first-frame mode.")] = None,
                  last_frame: Annotated[UUID | None, typer.Option(help="Source image canvas item for the final frame.")] = None,
-                 video_operation: Annotated[Literal['edit', 'extend'] | None, typer.Option(help="HappyWan video operation. Supply one source video using --reference-item.")] = None,
+                 video_operation: Annotated[Literal['edit', 'extend'] | None, typer.Option(help="HappyWan video operation. Supply one video via --reference-item. For edit, repeat for image or audio references.")] = None,
                  auto_duration: Annotated[bool, typer.Option(help="Let HappyWan select the output duration.")] = False,
                  resolution: Annotated[str | None, typer.Option(help="Video resolution from model list, e.g. 4K.")] = None,
                  aspect_ratio: Annotated[str | None, typer.Option(help="Video aspect ratio, e.g. 17:9 for DCI 4K.")] = None,
@@ -2052,7 +2065,8 @@ def video_create(ctx: typer.Context,
         raise ProjectError("Choose frame slots or reference items for the selected video mode.")
     if any(role == "last_frame" for _, role in frames) and "last_frame" not in (config["inputRules"].get("frameRoles") or ()):
         raise ProjectError("The selected model does not support a final-frame input.")
-    if video_operation and (len(reference_item or []) != 1 or keyframe):
+    if video_operation and (not reference_item or keyframe or
+                            (video_operation == "extend" and len(reference_item) != 1)):
         raise ProjectError("Video editing and extension require one source video.")
     pinned = []
     for value in keyframe or []:
@@ -2081,13 +2095,18 @@ def video_create(ctx: typer.Context,
     spec_id, item_id = str(uuid5(operation, "spec")), str(uuid5(operation, "item"))
     project_id = snapshot["project"]["id"]
     references = []
+    source_kinds = []
     for index, (source_id, role) in enumerate(frames or [(item, "reference") for item in reference_item or []]):
         source = next((item for item in snapshot["canvasItems"] if item["id"] == str(source_id)), None)
         if source is None:
             raise ProjectError(f"Source canvas item {source_id} is not in this project.")
+        if video_operation:
+            source_kinds.append(source["kind"])
         references.append({"id": str(uuid5(operation, f"reference-{index}")), "projectId": project_id,
             "targetSpecId": spec_id, "role": role,
             "order": index, "binding": "follow_current", "source": {"id": str(source_id)}})
+    if video_operation and (source_kinds.count("video") != 1 or not set(source_kinds) <= {"video", "image", "audio", "text"}):
+        raise ProjectError("Video editing and extension require one source video.")
     for source_id, milliseconds in pinned:
         if not any(item["id"] == str(source_id) and item["kind"] == "image" for item in snapshot["canvasItems"]):
             raise ProjectError(f"Keyframe canvas item {source_id} is not an image in this project.")

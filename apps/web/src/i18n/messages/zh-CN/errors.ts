@@ -504,6 +504,8 @@ export const errors = {
   "errors.upload.kindMismatch": "该节点仅支持{kind}素材，上传文件类型不匹配。",
   "errors.upload.unsupported": "当前操作不支持此素材类型。",
   "errors.upload.size": "参考文件超过大小限制（{kib} KiB）。",
+  "errors.read.assetNotReadable":
+    "无法读取该素材。请选择 DOCX、XLSX、CSV 文件或不超过 65,536 字节的文本素材。",
   "errors.read.csvEncoding": "文件编码不受支持。请另存为 UTF-8 编码的逗号分隔文件后重试。",
   "errors.read.csvInvalid": "表格格式有误。请检查引号是否成对，或重新导出为逗号分隔的文本。",
   "errors.read.csvEmpty": "表格中没有可读内容。请添加数据后重试。",

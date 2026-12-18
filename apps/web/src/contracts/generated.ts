@@ -767,6 +767,7 @@ export interface GenerationSubmitInput extends ContractInput {
   readonly previousJobId?: string | null;
   readonly adoptionPolicy?: "if_current" | "candidate_only";
   readonly batchId?: string | null;
+  readonly batchCount?: number | null;
   readonly showAdditionalResult?: boolean;
 }
 
@@ -3138,6 +3139,7 @@ export interface GenerationSubmit extends Contract {
   readonly previousJobId: string | null;
   readonly adoptionPolicy: "if_current" | "candidate_only";
   readonly batchId: string | null;
+  readonly batchCount?: number | null;
   readonly showAdditionalResult: boolean;
 }
 

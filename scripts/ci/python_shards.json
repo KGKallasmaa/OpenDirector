@@ -15,6 +15,7 @@
       "tests/python/agent/test_agent_timing.py",
       "tests/python/agent/test_agent_tools_voices.py",
       "tests/python/agent/test_agent_visual_gate.py",
+      "tests/python/agent/test_agent_work_retention.py",
       "tests/python/agent/test_antigravity_runtime.py",
       "tests/python/assets/test_asset_download_cli.py",
       "tests/python/agent/test_assistant_capability_parameters.py",

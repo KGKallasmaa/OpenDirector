@@ -7789,6 +7789,21 @@
             "description": "Generation batch ID.",
             "title": "Batchid"
           },
+          "batchCount": {
+            "anyOf": [
+              {
+                "maximum": 8,
+                "minimum": 2,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Atomically accept this many jobs before dispatch; the first may adopt, the remainder are candidates.",
+            "title": "Batchcount"
+          },
           "showAdditionalResult": {
             "default": false,
             "description": "Whether to display an additional result item.",
@@ -22427,7 +22442,7 @@
           },
           "promptOverride": {
             "default": "",
-            "description": "Editable video prompt, used as guidance for a rewrite or submitted directly when locked.",
+            "description": "Manual video prompt used directly for the next generation, or repeatedly while locked.",
             "maxLength": 20000,
             "title": "Promptoverride",
             "type": "string"
@@ -31124,6 +31139,21 @@
             "default": null,
             "description": "Generation batch ID.",
             "title": "Batchid"
+          },
+          "batchCount": {
+            "anyOf": [
+              {
+                "maximum": 8,
+                "minimum": 2,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Atomically accept this many jobs before dispatch; the first may adopt, the remainder are candidates.",
+            "title": "Batchcount"
           },
           "showAdditionalResult": {
             "default": false,
@@ -46294,7 +46324,7 @@
           },
           "promptOverride": {
             "default": "",
-            "description": "Editable video prompt, used as guidance for a rewrite or submitted directly when locked.",
+            "description": "Manual video prompt used directly for the next generation, or repeatedly while locked.",
             "maxLength": 20000,
             "title": "Promptoverride",
             "type": "string"

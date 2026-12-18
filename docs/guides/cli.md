@@ -20,6 +20,7 @@ The terminal discovers the local server registered for its data directory. Use `
 ```bash
 opendirector project list
 opendirector --project PROJECT_UUID project show
+opendirector --project PROJECT_UUID asset read --id ASSET_UUID
 opendirector model list --kind video --search H3-Lite
 opendirector model show MiniMax-H3-Lite
 opendirector --project PROJECT_UUID asset import ./after.png --kind image
@@ -29,6 +30,12 @@ opendirector --project PROJECT_UUID video create   --model MODEL_CONFIG_UUID   -
 ```
 
 `canvas add-material` 和 `video create` 通过必填的 `--x`、`--y` 明确创建位置。`canvas add-material` 新建的节点默认以素材文件名为标题，在画布和时间线素材库中显示；可用 `--title` 另行指定。Agent 先读取画布对象的位置、尺寸及分组，再安排新元素布局。`video create` 创建可编辑的生成节点与参考关系，返回 `specId` 和 `itemId`。所有画布修改命令以及批量事务通过共用返回层提供 `canvasItems`，包含元素身份、版本、位置、尺寸、父级、坐标系及可见性。位置未变化的操作也返回目标元素的几何信息，供后续布局判断。几何信息读取失败时，回执保留已提交状态并返回 `geometryReadError`。模型可通过配置 UUID 或唯一匹配的完整模型名指定。重名配置返回候选 UUID 和端点，由调用者明确选择。模型的输入模式必须支持所选参数。`--reference-item` 支持重复指定参考节点。`--keyframe ITEM_UUID@秒数` 把一张图片节点固定到成片的该时间点，可重复指定；它只用于参考模式，需要模型的 `inputRules.maxKeyframes` 不为空，并且至少同时有一个 `--reference-item`。提交生成时使用创建回执中的对象版本，后台任务由服务端继续执行。
+
+### 读取文档 / Read a document
+
+在 Agent Shell 中，从 `opendirector project show --summary` 返回的 `turnReferences` 中选择本轮素材 ID，运行 `opendirector asset read --id ASSET_UUID`。独立终端使用上面的 `--project` 形式。命令输出 JSON，不下载原件。普通文本返回字符串，DOCX 返回正文与可用的标题、表格和插图位置，XLSX 返回工作表和单元格，CSV 返回带原始行号的记录。沿用现有读取限额，超限时请先拆分文件。
+
+In Agent Shell, select the asset ID from `turnReferences` in `opendirector project show --summary` and run `opendirector asset read --id ASSET_UUID`. In a standalone terminal, use the `--project` form above. The command prints JSON without downloading the original. Plain text returns a string. DOCX returns body text and available headings, tables and picture positions. XLSX returns sheets and cells. CSV returns records with source line numbers. Split files that exceed the existing read limits.
 
 ### 画布坐标与分组 / Canvas coordinates and groups
 
@@ -393,3 +400,13 @@ When `--output-dir` is supplied to `motion inspect`, labeled JPEG contact sheets
 In an active Agent turn, repeated inspections reuse a browser session until the turn closes. If a system pause expires the Agent write lease, the active turn can renew it only while the project remains at its original directory; a renamed or trashed project is not reopened automatically. Ordinary CLI sessions retain the lease behavior described above.
 
 活跃 Agent 轮次中的多次检帧复用浏览器会话，轮次关闭时释放。系统暂停导致 Agent 写租约过期后，仅当工程仍位于原目录时恢复当前轮次租约；已改名或移入回收站的工程不会自动重开。普通终端 CLI 会话仍遵循上文租约规则。
+
+For a mixed timeline, publish the plan with `group publish-run` before starting the Pipeline. Use `kind: source` for unchanged half-open frame ranges in the pinned working video. Only generated entries need jobs. Original ranges are fitted inside the timeline dimensions with padding and use the same frame rate. The assembled timeline and MP4 use the separate original audio track. Verify cut frames and audio before accepting delivery.
+
+混剪时先使用 `group publish-run` 发布计划，再启动 Pipeline。以 `kind: source` 标记固定版本工作片中直接保留的帧区间，含起帧、不含结束帧。只有生成段需要任务。原片区间保持帧率，按比例缩放并补边至时间线尺寸。时间线和成片统一使用独立原声音轨。交付前请核对切点和音频。
+
+### Published guide bindings · 已发布计划的导帧绑定
+
+Publish only after configuring the segment references. Anchors have no donor. Each continuation follows the declared upstream canvas node with the exact ordered pair of raw frame indices. A prompt-only retry can keep these bindings. If the plan and the generation settings differ, restore the saved donor and frame order before starting a Pipeline.
+
+配置好片段引用后再发布。锚点不需要导帧，续接段须跟随计划指定的上游画布节点，并按计划顺序使用两个原始帧号。只改提示词可以沿用这些绑定。若计划和生成设置不一致，请先恢复已发布的导帧来源及帧序，再启动流水线。

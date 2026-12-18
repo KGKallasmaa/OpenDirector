@@ -659,6 +659,10 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
     def describe_asset(project_id: UUID, asset_id: UUID):
         return assets.get(project_id, asset_id)
 
+    @router.get('/projects/{project_id}/assets/{asset_id}/text')
+    def read_asset_text(project_id: UUID, asset_id: UUID):
+        return assets.read_text(project_id, asset_id)
+
     @router.get('/projects/{project_id}/assets/{asset_id}/thumbnail')
     def thumbnail(project_id: UUID, asset_id: UUID):
         return thumbnail_response(*assets.thumbnail(project_id, asset_id))

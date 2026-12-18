@@ -2,6 +2,7 @@ import asyncio
 from opendirector.agent import conversations as disk_store
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import threading
 import time
@@ -70,6 +71,60 @@ def send(client, path, conversation_id, text, headers=None, turn_id=None):
         'runtime': 'default', 'conversationId': conversation_id, 'text': text})
     assert response.status_code == 200, response.text
     return response
+
+
+def test_agent_turns_use_the_runtime_work_root(assistant, monkeypatch, tmp_path):
+    client, path, _ = assistant
+    seen = {}
+
+    async def stream(self, run):
+        seen.update(root=run.runtime_root, turn=run.turn_id, work=run.work_directory())
+        yield {'type': 'delta', 'text': 'ok'}
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    cid = client.get(path).json()['conversationId']
+    events = frames(send(client, path, cid, 'hello'))
+    assert events[-1]['conversation']['messages'][-1]['status'] == 'complete'
+    root = tmp_path / '.opendirector' / 'agent-work'
+    project_id = path.rsplit('/', 2)[-2]
+    assert seen['root'] == root
+    assert seen['work'] == root / project_id / str(seen['turn']) / 'work'
+    assert not list(tmp_path.glob('projects/*/agent-runs/*/work'))
+    conversations = next(tmp_path.glob('projects/*/agent-runs/conversations'))
+    assert (conversations / 'index.json').is_file()
+    assert (conversations / f'{cid}.json').is_file()
+
+
+def test_agent_turns_prune_old_runtime_work(assistant, monkeypatch, tmp_path):
+    client, path, _ = assistant
+    project = next(tmp_path.glob('projects/*'))
+    runtime_root = tmp_path / '.opendirector' / 'agent-work'
+    scope = runtime_root / path.rsplit('/', 2)[-2]
+    stamps = []
+    for index in range(22):
+        turn = uuid4()
+        work = scope / str(turn) / 'work'
+        work.mkdir(parents=True)
+        trace = project / 'agent-runs' / f'{turn}.pi.jsonl'
+        trace.parent.mkdir(exist_ok=True)
+        trace.write_text('{}', encoding='utf-8')
+        stamp = time.time() - 1000 + index
+        stamps.append((stamp, str(turn)))
+        for item in (work, work.parent, trace):
+            os.utime(item, (stamp, stamp))
+
+    async def stream(self, run):
+        yield {'type': 'delta', 'text': 'ok'}
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    cid = client.get(path).json()['conversationId']
+    frames(send(client, path, cid, 'hello'))
+    removed = [turn for _, turn in sorted(stamps)[:2]]
+    assert not any((scope / turn).exists() for turn in removed)
+    timing_only = len(list((project / 'agent-runs' / 'timing').glob('*.json')))
+    assert len([item for item in scope.iterdir() if item.is_dir()]) == 20 - timing_only
+    state = json.loads((scope / 'prune-state.json').read_text(encoding='utf-8'))
+    assert state['removedTurns'] == 2 + timing_only
 
 
 def test_a_replaced_reply_streams_and_persists_the_final_text(assistant, monkeypatch, tmp_path):
