@@ -233,6 +233,12 @@ class CommitPublication:
                 self._tool_locks[key] = lock
             return lock
 
+    def _assistant_execution_lock(self, project_id: UUID, conversation_id: UUID):
+        folder = directory(child(self.state_dir, 'locks'))
+        folder.mkdir(exist_ok=True)
+        return FileLock(child(folder, f'run-{project_id.hex}-{conversation_id.hex}.lock'),
+                        timeout=0, thread_local=False)
+
     def _conv_lock(self, project_id):
         key = identifier(str(project_id))
         with self._conv_locks_guard:

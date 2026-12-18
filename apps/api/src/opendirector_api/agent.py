@@ -1,6 +1,6 @@
 """Project-scoped assistant persistence and native runtime streaming."""
 import asyncio
-from contextlib import ExitStack, aclosing, contextmanager, suppress
+from contextlib import ExitStack, aclosing, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, replace
 import json
 import logging
@@ -16,7 +16,7 @@ from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Header, Query
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from filelock import Timeout
+from filelock import FileLock, Timeout
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from opendirector.agent.budget import ContextBudgetError, fit_context
@@ -552,6 +552,7 @@ class Conversations:
         with self._conv_scope(project_id) as (directory, _):
             index = self.index(directory, project_id)
             found = index.get(conversation_id)
+        live_reply = _live_reply(self.projects, project_id, found, running)
         replies = {message.get('id'): message for message in found.get('messages', [])
                    if message.get('role') == 'assistant'}
         turns = []
@@ -574,7 +575,7 @@ class Conversations:
             else:
                 continue
             status = reply.get('status') or 'complete'
-            if status == 'streaming' and running != UUID(turn_id_str):
+            if status == 'streaming' and reply.get('id') != live_reply:
                 status = 'interrupted'
             turns.append({'id': turn_id_str, 'number': len(turns) + 1,
                           'text': (message.get('text') or '')[:200],
@@ -722,6 +723,7 @@ class Chain:
     events: RunEvents
     session: str
     turn: UUID
+    ownership: FileLock
     is_continuation: bool = False
     conversation_id: UUID | None = None
     task: asyncio.Task | None = None
@@ -814,6 +816,19 @@ def _build_context_messages(
     return context
 
 
+def _live_reply(projects, project_id, value, active_turn_id):
+    if active_turn_id is not None:
+        return str(uuid5(active_turn_id, 'assistant'))
+    last = next((m for m in reversed(value['messages']) if m.get('role') == 'assistant'), None)
+    if last and last.get('status') == 'streaming':
+        try:
+            with projects._assistant_execution_lock(project_id, UUID(value['conversationId'])):
+                return None
+        except Timeout:
+            return last['id']
+    return None
+
+
 def _enrich_conversation(
     project_id: UUID,
     value: dict,
@@ -821,14 +836,15 @@ def _enrich_conversation(
     active_turn_id: UUID | None = None,
     *,
     state: dict | None = None,
-    read_only: bool = False,
+    read_only: bool = True,
+    replay: bool = False,
 ) -> dict:
     cid = value.get('conversationId')
     if not cid:
         return value
     if state is None:
         state = decisions.public_state(project_id, cid, active_turn_id, read_only=read_only)
-    live_reply = str(uuid5(active_turn_id, 'assistant')) if active_turn_id is not None else None
+    live_reply = None if replay else _live_reply(decisions.projects, project_id, value, active_turn_id)
     value = {
         **value,
         'messages': [
@@ -877,6 +893,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
     def release_chain(chain):
         pid = chain.project_id
         if running(pid, chain.conversation_id) is chain:
+            chain.ownership.release()
             del active[pid][chain.conversation_id]
             if not active[pid]:
                 del active[pid]
@@ -977,6 +994,27 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             raise ProjectError('这条对话正在删除，请稍后重试。', 409)
         return target
 
+    @contextmanager
+    def own_execution(project_id, cid):
+        chain = running(project_id, cid)
+        lock = chain.ownership if chain else projects._assistant_execution_lock(project_id, cid)
+        try:
+            lock.acquire()
+        except Timeout:
+            raise ProjectError('当前工程已有回复正在执行。', 409, code='project_assistant_busy') from None
+        try:
+            yield lock
+        finally:
+            lock.release()
+
+    @asynccontextmanager
+    async def admit_turn(project_id, session, conversation_id=None):
+        async with admission.setdefault(project_id, asyncio.Lock()):
+            await asyncio.to_thread(conversations.path, project_id, session)
+            cid = await target_id(project_id, conversation_id)
+            with own_execution(project_id, cid) as ownership:
+                yield cid, ownership
+
     async def _read_enriched_conversation(project_id: UUID, conversation_id=None) -> dict:
         value = await asyncio.to_thread(conversations.update, project_id, conversation_id=conversation_id)
         return await with_running(project_id, value)
@@ -1044,7 +1082,8 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             async with admission.setdefault(project_id, asyncio.Lock()):
                 if running(project_id, conversation_id) is not None:
                     raise ProjectError('对话正在生成，请稍后重试。', 409)
-                return await asyncio.to_thread(conversations.delete, project_id, conversation_id, session)
+                with own_execution(project_id, conversation_id):
+                    return await asyncio.to_thread(conversations.delete, project_id, conversation_id, session)
         finally:
             deleting.discard(gate)
 
@@ -1536,7 +1575,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                     **(error or {})},
                     conversation_id=chain.conversation_id,
                     finish_turn_id=turn_id, edited_documents=edited_documents)
-                saved = await asyncio.to_thread(_enrich_conversation, project_id, saved, decisions, None)
+                saved = await asyncio.to_thread(_enrich_conversation, project_id, saved, decisions, read_only=False)
             except Exception as failure:
                 record_failure(failure)
                 logger.exception(f'agent.turn.unfinished project_id={project_id} turn_id={turn_id}')
@@ -1651,10 +1690,11 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                               **({'_failure': error} if error else {})})
             release_chain(chain)
 
-    def launch(project_id: UUID, plan: dict, conversation_id: UUID | None) -> StreamingResponse:
+    def launch(project_id: UUID, plan: dict, conversation_id: UUID, ownership: FileLock) -> StreamingResponse:
         chain = Chain(id=uuid4(), project_id=project_id, events=RunEvents(), session=plan['session'],
-                      turn=UUID(plan['message']['id']), conversation_id=conversation_id,
+                      turn=UUID(plan['message']['id']), conversation_id=conversation_id, ownership=ownership,
                       is_continuation=plan.get('task_stage') == 'resuming')
+        ownership.acquire()
         active.setdefault(project_id, {})[conversation_id] = chain
         publish_runs(project_id)
         chain.task = asyncio.create_task(run_chain(chain, plan))
@@ -1690,10 +1730,21 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         chain = next((item for item in chains.values() if turn_id in (item.turn, item.id)), None)
         if chain is None and conversationId is None:
             chain = chains.get(turn_id)
-        if conversationId is not None and (chain is None or chain.conversation_id != conversationId):
-            raise ProjectError('这轮回复已结束，请重新读取对话。', 404)
         if chain is None:
-            return {'ok': True}
+            target = conversationId
+            if target is None:
+                try:
+                    target = UUID(await asyncio.to_thread(conversations.conversation_of, project_id, turn_id))
+                except ProjectError as exc:
+                    if exc.status != 404:
+                        raise
+                    target = turn_id
+            with own_execution(project_id, target):
+                if conversationId is None:
+                    return {'ok': True}
+            raise ProjectError('这轮回复已结束，请重新读取对话。', 404)
+        if conversationId is not None and chain.conversation_id != conversationId:
+            raise ProjectError('这轮回复已结束，请重新读取对话。', 404)
         gate = (project_id, chain.conversation_id)
         if gate in stopping:
             return {'ok': True, 'pending': True}
@@ -1797,7 +1848,9 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             'modelId': model_id,
         }
 
-    def _completed_sse(turn_id: UUID, saved_conv: dict, language: str | None) -> StreamingResponse:
+    async def _completed_sse(project_id, cid, turn_id, language) -> StreamingResponse:
+        value = await asyncio.to_thread(conversations.update, project_id, conversation_id=cid)
+        saved_conv = await asyncio.to_thread(_enrich_conversation, project_id, value, decisions, replay=True)
         events = RunEvents()
         events.put({'type': 'end', 'turnId': str(turn_id), 'nextTurnId': None, 'conversation': saved_conv, 'error': None})
         return StreamingResponse(events.follow(language=language), media_type='text/event-stream')
@@ -1807,6 +1860,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         session: str,
         accept_language: str | None,
         *,
+        ownership: FileLock,
         segment_turn_id: UUID,
         task: dict,
         task_stage: str,
@@ -1870,7 +1924,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             'planOnly': False,
             'assets': [],
         }
-        return launch(project_id, plan, UUID(plan['start']['conversationId']))
+        return launch(project_id, plan, UUID(plan['start']['conversationId']), ownership)
 
     @router.post('/continuations/{continuation_id}')
     async def continue_decision(
@@ -1880,9 +1934,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         accept_language: AcceptLanguage = None,
     ):
         session = str(x_opendirector_session)
-        async with admission.setdefault(project_id, asyncio.Lock()):
-            await asyncio.to_thread(conversations.path, project_id, session)
-            cid = await target_id(project_id)
+        async with admit_turn(project_id, session) as (cid, ownership):
             chain = running(project_id, cid)
             if chain is not None and chain.task is not None and not chain.task.done():
                 if chain.is_continuation and chain.turn == continuation_id:
@@ -1892,12 +1944,16 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             await asyncio.to_thread(decisions.public_state, project_id, cid)
             launching[project_id, cid] = continuation_id
             try:
-                claimed = await asyncio.to_thread(decisions.claim_continuation, project_id, session, continuation_id)
+                claimed = await asyncio.to_thread(
+                    decisions.claim_continuation, project_id, session, continuation_id, conversation_id=cid,
+                )
                 if claimed['state'] == 'already_resuming':
                     await asyncio.to_thread(decisions.public_state, project_id, cid)
-                    claimed = await asyncio.to_thread(decisions.claim_continuation, project_id, session, continuation_id)
+                    claimed = await asyncio.to_thread(
+                        decisions.claim_continuation, project_id, session, continuation_id, conversation_id=cid,
+                    )
                 if claimed['state'] == 'already_completed':
-                    return _completed_sse(continuation_id, await _read_enriched_conversation(project_id), accept_language)
+                    return await _completed_sse(project_id, cid, continuation_id, accept_language)
                 if claimed['state'] == 'already_resuming':
                     if claimed['task'].get('pendingModelTurnId') == str(continuation_id):
                         raise ProjectError('项目存储正忙，请稍后重试。', 409, code='storage_busy')
@@ -1913,6 +1969,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                         project_id,
                         session,
                         accept_language,
+                        ownership=ownership,
                         segment_turn_id=continuation_id,
                         task=task,
                         task_stage='resuming',
@@ -1946,9 +2003,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         accept_language: AcceptLanguage = None,
     ):
         session = str(x_opendirector_session)
-        async with admission.setdefault(project_id, asyncio.Lock()):
-            await asyncio.to_thread(conversations.path, project_id, session)
-            cid = await target_id(project_id)
+        async with admit_turn(project_id, session) as (cid, ownership):
             tentative_exec_cid = uuid5(task_id, f'execute:{value.planRevision}')
             launching[project_id, cid] = tentative_exec_cid
             try:
@@ -1959,7 +2014,8 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                 if not is_live:
                     await asyncio.to_thread(decisions.public_state, project_id, cid)
                 claimed = await asyncio.to_thread(
-                    decisions.claim_plan_execution, project_id, session, task_id, value, inspect_only=True
+                    decisions.claim_plan_execution, project_id, session, task_id, value,
+                    inspect_only=True, conversation_id=cid,
                 )
                 exec_cid = UUID(claimed['continuationId'])
                 launching[project_id, cid] = exec_cid
@@ -1971,12 +2027,13 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                     await asyncio.to_thread(decisions.public_state, project_id, cid)
                     reconciled_task = await asyncio.to_thread(decisions.get_task, project_id, task_id)
                     if reconciled_task and reconciled_task.get('stage') in {'completed', 'waiting_jobs', 'execution_failed'}:
-                        return _completed_sse(exec_cid, await _read_enriched_conversation(project_id), accept_language)
+                        return await _completed_sse(project_id, cid, exec_cid, accept_language)
                     claimed = await asyncio.to_thread(
-                        decisions.claim_plan_execution, project_id, session, task_id, value, inspect_only=True
+                        decisions.claim_plan_execution, project_id, session, task_id, value,
+                        inspect_only=True, conversation_id=cid,
                     )
                 if claimed['state'] == 'already_completed':
-                    return _completed_sse(exec_cid, await _read_enriched_conversation(project_id), accept_language)
+                    return await _completed_sse(project_id, cid, exec_cid, accept_language)
                 if claimed['state'] == 'already_executing':
                     if claimed['task'].get('pendingModelTurnId') == str(exec_cid):
                         raise ProjectError('项目存储正忙，请稍后重试。', 409, code='storage_busy')
@@ -1992,7 +2049,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
 
                 def _claim_execution():
                     nonlocal execution_claimed
-                    result = decisions.claim_plan_execution(project_id, session, task_id, value)
+                    result = decisions.claim_plan_execution(project_id, session, task_id, value, conversation_id=cid)
                     execution_claimed = result.get('state') == 'claimed'
                     return result
 
@@ -2001,6 +2058,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                         project_id,
                         session,
                         accept_language,
+                        ownership=ownership,
                         segment_turn_id=exec_cid,
                         task=claimed['task'],
                         task_stage='executing',
@@ -2026,8 +2084,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
     async def turn(project_id: UUID, value: Turn, x_opendirector_session: UUID = Header(),
                    accept_language: AcceptLanguage = None):
         session = str(x_opendirector_session)
-        async with admission.setdefault(project_id, asyncio.Lock()):
-            cid = await target_id(project_id, value.conversationId)
+        async with admit_turn(project_id, session, value.conversationId) as (cid, ownership):
             if running(project_id, cid):
                 raise ProjectError('当前工程已有回复正在执行。', 409)
             plan = await prepare(project_id, value, session, accept_language)
@@ -2042,7 +2099,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                 # where they already look instead of as a bare status code.
                 return rejected(UUID(plan['message']['id']), failure, accept_language)
             plan['run_session'] = run_session
-            return launch(project_id, plan, UUID(plan['start']['conversationId']))
+            return launch(project_id, plan, UUID(plan['start']['conversationId']), ownership)
 
     @router.post('/messages')
     async def message(project_id: UUID, value: Turn, x_opendirector_session: UUID = Header(),
@@ -2054,8 +2111,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         guess whether the active turn has finished.
         """
         session = str(x_opendirector_session)
-        async with admission.setdefault(project_id, asyncio.Lock()):
-            cid = await target_id(project_id, value.conversationId)
+        async with admit_turn(project_id, session, value.conversationId) as (cid, ownership):
             plan = await prepare(project_id, value, session, accept_language)
             chain = running(project_id, cid)
             if chain is not None and chain.stopped:
@@ -2072,7 +2128,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             check = revalidate(plan)
             if check is not None:
                 await asyncio.to_thread(check)
-            await asyncio.to_thread(conversations.queue, project_id, session, plan['message'], value.conversationId)
+            await asyncio.to_thread(conversations.queue, project_id, session, plan['message'], cid)
             start_session = str(uuid4())
             dispatched = await asyncio.to_thread(conversations.dispatch, project_id, session, start_session, cid)
             if dispatched is None:
@@ -2080,6 +2136,6 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             started = await plan_for(project_id, dispatched['message'], session, plan['directory'], accept_language)
             started['start'] = dispatched['conversation']
             started['run_session'] = start_session
-            return launch(project_id, started, UUID(dispatched['conversation']['conversationId']))
+            return launch(project_id, started, cid, ownership)
 
     return router

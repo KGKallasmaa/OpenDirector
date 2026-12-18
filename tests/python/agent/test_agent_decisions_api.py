@@ -1398,8 +1398,8 @@ def test_confirm_plan_rolls_back_claim_if_conversation_switched_before_launch(co
         other_conversation = uuid4()
         original_claim = DecisionStore.claim_plan_execution
 
-        def switch_after_real_claim(self, project_id, session, tid, payload, *, inspect_only=False):
-            result = original_claim(self, project_id, session, tid, payload, inspect_only=inspect_only)
+        def switch_after_real_claim(self, project_id, session, *args, inspect_only=False, **kwargs):
+            result = original_claim(self, project_id, session, *args, inspect_only=inspect_only, **kwargs)
             if not inspect_only:
                 assert result['state'] == 'claimed'
                 agent.Conversations(self.projects).activate(project_id, other_conversation, session, create=True)
@@ -2141,3 +2141,155 @@ def test_revision_after_segment_keeps_the_followup_plan(configured_agent, monkey
                 assert completed['error'] is None
                 state = completed['conversation']
                 assert state['tasks'][0]['stage'] == 'completed'
+
+
+async def note_stream(runtimes, run):
+    if run.on_dispatched:
+        await run.on_dispatched()
+    gateway = ToolGateway(runtimes.business, run)
+    try:
+        if run.current_plan:
+            operation = run.current_plan['steps'][0]['operationId']
+            result = await gateway.call(f'cli:{operation}', 'execute_command', {
+                'type': 'asset.writeText', 'payload': {'name': 'notes.md', 'text': 'Storyboard'},
+            })
+            assert result.error is None
+            yield {'type': 'delta', 'text': 'Done'}
+        else:
+            result = await gateway.call('plan', 'update_plan', {'summary': 'Storyboard', 'steps': ['Write notes']})
+            assert result.error is None
+            yield {'type': 'task', 'task': result.value['task']}
+    finally:
+        await gateway.close()
+
+
+@pytest.mark.parametrize('segment', ['continuation', 'execution'])
+@pytest.mark.parametrize('dispatched', [False, True])
+def test_peer_cannot_interrupt_live_segment(fake_default_agent, monkeypatch, segment, dispatched):
+    repo = fake_default_agent.repository
+    owner = create_app(fake_default_agent)
+    with monkeypatch.context() as env:
+        env.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(repo / 'desktop-data' / 'local-inference'))
+        peer = create_app(LocalProjects(repo))
+    entered, release = threading.Event(), threading.Event()
+    runs = []
+
+    async def pause_dispatch(runtimes, run):
+        runs.append(str(run.turn_id))
+        if len(runs) == 1:
+            if dispatched:
+                await run.on_dispatched()
+            entered.set()
+            assert await asyncio.to_thread(release.wait, 15)
+        async for event in note_stream(runtimes, run):
+            yield event
+
+    def assert_busy(response):
+        assert response.status_code == 409 and response.json()['code'] == 'project_assistant_busy', response.text
+
+    with TestClient(owner, headers=session_headers()) as a, TestClient(peer, headers=session_headers()) as b:
+        _, root = open_project(a, 'Live segment')
+        api = root + '/assistant'
+        if segment == 'execution':
+            monkeypatch.setattr(agent.AgentRuntimes, 'stream', note_stream)
+        asked = ask_turn(a, root, 'Plan')
+        conversation_id = asked['conversationId']
+        conversation = api + '/conversations/' + conversation_id
+        task_id = asked['tasks'][0]['taskId']
+        confirm = api + f'/tasks/{task_id}/confirm-plan'
+        if segment == 'continuation':
+            answer = submit_answer(a, root, asked['decisions'][0], 'duration', 'options', selectedOptionIds=['8s'])
+            url, body = api + '/continuations/' + answer['continuationId'], None
+        else:
+            url, body = confirm, {'planRevision': 1}
+        monkeypatch.setattr(agent.AgentRuntimes, 'stream', pause_dispatch)
+        decisions = next(repo.glob('**/agent-runs/decisions.json'))
+        with ThreadPoolExecutor() as pool:
+            request = pool.submit(a.post, url, json=body)
+            try:
+                assert entered.wait(5)
+                before = decisions.read_bytes()
+                saved = json.loads(before)['tasks'][task_id]
+                assert saved.get('pendingModelTurnId') == (None if dispatched else runs[0])
+                preview = b.post(root + '/open-canvas', headers={'X-OpenDirector-Allow-Preview': 'true'})
+                assert preview.json()['editing']['mode'] == 'preview'
+                for path in (api, conversation):
+                    view = b.get(path).json()
+                    assert view['tasks'][0]['stage'] == saved['stage']
+                    assert view['messages'][-1]['status'] == 'streaming'
+                    assert decisions.read_bytes() == before
+                assert b.get(conversation + '/trace').json()['turns'][-1]['status'] == 'streaming'
+                assert b.post(root + '/edit-session').json()['mode'] == 'edit'
+                assert b.post(conversation + '/activate').status_code == 200
+                assert decisions.read_bytes() == before
+                assert_busy(b.post(url, json=body))
+                assert_busy(b.post(confirm, json={'planRevision': 2}))
+                assert_busy(b.post(api + f'/continuations/{uuid4()}'))
+                for endpoint in ('messages', 'turns'):
+                    assert_busy(b.post(api + '/' + endpoint, json={
+                        'id': str(uuid4()), 'text': 'Next', 'runtime': 'default', 'mode': 'ask',
+                        'conversationId': conversation_id,
+                    }))
+                stop = api + f'/turns/{runs[0]}/stop'
+                assert_busy(b.post(stop))
+                assert_busy(b.post(stop, params={'conversationId': conversation_id}))
+                assert_busy(b.delete(conversation))
+                assert decisions.read_bytes() == before
+            finally:
+                release.set()
+            end = frames(request.result(timeout=10))[-1]
+        assert end['error'] is None
+        expected = 'completed' if segment == 'execution' else 'waiting_confirmation'
+        assert end['conversation']['tasks'][0]['stage'] == expected
+        replay = frames(b.post(url, json=body))
+        assert [event['type'] for event in replay] == ['end']
+        assert replay[0]['error'] is None and len(runs) == 1
+        assert len(b.get(root).json()['assets']) == (1 if segment == 'execution' else 0)
+
+
+def test_stopping_segment_retains_dispatched_write_until_receipt(configured_agent, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    begin = DecisionStore.begin_pending_write
+
+    def pause_write(self, *args, **kwargs):
+        begin(self, *args, **kwargs)
+        entered.set()
+        assert release.wait(15)
+
+    monkeypatch.setattr(DecisionStore, 'begin_pending_write', pause_write)
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', note_stream)
+    repo = configured_agent.repository
+    headers = session_headers()
+    with TestClient(create_app(configured_agent), headers=headers) as client:
+        _, root = open_project(client, 'Stopping segment')
+        api = root + '/assistant'
+        asked = ask_turn(client, root, 'Plan')
+        task_id = asked['tasks'][0]['taskId']
+        turn_id = uuid5(UUID(task_id), 'execute:1')
+        decisions = next(repo.glob('**/agent-runs/decisions.json'))
+
+        def task():
+            return json.loads(decisions.read_bytes())['tasks'][task_id]
+
+        with ThreadPoolExecutor() as pool:
+            request = pool.submit(client.post, api + f'/tasks/{task_id}/confirm-plan', json={'planRevision': 1})
+            try:
+                assert entered.wait(5)
+                pending = task()['pendingWrites']
+                assert [item['dispatchState'] for item in pending] == ['dispatched']
+                stop = client.post(api + f'/turns/{turn_id}/stop', params={'conversationId': asked['conversationId']})
+                assert stop.json()['pending']
+                assert client.get(api).status_code == 200
+                assert task()['pendingWrites'] == pending
+                assert client.post(api + f"/conversations/{asked['conversationId']}/activate").status_code == 200
+                assert task()['pendingWrites'] == pending
+            finally:
+                release.set()
+            assert frames(request.result(timeout=10))[-1]['error'] is None
+    with TestClient(create_app(LocalProjects(repo)), headers=headers) as reopened:
+        saved = reopened.get(api).json()['tasks'][0]
+        assert saved['stage'] == saved['plan']['steps'][0]['status'] == 'completed'
+        persisted = task()
+        assert not persisted['pendingWrites']
+        assert [item['receipt']['status'] for item in persisted['acceptedReceipts']] == ['applied']
+        assert len(reopened.get(root).json()['assets']) == 1
