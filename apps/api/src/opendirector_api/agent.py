@@ -53,7 +53,10 @@ Runtime = RuntimeId
 AcceptLanguage = Annotated[str | None, Header(alias='Accept-Language')]
 TRACE_CHUNK_BYTES = 512 * 1024
 
-def _streaming_reply(reply_id: str, message: dict) -> dict:
+def _streaming_reply(reply_id: str, message: dict, messages: list[dict]) -> dict:
+    for previous in messages:
+        if previous.get('role') == 'assistant' and previous.get('status') == 'streaming':
+            previous['status'] = 'interrupted'
     reply = {'id': reply_id, 'role': 'assistant', 'text': '', 'status': 'streaming', 'startedAt': _utc_now(),
              **{key: message[key] for key in ('model', 'modelIsCliDefault', 'runtime') if key in message}}
     if message.get('runtime') == 'default' and native.bundled_engine() == 'pi':
@@ -321,7 +324,7 @@ class Conversations:
                     before_begin()
                 value['messages'].append(begin)
                 started_reply_id = str(uuid5(UUID(begin['id']), 'assistant'))
-                value['messages'].append(_streaming_reply(started_reply_id, begin))
+                value['messages'].append(_streaming_reply(started_reply_id, begin, value['messages']))
                 value.update(draft='', draftContent=None, assets=[], skills=[],
                              revision=value.get('revision', 0) + 1)
                 changed = True
@@ -330,7 +333,7 @@ class Conversations:
                     before_begin()
                 started_reply_id = str(uuid5(UUID(begin_segment['turnId']), 'assistant'))
                 segment_msg = {
-                    **_streaming_reply(started_reply_id, begin_segment),
+                    **_streaming_reply(started_reply_id, begin_segment, value['messages']),
                     'turnId': begin_segment['turnId'],
                     'taskId': begin_segment['taskId'],
                     'segmentKind': begin_segment['segmentKind'],
@@ -465,7 +468,7 @@ class Conversations:
             index = value['messages'].index(pending)
             pending['status'] = 'complete'
             reply_id = str(uuid5(UUID(pending['id']), 'assistant'))
-            value['messages'].insert(index + 1, _streaming_reply(reply_id, pending))
+            value['messages'].insert(index + 1, _streaming_reply(reply_id, pending, value['messages']))
             value['revision'] = value.get('revision', 0) + 1
             guard = self._lease_write_guard(project_id, directory, session, browser_only=False, agent_session=agent_session)
             store.save(value, publish_guard=guard)
@@ -819,13 +822,10 @@ def _build_context_messages(
 def _live_reply(projects, project_id, value, active_turn_id):
     if active_turn_id is not None:
         return str(uuid5(active_turn_id, 'assistant'))
-    last = next((m for m in reversed(value['messages']) if m.get('role') == 'assistant'), None)
-    if last and last.get('status') == 'streaming':
-        try:
-            with projects._assistant_execution_lock(project_id, UUID(value['conversationId'])):
-                return None
-        except Timeout:
-            return last['id']
+    reply = next((m for m in reversed(value['messages'])
+                  if m.get('role') == 'assistant' and m.get('status') == 'streaming'), None)
+    if reply and projects._assistant_execution_busy(project_id, UUID(value['conversationId'])):
+        return reply['id']
     return None
 
 
@@ -1111,7 +1111,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             **result,
             'task': localized_decision_record(result['task'], accept_language),
             'decision': localized_decision_record(result['decision'], accept_language),
-            'busy': running(project_id, cid) is not None or (project_id, cid) in launching,
+            'busy': await asyncio.to_thread(projects._assistant_execution_busy, project_id, cid),
         }
 
     @router.post('/tasks/{task_id}/adjust-plan')

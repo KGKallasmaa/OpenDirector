@@ -817,7 +817,11 @@ async def test_read_output_survives_interrupted_receipt_save(project, tmp_path, 
         conversation = uuid5(pid, 'assistant')
         active = UUID(original['executionContinuationId'] if mode == 'ask' else original['taskId'])
         assert not store.public_state(pid, conversation, active)['tasks'][0]['acceptedReceipts']
+        preview, = store.public_state(pid, conversation, read_only=True)['tasks']
+        assert not preview.get('pendingReads') and preview['acceptedReceipts'][0]['status'] == 'verified'
+        assert not get_task()['acceptedReceipts']
         restored, = store.public_state(pid, conversation)['tasks']
+        assert restored['acceptedReceipts'] == preview['acceptedReceipts']
         assert not restored.get('pendingReads')
         entry, = restored['acceptedReceipts']
         assert entry['turnId'] == str(active) and entry['status'] == 'verified'

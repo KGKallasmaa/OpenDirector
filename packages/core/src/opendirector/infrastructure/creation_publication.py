@@ -239,6 +239,13 @@ class CommitPublication:
         return FileLock(child(folder, f'run-{project_id.hex}-{conversation_id.hex}.lock'),
                         timeout=0, thread_local=False)
 
+    def _assistant_execution_busy(self, project_id: UUID, conversation_id: UUID) -> bool:
+        try:
+            with self._assistant_execution_lock(project_id, conversation_id):
+                return False
+        except Timeout:
+            return True
+
     def _conv_lock(self, project_id):
         key = identifier(str(project_id))
         with self._conv_locks_guard:

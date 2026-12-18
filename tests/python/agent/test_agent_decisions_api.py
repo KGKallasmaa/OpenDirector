@@ -1,6 +1,8 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
+import multiprocessing
+import os
 import threading
 from uuid import UUID, uuid4, uuid5
 
@@ -26,6 +28,10 @@ pytestmark = pytest.mark.cpu
 
 @pytest.fixture
 def configured_agent(tmp_path, monkeypatch):
+    return configure_agent(tmp_path, monkeypatch)
+
+
+def configure_agent(tmp_path, monkeypatch):
     monkeypatch.setattr(agent, 'runtime_available', lambda _: True)
     monkeypatch.setattr(agent, 'skills', empty_skills)
     config = dict(id=str(uuid4()), modelId='test-model', kind='agent', url='http://models.test/v1',
@@ -2163,14 +2169,21 @@ async def note_stream(runtimes, run):
         await gateway.close()
 
 
-@pytest.mark.parametrize('segment', ['continuation', 'execution'])
-@pytest.mark.parametrize('dispatched', [False, True])
-def test_peer_cannot_interrupt_live_segment(fake_default_agent, monkeypatch, segment, dispatched):
+@pytest.fixture
+def assistant_hosts(fake_default_agent, monkeypatch):
     repo = fake_default_agent.repository
     owner = create_app(fake_default_agent)
     with monkeypatch.context() as env:
         env.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(repo / 'desktop-data' / 'local-inference'))
         peer = create_app(LocalProjects(repo))
+    return owner, peer
+
+
+@pytest.mark.parametrize('segment', ['continuation', 'execution'])
+@pytest.mark.parametrize('dispatched', [False, True])
+def test_peer_cannot_interrupt_live_segment(fake_default_agent, assistant_hosts, monkeypatch, segment, dispatched):
+    repo = fake_default_agent.repository
+    owner, peer = assistant_hosts
     entered, release = threading.Event(), threading.Event()
     runs = []
 
@@ -2293,3 +2306,140 @@ def test_stopping_segment_retains_dispatched_write_until_receipt(configured_agen
         assert not persisted['pendingWrites']
         assert [item['receipt']['status'] for item in persisted['acceptedReceipts']] == ['applied']
         assert len(reopened.get(root).json()['assets']) == 1
+
+
+def _exit_before_agent_receipt(repo, headers, confirm):
+    def exit_after_commit(*args, **kwargs):
+        os._exit(42)
+
+    with pytest.MonkeyPatch.context() as patch:
+        projects = configure_agent(repo, patch)
+        patch.setattr(agent.AgentRuntimes, 'stream', note_stream)
+        patch.setattr(DecisionStore, 'record_accepted_receipt', exit_after_commit)
+        with TestClient(create_app(projects), headers=headers) as client:
+            client.post(confirm, json={'planRevision': 1})
+
+
+def test_reopen_after_process_exit_between_project_and_agent_receipts(configured_agent, monkeypatch):
+    repo = configured_agent.repository
+    headers = session_headers()
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', note_stream)
+    with TestClient(create_app(configured_agent), headers=headers) as client:
+        _, root = open_project(client, 'Interrupted after commit')
+        asked = ask_turn(client, root, 'Plan')
+    api = root + '/assistant'
+    task_id = asked['tasks'][0]['taskId']
+    confirm = api + f'/tasks/{task_id}/confirm-plan'
+    worker = multiprocessing.get_context('spawn').Process(
+        target=_exit_before_agent_receipt, args=(repo, headers, confirm),
+    )
+    worker.start()
+    worker.join(30)
+    if worker.is_alive():
+        worker.terminate()
+        worker.join()
+    assert worker.exitcode == 42
+    decisions = next(repo.glob('**/agent-runs/decisions.json'))
+    original = decisions.read_bytes()
+    pending, = json.loads(original)['tasks'][task_id]['pendingWrites']
+    assert pending['dispatchState'] == 'dispatched'
+
+    with TestClient(create_app(LocalProjects(repo)), headers=headers) as client:
+        assert client.post(root + '/open').status_code == 200
+        conversation = api + '/conversations/' + asked['conversationId']
+        for method, path in [('GET', api), ('GET', conversation), ('POST', conversation + '/activate')]:
+            view = client.request(method, path).json()
+            assert not view.get('activeTurnId') and view['messages'][-1]['status'] == 'interrupted'
+            task, = view['tasks']
+            assert task['stage'] == task['plan']['steps'][0]['status'] == 'completed'
+            assert not task['pendingWrites']
+            entry, = task['acceptedReceipts']
+            assert entry['commandId'] == pending['commandId'] and entry['receipt']['status'] == 'applied'
+            assert decisions.read_bytes() == original
+        replay = frames(client.post(confirm, json={'planRevision': 1}))
+        assert [event['type'] for event in replay] == ['end']
+        assert json.loads(decisions.read_bytes())['tasks'][task_id]['acceptedReceipts'] == [entry]
+        assert len(client.get(root).json()['assets']) == 1
+
+
+def test_peer_tracks_retried_segment_before_a_later_reply(assistant_hosts, monkeypatch):
+    owner, peer = assistant_hosts
+    entered, release = threading.Event(), threading.Event()
+
+    async def stream(runtimes, run):
+        if run.mode == 'auto':
+            yield {'type': 'delta', 'text': 'Unrelated reply'}
+        elif not retry:
+            raise FileNotFoundError('Model failed to start')
+        else:
+            entered.set()
+            assert await asyncio.to_thread(release.wait, 15)
+            async for event in note_stream(runtimes, run):
+                yield event
+
+    with TestClient(owner, headers=session_headers()) as a, TestClient(peer, headers=session_headers()) as b:
+        _, root = open_project(a, 'Retry an earlier segment')
+        api = root + '/assistant'
+        asked = ask_turn(a, root, 'Plan')
+        answer = submit_answer(a, root, asked['decisions'][0], 'duration', 'options', selectedOptionIds=['8s'])
+        url = api + '/continuations/' + answer['continuationId']
+        monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+        retry = False
+        assert frames(a.post(url))[-1]['conversation']['tasks'][0]['stage'] == 'answer_saved'
+        other = a.post(api + '/turns', json={
+            'id': str(uuid4()), 'mode': 'auto', 'text': 'Hello', 'runtime': 'default',
+            'conversationId': asked['conversationId'],
+        })
+        assert frames(other)[-1]['error'] is None
+        retry = True
+        with ThreadPoolExecutor() as pool:
+            request = pool.submit(a.post, url)
+            try:
+                assert entered.wait(5)
+                preview = b.post(root + '/open-canvas', headers={'X-OpenDirector-Allow-Preview': 'true'})
+                assert preview.json()['editing']['mode'] == 'preview'
+                for client in (a, b):
+                    view = client.get(api).json()
+                    trace = client.get(api + '/conversations/' + asked['conversationId'] + '/trace').json()
+                    assert [m['status'] for m in view['messages'] if m['role'] == 'assistant'] == [
+                        'complete', 'streaming', 'complete',
+                    ]
+                    assert [t['status'] for t in trace['turns']] == ['complete', 'streaming', 'complete']
+            finally:
+                release.set()
+            assert frames(request.result(timeout=10))[-1]['error'] is None
+
+
+def test_saved_answer_reports_busy_until_peer_finishes(assistant_hosts, monkeypatch):
+    owner, peer = assistant_hosts
+    entered, release = threading.Event(), threading.Event()
+
+    async def stream(runtimes, run):
+        async for event in ask_stream(runtimes, run):
+            yield event
+            if event['type'] == 'decision':
+                entered.set()
+                assert await asyncio.to_thread(release.wait, 15)
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    with TestClient(owner, headers=session_headers()) as a, TestClient(peer, headers=session_headers()) as b:
+        _, root = open_project(a, 'Answer on another host')
+        api = root + '/assistant'
+        with ThreadPoolExecutor() as pool:
+            request = pool.submit(ask_turn, a, root, 'Plan')
+            try:
+                assert entered.wait(5)
+                assert b.post(root + '/edit-session').json()['mode'] == 'edit'
+                decision, = b.get(api).json()['decisions']
+                saved = submit_answer(b, root, decision, 'duration', 'options', selectedOptionIds=['8s'])
+                assert saved['status'] == 'answer_saved' and saved['busy'] is True
+                url = api + '/continuations/' + saved['continuationId']
+                busy = b.post(url)
+                assert busy.status_code == 409 and busy.json()['code'] == 'project_assistant_busy'
+            finally:
+                release.set()
+            assert request.result(timeout=10)['tasks'][0]['stage'] == 'answer_saved'
+        replay = submit_answer(b, root, decision, 'duration', 'options', selectedOptionIds=['8s'])
+        assert replay['busy'] is False and replay['continuationId'] == saved['continuationId']
+        monkeypatch.setattr(agent.AgentRuntimes, 'stream', note_stream)
+        assert frames(b.post(url))[-1]['conversation']['tasks'][0]['stage'] == 'waiting_confirmation'

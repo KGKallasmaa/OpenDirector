@@ -1725,7 +1725,7 @@ class DecisionStore:
         self, project_id: UUID, conversation_id: UUID | str, active_turn_id: UUID | None = None,
         *, read_only: bool = False,
     ) -> dict:
-        """Read published decision state and reconcile interrupted execution when writable."""
+        """Project recovered receipts on reads and persist them only during writable recovery."""
         cid = str(conversation_id)
 
         def evaluate(directory, manifest, *, reconcile=False):
@@ -1746,13 +1746,6 @@ class DecisionStore:
             ]
             snapshot = None
             changed = self._refresh_auto_steps(project_id, directory, tasks, manifest)
-            if read_only and recovery_tasks and active_id is None:
-                try:
-                    with self.projects._assistant_execution_lock(project_id, UUID(cid)):
-                        settled = [t for t in recovery_tasks if not t.get('pendingWrites') and not t.get('pendingReads')]
-                        self._project_segments(project_id, directory, manifest, settled, decisions)
-                except Timeout:
-                    pass
             if reconcile and recovery_tasks:
                 if self._reconcile_tasks(project_id, directory, manifest, recovery_tasks, decisions):
                     changed = True
@@ -1786,13 +1779,17 @@ class DecisionStore:
         with self.projects._conv_lock(project_id):
             directory, manifest = self.projects._find(None, project_id)
             _, changed, state = evaluate(directory, manifest)
-        if changed and not read_only:
+        if changed and (not read_only or active_turn_id is None):
             try:
                 with self.projects._publication_lock(project_id).acquire(timeout=0), self.projects._conv_lock(project_id):
-                    self.projects._recover_project(project_id)
+                    if read_only:
+                        if self.projects._assistant_execution_busy(project_id, UUID(cid)):
+                            return state
+                    else:
+                        self.projects._recover_project(project_id)
                     directory, manifest = self.projects._find(None, project_id)
                     data, still_changed, state = evaluate(directory, manifest, reconcile=True)
-                    if still_changed and data is not None:
+                    if not read_only and still_changed and data is not None:
                         self._write_raw(directory, data)
             except Timeout:
                 pass
