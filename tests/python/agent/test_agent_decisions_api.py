@@ -1583,6 +1583,31 @@ def test_codex_default_model_allows_retry_after_launch_failure(configured_agent,
         assert len(attempts) == 2 and attempts[0] == attempts[1]
 
 
+@pytest.mark.parametrize('segment', ['continuation', 'execution'])
+def test_non_owner_cannot_recover_interrupted_segment(fake_default_agent, segment):
+    headers = session_headers()
+    with TestClient(create_app(fake_default_agent), headers=headers) as client:
+        pid, root = open_project(client, 'Interrupted segment')
+        asked = ask_turn(client, root, 'Plan')
+        answer = submit_answer(client, root, asked['decisions'][0], 'duration', 'options', selectedOptionIds=['8s'])
+        store = DecisionStore(CreationProjects(fake_default_agent))
+        continuation_id = UUID(answer['continuationId'])
+        task_id = UUID(answer['task']['taskId'])
+        store.claim_continuation(UUID(pid), headers['X-OpenDirector-Session'], continuation_id)
+        store.mark_model_dispatched(UUID(pid), task_id, continuation_id)
+        file = next(fake_default_agent.repository.glob('**/agent-runs/decisions.json'))
+        original = file.read_bytes()
+
+        if segment == 'continuation':
+            rejected = client.post(root + f'/assistant/continuations/{continuation_id}', headers=session_headers())
+        else:
+            rejected = client.post(root + f'/assistant/tasks/{task_id}/confirm-plan',
+                                   headers=session_headers(), json={'planRevision': 1})
+        assert rejected.status_code == 409 and rejected.json()['code'] == 'session_expired', rejected.text
+        assert file.read_bytes() == original
+        assert read_decision(client, root, asked['decisions'][0]['requestId'])['status'] == 'status_unknown'
+
+
 def test_unknown_continuation_dispatch_is_never_resubmitted(fake_default_agent, monkeypatch):
     headers = session_headers()
     with TestClient(create_app(fake_default_agent), headers=headers) as client:

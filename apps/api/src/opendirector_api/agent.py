@@ -1881,11 +1881,11 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
     ):
         session = str(x_opendirector_session)
         async with admission.setdefault(project_id, asyncio.Lock()):
+            await asyncio.to_thread(conversations.path, project_id, session)
             cid = await target_id(project_id)
             chain = running(project_id, cid)
             if chain is not None and chain.task is not None and not chain.task.done():
                 if chain.is_continuation and chain.turn == continuation_id:
-                    await asyncio.to_thread(conversations.path, project_id, session)
                     return StreamingResponse(chain.events.follow(language=accept_language), media_type='text/event-stream')
                 raise ProjectError('当前工程已有回复正在执行。', 409, code='project_assistant_busy')
 
@@ -1947,6 +1947,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
     ):
         session = str(x_opendirector_session)
         async with admission.setdefault(project_id, asyncio.Lock()):
+            await asyncio.to_thread(conversations.path, project_id, session)
             cid = await target_id(project_id)
             tentative_exec_cid = uuid5(task_id, f'execute:{value.planRevision}')
             launching[project_id, cid] = tentative_exec_cid
