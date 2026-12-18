@@ -739,8 +739,8 @@ def _build_context_messages(
     current_segment: dict | None = None,
 ) -> list[dict]:
     context: list[dict] = []
-    decision_turn_id = (
-        current_segment['decision'].get('turnId')
+    refinement_turn_id = (
+        current_segment['task'].get('latestTurnId')
         if current_segment is not None and current_segment['kind'] == 'continuation' else None
     )
     original_request = None
@@ -770,9 +770,9 @@ def _build_context_messages(
                 original_request = content
             if (
                 current_segment is not None
-                and decision_turn_id
-                and decision_turn_id != current_segment['task']['taskId']
-                and message['id'] == decision_turn_id
+                and refinement_turn_id
+                and refinement_turn_id != current_segment['task']['taskId']
+                and message['id'] == refinement_turn_id
             ):
                 refinement_request = content
         elif message['role'] == 'assistant':
@@ -1282,7 +1282,8 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         segment_meta = plan.get('segment_meta')
         segment_claimed = segment_meta is not None
         effective_task_id = plan.get('task_id') or turn_id
-        current_plan = (segment_meta or {}).get('task', {}).get('plan')
+        task_record = (segment_meta or {}).get('task')
+        current_plan = task_record.get('plan') if task_record is not None else None
         text, status, error = '', 'complete', None
         activities: list[dict] = []
         edited_documents: dict[str, int] = {}
@@ -1416,18 +1417,11 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
 
             reference_message = message
             earlier_messages = history[:-1]
-            if segment_meta is not None:
-                task = segment_meta['task']
-                reference_turn_id = (
-                    (segment_meta.get('decision') or {}).get('turnId')
-                    or task.get('latestTurnId') or task['taskId']
-                )
+            if task_record is not None:
+                task_turn_ids = {task_record['taskId'], *task_record.get('segmentTurnIds', [])}
                 reference_message = next(
-                    (item for item in history if item.get('role') == 'user'
-                     and item['id'] == reference_turn_id and item.get('turnReferences')),
-                    None,
-                ) or next(
-                    (item for item in history if item.get('role') == 'user' and item['id'] == task['taskId']),
+                    (item for item in reversed(history) if item.get('role') == 'user'
+                     and item['id'] in task_turn_ids and item.get('turnReferences')),
                     {},
                 )
                 earlier_messages = [item for item in history

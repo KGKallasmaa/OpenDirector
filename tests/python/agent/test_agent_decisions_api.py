@@ -105,6 +105,7 @@ def submit_answer(client, root, decision, question_id, source, **fields):
 @pytest.mark.parametrize('followup_has_reference', [False, True])
 def test_task_segments_preserve_turn_references(configured_agent, monkeypatch, followup_has_reference):
     runs = []
+    followup_continuation_id = None
 
     async def stream(runtimes, run):
         runs.append(run)
@@ -122,6 +123,8 @@ def test_task_segments_preserve_turn_references(configured_agent, monkeypatch, f
                 assert resolved.value['turnReferences'] == [ref.observation() for ref in known]
             if run.task_stage == 'planning':
                 yield await ask_event(gateway, 'ask-duration')
+            elif run.task_stage == 'resuming' and str(run.turn_id) == followup_continuation_id:
+                yield await ask_event(gateway, 'ask-again')
             elif run.task_stage == 'resuming':
                 saved = await gateway.call('plan', 'update_plan', {
                     'summary': 'Inspect the selected sources',
@@ -196,12 +199,18 @@ def test_task_segments_preserve_turn_references(configured_agent, monkeypatch, f
         assert decision['taskId'] == task_id
         expected_refs = runs[-1].turn_references if followup_has_reference else initial_refs
         answer = submit_answer(client, root, decision, 'duration', 'options', selectedOptionIds=['8s'])
+        followup_continuation_id = answer['continuationId']
 
         unrelated = frames(client.post(root + '/assistant/turns', json={
             'id': unrelated_id, 'runtime': 'default', 'text': 'Separate discussion', 'assets': [assets[3]['id']],
         }))[-1]
         assert unrelated['error'] is None
         continued = frames(client.post(root + f"/assistant/continuations/{answer['continuationId']}"))[-1]
+        assert continued['error'] is None
+        nested = next(item for item in continued['conversation']['decisions']
+                      if item['turnId'] == answer['continuationId'])
+        nested_answer = submit_answer(client, root, nested, 'duration', 'options', selectedOptionIds=['8s'])
+        continued = frames(client.post(root + f"/assistant/continuations/{nested_answer['continuationId']}"))[-1]
         assert continued['error'] is None
         task = next(item for item in continued['conversation']['tasks'] if item['taskId'] == task_id)
         completed = frames(client.post(root + f'/assistant/tasks/{task_id}/confirm-plan',
@@ -213,11 +222,92 @@ def test_task_segments_preserve_turn_references(configured_agent, monkeypatch, f
         selected_turn_id = followup_id if followup_has_reference else task_id
         expected_earlier = tuple(TurnReference.model_validate(ref) for item in users
                                  if item['id'] != selected_turn_id for ref in item.get('turnReferences', []))
-        assert [run.task_stage for run in runs[-2:]] == ['resuming', 'executing']
-        for run in runs[-2:]:
+        assert [run.task_stage for run in runs[-3:]] == ['waiting_input', 'resuming', 'executing']
+        for run in runs[-3:]:
             assert str(run.task_id) == task_id
             assert run.turn_references == expected_refs
             assert run.earlier_references == expected_earlier
+            if run.task_stage != 'executing':
+                assert 'Latest user refinement request for this decision:\nRefine the same plan' in run.messages[-1]['content']
+
+
+@pytest.mark.parametrize(('initial_file', 'ask_again'), [(True, True), (False, False)])
+def test_text_refinements_keep_latest_task_reference_group(configured_agent, monkeypatch, initial_file, ask_again):
+    final_id = str(uuid4())
+    reads = []
+
+    async def stream(runtimes, run):
+        gateway = ToolGateway(runtimes.business, run)
+        try:
+            default = await gateway.call('summary', 'read_project', {})
+            assert default.error is None, default.error
+            reads.append((run, default.value.get('turnReferences', [])))
+            if run.earlier_references:
+                history = await gateway.call('history', 'read_project', {
+                    'referenceIds': [str(ref.id) for ref in run.earlier_references],
+                })
+                assert history.error is None, history.error
+                assert history.value['turnReferences'] == [ref.observation() for ref in run.earlier_references]
+            if ask_again and str(run.turn_id) == final_id:
+                yield await ask_event(gateway, 'ask-duration')
+            elif run.task_stage in ('planning', 'resuming'):
+                saved = await gateway.call('plan', 'update_plan', {
+                    'summary': 'Inspect selected files', 'steps': [{'content': 'Inspect', 'kind': 'inspection'}],
+                })
+                assert saved.error is None, saved.error
+                yield {'type': 'task', 'task': saved.value['task']}
+            elif run.task_stage == 'executing':
+                step = run.current_plan['steps'][0]
+                result = await gateway.call(f"cli:{step['operationId']}", 'complete_step', {
+                    'stepId': step['id'], 'summary': 'Inspected',
+                })
+                assert result.error is None, result.error
+            yield {'type': 'delta', 'text': 'Done'}
+        finally:
+            await gateway.close()
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    with TestClient(create_app(configured_agent), headers=session_headers()) as client:
+        pid, root = open_project(client, 'Text refinements')
+        assets = []
+        for name in ('original.txt', 'first.txt', 'second.txt', 'unrelated.txt'):
+            written = client.post(root + '/commands', json={
+                'type': 'asset.writeText', 'projectId': pid, 'commandId': str(uuid4()),
+                'payload': {'name': name, 'text': name},
+            })
+            assert written.status_code == 200 and written.json()['status'] == 'applied', written.text
+            assets.append(written.json()['changed'][0]['id'])
+
+        task_id = str(uuid4())
+        ask_turn(client, root, 'Start a plan', turn_id=task_id, assets=assets[:1] if initial_file else [])
+        ask_turn(client, root, 'Replace the selection', assets=assets[1:3])
+        expected = reads[-1][0].turn_references
+        assert [str(ref.asset.assetId) for ref in expected] == assets[1:3]
+        unrelated = frames(client.post(root + '/assistant/turns', json={
+            'id': str(uuid4()), 'runtime': 'default', 'text': 'Separate discussion', 'assets': assets[3:],
+        }))[-1]
+        assert unrelated['error'] is None
+        earlier = reads[0][0].turn_references + reads[-1][0].turn_references
+        ask_turn(client, root, 'Keep those files and shorten the plan')
+        final_text = 'Keep the same files and use a slower pace'
+        conv = ask_turn(client, root, final_text, turn_id=final_id)
+        if ask_again:
+            decision = next(item for item in conv['decisions'] if item['turnId'] == final_id)
+            answer = submit_answer(client, root, decision, 'duration', 'options', selectedOptionIds=['8s'])
+            continued = frames(client.post(root + f"/assistant/continuations/{answer['continuationId']}"))[-1]
+            assert continued['error'] is None
+            conv = continued['conversation']
+            assert 'Latest user refinement request for this decision:\n' + final_text in reads[-1][0].messages[-1]['content']
+        task = next(item for item in conv['tasks'] if item['taskId'] == task_id)
+        completed = frames(client.post(root + f'/assistant/tasks/{task_id}/confirm-plan',
+                                       json={'planRevision': task['planRevision']}))[-1]
+        assert completed['error'] is None
+        assert next(item for item in completed['conversation']['tasks'] if item['taskId'] == task_id)['stage'] == 'completed'
+        assert len(reads[3:]) == (4 if ask_again else 3)
+        for run, references in reads[3:]:
+            assert str(run.task_id) == task_id
+            assert references == [ref.observation() for ref in expected]
+            assert run.earlier_references == earlier
 
 
 @pytest.mark.parametrize(('endpoint', 'mode', 'prior_status'), [
