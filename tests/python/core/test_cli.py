@@ -165,6 +165,18 @@ def test_agent_voice_create_forwards_recording_path(tmp_path, monkeypatch):
     client.request.assert_not_called()
 
 
+def test_asset_read_uses_turn_gateway(monkeypatch):
+    client = Mock(live=True, opened=False, operation_id=None)
+    monkeypatch.setattr(cli, 'Client', lambda *args: client)
+    asset_id = str(uuid4())
+    client.call.return_value = {'text': '第二场 夜', 'headings': [{'level': 1, 'paragraph': 1, 'textLine': 1}]}
+    result = CliRunner().invoke(cli.app, ['asset', 'read', '--id', asset_id])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == client.call.return_value
+    client.call.assert_called_once_with('read', {'path': f'asset:{asset_id}'})
+    client.request.assert_not_called()
+
+
 def test_cli_project_write_replay_and_lock(tmp_path, monkeypatch):
     api = TestClient(create_app(LocalProjects(tmp_path)), headers={"X-OpenDirector-Request": "1"})
     original_client = httpx.Client
@@ -197,6 +209,7 @@ def test_cli_project_write_replay_and_lock(tmp_path, monkeypatch):
     snapshot = invoke(["project", "show"])
     assert len(snapshot["assets"]) == 1
     asset = snapshot["assets"][0]
+    assert invoke(["asset", "read", "--id", asset["id"]]) == "Plan"
     shown = invoke(["canvas", "add-material", "--asset", asset["id"], "--x", "20", "--y", "40"])
     assert shown["status"] == "applied"
     assert shown["canvasItems"][0]["position"] == {"x": 20, "y": 40}

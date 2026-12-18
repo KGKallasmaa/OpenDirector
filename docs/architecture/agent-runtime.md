@@ -22,7 +22,7 @@ Default 与 OpenCode CLI 分别配置。外部 CLI 不读取 OpenDirector 保存
 
 桌面版 Default 通过 Electron 的 Node.js 模式启动随包提供的 Pi。模型网关负责鉴权、模型选择与推理参数。每轮生成临时配置，使用本轮技能快照，关闭扩展、MCP 与自动发现。原生会话索引包含引擎标记。旧索引不匹配或 Pi 会话文件缺失时，从工程消息重建上下文。
 
-外部 Pi 沿用用户自己的 `~/.pi` 认证与设置，因此命令行里不传模型凭证。它以 `--mode json --print` 在一次运行中输出 JSONL 事件，适配层读取 `session`、`message_update`、`message_end` 和 `agent_end`：增量只用于显示，完成的助手消息是正文依据，被重试的失败尝试不结束本轮，只有 `agent_end` 最后一条助手消息的错误才作为失败原因返回。pi 在 print/json 模式下不询问信任，启动时显式传 `--approve`；否则本工程的 `.agents/skills`、`AGENTS.md` 与 `.pi` 设置会被静默跳过。会话写入工程内的 `agent-runs/pi-sessions/native/`，续聊用 `--session-id` 复用同一执行目录，不写入用户全局会话列表。
+外部 Pi 沿用用户自己的 `~/.pi` 认证与设置，因此命令行里不传模型凭证。它以 `--mode json --print` 在一次运行中输出 JSONL 事件，适配层读取 `session`、`message_update`、`message_end` 和 `agent_end`：增量只用于显示，完成的助手消息是正文依据，被重试的失败尝试不结束本轮，只有 `agent_end` 最后一条助手消息的错误才作为失败原因返回。pi 在 print/json 模式下不询问信任，启动时显式传 `--approve`；否则本工程的 `.agents/skills`、`AGENTS.md` 与 `.pi` 设置会被静默跳过。会话写入该工程的运行时作用域 `pi-sessions/native/`（旧工程遗留执行目录仍在工程内 `agent-runs/pi-sessions/native/`），续聊用 `--session-id` 复用同一执行目录，不写入用户全局会话列表。
 
 Antigravity 沿用本机 agy 的账号登录，命令行里不传模型凭证。`-p` 不读 stdin，而完整的对话回放会超过 Windows 命令行长度上限，所以提示以一条 `{"event":"user"}` 的 stream-json 消息写入 stdin。CLI 没有系统提示参数，新会话把运行说明放在第一条消息里，续聊时不再重复。适配层把 `agent_response` 步骤的 `text_delta` 作为显示增量，以 `result.response` 为正文依据，只补出流里没有显示的部分。`result.status` 不是 `SUCCESS` 时本轮失败；headless 模式下被拒绝的工具会让 CLI 返回 `SUCCESS` 但 `response` 为空，并附带 `denied_actions`，这种情况同样判为失败并列出被拒绝的动作。续聊用 `--conversation` 复用同一执行目录；原生会话固定写在 `~/.gemini/antigravity-cli/conversations/`，被截断的工具输出写在 `~/.gemini/antigravity-cli/brain/<会话>/`；CLI 不提供改到工程目录的参数，因此会出现在用户的 agy 会话列表和全局历史中。续接前检查该会话文件，缺失时保留执行目录并以完整历史重新开始。agy 还会加载用户全局的 Skill、插件与 MCP 配置，CLI 没有按次关闭的参数。`agy models` 返回的均为自带推理档位后缀的具体模型 ID（含 `xhigh`）或不支持 `--effort` 的编排模型；对这类具体 ID 追加 `--effort` 会导致 `agy` 直接报错退出，因此适配层原样暴露模型列表并返回空 `efforts`，启动时不传 `--effort`。
 
@@ -44,7 +44,7 @@ Antigravity 沿用本机 agy 的账号登录，命令行里不传模型凭证。
      工程回执与界面状态刷新
 ```
 
-适配层为每轮创建 `agent-runs/<turn-id>/work/`，启动 harness 并注入本轮 CLI 执行入口。子进程 cwd、PWD 和 ACP 工作区始终指向本轮执行目录；会话身份单独持久化。原生工具以此目录为工作目录，通过继承的 PATH 查找 FFmpeg、ffprobe 等程序。
+适配层为每轮在 `.opendirector/agent-work/<project-id>/<turn-id>/work/` 创建执行目录，启动 harness 并注入本轮 CLI 执行入口；旧工程已有的 `agent-runs/<turn-id>/work/` 仍可恢复。运行时目录按工程作用域隔离，复制工程不会继承或占用原工程的执行目录。子进程 cwd、PWD 和 ACP 工作区都指向运行时目录，内置 OpenCode 的 `XDG_CONFIG_HOME` 也指向该目录，不再写入工程。会话身份单独持久化，L2 对话与 `decisions.json` 仍留在工程内。每轮结束和服务启动时按保留策略回收：每个工程保留最近 20 轮，以及被本轮工程 `*-sessions/*/session.json` 引用的执行目录；会话引用无法读取、无法解析或顶层不是对象时跳过该工程本次回收；`agent-runs` 中的模型轨迹与 timing 一并按轮次回收，外部 Pi 的 `pi-sessions/native/` 会话文件（新会话位于运行时作用域，旧会话位于工程的 `agent-runs/pi-sessions/native/`）按文件头记录的 `cwd` 归属轮次，仅在所属轮次的工作目录已成功回收时清理，`agent-runs/conversations/`（旧工程的 `conversation.json`）、`decisions.json`、`*-sessions/*/session.json`、`assets/` 和 `commits/` 永不删除。回收结果写入 `.opendirector/agent-work/<project-id>/prune-state.json`；永久删除工程时删除它的运行时作用域，删除失败会记入 `.opendirector/agent-work/pending-removals.json` 并由下次启动重试（存在同标识的活工程时保留作用域），可恢复删除则保留运行时目录以便还原，无法读取的工程目录不会触发运行时清理。原生工具以执行目录为工作目录，通过继承的 PATH 查找 FFmpeg、ffprobe 等程序。
 
 模型网关的单次请求上限为 48 MiB。适配层在构造本轮上下文后按 UTF-8 JSON 字节数检查预算，默认 8 MiB，可用 `OPENDIRECTOR_CONTEXT_BUDGET_BYTES` 调整，且不超过网关上限减 64 KiB 输出预留；8 MiB 在网关上限之下为 CLI 系统提示、工具输出和请求封装留出余量。超过预算时从最旧的完整轮次开始丢弃，并在最后一条用户消息前注明省略轮数；若注明后超出预算而最后一条用户消息本身可发送，则省略该注明；仅剩最后一条用户消息仍超限时，本轮以 `context_budget_exceeded` 中断，提示精简当前消息、移除部分附件或引用，或新建对话、清理已归档对话。预算统计（`bytes`、`tokensEstimate`、`omittedTurns`、`reserve`、`limit`）写入 `agent-runs/timing/<turn>.json` 的 `contextBudget`，成功、裁剪和预算失败的本轮都会记录；`reserve` 预留给后续记忆信封，当前为 0。
 

@@ -486,7 +486,8 @@ async def test_read_text_rejects_non_docx_file(publication):
     asset = publish(publication, 'other.bin')['asset']
     before = business.projects.snapshot(run.project_id)
     result = await gateway.call(str(uuid4()), 'read', {'path': f"asset:{asset['id']}"})
-    assert result.error and result.value['code'] == 'invalid_input', result
+    assert result.error and result.value['code'] == 'asset_not_readable', result
+    assert 'DOCX, XLSX, CSV' in result.error
     assert business.projects.snapshot(run.project_id) == before
     await gateway.close()
 

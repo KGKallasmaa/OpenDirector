@@ -41,6 +41,7 @@ from opendirector.application.providers.model_availability import requests_for
 from opendirector.domain.creation.base import agent_command_id
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import PROMPT_MAX_LENGTH, REFERENCE_CONTENT_PARTS
+from opendirector.infrastructure.agent_work import prune_work
 from opendirector.infrastructure.local_projects import child
 from opendirector.integrations.chat_completions import gateway_output_limit
 from opendirector_api.localization import localized_decision_record, localized_error_for_language
@@ -1433,6 +1434,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                 turn_id=turn_id,
                 session=run_session,
                 directory=plan['directory'],
+                runtime_root=projects.local.state_dir / 'agent-work',
                 config=plan['config'],
                 messages=context,
                 selected_skills=message.get('skills') or [],
@@ -1555,6 +1557,12 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                                             details=({'contextBudget': budget_stats} if budget_stats else None))
                 except Exception:
                     logger.exception(f'agent.turn.timing.failed project_id={project_id} turn_id={turn_id}')
+                try:
+                    await asyncio.to_thread(prune_work, plan['directory'],
+                                            projects.local.state_dir / 'agent-work' / str(project_id),
+                                            protected={turn_id})
+                except Exception:
+                    logger.exception(f'agent.turn.prune.failed project_id={project_id} turn_id={turn_id}')
             chain.last = saved
         return saved, error, status
 
