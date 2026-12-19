@@ -1838,18 +1838,55 @@ def storyboard_preview(ctx: typer.Context,
     emit(result)
 
 
+def _storyboard_draft(file, version):
+    from opendirector.domain.creation.storyboard import confirmed_storyboard, storyboard_error
+
+    try:
+        return confirmed_storyboard(_read_cli_text_source(file, max_bytes=4 * 1024 * 1024), version)
+    except (OSError, ValueError) as error:
+        raise storyboard_error('storyboard_draft') from error
+
+
+@group("canvas").command("storyboard-diff", help="Compare proposed shot text with the placed draft and current canvas.",
+    epilog='Example file: {"changes":[{"itemId":"UUID","text":"New shot with original citations"}]}')
+def storyboard_diff_command(
+    ctx: typer.Context,
+    draft: Annotated[Path, typer.Option(help="Saved draft used for placement.")],
+    version: Annotated[UUID, typer.Option(help="Original confirmed version.")],
+    file: Annotated[Path, typer.Option(help="1–12 shot changes in UTF-8 JSON, up to 512 KiB.")],
+):
+    from opendirector.domain.creation.project import ProjectSnapshot
+    from opendirector.domain.creation.storyboard import StoryboardRevision, storyboard_diff, storyboard_error
+
+    client = ctx.obj
+    client.command = ctx.command_path
+    payload, _ = _storyboard_draft(draft, version)
+    try:
+        revision = StoryboardRevision.model_validate_json(_read_cli_text_source(file))
+    except (OSError, ValueError) as error:
+        raise storyboard_error('storyboard_revision') from error
+    snapshot = ProjectSnapshot.model_validate(client.snapshot())
+
+    def read_text(key):
+        try:
+            return text_content(client, key)
+        except ProjectError as error:
+            if error.status != 404:
+                raise
+            return None
+        except ValueError:
+            return None
+
+    emit(storyboard_diff(snapshot, payload, revision, read_text), compact=True)
+
+
 @group("canvas").command("storyboard-place", help="Place a saved text storyboard after explicit confirmation.")
 def storyboard_place(ctx: typer.Context,
                      file: Annotated[Path, typer.Option(help="Draft from storyboard-preview --save.")],
                      confirmed_version: Annotated[UUID, typer.Option(help="Version the user approved for placement.")]):
-    from opendirector.domain.creation.storyboard import confirmed_storyboard, storyboard_error
-
     client = ctx.obj
     client.command = ctx.command_path
-    try:
-        batch, fingerprint = confirmed_storyboard(_read_cli_text_source(file, max_bytes=4 * 1024 * 1024), confirmed_version)
-    except (OSError, ValueError) as error:
-        raise storyboard_error('storyboard_draft') from error
+    batch, fingerprint = _storyboard_draft(file, confirmed_version)
     emit(client.execute('creation.batch', batch.model_dump(mode='json'), preview=fingerprint,
                         identity=client.operation_id or confirmed_version, read_geometry=False), compact=True)
 

@@ -11,6 +11,10 @@ CONTRACT_MESSAGES = {
         '请在完整预览时保存草稿，去掉单镜参数并指定新的可写文件路径。',
         'Save the full preview without --shot and choose a new writable file path.',
     ),
+    'storyboard_revision': (
+        '请提供原草稿中的 1 至 12 个不同镜头 ID 及完整非空文本。JSON 文件上限为 524,288 字节。',
+        'Supply 1 to 12 distinct shot IDs from the original draft and their full nonblank text. Maximum 512 KiB of JSON.',
+    ),
     'storyboard_draft': (
         '请使用分镜预览保存的草稿和用户确认的版本。草稿文件上限为 4,194,304 字节。',
         'Use the saved storyboard draft and its confirmed version. Draft files are limited to 4 MiB.',

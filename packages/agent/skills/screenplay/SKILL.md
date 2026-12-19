@@ -27,6 +27,14 @@ After approval run `opendirector --operation-id OPERATION_UUID canvas storyboard
 
 Only after successful placement, end the reply with a blank line and a Markdown definition such as `[opendirector-canvas]: #PROJECT_ID/SCENE_ID/SHOT_ID`. Use the receipt's projectId and 1–12 distinct itemId values from canvasPlacements in display order. Include scene groups and any requested shots. Use actual UUIDs, never labels or preview IDs. Keep the human-readable summary above it.
 
+### Revise placed shot text
+
+Read the new source by its asset ID, even if its name matches. Map affected shots to their original placement item IDs. Never guess from repeated labels. If the original draft, confirmed version or mapping is missing, ask for the baseline or clarification and stop. Do not place a second storyboard.
+
+Run `opendirector canvas storyboard-diff --draft draft.json --version VERSION --file changes.json` with up to 12 distinct shots per call. Use `{"changes":[{"itemId":"UUID","text":"full proposed Markdown including source notes"}]}`. Preserve citations and identify revised sources accurately. Compare the returned base, current and proposed text. Skip unchanged shots. Keep locked or unavailable items untouched. Group conflicts for clarification and preserve hand edits. A clarification does not authorize edits.
+
+Ask separately which review rows to apply. After explicit approval recheck the diff and stop on changes. For each approved review row only, use `opendirector canvas text update --id ITEM_ID --file shot.md --expected-version EXPECTED_VERSION` with its exact proposed Markdown and expectedVersion. Verify the receipt and reread the text. Never move, unlock or recreate nodes. Report any failures and stop before media work.
+
 ### Reconcile a shot list with the script and sound cues
 
 - Identify shot rows by their headers and content. Skip totals and unrelated sheets. Keep the original shot IDs, leading zeros and repeated rows. Cite sheet and cell addresses or CSV line ranges.

@@ -5,7 +5,7 @@ from pydantic import Field
 from ..projects import ProjectError
 from .base import Contract, Identifier, digest
 from .canvas import GroupCanvasItem, TextCanvasItem
-from .commands import MAX_BATCH_OPERATIONS
+from .commands import MAX_BATCH_OPERATIONS, BatchPayload
 from .contract_messages import contract_text
 from .project import ProjectSnapshot
 from .run_layout import layout_storyboard, storyboard_parts
@@ -59,6 +59,66 @@ def confirmed_storyboard(raw: str, version: UUID):
         ):
             raise storyboard_error('storyboard_draft')
     return batch.payload, fingerprint
+
+
+class ShotChange(Contract):
+    itemId: UUID = Field(description='Placed shot ID in the confirmed storyboard.')
+    text: str = Field(pattern=r'\S', description='Full proposed Markdown, including source notes.')
+
+
+class StoryboardRevision(Contract):
+    changes: tuple[ShotChange, ...] = Field(min_length=1, max_length=12, description='Text changes in this review.')
+
+
+def storyboard_diff(project: ProjectSnapshot, payload: BatchPayload, revision: StoryboardRevision, read_text):
+    shots = {op.payload.item.id: op.payload.item for op in payload.operations if op.payload.item.parentId}
+    if not shots or any(item.projectId != project.project.id for item in shots.values()):
+        raise storyboard_error('storyboard_draft')
+    proposals = {change.itemId: change.text for change in revision.changes}
+    if len(proposals) != len(revision.changes) or not proposals.keys() <= shots.keys():
+        raise storyboard_error('storyboard_revision')
+    items = {item.id: item for item in project.canvasItems}
+    changes = []
+    for key, original in shots.items():
+        if key not in proposals or proposals[key] == original.binding.manualText:
+            continue
+        row = _compare_shot(original, proposals[key], items, read_text)
+        if row is not None:
+            changes.append(row)
+    return dict(projectId=str(project.project.id), eventCursor=project.eventCursor, changes=changes)
+
+
+def _compare_shot(original: TextCanvasItem, proposed: str, items, read_text):
+    row = dict(itemId=str(original.id), title=original.title, base=original.binding.manualText,
+               proposed=proposed, status='unavailable')
+    item = items.get(original.id)
+    if not isinstance(item, TextCanvasItem):
+        return row
+    chain = [item]
+    while chain[-1].parentId:
+        chain.append(items[chain[-1].parentId])
+    if not all(node.visible for node in chain):
+        return row
+    binding = item.binding
+    if binding.role == 'empty' and not binding.draftSpec:
+        current = binding.manualText or ''
+    elif binding.role == 'material' and binding.objectRef.kind == 'text':
+        current = read_text(binding.objectRef.assetId)
+        if current is None:
+            return row
+    else:
+        return row
+    if current == proposed:
+        return None
+    row.update(current=current, position=item.position.model_dump(),
+               parentId=str(item.parentId) if item.parentId else None)
+    if any(node.locked for node in chain):
+        row['status'] = 'locked'
+    elif binding != original.binding or item.title != original.title or item.parentId != original.parentId:
+        row['status'] = 'conflict'
+    else:
+        row.update(status='review', expectedVersion=f'canvas_item:{item.id}:{item.revision}')
+    return row
 
 
 def prepare_storyboard(project: ProjectSnapshot, plan: Storyboard, shot: int | None = None):

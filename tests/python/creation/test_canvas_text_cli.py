@@ -335,3 +335,75 @@ def test_storyboard_requires_matching_approval_and_current_project(canvas_cli, t
     receipt = invoke([*place[:-1], str(fresh), '--confirmed-version', preview['version']])
     assert receipt['status'] == 'applied'
     assert projects.snapshot(project).canvasItems[0] == locked.canvasItems[0]
+
+
+def test_storyboard_revision_compares_only_changed_shots(canvas_cli, tmp_path):
+    invoke, projects, project = canvas_cli
+    invoke(['canvas', 'text', 'create', '--file', '-', '--x', '0', '--y', '0'], content='拍摄本')
+    source = str(projects.snapshot(project).assets[0].id)
+    shots = [dict(number=label, durationMs=4000, text=f'原稿 {i}',
+                  sources=[dict(assetId=source, locator=f'R{i}')])
+             for i, label in enumerate(['05', '05', '06', '07', '08', '09'])]
+    plan = dict(title='留灯', overview='夜景', scenes=[dict(title='第二场', shots=shots)])
+    draft = tmp_path / 'base.json'
+    preview = invoke(['canvas', 'storyboard-preview', '--file', '-', '--save', str(draft)], content=json.dumps(plan))
+    version = preview['version']
+    placed = invoke(['canvas', 'storyboard-place', '--file', str(draft), '--confirmed-version', version])
+    scene, *ids = [item['itemId'] for item in placed['canvasPlacements'][2:]]
+    command = ['canvas', 'storyboard-diff', '--draft', str(draft), '--version', version, '--file', '-']
+    proposed = [dict(itemId=key, text=f'新版 {i}\n\n[1] R{i}') for i, key in enumerate(ids)]
+    proposed[0]['text'] = '原稿 0\n\n[1] R0'
+    data = json.dumps(dict(changes=proposed[::-1]))
+
+    def lock(key):
+        invoke(['canvas', 'update', '--item-id', key, '--locked', 'true',
+                '--expected-version', f'canvas_item:{key}:1'])
+
+    invoke(['canvas', 'text', 'update', '--id', ids[3], '--file', '-',
+            '--expected-version', f'canvas_item:{ids[3]}:1'], content='手改对白')
+    move = dict(itemId=ids[3], positionSpace='parent', position=dict(x=811, y=54))
+    invoke(['canvas', 'move', '--items', json.dumps([move]), '--expected-version', f'canvas_item:{ids[3]}:2'])
+    lock(ids[4])
+    invoke(['canvas', 'hide', '--item-id', ids[5], '--expected-version', f'canvas_item:{ids[5]}:1'])
+    before = projects.snapshot(project)
+    diff = invoke(command, content=data)
+    assert projects.snapshot(project) == before
+    assert diff['eventCursor'] == before.eventCursor
+    rows = diff['changes']
+    assert [row['itemId'] for row in rows] == ids[1:]
+    assert [row['status'] for row in rows] == ['review', 'review', 'conflict', 'locked', 'unavailable']
+    assert rows[2]['position'] == move['position'] and rows[2]['parentId'] == scene
+    assert rows[2]['base'] == '原稿 3\n\n[1] R3'
+    assert rows[2]['current'] == '手改对白' and rows[2]['proposed'] == proposed[3]['text']
+    assert all('expectedVersion' not in row for row in rows[2:])
+    assert rows[0]['expectedVersion'] == f'canvas_item:{ids[1]}:1'
+    result = invoke(['canvas', 'text', 'update', '--id', ids[1], '--file', '-',
+                     '--expected-version', rows[0]['expectedVersion']], content=rows[0]['proposed'])
+    assert result['status'] == 'applied'
+    saved = CreationProjects(LocalProjects(tmp_path)).snapshot(project)
+    assert [n for n in saved.canvasItems if str(n.id) != ids[1]] == [
+        n for n in before.canvasItems if str(n.id) != ids[1]]
+    assert saved.editorDocuments == before.editorDocuments and saved.jobs == before.jobs
+    assert [row['itemId'] for row in invoke(command, content=data)['changes']] == ids[2:]
+    assert projects.snapshot(project) == saved
+
+    move['itemId'] = ids[2]
+    invoke(['canvas', 'move', '--items', json.dumps([move]), '--expected-version', rows[1]['expectedVersion']])
+    moved = projects.snapshot(project)
+    stale = invoke(['canvas', 'text', 'update', '--id', ids[2], '--file', '-',
+                    '--expected-version', rows[1]['expectedVersion']], content='过期', status=1)
+    assert stale['status'] == 'rejected' and projects.snapshot(project) == moved
+    assert invoke(command, content=data)['changes'][0]['expectedVersion'] == f'canvas_item:{ids[2]}:2'
+    lock(scene)
+    assert invoke(command, content=data)['changes'][0]['status'] == 'locked'
+    final = projects.snapshot(project)
+    for args, content in [
+        (command, dict(changes=[proposed[0], proposed[0]])),
+        (command, dict(changes=[dict(itemId=scene, text='组')])),
+        (command, dict(changes=[dict(itemId=str(uuid4()), text='未知')])),
+        (command, dict(changes=[])),
+        ([*command[:5], str(uuid4()), *command[6:]], dict(changes=proposed)),
+    ]:
+        result = CliRunner().invoke(cli.app, ['--project', str(project), *args], input=json.dumps(content))
+        assert result.exit_code == 1 and result.exception.code in ('storyboard_revision', 'storyboard_draft')
+    assert projects.snapshot(project) == final
