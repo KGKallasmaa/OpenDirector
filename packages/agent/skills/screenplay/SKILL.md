@@ -25,6 +25,8 @@ In Agent Shell, save the full preview with `opendirector canvas storyboard-previ
 
 After approval run `opendirector --operation-id OPERATION_UUID canvas storyboard-place --file draft.json --confirmed-version VERSION`. Keep the operation ID, version and saved draft unchanged on retry. If the draft is lost, regenerate it and compare versions. On a conflict or changed version, stop, preview again and request fresh approval. Check the receipt, report the scene IDs and canvas positions from `canvasPlacements`, then stop. Do not launch media or change the timeline.
 
+Only after successful placement, end the reply with a blank line and a Markdown definition such as `[opendirector-canvas]: #PROJECT_ID/SCENE_ID/SHOT_ID`. Use the receipt's projectId and 1–12 distinct itemId values from canvasPlacements in display order. Include scene groups and any requested shots. Use actual UUIDs, never labels or preview IDs. Keep the human-readable summary above it.
+
 ### Reconcile a shot list with the script and sound cues
 
 - Identify shot rows by their headers and content. Skip totals and unrelated sheets. Keep the original shot IDs, leading zeros and repeated rows. Cite sheet and cell addresses or CSV line ranges.

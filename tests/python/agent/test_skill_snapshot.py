@@ -92,5 +92,6 @@ def test_screenplay_snapshot_keeps_shot_list_checks_and_preview_boundary(tmp_pat
     assert 'Wait for explicit placement approval for that version' in rules
     assert 'canvas storyboard-place --file draft.json --confirmed-version VERSION' in rules
     assert 'preview again and request fresh approval' in rules
+    assert '[opendirector-canvas]: #PROJECT_ID/SCENE_ID/SHOT_ID' in rules
     assert 'An answer revises the preview only' in rules
     assert 'separate confirmation of this version before placing text on the canvas' in rules
