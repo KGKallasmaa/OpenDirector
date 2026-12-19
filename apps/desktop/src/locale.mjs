@@ -1,5 +1,7 @@
 export const messages = {
   'en-US': {
+    projectsUnavailable: 'Cannot open the saved project folder. Reconnect the drive and retry, or choose where to open projects.',
+    chooseProjects: 'Choose folder', defaultProjects: 'Restore default', invalidProjects: 'Choose a writable folder.',
     app: 'OpenDirector', startup: 'OpenDirector could not start', retry: 'Retry', quit: 'Quit', cancel: 'Cancel',
     interrupted: 'The local service stopped. Restart OpenDirector to reconnect. Existing remote jobs are not automatically cancelled.',
     running: 'Agent, generation or export work is active, or its status could not be checked. Quitting interrupts local work. Remote jobs may continue and incur charges. Quit now?',
@@ -26,6 +28,8 @@ export const messages = {
     failed: 'Operation failed', close: 'Close', save: 'Save file',
   },
   'zh-CN': {
+    projectsUnavailable: '无法打开已保存的工程目录。请重新接入磁盘后重试，或选择其他工程目录。',
+    chooseProjects: '选择目录', defaultProjects: '恢复默认', invalidProjects: '请选择可写的目录。',
     app: 'OpenDirector', startup: 'OpenDirector 无法启动', retry: '重试', quit: '退出', cancel: '取消',
     interrupted: '本地服务已停止，请重启 OpenDirector 重新连接。已有远端任务不会自动取消。',
     running: 'Agent、生成或导出任务仍在运行，或无法确认任务状态。退出会中断本地工作；远端任务可能继续运行并产生费用。是否退出？',

@@ -282,3 +282,34 @@ test('project home changes on restart and reset leaves existing directories alon
   await writeFile(join(home, 'still-here'), 'ok');
   assert.throws(() => first.save(join(home, 'still-here')));
 });
+
+test('an offline project drive or corrupt preference requires a choice before startup', async t => {
+  const { projectLocation, startupLocation } = await import('../src/project-location.mjs');
+  const { messages } = await import('../src/locale.mjs');
+  const data = await mkdtemp(join(tmpdir(), 'od-recovery-'));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  const drive = join(data, 'drive');
+  const other = join(data, 'other');
+  await mkdir(drive);
+  await mkdir(other);
+  const prompt = (...answers) => startupLocation(data, {
+    showMessageBox: async ({ cancelId }) => {
+      assert.equal(cancelId, 3);
+      assert.ok(answers.length);
+      return { response: answers.shift() };
+    },
+    showOpenDialog: async () => answers.shift(),
+  }, messages['en-US']);
+  assert.equal((await prompt()).active, undefined);
+  projectLocation(data).save(drive);
+  await rm(drive, { recursive: true });
+  assert.equal(await prompt(1, { canceled: true }, 3), null);
+  assert.equal(projectLocation(data).snapshot().unavailable, true);
+  assert.equal((await prompt(1, { filePaths: [other] })).active, other);
+  assert.equal(projectLocation(data).active, other);
+  await writeFile(join(data, 'project-location.json'), 'false');
+  assert.equal(await prompt(3), null);
+  await writeFile(join(data, 'project-location.json'), '{');
+  assert.equal((await prompt(2)).active, undefined);
+  assert.equal(projectLocation(data).snapshot().unavailable, false);
+});

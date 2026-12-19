@@ -10,7 +10,7 @@ export const settings = {
   "settings.projectsChoose": "Choose folder",
   "settings.projectsReset": "Reset to default",
   "settings.projectsFailed": "Could not save the location. Choose a writable folder.",
-  "settings.projectsUnavailable": "The saved folder is unavailable. Using the default location.",
+  "settings.projectsUnavailable": "The saved folder is unavailable.",
   "settings.watermark": "Remove watermark",
   "settings.watermarkHint":
     "Hide visible watermarks in model-generated content. This applies to future generations only; existing assets keep their current appearance.",

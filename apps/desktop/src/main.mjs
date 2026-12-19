@@ -12,7 +12,7 @@ import { resolveHostEnv } from './environment.mjs';
 import { messages, localeFor } from './locale.mjs';
 import { commandPath } from './command.mjs';
 import { showCommandGuide } from './command-guide.mjs';
-import { projectLocation } from './project-location.mjs';
+import { startupLocation } from './project-location.mjs';
 import { permissionGranted } from './permissions.mjs';
 
 app.setName('OpenDirector');
@@ -42,7 +42,7 @@ const logs = join(userData, 'logs');
 const deferredMigration = join(userData, 'legacy-migration-deferred');
 let migrationDeferred = false;
 mkdirSync(logs, { recursive: true });
-const location = projectLocation(userData);
+let location;
 const logFile = join(logs, 'desktop.log');
 const log = createWriteStream(logFile, { flags: 'a', mode: 0o600 });
 try { locale = localeFor(readFileSync(join(userData, 'locale'), 'utf8')); }
@@ -217,6 +217,8 @@ async function manageCommand() {
 }
 
 async function start() {
+  location = await startupLocation(userData, dialog, text());
+  if (!location || quitting) return app.quit();
   void updates.start();
   powerMonitor.on('resume', updates.resume);
   app.once('will-quit', updates.stop);

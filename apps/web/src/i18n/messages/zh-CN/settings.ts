@@ -11,7 +11,7 @@ export const settings = {
   "settings.projectsChoose": "选择目录",
   "settings.projectsReset": "恢复默认",
   "settings.projectsFailed": "无法保存路径，请选择可写的目录。",
-  "settings.projectsUnavailable": "上次选择的目录不可用，当前使用默认路径。",
+  "settings.projectsUnavailable": "上次选择的目录不可用。",
   "settings.watermark": "去除水印",
   "settings.watermarkHint":
     "关闭服务商模型 AI 生成内容中的可见水印。仅对未来生成内容生效，已生成的素材保留原状。",

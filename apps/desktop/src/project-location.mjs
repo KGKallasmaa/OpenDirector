@@ -20,7 +20,7 @@ export function projectLocation(userData) {
   let active, unavailable = false;
   try {
     const saved = JSON.parse(readFileSync(file, 'utf8'));
-    if (saved) active = checked(saved);
+    if (saved !== null) active = checked(saved);
   } catch (error) {
     unavailable = error.code !== 'ENOENT' || !!lstatSync(file, { throwIfNoEntry: false });
   }
@@ -38,4 +38,25 @@ export function projectLocation(userData) {
       return snapshot();
     },
   };
+}
+
+/** Never start a different catalog silently when the configured drive is offline. */
+export async function startupLocation(userData, dialog, text) {
+  for (;;) {
+    const location = projectLocation(userData);
+    if (!location.snapshot().unavailable) return location;
+    const { response } = await dialog.showMessageBox({
+      type: 'warning', message: text.projectsUnavailable,
+      buttons: [text.retry, text.chooseProjects, text.defaultProjects, text.quit],
+      defaultId: 0, cancelId: 3,
+    });
+    if (response === 0) continue;
+    if (response === 2) location.save(null);
+    else if (response === 1) {
+      const result = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] });
+      if (result.canceled || !result.filePaths.length) continue;
+      try { location.save(result.filePaths[0]); }
+      catch { await dialog.showMessageBox({ type: 'error', message: text.invalidProjects }); }
+    } else return null;
+  }
 }
