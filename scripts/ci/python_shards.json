@@ -92,6 +92,7 @@
       "tests/python/agent/test_jiuwenswarm_runtime.py",
       "tests/python/agent/test_native_runtime.py",
       "tests/python/agent/test_runtime_readiness.py",
+      "tests/python/agent/test_skills_catalog.py",
       "tests/python/assets/test_asset_download_cli.py",
       "tests/python/canvas/test_local_h3_gpu.py",
       "tests/python/ci/test_ci_profile.py",
