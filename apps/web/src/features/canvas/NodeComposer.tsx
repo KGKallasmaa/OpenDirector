@@ -132,7 +132,7 @@ export interface NodeComposerProps {
     signal: AbortSignal,
   ) => Promise<PromptOptimizationResult>;
   onCancel: () => void;
-  onPickReference: () => void;
+  onPickReference: (field: "firstFrameNodeId" | "lastFrameNodeId") => void;
   /** Failures and warnings worth a canvas toast instead of an inline note. */
   onOptimizationNotice?: (message: string, error: boolean) => void;
   running?: boolean;
@@ -973,7 +973,7 @@ export function NodeComposer({
                     onChange={(event) => {
                       const option = projectFrames.find((item) => item.id === event.target.value);
                       if (option) return mentions.current?.addFrame(option, field);
-                      if (event.target.value === "__add_reference__") return onPickReference();
+                      if (event.target.value === "__add_reference__") return onPickReference(field);
                       updateSettings({
                         [field]: event.target.value || undefined,
                         ...(config?.protocol === "runninghub" && event.target.value === settings[other]

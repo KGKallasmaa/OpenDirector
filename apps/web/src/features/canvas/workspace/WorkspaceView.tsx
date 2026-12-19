@@ -158,6 +158,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     assistantModel.current = { projectId, selection };
   }, []);
   const timelineOutput = useTimelineOutput(rt.doc.id, rt.doc.nodes);
+  const [framePicker, setFramePicker] = useState<((source: CanvasNode) => void) | undefined>();
   const runLayoutPending = useRef(false);
   const {
     actionMedia,
@@ -2527,9 +2528,10 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                 onCancel={() => {
                   cancelServiceRuns(composerNode.id);
                 }}
-                onPickReference={() => {
+                onPickReference={(field) => {
                   setExpandedComposerId(null);
-                  referenceTarget.current = composerNode.id;
+                  const { onFrame } = generationReferenceControls(composerNode);
+                  setFramePicker(() => (source: CanvasNode) => onFrame(source, field));
                   setLibraryOpen(true);
                 }}
                 running={composerRunning}
@@ -3836,10 +3838,12 @@ export function WorkspaceView({ rt, editingState, editSession }: {
             onBackupSubject={backupLibrarySubject}
             onClose={() => {
               setLibraryOpen(false);
+              setFramePicker(undefined);
               referenceTarget.current = null;
             }}
-            onImportCanvas={importCanvasSource}
-            onInsert={insertLibraryItems}
+            frameMode={!!framePicker}
+            onImportCanvas={(id, item) => importCanvasSource(id, item, framePicker)}
+            onInsert={(items) => insertLibraryItems(items, framePicker)}
           />
         </Suspense>
       )}
