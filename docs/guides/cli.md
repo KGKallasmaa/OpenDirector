@@ -91,6 +91,10 @@ Leave conflict, locked and unavailable items untouched. After explicit approval,
 
 ### 画布坐标与分组 / Canvas coordinates and groups
 
+单独设置锁定状态会保留分组。首次打开项目也会保留已有锁。需要解锁时，在画布右键菜单选择「解锁」。显式传入 `--parent-id null` 才会移到顶层。
+
+Changing a lock preserves group membership. Existing locks persist the first time you open a project. Choose Unlock from the canvas context menu to release a lock. Pass `--parent-id null` explicitly to move a node to the root.
+
 `canvas.show` 和 `canvas.createGeneration` 接受 `positionSpace: "canvas"`，`canvas.move` 可在每个 `items` 条目中指定它。服务端会减去所有祖先分组的偏移。传 `"parent"` 时使用组内坐标。新建分组子节点必须显式指定坐标空间。顶层节点的两种坐标相同。在 `creation batch` 中，使用画布坐标的子节点应排在其父组之后。例如父组在 `(1600, 620)`，子节点用 `"canvas"` 提交 `(1650, 700)`，保存的组内坐标为 `(50, 80)`。
 
 换组时，用 `canvas.update` 同时提交 `parentId` 和 `preserveCanvasPosition: true`。传 `parentId: null` 可移到顶层。如果需要同时移动节点，则提交 `parentId`、`position` 和所需的 `positionSpace`。显式放置操作的回执通过 `canvasPlacements` 返回父组、保存坐标和最终画布坐标。启用 Run 或 Pipeline 自动布局时，最终位置仍由自动布局决定。

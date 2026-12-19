@@ -373,6 +373,7 @@ def test_storyboard_revision_compares_only_changed_shots(canvas_cli, tmp_path):
     assert [row['itemId'] for row in rows] == ids[1:]
     assert [row['status'] for row in rows] == ['review', 'review', 'conflict', 'locked', 'unavailable']
     assert rows[2]['position'] == move['position'] and rows[2]['parentId'] == scene
+    assert rows[3]['parentId'] == scene
     assert rows[2]['base'] == '原稿 3\n\n[1] R3'
     assert rows[2]['current'] == '手改对白' and rows[2]['proposed'] == proposed[3]['text']
     assert all('expectedVersion' not in row for row in rows[2:])

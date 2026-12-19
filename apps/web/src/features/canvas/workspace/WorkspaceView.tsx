@@ -629,42 +629,6 @@ export function WorkspaceView({ rt, editingState, editSession }: {
       : () => runWorkflow(single.id, "reuse")
     : undefined;
 
-  // Canvas locking is no longer offered. Locks saved while it was available are
-  // released the first time this browser opens the project, parents first (a
-  // locked group blocks its children). Later locks from the Agent or the API
-  // are kept and can be released from the context menu. Run locks participate
-  // in persisted layout and are kept from the first open.
-  const unlockedOnOpen = useRef<string | null>(null);
-  useEffect(() => {
-    // The startup placeholder and empty projects have nothing to release.
-    if (unlockedOnOpen.current === doc.id || !doc.nodes.length) return;
-    unlockedOnOpen.current = doc.id;
-    const key = `opendirector.legacyLocksReleased:${doc.id}`;
-    try {
-      if (localStorage.getItem(key)) return;
-      localStorage.setItem(key, "1");
-    } catch {
-      return; // Without storage the open-time release could repeat; keep locks.
-    }
-    const managedIds = new Set<string>();
-    const locked = orderNodesForCanvas(doc.nodes).filter((node) => {
-      if (node.autoLayout || (node.parentId && managedIds.has(node.parentId))) {
-        managedIds.add(node.id);
-        return false;
-      }
-      return node.locked;
-    });
-    if (!locked.length) return;
-    command({
-      type: "batch",
-      commands: locked.map((node) => ({
-        type: "update-node",
-        id: node.id,
-        patch: { locked: false },
-      })),
-    });
-  }, [doc.id, doc.nodes]);
-
   const desktop = !!window.opendirectorDesktop;
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() => {
     try { return desktop && localStorage.getItem("opendirector.desktop.sidebar.v1") === "open"; }
@@ -2457,8 +2421,6 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                 })),
               )}
               <hr />
-              {/* Locking is not offered, but a node locked by the Agent, the API or an
-                  undo of the open-time unlock must still be recoverable. */}
               {selected.some((id) => lockedIds.has(id)) &&
                 menuButton(t("canvas.workspace.menu.unlock"), "unlock", () => {
                   const byId = new Map(doc.nodes.map((node) => [node.id, node]));
