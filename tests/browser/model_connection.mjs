@@ -409,7 +409,7 @@ try {
   ).waitFor();
   const retryVideo = retryForm.getByRole("region", { name: "Video generation" });
   await retryVideo.getByRole("combobox", { name: "Protocol" })
-    .selectOption({ label: "Local H3 (ComfyUI)" });
+    .selectOption({ label: "H3 video (ComfyUI)" });
   await retryForm.getByRole("checkbox", { name: retriedVideoModel, exact: true }).waitFor();
   await retryForm.getByRole("checkbox", { name: retriedVideoModel, exact: true }).check();
   const recoveredRequest = page.waitForRequest(
@@ -474,7 +474,7 @@ try {
   createdIds.push(...mergeSaved.map((item) => item.id));
   await mergeForm.getByRole("region", { name: "Video generation" })
     .getByRole("combobox", { name: "Protocol" })
-    .selectOption({ label: "Local H3 (ComfyUI)" });
+    .selectOption({ label: "H3 video (ComfyUI)" });
   await mergeForm.getByRole("checkbox", { name: retriedVideoModel, exact: true }).waitFor();
   await mergeForm.getByRole("checkbox", { name: retriedVideoModel, exact: true }).check();
   await mergeForm.getByRole("checkbox", { name: "Audio generation", exact: true }).uncheck();
@@ -609,7 +609,7 @@ try {
   await parentMulti.getByRole("checkbox", { name: "Video generation", exact: true }).check();
   await parentMulti.getByRole("region", { name: "Video generation" })
     .getByRole("combobox", { name: "Protocol" })
-    .selectOption({ label: "Local H3 (ComfyUI)" });
+    .selectOption({ label: "H3 video (ComfyUI)" });
   await parentMulti.getByRole("checkbox", { name: retriedVideoModel, exact: true }).waitFor();
   await parentMulti.getByRole("checkbox", { name: retriedVideoModel, exact: true }).check();
   const parentRetryRequest = page.waitForRequest(
@@ -704,7 +704,7 @@ try {
   await modalIdentityReopened.getByRole("checkbox", { name: "Video generation", exact: true }).check();
   await modalIdentityReopened.getByRole("region", { name: "Video generation" })
     .getByRole("combobox", { name: "Protocol" })
-    .selectOption({ label: "Local H3 (ComfyUI)" });
+    .selectOption({ label: "H3 video (ComfyUI)" });
   await modalIdentityReopened.getByRole("checkbox", { name: retriedVideoModel, exact: true }).waitFor();
   await modalIdentityReopened.getByRole("checkbox", { name: retriedVideoModel, exact: true }).check();
   const modalRetryRequest = page.waitForRequest(
