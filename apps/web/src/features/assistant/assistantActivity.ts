@@ -114,6 +114,7 @@ export function activityProgress(
   message: ChatMessage,
   thinking: boolean,
   t: Translate = defaultTranslate,
+  compacting = false,
 ): string {
   const running = message.tools?.filter((tool) => tool.status === "running") ?? [];
   if (running.length) {
@@ -123,6 +124,7 @@ export function activityProgress(
           t("assistant.activity.runningCount", { count: running.length })
       : t("assistant.activity.running", { label });
   }
+  if (compacting) return t("assistant.activity.compacting");
   if (thinking) return t("assistant.activity.thinking");
   const step = message.plan?.find((entry) => entry.status === "in_progress");
   return step

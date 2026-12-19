@@ -20,6 +20,7 @@ This directory is the entry point for the repository's shared documentation. The
 | [CI layer assessment](development/ci-layer-assessment.md) | Timing evidence, critical PR representatives and staged Python classification | Measured evidence or classification decisions change |
 | [Issue #87 Windows handoff](development/issue-87-windows-handoff.md) ([中文](development/issue-87-windows-handoff.zh-CN.md)) | Native ACL repair and final text acceptance | The shared checkpoint or native validation scope changes |
 | [Development lessons](development/lessons.md) | Risks identified from recent fixes | New evidence emerges or a lesson no longer applies |
+| [Project memory sidecar](development/agent-memory.md) | P1 opt-in project memory storage, deterministic extraction, envelope injection, HTTP API, and performance bounds | Memory schema, extraction rules, API, or switch semantics change |
 | [CI failure patterns](development/ci-failures.md) | Known timing-sensitive CI failures and how to tell flakes from regressions | A pattern is fixed, newly observed, or the watchlist changes |
 | [Public website](../website/README.md) | Local preview, installer links, and GitHub Pages deployment | Website deployment or installer publishing changes |
 | [Release tags and daily cuts](development/release.md) | Public SemVer tags and the daily patch cut | The tag scheme, daily cut gate, or version-field set changes |
@@ -27,6 +28,7 @@ This directory is the entry point for the repository's shared documentation. The
 | [macOS installation validation](development/macos-install-validation.md) | Installation and usage scenarios verified on Apple Silicon | The corresponding acceptance checks are repeated |
 | [Bilingual interface](development/i18n.md) | Language selection, message organization, and checks | Language policy, message structure, or checks change |
 | [H3 conditioning features](development/h3-conditioning-features.md) (中文) | Structure control, latent continuation, masked editing and keyframes for self-hosted H3 models, with measured results | The H3 request shapes or the vLLM-Omni capabilities they rely on change |
+| [Docker](guides/docker.md) ([中文](guides/docker.zh-CN.md)) | Local container startup, storage and recovery | Image or Compose changes |
 | [Python installation and packaging](development/packaging.md) | Installation, platform wheel builds, and isolated verification | Packaging, resource paths, or build process changes |
 | [Character Replacement Workshop](guides/character-workshop.md) ([中文](guides/character-workshop.zh-CN.md)) | Video import, scene detection, person anchors, reference generation, candidates and backend export | Workshop capabilities or recovery semantics change |
 | [Business CLI](guides/cli.md) | Querying, editing, and generating through a terminal or Agent Shell | Commands, authorization, or receipt semantics change |
@@ -46,7 +48,7 @@ This directory is the entry point for the repository's shared documentation. The
 | [Seed Audio 1.5 follow-up validation](development/seed-audio-1-5-followups.md) | Before/after screenshots and recordings for the composer, voice library, video link and captions | The captured workflow or evidence changes |
 | [Desktop application](development/desktop.md) ([中文](development/desktop.zh-CN.md)) | Desktop build, CLI registration, and release checks | Build, CLI registration, or release checks change |
 | [Assistant turn timing](development/turn-timing.md) ([中文](development/turn-timing.zh-CN.md)) | Turn duration fields, measurement boundary, states, and the Trace Timing Overview design | Timing fields, boundary, or Trace overview design change |
-| [Agent runtime](architecture/agent-runtime.md) | Agent runtime architecture and Job origin tracing | Runtime architecture or Job origin semantics change |
+| [Agent runtime](architecture/agent-runtime.md) | Agent runtime architecture, Pi compaction recovery and Job origin tracing | Runtime architecture, compaction contract or Job origin semantics change |
 
 The root [README](../README.md) introduces the product and examples and links to quick-start and documentation. See [installation and updates](guides/installation.md) ([中文](guides/installation.zh-CN.md)) for installation, and the [user guide](guides/user-guide.md) ([中文](guides/user-guide.zh-CN.md)) for configuration, creation, and troubleshooting. The README does not contain the full manual, implementation architecture, development tests, research sources, or iteration history. Source code and generated contracts describe the implementation; architecture and roadmap documents describe goals and do not establish that a capability is already available.
 

@@ -185,6 +185,10 @@ try {
   const table = docx("", { body: "<w:p><w:r><w:t>角色</w:t></w:r></w:p>" +
     "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>左手戴旧表</w:t></w:r></w:p></w:tc></w:tr></w:tbl>" });
   await send(await select("造型.docx", table), '"afterParagraph": 1, "rows": [["左手戴旧表"]]');
+  const scene = docx("", {
+    body: '<w:p/><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>第二场 夜</w:t></w:r></w:p>',
+  });
+  await send(await select("场次.docx", scene), '"headings": [{"level": 1, "paragraph": 2, "textLine": 2}]');
   const illustrated = docx("见下图。", { append_picture: true });
   await send(await select("插图.docx", illustrated), '"imageAnchors": [{"paragraph": 3, "textLine": 3, "contentRead": false}]');
   const utf16 = docx("UTF-16 正文可读。", { encoding: "utf-16" });

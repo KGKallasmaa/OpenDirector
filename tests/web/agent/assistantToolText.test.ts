@@ -76,8 +76,9 @@ test("Antigravity denied actions localize by code", () => {
   );
 });
 
-test("CSV and XLSX read errors include recovery steps in the active locale", () => {
+test("Asset read errors include recovery steps in the active locale", () => {
   for (const [code, chinese, english] of [
+    ["asset_not_readable", /请选择.*65,536 字节/, /Choose DOCX, XLSX, CSV.*65,536 bytes/],
     ["csv_encoding", /另存为 UTF-8/, /Save it as UTF-8/],
     ["csv_invalid", /引号是否成对/, /unclosed quotes/],
     ["csv_empty", /添加数据/, /Add data/],

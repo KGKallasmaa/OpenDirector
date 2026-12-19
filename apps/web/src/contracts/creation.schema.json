@@ -7789,6 +7789,21 @@
             "description": "Generation batch ID.",
             "title": "Batchid"
           },
+          "batchCount": {
+            "anyOf": [
+              {
+                "maximum": 8,
+                "minimum": 2,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Atomically accept this many jobs before dispatch; the first may adopt, the remainder are candidates.",
+            "title": "Batchcount"
+          },
           "showAdditionalResult": {
             "default": false,
             "description": "Whether to display an additional result item.",
@@ -9843,6 +9858,44 @@
             "default": null,
             "description": "Supported video generation capabilities."
           },
+          "aspectRatiosByResolution": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Replaces aspectRatios for the effective resolution. Auto uses the model default.",
+            "title": "Aspectratiosbyresolution"
+          },
+          "frameAspectRatiosByResolution": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Overrides aspectRatiosByResolution when a first or last frame is supplied.",
+            "title": "Frameaspectratiosbyresolution"
+          },
           "aspectRatios": {
             "anyOf": [
               {
@@ -10407,7 +10460,7 @@
               }
             ],
             "default": null,
-            "description": "Tool call within that turn that submitted this job; the command ID derives from both.",
+            "description": "Tool call within that turn that submitted this job; CLI operation IDs set the command ID directly, other calls derive it from both.",
             "title": "Agentcallid"
           }
         },
@@ -15694,7 +15747,7 @@
           },
           "type": {
             "const": "receipt.get",
-            "description": "Read the persisted receipt for a command ID or current-turn operation ID.",
+            "description": "Read the persisted receipt for a command ID or operation ID.",
             "title": "Type",
             "type": "string"
           },
@@ -20738,6 +20791,23 @@
             "description": "Requested video container.",
             "title": "Outputformat"
           },
+          "dynamicRange": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sdr",
+                  "hdr"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Alibaba Cloud HappyWan Prime 4K only. Use 17:9 for DCI or 16:9 for UHD with text input.",
+            "title": "Dynamicrange"
+          },
           "returnLastFrame": {
             "default": false,
             "description": "Save the returned final frame as a separate image.",
@@ -22366,7 +22436,7 @@
           },
           "promptOverride": {
             "default": "",
-            "description": "Editable video prompt, used as guidance for a rewrite or submitted directly when locked.",
+            "description": "Manual video prompt used directly for the next generation, or repeatedly while locked.",
             "maxLength": 20000,
             "title": "Promptoverride",
             "type": "string"
@@ -31064,6 +31134,21 @@
             "description": "Generation batch ID.",
             "title": "Batchid"
           },
+          "batchCount": {
+            "anyOf": [
+              {
+                "maximum": 8,
+                "minimum": 2,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Atomically accept this many jobs before dispatch; the first may adopt, the remainder are candidates.",
+            "title": "Batchcount"
+          },
           "showAdditionalResult": {
             "default": false,
             "description": "Whether to display an additional result item.",
@@ -33208,6 +33293,44 @@
             "default": null,
             "description": "Supported video generation capabilities."
           },
+          "aspectRatiosByResolution": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Replaces aspectRatios for the effective resolution. Auto uses the model default.",
+            "title": "Aspectratiosbyresolution"
+          },
+          "frameAspectRatiosByResolution": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Overrides aspectRatiosByResolution when a first or last frame is supplied.",
+            "title": "Frameaspectratiosbyresolution"
+          },
           "aspectRatios": {
             "anyOf": [
               {
@@ -33777,7 +33900,7 @@
               }
             ],
             "default": null,
-            "description": "Tool call within that turn that submitted this job; the command ID derives from both.",
+            "description": "Tool call within that turn that submitted this job; CLI operation IDs set the command ID directly, other calls derive it from both.",
             "title": "Agentcallid"
           }
         },
@@ -39244,7 +39367,7 @@
           },
           "type": {
             "const": "receipt.get",
-            "description": "Read the persisted receipt for a command ID or current-turn operation ID.",
+            "description": "Read the persisted receipt for a command ID or operation ID.",
             "title": "Type",
             "type": "string"
           },
@@ -44479,6 +44602,23 @@
             "description": "Requested video container.",
             "title": "Outputformat"
           },
+          "dynamicRange": {
+            "anyOf": [
+              {
+                "enum": [
+                  "sdr",
+                  "hdr"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Alibaba Cloud HappyWan Prime 4K only. Use 17:9 for DCI or 16:9 for UHD with text input.",
+            "title": "Dynamicrange"
+          },
           "returnLastFrame": {
             "default": false,
             "description": "Save the returned final frame as a separate image.",
@@ -46172,7 +46312,7 @@
           },
           "promptOverride": {
             "default": "",
-            "description": "Editable video prompt, used as guidance for a rewrite or submitted directly when locked.",
+            "description": "Manual video prompt used directly for the next generation, or repeatedly while locked.",
             "maxLength": 20000,
             "title": "Promptoverride",
             "type": "string"

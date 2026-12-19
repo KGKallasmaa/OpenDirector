@@ -13,10 +13,12 @@ from opendirector.domain.timeline_errors import timeline_error_message
 from opendirector.domain.library.url_import import url_import_message
 
 from opendirector.domain.creation.commands import CommandReceipt
+from opendirector.domain.creation.replacement_prompts import PICTURE_MISMATCH
 from opendirector.domain.creation.contract_messages import contract_message
 from opendirector.domain.providers.capabilities import Capability
 from opendirector.domain.providers.capability_messages import english_capability_message, missing_tool_model_message
 
+from opendirector.domain.creation.plan_guides import GUIDE_MISMATCH
 from opendirector.domain.creation.assets import ASSET_DOWNLOAD_ENGLISH
 from opendirector.domain.providers.local_models import ERRORS as LOCAL_MODEL_ERRORS
 
@@ -185,7 +187,7 @@ ENGLISH_BY_CODE = {
     'kling_prompt': 'Enter a Kling prompt. English allows 26,000 characters and other text 11,000 characters; mixed text shares these limits proportionally.',
     'kling_aspect': 'Kling keyframe generation follows the image framing. Choose Auto for frames, or a supported ratio for text and image references.',
     'kling_output': 'Choose an output resolution and integer duration supported by the selected Kling model.',
-    'happywan_connection': 'Enter a valid Model Studio workspace ID and use an API key from the same region.',
+    'happywan_connection': 'Enter a valid Model Studio Base URL and use an API key from the same workspace.',
     'happywan_model': 'Choose HappyWan Standard or HappyWan Prime.',
     'happywan_options': 'The selected duration, aspect ratio or output options are unavailable for this model and mode.',
     'happywan_source': 'Video editing and extension require a single source video.',
@@ -320,6 +322,7 @@ ENGLISH_BY_CODE = {
     "antigravity_denied": "Antigravity requested a tool outside OpenDirector's allowed scope. It was denied and this turn has no reply.",
     "antigravity_empty": "Antigravity returned no reply for this turn. Check the native trace.",
     "pi_context_limit": "Pi reached the context or output token limit without generating a reply. Start a new conversation or switch to a model with a larger context window.",
+    "pi_compaction_failed": "Pi failed to compact the conversation context repeatedly, so this turn was stopped. Start a new conversation or switch to a model with larger context and output limits, then try again.",
     "agent_dependency_unavailable": "Bundled Agent is unavailable. Reinstall with pip install --force-reinstall opendirector; for a source checkout, use pip install -e .",
     "motion_model_missing": "No chat/agent model is configured. Add an Agent model in Model Settings first.",
     "motion_media_missing": "One or more connected media assets referenced by this composition are missing or unreadable. Reconnect the media node and try again.",
@@ -474,6 +477,8 @@ def localized_error_for_language(
     code: str = "operation_rejected",
     required_capability: Capability | None = None,
 ) -> str:
+    if code == 'reference_invalid' and chinese == PICTURE_MISMATCH and wants_english_language(language):
+        return 'The picture numbers in the prompt do not match this segment’s image references.'
     if code == 'agent_dependency_unavailable' and 'git' in chinese.lower():
         return (chinese if not wants_english_language(language) else
                 'Bundled Agent requires Git. Install Git and ensure git is on PATH, then restart the service.')
@@ -493,6 +498,8 @@ def localized_error_for_language(
         translated = english_capability_message(chinese)
         if translated:
             return translated
+    if code == 'reference_invalid' and chinese == GUIDE_MISMATCH:
+        return 'Restore the anchor, guide source and frame order from the published plan.'
     if code == 'reference_invalid':
         segment = re.fullmatch(r'组装片段「(.+)」的生成任务缺少来源画布节点（originItemId）。', chinese, re.DOTALL)
         if segment:

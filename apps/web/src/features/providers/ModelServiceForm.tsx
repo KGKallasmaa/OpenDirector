@@ -30,12 +30,6 @@ import {
   providerPresetFor,
 } from "./providerPresets";
 import { CanvasIcon } from "../canvas/CanvasIcon";
-import {
-  BAILIAN_REGIONS,
-  BAILIAN_WORKSPACE_ID_PATTERN,
-  bailianWorkspace,
-  bailianWorkspaceUrl,
-} from "../canvas/bailianWorkspace";
 import { ModelPicker, type ModelTestResult } from "./ModelPicker";
 import { mergeLoadedStorage } from "./modelStorage.ts";
 import { useT } from "../../i18n/I18nProvider";
@@ -94,7 +88,7 @@ export function ModelServiceForm({
     Record<string, ModelOptions>
   >({});
   const [modelErrors, setModelErrors] = useState<Record<string, string>>({});
-  const { value, patchConnection, resetConnection } = useConnectionDraft({
+  const { value, inputUrl, workspace, patchConnection, resetConnection } = useConnectionDraft({
     kind,
     url: existing?.url ?? "",
     modelId: existing?.modelId ?? "",
@@ -110,8 +104,7 @@ export function ModelServiceForm({
     videoAdapter: existing?.videoAdapter ?? "auto",
     inputModalities:
       kind === "agent" ? (existing ? existing.inputModalities ?? ["text"] : ["text", "image"]) : undefined,
-  });
-  const [workspace, setWorkspace] = useState(() => bailianWorkspace(existing?.url ?? ""));
+  }, connection);
   const [selectedModels, setSelectedModels] = useState<string[]>(() =>
     existing
       ? catalog.models
@@ -175,7 +168,7 @@ export function ModelServiceForm({
   const preset = PROVIDER_PRESETS.find((item) => item.id === presetId);
   const mediaPresetModels = kind === "agent" ? undefined : preset?.modelsByKind?.[kind];
   const bailian = value.protocol === "happywan_video";
-  const fetchPrerequisite = bailian && !bailianWorkspaceUrl(workspace)
+  const fetchPrerequisite = bailian && !workspace
     ? "models.service.bailianWorkspaceRequired"
     : connectionRequirements(value, connection).prerequisite;
   const canFetch = fetchPrerequisite === null;
@@ -208,10 +201,6 @@ export function ModelServiceForm({
     }
     setResults({});
     setError("");
-  };
-  const updateWorkspace = (next: typeof workspace) => {
-    setWorkspace(next);
-    update({ url: bailianWorkspaceUrl(next) });
   };
   const loadModels = async () => {
     if (fetchPrerequisite) {
@@ -302,7 +291,6 @@ export function ModelServiceForm({
   const chooseProvider = (id: string) => {
     const preset = PROVIDER_PRESETS.find((item) => item.id === id);
     setPresetId(id);
-    setWorkspace(bailianWorkspace(preset?.url ?? ""));
     setConnection(undefined);
     const presetModels = [...(preset?.modelsByKind?.[kind] ?? [])];
     setSelectedModels(presetModels);
@@ -331,7 +319,6 @@ export function ModelServiceForm({
   };
   const reuseConnection = (model: ModelConfig) => {
     setConnection(model);
-    setWorkspace(bailianWorkspace(model.url));
     resetConnection({
       kind,
       url: model.url,
@@ -439,34 +426,27 @@ export function ModelServiceForm({
           <fieldset className="cw-model-connection" aria-label={t("models.service.connectionInfo")} disabled={locked || reuseOnly}>
             <div className="cw-model-connection-field">
               <label>
-                {t("models.service.bailianWorkspaceId")}
+                {t("models.service.bailianBaseUrl")}
                 <input
+                  type="url"
                   required
-                  maxLength={63}
-                  pattern={BAILIAN_WORKSPACE_ID_PATTERN}
-                  value={workspace.id}
+                  maxLength={2048}
+                  value={inputUrl}
                   autoComplete="off"
                   spellCheck={false}
+                  aria-invalid={!!inputUrl && !workspace}
                   aria-describedby={`${connectionFieldId}-workspace-note`}
-                  onChange={(event) => updateWorkspace({ ...workspace, id: event.target.value })}
+                  onChange={(event) => update({ url: event.target.value })}
                 />
               </label>
-              <p className="cw-model-note" id={`${connectionFieldId}-workspace-note`}>
-                {t("models.service.bailianWorkspaceNote")}
+              <p className="cw-model-note" id={`${connectionFieldId}-workspace-note`} role="status">
+                {workspace
+                  ? t("models.service.bailianWorkspaceDetected", {
+                      id: workspace.id,
+                      region: t(`models.service.bailianRegion.${workspace.region}`),
+                    })
+                  : t(inputUrl ? "models.service.bailianWorkspaceRequired" : "models.service.bailianWorkspaceNote")}
               </p>
-            </div>
-            <div className="cw-model-connection-field">
-              <label>
-                {t("models.service.bailianRegion")}
-                <select value={workspace.region} onChange={(event) => {
-                  const region = BAILIAN_REGIONS.find((option) => option === event.target.value);
-                  if (region) updateWorkspace({ ...workspace, region });
-                }}>
-                  {BAILIAN_REGIONS.map((region) => (
-                    <option key={region} value={region}>{t(`models.service.bailianRegion.${region}`)}</option>
-                  ))}
-                </select>
-              </label>
             </div>
           </fieldset>
         )}
@@ -478,6 +458,7 @@ export function ModelServiceForm({
           open={connectionOpen}
           onToggle={setConnectionOpen}
           onChange={update}
+          workspaceRegion={workspace?.region}
           beijing={presetId === "bailian-beijing"}
         >
           {value.protocol === "opendev_magi" && (

@@ -182,7 +182,13 @@ export const assistant = {
     "模型网关不支持或拒绝了推理强度参数（reasoning_effort）：请在模型设置中把思考强度改为自动，或更换支持该参数的模型网关。",
   "assistant.failure.budget":
     "本轮上下文超过请求预算：请先精简当前消息，或移除部分附件或引用；也可新建对话或清理已归档对话后重试。",
+  "assistant.failure.compaction":
+    "Pi 多次压缩上下文失败，已停止本轮。请新建对话，或切换到上下文和输出上限更大的模型后重试。",
   "assistant.reply.copy": "复制",
+  "assistant.reply.locate": "在画布上定位",
+  "assistant.reply.locateItem": "定位到 {title}",
+  "assistant.reply.locateRepeated": "定位到 {title}（{index}/{total}）",
+  "assistant.reply.unavailable": "节点不可用",
   "assistant.reply.suggestions": "建议回复",
   "assistant.reply.useSuggestion": "用这条建议填写草稿",
   "assistant.reply.copyReply": "复制回复",
@@ -340,6 +346,7 @@ export const assistant = {
     other: "（{count} 项进行中）",
   },
   "assistant.activity.thinking": "正在思考…",
+  "assistant.activity.compacting": "正在压缩上下文…",
   "assistant.activity.plan": "正在执行计划：{step}",
   "assistant.activity.replying": "思考中…",
 

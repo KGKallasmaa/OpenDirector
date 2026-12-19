@@ -1,5 +1,6 @@
 """Read the main body of a verified Word document without extracting attachments."""
 import json
+import re
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 import zlib
@@ -39,19 +40,42 @@ def _paragraph_items(paragraph):
                 yield from run
 
 
-def _paragraphs(parent, image_anchors=None):
+def _heading_level(paragraph):
+    properties = paragraph.find(W + 'pPr')
+    if properties is None:
+        return None
+    outline = properties.find(W + 'outlineLvl')
+    if outline is not None:
+        value = outline.get(W + 'val', '').strip(' \t\r\n')
+        match = re.fullmatch(r'([+-]?)0*([0-9])', value)
+        if match is None:
+            return None
+        level = int(match[1] + match[2])
+        return level + 1 if 0 <= level <= 8 else None
+    style = properties.find(W + 'pStyle')
+    if style is not None and (match := re.fullmatch('Heading([1-9])', style.get(W + 'val', ''))):
+        return int(match[1])
+    return None
+
+
+def _paragraphs(parent, positions=None):
     parts = []
     extra_lines = 0
     for number, paragraph in enumerate(parent.findall(W + 'p'), 1):
         if number > 1:
             parts.append('\n')
+        first_line = number + extra_lines
+        start = len(parts)
         for item in _paragraph_items(paragraph):
-            if item.tag == W + 'drawing' and image_anchors is not None and _is_picture(item):
-                image_anchors.append({'paragraph': number, 'textLine': number + extra_lines, 'contentRead': False})
+            if item.tag == W + 'drawing' and positions is not None and _is_picture(item):
+                positions.setdefault('imageAnchors', []).append(
+                    {'paragraph': number, 'textLine': number + extra_lines, 'contentRead': False})
             elif item.tag == W + 't' or item.tag in BREAKS:
                 part = (item.text or '') if item.tag == W + 't' else BREAKS[item.tag]
                 parts.append(part)
                 extra_lines += part.count('\n')
+        if positions is not None and (level := _heading_level(paragraph)) and any(p.strip() for p in parts[start:]):
+            positions.setdefault('headings', []).append({'level': level, 'paragraph': number, 'textLine': first_line})
     return ''.join(parts)
 
 
@@ -83,8 +107,8 @@ def read_docx(stream, size):
             ET.ParseError, zlib.error) as error:
         raise ProjectError(contract_text('docx_invalid'), 422, code='docx_invalid') from error
 
-    image_anchors = []
-    text = _paragraphs(body, image_anchors)
+    positions = {}
+    text = _paragraphs(body, positions)
     tables = []
     paragraphs = 0
     for block in body:
@@ -97,9 +121,8 @@ def read_docx(stream, size):
     result = {'text': text, 'skippedTables': sum(table['rows'] is None for table in tables)}
     if tables:
         result['tables'] = tables
-    if image_anchors:
-        result['imageAnchors'] = image_anchors
-    output = json.dumps(result, ensure_ascii=False) if tables or image_anchors else text
+    result.update(positions)
+    output = json.dumps(result, ensure_ascii=False) if tables or positions else text
     if len(output.encode('utf-8')) > 65536:
         raise ProjectError(contract_text('docx_text_limit'), 413, code='docx_text_limit')
     return result

@@ -36,6 +36,19 @@ test("translates the context budget failure in the language shown now", () => {
   assert.notEqual(chinese, english);
 });
 
+test("translates the pi compaction failure in the language shown now", () => {
+  const message = { error: "Pi 自动压缩上下文连续失败，本轮已停止。", errorCode: "pi_compaction_failed" };
+  const chinese = inLocale("zh-CN", () => assistantFailureText(message, tNow));
+  const english = inLocale("en-US", () => assistantFailureText(message, tNow));
+  assert.equal(chinese, inLocale("zh-CN", () => tNow("assistant.failure.compaction")));
+  assert.equal(english, inLocale("en-US", () => tNow("assistant.failure.compaction")));
+  assert.match(chinese, /压缩上下文/);
+  assert.match(chinese, /新建对话/);
+  assert.match(english, /failed to compact/);
+  assert.match(english, /Start a new conversation/);
+  assert.notEqual(chinese, english);
+});
+
 test("keeps the stored reason for a code the interface does not translate", () => {
   assert.equal(assistantFailureText({ error: "Agent 执行失败，请检查后端日志。", errorCode: "operation_rejected" }, tNow),
     "Agent 执行失败，请检查后端日志。");

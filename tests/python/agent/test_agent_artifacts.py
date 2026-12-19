@@ -211,6 +211,17 @@ def docx(path, body, **options):
      {'text': '\nIntro\n\n\n\n图注 B03', 'skippedTables': 0, 'tables': [{'afterParagraph': 2, 'rows': [['A']]}],
       'imageAnchors': [{'paragraph': 3, 'textLine': 4, 'contentRead': False},
                        {'paragraph': 3, 'textLine': 5, 'contentRead': False}]}),
+    ('<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>巷口</w:t><w:br/></w:r></w:p><w:p/>'
+     '<w:tbl><w:tr><w:tc><w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>'
+     '<w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+     '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:outlineLvl w:val="1"/></w:pPr><w:r><w:t>巷口</w:t></w:r></w:p>'
+     '<w:p><w:pPr><w:pStyle w:val="Heading2"/><w:outlineLvl w:val="9"/></w:pPr><w:r><w:t>夜</w:t></w:r></w:p>',
+     {'text': '巷口\n\n\n巷口\n夜', 'skippedTables': 0, 'tables': [{'afterParagraph': 2, 'rows': [['A']]}],
+      'headings': [{'level': 1, 'paragraph': 1, 'textLine': 1}, {'level': 2, 'paragraph': 3, 'textLine': 4}]}),
+    ('<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p>'
+     '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t> </w:t></w:r></w:p>'
+     '<w:p><w:pPr><w:pStyle w:val="Heading10"/></w:pPr><w:r><w:t>End</w:t></w:r></w:p>',
+     {'text': 'Title\n \nEnd', 'skippedTables': 0}),
     (f'<w:p><w:r><w:drawing/>{picture().replace("pic:pic", "pic:shape")}<w:t>Only text</w:t></w:r></w:p>',
      {'text': 'Only text', 'skippedTables': 0}),
 ])
@@ -289,6 +300,19 @@ async def test_same_name_docx_chat_references_keep_versions_and_bodies_distinct(
     assert {str(asset.id) for asset in after.assets} == {first['id'], second['id']}
 
 
+def test_docx_outline_integer_spellings(tmp_path):
+    values = ['01', '+1', '-0', ' 1 ', '008', '+09', '-1', '1_0', '1.0', '8' * 5000]
+    script = tmp_path / 'outline.docx'
+    docx(script, ''.join(
+        f'<w:p><w:pPr><w:pStyle w:val="Heading4"/><w:outlineLvl w:val="{value}"/></w:pPr>'
+        '<w:r><w:t>Scene</w:t></w:r></w:p>' for value in values))
+    with script.open('rb') as stream:
+        result = read_docx(stream, script.stat().st_size)
+    assert result['headings'] == [
+        {'level': level, 'paragraph': index, 'textLine': index}
+        for index, level in enumerate([2, 2, 1, 2, 9], 1)]
+
+
 def test_read_docx_failures(tmp_path):
     script = tmp_path / 'script.docx'
 
@@ -319,6 +343,8 @@ def test_read_docx_failures(tmp_path):
     docx(script, f'<w:p><w:r>{picture()}</w:r></w:p>')
     rejected('docx_empty')
     docx(script, '<w:p><w:r><w:t>' + 'a' * 65500 + '</w:t>' + picture() + '</w:r></w:p>')
+    rejected('docx_text_limit')
+    docx(script, '<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>' + 'a' * 65500 + '</w:t></w:r></w:p>')
     rejected('docx_text_limit')
     docx(script, ' ' * (4 * 1024 * 1024))
     rejected('docx_size_limit')
@@ -460,7 +486,8 @@ async def test_read_text_rejects_non_docx_file(publication):
     asset = publish(publication, 'other.bin')['asset']
     before = business.projects.snapshot(run.project_id)
     result = await gateway.call(str(uuid4()), 'read', {'path': f"asset:{asset['id']}"})
-    assert result.error and result.value['code'] == 'invalid_input', result
+    assert result.error and result.value['code'] == 'asset_not_readable', result
+    assert 'DOCX, XLSX, CSV' in result.error
     assert business.projects.snapshot(run.project_id) == before
     await gateway.close()
 

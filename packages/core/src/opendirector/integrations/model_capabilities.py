@@ -43,7 +43,7 @@ async def read_service_models(config, transport=None):
         return [{'id': COGVIDEO_MODEL, 'videoCapabilities': cogvideo_capabilities()}]
     if config.get('protocol') == 'happywan_video':
         from opendirector.domain.providers.happywan import MODELS, capabilities
-        return [{'id': name, 'videoCapabilities': capabilities()} for name in MODELS]
+        return [{'id': name, 'videoCapabilities': capabilities(name)} for name in MODELS]
     if config.get('protocol') == 'runninghub':
         return [{'id': runninghub_models.MODEL, 'videoCapabilities': runninghub_models.capabilities()}]
     if config.get('protocol') == 'kling_video':

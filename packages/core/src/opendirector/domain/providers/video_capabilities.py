@@ -89,7 +89,7 @@ def preset_capabilities(profile, model=''):
         return cogvideo_capabilities(model)
     if profile == 'happywan':
         from opendirector.domain.providers.happywan import capabilities
-        return capabilities()
+        return capabilities(model)
     if profile == 'runninghub':
         return runninghub_models.capabilities()
     if profile == 'kling-official':
@@ -198,7 +198,7 @@ def check_video_config(kind, protocol, adapter, capabilities, model_id=None):
             return capabilities
         if protocol == 'happywan_video':
             from opendirector.domain.providers.happywan import validate_outputs
-            validate_outputs(capabilities)
+            validate_outputs(capabilities, model_id)
             return capabilities
         if protocol == 'runninghub':
             if capabilities != runninghub_models.capabilities():

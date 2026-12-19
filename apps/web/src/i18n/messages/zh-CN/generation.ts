@@ -453,6 +453,7 @@ export const generation = {
   "generation.mode.edit": "编辑视频",
   "generation.mode.extend": "延长视频",
   "generation.duration.autoVideo": "智能时长",
+  "generation.happywanHdr": "高动态范围（HDR）",
   "generation.videoOutputFormat": "视频格式",
   "generation.returnLastFrame": "保存尾帧",
   "generation.extendOutput": "在提示词说明延长方向。单向生成新增片段，双向生成包含源片的完整视频。",

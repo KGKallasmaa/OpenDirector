@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PROVIDER_PRESETS, matchingConnections, providerLabel, providerOptions, providerPresetFor } from "../../../apps/web/src/features/providers/providerPresets.ts";
-import { bailianWorkspace, bailianWorkspaceUrl } from "../../../apps/web/src/features/canvas/bailianWorkspace.ts";
 import { klingResolution, type ModelConfig } from "../../../apps/web/src/backend/rules.ts";
+import { bailianWorkspace } from "../../../apps/web/src/features/canvas/bailianWorkspace.ts";
 import { modelDescription } from "../../../apps/web/src/features/providers/modelDescriptions.ts";
 import { getActiveLocale, setActiveLocale } from "../../../apps/web/src/i18n/messages.ts";
 
@@ -138,16 +138,35 @@ test("Beijing Model Studio offers Qwen chat in both languages", () => {
   }
 });
 
-test("Model Studio requires a workspace ID and restores the region from saved connections", () => {
-  const workspace = bailianWorkspace("https://ws-example.ap-southeast-1.maas.aliyuncs.com/api/v1");
-  assert.deepEqual(workspace, { id: "ws-example", region: "ap-southeast-1" });
-  assert.equal(bailianWorkspaceUrl(workspace), "https://ws-example.ap-southeast-1.maas.aliyuncs.com/api/v1");
-  const placeholder = bailianWorkspace("https://workspace-id.eu-central-1.maas.aliyuncs.com/api/v1");
-  assert.deepEqual(placeholder, { id: "", region: "eu-central-1" });
-  assert.equal(bailianWorkspaceUrl(placeholder), "");
-  assert.equal(bailianWorkspaceUrl({ id: "llm-example.com", region: "cn-beijing" }), "");
-  assert.equal(bailianWorkspaceUrl({ id: "llm-example", region: "cn-beijing" }),
-    "https://llm-example.cn-beijing.maas.aliyuncs.com/api/v1");
+test("Model Studio converts console Base URLs to the native HappyWan endpoint", () => {
+  for (const path of ["", "/", "/compatible-mode/v1", "/apps/anthropic", "/api/v1"]) {
+    assert.deepEqual(bailianWorkspace(`https://llm-example.cn-beijing.maas.aliyuncs.com${path}`), {
+      id: "llm-example",
+      region: "cn-beijing",
+      url: "https://llm-example.cn-beijing.maas.aliyuncs.com/api/v1",
+    });
+  }
+  const workspace = {
+    id: "ws-example",
+    region: "ap-southeast-1",
+    url: "https://ws-example.ap-southeast-1.maas.aliyuncs.com/api/v1",
+  };
+  assert.deepEqual(bailianWorkspace("  HTTPS://WS-Example.AP-SOUTHEAST-1.maas.aliyuncs.com:443/compatible-mode/v1/  "), workspace);
+  assert.deepEqual(bailianWorkspace(workspace.url), workspace);
+});
+
+test("Model Studio rejects untrusted or unsupported workspace URLs", () => {
+  const host = "ws-example.cn-beijing.maas.aliyuncs.com";
+  for (const input of [
+    "", "ws-example", `http://${host}`, `https://${host}:8443`,
+    `https://${host}.example.org`, `https://user:pass@${host}`,
+    "https://llm-example.unknown.maas.aliyuncs.com",
+    "https://workspace-id.cn-beijing.maas.aliyuncs.com",
+    `https://${host}/api/v1?token=x`, `https://${host}/api/v1#fragment`,
+    `https://${host}/other/../api/v1`, `https://${host}/v1`,
+  ]) {
+    assert.equal(bailianWorkspace(input), null, input);
+  }
 });
 
 test("Alibaba Cloud Model Studio separates the provider from the HappyWan models", () => {
@@ -433,6 +452,25 @@ test("saved MOSS image and audio connections share one provider brand", () => {
   }
 });
 
+
+test("HappyWan descriptions distinguish Standard from Prime in both languages", () => {
+  const previous = getActiveLocale();
+  const describe = (modelId: string) => modelDescription({ protocol: "happywan_video", modelId });
+  try {
+    for (const locale of ["zh-CN", "en-US"] as const) {
+      setActiveLocale(locale);
+      const standard = describe("happywan")!;
+      const prime = describe("happywan-prime")!;
+      assert.match(standard, locale === "zh-CN" ? /标准版.*1080P.*2–45 秒/ : /Standard.*1080p.*2–45 s/);
+      assert.doesNotMatch(standard, /4K|HDR/);
+      assert.match(prime, locale === "zh-CN" ? /优速版.*4K.*HDR.*2–45 秒/ : /Prime.*4K.*HDR.*2–45 s/);
+    }
+    assert.equal(describe("happywan-unknown"), undefined);
+    assert.equal(modelDescription({ protocol: "runninghub", modelId: "happywan-prime" }), undefined);
+  } finally {
+    setActiveLocale(previous);
+  }
+});
 
 test("Kling Flash descriptions distinguish first-frame capabilities in both languages", () => {
   const previous = getActiveLocale();

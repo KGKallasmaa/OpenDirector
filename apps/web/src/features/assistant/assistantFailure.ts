@@ -10,6 +10,7 @@ const BY_CODE: Record<string, MessageKey> = {
   agent_cli_output_invalid: "assistant.failure.output",
   chat_reasoning_effort_rejected: "assistant.failure.reasoningEffort",
   context_budget_exceeded: "assistant.failure.budget",
+  pi_compaction_failed: "assistant.failure.compaction",
 };
 
 export function assistantFailureText(

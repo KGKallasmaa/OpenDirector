@@ -3,6 +3,7 @@ include build_backend.py setup.py pyproject.toml README.md README.zh-CN.md
 include package.json package-lock.json apps/web/index.html tsconfig.json vite.config.ts .nvmrc
 recursive-include apps/web/src *
 recursive-include packages/core/src *.py
+include packages/core/src/opendirector/agent/pi_compaction.js
 include packages/core/src/opendirector/domain/local-model-recipes.json
 include packages/core/src/opendirector/domain/download-sources.toml
 recursive-include packages/core/src/opendirector/domain/local-omni-runtime *.toml *.lock *.yaml

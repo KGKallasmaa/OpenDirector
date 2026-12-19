@@ -28,6 +28,9 @@ test("model brands recognize organizations and known bare names without assignin
   assert.equal(modelBrand("speech-2.8-hd")?.org, "MiniMaxAI");
   assert.equal(modelBrand("speech-02-turbo")?.org, "MiniMaxAI");
   assert.equal(modelBrand("speech-custom"), undefined);
+  assert.equal(modelBrand("happywan")?.org, "Wan-AI");
+  assert.equal(modelBrand("happywan-prime")?.org, "Wan-AI");
+  assert.equal(modelBrand("happywanderer"), undefined);
   assert.equal(modelBrand("kling-4.0")?.badge, "KL");
   assert.equal(modelBrand("kling-4.0-flash")?.badge, "KL");
   assert.equal(modelBrand("deepseek-ai/DeepSeek-V3")?.name, "DeepSeek");
