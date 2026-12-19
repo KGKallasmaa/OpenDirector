@@ -36,7 +36,7 @@ from opendirector.agent.decision_models import (
 )
 from opendirector.application.creation.creation_media_publication import replay_motion_publication
 from opendirector.application.timeline.creation_timeline_packages import CreationTimelinePackages
-from opendirector.domain.creation.base import agent_command_id
+from opendirector.domain.creation.base import agent_call_command_id
 from opendirector.domain.creation.commands import parse_command
 from opendirector.application.media_tools.tool_task_lifecycle import cancel_has_no_effect
 from opendirector.application.media_tools.tool_tasks import matches_tool_task_submission, reconcile_tool_task_publication
@@ -1265,11 +1265,11 @@ class DecisionStore:
     def command_id_for_write(self, project_id: UUID, turn_id: UUID, call_id: str) -> UUID:
         if call_id.startswith('cli:'):
             task = self.task_for_turn(project_id, turn_id)
-            if task is not None and task['stage'] != 'running':
+            if task is not None:
                 for item in (*task.get('acceptedReceipts', []), *task.get('pendingWrites', [])):
                     if item.get('callId') == call_id and not item.get('receipt', {}).get('stepId'):
                         return UUID(item['commandId'])
-        return agent_command_id(turn_id, call_id)
+        return agent_call_command_id(turn_id, call_id)
 
     def record_accepted_receipt(
         self,

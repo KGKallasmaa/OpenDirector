@@ -43,7 +43,7 @@ from opendirector.domain.projects import ProjectError
 from opendirector.domain.timeline_errors import timeline_error, timeline_error_message
 from opendirector.domain.library.url_import import url_import_error, url_import_message
 from opendirector.infrastructure.rename import rename_path
-from opendirector.ports.files import CHUNK_BYTES, copy_verified_asset
+from opendirector.ports.files import CHUNK_BYTES, copy_verified_asset, stream_identity
 
 # Set once this process has told the transport how it started, so later requests
 # from the same process are not charged that start-up again.
@@ -1695,11 +1695,46 @@ def asset_import(ctx: typer.Context,
         raise typer.Exit(1)
 
 
+def _receipt_asset(client, created):
+    arguments = {"objectId": created["id"]}
+    if created.get("revision") is not None:
+        arguments["revision"] = created["revision"]
+    return client.query("object.get", **arguments)
+
+
+def _verify_live_import_replay(client, file, operation):
+    try:
+        receipt = client.query("receipt.get", objectId=str(operation))
+    except ProjectError as error:
+        if error.code == "missing_receipt":
+            return
+        raise
+    created = next((item for item in receipt.get("changed", []) if item.get("objectType") == "asset"), None)
+    if created is None:
+        return
+    asset = _receipt_asset(client, created)
+    with file.open("rb") as stream:
+        fingerprint, _ = stream_identity(stream)
+    if asset.get("fingerprint") != fingerprint:
+        from opendirector.agent.gateway import (
+            COMMAND_CONFLICT_ZH, _command_conflict_guidance, _command_conflict_receipt_command,
+        )
+        call_id = f"cli:{operation}"
+        raise _CliCallError(
+            COMMAND_CONFLICT_ZH, 409, code="command_conflict",
+            guidance=_command_conflict_guidance(call_id),
+            receipt_command=_command_conflict_receipt_command(call_id),
+        )
+
+
 def import_local_file(client, file, kind, name, operation=None, handle=None, *, source_item_id=None, source_asset_id=None):
     if client.live:
         artifact_payload = {"path": str(file), "name": name or file.name, "expectedKind": kind}
         if source_item_id is not None:
             artifact_payload.update(sourceItemId=str(source_item_id), sourceAssetId=str(source_asset_id))
+        operation = operation or getattr(client, "operation_id", None)
+        if operation is not None:
+            _verify_live_import_replay(client, file, operation)
         return client.execute("artifact.publish", artifact_payload, identity=operation)
     operation = operation or client.operation_id or uuid4()
     handle = handle or operation
@@ -1710,16 +1745,14 @@ def import_local_file(client, file, kind, name, operation=None, handle=None, *, 
         command = parse_command({"type": "asset.import", "commandId": operation,
                                  "projectId": client.project, "payload": payload})
         if receipt["inputFingerprint"] != command_fingerprint(command):
-            raise ProjectError("Operation ID was already used with different import arguments.")
+            raise ProjectError("Operation ID was already used with different import arguments.", 409, code="command_conflict")
         created = next((item for item in receipt["changed"] if item["objectType"] == "asset"), None)
         if created:
-            asset = client.request("GET", client.path(f"/assets/{created['id']}"))
-            digest = sha256()
+            asset = _receipt_asset(client, created)
             with file.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(chunk)
-            if asset["fingerprint"] != "sha256:" + digest.hexdigest():
-                raise ProjectError("Operation ID was already used with different file content.")
+                fingerprint, _ = stream_identity(stream)
+            if asset["fingerprint"] != fingerprint:
+                raise ProjectError("Operation ID was already used with different file content.", 409, code="command_conflict")
         return receipt
     if previous.status_code != 404:
         raise ProjectError(previous.text, previous.status_code)

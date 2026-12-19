@@ -10460,7 +10460,7 @@
               }
             ],
             "default": null,
-            "description": "Tool call within that turn that submitted this job; the command ID derives from both.",
+            "description": "Tool call within that turn that submitted this job; CLI operation IDs set the command ID directly, other calls derive it from both.",
             "title": "Agentcallid"
           }
         },
@@ -15747,7 +15747,7 @@
           },
           "type": {
             "const": "receipt.get",
-            "description": "Read the persisted receipt for a command ID or current-turn operation ID.",
+            "description": "Read the persisted receipt for a command ID or operation ID.",
             "title": "Type",
             "type": "string"
           },
@@ -33900,7 +33900,7 @@
               }
             ],
             "default": null,
-            "description": "Tool call within that turn that submitted this job; the command ID derives from both.",
+            "description": "Tool call within that turn that submitted this job; CLI operation IDs set the command ID directly, other calls derive it from both.",
             "title": "Agentcallid"
           }
         },
@@ -39367,7 +39367,7 @@
           },
           "type": {
             "const": "receipt.get",
-            "description": "Read the persisted receipt for a command ID or current-turn operation ID.",
+            "description": "Read the persisted receipt for a command ID or operation ID.",
             "title": "Type",
             "type": "string"
           },

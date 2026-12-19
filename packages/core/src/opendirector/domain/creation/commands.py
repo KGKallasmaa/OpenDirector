@@ -814,7 +814,7 @@ class AssetPreviewQuery(QueryBase):
 
 
 class ReceiptQuery(QueryBase):
-    type: Literal['receipt.get'] = Field(description='Read the persisted receipt for a command ID or current-turn operation ID.')
+    type: Literal['receipt.get'] = Field(description='Read the persisted receipt for a command ID or operation ID.')
     objectId: UUID = Field(description='Command ID or operation ID to inspect.')
 
 

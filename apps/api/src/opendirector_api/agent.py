@@ -28,7 +28,7 @@ from opendirector.agent.runtime import AgentRuntimes, runtime_available, configu
 from opendirector.agent.skills import skills
 from opendirector.agent import native, timing as agent_timing
 from opendirector.application.providers.model_availability import requests_for
-from opendirector.domain.creation.base import agent_command_id
+from opendirector.domain.creation.base import agent_call_command_id, agent_command_id
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import PROMPT_MAX_LENGTH, REFERENCE_CONTENT_PARTS
 from opendirector.infrastructure.agent_work import prune_work
@@ -131,7 +131,26 @@ def revision_error(messages, revision_of):
     return None
 
 
-def inherited_jobs(messages, revision_of, jobs=()):
+def _job_command_id(turn_id: UUID, call_id: str, job=None, *, receipt_ids=()) -> UUID:
+    candidate = agent_call_command_id(turn_id, call_id)
+    legacy = agent_command_id(turn_id, call_id)
+    if candidate != legacy:
+        if job is not None and job.id == uuid5(legacy, 'job'):
+            return legacy
+        if str(legacy) in receipt_ids:
+            return legacy
+    return candidate
+
+
+def _committed_command_ids(directory) -> set[str]:
+    commits = child(directory, 'commits')
+    try:
+        return {file.stem for file in commits.glob('*.json')}
+    except OSError:
+        return set()
+
+
+def inherited_jobs(messages, revision_of, jobs=(), *, receipt_ids=()):
     """Jobs the replaced turn already had accepted, so a retry does not repeat them.
 
     The command id is the idempotency key the host derives from the turn and call,
@@ -153,10 +172,11 @@ def inherited_jobs(messages, revision_of, jobs=()):
         return []
     turn = UUID(revision_of)
     by_call = {str(job.agentCallId): job for job in jobs if str(job.agentRunId) == revision_of}
+    receipts = {str(value) for value in receipt_ids}
     snapshot = []
     for tool in reply.get('tools', []):
         job = by_call.get(str(tool.get('id')))
-        snapshot.append({'commandId': str(agent_command_id(turn, tool.get('id'))),
+        snapshot.append({'commandId': str(_job_command_id(turn, tool.get('id'), job, receipt_ids=receipts)),
                          'callId': tool.get('id'), 'name': tool.get('name'),
                          'jobId': str(job.id) if job else None})
     return snapshot
@@ -308,8 +328,10 @@ class Conversations:
                     blocked = revision_error(value['messages'], str(revision_of))
                     if blocked:
                         raise ProjectError(blocked, 409)
-                    begin['inheritedJobs'] = inherited_jobs(value['messages'], str(revision_of),
-                        self.projects._current(None, project_id, directory, manifest).snapshot.jobs)
+                    begin['inheritedJobs'] = inherited_jobs(
+                        value['messages'], str(revision_of),
+                        self.projects._current(None, project_id, directory, manifest).snapshot.jobs,
+                        receipt_ids=_committed_command_ids(directory))
                 if before_begin is not None:
                     before_begin()
                 value['messages'].append(begin)
@@ -399,8 +421,10 @@ class Conversations:
                 blocked = revision_error(value['messages'], str(revision_of))
                 if blocked:
                     raise ProjectError(blocked, 409)
-                message['inheritedJobs'] = inherited_jobs(value['messages'], str(revision_of),
-                    self.projects._current(None, project_id, directory, manifest).snapshot.jobs)
+                message['inheritedJobs'] = inherited_jobs(
+                    value['messages'], str(revision_of),
+                    self.projects._current(None, project_id, directory, manifest).snapshot.jobs,
+                    receipt_ids=_committed_command_ids(directory))
             if 'queueSeq' in value:
                 value['_queueSeq'] = value.pop('queueSeq')
             value['_queueSeq'] = value.get('_queueSeq', 0) + 1
@@ -758,7 +782,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         # It reads the committed snapshot and never starts, resumes or replays a command.
         jobs = sorted((job for job in projects.snapshot(project_id).jobs if job.agentRunId == turn_id),
                       key=lambda job: (job.createdAt, str(job.id)))
-        return [dict(jobId=job.id, callId=job.agentCallId, commandId=agent_command_id(turn_id, job.agentCallId),
+        return [dict(jobId=job.id, callId=job.agentCallId, commandId=_job_command_id(turn_id, job.agentCallId, job),
                      status=job.status, phase=job.phase, recovery=job.recovery, resumeAllowed=job.resumeAllowed,
                      cancelRequested=job.cancelRequested, remoteCancellation=job.remoteCancellation,
                      errorDetails=job.errorDetails, asset=job.asset, adopted=job.adopted)

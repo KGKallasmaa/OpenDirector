@@ -50,7 +50,9 @@ Antigravity 沿用本机 agy 的账号登录，命令行里不传模型凭证。
 
 业务入口使用 Typer CLI。Agent 每轮先运行一次 `opendirector capabilities`，取得全部业务命令及其必填字段，只有某个字段的结构不明确时才用 `opendirector COMMAND --help-field payload` 查看；系统提示和各 runtime 的本轮执行上下文共用同一句发现规则（`CLI_DISCOVERY`），不再提示逐个命令运行 `--help`。人在终端里仍可用 `opendirector --help` 和子命令的 `--help`。
 
-工具记录的 `status` 表示这次调用本身的结果：一次状态查询或等待窗口在 job 仍未结束时正常返回，也是 `complete`。`job.status` 和 `canvas.status` 另外记录 `waitOutcome`（`kind`、`settled`、`satisfied`、`waitSeconds`、`until` 以及各 job 状态计数或画布项状态），用来区分等待窗口超时未满足（`waitSeconds > 0` 且未满足 `all`/`any` 条件）与已满足条件或零时长查询但返回时仍有任务在运行的情况。执行记录的进度"已完成"按工具调用本身是否成功返回计数；等待窗口未满足的记录显示为"未结束"并附标"N 次等待未结束"，已满足条件（如 `until=any` 已有任务终态）或 `waitSeconds=0` 查询但仍有任务运行的记录显示为"仍有任务运行"并附标"N 次返回时仍有任务运行"；没有 `waitOutcome` 的旧记录照常显示。查询、编辑及生成命令调用共用业务服务。Agent 通过受令牌保护的本轮连接继承工程范围、编辑会话、执行目录和操作回执；CLI 子进程退出不终止已接受的后台任务。普通终端通过现有 HTTP API 连接服务，写入申请独立编辑会话并遵守工程锁，查询不申请租约。`--session` 可使用已有授权会话。`--operation-id` 提供稳定修改身份，同身份相同输入重放返回原回执，不同输入拒绝。
+工具记录的 `status` 表示这次调用本身的结果：一次状态查询或等待窗口在 job 仍未结束时正常返回，也是 `complete`。`job.status` 和 `canvas.status` 另外记录 `waitOutcome`（`kind`、`settled`、`satisfied`、`waitSeconds`、`until` 以及各 job 状态计数或画布项状态），用来区分等待窗口超时未满足（`waitSeconds > 0` 且未满足 `all`/`any` 条件）与已满足条件或零时长查询但返回时仍有任务在运行的情况。执行记录的进度"已完成"按工具调用本身是否成功返回计数；等待窗口未满足的记录显示为"未结束"并附标"N 次等待未结束"，已满足条件（如 `until=any` 已有任务终态）或 `waitSeconds=0` 查询但仍有任务运行的记录显示为"仍有任务运行"并附标"N 次返回时仍有任务运行"；没有 `waitOutcome` 的旧记录照常显示。查询、编辑及生成命令调用共用业务服务。Agent 通过受令牌保护的本轮连接继承工程范围、编辑会话、执行目录和操作回执；CLI 子进程退出不终止已接受的后台任务。普通终端通过现有 HTTP API 连接服务，写入申请独立编辑会话并遵守工程锁，查询不申请租约。`--session` 可使用已有授权会话。`--operation-id` 提供稳定修改身份，同身份相同输入重放返回原回执，不同输入拒绝。在 Agent 回合的 live 通道中，CLI 传入的 `--operation-id` UUID 直接作为命令 ID，因此同一条 live CLI 命令的相同输入重试会跨回合返回原回执；非 CLI 工具调用（以及格式无效的调用标识）仍按 `agent_command_id(turn_id, call_id)` 推导回合内身份。新回合可用 `receipt.get` 按该操作 UUID 查询原回执，旧的回合内推导回执仍可按原命令 ID 查询。HTTP CLI 的 `asset import` 记录 `asset.import`，live CLI 的 `asset import` 记录 `artifact.publish`；同一操作 UUID 在两者之间切换属于不同命令输入，必须以 409 `command_conflict` 拒绝，不得重放原回执或重复登记素材。
+
+On the live Agent path, the CLI `--operation-id` UUID is used directly as the command ID, so identical retries of the same live CLI command replay across turns; non-CLI tool calls (and malformed CLI call IDs) keep the turn-scoped `agent_command_id(turn_id, call_id)` derivation. A later turn can query the original receipt by that operation UUID, while receipts created earlier with the turn-scoped derivation remain queryable by their original command ID. HTTP CLI `asset import` records `asset.import`, while live CLI `asset import` records `artifact.publish`; reusing the same operation UUID across them is different command input and must return 409 `command_conflict`, never replay the old receipt or duplicate the asset.
 
 接受轮次时，服务端校验画布的工程会话，并为本轮签发独立的工程写入租约。运行期间服务端负责续租，画布关闭或断线后仍可执行本轮已授权的写入。运行结束或停止后释放租约。工程路径、对象锁和预期版本仍由共享业务服务校验，重新打开画布后用户可以继续编辑。
 
@@ -165,9 +167,9 @@ Agent 的 `generation.submit` 接受任务时，把本轮标识和工具调用�
 | 字段 | 含义 |
 | --- | --- |
 | `agentRunId` | 提交该任务的 Agent 轮次（turn）ID |
-| `agentCallId` | 该轮内的工具调用 ID，CLI 调用形如 `cli:<id>` |
+| `agentCallId` | 该轮内的工具调用 ID，CLI 调用形如 `cli:<operation UUID>` |
 
-两个字段同时存在或同时缺失，缺失时不出现在序列化结果中，旧数据的序列化不变。命令 ID 仍由 `agent_command_id(agentRunId, agentCallId)`（即 UUID5）推导，也是幂等键；Command 本身没有新增字段，指纹和幂等规则不变。来源与 Job、回执、快照、事件在同一次提交中落盘，经提交日志恢复后仍在。`job.cancel`、`job.recover` 不改写来源。
+两个字段同时存在或同时缺失，缺失时不出现在序列化结果中，旧数据的序列化不变。命令 ID 也是幂等键：CLI 调用的 `agentCallId` 形如 `cli:<operation UUID>` 时直接使用该操作 UUID，跨回合重放保持一致；其余调用仍由 `agent_command_id(agentRunId, agentCallId)`（即 UUID5）推导。Command 本身没有新增字段，指纹和幂等规则不变。来源与 Job、回执、快照、事件在同一次提交中落盘，经提交日志恢复后仍在。`job.cancel`、`job.recover` 不改写来源。
 
 两个方向的查询都只读取已提交的工程数据，不读取 Agent 轨迹：
 
@@ -181,7 +183,7 @@ Agent 的 `generation.submit` 接受任务时，把本轮标识和工具调用�
 - 含来源字段的工程不能被更早的 OpenDirector 版本打开：Job 模型禁止未知字段，旧版会以存储不可用拒绝该工程。项目格式没有版本号或降级机制，按 [AGENTS.md](../../AGENTS.md) 的约定不静默忽略字段，也不提供兼容层。需要回退版本时，先备份工程目录。
 - Agent 轨迹是调试文件，不是业务事实来源，删除它不影响上述查询。
 
-English summary: a Job created by an Agent `generation.submit` records `agentRunId` (turn) and `agentCallId` (tool call), both or neither, and omits them when absent so existing jobs serialize unchanged. The command ID is still `uuid5(run id, call id)` and no Command field was added. Job to turn uses `job.get` or the snapshot. Turn to jobs uses the read-only `GET .../assistant/turns/{turn_id}/jobs`, which reads the committed snapshot, needs no editing session, never replays a command and does not read the Agent trace. Jobs created before this change have no origin and remain traceable only through the trace. Older OpenDirector builds reject a project containing these fields because Job forbids unknown fields; the project format has no version or downgrade mechanism, so back up a project before opening it with an older build.
+English summary: a Job created by an Agent `generation.submit` records `agentRunId` (turn) and `agentCallId` (tool call), both or neither, and omits them when absent so existing jobs serialize unchanged. The command ID is also the idempotency key: CLI calls (`cli:<operation UUID>`) use the operation UUID directly so cross-turn retries replay, while other calls still derive `uuid5(run id, call id)`; no Command field was added. Job to turn uses `job.get` or the snapshot. Turn to jobs uses the read-only `GET .../assistant/turns/{turn_id}/jobs`, which reads the committed snapshot, needs no editing session, never replays a command and does not read the Agent trace. Jobs created before this change have no origin and remain traceable only through the trace. Older OpenDirector builds reject a project containing these fields because Job forbids unknown fields; the project format has no version or downgrade mechanism, so back up a project before opening it with an older build.
 
 ## 原生工具权限
 
