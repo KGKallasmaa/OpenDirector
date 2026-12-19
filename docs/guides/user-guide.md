@@ -137,6 +137,8 @@ In Beijing, Prime defaults to 1080P. Choose 4K in Generation settings to enable 
 
 ## Make your first short film
 
+In first and last frame mode, open a frame slot and choose an image under **Project images**. The choice connects the image to that slot. Available slots depend on the video model.
+
 Start by generating and exporting a single shot, then expand to more clips.
 
 1. **Connect models**: In **Settings → Model connections**, configure the image and video models you need. Add an audio model if you want narration.

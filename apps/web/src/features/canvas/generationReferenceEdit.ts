@@ -70,3 +70,30 @@ export function referenceContentCommand(
   });
   return { type: "batch", commands };
 }
+
+export function projectFrameCommand(
+  document: CanvasDocument,
+  target: CanvasNode,
+  source: CanvasNode,
+  field: "firstFrameNodeId" | "lastFrameNodeId",
+): CanvasCommand {
+  const settings = target.data.settings;
+  if (target.type !== "video" || settings?.videoMode !== "first-last" ||
+      source.type !== "image" || !source.data.src || source.data.assetState === "missing")
+    throw new Error(tNow("generation.error.referenceUnavailable"));
+  const add: CanvasCommand = { type: "reference-sources", nodes: [source] };
+  const issue = referenceIssue(applyCommand(document, add), source.id, target.id);
+  if (issue) throw new Error(referenceIssueText(issue));
+  return {
+    type: "batch",
+    commands: [
+      add,
+      { type: "add-edge", edge: {
+        id: crypto.randomUUID(), source: source.id, target: target.id, intent: "generation_input",
+      } },
+      { type: "update-node", id: target.id, patch: {
+        data: { settings: { ...settings, frameSlotsInitialized: true, [field]: source.id } },
+      } },
+    ],
+  };
+}

@@ -14,6 +14,7 @@ import {
   presetOnlyContent,
   type ReferenceContent,
 } from "../assistant/chatReferenceContent.ts";
+import { referenceCandidates } from "./referenceCandidates.ts";
 import { generationContent } from "./generationReferenceContent.ts";
 import {
   presetImageTitles,
@@ -664,6 +665,13 @@ export function NodeComposer({
   const frameCandidates = incomingNodes.filter(
     (node) => node.data.kind === "image",
   );
+  const projectFrames = firstLast && referenceControls?.onFrame
+    ? referenceCandidates(
+        referenceControls.nodes.filter((source) => source.type === "image"),
+        referenceControls.assets.filter((asset) => asset.kind === "image"),
+        referenceControls.issue,
+      ).filter((item) => !frameCandidates.some((source) => item.id === `node:${source.id}`))
+    : [];
   const pinnableFrames =
     mode === "video" &&
     backend &&
@@ -962,18 +970,19 @@ export function NodeComposer({
                               })
                             : t("generation.frame.chooseImage", { label })
                     }
-                    onChange={(event) =>
-                      event.target.value === "__add_reference__"
-                        ? onPickReference()
-                        : updateSettings({
-                            [field]: event.target.value || undefined,
-                            ...(config?.protocol === "runninghub" && event.target.value === settings[other]
-                              ? { [other]: undefined }
-                              : {}),
-                          })
-                    }
+                    onChange={(event) => {
+                      const option = projectFrames.find((item) => item.id === event.target.value);
+                      if (option) return mentions.current?.addFrame(option, field);
+                      if (event.target.value === "__add_reference__") return onPickReference();
+                      updateSettings({
+                        [field]: event.target.value || undefined,
+                        ...(config?.protocol === "runninghub" && event.target.value === settings[other]
+                          ? { [other]: undefined }
+                          : {}),
+                      });
+                    }}
                   >
-                    <option value="">{t("generation.frame.noUse")}</option>
+                    <option value="">{t("generation.frame.noUse", { label })}</option>
                     {id && !node && (
                       <option value={id}>
                         {t("generation.frame.missingOriginal")}
@@ -995,6 +1004,15 @@ export function NodeComposer({
                           : ""}
                       </option>
                     ))}
+                    {projectFrames.length > 0 && (
+                      <optgroup label={t("generation.frame.projectImages")}>
+                        {projectFrames.map((item) => (
+                          <option key={item.id} value={item.id} disabled={blocked || !!item.disabledReason}>
+                            {item.title}{item.disabledReason ? ` · ${item.disabledReason}` : ""}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                     <option value="__add_reference__" disabled={blocked}>
                       {t("generation.frame.addImage")}
                     </option>

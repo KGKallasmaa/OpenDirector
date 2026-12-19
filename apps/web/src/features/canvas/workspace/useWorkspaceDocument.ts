@@ -16,7 +16,7 @@ import { createWorkspaceProject, initializeWorkspace, listWorkspaceProjects, ope
 import { fingerprintMatches } from "../../assistant/chatReferenceContent.ts";
 import { referenceIssueText, referenceIssue } from "../connectionPolicy";
 
-import { referenceContentCommand } from "../generationReferenceEdit.ts";
+import { projectFrameCommand, referenceContentCommand } from "../generationReferenceEdit.ts";
 import type { GenerationReferenceControls } from "../GenerationReferenceEditor";
 import { lockedNodeIds } from "../hierarchy";
 import { beginTransaction, commitTransaction, createHistory, executeCommand, recordChange, sameCanvasContent } from "../history";
@@ -154,6 +154,17 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
           ? { text: await client.textContent(record.id) }
           : { src: await client.mediaUrl(record.id, { signal }) };
       }
+    },
+    onFrame: (source, field) => {
+      const current = historyRef.current.present;
+      const live = current.nodes.find((node) => node.id === target.id);
+      const known = [...current.nodes, ...(current.hiddenNodes ?? [])].find((item) => item.id === source.id);
+      if (current.id !== doc.id || live?.data !== target.data || !target.data.settings ||
+          (known ? known.data !== source.data : !source.data.backendAssetId) ||
+          lockedNodeIds(current.nodes).has(target.id) ||
+          (field === "lastFrameNodeId" && !frameCapabilities.current.supportsLastFrame(target.data.settings)))
+        throw new Error(t("canvas.workspace.error.referenceBatchStale"));
+      command(projectFrameCommand(current, live, source, field));
     },
     onChange: (content, sources, presetEdited) => {
       const current = historyRef.current.present;
