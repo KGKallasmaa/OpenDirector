@@ -3,6 +3,18 @@ import re
 from pydantic_core import PydanticCustomError
 
 CONTRACT_MESSAGES = {
+    'preview_expired': (
+        '项目或方案已更改，请重新预览并确认后再提交。',
+        'The project or plan changed. Preview again and confirm the new version before submitting.',
+    ),
+    'storyboard_save': (
+        '请在完整预览时保存草稿，去掉单镜参数并指定新的可写文件路径。',
+        'Save the full preview without --shot and choose a new writable file path.',
+    ),
+    'storyboard_draft': (
+        '请使用分镜预览保存的草稿和用户确认的版本。草稿文件上限为 4,194,304 字节。',
+        'Use the saved storyboard draft and its confirmed version. Draft files are limited to 4 MiB.',
+    ),
     'canvas_run_layout_extent': (
         '坐标或尺寸超出可排列范围，请缩小相关节点。',
         'Canvas positions or dimensions are too large to arrange. Resize the affected items.',

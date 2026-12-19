@@ -13,7 +13,9 @@ from typer.testing import CliRunner
 
 from opendirector import cli
 from opendirector.agent.tools import AgentTools
+from opendirector.domain.creation.base import digest
 from opendirector.domain.creation.commands import parse_command
+from opendirector.domain.creation.validation import BatchPreview
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
@@ -236,3 +238,100 @@ def test_storyboard_rejects_invalid_input_without_writing(canvas_cli):
     plan['scenes'][0]['shots'] = [shot] * 498
     rejected('storyboard_limit')
     assert projects.snapshot(project) == before
+
+
+def test_place_confirmed_storyboard_replays_after_edit(canvas_cli, tmp_path):
+    invoke, projects, project = canvas_cli
+    invoke(['canvas', 'text', 'create', '--file', '-', '--x', '80', '--y', '0'], content='《留灯》')
+    before = projects.snapshot(project)
+    source = str(before.assets[0].id)
+    shots = [dict(number=f'{i:02}', durationMs=seconds * 1000, text=f'镜头 {i}',
+                  sources=[dict(assetId=source, locator=f'R{i + 5}')])
+             for i, seconds in enumerate((4, 3, 5, 4, 6, 5, 8, 5, 6, 4, 5, 5), 1)]
+    plan = json.dumps(dict(title='留灯', overview='夜景', scenes=[
+        dict(title=f'场 {i + 1}', shots=shots[4 * i:4 * i + 4]) for i in range(3)]))
+    draft = tmp_path / 'draft.json'
+    preview = ['canvas', 'storyboard-preview', '--file', '-']
+    summary = invoke([*preview, '--save', str(draft)], content=plan)
+    seventh = invoke([*preview, '--shot', '7'], content=plan)
+    assert summary['version'] == seventh['version']
+    assert projects.snapshot(project) == before
+    submit = ['--operation-id', str(uuid4()), 'canvas', 'storyboard-place', '--file', str(draft),
+              '--confirmed-version', summary['version']]
+    receipt = invoke(submit)
+    assert receipt['status'] == 'applied'
+    placements = receipt['canvasPlacements']
+    assert len(placements) == 17
+    assert placements[0]['canvasPosition']['x'] > 80 + before.canvasItems[0].width
+    assert [placements[i]['itemId'] for i in (2, 7, 12)] == [s['id'] for s in summary['scenes']]
+    assert placements[10]['position'] == seventh['position']
+    assert placements[10]['itemId'] == seventh['id']
+    saved = CreationProjects(LocalProjects(tmp_path)).snapshot(project)
+    assert saved.canvasItems[:1] == before.canvasItems
+    assert saved.assets == before.assets and saved.jobs == before.jobs
+    assert saved.editorDocuments == before.editorDocuments
+    assert saved.canvasItems[11].title == '07 · 8 s'
+    text = ['canvas', 'text', 'show', '--id', seventh['id']]
+    shown = invoke(text)
+    assert shown['text'] == '镜头 7\n\n[1] R12'
+    invoke(['canvas', 'text', 'update', '--id', seventh['id'], '--file', '-',
+            '--expected-version', shown['expectedVersion']], content='手改')
+    edited = projects.snapshot(project)
+    assert invoke(submit) == receipt
+    assert invoke(text)['text'] == '手改'
+    rejected = invoke(['--operation-id', str(uuid4()), *submit[2:]], status=1)
+    assert rejected['issues'][0]['code'] == 'preview_expired'
+    assert projects.snapshot(project) == edited
+
+
+def test_storyboard_requires_matching_approval_and_current_project(canvas_cli, tmp_path, monkeypatch):
+    invoke, projects, project = canvas_cli
+    created = invoke(['canvas', 'text', 'create', '--file', '-', '--x', '90', '--y', '40'], content='夜景')
+    item = created['itemId']
+    shot = dict(number='01', durationMs=2000, text='夜景',
+                sources=[dict(assetId=str(projects.snapshot(project).assets[0].id), locator='P1')])
+    plan = json.dumps(dict(title='灯', overview='小巷', scenes=[dict(title='开场', shots=[shot])]))
+    draft = tmp_path / 'draft.json'
+    args = ['canvas', 'storyboard-preview', '--file', '-', '--save', str(draft)]
+    summary = invoke(args, content=plan)
+    original = draft.read_bytes()
+    place = ['canvas', 'storyboard-place', '--file', str(draft)]
+    approved = [*place, '--confirmed-version', summary['version']]
+    before = projects.snapshot(project)
+
+    def reject(command, code, content=None):
+        result = CliRunner().invoke(cli.app, ['--project', str(project), *command], input=content)
+        assert result.exit_code == 1 and result.exception.code == code
+
+    reject(args, 'storyboard_save', plan)
+    reject([*args[:-1], str(tmp_path / 'single.json'), '--shot', '1'], 'storyboard_save', plan)
+    assert draft.read_bytes() == original
+    assert CliRunner().invoke(cli.app, ['--project', str(project), *place]).exit_code == 2
+    reject([*place, '--confirmed-version', str(uuid4())], 'storyboard_draft')
+    fingerprint = digest(BatchPreview.model_validate_json(original))
+    altered = json.loads(original)
+    altered['payload']['operations'][-1]['payload']['item']['binding']['manualText'] = '日景'
+    draft.write_text(json.dumps(altered), encoding='utf-8')
+    reject(approved, 'storyboard_draft')
+    forged = parse_command(dict(type='creation.batch', commandId=uuid4(), projectId=project,
+                                expectedPreview=fingerprint, payload=altered['payload']))
+    rejected = projects.execute(forged, source='external')
+    assert rejected.status == 'rejected' and rejected.issues[0].code == 'preview_expired'
+    assert projects.snapshot(project) == before
+
+    draft.write_bytes(original)
+    invoke(['canvas', 'update', '--item-id', item, '--locked', 'true',
+            '--expected-version', f'canvas_item:{item}:1'])
+    locked = projects.snapshot(project)
+    for language, part in [('en-US', 'Preview again'), ('zh-CN', '重新预览')]:
+        monkeypatch.setenv('OPENDIRECTOR_LANGUAGE', language)
+        result = invoke(['--operation-id', str(uuid4()), *approved], status=1)
+        assert result['issues'][0]['code'] == 'preview_expired'
+        assert part in result['issues'][0]['message']
+        assert projects.snapshot(project) == locked
+    fresh = tmp_path / 'fresh.json'
+    preview = invoke([*args[:-1], str(fresh)], content=plan)
+    assert preview['version'] != summary['version']
+    receipt = invoke([*place[:-1], str(fresh), '--confirmed-version', preview['version']])
+    assert receipt['status'] == 'applied'
+    assert projects.snapshot(project).canvasItems[0] == locked.canvasItems[0]

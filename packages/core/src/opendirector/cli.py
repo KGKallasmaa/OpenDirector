@@ -1304,7 +1304,7 @@ class Client:
                 self.request("POST", self.path("/open"), headers={"X-OpenDirector-Client-Kind": "cli"})
             self.opened = True
 
-    def execute(self, kind, payload, versions=(), preview=None, *, identity=None):
+    def execute(self, kind, payload, versions=(), preview=None, *, identity=None, read_geometry=True):
         operation = identity or self.operation_id or uuid4()
         arguments = dict(type=kind, payload=payload, expectedVersions=list(versions), expectedPreview=preview)
         if self.live:
@@ -1320,6 +1320,11 @@ class Client:
             # caller can pass a wrong id, and there is no receipt to replay.
             value = self.request("POST", self.path("/commands"), json=command.model_dump(mode="json"))
         if value.get("status") == "rejected":
+            for issue in value.get("issues", []):
+                message = contract_message(issue["code"], os.environ.get("OPENDIRECTOR_LANGUAGE", "en-US"),
+                                           issue["message"])
+                if message:
+                    issue["message"] = message
             emit(value)
             raise typer.Exit(1)
         if value.get("status") == "accepted" and value.get("jobIds"):
@@ -1340,7 +1345,7 @@ class Client:
             canvas_item = payload.get("item")
             if canvas_item is not None:
                 canvas_versions.setdefault(canvas_item["id"], canvas_item.get("revision", 1))
-        if canvas_versions:
+        if read_geometry and canvas_versions:
             value = {**value, "canvasItems": []}
             try:
                 for item_id, revision in canvas_versions.items():
@@ -1810,9 +1815,10 @@ def asset_read(ctx: typer.Context, id: Annotated[UUID, typer.Option(help="Regist
            '"durationMs":4000,"text":"Door opens","sources":[{"assetId":"UUID","locator":"P4"}]}]}]}')
 def storyboard_preview(ctx: typer.Context,
                        file: Annotated[Path, typer.Option(help="UTF-8 JSON up to 512 KiB. Use - for stdin.")],
-                       shot: Annotated[int | None, typer.Option(help="One-based position across all scenes.")] = None):
+                       shot: Annotated[int | None, typer.Option(help="One-based position across all scenes.")] = None,
+                       save: Annotated[Path | None, typer.Option(help="Save the full draft to a new file.")] = None):
     from opendirector.domain.creation.project import ProjectSnapshot
-    from opendirector.domain.creation.storyboard import Storyboard, preview_storyboard, storyboard_error
+    from opendirector.domain.creation.storyboard import Storyboard, prepare_storyboard, storyboard_error
 
     client = ctx.obj
     client.command = ctx.command_path
@@ -1820,7 +1826,32 @@ def storyboard_preview(ctx: typer.Context,
         plan = Storyboard.model_validate_json(_read_cli_text_source(file))
     except ValueError as error:
         raise storyboard_error('storyboard_input') from error
-    emit(preview_storyboard(ProjectSnapshot.model_validate(client.snapshot()), plan, shot))
+    batch, result = prepare_storyboard(ProjectSnapshot.model_validate(client.snapshot()), plan, shot)
+    if save is not None:
+        if shot is not None:
+            raise storyboard_error('storyboard_save')
+        try:
+            with open(save, 'x', encoding='utf-8', opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
+                output.write(batch.model_dump_json())
+        except OSError as error:
+            raise storyboard_error('storyboard_save') from error
+    emit(result)
+
+
+@group("canvas").command("storyboard-place", help="Place a saved text storyboard after explicit confirmation.")
+def storyboard_place(ctx: typer.Context,
+                     file: Annotated[Path, typer.Option(help="Draft from storyboard-preview --save.")],
+                     confirmed_version: Annotated[UUID, typer.Option(help="Version the user approved for placement.")]):
+    from opendirector.domain.creation.storyboard import confirmed_storyboard, storyboard_error
+
+    client = ctx.obj
+    client.command = ctx.command_path
+    try:
+        batch, fingerprint = confirmed_storyboard(_read_cli_text_source(file, max_bytes=4 * 1024 * 1024), confirmed_version)
+    except (OSError, ValueError) as error:
+        raise storyboard_error('storyboard_draft') from error
+    emit(client.execute('creation.batch', batch.model_dump(mode='json'), preview=fingerprint,
+                        identity=client.operation_id or confirmed_version, read_geometry=False), compact=True)
 
 
 @group("asset").command("download", help="Download the original bytes of an exact project asset revision to a new file.")

@@ -19,6 +19,12 @@ Work from the attachments without requiring a canvas item. Follow the active int
 
 With Agent Shell, run `opendirector canvas storyboard-preview --help` for the JSON example. Prepare a UTF-8 plan in the execution directory with the title, overview and ordered scenes. Keep each shot number as a string, use positive integer durationMs and cite each source by assetId and locator. Run `opendirector canvas storyboard-preview --file plan.json`. Check the returned totals, version and first shot of each scene. To expand a shot, add `--shot N` counting from 1 across all scenes, even when labels repeat. Check the returned version before combining details. Preview again after changes. A version identifies a preview and grants no permission to write.
 
+### Place a confirmed storyboard
+
+In Agent Shell, save the full preview with `opendirector canvas storyboard-preview --file plan.json --save draft.json` in the execution directory. Show the version, scope and totals. Wait for explicit placement approval for that version and follow the current plan permissions. A clarification answer or a request to inspect one shot never authorizes placement.
+
+After approval run `opendirector --operation-id OPERATION_UUID canvas storyboard-place --file draft.json --confirmed-version VERSION`. Keep the operation ID, version and saved draft unchanged on retry. If the draft is lost, regenerate it and compare versions. On a conflict or changed version, stop, preview again and request fresh approval. Check the receipt, report the scene IDs and canvas positions from `canvasPlacements`, then stop. Do not launch media or change the timeline.
+
 ### Reconcile a shot list with the script and sound cues
 
 - Identify shot rows by their headers and content. Skip totals and unrelated sheets. Keep the original shot IDs, leading zeros and repeated rows. Cite sheet and cell addresses or CSV line ranges.

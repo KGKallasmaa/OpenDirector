@@ -8,8 +8,8 @@ from .canvas import GroupCanvasItem, TextCanvasItem
 from .commands import MAX_BATCH_OPERATIONS
 from .contract_messages import contract_text
 from .project import ProjectSnapshot
-from .run_layout import layout_storyboard
-from .validation import ContractError
+from .run_layout import layout_storyboard, storyboard_parts
+from .validation import BatchPreview, ContractError
 
 
 class Citation(Contract):
@@ -43,7 +43,25 @@ def timed(title, ms):
     return f'{title} · {ms / 1000:.3f}'.rstrip('0').rstrip('.') + ' s'
 
 
-def preview_storyboard(project: ProjectSnapshot, plan: Storyboard, shot: int | None = None):
+def confirmed_storyboard(raw: str, version: UUID):
+    batch = BatchPreview.model_validate_json(raw)
+    fingerprint = digest(batch)
+    if uuid5(batch.projectId, fingerprint) != version:
+        raise storyboard_error('storyboard_draft')
+    operations = batch.payload.operations
+    if any(op.type != 'canvas.show' for op in operations):
+        raise storyboard_error('storyboard_draft')
+    items = [op.payload.item for op in operations]
+    storyboard_parts(items)
+    for item in items:
+        if item.projectId != batch.projectId or isinstance(item, TextCanvasItem) and (
+            item.binding.role != 'empty' or not item.binding.manualText or item.binding.draftSpec
+        ):
+            raise storyboard_error('storyboard_draft')
+    return batch.payload, fingerprint
+
+
+def prepare_storyboard(project: ProjectSnapshot, plan: Storyboard, shot: int | None = None):
     shots = [row for scene in plan.scenes for row in scene.shots]
     if len(shots) + len(plan.scenes) + 2 > MAX_BATCH_OPERATIONS:
         raise storyboard_error('storyboard_limit')
@@ -57,11 +75,11 @@ def preview_storyboard(project: ProjectSnapshot, plan: Storyboard, shot: int | N
     sources = [dict(assetId=str(key), name=assets[key].name, revision=assets[key].revision,
                     fingerprint=assets[key].fingerprint) for key in ids]
     pid = project.project.id
-    version = uuid5(pid, f'storyboard:{project.eventCursor}:{digest(plan)}')
+    seed = uuid5(pid, f'storyboard:{project.eventCursor}:{digest(plan)}')
     draft = []
 
     def node():
-        return dict(projectId=pid, id=uuid5(version, str(len(draft))))
+        return dict(projectId=pid, id=uuid5(seed, str(len(draft))))
 
     def card(title, text, parent=None):
         draft.append(TextCanvasItem(**node(), kind='text', title=title, parentId=parent,
@@ -85,12 +103,15 @@ def preview_storyboard(project: ProjectSnapshot, plan: Storyboard, shot: int | N
         placed = layout_storyboard(project, tuple(draft))
     except ContractError as error:
         raise storyboard_error(error.issue.code) from error
-    result = dict(version=str(version), projectId=str(pid), eventCursor=project.eventCursor)
+    batch = BatchPreview(projectId=pid, eventCursor=project.eventCursor, payload=dict(operations=[
+        dict(type='canvas.show', payload=dict(item=item, positionSpace='parent' if item.parentId else 'canvas'))
+        for item in placed]))
+    result = dict(version=str(uuid5(pid, digest(batch))), projectId=str(pid), eventCursor=project.eventCursor)
     if shot is not None:
         item = [item for item in placed if item.parentId][shot - 1]
-        return dict(result, index=shot, shot=shots[shot - 1].model_dump(mode='json'),
+        return batch, dict(result, index=shot, shot=shots[shot - 1].model_dump(mode='json'),
                     **item.model_dump(mode='json', include={'id', 'parentId', 'position'}))
     for summary, item in zip(scenes, (item for item in placed if item.kind == 'group'), strict=True):
         summary['position'] = item.position.model_dump()
-    return dict(result, title=plan.title, overview=plan.overview, sources=sources,
+    return batch, dict(result, title=plan.title, overview=plan.overview, sources=sources,
                 shotCount=len(shots), durationMs=total, scenes=scenes)

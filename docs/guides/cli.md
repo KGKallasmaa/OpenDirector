@@ -56,6 +56,21 @@ opendirector canvas storyboard-preview --file plan.json --shot 1
 
 Supply up to 512 KiB of UTF-8 JSON or use `--file -` for stdin. Use positive integer milliseconds. The 500-node batch limit includes two sidebar cards, scenes and shots. Count from 1 across scenes, so the first shot above has label 07. Scene positions are on the canvas and shots are relative to their scene. Preview again after plan edits or project events. Preview leaves the project unchanged. Ask separately before placement.
 
+### 确认后放入画布 / Place a confirmed storyboard
+
+在 Agent Shell 中先把完整预览保存到新文件。独立终端在命令名后加 `--project PROJECT_UUID`。看过场次、镜头和时长并明确同意写入整份分镜后，才执行第二条命令。用预览返回的版本替换 `VERSION`，为此次写入指定一个 UUID。
+
+Save a full preview to a new file in Agent Shell. In a standalone terminal add `--project PROJECT_UUID` after the executable. Review the scenes, shots and durations. Run the second command only after explicit approval to place the entire storyboard. Replace `VERSION` with the preview version and choose a UUID for this operation.
+
+```bash
+opendirector canvas storyboard-preview --file plan.json --save draft.json
+opendirector --operation-id OPERATION_UUID canvas storyboard-place --file draft.json --confirmed-version VERSION
+```
+
+草稿含全文和坐标，最多 4 MiB，请妥善保管。重试沿用同一草稿、版本和操作 ID。项目或方案变化时重新预览并确认。回执中的 `canvasPlacements` 给出节点 ID、组内和画布坐标。写入到此为止，可在画布上继续编辑，不生成媒体或改动时间线。
+
+Keep the draft private. It includes text and positions and is limited to 4 MiB. Retry with the same file, version and operation ID. If the project or plan changes, preview again and confirm the new version. Use `canvasPlacements` for item IDs, local and canvas coordinates. Continue editing on the canvas. Placement creates no media jobs and leaves the timeline unchanged.
+
 ### 画布坐标与分组 / Canvas coordinates and groups
 
 `canvas.show` 和 `canvas.createGeneration` 接受 `positionSpace: "canvas"`，`canvas.move` 可在每个 `items` 条目中指定它。服务端会减去所有祖先分组的偏移。传 `"parent"` 时使用组内坐标。新建分组子节点必须显式指定坐标空间。顶层节点的两种坐标相同。在 `creation batch` 中，使用画布坐标的子节点应排在其父组之后。例如父组在 `(1600, 620)`，子节点用 `"canvas"` 提交 `(1650, 700)`，保存的组内坐标为 `(50, 80)`。

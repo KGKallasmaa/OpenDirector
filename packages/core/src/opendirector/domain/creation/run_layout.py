@@ -144,16 +144,13 @@ def _stack(items, left, gap):
     _pack(boxes, [], left=left, top=0, right=left, gap=gap)
 
 
-def layout_storyboard(
-    project: ProjectSnapshot, draft: tuple[TextCanvasItem | GroupCanvasItem, ...],
-) -> tuple[TextCanvasItem | GroupCanvasItem, ...]:
-    ProjectSnapshot.model_validate({**dict(project), 'canvasItems': project.canvasItems + draft})
+def storyboard_parts(draft):
     groups = {item.id for item in draft if isinstance(item, GroupCanvasItem)}
     for item in draft:
         if item.locked or not item.visible:
             raise ValueError('Storyboard drafts require visible, unlocked nodes')
         if isinstance(item, GroupCanvasItem):
-            if item.parentId or item.autoLayout or item.assembly or item.draftRunPlan:
+            if item.parentId or item.autoLayout or item.assembly or item.draftRunPlan or item.runPlan:
                 raise ValueError('Storyboard scenes require ordinary root groups')
         elif not isinstance(item, TextCanvasItem) or (item.parentId and item.parentId not in groups):
             raise ValueError('Storyboard text must be at the root or inside a new scene')
@@ -164,6 +161,14 @@ def layout_storyboard(
     scenes = [item for item in children[None] if item['kind'] == 'group']
     if not sidebar or not scenes or any(not children[scene['id']] for scene in scenes):
         raise ValueError('A storyboard needs source notes and scenes with shots')
+    return items, children, sidebar, scenes
+
+
+def layout_storyboard(
+    project: ProjectSnapshot, draft: tuple[TextCanvasItem | GroupCanvasItem, ...],
+) -> tuple[TextCanvasItem | GroupCanvasItem, ...]:
+    ProjectSnapshot.model_validate({**dict(project), 'canvasItems': project.canvasItems + draft})
+    items, children, sidebar, scenes = storyboard_parts(draft)
     for scene in scenes:
         _layout_contents(scene, children)
 
