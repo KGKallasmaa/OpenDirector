@@ -230,6 +230,12 @@ try {
   await library.getByRole("tab", { name: "画布", exact: true }).click();
   await library.getByText("当前画布", { exact: true }).click();
   await library.getByRole("checkbox", { name: "选择：frame-2.png" }).click();
+  await until(
+    snapshot,
+    (value) => value.canvasItems.length === duplicated.canvasItems.length + 1 &&
+      value.generationSpecs.filter((spec) => spec.parameters?.videoMode === "first_frame").length >= 3,
+    "new video and mode saved while the picker is open",
+  );
   await library.locator(".cw-lib-footer button").click();
   const updated = await until(
     snapshot,

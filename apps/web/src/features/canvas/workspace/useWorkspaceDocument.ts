@@ -159,12 +159,16 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
       const current = historyRef.current.present;
       const live = current.nodes.find((node) => node.id === target.id);
       const known = [...current.nodes, ...(current.hiddenNodes ?? [])].find((item) => item.id === source.id);
-      if (current.id !== doc.id || live?.data !== target.data || !target.data.settings ||
-          (known ? known.data !== source.data : !source.data.backendAssetId) ||
+      const settings = live?.data.settings;
+      if (current.id !== doc.id || !live || !settings || settings.videoMode !== "first-last" ||
+          !target.data.settings || settings.modelConfigId !== target.data.settings.modelConfigId ||
+          settings[field] !== target.data.settings[field] ||
+          (known ? known.data.src !== source.data.src || known.data.backendAssetId !== source.data.backendAssetId
+            : !source.data.backendAssetId || doc.nodes.some((item) => item.id === source.id)) ||
           lockedNodeIds(current.nodes).has(target.id) ||
-          (field === "lastFrameNodeId" && !frameCapabilities.current.supportsLastFrame(target.data.settings)))
+          (field === "lastFrameNodeId" && !frameCapabilities.current.supportsLastFrame(settings)))
         throw new Error(t("canvas.workspace.error.referenceBatchStale"));
-      command(projectFrameCommand(current, live, source, field));
+      command(projectFrameCommand(current, live, known ?? source, field));
     },
     onChange: (content, sources, presetEdited) => {
       const current = historyRef.current.present;

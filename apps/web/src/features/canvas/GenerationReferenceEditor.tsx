@@ -117,7 +117,7 @@ export function GenerationReferenceEditor({
   const editor = useRef<ChatReferenceEditorHandle>(null);
   const file = useRef<HTMLInputElement>(null);
   const upload = useRef<AbortController | null>(null);
-  const framePick = useRef<AbortController | null>(null);
+  const framePick = useRef<Partial<Record<FrameField, AbortController>>>({});
   const latestNode = useRef(node);
   latestNode.current = node;
   const latestContent = useRef<ReferenceContent>([]);
@@ -130,7 +130,7 @@ export function GenerationReferenceEditor({
   useEffect(
     () => () => {
       upload.current?.abort();
-      framePick.current?.abort();
+      for (const pick of Object.values(framePick.current)) pick.abort();
     },
     [controls?.projectId, node.id],
   );
@@ -391,9 +391,9 @@ export function GenerationReferenceEditor({
     focusPrompt: () => editor.current?.focus(),
     addFrame: (option, field) => {
       if (runningRef.current || uploadingRef.current) return;
-      framePick.current?.abort();
+      framePick.current[field]?.abort();
       const controller = new AbortController();
-      framePick.current = controller;
+      framePick.current[field] = controller;
       void choose(option, controller.signal).then((items) => {
         if (controller.signal.aborted || runningRef.current) return;
         const id = items?.[0]?.nodeId;
