@@ -1,4 +1,3 @@
-/** Frame selection reuses current canvas nodes. Other imports create independent copies. */
 import { useCallback, useEffect, useState } from "react";
 import { CanvasIcon } from "../canvas/CanvasIcon";
 import { AssetsPanel } from "./AssetsPanel";

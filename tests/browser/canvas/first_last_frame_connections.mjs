@@ -222,7 +222,6 @@ try {
       !saved.references.some((original) => original.id === ref.id));
     assert.equal(copied?.source.id, images[index]);
   }
-  // Open the existing library action from the last slot of a new node.
   await addCanvasNode(page, "视频");
   await chooseGenerationModel(page, `config:${minimax.id}`);
   await page.getByLabel("视频创作模式", { exact: true }).selectOption("first-last");
@@ -248,7 +247,6 @@ try {
   await node(target.id).click();
   assert.equal(await first.inputValue(), "");
   assert.equal(await last.inputValue(), images[1]);
-  // The assets tab must also bind an imported image, not just place a node.
   await first.selectOption("__add_reference__");
   const name = `asset-${projectId.slice(0, 8)}.png`;
   await library.locator('input[type="file"]').setInputFiles({
