@@ -410,7 +410,7 @@ def test_remote_generate_sanitizes_provider_error_bodies(monkeypatch, failure):
                                    manager=ForbiddenManager())
     with pytest.raises(ProjectError) as error:
         asyncio.run(adapter.generate(remote_config(), task(), submitted))
-    assert error.value.code == 'local_h3_prompt'
+    assert error.value.code == 'remote_comfyui_prompt'
     message = str(error.value)
     assert SECRET not in message and 'secret-body' not in message and 'node_errors' not in message
 
@@ -437,8 +437,23 @@ def test_remote_generate_bounds_view_result_reads(monkeypatch):
                                    manager=ForbiddenManager())
     with pytest.raises(ProjectError) as error:
         asyncio.run(adapter.generate(remote_config(), task(), submitted))
-    assert error.value.code == 'local_h3_generation'
+    assert error.value.code == 'remote_comfyui_generation'
     assert 'much-too-large-video' not in str(error.value)
+
+
+def test_remote_generate_error_codes_localize_to_remote_english_messages():
+    from opendirector_api.localization import ENGLISH_BY_CODE, localized_error_for_language
+
+    cases = [
+        ('remote_comfyui_prompt', '远程 ComfyUI 拒绝了这次生成请求。',
+         'The remote ComfyUI service rejected the generation request.'),
+        ('remote_comfyui_generation', '远程 ComfyUI 生成失败。', 'Remote ComfyUI generation failed.'),
+    ]
+    for code, chinese, english in cases:
+        assert ENGLISH_BY_CODE[code] == english
+        assert localized_error_for_language('en-US', chinese=chinese, status=502, code=code) == english
+        assert localized_error_for_language('zh-CN', chinese=chinese, status=502, code=code) == chinese
+        assert 'local' not in english.lower()
 
 
 def test_local_managed_generate_keeps_manager_sequence_and_token(monkeypatch):

@@ -92,6 +92,8 @@ ENGLISH_BY_CODE = {
     'local_h3_python': 'The local Python environment could not be prepared.',
     'local_h3_prompt': 'ComfyUI rejected the generation request.',
     'local_h3_generation': 'Local H3 generation failed.',
+    'remote_comfyui_prompt': 'The remote ComfyUI service rejected the generation request.',
+    'remote_comfyui_generation': 'Remote ComfyUI generation failed.',
     'local_h3_capabilities': 'The selected local H3 capabilities are invalid.',
     'local_h3_uninstall_empty': 'Select at least one local model item to remove.',
     'local_h3_path': 'That install path cannot be used. Choose an empty absolute folder.',

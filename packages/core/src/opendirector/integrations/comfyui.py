@@ -147,11 +147,14 @@ class ComfyLocalGeneration(_ComfyGeneration):
                         reference_images=references, mode=mode,
                         on_submitted=submitted, poll=self.poll_interval)
         except LocalH3Error as error:
-            message = ('远程 ComfyUI 拒绝了这次生成请求。' if error.code == 'local_h3_prompt'
-                       else '远程 ComfyUI 生成失败。')
-            raise ProjectError(message, 502, code=error.code) from None
+            if error.code == 'local_h3_prompt':
+                raise ProjectError('远程 ComfyUI 拒绝了这次生成请求。', 502,
+                                   code='remote_comfyui_prompt') from None
+            raise ProjectError('远程 ComfyUI 生成失败。', 502,
+                               code='remote_comfyui_generation') from None
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
-            raise ProjectError('远程 ComfyUI 生成失败。', 502, code='local_h3_generation') from None
+            raise ProjectError('远程 ComfyUI 生成失败。', 502,
+                               code='remote_comfyui_generation') from None
         return 'mp4', result['data']
 
     async def generate(self, config, task, submitted, *, result_ready=None):
