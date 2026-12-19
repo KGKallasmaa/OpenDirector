@@ -161,7 +161,7 @@ def test_complete_source_read_is_bounded_and_preserves_http_errors():
         assert error.value.status == 404 and error.value.code == 'asset_missing'
 
 
-def test_storyboard_preview_keeps_order_sources_and_project_state(canvas_cli, tmp_path, monkeypatch):
+def test_storyboard_preview_keeps_order_sources_and_project_state(canvas_cli, tmp_path, monkeypatch, capsys):
     invoke, projects, project = canvas_cli
     invoke(['canvas', 'text', 'create', '--file', '-', '--x', '80', '--y', '0'], content='《留灯》')
     before = projects.snapshot(project)
@@ -202,6 +202,18 @@ def test_storyboard_preview_keeps_order_sources_and_project_state(canvas_cli, tm
     assert a['shot']['number'] == b['shot']['number'] == '037'
     assert a['id'] != b['id'] and a['position'] != b['position']
     assert a['shot']['sources'] != b['shot']['sources']
+
+    extreme = before.model_dump(mode='json')
+    extreme['canvasItems'][0]['position']['x'] = 1e20
+    monkeypatch.setattr(cli.Client, 'snapshot', lambda self: extreme)
+    monkeypatch.setattr(cli.sys, 'argv', ['opendirector', '--project', str(project), *args])
+    for language, phrase in [('en-US', 'too large'), ('zh-CN', '超出可排列范围')]:
+        monkeypatch.setenv('OPENDIRECTOR_LANGUAGE', language)
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main()
+        error = json.loads(capsys.readouterr().out)
+        assert exit_info.value.code == 1 and error['code'] == 'canvas_run_layout_extent'
+        assert phrase in error['error']
     assert projects.snapshot(project) == before
 
 

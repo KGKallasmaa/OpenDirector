@@ -9,6 +9,7 @@ from .commands import MAX_BATCH_OPERATIONS
 from .contract_messages import contract_text
 from .project import ProjectSnapshot
 from .run_layout import layout_storyboard
+from .validation import ContractError
 
 
 class Citation(Contract):
@@ -80,7 +81,10 @@ def preview_storyboard(project: ProjectSnapshot, plan: Storyboard, shot: int | N
             notes = [f'[{labels[ref.assetId]}] {ref.locator}' for ref in row.sources]
             card(timed(row.number, row.durationMs), '\n\n'.join([row.text, *notes]), group.id)
 
-    placed = layout_storyboard(project, tuple(draft))
+    try:
+        placed = layout_storyboard(project, tuple(draft))
+    except ContractError as error:
+        raise storyboard_error(error.issue.code) from error
     result = dict(version=str(version), projectId=str(pid), eventCursor=project.eventCursor)
     if shot is not None:
         item = [item for item in placed if item.parentId][shot - 1]
