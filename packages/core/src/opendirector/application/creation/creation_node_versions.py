@@ -40,6 +40,19 @@ def blocking_version_jobs(snapshot, item):
     ]
 
 
+def same_rules(current, frozen):
+    live, old = current.voiceLibrary, frozen.voiceLibrary
+    if (live is None) != (old is None):
+        return False
+    if live is not None:
+        if old.connectionId not in {live.connectionId, live.legacyConnectionId}:
+            return False
+        if any(getattr(live, name) != getattr(old, name)
+               for name in set(type(live).model_fields) - {'connectionId', 'legacyConnectionId'}):
+            return False
+    return current.model_dump(exclude={'voiceLibrary'}) == frozen.model_dump(exclude={'voiceLibrary'})
+
+
 def available_model(projects, frozen):
     """A removed or repurposed model remains evidence, never an implicit fallback."""
     try:
@@ -48,7 +61,7 @@ def available_model(projects, frozen):
         fields = ('kind', 'url', 'modelId', 'protocol', 'connectionType', 'videoAdapter')
         if any(getattr(public, field) != getattr(frozen, field) for field in fields):
             return None
-        if frozen.inputRules is not None and public.inputRules != frozen.inputRules:
+        if frozen.inputRules is not None and not same_rules(public.inputRules, frozen.inputRules):
             return None
         return public
     except (ProjectError, ValueError):

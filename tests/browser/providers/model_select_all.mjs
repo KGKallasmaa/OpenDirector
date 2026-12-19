@@ -69,8 +69,11 @@ const copy = {
     showDetails: id => `展开 ${id} 的服务能力`,
     hideDetails: id => `收起 ${id} 的服务能力`,
     capabilities: "服务能力", textInput: "文本", imageInput: "图片理解",
+    videoInput: "视频理解", audioInput: "音频理解",
     selectAll: "全选 13 个模型", deselectAll: "取消全选", count: n => `${n} 个模型`,
     search: "搜索模型", selectionRequired: "请选择至少一个模型", saveDisabled: true,
+    startSetup: "开始设置", configureLanguage: "配置语言模型", addLanguage: "添加语言模型",
+    wizardCount: n => `${n} 个模型`,
   },
   "en-US": {
     settings: "Settings", models: "Model connections", agentOverview: "Text model", add: "Add service",
@@ -80,6 +83,7 @@ const copy = {
     showDetails: id => `Show service capabilities for ${id}`,
     hideDetails: id => `Hide service capabilities for ${id}`,
     capabilities: "Service capabilities", textInput: "Text", imageInput: "Image understanding",
+    videoInput: "Video understanding", audioInput: "Audio understanding",
     selectAll: "Select all 13 models", deselectAll: "Deselect all", count: n => `${n} models`,
     search: "Search models", selectionRequired: "Select at least one model", saveDisabled: true,
   },
@@ -208,17 +212,43 @@ try {
     rows.map(row => Math.round(row.getBoundingClientRect().height)));
   assert.deepEqual(heights.map(height => height <= 48), modelIds.map(() => true),
     `selected rows keep one line: ${heights}`);
+  const listWindow = await picker.locator(".cw-model-options").evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      overflowY: style.overflowY,
+      maxHeight: style.maxHeight,
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+    };
+  });
+  assert.match(listWindow.overflowY, /auto|scroll/, "the model list has its own vertical scroll");
+  assert.notEqual(listWindow.maxHeight, "none", "the model list is capped instead of growing the page");
+  assert.ok(listWindow.clientHeight <= 360, `the model list stays inside a compact window: ${JSON.stringify(listWindow)}`);
+  assert.ok(listWindow.scrollHeight > listWindow.clientHeight,
+    `a long model list scrolls inside the window: ${JSON.stringify(listWindow)}`);
   assert.equal(await page.locator(".cw-model-option-details").count(), 0,
     "details start collapsed");
   const firstRow = rowOf(modelIds[0]);
   const detailsToggle = firstRow.getByRole("button", { name: copy["zh-CN"].showDetails(modelIds[0]), exact: true });
   assert.equal(await detailsToggle.getAttribute("aria-expanded"), "false");
+  assert.equal((await detailsToggle.innerText()).trim(), copy["zh-CN"].capabilities,
+    "the service capability toggle is a visible row control");
   await detailsToggle.click();
   const details = page.locator(".cw-model-option-details");
   await details.getByText(copy["zh-CN"].capabilities, { exact: true }).waitFor();
   assert.equal(await details.getByText(copy["zh-CN"].textInput, { exact: true }).count(), 1);
   assert.equal(await details.getByText(copy["zh-CN"].imageInput, { exact: true }).count(), 1);
+  assert.equal(await details.getByText(copy["zh-CN"].videoInput, { exact: true }).count(), 1);
+  assert.equal(await details.getByText(copy["zh-CN"].audioInput, { exact: true }).count(), 1);
+  const imageCheckbox = details.getByRole("checkbox", { name: copy["zh-CN"].imageInput, exact: true });
+  const imageInitial = await imageCheckbox.isChecked();
+  await (imageInitial ? imageCheckbox.uncheck() : imageCheckbox.check());
+  assert.equal(await imageCheckbox.isChecked(), !imageInitial,
+    "input modalities are editable from the row details");
+  await (imageInitial ? imageCheckbox.check() : imageCheckbox.uncheck());
+  assert.equal(await imageCheckbox.isChecked(), imageInitial, "the edited modality can be restored");
   assert.equal(await details.count(), 1, "expanding one model shows its details only");
+  await picker.screenshot({ path: join(output, "zh-CN-capabilities.png") });
   assert.ok(await firstRow.evaluate(row => row.getBoundingClientRect().height) > 48,
     "an expanded row grows past one line");
   assert.equal(await checked(), modelIds.length, "expanding details keeps the selection");
@@ -304,10 +334,14 @@ try {
     const englishFirst = english.locator(".cw-model-option").first();
     const englishToggle = englishFirst.getByRole("button", { name: copy["en-US"].showDetails(modelIds[0]), exact: true });
     assert.equal((await englishToggle.getAttribute("aria-label")), copy["en-US"].showDetails(modelIds[0]));
+    assert.equal((await englishToggle.innerText()).trim(), copy["en-US"].capabilities,
+      "the English capability toggle is visible and labelled");
     await englishToggle.click();
     const englishDetails = english.locator(".cw-model-option-details");
     await englishDetails.getByText(copy["en-US"].capabilities, { exact: true }).waitFor();
     assert.equal(await englishDetails.getByText(copy["en-US"].imageInput, { exact: true }).count(), 1);
+    assert.equal(await englishDetails.getByText(copy["en-US"].videoInput, { exact: true }).count(), 1);
+    assert.equal(await englishDetails.getByText(copy["en-US"].audioInput, { exact: true }).count(), 1);
     assert.doesNotMatch(await englishDetails.innerText(), /[\u3400-\u9fff]/);
     await english.screenshot({ path: join(output, "en-US-selected.png"), fullPage: true });
     assert.equal(
@@ -383,6 +417,74 @@ try {
     await manual.close();
   }
 
+  const wizard = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 1000 } });
+  try {
+    wizard.setDefaultTimeout(15000);
+    await wizard.addInitScript(() => localStorage.setItem("opendirector.locale.v1", "zh-CN"));
+    const wizardModels = Array.from({ length: 40 }, (_, index) =>
+      `wizard-model-${String(index + 1).padStart(2, "0")}`);
+    await wizard.route("**/api/model-configs/discover", (route) =>
+      route.fulfill({ json: { models: wizardModels } }));
+    const wizardId = crypto.randomUUID();
+    await call(`/api/creation/projects/${wizardId}/commands`, {
+      method: "POST",
+      body: { commandId: crypto.randomUUID(), projectId: wizardId, type: "project.create",
+        payload: { name: `Model select wizard ${wizardId.slice(0, 8)}` } },
+    });
+    await wizard.goto(`${base}/ai-tool/ai-canvas/${wizardId}`);
+    const dialog = wizard.locator("dialog.cw-welcome");
+    await button(copy["zh-CN"].startSetup, dialog).click();
+    await button(copy["zh-CN"].configureLanguage, dialog).click();
+    await button(copy["zh-CN"].addLanguage, dialog).click();
+    await wizard.getByRole("combobox", { name: "提供商", exact: true }).click();
+    await wizard.getByRole("option", { name: copy["zh-CN"].zhipu, exact: true }).click();
+    await wizard.getByLabel("API Key", { exact: true }).fill(fixtureKey);
+    await button(copy["zh-CN"].fetch, dialog).click();
+    await dialog.getByText(copy["zh-CN"].wizardCount(wizardModels.length), { exact: true }).waitFor();
+    const wizardPicker = dialog.locator(".cw-model-picker");
+    const wizardWindow = await wizardPicker.locator(".cw-model-options").evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        overflowY: style.overflowY,
+        maxHeight: style.maxHeight,
+        clientHeight: element.clientHeight,
+        scrollHeight: element.scrollHeight,
+      };
+    });
+    assert.match(wizardWindow.overflowY, /auto|scroll/, "the wizard model list has its own vertical scroll");
+    assert.notEqual(wizardWindow.maxHeight, "none", "the wizard model list is capped");
+    assert.ok(wizardWindow.clientHeight <= 360,
+      `the wizard model list stays inside a compact window: ${JSON.stringify(wizardWindow)}`);
+    assert.ok(wizardWindow.scrollHeight > wizardWindow.clientHeight,
+      `a long wizard model list scrolls inside the window: ${JSON.stringify(wizardWindow)}`);
+    const wizardRows = await wizardPicker.locator(".cw-model-option").evaluateAll(rows =>
+      rows.map(row => Math.round(row.getBoundingClientRect().height)));
+    assert.deepEqual(wizardRows.map(height => height <= 48), wizardModels.map(() => true),
+      `wizard rows stay one line until expanded: ${wizardRows}`);
+    const wizardToggle = wizardPicker.locator(".cw-model-option").first().locator(".cw-model-row-toggle");
+    assert.equal(await wizardToggle.getAttribute("aria-label"), copy["zh-CN"].showDetails(wizardModels[0]));
+    assert.equal((await wizardToggle.innerText()).trim(), copy["zh-CN"].capabilities,
+      "the wizard capability toggle is a visible labelled row control");
+    await wizardToggle.click();
+    const wizardDetails = dialog.locator(".cw-model-option-details");
+    await wizardDetails.getByText(copy["zh-CN"].textInput, { exact: true }).waitFor();
+    assert.equal(await wizardDetails.getByText(copy["zh-CN"].imageInput, { exact: true }).count(), 1);
+    assert.equal(await wizardDetails.getByText(copy["zh-CN"].videoInput, { exact: true }).count(), 1);
+    assert.equal(await wizardDetails.getByText(copy["zh-CN"].audioInput, { exact: true }).count(), 1);
+    const wizardImage = wizardDetails.getByRole("checkbox", { name: copy["zh-CN"].imageInput, exact: true });
+    const wizardImageInitial = await wizardImage.isChecked();
+    await (wizardImageInitial ? wizardImage.uncheck() : wizardImage.check());
+    assert.equal(await wizardImage.isChecked(), !wizardImageInitial,
+      "wizard input modalities are editable");
+    await wizardPicker.screenshot({ path: join(output, "zh-CN-wizard-capabilities.png") });
+    await (wizardImageInitial ? wizardImage.check() : wizardImage.uncheck());
+    await wizardToggle.click();
+    await wizard.screenshot({ path: join(output, "zh-CN-wizard-selected.png") });
+    console.log(JSON.stringify({ wizardWindow }));
+  } finally {
+    await wizard.close();
+  }
+
   assert.equal(catalog.requests.length, 2, "Only the Chinese page discovers models");
   assert.ok(catalog.requests.every((request) =>
     request.method === "GET" && request.path === zhipuModelsPath && request.authorized));
@@ -394,6 +496,10 @@ try {
       "the picker keeps a visible, keyboard-focusable search box and bulk select-all button",
       "bulk selection applies to the visible rows only",
       "selected models stay one line until their capability details are expanded",
+      "a long model list scrolls inside a bounded window",
+      "the first-run wizard model list scrolls inside a bounded window",
+      "each selected model exposes its service capability toggle and editable input modality controls",
+      "the first-run wizard exposes the labelled capability toggle and modality controls",
       "an edited selection survives refresh",
       "clearing every checkbox asks for a selection",
       "one save writes one service with every enabled model",

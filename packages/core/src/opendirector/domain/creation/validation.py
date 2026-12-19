@@ -2,14 +2,17 @@
 from typing import get_args
 from uuid import UUID
 
+from pydantic import Field
+
 from opendirector.domain.projects import ProjectError
 
-from .replacement_prompts import PICTURE_MISMATCH, invalid_pictures
+from .base import Contract, digest
 from .canvas import GroupCanvasItem, MediaCanvasItem, role_after
-from .commands import Command, ContractIssue, IssueCode
+from .commands import BatchPayload, Command, ContractIssue, IssueCode
 from .contract_messages import contract_text
 from .plan_guides import GUIDE_MISMATCH, invalid_guides
 from .project import ProjectSnapshot
+from .replacement_prompts import PICTURE_MISMATCH, invalid_pictures
 
 
 class ContractError(ValueError):
@@ -25,6 +28,12 @@ class ContractError(ValueError):
         return cls(code, str(error), object_id)
 
 
+class BatchPreview(Contract):
+    projectId: UUID = Field(description='Project that owns the preview.')
+    eventCursor: int = Field(strict=True, ge=0, description='Project event cursor at preview time.')
+    payload: BatchPayload = Field(description='Exact ordered operations for confirmation.')
+
+
 def validate_command(command: Command, project: ProjectSnapshot):
     """Validate scope, versions and role intent; C03/C06 execute and persist.
 
@@ -33,6 +42,10 @@ def validate_command(command: Command, project: ProjectSnapshot):
     """
     if command.projectId != project.project.id:
         raise ContractError('missing_object', 'Command belongs to a different project')
+    if command.type == 'creation.batch' and command.expectedPreview is not None:
+        current = BatchPreview(projectId=command.projectId, eventCursor=project.eventCursor, payload=command.payload)
+        if digest(current) != command.expectedPreview:
+            raise ContractError('preview_expired', contract_text('preview_expired'), command.projectId)
     index = {('project', project.project.id): project.project}
     for kind, collection in [('asset', project.assets), ('generation_spec', project.generationSpecs),
         ('reference', project.references), ('canvas_item', project.canvasItems),

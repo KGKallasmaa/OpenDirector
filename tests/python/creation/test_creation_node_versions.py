@@ -234,6 +234,29 @@ async def test_missing_model_remains_evidence_and_foreign_stale_locked_versions_
     assert store.snapshot(pid) == before
 
 
+def test_live_voice_connection_identity_keeps_pre_release_versions_available(project):
+    store, _, _ = project
+    runtime(project, Provider())
+    from opendirector.application.creation.creation_node_versions import available_model
+    from opendirector.domain.creation.models import ModelConfigPublic, ModelSnapshot
+    from opendirector.domain.input_rules import input_rules
+    from opendirector.infrastructure.model_configs import ModelConfigs
+    config = ModelConfigs(store.local.repository).save(
+        'audio', 'http://127.0.0.1:12345/v1', 'MOSS-TTS-Nano', '',
+        connection_type='self_hosted', protocol='openai', auth_mode='none')
+    public = ModelConfigPublic.from_service(config, input_rules(config))
+    snapshot = ModelSnapshot.model_validate(
+        {name: value for name, value in public.model_dump().items() if name in ModelSnapshot.model_fields}
+        | {'modelConfigId': public.id})
+    live = snapshot.inputRules.voiceLibrary
+    assert live.legacyConnectionId is not None
+    released = snapshot.inputRules.model_copy(update={'voiceLibrary': live.model_copy(
+        update={'connectionId': live.legacyConnectionId, 'legacyConnectionId': None})})
+    assert available_model(store, snapshot.model_copy(update={'inputRules': released})) is not None
+    changed = released.model_copy(update={'maxImages': released.maxImages + 1})
+    assert available_model(store, snapshot.model_copy(update={'inputRules': changed})) is None
+
+
 def test_manual_versions_query_hidden_family_and_apply_without_inventing_jobs(project):
     store, pid, session = project
     target, original = text_material(project)

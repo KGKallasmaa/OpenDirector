@@ -39,6 +39,7 @@ from opendirector.integrations.chat_completions import ChatCompletions
 from opendirector_api.creation import creation_routes, preview_until_disconnect
 from opendirector_api.event_hub import ProjectEventHub
 from opendirector_api.agent import agent_routes
+from opendirector_api.memory import memory_routes
 from opendirector_api.motion import motion_routes
 from opendirector_api.library import library_routes
 from opendirector_api.voices import voice_routes
@@ -53,6 +54,7 @@ from opendirector_api.examples import router as example_routes
 from opendirector_api.localization import localized_error
 from opendirector_api.models import (ModelConfigInput, ModelConfigPublic, AgentModelTest,
     ToolModelConnection, ToolModelDiscovery, ModelCapabilityRequest, ModelDiscoveryRequest, ModelBatchInput,
+    ConnectionDiscoveryRequest, ConnectionSaveRequest,
     ToolTaskCreate, ToolPlacement, ImageSelectionCreate, AvailabilityRefresh, AvailabilityCatalog,
     ModelAvailability as ModelAvailabilityResponse, ModelStorage, ModelStoragePublic)
 
@@ -71,6 +73,10 @@ logger = logging.getLogger(__name__)
 
 def model_options(value: ModelBatchInput):
     return {key: item.model_dump(exclude_unset=True) for key, item in value.modelOptions.items()}
+
+
+def entry_model_options(entry) -> dict:
+    return {key: item.model_dump(exclude_unset=True) for key, item in entry.modelOptions.items()}
 
 
 def create_app(store: LocalProjects | None = None, chat_provider=None, generation_provider=None, capability_probe=None,
@@ -173,6 +179,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     app.include_router(creation_routes(creation_projects, creation_generation,
         prompt_optimization, event_hub=event_hub, workshop=character_workshop))
     app.include_router(agent_routes(creation_projects, creation_generation, model_configs, chat_provider, active=active_agents, event_hub=event_hub))
+    app.include_router(memory_routes(creation_projects))
     app.include_router(motion_routes(motion_generation, projects=creation_projects))
     app.include_router(library_routes(creation_projects))
     app.include_router(voice_routes(creation_generation.voices))
@@ -416,6 +423,23 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
                                         str(value.configId) if value.configId else None, connection_type=value.connectionType,
                                         protocol=value.protocol, auth_mode=value.authMode, proxy_mode=value.proxyMode)
         return {'models': models}
+
+    @app.post('/api/model-configs/discover-many')
+    async def discover_connection_models(value: ConnectionDiscoveryRequest):
+        return {'results': await catalog.discover_many(
+            [{'kind': entry.kind, 'protocol': entry.protocol} for entry in value.kinds],
+            value.url, value.apiKey.get_secret_value(), connection_type=value.connectionType,
+            auth_mode=value.authMode, proxy_mode=value.proxyMode)}
+
+    @app.post('/api/model-configs/connections')
+    def save_connection(value: ConnectionSaveRequest):
+        return catalog.save_connection(
+            [{'kind': entry.kind, 'protocol': entry.protocol, 'modelIds': entry.modelIds,
+              'modelOptions': entry_model_options(entry)} for entry in value.entries],
+            value.url, value.apiKey.get_secret_value(), connection_type=value.connectionType,
+            auth_mode=value.authMode, proxy_mode=value.proxyMode,
+            capability_auto_check=value.capabilityAutoCheck,
+            provider_id=str(value.providerId) if value.providerId else None)
 
     @app.post('/api/model-configs/test-agent')
     async def test_agent_model(value: AgentModelTest):

@@ -281,6 +281,44 @@ export function availabilityBlocker(
     : null;
 }
 
+export const AVAILABILITY_BATCH_SIZE = 200;
+
+export function availabilityBatches(
+  ids: readonly string[],
+  size = AVAILABILITY_BATCH_SIZE,
+): string[][] {
+  const batches: string[][] = [];
+  for (let start = 0; start < ids.length; start += size)
+    batches.push(ids.slice(start, start + size));
+  return batches;
+}
+
+export function updateAvailabilityErrors(
+  current: Readonly<Record<string, string>>,
+  ids: readonly string[],
+  message: string | null,
+): Record<string, string> {
+  const next: Record<string, string> = { ...current };
+  for (const id of ids) {
+    if (message === null) delete next[id];
+    else next[id] = message;
+  }
+  return next;
+}
+
+export function availabilityErrorSummary(
+  errors: Readonly<Record<string, string>>,
+): string {
+  return [
+    ...new Set(
+      Object.keys(errors)
+        .sort()
+        .map((id) => errors[id])
+        .filter(Boolean),
+    ),
+  ].join(" ");
+}
+
 /** Service limits are temporary observations, never saved input rules. */
 export function availabilityInputLimit(
   model: ModelConfig | undefined,

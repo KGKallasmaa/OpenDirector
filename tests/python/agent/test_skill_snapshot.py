@@ -87,5 +87,15 @@ def test_screenplay_snapshot_keeps_shot_list_checks_and_preview_boundary(tmp_pat
     assert '3.5 Chinese characters or 2.5 English words per second' in rules
     assert 'Group only unresolved choices' in rules
     assert 'one clarification with sources' in rules
+    assert 'opendirector canvas storyboard-preview --file plan.json' in rules
+    assert 'counting from 1 across all scenes' in rules
+    assert 'Wait for explicit placement approval for that version' in rules
+    assert 'canvas storyboard-place --file draft.json --confirmed-version VERSION' in rules
+    assert 'preview again and request fresh approval' in rules
+    assert '[opendirector-canvas]: #PROJECT_ID/SCENE_ID/SHOT_ID' in rules
+    assert 'canvas storyboard-diff --draft draft.json --version VERSION --file changes.json' in rules
+    assert 'currentRevision as resolvedRevision' in rules
+    assert 'After explicit approval recheck the diff and stop on changes' in rules
+    assert 'Never move, unlock or recreate nodes' in rules
     assert 'An answer revises the preview only' in rules
     assert 'separate confirmation of this version before placing text on the canvas' in rules

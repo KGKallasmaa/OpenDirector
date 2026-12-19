@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PROVIDER_PRESETS, matchingConnections, providerLabel, providerOptions, providerPresetFor } from "../../../apps/web/src/features/providers/providerPresets.ts";
+import { PROVIDER_PRESETS, matchingConnections, protocolServiceUrl, providerLabel, providerOptions, providerPresetFor, servicePreset } from "../../../apps/web/src/features/providers/providerPresets.ts";
 import { klingResolution, type ModelConfig } from "../../../apps/web/src/backend/rules.ts";
 import { bailianWorkspace } from "../../../apps/web/src/features/canvas/bailianWorkspace.ts";
 import { modelDescription } from "../../../apps/web/src/features/providers/modelDescriptions.ts";
@@ -561,4 +561,28 @@ test("Kling Auto follows the provider default, eligible tiers and explicit overr
   const automatic = { ...caps, defaultResolution: "auto" };
   assert.equal(klingResolution("auto", "higgsfield_open", automatic, both), "1080P");
   assert.equal(klingResolution("auto", "higgsfield_open", { ...automatic, outputs: caps.outputs.slice(0, 1) }, ["auto", "480P"]), "480P");
+});
+
+test("a known provider host matches a modality at its own address", () => {
+  assert.deepEqual(servicePreset([], "video", "https://api.minimax.cn/v1"),
+    { protocol: "minimax_video_v2", url: "https://api.minimax.cn/v2" });
+  assert.deepEqual(servicePreset([], "image", "https://api.minimax.cn/v1/"),
+    { protocol: "openai", url: "https://api.minimax.cn/v1/" });
+  assert.deepEqual(servicePreset([], "video", "https://open.bigmodel.cn/api/paas/v4/"),
+    { protocol: "bigmodel_video", url: "https://open.bigmodel.cn/api/paas/v4/" });
+  assert.equal(servicePreset([], "video", "http://127.0.0.1:8188"), undefined);
+});
+
+test("ambiguous hosts and saved connections keep their actual address", () => {
+  assert.equal(servicePreset([], "video", "https://api.openai-next.com/custom"), undefined);
+  const saved: ModelConfig = { id: "saved", kind: "video", modelId: "MiniMax-H3", protocol: "minimax_video_v2",
+    url: "https://api.minimax.cn/v1", connectionType: "api", authMode: "bearer",
+    inputRules: { profile: "minimax-h3-official", allowedKinds: [], maxImages: 0, maxVideos: 0, maxAudios: 0, videoModes: [] } };
+  assert.deepEqual(servicePreset([saved], "video", "https://api.minimax.cn/v1/"),
+    { protocol: "minimax_video_v2", url: "https://api.minimax.cn/v1/" });
+  assert.equal(protocolServiceUrl("video", "minimax_video_v2", "https://api.minimax.cn/v1"),
+    "https://api.minimax.cn/v2");
+  assert.equal(protocolServiceUrl("video", "kling_video", "http://127.0.0.1:8188"), undefined);
+  assert.equal(protocolServiceUrl("image", "openai", "http://127.0.0.1:8188/v1"), undefined);
+  assert.equal(protocolServiceUrl("video", "vllm_omni", "http://127.0.0.1:8188/v1"), undefined);
 });

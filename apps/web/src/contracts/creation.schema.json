@@ -10460,7 +10460,7 @@
               }
             ],
             "default": null,
-            "description": "Tool call within that turn that submitted this job; the command ID derives from both.",
+            "description": "Tool call within that turn that submitted this job; CLI operation IDs set the command ID directly, other calls derive it from both.",
             "title": "Agentcallid"
           }
         },
@@ -15753,7 +15753,7 @@
           },
           "type": {
             "const": "receipt.get",
-            "description": "Read the persisted receipt for a command ID or current-turn operation ID.",
+            "description": "Read the persisted receipt for a command ID or operation ID.",
             "title": "Type",
             "type": "string"
           },
@@ -21193,6 +21193,19 @@
             "description": "Allows an editable local recording ID when consent is omitted.",
             "title": "Autorecordingid",
             "type": "boolean"
+          },
+          "legacyConnectionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Exact id released before the KDF change, for keyless connections only; older selections may carry it.",
+            "title": "Legacyconnectionid"
           },
           "requiresTranscript": {
             "description": "Registered voice must have a reference transcript.",
@@ -33906,7 +33919,7 @@
               }
             ],
             "default": null,
-            "description": "Tool call within that turn that submitted this job; the command ID derives from both.",
+            "description": "Tool call within that turn that submitted this job; CLI operation IDs set the command ID directly, other calls derive it from both.",
             "title": "Agentcallid"
           }
         },
@@ -39379,7 +39392,7 @@
           },
           "type": {
             "const": "receipt.get",
-            "description": "Read the persisted receipt for a command ID or current-turn operation ID.",
+            "description": "Read the persisted receipt for a command ID or operation ID.",
             "title": "Type",
             "type": "string"
           },
@@ -45029,6 +45042,19 @@
             "description": "Allows an editable local recording ID when consent is omitted.",
             "title": "Autorecordingid",
             "type": "boolean"
+          },
+          "legacyConnectionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Exact id released before the KDF change, for keyless connections only; older selections may carry it.",
+            "title": "Legacyconnectionid"
           },
           "requiresTranscript": {
             "description": "Registered voice must have a reference transcript.",

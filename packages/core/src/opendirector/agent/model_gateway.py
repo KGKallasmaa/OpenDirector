@@ -21,6 +21,7 @@ from opendirector.integrations.http_settings import (
 
 logger = logging.getLogger(__name__)
 GATEWAY_REQUEST_LIMIT_BYTES = 48 * 1024 * 1024
+COMPACTION_MAX_TOKENS = 4096
 MAX_JSON_USAGE_BYTES = 2 * 1024 * 1024
 
 
@@ -92,6 +93,35 @@ def normalize_usage(raw: object) -> dict[str, int] | None:
     if reasoning is not None:
         usage["reasoningTokens"] = reasoning
     return usage
+
+
+COMPACTION_SYSTEM_PREFIX = (
+    "You are a context summarization assistant. Your task is to read a conversation"
+)
+
+
+def is_compaction_request(messages: object) -> bool:
+    if not isinstance(messages, list):
+        return False
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") not in ("system", "developer"):
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            text = "\n".join(
+                block["text"]
+                for block in content
+                if isinstance(block, dict)
+                and block.get("type") == "text"
+                and isinstance(block.get("text"), str)
+            )
+        else:
+            continue
+        if text.lstrip().startswith(COMPACTION_SYSTEM_PREFIX):
+            return True
+    return False
 
 
 def _merge_usage(previous: dict[str, int] | None, observed: dict[str, int] | None) -> dict[str, int] | None:
@@ -243,11 +273,25 @@ class ModelGateway:
                     await writer.drain()
                     return
                 payload = json.loads(await reader.readexactly(length))
+                requested_limit = payload.get("max_completion_tokens") or payload.get("max_tokens")
+                compaction = is_compaction_request(payload.get("messages"))
                 payload.pop("max_tokens", None)
                 payload.pop("max_completion_tokens", None)
-                payload.update(
-                    gateway_chat_payload(self.config, payload["messages"], self.thinking)
-                )
+                thinking = "off" if compaction else self.thinking
+                updated = gateway_chat_payload(self.config, payload["messages"], thinking)
+                if compaction:
+                    requested = (
+                        requested_limit
+                        if isinstance(requested_limit, int)
+                        and not isinstance(requested_limit, bool)
+                        and requested_limit > 0
+                        else COMPACTION_MAX_TOKENS
+                    )
+                    field = "max_completion_tokens" if "max_completion_tokens" in updated else "max_tokens"
+                    updated[field] = min(
+                        int(updated[field]), COMPACTION_MAX_TOKENS, requested
+                    )
+                payload.update(updated)
                 payload["model"] = self.config["modelId"]
                 url = self.config["url"].rstrip("/") + "/chat/completions"
                 request_id = secrets.token_hex(8)

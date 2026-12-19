@@ -1,7 +1,9 @@
 """Voice provider contracts, verified upload media and connection identity."""
+import hashlib
 import io
 import json
 import wave
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 import httpx
@@ -158,6 +160,50 @@ def test_explicit_connection_identity_separates_identical_services():
     left = voice_library_capabilities({**value, 'providerId': 'shared'})['connectionId']
     right = voice_library_capabilities({**value, 'id': str(uuid4()), 'providerId': 'shared', 'modelId': 'MOSS-TTS-Drama3'})['connectionId']
     assert left == right
+
+
+def legacy_selection_id(value, provider='vllm_omni'):
+    assert value.get('authMode', 'none') == 'none' or not value.get('apiKey')
+    parsed = urlsplit(value['url'])
+    host = parsed.hostname.lower()
+    if ':' in host: host = '[' + host + ']'
+    port = parsed.port
+    if port and (parsed.scheme, port) not in {('https', 443), ('http', 80)}: host += ':' + str(port)
+    endpoint = urlunsplit((parsed.scheme.lower(), host, parsed.path.rstrip('/'), '', ''))
+    identity = [provider, value.get('providerId') or value['id'], endpoint, value.get('authMode', 'none'),
+                'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855']
+    return hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()
+
+
+def test_legacy_selection_ids_load_only_when_the_connection_is_verifiable():
+    value = config('IndexTeam/IndexTTS-2')
+    value.update(id='legacy-keyless', authMode='none', apiKey='')
+    scope = input_rules(value)['voiceLibrary']['connectionId']
+    legacy = legacy_selection_id(value)
+    assert legacy != scope
+    handler = lambda request: httpx.Response(200, json={
+        'voices': ['default', 'narrator'],
+        'uploaded_voices': [{'id': 'narrator', 'embedding_source': 'audio'}]})  # noqa: E731
+    service = library(value, handler)
+    assert [voice['voiceId'] for voice in
+            service.list(value['id'], connection_id=legacy)['voices']] == ['default', 'narrator']
+    service.validate_selection(value, 'narrator', {'connectionId': legacy, 'voiceId': 'narrator'})
+    service.validate_selection(value, 'narrator', {'connectionId': scope, 'voiceId': 'narrator'})
+    with pytest.raises(ProjectError) as error:
+        service.validate_selection(value, 'narrator', {'connectionId': 'stale', 'voiceId': 'narrator'})
+    assert error.value.code == 'voice_connection_changed'
+
+    moved = config('IndexTeam/IndexTTS-2')
+    moved.update(id='legacy-keyless', authMode='none', apiKey='', url='http://other.test/v1')
+    with pytest.raises(ProjectError) as error:
+        library(moved, handler).list(moved['id'], connection_id=legacy)
+    assert error.value.code == 'voice_connection_changed'
+
+    keyed = config('IndexTeam/IndexTTS-2')
+    keyed['id'] = 'legacy-keyless'
+    with pytest.raises(ProjectError) as error:
+        library(keyed, handler).list(keyed['id'], connection_id='a' * 64)
+    assert error.value.code == 'voice_connection_changed'
 
 
 def test_provider_error_redacts_credentials_but_keeps_diagnosis():

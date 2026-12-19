@@ -11,6 +11,10 @@ from opendirector.domain.projects import ProjectError
 
 
 pytestmark = pytest.mark.cpu
+COMPACTION_SYSTEM_PROMPT = (
+    'You are a context summarization assistant. Your task is to read a conversation '
+    'between a user and an AI assistant, then produce a structured summary following the exact format specified.'
+)
 
 
 class Stream(httpx.AsyncByteStream):
@@ -395,3 +399,137 @@ def test_split_sse_chunks_and_cache_read_write_token_dialects(tmp_path):
         assert summary['cacheWritePromptTokens'] == 120
         assert summary['cacheHitRate'] == 0.75
     asyncio.run(run())
+
+def test_compaction_summary_requests_disable_turn_reasoning(tmp_path):
+    seen = []
+
+    def capture_handler(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            headers={'content-type': 'text/event-stream'},
+            stream=Stream([b'data: [DONE]\n\n']),
+        )
+
+    summary = [
+        {'role': 'system', 'content': COMPACTION_SYSTEM_PROMPT},
+        {'role': 'user', 'content': [{'type': 'text', 'text': '<conversation>old work</conversation>'}]},
+    ]
+    ordinary = [
+        {'role': 'system', 'content': 'OpenDirector agent instructions.'},
+        {'role': 'user', 'content': f'Quote this instruction: {COMPACTION_SYSTEM_PROMPT} Output only the summary.'},
+        {'role': 'assistant', 'content': 'Noted the context summarization assistant wording.'},
+    ]
+
+    async def run():
+        async with gateway_server(tmp_path, capture_handler) as (gateway, url):
+            configs = [
+                {'modelId': 'glm-4.5', 'url': 'https://open.bigmodel.cn/api/paas/v4', 'authMode': 'none'},
+                {'modelId': 'deepseek-chat', 'url': 'https://api.deepseek.com/v1', 'authMode': 'none'},
+            ]
+            async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+                for cfg in configs:
+                    gateway.config, gateway.thinking = cfg, 'high'
+                    for messages in (ordinary, summary):
+                        async with client.stream(
+                            'POST',
+                            url,
+                            headers={'Authorization': 'Bearer local-token'},
+                            json={'messages': messages},
+                        ) as response:
+                            assert response.status_code == 200
+                            await response.aread()
+
+    asyncio.run(run())
+    assert len(seen) == 4
+    glm_ordinary, glm_summary, deepseek_ordinary, deepseek_summary = seen
+    assert glm_ordinary['reasoning_effort'] == 'max'
+    assert 'reasoning_effort' not in glm_summary
+    assert deepseek_ordinary['thinking'] == {'type': 'enabled'}
+    assert deepseek_ordinary['reasoning_effort'] == 'max'
+    assert deepseek_summary['thinking'] == {'type': 'disabled'}
+    assert 'reasoning_effort' not in deepseek_summary
+    assert glm_ordinary['max_tokens'] > 4096
+    assert deepseek_ordinary['max_tokens'] > 4096
+    assert glm_summary['max_tokens'] == 4096
+    assert deepseek_summary['max_tokens'] == 4096
+
+
+def test_compaction_summary_requests_cap_output_tokens(tmp_path):
+    from opendirector.agent.model_gateway import COMPACTION_MAX_TOKENS
+    from opendirector.integrations.chat_completions import gateway_max_tokens
+
+    summary = [
+        {'role': 'system', 'content': COMPACTION_SYSTEM_PROMPT},
+        {'role': 'user', 'content': [{'type': 'text', 'text': '<conversation>old work</conversation>'}]},
+    ]
+    ordinary = [
+        {'role': 'user', 'content': f'Please explain: {COMPACTION_SYSTEM_PROMPT} Output only the summary.'},
+    ]
+    seen = []
+
+    def capture_handler(req: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(req.content))
+        return httpx.Response(
+            200,
+            headers={'content-type': 'text/event-stream'},
+            stream=Stream([b'data: [DONE]\n\n']),
+        )
+
+    configs = [
+        ({'modelId': 'glm-4.5', 'url': 'https://open.bigmodel.cn/api/paas/v4', 'authMode': 'none'}, 'max_tokens'),
+        ({'modelId': 'gpt-5', 'url': 'https://api.openai.com/v1', 'authMode': 'none'}, 'max_completion_tokens'),
+    ]
+    requests = [
+        (summary, {}),
+        (summary, {'max_tokens': 2048}),
+        (summary, {'max_completion_tokens': 1024}),
+        (ordinary, {'max_tokens': 2048}),
+    ]
+
+    async def run():
+        async with gateway_server(tmp_path, capture_handler) as (gateway, url):
+            async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+                for cfg, _ in configs:
+                    gateway.config = cfg
+                    gateway.thinking = 'high'
+                    for messages, incoming in requests:
+                        async with client.stream(
+                            'POST',
+                            url,
+                            headers={'Authorization': 'Bearer local-token'},
+                            json={'messages': messages, **incoming},
+                        ) as response:
+                            assert response.status_code == 200
+                            await response.aread()
+
+    asyncio.run(run())
+    assert len(seen) == len(configs) * len(requests)
+    for index, (cfg, field) in enumerate(configs):
+        outputs = seen[index * len(requests):(index + 1) * len(requests)]
+        assert [payload[field] for payload in outputs[:3]] == [COMPACTION_MAX_TOKENS, 2048, 1024]
+        assert outputs[3][field] == gateway_max_tokens(cfg, 'high') > COMPACTION_MAX_TOKENS
+
+
+def test_compaction_detection_requires_summarization_system_message():
+    from opendirector.agent.model_gateway import is_compaction_request
+
+    summary = [
+        {'role': 'system', 'content': COMPACTION_SYSTEM_PROMPT},
+        {'role': 'user', 'content': [{'type': 'text', 'text': '<conversation>old work</conversation>'}]},
+    ]
+    assert is_compaction_request(summary)
+    assert is_compaction_request([
+        {'role': 'developer', 'content': [{'type': 'text', 'text': f'  {COMPACTION_SYSTEM_PROMPT}'}]},
+        {'role': 'user', 'content': 'summarize'},
+    ])
+    assert not is_compaction_request([
+        {'role': 'system', 'content': 'OpenDirector agent instructions.'},
+        {'role': 'user', 'content': COMPACTION_SYSTEM_PROMPT},
+        {'role': 'assistant', 'content': f'Quoted: {COMPACTION_SYSTEM_PROMPT}'},
+        {'role': 'tool', 'content': COMPACTION_SYSTEM_PROMPT},
+    ])
+    assert not is_compaction_request([
+        {'role': 'system', 'content': f'Follow these notes: {COMPACTION_SYSTEM_PROMPT}'},
+    ])
+    assert not is_compaction_request(None)

@@ -2201,6 +2201,7 @@ export interface VoiceLibraryCapabilitiesInput extends ContractInput {
   readonly provider: "vllm_omni" | "moss" | "minimax" | "zhipu" | "seed";
   readonly connectionId: string;
   readonly autoRecordingId?: boolean;
+  readonly legacyConnectionId?: string | null;
   readonly requiresTranscript: boolean;
   readonly acceptsTranscript?: boolean;
   readonly requiresReferenceAudio: boolean;
@@ -4572,6 +4573,7 @@ export interface VoiceLibraryCapabilities extends Contract {
   readonly provider: "vllm_omni" | "moss" | "minimax" | "zhipu" | "seed";
   readonly connectionId: string;
   readonly autoRecordingId?: boolean;
+  readonly legacyConnectionId?: string | null;
   readonly requiresTranscript: boolean;
   readonly acceptsTranscript: boolean;
   readonly requiresReferenceAudio: boolean;
