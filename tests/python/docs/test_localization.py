@@ -311,3 +311,28 @@ def test_another_window_is_not_reported_as_busy_storage() -> None:
     assert localized_error(request("zh-CN"), chinese=chinese, status=409, code="project_open_elsewhere") == chinese
     english = localized_error(request("en-US"), chinese=chinese, status=409, code="project_open_elsewhere")
     assert "another window" in english and "busy" not in english
+
+
+@pytest.mark.parametrize(('code', 'chinese', 'english'), [
+    ('projects_directory_not_absolute', '项目保存目录必须是绝对路径。',
+     'The project save directory must be an absolute path.'),
+    ('projects_directory_symlink', '项目保存目录不能是符号链接，请选择普通文件夹。',
+     'The project save directory cannot be a symbolic link. Choose a regular folder.'),
+    ('projects_directory_missing', '项目保存目录不存在，请重新选择或恢复默认后重启。',
+     'The project save directory does not exist. Choose another folder or restore the default and restart.'),
+    ('projects_directory_not_directory', '项目保存目录不是文件夹，请选择有效目录。',
+     'The project save directory is not a folder. Choose a valid folder.'),
+    ('projects_directory_not_writable', '项目保存目录不可写，请检查权限或选择其他目录。',
+     'The project save directory is not writable. Check its permissions or choose another folder.'),
+    ('projects_directory_preference_unreadable', '无法读取项目工程保存目录配置。',
+     'The project save directory preference could not be read.'),
+    ('projects_directory_preference_invalid', '项目工程保存目录配置无效。',
+     'The project save directory preference is invalid.'),
+    ('projects_directory_preference_save_failed', '项目工程保存目录设置保存失败。',
+     'The project save directory setting could not be saved.'),
+    ('projects_directory_invalid', '所选项目工程保存目录无法使用，请选择可写且不是符号链接的普通文件夹。',
+     'The selected project save directory cannot be used. Choose a regular, writable folder that is not a symbolic link.'),
+])
+def test_project_directory_errors_are_localized_by_code(code, chinese, english):
+    assert localized_error_for_language('zh-CN', chinese=chinese, status=409, code=code) == chinese
+    assert localized_error_for_language('en-US', chinese=chinese, status=409, code=code) == english
