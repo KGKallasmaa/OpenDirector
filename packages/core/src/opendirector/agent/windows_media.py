@@ -1,11 +1,24 @@
 #!python -I
 """Turn-scoped Windows launchers for native assistant media commands."""
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+from uuid import uuid4
+
+
+@contextmanager
+def turn_launchers(work, env):
+    directory = work / f'.opendirector-media-{uuid4()}'
+    directory.mkdir()
+    try:
+        configure(directory, env)
+        yield directory
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def configure(directory, env):

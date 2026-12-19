@@ -1411,3 +1411,18 @@ def test_windows_media_launcher_preserves_arguments_and_exit_status(tmp_path):
         assert launcher.is_file()
         result = subprocess.run([launcher, '-version'], env=env, capture_output=True, timeout=15)
         assert result.returncode == 0 and tool.encode() in result.stdout
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows media launcher')
+def test_codex_media_launchers_inherit_work_directory_access_and_expire(tmp_path):
+    from opendirector.agent.windows_media import turn_launchers
+
+    env = native.codex_environment()
+    with turn_launchers(tmp_path, env) as directory:
+        assert directory.parent == tmp_path
+        assert Path(env['PATH'].split(os.pathsep)[0]) == directory
+        (directory / 'ffmpeg.failed').write_text('0xc0000142', encoding='utf-8')
+    assert not directory.exists()
+    with turn_launchers(tmp_path, native.codex_environment()) as next_directory:
+        assert next_directory != directory
+        assert not (next_directory / 'ffmpeg.failed').exists()
