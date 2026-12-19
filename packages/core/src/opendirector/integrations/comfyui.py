@@ -9,6 +9,8 @@ import httpx
 from PIL import Image
 
 from opendirector.domain.projects import ProjectError
+from opendirector.domain.providers.model_connection import remote_comfy_video
+from opendirector.integrations.http_settings import auth_headers
 from opendirector.domain.providers.local_models import local_error
 from opendirector.integrations.reference_inputs import generation_references
 from opendirector.local_h3 import moss
@@ -51,7 +53,9 @@ class ComfyLocalGeneration(_ComfyGeneration):
         except LocalH3Error as error:
             raise ProjectError(str(error), 409, code=error.code) from None
 
-    def _client(self) -> ComfyUIClient:
+    def _client(self, config) -> ComfyUIClient:
+        if remote_comfy_video(config):
+            return ComfyUIClient(config['url'], remote_headers=auth_headers(config), transport=self.transport)
         try:
             return self.client_factory(self.manager) if self.client_factory else self.manager.client()
         except LookupError:
@@ -60,7 +64,7 @@ class ComfyLocalGeneration(_ComfyGeneration):
     def validate(self, kind, config):
         if kind != 'video':
             raise ProjectError('本地 H3 只用于视频生成。', 409, code='local_h3_kind')
-        if not self._status()['installed']:
+        if not remote_comfy_video(config) and not self._status()['installed']:
             raise ProjectError('本地 H3 运行时尚未安装。', 409, code='local_h3_not_installed')
 
     def _frames(self, prepared: dict):
@@ -76,9 +80,7 @@ class ComfyLocalGeneration(_ComfyGeneration):
         return first, last
 
     async def generate(self, config, task, submitted, *, result_ready=None):
-        status = self._status()
-        if not status['installed']:
-            raise ProjectError('本地 H3 运行时尚未安装。', 409, code='local_h3_not_installed')
+        self.validate('video', config)
         prepared = await asyncio.to_thread(generation_references, self.store, task, config)
         parameters = task['parameters']
         size = str(parameters.get('size') or '').lower()
@@ -86,7 +88,8 @@ class ComfyLocalGeneration(_ComfyGeneration):
         mode = task.get('videoMode', 'first_frame')
         external_id = task.get('externalTaskId')
         try:
-            await asyncio.to_thread(self.manager.start)
+            if not remote_comfy_video(config):
+                await asyncio.to_thread(self.manager.start)
             if mode == 'reference':
                 references = [self._decode(uri, index)
                               for index, uri in enumerate((prepared.get('images') or [])[:9], 1)]
@@ -96,7 +99,7 @@ class ComfyLocalGeneration(_ComfyGeneration):
                     seed=parameters.get('seed'), turbo=bool(parameters.get('turbo', True)),
                     steps=parameters.get('steps'), mode='reference', reference_images=references,
                     on_submitted=None if external_id else submitted, poll=self.poll_interval,
-                    client=self._client(), resume_prompt_id=external_id)
+                    client=self._client(config), resume_prompt_id=external_id)
             else:
                 first, last = self._frames(prepared)
                 result = await self.manager.generate(
@@ -105,7 +108,7 @@ class ComfyLocalGeneration(_ComfyGeneration):
                     seed=parameters.get('seed'), turbo=bool(parameters.get('turbo', True)),
                     steps=parameters.get('steps'), first_frame=first, last_frame=last,
                     on_submitted=None if external_id else submitted, poll=self.poll_interval,
-                    client=self._client(), resume_prompt_id=external_id)
+                    client=self._client(config), resume_prompt_id=external_id)
         except LocalH3Error as error:
             raise ProjectError(str(error), 502, code=error.code) from None
         return 'mp4', result['data']
@@ -119,7 +122,7 @@ class ComfyLocalGeneration(_ComfyGeneration):
         if not external_id:
             return 'not-ready'
         try:
-            return 'accepted' if await self._client().cancel(external_id) else 'not-ready'
+            return 'accepted' if await self._client(config).cancel(external_id) else 'not-ready'
         except (LocalH3Error, LookupError, ProjectError):
             return 'not-ready'
 

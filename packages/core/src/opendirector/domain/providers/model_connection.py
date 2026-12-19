@@ -1,4 +1,5 @@
 """Connection fields for a model service, independent of stored configuration."""
+from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 from opendirector.domain.projects import ProjectError
@@ -49,3 +50,20 @@ def connection_key(url: str, api_key: str, auth_mode: str, existing: dict | None
     if not existing or existing['url'] != url or (require_key and not existing['apiKey']):
         raise ProjectError('请填写该服务的 API Key；新地址不能复用原地址的密钥。', code='model_key_required')
     return existing['apiKey']
+
+
+def loopback_host(host):
+    host = (host or '').rstrip('.').lower()
+    if host == 'localhost':
+        return True
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return False
+    mapped = getattr(address, 'ipv4_mapped', None)
+    return (mapped or address).is_loopback
+
+
+def remote_comfy_video(config):
+    return (config.get('protocol') == 'comfyui' and config.get('kind') == 'video'
+            and not loopback_host(urlsplit(config['url']).hostname))

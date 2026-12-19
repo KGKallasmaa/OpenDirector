@@ -713,3 +713,61 @@ def test_installer_child_processes_detach_stdin(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def isolated_h3_cache(tmp_path, monkeypatch):
     monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
+
+
+def test_remote_comfy_video_uses_configured_server_without_local_runtime(tmp_path, monkeypatch):
+    import asyncio
+    from fastapi.testclient import TestClient
+    from opendirector_api.main import create_app
+    from opendirector.integrations import comfyui
+
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path))
+    config = dict(kind='video', protocol='comfyui', connectionType='self_hosted',
+                  modelId='minimax-h3-lite', url='https://video.example.org/comfy', authMode='bearer', apiKey='fixture')
+    with TestClient(create_app(), headers={'x-opendirector-request': '1'}) as client:
+        assert client.post('/api/model-configs', json=config).status_code == 200
+        row = next(item for item in client.get('/api/model-configs').json() if item['protocol'] == 'comfyui')
+        assert row.get('localRuntimeRunning') is None
+
+    paths = []
+
+    def handler(request):
+        assert request.url.host == 'video.example.org'
+        assert request.headers['Authorization'] == 'Bearer fixture'
+        paths.append(request.url.path)
+        if request.url.path == '/comfy/view':
+            return httpx.Response(200, content=b'movie')
+        return httpx.Response(200, json={
+            '/comfy/prompt': {'prompt_id': 'p1'},
+            '/comfy/history/p1': {'p1': {'status': {'completed': True},
+                'outputs': {'1': {'videos': [{'filename': 'result.mp4'}]}}}},
+            '/comfy/api/jobs/p1/cancel': {'cancelled': True},
+        }[request.url.path])
+
+    adapter = comfyui.ComfyLocalGeneration(None, httpx.MockTransport(handler))
+    monkeypatch.setattr(adapter.manager, 'start', lambda: pytest.fail('local start'))
+    monkeypatch.setattr(adapter.manager, 'status', lambda: pytest.fail('local probe'))
+    monkeypatch.setattr(comfyui, 'generation_references', lambda *_: {'prompt': 'Clouds'})
+    adapter.validate('video', config)
+    submitted = []
+
+    async def accept(prompt_id):
+        submitted.append(prompt_id)
+
+    async def run():
+        task = {'parameters': {}}
+        assert await adapter.generate(config, task, accept) == ('mp4', b'movie')
+        assert await adapter.generate(config, dict(task, externalTaskId='p1'), accept) == ('mp4', b'movie')
+        assert await adapter.cancel(config, 'p1') == 'accepted'
+
+    asyncio.run(run())
+    assert submitted == ['p1']
+    assert paths == ['/comfy/prompt', '/comfy/history/p1', '/comfy/view',
+                     '/comfy/history/p1', '/comfy/view', '/comfy/api/jobs/p1/cancel']
+
+
+@pytest.mark.parametrize('host', ['localhost.', '127.0.0.2', '[::1]', '[::ffff:127.0.0.1]'])
+def test_comfy_loopback_aliases_keep_managed_runtime(host):
+    from opendirector.domain.providers.model_connection import remote_comfy_video
+
+    assert not remote_comfy_video(dict(kind='video', protocol='comfyui', url=f'http://{host}:8188'))

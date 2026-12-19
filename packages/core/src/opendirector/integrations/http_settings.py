@@ -13,6 +13,8 @@ from uuid import uuid4
 import httpx
 from pydantic import JsonValue
 
+from opendirector.domain.providers.model_connection import loopback_host
+
 
 def trust_environment(url, *, config=None):
     if config and config.get('proxyMode') == 'direct':
@@ -25,15 +27,7 @@ def trust_environment(url, *, config=None):
                     parts.port or {'http': 80, 'https': 443}.get(parts.scheme))
         if origin(target) == origin(base):
             return False
-    host = (target.hostname or '').rstrip('.').lower()
-    if host == 'localhost':
-        return False
-    try:
-        address = ip_address(host)
-    except ValueError:
-        return True
-    mapped = getattr(address, 'ipv4_mapped', None)
-    return not (address.is_loopback or mapped is not None and mapped.is_loopback)
+    return not loopback_host(target.hostname)
 
 
 def auth_headers(config):

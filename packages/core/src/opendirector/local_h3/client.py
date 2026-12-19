@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from uuid import uuid4
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -15,12 +16,17 @@ VIDEO_SUFFIXES = ('.mp4', '.webm', '.mkv', '.mov')
 
 
 class ComfyUIClient:
-    def __init__(self, base_url: str, *, client: httpx.AsyncClient | None = None, token: str = ''):
+    def __init__(self, base_url: str, *, client: httpx.AsyncClient | None = None, token: str = '',
+                 remote_headers: dict | None = None, transport=None):
         self.base_url = base_url.rstrip('/')
         self._client = client
         self.token = token
+        self.remote_headers = remote_headers
+        self.transport = transport
 
     def _headers(self) -> dict:
+        if self.remote_headers is not None:
+            return self.remote_headers
         return {'X-OpenDirector-Token': self.token} if self.token else {}
 
     @asynccontextmanager
@@ -28,7 +34,7 @@ class ComfyUIClient:
         if self._client is not None:
             yield self._client
             return
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10), trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10), trust_env=False, transport=self.transport) as client:
             yield client
 
     async def system_stats(self) -> dict:
@@ -38,10 +44,12 @@ class ComfyUIClient:
             return response.json()
 
     async def upload_image(self, filename: str, data: bytes) -> str:
+        if self.remote_headers is not None:
+            filename = f'{uuid4().hex}_{filename}'
         async with self._session() as client:
             response = await client.post(f'{self.base_url}/upload/image',
                                          files={'image': (filename, data, 'application/octet-stream')},
-                                         data={'overwrite': 'true'}, headers=self._headers())
+                                         data={'overwrite': 'true' if self.remote_headers is None else 'false'}, headers=self._headers())
             if response.status_code >= 400:
                 raise LocalH3Error('local_h3_prompt', detail=response.text[:300])
             value = response.json()
