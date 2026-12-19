@@ -331,6 +331,8 @@ Saving projects locally does not imply offline inference. Generation prompts and
 
 ## Troubleshooting
 
+On Windows, if FFmpeg or ffprobe fails to start during an assistant turn, correct the installation or access problem before starting another turn. Calls by tool name through the assistant’s PATH stop retrying the same startup failure for that turn. An invalid media argument can still be corrected immediately.
+
 | Symptom | What to check first |
 | --- | --- |
 | `node` / `npm` is missing, or npm reports `EBADENGINE` | Check `node --version` against `.nvmrc`. On macOS with Homebrew, run `export PATH="$(brew --prefix node@24)/bin:$PATH"` in the startup terminal |

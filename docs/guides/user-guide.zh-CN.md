@@ -330,6 +330,8 @@ AI 助手可通过共用编辑命令修改同一份已保存时间线。交接�
 
 ## 故障排查
 
+在 Windows 上，如果助手调用 FFmpeg 或 ffprobe 时启动失败，请先检查安装和访问权限，再开启新一轮。助手通过 PATH 按名称调用工具时，当轮会停止重复启动失败的工具。媒体参数错误仍可立即修正。
+
 | 现象 | 优先检查 |
 | --- | --- |
 | 找不到 `node` / `npm`，或 npm 报 `EBADENGINE` | 用 `node --version` 对照 `.nvmrc`；Mac 通过 Homebrew 安装时，在启动终端执行 `export PATH="$(brew --prefix node@24)/bin:$PATH"` |

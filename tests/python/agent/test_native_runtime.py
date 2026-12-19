@@ -1375,3 +1375,39 @@ def test_native_stop_drains_full_queue_and_releases_blocked_producers():
         await asyncio.wait_for(asyncio.gather(*producers), 1)
         assert queue.empty()
     asyncio.run(run())
+
+
+def test_media_launch_failure_stops_only_that_tool_for_the_turn(tmp_path):
+    from opendirector.agent.windows_media import run_tool
+
+    calls = []
+
+    def launch(args):
+        calls.append(args)
+        return 0xc0000142 if args[0] == 'broken' else 1
+
+    marker = tmp_path / 'ffmpeg.failed'
+    assert run_tool('broken', ['-version'], marker, launch) == 126
+    assert run_tool('broken', ['-version'], marker, launch) == 126
+    assert len(calls) == 1
+    for _ in range(2):
+        assert run_tool('healthy', ['two words'], tmp_path / 'ffprobe.failed', launch) == 1
+    assert len(calls) == 3
+    assert calls[-1] == ['healthy', 'two words']
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows media launcher')
+def test_windows_media_launcher_preserves_arguments_and_exit_status(tmp_path):
+    from opendirector.agent.windows_media import configure
+
+    import shutil
+
+    env = dict(os.environ)
+    configure(tmp_path, env)
+    for tool in ('ffmpeg', 'ffprobe'):
+        launcher = tmp_path / (tool + '.exe')
+        if not shutil.which(tool + '.exe'):
+            continue
+        assert launcher.is_file()
+        result = subprocess.run([launcher, '-version'], env=env, capture_output=True, timeout=15)
+        assert result.returncode == 0 and tool.encode() in result.stdout
