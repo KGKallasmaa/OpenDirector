@@ -281,6 +281,8 @@ Open the conversation trace page and choose **Download original trace (.zip)** t
 
 ## Edit images, video, and audio
 
+For presets shared with the image composer, select an image and choose **Presets** in the toolbar. Generating creates an editable image node linked to the source. Its prompt chip and preset selector show the same preset.
+
 Select a node, then choose an action from its toolbar.
 
 - **Images**: Crop, rotate, flip, adjust colors, work with layers, add text, shapes, or annotations, and edit selections.
