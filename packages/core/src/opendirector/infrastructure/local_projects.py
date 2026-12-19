@@ -218,16 +218,16 @@ class LocalProjects:
         else:
             raw = Path(projects_root).expanduser()
             if not raw.is_absolute():
-                raise ProjectError("项目保存目录必须是绝对路径。", 409)
+                raise ProjectError("项目保存目录必须是绝对路径。", 409, code="projects_directory_not_absolute")
             if raw.is_symlink() or (hasattr(raw, "is_junction") and raw.is_junction()):
-                raise ProjectError("项目保存目录不能是符号链接，请选择普通文件夹。", 409)
+                raise ProjectError("项目保存目录不能是符号链接，请选择普通文件夹。", 409, code="projects_directory_symlink")
             root = raw.resolve()
             if not root.exists():
-                raise ProjectError("项目保存目录不存在，请重新选择或恢复默认后重启。", 409)
+                raise ProjectError("项目保存目录不存在，请重新选择或恢复默认后重启。", 409, code="projects_directory_missing")
             if not root.is_dir():
-                raise ProjectError("项目保存目录不是文件夹，请选择有效目录。", 409)
+                raise ProjectError("项目保存目录不是文件夹，请选择有效目录。", 409, code="projects_directory_not_directory")
             if os.name != "nt" and not os.access(root, os.W_OK | os.X_OK):
-                raise ProjectError("项目保存目录不可写，请检查权限或选择其他目录。", 409)
+                raise ProjectError("项目保存目录不可写，请检查权限或选择其他目录。", 409, code="projects_directory_not_writable")
             self.root = root
         self.state_dir = self.repository / ".opendirector"
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -373,11 +373,11 @@ class LocalProjects:
 
     def _check_root(self):
         if self.root.is_symlink() or self.root.resolve() != self.root:
-            raise ProjectError("项目保存目录不能是符号链接，请选择普通文件夹。", 409)
+            raise ProjectError("项目保存目录不能是符号链接，请选择普通文件夹。", 409, code="projects_directory_symlink")
         if self._custom_root and not self.root.exists():
-            raise ProjectError("项目保存目录不存在，请重新选择或恢复默认后重启。", 409)
+            raise ProjectError("项目保存目录不存在，请重新选择或恢复默认后重启。", 409, code="projects_directory_missing")
         if self.root.exists() and not self.root.is_dir():
-            raise ProjectError("项目保存目录不是文件夹，请检查后重试。", 409)
+            raise ProjectError("项目保存目录不是文件夹，请检查后重试。", 409, code="projects_directory_not_directory")
 
 
     @staticmethod

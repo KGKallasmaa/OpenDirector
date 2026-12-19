@@ -14,8 +14,9 @@ import { commandPath } from './command.mjs';
 import { showCommandGuide } from './command-guide.mjs';
 import { permissionGranted } from './permissions.mjs';
 import {
-  chooseProjectsDirectory, defaultProjectsRoot, projectsDirectorySnapshot,
-  readProjectsDirectoryPreference, restoreDefaultProjectsDirectory,
+  chooseProjectsDirectory, defaultProjectsRoot, isProjectsDirectoryError,
+  projectsDirectorySnapshot, readProjectsDirectoryPreference, recoverProjectsDirectory,
+  restoreDefaultProjectsDirectory,
 } from './projects-directory.mjs';
 
 app.setName('OpenDirector');
@@ -259,7 +260,9 @@ async function start() {
     projectsRoot: projectsDirectory ?? undefined,
     onExit: () => { if (!quitting) void fatal(new Error(text().interrupted)); },
   });
-  ({ workspace } = await host.ready);
+  const ready = await host.ready;
+  workspace = ready.workspace;
+  activeProjectsRoot = ready.projectsRoot ?? activeProjectsRoot;
   const ownedSession = session.fromPartition('persist:opendirector');
   ownedSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
     permissionGranted(permission, requestingOrigin));
@@ -402,11 +405,27 @@ function applyBackdrop() {
 
 async function fatal(error) {
   if (quitting) return;
-  log.write(`Host failure: ${error.message}\n`);
+  log.write(`Host failure: ${error.code ?? error.message}\n`);
   migration?.destroy();
   await host?.stop();
   if (process.argv.includes('--smoke')) { app.exit(1); return; }
-  await dialog.showMessageBox({ type: 'error', message: text().startup, detail: `${error.message}\n${logFile}`, buttons: [text().close] });
+  if (isProjectsDirectoryError(error)) {
+    const outcome = await recoverProjectsDirectory({
+      error, dialog, window: liveWindow(), userData, defaultRoot: defaultProjectsRootPath,
+      active: activeProjectsRoot ?? projectsDirectory ?? defaultProjectsRootPath,
+      saved: projectsDirectory, text: text(), log,
+    });
+    projectsDirectory = outcome.saved;
+    quitting = true;
+    destroyMainWindow();
+    if (outcome.action === 'relaunch') {
+      app.relaunch();
+      app.exit(0);
+    } else app.quit();
+    return;
+  }
+  await dialog.showMessageBox({ type: 'error', message: text().startup,
+    detail: `${error.message}\n${logFile}`, buttons: [text().close] });
   quitting = true;
   app.quit();
 }

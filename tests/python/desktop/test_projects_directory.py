@@ -78,23 +78,36 @@ def test_custom_projects_root_keeps_state_and_old_projects_in_place(tmp_path):
         assert not (base.root / str(api_id)).exists()
 
 
-def test_invalid_custom_projects_root_fails_without_falling_back(tmp_path):
+def test_invalid_custom_projects_root_fails_without_falling_back(tmp_path, monkeypatch):
     data = tmp_path / 'data'
     missing = tmp_path / 'missing'
-    with pytest.raises(ProjectError, match='不存在'):
+    with pytest.raises(ProjectError, match='不存在') as error:
         LocalProjects(data, projects_root=missing)
+    assert error.value.code == 'projects_directory_missing'
     assert not data.exists()
+    with pytest.raises(ProjectError, match='绝对路径') as error:
+        LocalProjects(data, projects_root=Path('relative/projects'))
+    assert error.value.code == 'projects_directory_not_absolute'
     occupied = tmp_path / 'occupied'
     occupied.write_text('file', encoding='utf-8')
-    with pytest.raises(ProjectError, match='不是文件夹'):
+    with pytest.raises(ProjectError, match='不是文件夹') as error:
         LocalProjects(data, projects_root=occupied)
+    assert error.value.code == 'projects_directory_not_directory'
     if os.name != 'nt':
         real = tmp_path / 'real'
         real.mkdir()
         link = tmp_path / 'link'
         link.symlink_to(real, target_is_directory=True)
-        with pytest.raises(ProjectError, match='符号链接'):
+        with pytest.raises(ProjectError, match='符号链接') as error:
             LocalProjects(data, projects_root=link)
+        assert error.value.code == 'projects_directory_symlink'
+        writable = tmp_path / 'writable'
+        writable.mkdir()
+        monkeypatch.setattr('opendirector.infrastructure.local_projects.os.access', lambda *_: False)
+        with pytest.raises(ProjectError, match='不可写') as error:
+            LocalProjects(data, projects_root=writable)
+        assert error.value.code == 'projects_directory_not_writable'
+        monkeypatch.undo()
     inherited = LocalProjects(data)
     assert inherited.root == data.resolve() / 'projects'
 
@@ -173,6 +186,7 @@ def test_desktop_host_serves_custom_projects_root_from_initialize(tmp_path):
         ready = json.loads(process.stdout.readline())
         assert ready['type'] == 'ready'
         assert ready['workspace'] == str(workspace)
+        assert ready['projectsRoot'] == str(custom)
         url = ready['url']
         headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4()),
                    'Content-Type': 'application/json'}
@@ -220,6 +234,7 @@ def test_desktop_host_rejects_missing_custom_projects_root_without_fallback(tmp_
     messages = [json.loads(line) for line in process.stdout.splitlines()]
     assert messages[0] == {'type': 'starting', 'version': 1}
     assert messages[-1]['type'] == 'fatal'
+    assert messages[-1]['code'] == 'projects_directory_missing'
     assert '项目保存目录' in messages[-1]['message']
     assert not (workspace / 'projects').exists()
     assert not workspace.exists()

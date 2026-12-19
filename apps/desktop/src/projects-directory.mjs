@@ -120,16 +120,19 @@ export function clearProjectsDirectoryPreference(userData, log) {
 
 export function validateProjectsDirectory(candidate) {
   if (typeof candidate !== 'string' || !candidate || candidate.includes('\0') || !isAbsolute(candidate)) {
-    throw new ProjectsDirectoryPreferenceError('Project save directory must be an absolute path.', 'projects_directory_invalid');
+    throw new ProjectsDirectoryPreferenceError('Project save directory must be an absolute path.', 'projects_directory_not_absolute');
   }
   let stats;
   try {
     stats = lstatSync(candidate);
   } catch {
-    throw new ProjectsDirectoryPreferenceError('Project save directory is missing.', 'projects_directory_invalid');
+    throw new ProjectsDirectoryPreferenceError('Project save directory is missing.', 'projects_directory_missing');
   }
-  if (stats.isSymbolicLink() || !stats.isDirectory()) {
-    throw new ProjectsDirectoryPreferenceError('Project save directory must be a regular folder.', 'projects_directory_invalid');
+  if (stats.isSymbolicLink()) {
+    throw new ProjectsDirectoryPreferenceError('Project save directory cannot be a symbolic link.', 'projects_directory_symlink');
+  }
+  if (!stats.isDirectory()) {
+    throw new ProjectsDirectoryPreferenceError('Project save directory must be a regular folder.', 'projects_directory_not_directory');
   }
   const canonical = canonicalPath(candidate);
   try {
@@ -137,7 +140,7 @@ export function validateProjectsDirectory(candidate) {
     const mode = constants.W_OK | (process.platform === 'win32' ? 0 : constants.X_OK);
     accessSync(canonical, mode);
   } catch {
-    throw new ProjectsDirectoryPreferenceError('Project save directory is not writable.', 'projects_directory_invalid');
+    throw new ProjectsDirectoryPreferenceError('Project save directory is not writable.', 'projects_directory_not_writable');
   }
   return canonical;
 }
@@ -216,4 +219,69 @@ export function restoreDefaultProjectsDirectory({ userData, defaultRoot, active,
     saved: null,
     snapshot: projectsDirectorySnapshot({ active, saved: null, defaultRoot }),
   };
+}
+
+const ERROR_KEYS = {
+  projects_directory_preference_unreadable: 'projectDirectoryErrorPreferenceUnreadable',
+  projects_directory_preference_invalid: 'projectDirectoryErrorPreferenceInvalid',
+  projects_directory_preference_save_failed: 'projectDirectoryErrorSave',
+  projects_directory_not_absolute: 'projectDirectoryErrorInvalid',
+  projects_directory_invalid: 'projectDirectoryErrorInvalid',
+  projects_directory_missing: 'projectDirectoryErrorMissing',
+  projects_directory_not_directory: 'projectDirectoryErrorNotDirectory',
+  projects_directory_not_writable: 'projectDirectoryErrorNotWritable',
+  projects_directory_symlink: 'projectDirectoryErrorSymlink',
+};
+
+export function isProjectsDirectoryError(error) {
+  return typeof error?.code === 'string' && error.code in ERROR_KEYS;
+}
+
+export function projectsDirectoryErrorMessage(error, text) {
+  const key = ERROR_KEYS[error?.code] ?? 'projectDirectoryErrorInvalid';
+  return text?.[key] ?? text?.projectDirectoryErrorInvalid ?? '';
+}
+
+export async function recoverProjectsDirectory({
+  error, dialog, window, userData, defaultRoot, active, saved, text, log,
+}) {
+  let currentError = error;
+  let currentSaved = saved;
+  while (true) {
+    const choice = await dialog.showMessageBox(window, {
+      type: 'error',
+      message: text.projectDirectoryInvalidTitle,
+      detail: `${projectsDirectoryErrorMessage(currentError, text)}\n${text.projectDirectoryRecoveryHint}`,
+      buttons: [text.projectDirectoryChooseAnother, text.projectDirectoryRestoreDefault, text.quit],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    });
+    if (choice?.response === 0) {
+      const result = await chooseProjectsDirectory({
+        dialog, window, userData, defaultRoot, active, saved: currentSaved, text, log,
+      });
+      currentSaved = result.saved;
+      if (result.status === 'saved') return { action: 'relaunch', saved: currentSaved };
+      if (result.status === 'cancelled') continue;
+      currentError = new ProjectsDirectoryPreferenceError(
+        result.status === 'invalid' ? 'Project save directory is invalid.' : 'Project save directory could not be saved.',
+        result.status === 'invalid' ? 'projects_directory_invalid' : 'projects_directory_preference_save_failed',
+      );
+      continue;
+    }
+    if (choice?.response === 1) {
+      const result = restoreDefaultProjectsDirectory({
+        userData, defaultRoot, active, saved: currentSaved, log,
+      });
+      currentSaved = result.saved;
+      if (result.status === 'saved') return { action: 'relaunch', saved: currentSaved };
+      currentError = new ProjectsDirectoryPreferenceError(
+        'Project save directory preference could not be saved.',
+        'projects_directory_preference_save_failed',
+      );
+      continue;
+    }
+    return { action: 'quit', saved: currentSaved };
+  }
 }

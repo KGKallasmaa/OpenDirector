@@ -179,7 +179,8 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
             await super().startup(sockets)
             if not self.should_exit:
                 discovery_path = write_server_discovery(store.state_dir, url=url, port=port, workspace=store.repository)
-                emit({'type': 'ready', 'version': 1, 'url': url, 'runtime': versions, 'workspace': str(store.repository)})
+                emit({'type': 'ready', 'version': 1, 'url': url, 'runtime': versions,
+                      'workspace': str(store.repository), 'projectsRoot': str(store.root)})
 
     server = DesktopServer(uvicorn.Config(app, log_config=logging_config(), access_log=False,
                                          timeout_graceful_shutdown=15))
@@ -234,7 +235,11 @@ def main() -> None:
         raise SystemExit(1) from None
     except (OSError, RuntimeError, ProjectError, subprocess.SubprocessError) as error:
         logging.getLogger(__name__).exception('Desktop Host failed')
-        print(json.dumps({'type': 'fatal', 'version': 1, 'message': str(error)}), flush=True)
+        code = getattr(error, 'code', None)
+        event = {'type': 'fatal', 'version': 1, 'message': str(error)}
+        if isinstance(code, str) and code:
+            event['code'] = code
+        print(json.dumps(event), flush=True)
         raise SystemExit(1) from error
 
 

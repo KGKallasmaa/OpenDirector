@@ -4,10 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
-  chooseProjectsDirectory, clearProjectsDirectoryPreference, defaultProjectsRoot,
-  ProjectsDirectoryPreferenceError, projectsDirectoryPreferenceFile, readProjectsDirectoryPreference,
-  restoreDefaultProjectsDirectory, validateProjectsDirectory, writeProjectsDirectoryPreference,
+  chooseProjectsDirectory, clearProjectsDirectoryPreference, defaultProjectsRoot, isProjectsDirectoryError,
+  ProjectsDirectoryPreferenceError, projectsDirectoryErrorMessage, projectsDirectoryPreferenceFile,
+  readProjectsDirectoryPreference, recoverProjectsDirectory, restoreDefaultProjectsDirectory,
+  validateProjectsDirectory, writeProjectsDirectoryPreference,
 } from '../src/projects-directory.mjs';
+import { eventSchema, hostFatalError } from '../src/host.mjs';
+import { messages } from '../src/locale.mjs';
 
 async function workspace(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'od-projects-dir-')));
@@ -145,4 +148,115 @@ test('choosing, restoring default and rejecting invalid folders keep prior setti
   assert.equal(restoreDefaultProjectsDirectory({
     userData, defaultRoot, active: defaultRoot, saved: null, log,
   }).snapshot.restartRequired, false);
+});
+
+test('project directory errors map to stable localized messages in both languages', () => {
+  const codes = [
+    'projects_directory_preference_unreadable', 'projects_directory_preference_invalid',
+    'projects_directory_preference_save_failed', 'projects_directory_not_absolute',
+    'projects_directory_missing', 'projects_directory_not_directory',
+    'projects_directory_not_writable', 'projects_directory_symlink', 'projects_directory_invalid',
+  ];
+  for (const code of codes) {
+    assert.equal(isProjectsDirectoryError({ code }), true);
+    const english = projectsDirectoryErrorMessage({ code }, messages['en-US']);
+    const chinese = projectsDirectoryErrorMessage({ code }, messages['zh-CN']);
+    assert.ok(english && chinese, code);
+    assert.doesNotMatch(english, /[\u3400-\u9fff]/);
+    assert.match(chinese, /[\u3400-\u9fff]/);
+  }
+  assert.equal(projectsDirectoryErrorMessage({ code: 'unknown' }, messages['en-US']),
+    messages['en-US'].projectDirectoryErrorInvalid);
+  assert.equal(isProjectsDirectoryError(new Error('other')), false);
+  assert.match(projectsDirectoryErrorMessage({ code: 'projects_directory_missing' }, messages['en-US']),
+    /no longer exists/);
+  assert.match(projectsDirectoryErrorMessage({ code: 'projects_directory_missing' }, messages['zh-CN']),
+    /不存在/);
+});
+
+test('Host fatal events preserve project directory error codes', () => {
+  const coded = eventSchema.parse({ type: 'fatal', version: 1, message: 'missing', code: 'projects_directory_missing' });
+  assert.equal(hostFatalError(coded).code, 'projects_directory_missing');
+  const plain = eventSchema.parse({ type: 'fatal', version: 1, message: 'other' });
+  assert.equal(hostFatalError(plain).code, undefined);
+  const ready = eventSchema.parse({ type: 'ready', version: 1, url: 'http://127.0.0.1:18000',
+    runtime: {}, workspace: '/workspace', projectsRoot: '/custom/projects' });
+  assert.equal(ready.projectsRoot, '/custom/projects');
+});
+
+test('startup recovery can choose another folder, restore default, or quit without fallback', async t => {
+  const style = await workspace(t);
+  const { root, userData, log } = style;
+  const defaultRoot = join(root, '.opendirector', 'projects');
+  await mkdir(defaultRoot, { recursive: true });
+  const missing = join(root, 'removed drive');
+  const chosen = join(root, 'recovery projects');
+  await mkdir(chosen);
+  const canonicalChosen = await realpath(chosen);
+  writeProjectsDirectoryPreference(userData, missing, log);
+  const error = new ProjectsDirectoryPreferenceError('missing', 'projects_directory_missing');
+
+  let boxes = [];
+  const chooseDialog = {
+    async showMessageBox(_window, options) { boxes.push(options); return { response: 0 }; },
+    async showOpenDialog() { return { canceled: false, filePaths: [chosen] }; },
+  };
+  const selected = await recoverProjectsDirectory({
+    error, dialog: chooseDialog, window: {}, userData, defaultRoot, active: missing, saved: missing,
+    text: messages['zh-CN'], log,
+  });
+  assert.equal(selected.action, 'relaunch');
+  assert.equal(selected.saved, canonicalChosen);
+  assert.equal(readProjectsDirectoryPreference(userData, log), canonicalChosen);
+  assert.equal(boxes[0].message, messages['zh-CN'].projectDirectoryInvalidTitle);
+  assert.ok(boxes[0].detail.includes(messages['zh-CN'].projectDirectoryErrorMissing));
+  assert.deepEqual(boxes[0].buttons, [
+    messages['zh-CN'].projectDirectoryChooseAnother,
+    messages['zh-CN'].projectDirectoryRestoreDefault,
+    messages['zh-CN'].quit,
+  ]);
+
+  boxes = [];
+  let dialogCalls = 0;
+  const cancelThenRestore = {
+    async showMessageBox(_window, options) {
+      boxes.push(options);
+      return { response: dialogCalls++ === 0 ? 0 : 1 };
+    },
+    async showOpenDialog() { return { canceled: true, filePaths: [] }; },
+  };
+  writeProjectsDirectoryPreference(userData, missing, log);
+  const restored = await recoverProjectsDirectory({
+    error, dialog: cancelThenRestore, window: {}, userData, defaultRoot, active: missing, saved: missing,
+    text: messages['en-US'], log,
+  });
+  assert.equal(restored.action, 'relaunch');
+  assert.equal(restored.saved, null);
+  assert.equal(readProjectsDirectoryPreference(userData, log), null);
+  assert.equal(boxes.length, 2);
+  assert.equal(boxes[1].message, messages['en-US'].projectDirectoryInvalidTitle);
+  assert.ok(boxes[1].detail.includes(messages['en-US'].projectDirectoryErrorMissing));
+
+  const occupied = join(root, 'occupied');
+  await writeFile(occupied, 'file');
+  boxes = [];
+  let attempts = 0;
+  const invalidThenQuit = {
+    async showMessageBox(_window, options) {
+      boxes.push(options);
+      return { response: attempts++ === 0 ? 0 : 2 };
+    },
+    async showOpenDialog() { return { canceled: false, filePaths: [occupied] }; },
+  };
+  writeProjectsDirectoryPreference(userData, missing, log);
+  const before = await readFile(projectsDirectoryPreferenceFile(userData), 'utf8');
+  const quit = await recoverProjectsDirectory({
+    error, dialog: invalidThenQuit, window: {}, userData, defaultRoot, active: missing, saved: missing,
+    text: messages['en-US'], log,
+  });
+  assert.equal(quit.action, 'quit');
+  assert.equal(quit.saved, missing);
+  assert.equal(boxes.length, 2);
+  assert.ok(boxes[1].detail.includes(messages['en-US'].projectDirectoryErrorInvalid));
+  assert.equal(await readFile(projectsDirectoryPreferenceFile(userData), 'utf8'), before);
 });
