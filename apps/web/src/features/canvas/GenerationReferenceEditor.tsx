@@ -4,7 +4,7 @@ import { loadReferenceCatalog } from "../../backend/referenceCatalog.ts";
 import { useEffect, useImperativeHandle, useRef, useState } from "react";
 import { useReferenceUploads } from "../library/useReferenceUploads.tsx";
 import { fingerprintMatches, assetKind } from "../assistant/chatReferenceContent.ts";
-import { assertUpload, assertReferenceSize } from "../library/uploadPolicy.ts";
+import { assertUpload, assertReferenceSize, uploadAccept as uploadAcceptFor } from "../library/uploadPolicy.ts";
 import { classifyImportFile, readEditorResource } from "../media-tools/editorMedia.ts";
 import { resourceNodeData } from "../library/projectAssets.ts";
 import type { ReactNode, Ref } from "react";
@@ -545,7 +545,7 @@ export function GenerationReferenceEditor({
         hidden
         multiple
         accept={
-          uploadAccept ?? "image/*,.heic,.heif,video/*,.mkv,audio/*,.txt,.md"
+          uploadAccept ?? uploadAcceptFor("reference")
         }
         aria-label={t("generation.reference.upload")}
         onChange={(event) => {

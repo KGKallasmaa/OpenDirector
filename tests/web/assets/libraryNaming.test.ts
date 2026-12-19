@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { writeTextName } from "../../../apps/web/src/backend/creationClient.ts";
 import { withMediaSuffix } from "../../../apps/web/src/features/library/libraryClient.ts";
 import { EXTENSIONS, fileName } from "../../../apps/web/src/backend/generation.ts";
 
@@ -27,4 +28,16 @@ test("an existing suffix is never duplicated", () => {
 test("an unknown media type leaves the name untouched", () => {
   assert.equal(withMediaSuffix("素材", undefined), "素材");
   assert.equal(withMediaSuffix("素材", "application/octet-stream"), "素材");
+});
+
+test("written text preserves shared text extensions and normalizes other names", () => {
+  for (const name of [
+    "notes.txt",
+    "notes.md",
+    "notes.markdown",
+    "lines.srt",
+    "LINES.SRT",
+  ])
+    assert.equal(writeTextName(name), name);
+  assert.equal(writeTextName("notes"), "notes.md");
 });

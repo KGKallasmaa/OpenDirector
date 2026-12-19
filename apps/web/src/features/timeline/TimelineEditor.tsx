@@ -47,7 +47,7 @@ import {
   type TimelineLibraryKind,
   type TimelineLibrarySource,
 } from "./timeline";
-import { assertUpload } from "../library/uploadPolicy.ts";
+import { assertUpload, uploadAccept } from "../library/uploadPolicy.ts";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import {
   classifyImportFile,
@@ -2313,7 +2313,7 @@ export function TimelineEditor({
           className="cw-domain-file-input"
           ref={fileInput}
           type="file"
-          accept="image/*,video/*,audio/*"
+          accept={uploadAccept("timeline")}
           multiple
           aria-label={t("timeline.action.importMediaAria")}
           onChange={(event) => {

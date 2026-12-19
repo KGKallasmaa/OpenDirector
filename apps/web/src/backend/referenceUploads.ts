@@ -69,7 +69,7 @@ export async function uploadReferenceFile(
     const client = creationClient(projectId);
     const ref = await client.importBlob(
       file,
-      file.name.replace(/\.markdown$/i, ".md"),
+      file.name,
       kind as "image" | "video" | "audio" | "text" | "file",
       undefined, undefined, signal,
       format ? "chat-document" : undefined,

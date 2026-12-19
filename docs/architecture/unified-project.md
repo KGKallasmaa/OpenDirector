@@ -92,7 +92,7 @@ Skill 提供规划方法与领域知识，由 harness 按需加载；技能内�
 
 ### 浏览器里保留的即时校验
 
-共享限额和菜单推导只有一份来源：`opendirector.domain.rule_facts`。`scripts/generate_contracts.py` 把它写成 `src/contracts/ruleFacts.generated.ts`。浏览器导入该文件，用来决定画幅、分辨率、有效视频模式、参考字节、音乐时长、歌词长度、提示词长度、参考数量和首尾帧图片上限。这些数值不再在前端另写一份。
+共享限额、菜单推导和上传文件分类只有一份来源：`opendirector.domain.rule_facts`。`scripts/generate_contracts.py` 把它写成 `src/contracts/ruleFacts.generated.ts`。浏览器导入该文件，用来决定画幅、分辨率、有效视频模式、参考字节、音乐时长、歌词长度、提示词长度、参考数量、首尾帧图片上限和上传文件分类。上传能力表 `uploadFormats` 统一扩展名到媒体类型与 MIME 的映射，并以 `deferred` 标记 BMP/SVG/AVIF、m4v、aac/oga 等尚未纳入双边契约的后缀；已知扩展名决定分类，浏览器 MIME 只补充未知扩展，后端仍以 Magic、解码和 probe 校验真实字节。`uploadPolicy` 使用同一张表和 `uploadIntentKinds` 生成项目素材、聊天附件、生成参考、画布节点和时间线入口的 accept，聊天附件可叠加 #944 的 DOCX/XLSX/CSV 格式；文本入口只列出能力表中的文本扩展名而不放开未知 `text/*`，画布文本资产写入也保留共享表支持的扩展名与 MIME。
 
 下列检查留在浏览器，因为它们只服务即时反馈，或依赖尚未提交的界面状态。正式提交仍由领域规则拒绝：
 

@@ -3,61 +3,27 @@ import { defaultTranslate } from "../assistant/assistantTranslate.ts";
 import type { CanvasResource } from "../providers/model";
 import { parseAssetSource } from "../../backend/assetSource.ts";
 import { resolveMediaSource } from "../../backend/creationClient.ts";
+import { uploadFormat } from "../library/uploadPolicy.ts";
 
 const aborted = (t: Translate) =>
   new DOMException(t("editors.media.error.aborted"), "AbortError");
 
-const mediaExtensions: Readonly<Record<string, string>> = {
-  txt: "text/plain",
-  md: "text/markdown",
-  markdown: "text/markdown",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  png: "image/png",
-  webp: "image/webp",
-  heic: "image/heic",
-  heif: "image/heif",
-  bmp: "image/bmp",
-  gif: "image/gif",
-  svg: "image/svg+xml",
-  avif: "image/avif",
-  mp4: "video/mp4",
-  mov: "video/quicktime",
-  mkv: "video/x-matroska",
-  webm: "video/webm",
-  m4v: "video/mp4",
-  mp3: "audio/mpeg",
-  wav: "audio/wav",
-  m4a: "audio/mp4",
-  aac: "audio/aac",
-  flac: "audio/flac",
-  ogg: "audio/ogg",
-  oga: "audio/ogg",
-};
-
-/** Missing/generic browser MIME may fall back to the filename; explicit types win.
- * This classifies an import, not its validity: the media decoder still validates it.
- */
 export function classifyImportFile(file: Pick<File, "name" | "type">): {
   kind: CanvasResource["kind"];
   mimeType: string;
 } {
   const reported = file.type.trim().toLowerCase();
   const extension = /\.([^.]+)$/.exec(file.name)?.[1]?.toLowerCase() ?? "";
-  const mimeType =
-    !reported || reported === "application/octet-stream"
-      ? (mediaExtensions[extension] ?? reported)
-      : reported;
+  const format = uploadFormat(extension);
+  if (format) return { kind: format.kind, mimeType: format.mimeType };
+  const mimeType = reported;
   const kind = mimeType.startsWith("image/")
     ? "image"
     : mimeType.startsWith("video/")
       ? "video"
       : mimeType.startsWith("audio/")
         ? "audio"
-        : mimeType.startsWith("text/") &&
-            ["txt", "md", "markdown"].includes(extension)
-          ? "text"
-          : "file";
+        : "file";
   return { kind, mimeType };
 }
 

@@ -1875,6 +1875,63 @@ test("canvas video and audio import upload the original File and use Host media 
   }
 });
 
+test("canvas text imports preserve shared srt name and MIME through writeText", async () => {
+  const snapshot = empty();
+  const client = new CreationClient(snapshot.project.id);
+  const asset = {
+    id: crypto.randomUUID(),
+    projectId: snapshot.project.id,
+    kind: "text",
+    name: "lines.srt",
+    revision: 1,
+    fingerprint: "sha256:" + "a".repeat(64),
+    path: "assets/lines.srt",
+    metadata: { mimeType: "application/x-subrip", size: 42 },
+    provenance: { source: "manual" },
+  } as unknown as Asset;
+  client.install(snapshot);
+  const payloads: Record<string, unknown>[] = [];
+  Object.defineProperty(client, "command", {
+    value: async (_type: string, payload: Record<string, unknown>) => {
+      payloads.push(payload);
+      client.install({ ...snapshot, assets: [asset] });
+      return {
+        commandId: crypto.randomUUID(),
+        projectId: client.id,
+        inputFingerprint: "a".repeat(64),
+        status: "applied",
+        changed: [{ objectType: "asset", id: asset.id, revision: 1 }],
+        jobIds: [],
+        eventCursor: 1,
+        issues: [],
+      };
+    },
+  });
+  const projection = new CreationProjection(client);
+  const text = "1\n00:00:00,000 --> 00:00:01,000\n你好\n";
+  const file = new File([text], "lines.srt", { type: "application/x-subrip" });
+  const resource = await projection.importFile(file);
+  assert.equal(resource.kind, "text");
+  assert.equal(resource.mimeType, "application/x-subrip");
+  assert.equal(resource.title, "lines.srt");
+  const ref = await projection.importResource(resource);
+  assert.equal(ref.assetId, asset.id);
+  assert.equal(payloads[0]!.name, "lines.srt");
+  assert.equal(payloads[0]!.text, text);
+  const previous = assetReference(asset);
+  const replacement = await projection.importResource({
+    ...resource,
+    id: crypto.randomUUID(),
+    text: "1\n00:00:00,000 --> 00:00:02,000\n再见\n",
+    previous,
+    fresh: true,
+  });
+  assert.equal(replacement.assetId, asset.id);
+  assert.equal(payloads[1]!.name, "lines.srt");
+  assert.deepEqual(payloads[1]!.previousAsset, previous);
+  client.close();
+});
+
 function mediaFixture() {
   const snapshot = structuredClone(projectFixture) as ProjectSnapshot;
   const client = new CreationClient(snapshot.project.id);

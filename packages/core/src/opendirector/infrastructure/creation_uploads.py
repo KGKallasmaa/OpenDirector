@@ -13,6 +13,7 @@ from pydantic import Field
 from opendirector.domain.creation.assets import AssetInputError, MediaMetadata, UploadInfo
 from opendirector.domain.creation.base import Contract, Fingerprint, MediaKind
 from opendirector.domain.projects import ProjectError
+from opendirector.domain.rule_facts import upload_mime, upload_suffixes
 from opendirector.media.csv_reader import read_csv
 from opendirector.media.docx import DOCX_MIME, read_docx
 from opendirector.media.xlsx import XLSX_MIME, read_xlsx
@@ -74,7 +75,7 @@ def inspect_file(path: Path, name: str, *, expected_kind=None, verify_packets=Fa
     if suffix in {'.ttf', '.otf', '.ttc', '.otc', '.woff', '.woff2'} or prefix[:4] in FONT_SIGNATURES:
         font = inspect_font(path)
         return 'file', MediaMetadata(size=size, mimeType=font.mimeType)
-    if suffix in {'.txt', '.md', '.srt'} or expected_kind == 'text':
+    if suffix in upload_suffixes('text') or expected_kind == 'text':
         if size > MAX_CREATION_TEXT_BYTES:
             raise ProjectError('文本素材应不超过 1 MiB。', 413)
         try:
@@ -83,13 +84,13 @@ def inspect_file(path: Path, name: str, *, expected_kind=None, verify_packets=Fa
             raise ProjectError('文本素材需使用 UTF-8 编码。') from None
         if any(ord(char) < 32 and char not in '\t\r\n' for char in text):
             raise ProjectError('文件包含非文本内容，请导入 UTF-8 文本。')
-        mime = {'md': 'text/markdown', 'srt': 'application/x-subrip'}.get(suffix.lstrip('.'), 'text/plain')
+        mime = upload_mime(suffix, kind='text') or 'text/plain'
         return 'text', MediaMetadata(size=size, mimeType=mime)
     with path.open('rb') as stream:
         prefix = stream.read(16)
     image_bytes = (prefix.startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff', b'GIF87a', b'GIF89a'))
                    or prefix.startswith(b'RIFF') and prefix[8:12] == b'WEBP' or heif_type(prefix))
-    if suffix in {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.heif'} or image_bytes or expected_kind == 'image':
+    if suffix in upload_suffixes('image') or image_bytes or expected_kind == 'image':
         try:
             with Image.open(path, formats=['PNG', 'JPEG', 'GIF', 'WEBP', 'HEIF']) as image:
                 if image.format == 'HEIF' and (not heif_type(prefix) or image.n_frames != 1):
@@ -101,8 +102,8 @@ def inspect_file(path: Path, name: str, *, expected_kind=None, verify_packets=Fa
             return 'image', metadata
         except (UnidentifiedImageError, OSError, ValueError, EOFError, Image.DecompressionBombError):
             raise ProjectError('无法读取图片，请检查实际格式及完整性。', code='image_decode') from None
-    kind = ('video' if suffix in {'.mp4', '.mov', '.webm', '.mkv'} else
-            'audio' if suffix in {'.mp3', '.wav', '.m4a', '.ogg', '.flac'} else
+    kind = ('video' if suffix in upload_suffixes('video') else
+            'audio' if suffix in upload_suffixes('audio') else
             expected_kind if expected_kind in {'video', 'audio'} else None)
     if kind:
         value = probe_file(path, kind, include_container=True, include_codecs=True, verify_packets=verify_packets)

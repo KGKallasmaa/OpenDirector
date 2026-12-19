@@ -114,6 +114,35 @@ def test_menu_derivations_follow_published_rules_then_the_catalog():
     }
 
 
+def test_upload_format_table_publishes_supported_and_deferred_formats():
+    from opendirector.domain.rule_facts import UPLOAD_FORMATS, upload_format, upload_mime, upload_suffixes
+    rows = {row['extension']: row for row in UPLOAD_FORMATS}
+    assert {extension for extension, row in rows.items() if row['deferred']} == {
+        'bmp', 'svg', 'avif', 'm4v', 'aac', 'oga',
+    }
+    for extension, kind, mime in [
+        ('txt', 'text', 'text/plain'), ('md', 'text', 'text/markdown'),
+        ('markdown', 'text', 'text/markdown'), ('srt', 'text', 'application/x-subrip'),
+        ('jpg', 'image', 'image/jpeg'), ('png', 'image', 'image/png'),
+        ('heic', 'image', 'image/heic'), ('mp4', 'video', 'video/mp4'),
+        ('mkv', 'video', 'video/x-matroska'), ('mp3', 'audio', 'audio/mpeg'),
+        ('wav', 'audio', 'audio/wav'), ('flac', 'audio', 'audio/flac'),
+    ]:
+        assert upload_format(extension)['kind'] == kind
+        assert upload_mime(extension) == mime
+    assert upload_suffixes('text') == {'.txt', '.md', '.markdown', '.srt'}
+    assert upload_suffixes('image') == {'.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.gif'}
+    assert upload_suffixes('video') == {'.mp4', '.mov', '.mkv', '.webm'}
+    assert upload_suffixes('audio') == {'.mp3', '.wav', '.m4a', '.flac', '.ogg'}
+    assert upload_mime('srt', kind='text') == 'application/x-subrip'
+    assert upload_mime('png', kind='text') is None
+    facts = facts_payload()
+    assert [row['extension'] for row in facts['uploadFormats']] == list(rows)
+    assert facts['uploadIntentKinds']['reference'] == ['image', 'video', 'audio', 'text']
+    assert facts['uploadIntentKinds']['timeline'] == ['image', 'video', 'audio']
+    assert facts['uploadIntentKinds']['create'] == ['image', 'video', 'audio', 'text', 'file']
+
+
 def test_first_frame_image_cap_uses_the_shared_limit():
     from uuid import UUID
     from opendirector.domain.creation import validate_generation

@@ -19,6 +19,7 @@ from opendirector.domain.creation.contract_messages import contract_text
 from opendirector.domain.creation.project import ProjectSnapshot
 from opendirector.domain.creation.validation import ContractError
 from opendirector.domain.projects import ProjectError
+from opendirector.domain.rule_facts import upload_suffixes
 from opendirector.domain.library.url_import import url_import_error
 from opendirector.media.downloads import download_video, validate_url, video_filename
 from opendirector.media.processing import open_image, png
@@ -201,8 +202,8 @@ class CreationAssets:
             return replay
         payload = command.payload
         name = gateway().asset_name(payload.name)
-        if Path(name).suffix.lower() not in {'.txt', '.md'}:
-            raise AssetInputError('文本素材名称需以 .txt 或 .md 结尾。')
+        if Path(name).suffix.lower() not in upload_suffixes('text'):
+            raise AssetInputError('文本素材名称需以 .txt、.md、.markdown 或 .srt 结尾。')
         content = payload.text.encode('utf-8')
         if len(content) > MAX_CREATION_TEXT_BYTES:
             raise AssetInputError('文本素材应不超过 1 MiB（按 UTF-8 字节计算）。', 413)

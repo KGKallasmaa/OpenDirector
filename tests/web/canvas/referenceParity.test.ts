@@ -248,3 +248,42 @@ test("source canonicalization acknowledgements do not cancel uploads, actual int
     before,
   );
 });
+
+for (const [name, mimeType, text] of [
+  ["notes.markdown", "text/markdown", "# 标题"],
+  ["lines.srt", "application/x-subrip", "1\n00:00:00,000 --> 00:00:01,000\n你好\n"],
+] as const) {
+  test(`${name} reference uploads keep their name and shared text classification`, async () => {
+    const file = new File([text], name, { type: mimeType });
+    assert.deepEqual(classifyImportFile(file), {
+      kind: "text",
+      mimeType,
+    });
+    const original = globalThis.fetch;
+    const headers: (string | null)[][] = [];
+    globalThis.fetch = async (url, init) => {
+      if (String(url).endsWith("/reference-catalog")) return Response.json([]);
+      if (init?.method === "PUT") {
+        const sent = new Headers(init.headers);
+        headers.push([sent.get("X-Asset-Name"), sent.get("X-Asset-Kind")]);
+        return Response.json({ code: "stop", detail: "stop" }, { status: 422 });
+      }
+      throw new Error(String(url));
+    };
+    try {
+      await assert.rejects(
+        uploadReferenceFile(
+          "project",
+          file,
+          new AbortController().signal,
+          async () => {
+            throw new Error("unexpected choice");
+          },
+        ),
+      );
+      assert.deepEqual(headers, [[name, "text"]]);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+}

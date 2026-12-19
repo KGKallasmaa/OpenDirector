@@ -29,6 +29,7 @@ import { tNow } from "../i18n/messages.ts";
 import { parseAssetSource } from "./assetSource.ts";
 import { PriorityLimiter } from "./priorityLimiter.ts";
 import { abortable, resilientRead, type ReadOptions } from "./resilientRead.ts";
+import { RULE_FACTS } from "../contracts/ruleFacts.generated.ts";
 
 export type CreationOperation = BatchPayloadInput["operations"][number];
 export interface VideoConversionTask {
@@ -93,6 +94,19 @@ type ReferenceEdgeEvidence = {
   referenceId: string;
   state: "used" | "pending" | "unknown" | "unavailable";
 };
+
+const writtenTextExtensions = new Set(
+  RULE_FACTS.uploadFormats
+    .filter((format) => format.kind === "text" && !format.deferred)
+    .map((format) => `.${format.extension}`),
+);
+
+export function writeTextName(name: string) {
+  const extension = /\.[^.]+$/.exec(name)?.[0]?.toLowerCase() ?? "";
+  return writtenTextExtensions.has(extension)
+    ? name
+    : name.replace(/\.(?:md|txt)$/i, "") + ".md";
+}
 
 /** One server snapshot and one command queue per open project. No writable
  * business graph, browser result ownership or generation history is persisted. */
@@ -1021,7 +1035,7 @@ export class CreationClient {
     const receipt = await this.command(
       "asset.writeText",
       {
-        name: name.replace(/\.(?:md|txt)$/i, "") + ".md",
+        name: writeTextName(name),
         text,
         previousAsset: previous,
       },

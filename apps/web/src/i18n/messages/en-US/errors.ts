@@ -648,6 +648,7 @@ export const errors = {
   "errors.upload.kindVideo": "video",
   "errors.upload.kindAudio": "audio",
   "errors.upload.kindText": "text",
+  "errors.upload.kindFile": "file",
   "errors.upload.kindMismatch":
     "This node only accepts {kind} media, and the uploaded file type does not match.",
   "errors.upload.unsupported":

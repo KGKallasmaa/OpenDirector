@@ -24,6 +24,7 @@ from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_files import upload_directory
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.creation_uploads import CreationUploads, inspect_file, upload_asset_id
+from opendirector.domain.rule_facts import UPLOAD_FORMATS
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector_api.main import create_app
 from project_paths import project_dir
@@ -630,6 +631,29 @@ def test_public_upload_metadata_content_ranges_and_replay(api):
     assert len(client.get(base + '/assets').json()) == 1
 
 
+@pytest.mark.parametrize('name, mime', [
+    ('notes.txt', 'text/plain'),
+    ('notes.md', 'text/markdown'),
+    ('notes.markdown', 'text/markdown'),
+    ('lines.srt', 'application/x-subrip'),
+])
+def test_write_text_preserves_shared_text_extension_and_mime(storage, name, mime):
+    projects, project_id, session = storage
+    operation = command(project_id, 'asset.writeText', name=name, text='1\n00:00:00,000 --> 00:00:01,000\n你好\n')
+    receipt = projects.execute(operation, session=session)
+    assert receipt.status == 'applied'
+    asset = projects.snapshot(project_id).assets[0]
+    assert asset.name == name and asset.kind == 'text'
+    assert asset.metadata.mimeType == mime
+
+
+def test_write_text_rejects_extension_outside_shared_text_table(storage):
+    projects, project_id, session = storage
+    with pytest.raises(ProjectError):
+        projects.execute(command(project_id, 'asset.writeText', name='notes.vtt', text='WEBVTT'), session=session)
+    assert projects.snapshot(project_id).assets == ()
+
+
 def test_public_sources_and_file_paths_cannot_be_forged(api):
     client, base, projects, _ = api
     project_id = base.rsplit('/', 1)[-1]
@@ -731,6 +755,74 @@ def test_empty_text_and_generic_files_have_safe_content_access(api):
     response = client.get(base + '/assets/' + file_id + '/content')
     assert response.headers['content-type'] == 'application/octet-stream'
     assert response.headers['content-disposition'].startswith('attachment;')
+
+
+def upload_format_data(tmp_path, extension, kind):
+    if kind == 'text':
+        text = '1\n00:00:00,000 --> 00:00:01,000\n你好\n\n' if extension == 'srt' else '文本\n'
+        return text.encode('utf-8')
+    if kind == 'image':
+        if extension in {'heic', 'heif'}:
+            return (Path(__file__).resolve().parents[2] / 'fixtures' / 'heif' / f'oriented.{extension}').read_bytes()
+        buffer = BytesIO()
+        Image.new('RGB', (8, 6), 'blue').save(buffer, format={'jpg': 'JPEG', 'jpeg': 'JPEG', 'png': 'PNG', 'gif': 'GIF', 'webp': 'WEBP'}[extension])
+        return buffer.getvalue()
+    if extension == 'wav':
+        if not shutil.which('ffprobe'):
+            pytest.skip('requires local FFmpeg')
+        buffer = BytesIO()
+        with wave.open(buffer, 'wb') as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(8000)
+            output.writeframes(b'\x00\x00' * 800)
+        return buffer.getvalue()
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
+        pytest.skip('requires local FFmpeg')
+    output = tmp_path / f'sample.{extension}'
+    if kind == 'video':
+        codec = ['-c:v', 'libvpx'] if extension == 'webm' else ['-c:v', 'mpeg4']
+        arguments = ['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                     'color=c=blue:s=32x24:r=8', '-t', '0.2', *codec, '-an', str(output)]
+    else:
+        arguments = ['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                     'sine=frequency=440:sample_rate=44100', '-t', '0.2', '-c:a',
+                     {'mp3': 'libmp3lame', 'm4a': 'aac', 'ogg': 'libvorbis', 'flac': 'flac'}[extension], str(output)]
+    subprocess.run(arguments, check=True)
+    return output.read_bytes()
+
+
+@pytest.mark.parametrize('format', [row for row in UPLOAD_FORMATS if not row['deferred']], ids=lambda row: row['extension'])
+def test_upload_format_matrix_inspection_and_finish_match_shared_contract(storage, tmp_path, format):
+    extension = format['extension']
+    data = upload_format_data(tmp_path, extension, format['kind'])
+    path = tmp_path / f'sample.{extension}'
+    path.write_bytes(data)
+    kind, metadata = inspect_file(path, path.name)
+    assert (kind, metadata.mimeType) == (format['kind'], format['mimeType'])
+    projects, project_id, session = storage
+    writer = CreationUploads(projects).begin(project_id, uuid4(), session, path.name, expected_kind=format['kind'])
+    try:
+        writer.write(data)
+        info = writer.finish()
+        assert (info.kind, info.metadata.mimeType) == (format['kind'], format['mimeType'])
+    finally:
+        writer.abort()
+
+
+def test_upload_format_matrix_generic_file_fallback_matches_finish(storage, tmp_path):
+    path = tmp_path / 'page.html'
+    path.write_bytes(b'<script>example</script>')
+    kind, metadata = inspect_file(path, path.name)
+    assert (kind, metadata.mimeType) == ('file', 'application/octet-stream')
+    projects, project_id, session = storage
+    writer = CreationUploads(projects).begin(project_id, uuid4(), session, path.name, expected_kind='file')
+    try:
+        writer.write(path.read_bytes())
+        info = writer.finish()
+        assert (info.kind, info.metadata.mimeType) == ('file', 'application/octet-stream')
+    finally:
+        writer.abort()
 
 
 def test_an_srt_upload_becomes_a_subtitle_asset(api):

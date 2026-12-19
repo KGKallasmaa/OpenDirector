@@ -91,6 +91,7 @@ import {
   getNodeGenerationSettings,
 } from "./generationSettings.ts";
 import { AssetMedia } from "../library/useAssetMedia.tsx";
+import { uploadAccept } from "../library/uploadPolicy.ts";
 export { getNodeGenerationSettings };
 import {
   GenerationReferenceEditor,
@@ -1184,7 +1185,7 @@ export function NodeComposer({
           running={running || optimizing}
           uploadAccept={
             mode === "audio" && audioTask === "dubbing"
-              ? "video/*,.mkv"
+              ? uploadAccept("replace", { targetKind: "video" })
               : undefined
           }
           promptReplacement={

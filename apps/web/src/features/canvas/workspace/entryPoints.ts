@@ -2,6 +2,7 @@ import type { SubjectMediaSlot } from "../../library/subjectMedia.ts";
 import type { CanvasNode } from "../../providers/model.ts";
 import { sameNodeData } from "../dataBoundary.ts";
 import { generationEditSettings } from "../generationSettings.ts";
+import { uploadAccept } from "../../library/uploadPolicy.ts";
 
 export function uploadTargetUnchanged(current: CanvasNode, expected: CanvasNode) {
   const data = (node: CanvasNode) => ({
@@ -42,22 +43,25 @@ export function uploadPickerPlan(input: {
   )
     return { blocked: "generation-output" };
   if (input.hasTarget && input.generating) return { blocked: "generating" };
-  const accept =
-    input.nodeType === "text"
-      ? ".txt,.md,.markdown"
+  const accept = !input.hasTarget
+    ? uploadAccept("create")
+    : input.nodeType === "text"
+      ? uploadAccept("replace", { targetKind: "text" })
       : input.nodeType === "subject"
-        ? input.subjectSlot === "auxiliary"
-          ? "image/*,.heic,.heif"
-          : input.subjectSlot === "voice"
-            ? "audio/*"
-            : "image/*,.heic,.heif,video/*,.mkv"
-        : input.nodeType && ["image", "video", "audio"].includes(input.nodeType)
-          ? input.nodeType === "image"
-            ? "image/*,.heic,.heif"
-            : input.nodeType === "video"
-              ? "video/*,.mkv"
-              : `${input.nodeType}/*`
-          : "";
+        ? uploadAccept(
+            input.subjectSlot === "auxiliary"
+              ? "subject-auxiliary"
+              : input.subjectSlot === "voice"
+                ? "subject-voice"
+                : "subject-main",
+          )
+        : input.nodeType === "image" ||
+            input.nodeType === "video" ||
+            input.nodeType === "audio"
+          ? uploadAccept("replace", { targetKind: input.nodeType })
+          : input.nodeType === "file"
+            ? uploadAccept("replace", { targetKind: "file" })
+            : "";
   return { blocked: null, multiple: !input.hasTarget, accept };
 }
 

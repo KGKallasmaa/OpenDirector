@@ -501,6 +501,7 @@ export const errors = {
   "errors.upload.kindVideo": "视频",
   "errors.upload.kindAudio": "音频",
   "errors.upload.kindText": "文本",
+  "errors.upload.kindFile": "文件",
   "errors.upload.kindMismatch": "该节点仅支持{kind}素材，上传文件类型不匹配。",
   "errors.upload.unsupported": "当前操作不支持此素材类型。",
   "errors.upload.size": "参考文件超过大小限制（{kib} KiB）。",

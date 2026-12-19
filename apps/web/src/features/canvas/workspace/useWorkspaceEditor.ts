@@ -22,6 +22,7 @@ import {
 import { continuesOwnClip, createVideoExtensionDraft } from "../nodeActionWorkflow";
 import { getNodeGenerationSettings } from "../NodeComposer";
 import { resourceFromNode } from "../operations";
+import { uploadAccept } from "../../library/uploadPolicy.ts";
 
 import { persistCurrentDocument } from "../projectManagement";
 import { createCanvasToolTask, type CanvasToolId, type CanvasToolTask, type ToolParameters } from "../../media-tools/toolCatalog";
@@ -535,7 +536,7 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
       task,
     };
     if (resultInput.current) {
-      resultInput.current.accept = "image/*,.heic,.heif,video/*,audio/*";
+      resultInput.current.accept = uploadAccept("result");
       resultInput.current.click();
     }
   };

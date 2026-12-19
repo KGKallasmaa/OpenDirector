@@ -16,6 +16,7 @@ import {
 } from "../../backend/creationClient.ts";
 import { errorMessage, json, request } from "../../backend/api.ts";
 import { classifyImportFile } from "../media-tools/editorMedia.ts";
+import { uploadAccept } from "./uploadPolicy.ts";
 import { readImportBatch } from "./importBatch.ts";
 import type { Point } from "../providers/model.ts";
 import { findAssetItem, showExistingItem, showNewAssetItem } from "../canvas/canvasAssetPlacement.ts";
@@ -640,7 +641,7 @@ export function CreationAssetList({
                   {t(importing ? "workspaceModes.importingMedia" : "workspaceModes.importMedia")}
                 </button>
                 <input ref={fileInput} hidden type="file" multiple data-project-import
-                  accept="image/*,.heic,.heif,video/*,audio/*,text/*,.md,.txt"
+                  accept={uploadAccept("reference")}
                   aria-label={t("workspaceModes.importMedia")}
                   onChange={(event) => {
                     const files = Array.from(event.target.files ?? []);

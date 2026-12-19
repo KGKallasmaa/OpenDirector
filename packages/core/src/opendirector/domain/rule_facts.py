@@ -62,6 +62,64 @@ STORED_VOICE_PATTERN = r'^[\w.-]{1,64}$'
 VIDEO_ASPECT_RATIOS = (
     '21:9', '16:9', '3:2', '4:3', '1:1', '3:4', '2:3', '9:16', '5:4', '4:5', '2:1',
 )
+UPLOAD_FORMATS = (
+    {'extension': 'txt', 'kind': 'text', 'mimeType': 'text/plain', 'deferred': False, 'picker': True},
+    {'extension': 'md', 'kind': 'text', 'mimeType': 'text/markdown', 'deferred': False, 'picker': True},
+    {'extension': 'markdown', 'kind': 'text', 'mimeType': 'text/markdown', 'deferred': False, 'picker': True},
+    {'extension': 'srt', 'kind': 'text', 'mimeType': 'application/x-subrip', 'deferred': False, 'picker': True},
+    {'extension': 'jpg', 'kind': 'image', 'mimeType': 'image/jpeg', 'deferred': False, 'picker': False},
+    {'extension': 'jpeg', 'kind': 'image', 'mimeType': 'image/jpeg', 'deferred': False, 'picker': False},
+    {'extension': 'png', 'kind': 'image', 'mimeType': 'image/png', 'deferred': False, 'picker': False},
+    {'extension': 'webp', 'kind': 'image', 'mimeType': 'image/webp', 'deferred': False, 'picker': False},
+    {'extension': 'heic', 'kind': 'image', 'mimeType': 'image/heic', 'deferred': False, 'picker': True},
+    {'extension': 'heif', 'kind': 'image', 'mimeType': 'image/heif', 'deferred': False, 'picker': True},
+    {'extension': 'gif', 'kind': 'image', 'mimeType': 'image/gif', 'deferred': False, 'picker': False},
+    {'extension': 'bmp', 'kind': 'image', 'mimeType': 'image/bmp', 'deferred': True, 'picker': False},
+    {'extension': 'svg', 'kind': 'image', 'mimeType': 'image/svg+xml', 'deferred': True, 'picker': False},
+    {'extension': 'avif', 'kind': 'image', 'mimeType': 'image/avif', 'deferred': True, 'picker': False},
+    {'extension': 'mp4', 'kind': 'video', 'mimeType': 'video/mp4', 'deferred': False, 'picker': False},
+    {'extension': 'mov', 'kind': 'video', 'mimeType': 'video/quicktime', 'deferred': False, 'picker': False},
+    {'extension': 'mkv', 'kind': 'video', 'mimeType': 'video/x-matroska', 'deferred': False, 'picker': True},
+    {'extension': 'webm', 'kind': 'video', 'mimeType': 'video/webm', 'deferred': False, 'picker': False},
+    {'extension': 'm4v', 'kind': 'video', 'mimeType': 'video/mp4', 'deferred': True, 'picker': False},
+    {'extension': 'mp3', 'kind': 'audio', 'mimeType': 'audio/mpeg', 'deferred': False, 'picker': False},
+    {'extension': 'wav', 'kind': 'audio', 'mimeType': 'audio/wav', 'deferred': False, 'picker': False},
+    {'extension': 'm4a', 'kind': 'audio', 'mimeType': 'audio/mp4', 'deferred': False, 'picker': False},
+    {'extension': 'flac', 'kind': 'audio', 'mimeType': 'audio/flac', 'deferred': False, 'picker': False},
+    {'extension': 'ogg', 'kind': 'audio', 'mimeType': 'audio/ogg', 'deferred': False, 'picker': False},
+    {'extension': 'aac', 'kind': 'audio', 'mimeType': 'audio/aac', 'deferred': True, 'picker': False},
+    {'extension': 'oga', 'kind': 'audio', 'mimeType': 'audio/ogg', 'deferred': True, 'picker': False},
+)
+UPLOAD_INTENT_KINDS = {
+    'create': ('image', 'video', 'audio', 'text', 'file'),
+    'reference': ('image', 'video', 'audio', 'text'),
+    'timeline': ('image', 'video', 'audio'),
+    'result': ('image', 'video', 'audio'),
+    'subject-main': ('image', 'video'),
+    'subject-auxiliary': ('image',),
+    'subject-voice': ('audio',),
+}
+_UPLOAD_SUFFIXES = {
+    kind: frozenset(f".{row['extension']}" for row in UPLOAD_FORMATS if row['kind'] == kind and not row['deferred'])
+    for kind in ('image', 'video', 'audio', 'text')
+}
+
+
+def upload_format(extension):
+    name = extension.lower().lstrip('.')
+    return next((dict(row) for row in UPLOAD_FORMATS if row['extension'] == name), None)
+
+
+def upload_mime(extension, *, kind=None):
+    name = extension.lower().lstrip('.')
+    for row in UPLOAD_FORMATS:
+        if row['extension'] == name and (kind is None or row['kind'] == kind):
+            return row['mimeType']
+    return None
+
+
+def upload_suffixes(kind):
+    return _UPLOAD_SUFFIXES.get(kind, frozenset())
 
 
 def facts_payload():
@@ -93,6 +151,8 @@ def facts_payload():
         'serviceVoicePattern': SERVICE_VOICE_PATTERN,
         'storedVoicePattern': STORED_VOICE_PATTERN,
         'videoAspectRatios': list(VIDEO_ASPECT_RATIOS),
+        'uploadFormats': [dict(row) for row in UPLOAD_FORMATS],
+        'uploadIntentKinds': {intent: list(kinds) for intent, kinds in UPLOAD_INTENT_KINDS.items()},
     }
 
 

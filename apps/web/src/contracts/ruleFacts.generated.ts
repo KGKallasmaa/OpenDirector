@@ -46,7 +46,226 @@ export const RULE_FACTS = {
     "5:4",
     "4:5",
     "2:1"
-  ]
+  ],
+  "uploadFormats": [
+    {
+      "extension": "txt",
+      "kind": "text",
+      "mimeType": "text/plain",
+      "deferred": false,
+      "picker": true
+    },
+    {
+      "extension": "md",
+      "kind": "text",
+      "mimeType": "text/markdown",
+      "deferred": false,
+      "picker": true
+    },
+    {
+      "extension": "markdown",
+      "kind": "text",
+      "mimeType": "text/markdown",
+      "deferred": false,
+      "picker": true
+    },
+    {
+      "extension": "srt",
+      "kind": "text",
+      "mimeType": "application/x-subrip",
+      "deferred": false,
+      "picker": true
+    },
+    {
+      "extension": "jpg",
+      "kind": "image",
+      "mimeType": "image/jpeg",
+      "deferred": false,
+      "picker": false
+    },
+    {
+      "extension": "jpeg",
+      "kind": "image",
+      "mimeType": "image/jpeg",
+      "deferred": false,
+      "picker": false
+    },
+    {
+      "extension": "png",
+      "kind": "image",
+      "mimeType": "image/png",
+      "deferred": false,
+      "picker": false
+    },
+    {
+      "extension": "webp",
+      "kind": "image",
+      "mimeType": "image/webp",
+      "deferred": false,
+      "picker": false
+    },
+    {
+      "extension": "heic",
+      "kind": "image",
+      "mimeType": "image/heic",
+      "deferred": false,
+      "picker": true
+    },
+    {
+      "extension": "heif",
+      "kind": "image",
+      "mimeType": "image/heif",
+      "deferred": false,
+      "picker": true
+    },
+    {
+      "extension": "gif",
+      "kind": "image",
+      "mimeType": "image/gif",
+      "deferred": false,
+      "picker": false
+    },
+    {
+      "extension": "bmp",
+      "kind": "image",
+      "mimeType": "image/bmp",
+      "deferred": true,
+      "picker": false
+    },
+    {
+      "extension": "svg",
+      "kind": "image",
+      "mimeType": "image/svg+xml",
+      "deferred": true,
+      "picker": false
+    },
+    {
+      "extension": "avif",
+      "kind": "image",
+      "mimeType": "image/avif",
+      "deferred": true,
+      "picker": false
+    },
+    {
+      "extension": "mp4",
+      "kind": "video",
+      "mimeType": "video/mp4",
+      "deferred": false,
+      "picker": false
+    },
+    {
+      "extension": "mov",
+      "kind": "video",
+      "mimeType": "video/quicktime",
+      "deferred": false,
+      "picker": false
+    },
+    {
+      "extension": "mkv",
+      "kind": "video",
+      "mimeType": "video/x-matroska",
+      "deferred": false,
+      "picker": true
+    },
+    {
+      "extension": "webm",
+      "kind": "video",
+      "mimeType": "video/webm",
+      "deferred": false,
+      "picker": false
+    },
+    {
+      "extension": "m4v",
+      "kind": "video",
+      "mimeType": "video/mp4",
+      "deferred": true,
+      "picker": false
+    },
+    {
+      "extension": "mp3",
+      "kind": "audio",
+      "mimeType": "audio/mpeg",
+      "deferred": false,
+      "picker": false
+    },
+    {
+      "extension": "wav",
+      "kind": "audio",
+      "mimeType": "audio/wav",
+      "deferred": false,
+      "picker": false
+    },
+    {
+      "extension": "m4a",
+      "kind": "audio",
+      "mimeType": "audio/mp4",
+      "deferred": false,
+      "picker": false
+    },
+    {
+      "extension": "flac",
+      "kind": "audio",
+      "mimeType": "audio/flac",
+      "deferred": false,
+      "picker": false
+    },
+    {
+      "extension": "ogg",
+      "kind": "audio",
+      "mimeType": "audio/ogg",
+      "deferred": false,
+      "picker": false
+    },
+    {
+      "extension": "aac",
+      "kind": "audio",
+      "mimeType": "audio/aac",
+      "deferred": true,
+      "picker": false
+    },
+    {
+      "extension": "oga",
+      "kind": "audio",
+      "mimeType": "audio/ogg",
+      "deferred": true,
+      "picker": false
+    }
+  ],
+  "uploadIntentKinds": {
+    "create": [
+      "image",
+      "video",
+      "audio",
+      "text",
+      "file"
+    ],
+    "reference": [
+      "image",
+      "video",
+      "audio",
+      "text"
+    ],
+    "timeline": [
+      "image",
+      "video",
+      "audio"
+    ],
+    "result": [
+      "image",
+      "video",
+      "audio"
+    ],
+    "subject-main": [
+      "image",
+      "video"
+    ],
+    "subject-auxiliary": [
+      "image"
+    ],
+    "subject-voice": [
+      "audio"
+    ]
+  }
 } as const;
 
 function unique(values: readonly string[]): string[] {

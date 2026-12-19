@@ -1,6 +1,7 @@
-import { referenceByteLimit } from "../../contracts/ruleFacts.generated.ts";
+import { RULE_FACTS, referenceByteLimit } from "../../contracts/ruleFacts.generated.ts";
 import type { CanvasNode, CanvasResource } from "../providers/model.ts";
 import { tNow } from "../../i18n/messages.ts";
+import { XLSX_MIME } from "./chatDocuments.ts";
 import type { MessageKey } from "../../i18n/types.ts";
 
 export type UploadIntent =
@@ -8,6 +9,7 @@ export type UploadIntent =
   | "replace"
   | "reference"
   | "timeline"
+  | "result"
   | "subject-main"
   | "subject-auxiliary"
   | "subject-voice";
@@ -16,26 +18,57 @@ const labels: Record<string, MessageKey> = {
   video: "errors.upload.kindVideo",
   audio: "errors.upload.kindAudio",
   text: "errors.upload.kindText",
+  file: "errors.upload.kindFile",
 };
+const formats = new Map<string, (typeof RULE_FACTS.uploadFormats)[number]>(
+  RULE_FACTS.uploadFormats.map((format) => [format.extension, format]),
+);
+const CHAT_DOCUMENT_ACCEPT = [
+  ".docx",
+  ".xlsx",
+  ".csv",
+  XLSX_MIME,
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+] as const;
+
+export function uploadFormat(extension: string) {
+  return formats.get(extension.toLowerCase().replace(/^\./, "")) ?? null;
+}
+
+export function uploadAllowedKinds(
+  intent: UploadIntent,
+  targetKind?: CanvasNode["type"],
+): readonly CanvasResource["kind"][] {
+  if (intent === "replace")
+    return targetKind ? [targetKind as CanvasResource["kind"]] : [];
+  return RULE_FACTS.uploadIntentKinds[intent];
+}
+
+function acceptTokens(kind: string) {
+  if (kind === "file") return [];
+  const explicit = RULE_FACTS.uploadFormats
+    .filter((format) => format.kind === kind && format.picker)
+    .map((format) => `.${format.extension}`);
+  return kind === "text" ? explicit : [`${kind}/*`, ...explicit];
+}
+
+export function uploadAccept(
+  intent: UploadIntent,
+  options: { targetKind?: CanvasNode["type"]; chatDocuments?: boolean } = {},
+): string {
+  const kinds = uploadAllowedKinds(intent, options.targetKind);
+  if (kinds.includes("file")) return "";
+  const tokens = kinds.flatMap((kind) => acceptTokens(kind));
+  if (options.chatDocuments) tokens.push(...CHAT_DOCUMENT_ACCEPT);
+  return [...new Set(tokens)].join(",");
+}
+
 export function uploadIssue(
   kind: CanvasResource["kind"],
   intent: UploadIntent,
   targetKind?: CanvasNode["type"],
 ): string | null {
-  const allowed =
-    intent === "replace"
-      ? [targetKind]
-      : intent === "subject-main"
-        ? ["image", "video"]
-        : intent === "subject-auxiliary"
-          ? ["image"]
-          : intent === "subject-voice"
-            ? ["audio"]
-            : intent === "timeline"
-              ? ["image", "video", "audio"]
-              : intent === "reference"
-                ? ["image", "video", "audio", "text"]
-                : ["image", "video", "audio", "text", "file"];
+  const allowed = uploadAllowedKinds(intent, targetKind);
   const labelKey = labels[targetKind ?? ""];
   return allowed.includes(kind)
     ? null
