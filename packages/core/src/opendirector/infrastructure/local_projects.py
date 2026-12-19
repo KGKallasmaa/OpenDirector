@@ -210,9 +210,25 @@ class LocalProjects:
     # separate key lets browsers open or release their own editing session.
     _AGENT_SESSION_PREFIX = "agent:"
 
-    def __init__(self, repository: Path):
+    def __init__(self, repository: Path, projects_root: Path | None = None):
         self.repository = repository.resolve()
-        self.root = self.repository / "projects"
+        self._custom_root = projects_root is not None
+        if projects_root is None:
+            self.root = self.repository / "projects"
+        else:
+            raw = Path(projects_root).expanduser()
+            if not raw.is_absolute():
+                raise ProjectError("项目保存目录必须是绝对路径。", 409)
+            if raw.is_symlink() or (hasattr(raw, "is_junction") and raw.is_junction()):
+                raise ProjectError("项目保存目录不能是符号链接，请选择普通文件夹。", 409)
+            root = raw.resolve()
+            if not root.exists():
+                raise ProjectError("项目保存目录不存在，请重新选择或恢复默认后重启。", 409)
+            if not root.is_dir():
+                raise ProjectError("项目保存目录不是文件夹，请选择有效目录。", 409)
+            if os.name != "nt" and not os.access(root, os.W_OK | os.X_OK):
+                raise ProjectError("项目保存目录不可写，请检查权限或选择其他目录。", 409)
+            self.root = root
         self.state_dir = self.repository / ".opendirector"
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.lock = FileLock(self.state_dir / "catalog.lock", timeout=15)
@@ -357,9 +373,11 @@ class LocalProjects:
 
     def _check_root(self):
         if self.root.is_symlink() or self.root.resolve() != self.root:
-            raise ProjectError("projects 不能是符号链接，请使用仓库内的项目文件夹。", 409)
+            raise ProjectError("项目保存目录不能是符号链接，请选择普通文件夹。", 409)
+        if self._custom_root and not self.root.exists():
+            raise ProjectError("项目保存目录不存在，请重新选择或恢复默认后重启。", 409)
         if self.root.exists() and not self.root.is_dir():
-            raise ProjectError("仓库下的 projects 不是文件夹，请检查后重试。", 409)
+            raise ProjectError("项目保存目录不是文件夹，请检查后重试。", 409)
 
 
     @staticmethod

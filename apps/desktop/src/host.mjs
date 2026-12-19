@@ -26,7 +26,7 @@ export class Host {
   stopping = false;
   shutdownComplete = false;
 
-  constructor({ python, env, directory, log, onExit, port, updates }) {
+  constructor({ python, env, directory, log, onExit, port, updates, projectsRoot }) {
     this.child = spawn(python, ['-I', '-B', '-X', 'utf8', '-m', 'opendirector_api.desktop'], {
       cwd: directory, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
@@ -70,7 +70,8 @@ export class Host {
       });
     });
     this.child.stdin.on('error', () => {}); // Exit is reported by the child close event.
-    const init = { type: 'initialize', version: 1, port, migrationToken: this.#migrationToken };
+    const init = { type: 'initialize', version: 1, port, migrationToken: this.#migrationToken,
+      ...(projectsRoot ? { projectsRoot } : {}) };
     this.child.stdin.write(JSON.stringify(init) + '\n');
   }
 

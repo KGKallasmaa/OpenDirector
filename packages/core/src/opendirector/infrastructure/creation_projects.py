@@ -449,6 +449,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
             self._check_name_conflict(name, scan)
             if command.expectedVersions:
                 raise ProjectError('新工程不能声明已有对象版本。')
+            self.local._check_root()
             self.root.mkdir(exist_ok=True)
             sync_directory(self.root.parent)
             folder = str(command.projectId)

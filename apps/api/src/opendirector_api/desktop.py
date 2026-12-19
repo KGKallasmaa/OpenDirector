@@ -17,6 +17,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 import uvicorn
 
+from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.server_discovery import remove_server_discovery, write_server_discovery
 from opendirector.installation import data_root, legacy_workspace
@@ -34,6 +35,7 @@ class Initialize(BaseModel):
     version: Literal[1]
     port: int | None = Field(default=None, ge=0, le=65535)
     migrationToken: str | None = Field(default=None, pattern=r'^[0-9a-f]{64}$')
+    projectsRoot: str | None = Field(default=None, min_length=1, max_length=4096)
 
 
 class Control(BaseModel):
@@ -125,7 +127,8 @@ def runtime_check() -> dict[str, str]:
     return versions
 
 
-async def serve(preferred_port: int | None = None, migration_token: str | None = None) -> None:
+async def serve(preferred_port: int | None = None, migration_token: str | None = None,
+                projects_root: str | None = None) -> None:
     output = sys.stdout
 
     def emit(event: dict[str, object]) -> None:
@@ -149,9 +152,9 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
     emit({'type': 'starting', 'version': 1})
     with redirect_stdout(sys.stderr):
         versions = await asyncio.to_thread(runtime_check)
-        store = LocalProjects(data_root())
+        store = LocalProjects(data_root(), Path(projects_root) if projects_root is not None else None)
         app = create_app(store, desktop_updates=desktop_updates)
-    migration = DesktopMigration(store.repository, legacy_workspace(), migration_token)
+    migration = DesktopMigration(store.repository, legacy_workspace(), migration_token, projects_root=store.root)
     app.include_router(migration.routes())
     listener = bind_local_listener(preferred_port)
     port = listener.getsockname()[1]
@@ -225,11 +228,11 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
 def main() -> None:
     try:
         message = Initialize.model_validate_json(sys.stdin.readline(65537))
-        asyncio.run(serve(message.port, message.migrationToken))
+        asyncio.run(serve(message.port, message.migrationToken, message.projectsRoot))
     except ValueError:
         print(json.dumps({'type': 'fatal', 'version': 1, 'message': 'Invalid desktop control message.'}), flush=True)
         raise SystemExit(1) from None
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, RuntimeError, ProjectError, subprocess.SubprocessError) as error:
         logging.getLogger(__name__).exception('Desktop Host failed')
         print(json.dumps({'type': 'fatal', 'version': 1, 'message': str(error)}), flush=True)
         raise SystemExit(1) from error

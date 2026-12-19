@@ -24,6 +24,7 @@ export const messages = {
     commandOperationFailed: 'Check that the Desktop launcher exists and that you can write to the command folder.',
     commandRecovery: 'Could not restore the previous command. The original entry is saved in {directory}.',
     failed: 'Operation failed', close: 'Close', save: 'Save file',
+    projectDirectoryTitle: 'Choose project save directory', projectDirectoryButton: 'Choose folder',
   },
   'zh-CN': {
     app: 'OpenDirector', startup: 'OpenDirector 无法启动', retry: '重试', quit: '退出', cancel: '取消',
@@ -50,6 +51,7 @@ export const messages = {
     commandOperationFailed: '请检查桌面端启动器是否存在，以及命令目录是否可写。',
     commandRecovery: '无法恢复先前的命令入口，原入口保存在 {directory}。',
     failed: '操作失败', close: '关闭', save: '保存文件',
+    projectDirectoryTitle: '选择项目工程保存目录', projectDirectoryButton: '选择文件夹',
   },
 };
 export const localeFor = value => value?.startsWith('zh') ? 'zh-CN' : 'en-US';

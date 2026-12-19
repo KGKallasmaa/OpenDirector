@@ -13,6 +13,10 @@ import { messages, localeFor } from './locale.mjs';
 import { commandPath } from './command.mjs';
 import { showCommandGuide } from './command-guide.mjs';
 import { permissionGranted } from './permissions.mjs';
+import {
+  chooseProjectsDirectory, defaultProjectsRoot, projectsDirectorySnapshot,
+  readProjectsDirectoryPreference, restoreDefaultProjectsDirectory,
+} from './projects-directory.mjs';
 
 app.setName('OpenDirector');
 const desktopChrome = ['darwin', 'win32'].includes(process.platform);
@@ -49,6 +53,14 @@ catch (error) { if (error.code !== 'ENOENT') log.write(`Locale read failed: ${er
 try { migrationDeferred = readFileSync(deferredMigration, 'utf8') === 'true'; }
 catch (error) { if (error.code !== 'ENOENT') log.write('Legacy migration preference could not be read\n'); }
 
+const defaultProjectsRootPath = defaultProjectsRoot({ env: process.env });
+let projectsDirectory = null;
+let projectsDirectoryError = null;
+let activeProjectsRoot = null;
+try { projectsDirectory = readProjectsDirectoryPreference(userData, log); }
+catch (error) { projectsDirectoryError = error; }
+if (projectsDirectory === defaultProjectsRootPath) projectsDirectory = null;
+
 const updates = createUpdates({
   directory: userData, packaged: app.isPackaged, current: app.getVersion(),
   log: message => log.write(`Updates: ${message}\n`),
@@ -78,6 +90,33 @@ function showMainWindow() {
 function destroyMainWindow() {
   liveWindow()?.destroy();
 }
+
+function projectsDirectoryState() {
+  const active = activeProjectsRoot ?? projectsDirectory ?? defaultProjectsRootPath;
+  return projectsDirectorySnapshot({ active, saved: projectsDirectory, defaultRoot: defaultProjectsRootPath });
+}
+
+ipcMain.handle('desktop:projects-directory', event => trusted(event) ? projectsDirectoryState() : null);
+ipcMain.handle('desktop:projects-directory-choose', async event => {
+  if (!trusted(event)) return null;
+  const result = await chooseProjectsDirectory({
+    dialog, window: liveWindow(), userData, defaultRoot: defaultProjectsRootPath,
+    active: activeProjectsRoot ?? projectsDirectory ?? defaultProjectsRootPath,
+    saved: projectsDirectory, text: text(), log,
+  });
+  projectsDirectory = result.saved;
+  return { status: result.status, snapshot: result.snapshot };
+});
+ipcMain.handle('desktop:projects-directory-restore', event => {
+  if (!trusted(event)) return null;
+  const result = restoreDefaultProjectsDirectory({
+    userData, defaultRoot: defaultProjectsRootPath,
+    active: activeProjectsRoot ?? projectsDirectory ?? defaultProjectsRootPath,
+    saved: projectsDirectory, log,
+  });
+  projectsDirectory = result.saved;
+  return { status: result.status, snapshot: result.snapshot };
+});
 
 function trusted(event) {
   const current = liveWindow();
@@ -204,6 +243,7 @@ async function manageCommand() {
 }
 
 async function start() {
+  if (projectsDirectoryError) throw projectsDirectoryError;
   void updates.start();
   powerMonitor.on('resume', updates.resume);
   app.once('will-quit', updates.stop);
@@ -213,8 +253,10 @@ async function start() {
   if (manifest.version !== 1 || manifest.platform !== process.platform || manifest.arch !== process.arch) throw new Error('Runtime platform does not match this application');
   const hostEnv = await resolveHostEnv({ runtimeBin: join(runtime, 'bin'), log });
   hostEnv.OPENDIRECTOR_LOCAL_MODELS_ROOT ||= join(userData, 'local-inference');
+  activeProjectsRoot = projectsDirectory ?? defaultProjectsRootPath;
   host = new Host({ python: join(runtime, manifest.python), log,
     env: { ...hostEnv, OPENDIRECTOR_DESKTOP_EXECUTABLE: process.execPath }, updates,
+    projectsRoot: projectsDirectory ?? undefined,
     onExit: () => { if (!quitting) void fatal(new Error(text().interrupted)); },
   });
   ({ workspace } = await host.ready);

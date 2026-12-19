@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CanvasIcon } from "./CanvasIcon";
 import { UpdatePanel } from "./DesktopUpdates";
 import { ModelSettings } from "../providers/ModelSettings";
@@ -8,12 +8,132 @@ import type { SettingsModelKind } from "../providers/ModelServiceForm";
 import type { Theme, ThemeControls } from "./theme";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { Locale } from "../../i18n/types";
+import type {
+  DesktopProjectsDirectory,
+  ProjectsDirectoryResult,
+  ProjectsDirectorySnapshot,
+} from "../../desktop";
 
 const categories = [
   { id: "models", labelKey: "settings.models", icon: "model" },
   { id: "general", labelKey: "settings.general", icon: "settings" },
   { id: "about", labelKey: "updates.about", icon: "help" },
 ] as const;
+
+function ProjectsDirectorySettings({
+  bridge,
+}: {
+  bridge: DesktopProjectsDirectory;
+}) {
+  const { t } = useI18n();
+  const [snapshot, setSnapshot] = useState<ProjectsDirectorySnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const alive = useRef(true);
+
+  const load = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const value = await bridge.snapshot();
+      if (!alive.current) return;
+      if (value) setSnapshot(value);
+      else setError(t("settings.projectDirectoryLoadFailed"));
+    } catch {
+      if (alive.current) setError(t("settings.projectDirectoryLoadFailed"));
+    } finally {
+      if (alive.current) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    alive.current = true;
+    void load();
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  const act = async (request: () => Promise<ProjectsDirectoryResult | null>) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await request();
+      if (!alive.current) return;
+      if (!result) {
+        setError(t("settings.projectDirectorySaveFailed"));
+        return;
+      }
+      setSnapshot(result.snapshot);
+      if (result.status === "invalid") setError(t("settings.projectDirectoryInvalid"));
+      else if (result.status === "failed") setError(t("settings.projectDirectorySaveFailed"));
+    } catch {
+      if (alive.current) setError(t("settings.projectDirectorySaveFailed"));
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="cw-settings-field cw-settings-projects-directory">
+        <div className="cw-settings-projects-info">
+          <label>{t("settings.projectDirectory")}</label>
+          {snapshot ? (
+            <>
+              <p className="cw-settings-projects-path" dir="ltr">
+                <span>{snapshot.pending}</span>
+              </p>
+              {snapshot.configured && (
+                <p>{t("settings.projectDirectoryDefault", { path: snapshot.defaultPath })}</p>
+              )}
+              <p role="status">
+                {snapshot.restartRequired
+                  ? t("settings.projectDirectoryRestart", { path: snapshot.current })
+                  : t("settings.projectDirectoryActive", { path: snapshot.current })}
+              </p>
+              <p>{t("settings.projectDirectoryHint")}</p>
+            </>
+          ) : (
+            <p role="status">
+              {loading ? t("settings.projectDirectoryLoading") : t("settings.projectDirectoryLoadFailed")}
+            </p>
+          )}
+        </div>
+        <div className="cw-settings-projects-actions">
+          <button
+            type="button"
+            className="cw-settings-button"
+            disabled={busy || loading || !snapshot}
+            onClick={() => void act(() => bridge.choose())}
+          >
+            {t("settings.projectDirectoryChange")}
+          </button>
+          <button
+            type="button"
+            className="cw-settings-button cw-settings-button-quiet"
+            disabled={busy || loading || !snapshot?.configured}
+            onClick={() => void act(() => bridge.restoreDefault())}
+          >
+            {t("settings.projectDirectoryReset")}
+          </button>
+        </div>
+      </div>
+      {error && (
+        <div className="cw-settings-notice" role="alert">
+          <span>{error}</span>
+          {!snapshot && (
+            <button type="button" disabled={busy || loading} onClick={() => void load()}>
+              {t("settings.reload")}
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
 
 function GeneralSettings({
   catalog,
@@ -32,6 +152,7 @@ function GeneralSettings({
   const videoLimit = catalog.settings?.generatedVideoMaxMiB;
   const canEditVideoLimit = videoLimit !== undefined;
   const videoLimitControl = useRef<HTMLSelectElement>(null);
+  const projectsDirectory = window.opendirectorDesktop?.projectsDirectory;
   useLayoutEffect(() => {
     if (focusVideoLimit && canEditVideoLimit) videoLimitControl.current?.focus();
   }, [focusVideoLimit, canEditVideoLimit]);
@@ -84,6 +205,7 @@ function GeneralSettings({
           <option value="dark">{t("common.dark")}</option>
         </select>
       </div>
+      {projectsDirectory && <ProjectsDirectorySettings bridge={projectsDirectory} />}
       <div className="cw-settings-field cw-settings-watermark">
         <div>
           <label id="settings-watermark-label" htmlFor="settings-watermark">

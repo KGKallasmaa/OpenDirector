@@ -4,6 +4,21 @@ export const settings = {
   "settings.close": "Close settings",
   "settings.general": "General",
   "settings.models": "Model connections",
+  "settings.projectDirectory": "Project save directory",
+  "settings.projectDirectoryHint":
+    "Changes take effect after restarting OpenDirector. Existing projects are not moved or deleted, and model keys, settings, and run state stay in the original data directory.",
+  "settings.projectDirectoryChange": "Change directory…",
+  "settings.projectDirectoryReset": "Restore default",
+  "settings.projectDirectoryLoading": "Reading project save directory…",
+  "settings.projectDirectoryLoadFailed": "Could not read the project save directory.",
+  "settings.projectDirectoryInvalid":
+    "The selected folder cannot be used for projects. Choose a regular, writable folder that is not a symbolic link.",
+  "settings.projectDirectorySaveFailed":
+    "The project save directory could not be saved. The previous setting is unchanged.",
+  "settings.projectDirectoryDefault": "Default: {path}",
+  "settings.projectDirectoryActive": "In use: {path}",
+  "settings.projectDirectoryRestart":
+    "Takes effect after restarting OpenDirector. Currently in use: {path}",
   "settings.watermark": "Remove watermark",
   "settings.watermarkHint":
     "Hide visible watermarks in model-generated content. This applies to future generations only; existing assets keep their current appearance.",

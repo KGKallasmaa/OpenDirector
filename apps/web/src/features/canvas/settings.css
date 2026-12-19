@@ -222,6 +222,28 @@
   outline: 2px solid var(--cw-control-accent);
   outline-offset: 2px;
 }
+.cw-settings-projects-info {
+  min-width: 0;
+}
+.cw-settings-projects-path {
+  margin-top: 6px !important;
+  color: var(--settings-text) !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+.cw-settings-projects-actions {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+@media (max-width: 640px) {
+  .cw-settings-projects-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
 .cw-settings-switch-control {
   flex-shrink: 0;
   display: grid;

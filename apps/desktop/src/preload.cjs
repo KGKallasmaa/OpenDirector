@@ -16,6 +16,11 @@ contextBridge.exposeInMainWorld('opendirectorDesktop', {
     subscribe: callback => listen('updates:changed', callback),
     onMenu: callback => listen('updates:menu', callback),
   },
+  projectsDirectory: {
+    snapshot: () => ipcRenderer.invoke('desktop:projects-directory'),
+    choose: () => ipcRenderer.invoke('desktop:projects-directory-choose'),
+    restoreDefault: () => ipcRenderer.invoke('desktop:projects-directory-restore'),
+  },
   registerSession: id => ipcRenderer.send('desktop:session', id),
   setLocale: locale => ipcRenderer.send('desktop:locale', locale),
   ...(['darwin', 'win32'].includes(process.platform) ? { showMore: () => ipcRenderer.send('desktop:more') } : {}),

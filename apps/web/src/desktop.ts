@@ -5,8 +5,28 @@ export interface DesktopBridge {
   setLocale(locale: "zh-CN" | "en-US"): void;
   showMore?(): void;
   updates?: DesktopUpdates;
+  projectsDirectory?: DesktopProjectsDirectory;
   setExporting(active: boolean): void;
   onMigrationDone?(callback: () => void): () => void;
+}
+
+export interface ProjectsDirectorySnapshot {
+  current: string;
+  pending: string;
+  configured: boolean;
+  defaultPath: string;
+  restartRequired: boolean;
+}
+
+export interface ProjectsDirectoryResult {
+  status: "saved" | "cancelled" | "invalid" | "failed";
+  snapshot: ProjectsDirectorySnapshot;
+}
+
+export interface DesktopProjectsDirectory {
+  snapshot(): Promise<ProjectsDirectorySnapshot | null>;
+  choose(): Promise<ProjectsDirectoryResult | null>;
+  restoreDefault(): Promise<ProjectsDirectoryResult | null>;
 }
 
 export interface UpdateSnapshot {

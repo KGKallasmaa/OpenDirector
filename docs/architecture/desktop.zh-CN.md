@@ -27,7 +27,7 @@ flowchart LR
 
 Host 与独立 API 共用工程存储、命令校验和编辑会话规则。桌面壳管理窗口，并通过原生对话框选择文件和保存下载。
 
-安装包提供 Web UI、Python 运行时和内置工具。Host 和终端命令共用 Python 数据目录解析器，默认使用 `~/.opendirector/`，也支持 `OPENDIRECTOR_ROOT`。隔离测试未指定显式根目录时使用 `OPENDIRECTOR_DESKTOP_DATA/workspace`。桌面日志和语言偏好留在 Electron 用户数据目录。共享迁移服务只读盘点旧版桌面工作区，用户确认后才复制工程。参见[安装与升级指南](../guides/installation.zh-CN.md#从旧版桌面应用升级)。
+安装包提供 Web UI、Python 运行时和内置工具。Host 和终端命令共用 Python 数据目录解析器，默认使用 `~/.opendirector/`，也支持 `OPENDIRECTOR_ROOT`。隔离测试未指定显式根目录时使用 `OPENDIRECTOR_DESKTOP_DATA/workspace`。桌面日志、语言偏好和可选的项目目录覆盖配置留在 Electron 用户数据目录。项目目录默认为 `<data_root>/projects`；自定义目录在下一次启动时生效，模型密钥、设置、catalog 状态和服务发现文件仍位于 `<data_root>/.opendirector/`。切换项目目录不会移动或删除已有工程。共享迁移服务只读盘点旧版桌面工作区，用户确认后才将工程复制到当前生效的项目目录。参见[安装与升级指南](../guides/installation.zh-CN.md#从旧版桌面应用升级)。
 
 ## 关窗后 Host 继续运行
 

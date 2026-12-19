@@ -21,8 +21,8 @@ class StartMigration(BaseModel):
 
 
 class DesktopMigration:
-    def __init__(self, target: Path, source: Path | None, token: str | None):
-        self.service = LegacyMigration(target, source)
+    def __init__(self, target: Path, source: Path | None, token: str | None, projects_root: Path | None = None):
+        self.service = LegacyMigration(target, source, projects_root=projects_root)
         self.token = token
         self.stop = Event()
         self.task: asyncio.Task | None = None

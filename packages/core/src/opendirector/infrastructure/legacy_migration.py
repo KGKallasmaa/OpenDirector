@@ -203,10 +203,10 @@ def migration_reason(error):
 
 
 class LegacyMigration:
-    def __init__(self, target: Path, source: Path | None):
+    def __init__(self, target: Path, source: Path | None, projects_root: Path | None = None):
         self.target = target
         self.source = source
-        self.root = target / 'projects'
+        self.root = Path(projects_root) if projects_root is not None else target / 'projects'
         self.state = target / '.opendirector' / 'legacy-migration'
         self.staging = self.root / '.opendirector-legacy-staging'
 
@@ -364,7 +364,9 @@ class LegacyMigration:
         if not pending:
             phase = 'paused' if stop.is_set() and self._settings_pending() else 'finished'
             return dict(phase=phase, results=[], total=0, current=None, settingsReason=settings_reason)
-        local = LocalProjects(self.target)
+        local = (LocalProjects(self.target)
+                 if self.root == self.target / 'projects'
+                 else LocalProjects(self.target, projects_root=self.root))
         projects = CreationProjects(local)
         results = []
         state = self.state / 'run.json'

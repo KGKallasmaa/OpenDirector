@@ -324,7 +324,7 @@ Keep the page and editor open while rendering. Closing the editor or canceling s
 
 - Use a node's download control to save its asset.
 - Use **Export canvas** at the top right to save a JSON copy of the canvas.
-- Local projects are stored in the `projects/` folder inside the repository directory. To preserve complete projects, stop the application and back up that folder.
+- Local projects are stored in the `projects/` folder inside the repository directory. In Desktop, you can choose another folder in **Settings → General**; it takes effect after restarting OpenDirector. Existing projects are not moved or deleted. To preserve complete projects, stop the application and back up the active folder.
 - Model settings are stored in `.opendirector/models.json` and may contain API keys. Keep backups secure and exclude these credentials when sharing projects or logs.
 
 Saving projects locally does not imply offline inference. Generation prompts and selected reference assets are sent to the configured model service. Usage costs and data handling depend on that service; choose one appropriate for your assets.

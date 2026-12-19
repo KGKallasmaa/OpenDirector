@@ -43,6 +43,8 @@ The guide shows the Desktop command location, the executable found on PATH, and 
 
 Desktop, the terminal command installed from Desktop, and pip installations share `~/.opendirector/` by default. Projects are in `~/.opendirector/projects/`.
 
+In Desktop, choose another project folder in **Settings → General**. The change takes effect after restarting OpenDirector. Existing projects stay in their current folder and are not moved or deleted. Model keys, settings, and run state remain in `~/.opendirector/`. **Restore default** returns new projects to `~/.opendirector/projects/`.
+
 If Desktop finds projects in its previous data folder, choose **Migrate now** to copy and verify them. **Later** leaves the projects in the legacy folder. Reopen the wizard from **Migrate legacy projects** in the app menu on macOS and Linux, or from the workbench's **More** menu on macOS and Windows. A paused or interrupted run can continue from the remaining projects. If only settings remain, choose **Migrate settings** after reopening the wizard. Completed projects keep their existing copies and edits. If two different versions of the same project ID are found, the destination version stays available and the original remains in the legacy folder.
 
 The wizard shows the source, destination, total file size, and free space. Migration retains the original folders. An existing unified model or preference takes precedence if both workspaces have it. The first confirmed run brings across missing model settings and credentials. Files used by Electron itself, including its logs and language preference, stay in the Electron user data folder.

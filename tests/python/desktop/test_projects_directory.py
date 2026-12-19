@@ -1,0 +1,225 @@
+"""Desktop project-root override stays separate from model/state storage."""
+
+from pathlib import Path
+from threading import Event
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+import pytest
+
+from opendirector.domain.creation.commands import parse_command
+from opendirector.domain.projects import ProjectError
+from opendirector.infrastructure.app_settings import AppSettings
+from opendirector.infrastructure.creation_projects import CreationProjects
+from opendirector.infrastructure.legacy_migration import LegacyMigration
+from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector.infrastructure.model_configs import ModelConfigs
+from opendirector_api.desktop import Initialize
+from opendirector_api.main import create_app
+
+
+pytestmark = pytest.mark.cpu
+
+
+def create_project(projects, name):
+    project_id = uuid4()
+    receipt = projects.execute(parse_command(dict(
+        type='project.create', projectId=project_id, commandId=uuid4(), payload={'name': name})))
+    assert receipt.status == 'applied'
+    return project_id
+
+
+def test_custom_projects_root_keeps_state_and_old_projects_in_place(tmp_path):
+    data = tmp_path / 'data'
+    custom = tmp_path / 'custom'
+    custom.mkdir()
+    base = LocalProjects(data)
+    old = CreationProjects(base)
+    old_id = create_project(old, 'Default project')
+    model = ModelConfigs(data).save('image', 'https://example.test/v1', 'fixture-model', 'fixture-key')
+    AppSettings(data).update({'removeWatermark': True})
+
+    local = LocalProjects(data, projects_root=custom)
+    assert local.repository == data.resolve()
+    assert local.state_dir == data.resolve() / '.opendirector'
+    assert local.root == custom.resolve()
+    current = CreationProjects(local)
+    new_id = create_project(current, 'Custom project')
+
+    assert [item['name'] for item in current.list_projects()['projects']] == ['Custom project']
+    assert [item['name'] for item in old.list_projects()['projects']] == ['Default project']
+    assert (base.root / str(old_id)).is_dir()
+    assert not (local.root / str(old_id)).exists()
+    assert (local.root / str(new_id)).is_dir()
+    assert not (base.root / str(new_id)).exists()
+    assert not (local.root / '.opendirector').exists()
+    assert ModelConfigs(local.repository).resolve(model['id'], 'image')['apiKey'] == 'fixture-key'
+    assert AppSettings(local.repository).get()['removeWatermark'] is True
+    assert (data / '.opendirector/models.json').is_file()
+    assert (data / '.opendirector/settings.json').is_file()
+
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4()),
+               'Content-Type': 'application/json'}
+    with TestClient(create_app(local)) as client:
+        listed = client.get('/api/creation/projects', headers={'X-OpenDirector-Request': '1'}).json()
+        assert [item['name'] for item in listed['projects']] == ['Custom project']
+        api_id = uuid4()
+        response = client.post(
+            f'/api/creation/projects/{api_id}/commands', headers=headers,
+            json={'commandId': str(uuid4()), 'projectId': str(api_id), 'type': 'project.create',
+                  'expectedVersions': [], 'payload': {'name': 'API custom project'}})
+        assert response.status_code == 200, response.text
+        assert (local.root / str(api_id) / 'project.json').is_file()
+        assert not (base.root / str(api_id)).exists()
+
+
+def test_invalid_custom_projects_root_fails_without_falling_back(tmp_path):
+    data = tmp_path / 'data'
+    missing = tmp_path / 'missing'
+    with pytest.raises(ProjectError, match='不存在'):
+        LocalProjects(data, projects_root=missing)
+    assert not data.exists()
+    occupied = tmp_path / 'occupied'
+    occupied.write_text('file', encoding='utf-8')
+    with pytest.raises(ProjectError, match='不是文件夹'):
+        LocalProjects(data, projects_root=occupied)
+    if os.name != 'nt':
+        real = tmp_path / 'real'
+        real.mkdir()
+        link = tmp_path / 'link'
+        link.symlink_to(real, target_is_directory=True)
+        with pytest.raises(ProjectError, match='符号链接'):
+            LocalProjects(data, projects_root=link)
+    inherited = LocalProjects(data)
+    assert inherited.root == data.resolve() / 'projects'
+
+
+def test_legacy_migration_uses_custom_projects_root_and_keeps_state_at_data_root(tmp_path):
+    source = tmp_path / 'source'
+    target = tmp_path / 'target'
+    custom = (tmp_path / 'custom').resolve()
+    custom.mkdir()
+    old = CreationProjects(LocalProjects(source))
+    project_id = create_project(old, 'Legacy project')
+    model = ModelConfigs(source).save('image', 'https://example.test/v1', 'legacy-model', 'legacy-key')
+
+    migration = LegacyMigration(target, source, projects_root=custom)
+    preview = migration.detect()
+    assert preview['target'] == str(custom)
+    result = migration.run(stop=Event(), report=lambda _: None)
+    assert result['results'][0]['status'] == 'copied', result
+    assert (custom / str(project_id) / 'project.json').is_file()
+    assert not (target / 'projects').exists()
+    migrated = CreationProjects(LocalProjects(target, projects_root=custom))
+    assert migrated.snapshot(project_id) == old.snapshot(project_id)
+    assert ModelConfigs(target).resolve(model['id'], 'image')['apiKey'] == 'legacy-key'
+    assert (target / '.opendirector/models.json').is_file()
+
+
+def test_desktop_initialize_validates_projects_root():
+    assert Initialize.model_validate({'type': 'initialize', 'version': 1,
+                                      'projectsRoot': '/tmp/Projects'}).projectsRoot == '/tmp/Projects'
+    for value in [
+        dict(type='initialize', version=1, projectsRoot=''),
+        dict(type='initialize', version=1, projectsRoot='x' * 4097),
+    ]:
+        with pytest.raises(ValueError):
+            Initialize.model_validate(value)
+
+
+def _host_runner(dist):
+    return (
+        'import opendirector_api.desktop as desktop, opendirector_api.main as api_main, opendirector.installation as inst, pathlib\n'
+        f'dist = pathlib.Path({str(dist)!r})\n'
+        'inst.web_root = lambda: dist\n'
+        'api_main.web_root = lambda: dist\n'
+        'desktop.runtime_check = lambda: {"python": "3.12"}\n'
+        'desktop.main()\n'
+    )
+
+
+def _host_env(workspace):
+    root = Path(__file__).resolve().parents[3]
+    return {
+        **os.environ,
+        'OPENDIRECTOR_ROOT': str(workspace),
+        'PYTHONPATH': os.pathsep.join([str(root / 'apps/api/src'), str(root / 'packages/core/src')]),
+    }
+
+
+def test_desktop_host_serves_custom_projects_root_from_initialize(tmp_path):
+    dist = tmp_path / 'dist'
+    dist.mkdir()
+    (dist / 'index.html').write_text('<!doctype html><title>OpenDirector</title>', encoding='utf-8')
+    workspace = (tmp_path / 'workspace').resolve()
+    custom = (tmp_path / 'custom').resolve()
+    custom.mkdir()
+    process = subprocess.Popen(
+        [sys.executable, '-c', _host_runner(dist)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, env=_host_env(workspace),
+    )
+    try:
+        assert process.stdin is not None and process.stdout is not None
+        process.stdin.write(json.dumps({'type': 'initialize', 'version': 1, 'port': 0,
+                                        'projectsRoot': str(custom)}) + '\n')
+        process.stdin.flush()
+        assert json.loads(process.stdout.readline()) == {'type': 'starting', 'version': 1}
+        ready = json.loads(process.stdout.readline())
+        assert ready['type'] == 'ready'
+        assert ready['workspace'] == str(workspace)
+        url = ready['url']
+        headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4()),
+                   'Content-Type': 'application/json'}
+        project_id = uuid4()
+        request = urllib.request.Request(
+            url + f'/api/creation/projects/{project_id}/commands',
+            data=json.dumps({'commandId': str(uuid4()), 'projectId': str(project_id),
+                             'type': 'project.create', 'expectedVersions': [],
+                             'payload': {'name': 'Custom host project'}}).encode(),
+            headers=headers, method='POST')
+        with urllib.request.urlopen(request, timeout=10) as response:
+            assert response.status == 200
+        assert (custom / str(project_id) / 'project.json').is_file()
+        assert not (workspace / 'projects').exists()
+        setting_request = urllib.request.Request(
+            url + '/api/settings', data=json.dumps({'removeWatermark': True}).encode(),
+            headers=headers, method='PATCH')
+        with urllib.request.urlopen(setting_request, timeout=10) as response:
+            assert response.status == 200
+        assert (workspace / '.opendirector/settings.json').is_file()
+        assert not (custom / '.opendirector').exists()
+        process.stdin.write(json.dumps({'type': 'shutdown', 'requestId': 1}) + '\n')
+        process.stdin.flush()
+        assert json.loads(process.stdout.readline()) == {'type': 'shutdown-complete'}
+        assert process.wait(timeout=15) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def test_desktop_host_rejects_missing_custom_projects_root_without_fallback(tmp_path):
+    dist = tmp_path / 'dist'
+    dist.mkdir()
+    (dist / 'index.html').write_text('<!doctype html><title>OpenDirector</title>', encoding='utf-8')
+    workspace = tmp_path / 'workspace'
+    missing = tmp_path / 'missing'
+    process = subprocess.run(
+        [sys.executable, '-c', _host_runner(dist)],
+        input=json.dumps({'type': 'initialize', 'version': 1, 'port': 0,
+                          'projectsRoot': str(missing)}) + '\n',
+        capture_output=True, text=True, timeout=30, env=_host_env(workspace),
+    )
+    assert process.returncode == 1
+    messages = [json.loads(line) for line in process.stdout.splitlines()]
+    assert messages[0] == {'type': 'starting', 'version': 1}
+    assert messages[-1]['type'] == 'fatal'
+    assert '项目保存目录' in messages[-1]['message']
+    assert not (workspace / 'projects').exists()
+    assert not workspace.exists()

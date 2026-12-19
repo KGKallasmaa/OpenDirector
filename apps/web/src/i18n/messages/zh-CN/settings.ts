@@ -5,6 +5,18 @@ export const settings = {
   "settings.close": "关闭设置",
   "settings.general": "通用",
   "settings.models": "模型接入",
+  "settings.projectDirectory": "项目工程保存目录",
+  "settings.projectDirectoryHint":
+    "更改将在重启 OpenDirector 后生效。已有工程不会移动或删除，模型密钥、设置和运行状态仍保存在原数据目录。",
+  "settings.projectDirectoryChange": "更改目录…",
+  "settings.projectDirectoryReset": "恢复默认",
+  "settings.projectDirectoryLoading": "正在读取项目工程保存目录…",
+  "settings.projectDirectoryLoadFailed": "无法读取项目工程保存目录。",
+  "settings.projectDirectoryInvalid": "所选目录无法用于保存项目，请选择可写且不是符号链接的普通文件夹。",
+  "settings.projectDirectorySaveFailed": "项目工程保存目录保存失败，原设置保持不变。",
+  "settings.projectDirectoryDefault": "默认目录：{path}",
+  "settings.projectDirectoryActive": "当前生效：{path}",
+  "settings.projectDirectoryRestart": "将在重启 OpenDirector 后生效。当前生效：{path}",
   "settings.watermark": "去除水印",
   "settings.watermarkHint":
     "关闭服务商模型 AI 生成内容中的可见水印。仅对未来生成内容生效，已生成的素材保留原状。",
