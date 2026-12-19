@@ -697,6 +697,7 @@ export const errors = {
   "errors.refEvidence.historyMaterial": "源节点历史素材",
   "errors.refEvidence.nextUses": "下次生成使用：",
   "errors.refEvidence.separator": "：",
+  "errors.refs.connected": "已连接",
   "errors.refs.canvasMaterial": "画布素材",
   "errors.refs.projectMaterial": "项目素材",
   "errors.refs.tooLarge": "文件超过参考大小限制",

@@ -919,6 +919,7 @@ export const errors = {
   "errors.refEvidence.historyMaterial": "Source node's historical media",
   "errors.refEvidence.nextUses": "Used by next generation: ",
   "errors.refEvidence.separator": ": ",
+  "errors.refs.connected": "Connected",
   "errors.refs.canvasMaterial": "Canvas media",
   "errors.refs.projectMaterial": "Project media",
   "errors.refs.tooLarge": "The file exceeds the reference size limit",

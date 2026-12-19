@@ -166,6 +166,8 @@ The canvas saves automatically. Before closing it or switching projects, check t
 
 ## Generate content and add references
 
+Type `@` in a generation prompt to see connected canvas sources first. The **Connected** label applies to the current node.
+
 1. Create a text, image, video, or audio node, then click it to open the generation panel.
 2. Choose a model, enter a prompt, and set the available parameters.
 3. Connect a source node that has content to the target node, or type `@` in the input field to select reference assets.
