@@ -1426,3 +1426,28 @@ def test_codex_media_launchers_inherit_work_directory_access_and_expire(tmp_path
     with turn_launchers(tmp_path, native.codex_environment()) as next_directory:
         assert next_directory != directory
         assert not (next_directory / 'ffmpeg.failed').exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows media launcher')
+def test_concurrent_media_launchers_share_one_failed_start(tmp_path):
+    from opendirector.agent.windows_media import turn_launchers
+
+    calls = tmp_path / 'starts'
+    python_cli(tmp_path / 'ffmpeg', """
+import ctypes, os, time
+with open(os.environ['MEDIA_CALLS'], 'a') as calls:
+    calls.write('started\\n')
+time.sleep(0.6)
+ctypes.windll.kernel32.ExitProcess(0xc0000142)
+""")
+    env = dict(os.environ, MEDIA_CALLS=str(calls), PATH=str(tmp_path) + os.pathsep + os.environ['PATH'])
+    with turn_launchers(tmp_path, env) as directory:
+        def invoke():
+            return subprocess.run([directory / 'ffmpeg.exe', '-version'], env=env, capture_output=True, timeout=20)
+
+        with ThreadPoolExecutor(2) as pool:
+            results = [pool.submit(invoke) for _ in range(2)]
+        for result in results:
+            assert result.result().returncode == 126
+            assert b'0xc0000142' in result.result().stderr
+        assert calls.read_text().splitlines() == ['started']

@@ -41,6 +41,8 @@ def run_tool(executable, args, marker, launch=subprocess.call):
     if not marker.exists():
         try:
             status = launch([executable, *args])
+        except subprocess.TimeoutExpired:
+            reason = 'startup timeout'
         except OSError as error:
             if getattr(error, 'winerror', None) not in {2, 3, 5, 126, 193, 1114}:
                 raise
@@ -63,12 +65,26 @@ def run_tool(executable, args, marker, launch=subprocess.call):
 
 def main():
     import ctypes
+    from filelock import FileLock
 
     kernel = ctypes.windll.kernel32
     kernel.SetErrorMode(kernel.GetErrorMode() | 0x8001)
     launcher = Path(sys.argv[0])
     executable = os.environ['OPENDIRECTOR_' + launcher.stem.upper() + '_EXE']
-    return run_tool(executable, sys.argv[1:], launcher.with_suffix('.failed'))
+    marker = launcher.with_suffix('.failed')
+    ready = launcher.with_suffix('.ready')
+
+    def probe(command):
+        return subprocess.call(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=10)
+
+    with FileLock(launcher.with_suffix('.lock')):
+        if not ready.exists():
+            status = run_tool(executable, ['-version'], marker, probe)
+            if status == 126:
+                return 126
+            ready.touch()
+    return run_tool(executable, sys.argv[1:], marker)
 
 
 if __name__ == '__main__':
