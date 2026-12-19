@@ -114,7 +114,8 @@ python -m opendirector.local_h3.cli install --accept-license --capabilities t2v,
 `/view`、取消以及按 `externalTaskId` 恢复都使用保存的地址和鉴权配置
 （`authMode: bearer` 发送 `Authorization: Bearer`，`authMode: none` 不发送凭据）。
 代理选择、请求日志脱敏和结果下载沿用统一的模型 HTTP 规则：同源结果下载保留已保存的
-凭据，跨源地址不会收到凭据。模型选择器把这些条目显示为 ComfyUI 服务而不是本地模型，
+凭据；跨源结果地址必须只解析到公网地址，不跟随重定向，也不会收到凭据。模型选择器把这些
+条目显示为 ComfyUI 服务而不是本地模型，
 本机运行时未启动时也不会禁用远程连接。
 
 由 LocalH3Manager/MossManager 保存的回环连接仍是托管连接：继续执行本机端口探活、

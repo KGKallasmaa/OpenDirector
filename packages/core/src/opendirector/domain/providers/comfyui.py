@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ipaddress import ip_address
+import socket
 from urllib.parse import urlsplit
 
 
@@ -20,7 +21,10 @@ def is_loopback_url(url) -> bool:
     try:
         address = ip_address(host)
     except ValueError:
-        return False
+        try:
+            return socket.inet_aton(host)[0] == 127
+        except OSError:
+            return False
     mapped = getattr(address, 'ipv4_mapped', None)
     return address.is_loopback or bool(mapped is not None and mapped.is_loopback)
 

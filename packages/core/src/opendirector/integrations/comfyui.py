@@ -11,11 +11,14 @@ from urllib.parse import urlsplit
 import httpx
 from PIL import Image
 
+from opendirector.domain.library.assets import MAX_ASSET_BYTES
 from opendirector.domain.projects import ProjectError
-from opendirector.domain.providers.comfyui import is_remote_comfyui
+from opendirector.domain.providers.comfyui import is_loopback_url, is_remote_comfyui
 from opendirector.domain.providers.local_models import local_error
+from opendirector.integrations.downloads import download_client
 from opendirector.integrations.generation_errors import protocol_failure, transport_failure
-from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_headers, trust_environment
+from opendirector.integrations.http_settings import (MODEL_HTTP_HOOKS, auth_headers, public_target,
+                                                      trust_environment)
 from opendirector.integrations.reference_inputs import generation_references
 from opendirector.integrations.volcengine import bounded
 from opendirector.local_h3 import h3_image, moss
@@ -27,8 +30,25 @@ from opendirector.local_h3.manager import LocalH3Manager, generate_with_client
 
 def _origin(url):
     parts = urlsplit(url)
-    return (parts.scheme.lower(), (parts.hostname or '').lower(),
-            parts.port or {'http': 80, 'https': 443}.get(parts.scheme.lower()))
+    scheme = parts.scheme.lower()
+    if scheme not in {'http', 'https'} or not parts.hostname or parts.username or parts.password:
+        return None
+    return (scheme, parts.hostname.lower(), parts.port or {'http': 80, 'https': 443}[scheme])
+
+
+async def _public_result_target(url):
+    if is_loopback_url(url):
+        raise protocol_failure(
+            'download',
+            message='生成结果地址无效或指向非公网地址，下载已停止。',
+            suggestion='请检查服务返回的地址或本机域名解析设置，再恢复原任务的下载。')
+    return await public_target(
+        url,
+        unsafe=lambda: protocol_failure(
+            'download',
+            message='生成结果地址无效或指向非公网地址，下载已停止。',
+            suggestion='请检查服务返回的地址或本机域名解析设置，再恢复原任务的下载。'),
+        unresolved=lambda: transport_failure('download'))
 
 
 def _decode_frame(data_uri: str, index: int) -> tuple[str, bytes]:
@@ -76,7 +96,8 @@ class ComfyLocalGeneration(_ComfyGeneration):
                                      trust_env=trust_environment(config['url'], config=config),
                                      timeout=httpx.Timeout(60, connect=10),
                                      follow_redirects=False) as http:
-            yield ComfyUIClient(config['url'], client=http, headers=auth_headers(config))
+            yield ComfyUIClient(config['url'], client=http, headers=auth_headers(config),
+                                max_view_bytes=MAX_ASSET_BYTES)
 
     def validate(self, kind, config):
         if kind != 'video':
@@ -126,8 +147,10 @@ class ComfyLocalGeneration(_ComfyGeneration):
                         reference_images=references, mode=mode,
                         on_submitted=submitted, poll=self.poll_interval)
         except LocalH3Error as error:
-            raise ProjectError(str(error), 502, code=error.code) from None
-        except httpx.HTTPError:
+            message = ('远程 ComfyUI 拒绝了这次生成请求。' if error.code == 'local_h3_prompt'
+                       else '远程 ComfyUI 生成失败。')
+            raise ProjectError(message, 502, code=error.code) from None
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             raise ProjectError('远程 ComfyUI 生成失败。', 502, code='local_h3_generation') from None
         return 'mp4', result['data']
 
@@ -177,17 +200,30 @@ class ComfyLocalGeneration(_ComfyGeneration):
         if not is_remote_comfyui(config):
             return await super().resume_result(config, suffix, url)
         try:
-            same_origin = _origin(config['url']) == _origin(url)
+            base_origin, target_origin = _origin(config['url']), _origin(url)
         except (ValueError, TypeError):
-            same_origin = False
-        headers = auth_headers(config) if same_origin else {}
+            raise protocol_failure('download') from None
+        if base_origin is None or target_origin is None:
+            raise protocol_failure('download')
+        same_origin = base_origin == target_origin
         secrets = (config.get('apiKey') or '',)
         try:
-            async with httpx.AsyncClient(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport,
-                                         trust_env=trust_environment(url, config=config),
-                                         timeout=httpx.Timeout(240, connect=15),
-                                         follow_redirects=False) as client:
-                async with client.stream('GET', url, headers=headers) as response:
+            if same_origin:
+                async with download_client(
+                        pinned=False, event_hooks=MODEL_HTTP_HOOKS, transport=self.transport,
+                        trust_env=trust_environment(url, config=config),
+                        timeout=httpx.Timeout(240, connect=15), follow_redirects=False) as client:
+                    async with client.stream('GET', url, headers=auth_headers(config),
+                                             follow_redirects=False) as response:
+                        return suffix, await bounded(response, stage='download', secrets=secrets)
+            pinned, headers, extensions = await _public_result_target(url)
+            extensions = {**extensions, 'model_secrets': secrets}
+            async with download_client(
+                    pinned=True, event_hooks=MODEL_HTTP_HOOKS, transport=self.transport,
+                    trust_env=trust_environment(url, config=config),
+                    timeout=httpx.Timeout(240, connect=15), follow_redirects=False) as client:
+                async with client.stream('GET', pinned, headers=headers, extensions=extensions,
+                                         follow_redirects=False) as response:
                     return suffix, await bounded(response, stage='download', secrets=secrets)
         except httpx.TimeoutException as failure:
             raise transport_failure('download', timeout=True, kind=type(failure).__name__) from None

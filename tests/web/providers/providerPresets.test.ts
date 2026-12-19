@@ -1604,6 +1604,15 @@ test("ComfyUI labels follow managed loopback versus remote connections", () => {
   assert.equal(isLocalComfyui(base), true);
   assert.equal(isLocalComfyui({ ...base, url: "http://localhost:18188" }), true);
   assert.equal(isLocalComfyui({ ...base, url: "http://[::1]:18188" }), true);
+  for (const url of [
+    "http://127.1:18188",
+    "http://2130706433:18188",
+    "http://0177.0.0.1:18188",
+    "http://[::ffff:127.0.0.1]:18188",
+    "http://[::ffff:7f00:1]:18188",
+  ]) {
+    assert.equal(isLocalComfyui({ ...base, url }), true, url);
+  }
   assert.equal(isLocalComfyui({ ...base, url: "https://comfy.remote.example:8188" }), false);
   assert.equal(localComfyuiStopped({ ...base, localRuntimeRunning: false }), true);
   assert.equal(localComfyuiStopped({ ...base, url: "https://comfy.remote.example:8188", localRuntimeRunning: false }), false);

@@ -1,14 +1,19 @@
 import asyncio
+import base64
+import socket
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+import opendirector.integrations.comfyui as comfyui_integration
+
 from opendirector.application.providers.local_engines import ComfyEngine
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.providers.comfyui import is_local_comfyui, is_remote_comfyui
 from opendirector.integrations.comfyui import ComfyLocalGeneration
+from opendirector.local_h3.client import ComfyUIClient
 from opendirector.local_h3.manager import LocalH3Manager
 from opendirector_api.main import create_app
 
@@ -57,6 +62,24 @@ def require_remote(request, auth_mode='bearer'):
 def completion(prompt_id, filename='result.mp4'):
     return {prompt_id: {'status': {'completed': True}, 'outputs': {
         '15': {'images': [{'filename': filename, 'subfolder': 'videos', 'type': 'output'}]}}}}
+
+
+@pytest.fixture
+def public_dns(monkeypatch):
+    addresses = ['93.184.216.34']
+    lookups = []
+
+    def resolve(host, port, *args, **kwargs):
+        lookups.append(host)
+        return [(socket.AF_INET6 if ':' in address else socket.AF_INET,
+                 socket.SOCK_STREAM, 6, '', (address, port)) for address in addresses]
+
+    monkeypatch.setattr(socket, 'getaddrinfo', resolve)
+    return addresses, lookups
+
+
+def png_uri():
+    return 'data:image/png;base64,' + base64.b64encode(b'image').decode()
 
 
 @pytest.mark.parametrize('auth_mode', ['bearer', 'none'])
@@ -127,7 +150,8 @@ def test_remote_cancel_uses_saved_service_and_credentials(auth_mode):
     assert calls == [('POST', '/api/jobs/job-1/cancel')]
 
 
-def test_remote_result_download_keeps_auth_same_origin_only():
+def test_remote_result_download_keeps_auth_same_origin_only(public_dns):
+    addresses, lookups = public_dns
     calls = []
 
     def handle(request):
@@ -140,12 +164,57 @@ def test_remote_result_download_keeps_auth_same_origin_only():
     assert asyncio.run(adapter.resume_result(config, 'mp4', same)) == ('mp4', b'video-bytes')
     cross = 'https://comfy-cdn.example/result.mp4'
     assert asyncio.run(adapter.resume_result(config, 'mp4', cross)) == ('mp4', b'video-bytes')
-    assert [str(request.url) for request in calls] == [same, cross]
+    assert str(calls[0].url) == same
+    assert str(calls[1].url) == 'https://93.184.216.34/result.mp4'
+    assert calls[1].headers['host'] == 'comfy-cdn.example'
+    assert calls[1].extensions['sni_hostname'] == 'comfy-cdn.example'
     assert calls[0].headers['authorization'] == 'Bearer ' + SECRET
     assert calls[1].headers.get('authorization') is None
+    assert lookups == ['comfy-cdn.example']
     none_config = remote_config('none')
     assert asyncio.run(adapter.resume_result(none_config, 'mp4', same)) == ('mp4', b'video-bytes')
     assert calls[2].headers.get('authorization') is None
+
+
+@pytest.mark.parametrize('url', [
+    'http://127.0.0.1:8019/private', 'http://127.1/private', 'http://localhost/private',
+    'http://10.0.0.1/private', 'http://172.16.0.1/private', 'http://169.254.169.254/latest/meta-data',
+    'http://[::1]/private', 'http://[::ffff:127.0.0.1]/private', 'file:///private.mp4',
+    'https://user:pass@comfy.remote.example:8188/view',
+    'https://user:pass@comfy-cdn.example/result.mp4',
+    'https://comfy.remote.example:99999/view',
+])
+def test_remote_result_rejects_local_userinfo_or_invalid_before_get(url, public_dns):
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(200, content=b'private-data')
+
+    adapter = ComfyLocalGeneration(None, httpx.MockTransport(handle), manager=ForbiddenManager())
+    with pytest.raises(ProjectError):
+        asyncio.run(adapter.resume_result(remote_config('bearer'), 'mp4', url))
+    assert calls == []
+
+
+@pytest.mark.parametrize('addresses', [
+    ['127.0.0.1'], ['169.254.169.254'], ['::1'], ['::ffff:192.168.1.1'],
+    ['93.184.216.34', '10.0.0.1'], [],
+])
+def test_remote_cross_origin_result_rejects_private_or_mixed_dns_before_get(addresses, public_dns):
+    resolve_addresses, _ = public_dns
+    resolve_addresses[:] = addresses
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(200, content=b'private-data')
+
+    adapter = ComfyLocalGeneration(None, httpx.MockTransport(handle), manager=ForbiddenManager())
+    with pytest.raises(ProjectError):
+        asyncio.run(adapter.resume_result(
+            remote_config('bearer'), 'mp4', 'https://comfy-cdn.example/result.mp4'))
+    assert calls == []
 
 
 def test_remote_result_download_does_not_follow_redirects_with_credentials():
@@ -160,6 +229,23 @@ def test_remote_result_download_does_not_follow_redirects_with_credentials():
         asyncio.run(adapter.resume_result(remote_config('bearer'), 'mp4', REMOTE_URL + '/view'))
     assert len(calls) == 1
     assert calls[0].headers['authorization'] == 'Bearer ' + SECRET
+
+
+def test_remote_cross_origin_result_does_not_follow_redirect_to_private(public_dns):
+    calls = []
+
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(302, headers={'Location': 'http://127.0.0.1:8019/private'})
+
+    adapter = ComfyLocalGeneration(None, httpx.MockTransport(handle), manager=ForbiddenManager())
+    with pytest.raises(ProjectError):
+        asyncio.run(adapter.resume_result(
+            remote_config('bearer'), 'mp4', 'https://comfy-cdn.example/result.mp4'))
+    assert len(calls) == 1
+    assert str(calls[0].url) == 'https://93.184.216.34/result.mp4'
+    assert calls[0].headers['host'] == 'comfy-cdn.example'
+    assert calls[0].headers.get('authorization') is None
 
 
 def test_local_result_resume_still_rejects_remote_locator():
@@ -221,7 +307,9 @@ def test_model_list_probes_only_managed_loopback_comfyui(tmp_path, monkeypatch):
 def test_remote_comfyui_classification_is_shared_with_local_engines(tmp_path):
     assert is_remote_comfyui(remote_config())
     assert not is_local_comfyui(remote_config())
-    for url in ('http://127.0.0.1:8188', 'http://localhost:8188', 'http://[::1]:8188'):
+    for url in ('http://127.0.0.1:8188', 'http://127.1:8188', 'http://2130706433:8188',
+                'http://0177.0.0.1:8188', 'http://localhost:8188', 'http://[::1]:8188',
+                'http://[::ffff:127.0.0.1]:8188', 'http://[::ffff:7f00:1]:8188'):
         local = {**remote_config(), 'url': url}
         assert is_local_comfyui(local) and not is_remote_comfyui(local)
     host = SimpleNamespace(device={'platform': 'Windows', 'arch': 'AMD64'},
@@ -262,3 +350,144 @@ def test_comfy_client_applies_auth_headers_and_preserves_local_token():
         ('/upload/image', None, 'local-token'),
         ('/prompt', None, 'local-token'),
     ]
+
+
+
+@pytest.mark.parametrize('auth_mode', ['bearer', 'none'])
+def test_remote_reference_generate_uploads_with_saved_credentials(monkeypatch, auth_mode):
+    monkeypatch.setattr(comfyui_integration, 'generation_references',
+                        lambda *args: {'prompt': 'ref prompt', 'images': [png_uri()],
+                                       'imageRoles': ['reference']})
+    calls, accepted = [], []
+
+    def handle(request):
+        require_remote(request, auth_mode)
+        calls.append((request.method, request.url.path))
+        if request.url.path == '/upload/image':
+            assert request.headers['content-type'].startswith('multipart/form-data')
+            return httpx.Response(200, json={'name': 'ref_1_frame_1.png', 'subfolder': ''})
+        if request.url.path == '/prompt':
+            return httpx.Response(200, json={'prompt_id': 'remote-ref'})
+        if request.url.path == '/history/remote-ref':
+            return httpx.Response(200, json=completion('remote-ref'))
+        if request.url.path == '/view':
+            return httpx.Response(200, content=b'ref-mp4')
+        return httpx.Response(404)
+
+    async def submitted(value):
+        accepted.append(value)
+
+    adapter = ComfyLocalGeneration(None, httpx.MockTransport(handle), poll_interval=0,
+                                   manager=ForbiddenManager())
+    result = asyncio.run(adapter.generate(remote_config(auth_mode),
+                                          {**task(), 'videoMode': 'reference'}, submitted))
+    assert result == ('mp4', b'ref-mp4')
+    assert accepted == ['remote-ref']
+    assert calls[0] == ('POST', '/upload/image')
+    assert ('POST', '/prompt') in calls and ('GET', '/view') in calls
+
+
+@pytest.mark.parametrize('failure', ['upload', 'prompt'])
+def test_remote_generate_sanitizes_provider_error_bodies(monkeypatch, failure):
+    if failure == 'upload':
+        monkeypatch.setattr(comfyui_integration, 'generation_references',
+                            lambda *args: {'prompt': 'p', 'images': [png_uri()],
+                                           'imageRoles': ['first_frame']})
+    else:
+        monkeypatch.setattr(comfyui_integration, 'generation_references',
+                            lambda *args: {'prompt': 'p', 'images': [], 'imageRoles': []})
+
+    def handle(request):
+        require_remote(request)
+        if request.url.path in {'/upload/image', '/prompt'}:
+            return httpx.Response(400, text=f'secret-body {SECRET} node_errors: private prompt')
+        return httpx.Response(404)
+
+    async def submitted(value):
+        raise AssertionError('failed submission must not report an external task id')
+
+    adapter = ComfyLocalGeneration(None, httpx.MockTransport(handle), poll_interval=0,
+                                   manager=ForbiddenManager())
+    with pytest.raises(ProjectError) as error:
+        asyncio.run(adapter.generate(remote_config(), task(), submitted))
+    assert error.value.code == 'local_h3_prompt'
+    message = str(error.value)
+    assert SECRET not in message and 'secret-body' not in message and 'node_errors' not in message
+
+
+def test_remote_generate_bounds_view_result_reads(monkeypatch):
+    monkeypatch.setattr(comfyui_integration, 'generation_references',
+                        lambda *args: {'prompt': 'p', 'images': [], 'imageRoles': []})
+    monkeypatch.setattr(comfyui_integration, 'MAX_ASSET_BYTES', 8)
+
+    def handle(request):
+        require_remote(request)
+        if request.url.path == '/prompt':
+            return httpx.Response(200, json={'prompt_id': 'remote-big'})
+        if request.url.path == '/history/remote-big':
+            return httpx.Response(200, json=completion('remote-big'))
+        if request.url.path == '/view':
+            return httpx.Response(200, content=b'much-too-large-video')
+        return httpx.Response(404)
+
+    async def submitted(value):
+        pass
+
+    adapter = ComfyLocalGeneration(None, httpx.MockTransport(handle), poll_interval=0,
+                                   manager=ForbiddenManager())
+    with pytest.raises(ProjectError) as error:
+        asyncio.run(adapter.generate(remote_config(), task(), submitted))
+    assert error.value.code == 'local_h3_generation'
+    assert 'much-too-large-video' not in str(error.value)
+
+
+def test_local_managed_generate_keeps_manager_sequence_and_token(monkeypatch):
+    monkeypatch.setattr(comfyui_integration, 'generation_references',
+                        lambda *args: {'prompt': 'local prompt', 'images': [], 'imageRoles': []})
+    manager_calls, http_calls = [], []
+
+    def handle(request):
+        assert (request.url.host, request.url.port) == ('127.0.0.1', 18188)
+        assert request.headers.get('x-opendirector-token') == 'local-token'
+        assert request.headers.get('authorization') is None
+        http_calls.append((request.method, request.url.path))
+        if request.url.path == '/prompt':
+            return httpx.Response(200, json={'prompt_id': 'local-1'})
+        if request.url.path == '/history/local-1':
+            return httpx.Response(200, json=completion('local-1'))
+        if request.url.path == '/view':
+            return httpx.Response(200, content=b'local-mp4')
+        return httpx.Response(404)
+
+    class LocalManager:
+        def __init__(self, http):
+            self.http = http
+
+        def status(self):
+            manager_calls.append('status')
+            return {'installed': True}
+
+        def start(self):
+            manager_calls.append('start')
+
+        def client(self):
+            manager_calls.append('client')
+            return ComfyUIClient('http://127.0.0.1:18188', client=self.http, token='local-token')
+
+        async def generate(self, prompt, **kwargs):
+            manager_calls.append('generate')
+            from opendirector.local_h3.manager import generate_with_client
+            return await generate_with_client(kwargs.pop('client'), prompt, **kwargs)
+
+    async def submitted(value):
+        pass
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            adapter = ComfyLocalGeneration(None, manager=LocalManager(http), poll_interval=0)
+            local = {**remote_config('none'), 'url': 'http://127.0.0.1:18188'}
+            return await adapter.generate(local, task(), submitted)
+
+    assert asyncio.run(run()) == ('mp4', b'local-mp4')
+    assert manager_calls == ['status', 'start', 'client', 'generate']
+    assert http_calls == [('POST', '/prompt'), ('GET', '/history/local-1'), ('GET', '/view')]

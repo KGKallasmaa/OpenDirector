@@ -22,11 +22,12 @@ def _now_ms() -> int:
 
 class ComfyUIClient:
     def __init__(self, base_url: str, *, client: httpx.AsyncClient | None = None, token: str = '',
-                 headers: dict[str, str] | None = None):
+                 headers: dict[str, str] | None = None, max_view_bytes: int | None = None):
         self.base_url = base_url.rstrip('/')
         self._client = client
         self.token = token
         self.headers = dict(headers or {})
+        self.max_view_bytes = max_view_bytes
 
     def _headers(self) -> dict:
         headers = dict(self.headers)
@@ -139,12 +140,21 @@ class ComfyUIClient:
         raise LocalH3Error('local_h3_generation', detail='timeout')
 
     async def view(self, filename: str, subfolder: str = '', folder: str = 'output') -> bytes:
+        params = {'filename': filename, 'subfolder': subfolder, 'type': folder}
         async with self._session() as client:
-            response = await client.get(f'{self.base_url}/view',
-                                        params={'filename': filename, 'subfolder': subfolder, 'type': folder},
-                                     headers=self._headers())
-            response.raise_for_status()
-            return response.content
+            if self.max_view_bytes is None:
+                response = await client.get(f'{self.base_url}/view', params=params, headers=self._headers())
+                response.raise_for_status()
+                return response.content
+            async with client.stream('GET', f'{self.base_url}/view', params=params,
+                                     headers=self._headers()) as response:
+                response.raise_for_status()
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) > self.max_view_bytes:
+                        raise LocalH3Error('local_h3_generation', detail='result exceeds size limit')
+                return bytes(data)
 
     async def interrupt(self) -> None:
         async with self._session() as client:

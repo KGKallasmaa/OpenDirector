@@ -144,8 +144,9 @@ starts or depends on the local H3 installation. Generation uploads, `/prompt`,
 all use the saved URL and authentication (`authMode: bearer` sends
 `Authorization: Bearer`, `authMode: none` sends no credential). Proxy selection,
 request logging redaction and result downloads follow the shared model HTTP
-rules; same-origin result downloads keep the configured credential while
-cross-origin URLs do not receive it. The model picker shows these entries as a
+rules; same-origin result downloads keep the configured credential, while
+cross-origin result URLs must resolve only to public addresses and never receive
+it. Redirects are not followed. The model picker shows these entries as a
 ComfyUI service instead of a local model, and a remote connection is not
 disabled when the local runtime is stopped.
 

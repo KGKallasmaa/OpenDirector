@@ -168,7 +168,6 @@ export function isMusicModel(model: Pick<ModelConfig, "kind" | "protocol">) {
   return model.kind === "audio" && model.protocol === "vllm_omni_music";
 }
 
-/** Managed local ComfyUI connections use loopback addresses; other URLs are remote services. */
 export function isLocalComfyui(
   model: Pick<ModelConfig, "protocol" | "url"> | null | undefined,
 ) {
@@ -179,6 +178,8 @@ export function isLocalComfyui(
       .replace(/\.$/, "")
       .toLowerCase();
     if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return true;
+    const mapped = host.match(/^(?:::ffff:|0:0:0:0:0:ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mapped) return (parseInt(mapped[1], 16) >>> 8) === 0x7f;
     const parts = host.split(".");
     return parts.length === 4 &&
       parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255) &&
