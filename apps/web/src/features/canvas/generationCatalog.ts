@@ -3,6 +3,7 @@ import type { CanvasNode, GenerationSettings } from "../providers/model.ts";
 import { subjectReferenceNodes } from "../library/subjectReferences.ts";
 import { frameImageLimitIssue } from "./frameReferences.ts";
 import type { Translate } from "../../i18n/I18nProvider.tsx";
+import type { MessageKey } from "../../i18n/types.ts";
 import { defaultTranslate } from "../assistant/assistantTranslate.ts";
 import {
   chosenAudioTask,
@@ -112,6 +113,73 @@ export const GENERATION_MODELS: readonly GenerationModel[] = [
 ];
 
 export const GENERATION_RATIOS = RULE_FACTS.videoAspectRatios;
+
+/** Help shown beside a preset chip while the prompt is empty. */
+export const PRESET_HELP: Record<
+  string,
+  { description: MessageKey; ratios: readonly string[]; size: readonly [number, number] }
+> = {
+  "three-view": {
+    description: "generation.preset.description.three-view",
+    ratios: ["16:9", "3:2"],
+    size: [2048, 1152],
+  },
+  "four-view": {
+    description: "generation.preset.description.four-view",
+    ratios: ["21:9", "16:9", "3:2"],
+    size: [3456, 1152],
+  },
+  "face-three-view": {
+    description: "generation.preset.description.face-three-view",
+    ratios: ["21:9", "16:9", "3:2"],
+    size: [3456, 1152],
+  },
+  "product-three-view": {
+    description: "generation.preset.description.product-three-view",
+    ratios: ["16:9", "3:2"],
+    size: [2048, 1152],
+  },
+  storyboard: {
+    description: "generation.preset.description.storyboard",
+    ratios: ["16:9", "3:2"],
+    size: [2048, 1152],
+  },
+  "multi-camera": {
+    description: "generation.preset.description.multi-camera",
+    ratios: ["16:9", "3:2"],
+    size: [2048, 1152],
+  },
+};
+
+function ratioValue(ratio: string) {
+  const match = /^([1-9]\d*):([1-9]\d*)$/.exec(ratio);
+  if (!match) return undefined;
+  return Number(match[1]) / Number(match[2]);
+}
+
+export function presetAspectRatio(
+  preset: string,
+  availableRatios: readonly string[] | undefined,
+) {
+  const help = PRESET_HELP[preset];
+  if (!help) return undefined;
+  const available = (availableRatios ?? []).filter(
+    (ratio) => ratioValue(ratio) !== undefined,
+  );
+  const preferred = help.ratios.find((ratio) => available.includes(ratio));
+  if (preferred) return preferred;
+  const target = help.size[0] / help.size[1];
+  const horizontal = available
+    .map((ratio) => ({ ratio, value: ratioValue(ratio)! }))
+    .filter((item) => item.value > 1)
+    .sort(
+      (a, b) =>
+        Math.abs(a.value - target) - Math.abs(b.value - target) ||
+        b.value - a.value,
+    );
+  if (horizontal.length) return horizontal[0]!.ratio;
+  return availableRatios?.includes("auto") ? "auto" : undefined;
+}
 
 export function generationModel(settings: GenerationSettings) {
   return GENERATION_MODELS.find(

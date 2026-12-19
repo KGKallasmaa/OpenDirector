@@ -1,5 +1,6 @@
 import type { GenerationRequest, ReferenceInput } from "../../backend/generation.ts";
 import {
+  backendAspectRatios,
   backendBlocker,
   backendModel,
   backendReferences,
@@ -13,6 +14,7 @@ import { tNow } from "../../i18n/messages.ts";
 import { assistantReferences } from "../assistant/assistantReferences.ts";
 import type { PortSide } from "./connectionPorts.ts";
 import { getNodeGenerationSettings } from "./generationSettings.ts";
+import { presetAspectRatio } from "./generationCatalog.ts";
 import { generationContent, incomingReferenceNodes } from "./generationReferenceContent.ts";
 import {
   imagePresetsFromFields,
@@ -488,11 +490,66 @@ export function imagePresetPromptPrefix(input: {
   );
 }
 
+export function usesPresetGenerationNode(
+  task: Pick<CanvasToolTask, "tool" | "parameters">,
+  fields?: readonly Pick<ToolField, "key" | "options">[],
+): boolean {
+  if (task.tool !== "image-presets") return false;
+  const value = task.parameters.preset;
+  if (typeof value !== "string" || value === "none") return false;
+  const option = fields
+    ?.find((field) => field.key === "preset")
+    ?.options?.find((item) => String(item.value) === value);
+  if (!option) return false;
+  const prompts = option.prompts?.length ?? 0;
+  const textPrompts =
+    option.textPrompts?.length ?? (option.textPrompt ? 1 : 0);
+  return prompts === 1 && textPrompts <= 1;
+}
+
+export function configureServiceGenerationDocument(
+  document: CanvasDocument,
+  request: GenerationRequest,
+  models: readonly ModelConfig[],
+): CanvasDocument {
+  return {
+    ...document,
+    nodes: document.nodes.map((node) =>
+      node.id !== request.nodeId
+        ? node
+        : {
+            ...node,
+            data: {
+              ...node.data,
+              prompt: request.prompt,
+              ...(request.kind === "text"
+                ? {
+                    agentSettings: {
+                      modelConfigId: request.config.id,
+                      thinking: request.thinking ?? "auto",
+                      maxTokens: request.maxTokens ?? 8192,
+                    },
+                  }
+                : {
+                    settings: {
+                      ...getNodeGenerationSettings(node, models),
+                      model: modelLabel(request.config),
+                      modelConfigId: request.config.id,
+                      prompt: request.prompt,
+                    },
+                  }),
+            },
+          },
+    ),
+  };
+}
+
 export type PresetGenerationPlan =
   | { status: "blocked"; message: string | null }
   | {
       status: "ready";
       document: CanvasDocument;
+      submissionDocument: CanvasDocument;
       node: CanvasNode;
       edgeId: string;
       plan: Extract<ServiceGenerationPlan, { status: "ready" }>;
@@ -541,13 +598,29 @@ export function presetGenerationPlan(input: {
           )
         : resolved;
   }
+  const config = backendModel(settings, input.models);
+  const aspectRatio = config
+    ? presetAspectRatio(preset, backendAspectRatios(settings, config))
+    : undefined;
   settings = {
     ...settings,
+    ...(aspectRatio ? { aspectRatio } : {}),
     imagePreset: preset,
     faceEmphasis:
       preset === "four-view" && input.task.parameters.faceEmphasis === true,
   };
-  const base = absolutePosition(input.source, input.document.nodes);
+  const documentWithDraft = {
+    ...input.document,
+    nodes: input.document.nodes.map((node) =>
+      node.id === input.source.id
+        ? {
+            ...node,
+            data: { ...node.data, taskDraft: structuredClone(input.task) },
+          }
+        : node,
+    ),
+  };
+  const base = absolutePosition(input.source, documentWithDraft.nodes);
   const node = createNode(
     "image",
     { x: base.x + input.source.width + 100, y: base.y },
@@ -562,7 +635,7 @@ export function presetGenerationPlan(input: {
     target: node.id,
     intent: "generation_input",
   };
-  const document = applyCommand(input.document, {
+  const document = applyCommand(documentWithDraft, {
     type: "batch",
     commands: [
       { type: "add-nodes", nodes: [node] },
@@ -592,10 +665,18 @@ export function presetGenerationPlan(input: {
   });
   if (plan.status === "blocked")
     return { status: "blocked", message: plan.message };
+  const submissionDocument = configureServiceGenerationDocument(
+    document,
+    plan.request,
+    input.models,
+  );
   return {
     status: "ready",
     document,
-    node: created,
+    submissionDocument,
+    node:
+      submissionDocument.nodes.find((item) => item.id === created.id) ??
+      created,
     edgeId: edge.id,
     plan,
   };

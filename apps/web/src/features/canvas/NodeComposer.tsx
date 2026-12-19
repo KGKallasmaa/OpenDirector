@@ -46,6 +46,7 @@ import {
   generationReferenceRole,
   outputVideoNeedsStorage,
   GENERATION_RATIOS,
+  PRESET_HELP,
 } from "./generationCatalog.ts";
 import {
   backendBlocker,
@@ -167,37 +168,6 @@ function clockTime(seconds: number) {
 
 /** Built-in demo voice id; the visible label is localized separately. */
 const DEMO_VOICE = "动漫海绵";
-
-/** Help shown beside a preset chip while the prompt is empty. */
-const PRESET_HELP: Record<
-  string,
-  { description: MessageKey; ratios: readonly string[] }
-> = {
-  "three-view": {
-    description: "generation.preset.description.three-view",
-    ratios: ["16:9", "3:2"],
-  },
-  "four-view": {
-    description: "generation.preset.description.four-view",
-    ratios: ["21:9", "16:9", "3:2"],
-  },
-  "face-three-view": {
-    description: "generation.preset.description.face-three-view",
-    ratios: ["21:9", "16:9", "3:2"],
-  },
-  "product-three-view": {
-    description: "generation.preset.description.product-three-view",
-    ratios: ["16:9", "3:2"],
-  },
-  storyboard: {
-    description: "generation.preset.description.storyboard",
-    ratios: ["16:9", "3:2"],
-  },
-  "multi-camera": {
-    description: "generation.preset.description.multi-camera",
-    ratios: ["16:9", "3:2"],
-  },
-};
 
 export function NodeComposer({
   selectedNode,

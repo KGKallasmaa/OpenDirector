@@ -5,7 +5,6 @@ import { creationClient, creationPath } from "../../../backend/creationClient.ts
 import { type GenerationRequest } from "../../../backend/generation.ts";
 import { readDelay, resilientRead } from "../../../backend/resilientRead.ts";
 import { sameJsonValue } from "../../../backend/sameJsonValue.ts";
-import { modelLabel } from "../../../backend/rules.ts";
 import { workspaceProjection } from "../../../backend/workspace.ts";
 import type {
   PipelineExecutionQuery,
@@ -36,6 +35,7 @@ import { type CanvasDocument, type CanvasNode } from "../../providers/model";
 import { incomingReferenceNodes } from "../generationReferenceContent.ts";
 import { getNodeGenerationSettings } from "../NodeComposer";
 import {
+  configureServiceGenerationDocument,
   imagePresetPromptPrefix,
   presetGenerationPlan,
   presetReferenceSources,
@@ -228,39 +228,11 @@ export function useWorkspaceGeneration(
     refreshRunning();
     try {
       const current = baseDocument ?? historyRef.current.present;
-      const configured = {
-        ...current,
-        nodes: current.nodes.map((node) =>
-          node.id !== origin.nodeId
-            ? node
-            : {
-                ...node,
-                data: {
-                  ...node.data,
-                  prompt: request.prompt,
-                  ...(request.kind === "text"
-                    ? {
-                        agentSettings: {
-                          modelConfigId: request.config.id,
-                          thinking: request.thinking ?? "auto",
-                          maxTokens: request.maxTokens ?? 8192,
-                        },
-                      }
-                    : {
-                        settings: {
-                          ...getNodeGenerationSettings(
-                            node,
-                            backendCatalog.models,
-                          ),
-                          model: modelLabel(request.config),
-                          modelConfigId: request.config.id,
-                          prompt: request.prompt,
-                        },
-                      }),
-                },
-              },
-        ),
-      };
+      const configured = configureServiceGenerationDocument(
+        current,
+        request,
+        backendCatalog.models,
+      );
       change(() => configured);
       if (!(await persist(configured))) return [];
       run.controller.signal.throwIfAborted();
@@ -717,7 +689,7 @@ export function useWorkspaceGeneration(
       return;
     }
     closeAction();
-    change(() => plan.document);
+    change(() => plan.submissionDocument);
     rt.setSelected([plan.node.id]);
     rt.setDismissedComposer(null);
     rt.focusSelection(plan.node.id);
@@ -726,7 +698,7 @@ export function useWorkspaceGeneration(
       plan.plan.origin,
       plan.plan.label,
       plan.plan.count,
-      plan.document,
+      plan.submissionDocument,
     );
   };
   const cancelServiceRuns = (nodeId: string) => {

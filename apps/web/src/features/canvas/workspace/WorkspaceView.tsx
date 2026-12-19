@@ -87,7 +87,7 @@ import { gridSplitImage } from "../nodeActionWorkflow";
 import { NodeComposer } from "../NodeComposer";
 import type { PromptOptimizationResult } from "../promptOptimization.ts";
 import { incomingReferenceNodes } from "../generationReferenceContent.ts";
-import { pinnedPrecheckNodes, presetReferenceSources } from "../workspaceInteraction.ts";
+import { pinnedPrecheckNodes, presetReferenceSources, usesPresetGenerationNode } from "../workspaceInteraction.ts";
 
 import { NodeInfoButton } from "../NodeInfoButton";
 import { NodeSelectionToolbar } from "../NodeSelectionToolbar";
@@ -2101,7 +2101,10 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                 }}
                 capability={actionCapability}
                 onGenerate={(task) =>
-                  task.tool === "image-presets"
+                  usesPresetGenerationNode(
+                    task,
+                    toolCatalog.capabilities["image-presets"]?.fields,
+                  )
                     ? void runPresetGeneration(activeAction, task)
                     : void runToolTask(activeAction, task)
                 }

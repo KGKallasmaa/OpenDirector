@@ -14,12 +14,7 @@ import {
   createNode,
 } from "../../../apps/web/src/features/providers/model.ts";
 import { getNodeGenerationSettings } from "../../../apps/web/src/features/canvas/generationSettings.ts";
-import {
-  imagePresetPromptPrefix,
-  presetGenerationPlan,
-  presetReferenceSources,
-  serviceGenerationPlan,
-} from "../../../apps/web/src/features/canvas/workspaceInteraction.ts";
+import * as canvasInteraction from "../../../apps/web/src/features/canvas/workspaceInteraction.ts";
 import { incomingReferenceNodes } from "../../../apps/web/src/features/canvas/generationReferenceContent.ts";
 import {
   imagePresetsFromFields,
@@ -29,6 +24,14 @@ import {
 import { setActiveLocale } from "../../../apps/web/src/i18n/messages.ts";
 
 setActiveLocale("zh-CN");
+
+const {
+  imagePresetPromptPrefix,
+  presetGenerationPlan,
+  presetReferenceSources,
+  serviceGenerationPlan,
+  usesPresetGenerationNode,
+} = canvasInteraction;
 
 const imageModel = (id: string, modelId: string): ModelConfig => ({
   id,
@@ -49,6 +52,7 @@ const imageModel = (id: string, modelId: string): ModelConfig => ({
       { aspectRatio: "1:1", size: "1024x1024" },
       { aspectRatio: "3:2", size: "1536x1024" },
       { aspectRatio: "16:9", size: "1920x1080" },
+      { aspectRatio: "21:9", size: "2520x1080" },
     ],
   } as ModelConfig["inputRules"],
 });
@@ -75,10 +79,70 @@ const presetFields: readonly ToolField[] = [
         faceEmphasisPrompt: "四视图并突出脸部。",
         faceEmphasisTextPrompt: "按文字描述生成四视图并突出脸部。",
       },
+      {
+        value: "face-three-view",
+        label: "面部三视图",
+        prompts: ["根据参考图生成面部三视图。"],
+        textPrompts: ["按文字描述生成面部三视图。"],
+      },
+      {
+        value: "product-three-view",
+        label: "产品三视图",
+        prompts: ["根据参考图生成产品三视图。"],
+        textPrompts: ["按文字描述生成产品三视图。"],
+      },
+      {
+        value: "storyboard",
+        label: "连续分镜图",
+        prompts: ["远景。", "中景。", "近景。", "特写。"],
+        textPrompts: ["远景。", "中景。", "近景。", "特写。"],
+      },
+      {
+        value: "multi-camera",
+        label: "多机位",
+        prompts: ["正面。", "左前。", "右前。", "俯拍。"],
+        textPrompts: ["正面。", "左前。", "右前。", "俯拍。"],
+      },
     ],
   },
   { key: "faceEmphasis", label: "脸部强调", type: "boolean", required: false },
 ];
+
+test("toolbar routing keeps single-instruction presets on generation nodes and multi-output presets on the legacy tool path", () => {
+  const fields = presetFields;
+  for (const preset of [
+    "three-view",
+    "four-view",
+    "face-three-view",
+    "product-three-view",
+  ]) {
+    assert.equal(
+      usesPresetGenerationNode(
+        createCanvasToolTask("image-presets", ["source"], { preset }),
+        fields,
+      ),
+      true,
+      preset,
+    );
+  }
+  for (const preset of ["storyboard", "multi-camera"]) {
+    assert.equal(
+      usesPresetGenerationNode(
+        createCanvasToolTask("image-presets", ["source"], { preset }),
+        fields,
+      ),
+      false,
+      preset,
+    );
+  }
+  assert.equal(
+    usesPresetGenerationNode(
+      createCanvasToolTask("outpaint", ["source"], {}),
+      fields,
+    ),
+    false,
+  );
+});
 
 const sourceImage = () =>
   createNode("image", { x: 20, y: 30 }, {
@@ -121,6 +185,28 @@ test("toolbar four-view preset creates an editable generation node with source, 
   assert.equal(node.data.settings?.model, "selected-image");
   assert.equal(node.data.settings?.imagePreset, "four-view");
   assert.equal(node.data.settings?.faceEmphasis, true);
+  assert.equal(node.data.settings?.aspectRatio, "21:9");
+  assert.deepEqual(
+    next.nodes.find((item) => item.id === source.id)?.data.taskDraft,
+    task,
+  );
+  assert.deepEqual(
+    result.submissionDocument.nodes.find((item) => item.id === source.id)
+      ?.data.taskDraft,
+    task,
+  );
+  const submitted = result.submissionDocument.nodes.find(
+    (item) => item.id === node.id,
+  )!;
+  assert.equal(submitted.data.settings?.modelConfigId, selected.id);
+  assert.equal(submitted.data.settings?.imagePreset, "four-view");
+  assert.equal(submitted.data.settings?.faceEmphasis, true);
+  assert.equal(submitted.data.settings?.prompt, "");
+  assert.equal(submitted.data.prompt, "");
+  assert.deepEqual(
+    result.submissionDocument.edges.map((edge) => edge.id),
+    [result.edgeId],
+  );
   assert.deepEqual(
     next.edges.map((edge) => [edge.id, edge.source, edge.target, edge.intent]),
     [[result.edgeId, source.id, node.id, "generation_input"]],
@@ -173,6 +259,12 @@ test("toolbar presets other than four-view drop face emphasis while keeping the 
   if (result.status !== "ready") return;
   assert.equal(result.node.data.settings?.imagePreset, "three-view");
   assert.equal(result.node.data.settings?.faceEmphasis, false);
+  assert.equal(result.node.data.settings?.aspectRatio, "16:9");
+  assert.deepEqual(
+    result.submissionDocument.nodes.find((item) => item.id === source.id)
+      ?.data.taskDraft,
+    task,
+  );
   assert.equal(
     imagePresetPromptPrefix({
       node: result.node,
@@ -310,7 +402,7 @@ test("saved preset generation nodes reopen with the preset and can regenerate fr
   });
   assert.equal(created.status, "ready");
   if (created.status !== "ready") return;
-  const { operations } = await projection.prepare(created.document);
+  const { operations } = await projection.prepare(created.submissionDocument);
   const specCreate = operations.find((op) => op.type === "generationSpec.create");
   assert.ok(specCreate && specCreate.type === "generationSpec.create");
   assert.equal(specCreate.payload.spec.kind, "image");
@@ -320,6 +412,7 @@ test("saved preset generation nodes reopen with the preset and can regenerate fr
     | undefined;
   assert.equal(parameters?.preset, "four-view");
   assert.equal(parameters?.faceEmphasis, true);
+  assert.equal(parameters?.aspectRatio, "21:9");
   assert.ok(
     operations.some(
       (op) =>
