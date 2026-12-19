@@ -1,25 +1,20 @@
 # Docker on Linux x86-64
 
-Use Docker Engine 28+ with Compose v2 or newer on a trusted, single-user host. From a clean checkout, choose a fresh private volume name. No user folders are mounted.
+Install Docker Engine 28+ and Compose v2+ on a trusted single-user host. Download `docker-compose.yml` from a GitHub Release with a completed Docker publication into an empty directory. Run the following command there. First startup needs network access to GHCR. No registry login, checkout, manual volume creation or .env is required.
 
 ```sh
-docker compose build
-docker volume create opendirector-workspace
-docker compose up -d --no-build --wait
-docker compose logs --tail 40
+docker compose up -d
 ```
 
-Open http://127.0.0.1:18080 in Chrome or Edge. For a remote host, forward the port with `ssh -N -L 18080:127.0.0.1:18080 user@host`. Keep the browser open during MP4 rendering. Do not expose this local service to the network or attach untrusted containers. Set OPENDIRECTOR_PORT to change the host port.
+Check health with `docker compose ps`. Open http://127.0.0.1:18080 in Chrome or Edge on the host. For a remote host use `ssh -N -L 18080:127.0.0.1:18080 user@host`. Keep the browser open during MP4 export. Keep the service off public and untrusted container networks. Override OPENDIRECTOR_PORT for port conflicts.
 
-The external volume stores projects and private settings under /data as UID 10001. If startup fails, check port conflicts, volume ownership and free space. Never point it at your photo library. For offline installation transfer compose.yaml and the output of `docker save opendirector:local -o image.tar`, then use `docker load -i image.tar` instead of building.
+Release assets pin a version tag and trust the registry to keep it unchanged. For content pinning, set `OPENDIRECTOR_IMAGE=ghcr.io/thinkflowlab/opendirector@sha256:<digest>` in .env using the hexadecimal digest from the release notes. The repository template follows the latest stable release. Set OPENDIRECTOR_IMAGE to select an image or digest. Developers can run `docker build -t opendirector:local .` in the checkout and then `OPENDIRECTOR_IMAGE=opendirector:local docker compose up -d`. For offline installs use docker save and docker load and specify the local tag.
 
-Start the backup while Compose is running. The commands stop the service before archiving its mounted data. If a check fails, keep the original volume and restart the original container with `docker compose start` if it was stopped.
-
-Compose creates a separate disk volume named scratch for /tmp. Allow Docker disk space for the source, output and concurrent jobs. Backups exclude temporary data. To remove leftover files, finish all jobs first, then run `docker compose down --volumes` with this unmodified template. It removes scratch and retains the external workspace. Back up settings even before creating a first project.
+UID 10001 stores projects and credentials in the dedicated opendirector-workspace volume (/data). Never mount your original library. The guard volume records workspace identity. Allow enough space on the scratch volume (/tmp) for inputs, outputs and concurrent jobs. Stop with `docker compose down` to retain volumes. Never use `down -v` or bulk volume cleanup as this can destroy data.
 
 ### Upgrade and restore
 
-Run these examples in the Compose directory with the default volume and image names. Substitute the actual names for a customized install. Use a fresh backup filename, rollback tag and restore volume for every upgrade. Keep each archive with its matching image. Keep the archive private because it includes credentials. Allow space for both copies.
+Start with the old template in the original directory and back up even before creating a project. Substitute custom volume names below. Use fresh archive names, rollback tags and restore volumes. Keep the matching backup and image together, protect credentials in the archive and allow space for both copies.
 
 ```sh
 set -eu
@@ -35,22 +30,26 @@ docker run --rm --network none --volumes-from "$container:ro" "$image" \
 tar -tf workspace.tar | grep -x './.opendirector/catalog.sqlite3'
 docker image tag "$image" opendirector:before-upgrade
 docker compose down
-docker compose build
-docker compose up -d --no-build --wait
 ```
 
-Before rebuilding, switch to the desired source revision. For a rollback, keep the upgraded volume intact. Start from the matching backup and confirm that your project opens before resuming work.
+Keep the directory, project name, port and volume name. Move the old compose.yaml to a backup location so it cannot take precedence over docker-compose.yml. Download the new template, retain custom .env settings and set `OPENDIRECTOR_EXTERNAL=true` in .env so missing volumes fail on upgrade. Keep the original OPENDIRECTOR_VOLUME for custom storage. Update any OPENDIRECTOR_IMAGE override to the target version. Do not upgrade as a clean install in an empty directory. Before first enrollment a missing volume cannot be distinguished from a fresh install.
+
+```sh
+docker compose pull
+docker compose up -d --wait
+```
+
+For missing, mismatched or unwritable storage, check volume names, UID 10001 permissions, disk space and `docker compose logs --tail 40`. Never create a blank replacement. To roll back, retain the upgraded volume and directory, stop the service there and restore in a separate new directory with the matching old template and backup. Check the project before resuming work.
 
 ```sh
 set -eu
 docker image inspect opendirector:before-upgrade >/dev/null
 tar -tf workspace.tar | grep -x './.opendirector/catalog.sqlite3'
 if docker volume inspect opendirector-restored >/dev/null 2>&1; then exit 1; fi
-docker compose down
 docker volume create opendirector-restored
 docker run --rm -i --network none -v opendirector-restored:/data opendirector:before-upgrade tar -C /data -xf - < workspace.tar
-export OPENDIRECTOR_IMAGE=opendirector:before-upgrade OPENDIRECTOR_VOLUME=opendirector-restored
+export OPENDIRECTOR_EXTERNAL=true OPENDIRECTOR_IMAGE=opendirector:before-upgrade OPENDIRECTOR_VOLUME=opendirector-restored
 docker compose up -d --no-build --wait
 ```
 
-Persist both exported values in the Compose directory's .env before opening a new shell. Use `docker compose logs --tail 40` and `docker volume inspect opendirector-workspace` to diagnose startup failures. For missing storage, reconnect the original volume. For access errors check UID 10001 on the dedicated volume. For a full disk free space on the Docker host, then restart and check the last saved revision before retrying. Never initialize an empty replacement for a missing library.
+Persist the exported settings in the restore directory’s .env.

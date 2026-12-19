@@ -103,6 +103,40 @@ if mode == 'threshold_compaction_failed':
     emit(end('stop', None, content=[{'type': 'text', 'text': 'Still working.'}]))
     emit({'type': 'agent_settled', 'aborted': False})
     raise SystemExit(0)
+if mode == 'compaction_progress':
+    emit({'type': 'compaction_start', 'reason': 'threshold'})
+    emit({'type': 'compaction_end', 'reason': 'threshold', 'aborted': False, 'willRetry': False,
+          'result': {'summary': 'condensed', 'tokensBefore': 1000}})
+    emit(end('stop', None, content=[]))
+    emit({'type': 'agent_settled', 'aborted': False})
+    raise SystemExit(0)
+if mode == 'threshold_compaction_repeated_failed':
+    errors = [
+        'Auto-compaction failed: Summarization failed: generation hit the token cap',
+        'Auto-compaction failed: Summarization failed: upstream reset',
+    ]
+    for error in errors:
+        emit({'type': 'compaction_start', 'reason': 'threshold'})
+        emit({'type': 'compaction_end', 'reason': 'threshold', 'aborted': False, 'willRetry': False,
+              'errorMessage': error})
+    emit(end('stop', None, content=[]))
+    emit({'type': 'agent_settled', 'aborted': False})
+    raise SystemExit(0)
+if mode == 'threshold_compaction_recovered':
+    failure = {'type': 'compaction_end', 'reason': 'threshold', 'aborted': False, 'willRetry': False,
+               'errorMessage': 'Auto-compaction failed: Summarization failed: generation hit the token cap'}
+    emit({'type': 'compaction_start', 'reason': 'threshold'})
+    emit(failure)
+    emit({'type': 'compaction_start', 'reason': 'threshold'})
+    emit({'type': 'compaction_end', 'reason': 'threshold', 'aborted': False, 'willRetry': False,
+          'result': {'summary': 'condensed', 'tokensBefore': 1000}})
+    emit({'type': 'compaction_start', 'reason': 'threshold'})
+    emit(failure)
+    emit(delta('Recovered.'))
+    emit(message('assistant', 'stop', 'Recovered.'))
+    emit(end('stop', None, content=[{'type': 'text', 'text': 'Recovered.'}]))
+    emit({'type': 'agent_settled', 'aborted': False})
+    raise SystemExit(0)
 if mode == 'empty_length':
     emit({'type': 'message_end', 'message': {'role': 'assistant', 'stopReason': 'length', 'content': []}})
     emit(end('length', None, content=[], will_retry=False))
@@ -222,6 +256,8 @@ def test_turn_streams_argv_and_finalizes_text_once(cli, tmp_path):
     assert argv[argv.index('--tools') + 1] == 'read,bash,write,edit'
     assert argv[argv.index('--model') + 1] == 'acme/think-fast'
     assert '--thinking' not in argv
+    extension = Path(argv[argv.index('-e') + 1])
+    assert extension.name == 'pi_compaction.js' and extension.is_file()
     system = argv[argv.index('--append-system-prompt') + 1]
     assert 'opendirector' in system and 'text and images only' in system
     assert 'use the native read tool on image files' in system
@@ -229,6 +265,13 @@ def test_turn_streams_argv_and_finalizes_text_once(cli, tmp_path):
     assert record['session_dir_exists']
     assert Path(argv[argv.index('--session-dir') + 1]).name == 'native'
     assert 'Make a video' in record['prompt']
+
+
+def test_bundled_command_loads_compaction_extension_explicitly(tmp_path):
+    args = pi.command('pi', session_dir=tmp_path / 'sessions', system='system', bundled=True)
+    assert '--no-extensions' in args
+    extension = Path(args[args.index('-e') + 1])
+    assert extension.name == 'pi_compaction.js' and extension.is_file()
 
 
 def test_thinking_and_skill_reach_the_cli(cli, tmp_path):
@@ -296,6 +339,49 @@ def test_compaction_and_length_truncation_outcomes(
         assert 'compaction_end' in trace and 'agent_settled' in trace
 
 
+def test_compaction_progress_events_are_streamed(cli, tmp_path, monkeypatch):
+    monkeypatch.setenv('PI_TEST', 'compaction_progress')
+    events = collect(run(tmp_path))
+    assert [event for event in events if event['type'] == 'compaction'] == [
+        {'type': 'compaction', 'active': True, 'reason': 'threshold'},
+        {'type': 'compaction', 'active': False, 'reason': 'threshold'},
+    ]
+
+
+def test_repeated_threshold_compaction_failures_stop_the_turn(cli, tmp_path, monkeypatch):
+    monkeypatch.setenv('PI_TEST', 'threshold_compaction_repeated_failed')
+    with pytest.raises(ProjectError, match='压缩上下文连续失败') as exc:
+        collect(run(tmp_path))
+    assert exc.value.status == 502
+    assert exc.value.code == 'pi_compaction_failed'
+    trace = next(tmp_path.rglob('*.pi.jsonl')).read_text()
+    assert trace.count('compaction_end') == 2
+    assert 'generation hit the token cap' in trace and 'upstream reset' in trace
+
+
+def test_threshold_compaction_break_resets_on_abort_and_counts_changing_errors():
+    state = {}
+    failure = lambda message: {
+        'type': 'compaction_end', 'reason': 'threshold', 'aborted': False, 'errorMessage': message,
+    }
+    pi.events(failure('first error'), state)
+    update = pi.events({'type': 'compaction_end', 'reason': 'threshold', 'aborted': True,
+                        'errorMessage': 'Aborted'}, state)
+    assert update == [{'type': 'compaction', 'active': False, 'reason': 'threshold'}]
+    pi.events(failure('second error'), state)
+    with pytest.raises(ProjectError, match='压缩上下文连续失败') as exc:
+        pi.events(failure('third error'), state)
+    assert exc.value.code == 'pi_compaction_failed'
+
+
+def test_successful_compaction_resets_threshold_failure_count(cli, tmp_path, monkeypatch):
+    monkeypatch.setenv('PI_TEST', 'threshold_compaction_recovered')
+    events = collect(run(tmp_path))
+    assert ''.join(event['text'] for event in events if event['type'] == 'delta') == 'Recovered.'
+    compaction = [event for event in events if event['type'] == 'compaction']
+    assert [event['active'] for event in compaction] == [True, False, True, False, True, False]
+
+
 def test_pi_context_limit_error_is_localized_in_english():
     from opendirector_api.localization import localized_error_for_language
 
@@ -305,6 +391,16 @@ def test_pi_context_limit_error_is_localized_in_english():
     )
     assert 'context or output token limit' in english
     assert '上下文' not in english
+    english = localized_error_for_language(
+        'en-US', chinese=pi.COMPACTION_FAILED_MESSAGE,
+        status=502, code='pi_compaction_failed',
+    )
+    assert 'compact' in english and 'Start a new conversation' in english
+    assert '上下文' not in english
+    assert localized_error_for_language(
+        'zh-CN', chinese=pi.COMPACTION_FAILED_MESSAGE,
+        status=502, code='pi_compaction_failed',
+    ) == pi.COMPACTION_FAILED_MESSAGE
 
 
 def test_runtime_ids_and_api_models_admit_every_runtime():

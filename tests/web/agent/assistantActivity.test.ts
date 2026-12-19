@@ -56,6 +56,22 @@ test("activity progress follows running calls, thinking and plan state", () => {
   assert.equal(activityProgress({ ...reply, plan: [{ content: "检查结果", status: "in_progress" }] }, false), "正在执行计划：检查结果");
 });
 
+test("compaction progress takes priority over thinking, plan, and replying in both locales", async () => {
+  const { getActiveLocale, setActiveLocale } = await import("../../../apps/web/src/i18n/messages.ts");
+  const original = getActiveLocale();
+  const reply = message([]);
+  try {
+    setActiveLocale("zh-CN");
+    assert.equal(activityProgress(reply, true, undefined, true), "正在压缩上下文…");
+    assert.equal(activityProgress({ ...reply, plan: [{ content: "检查结果", status: "in_progress" }] }, false, undefined, true),
+      "正在压缩上下文…");
+    setActiveLocale("en-US");
+    assert.equal(activityProgress(reply, true, undefined, true), "Compacting context…");
+  } finally {
+    setActiveLocale(original);
+  }
+});
+
 
 test("folds intermediate narration and calls while keeping final reply outside", () => {
   const input = message([tool("a", 3), tool("b", 6)], "准备中处理中完成");

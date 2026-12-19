@@ -41,6 +41,12 @@ import {
   type ConnectionPatch,
 } from "./ConnectionFields";
 import { firstRunModelKind, type FirstRunCapability } from "./firstRunModels";
+import { PROTOCOL_OPTIONS } from "../canvas/modelProtocols";
+import {
+  ModelConnectionForm,
+  type ConnectionFormState,
+  type ConnectionKindDraft,
+} from "../canvas/ModelConnectionForm";
 
 export type SettingsModelKind = Exclude<ModelKind, "vision">;
 
@@ -61,6 +67,7 @@ export function ModelServiceForm({
   onSaved,
   cancelButtonRef,
   onLockChange,
+  multiModal,
 }: {
   mode: "setup" | "manage";
   kind: SettingsModelKind;
@@ -71,6 +78,7 @@ export function ModelServiceForm({
   onSaved?: (models: ModelConfig[]) => void;
   cancelButtonRef?: Ref<HTMLButtonElement>;
   onLockChange?: (capability: FirstRunCapability, locked: boolean) => void;
+  multiModal?: boolean;
 }) {
   const t = useT();
   const connectionFieldId = useId();
@@ -132,6 +140,9 @@ export function ModelServiceForm({
   const [storageConfigured, setStorageConfigured] = useState(false);
   const [storageLoading, setStorageLoading] = useState(Boolean(connection?.id));
   const [storageOpen, setStorageOpen] = useState(false);
+  const [multi, setMulti] = useState(false);
+  const [protocolChosen, setProtocolChosen] = useState(false);
+  const [connectionResume, setConnectionResume] = useState<ConnectionFormState>();
   const locked = busy || discovering || testing;
   useLayoutEffect(() => {
     if (!capability) return;
@@ -191,7 +202,33 @@ export function ModelServiceForm({
     );
   const canSave = canFetch && selectedModels.length > 0 && selectedModels.length <= 200 &&
     !selectedTestFailed && !selectedModels.some((id) => modelErrors[id]) && !storageInvalid;
+  const keepResumeReceipts = () =>
+    setConnectionResume((current) => {
+      if (!current) return current;
+      const hasAttempt =
+        current.receipts.length > 0 || Object.keys(current.pending).length > 0;
+      return {
+        receipts: current.receipts,
+        pending: current.pending,
+        draft: hasAttempt && current.draft
+          ? {
+              url: current.draft.url,
+              apiKey: current.draft.apiKey,
+              authMode: current.draft.authMode,
+              connectionType: current.draft.connectionType,
+            }
+          : undefined,
+      };
+    });
   const update = (patch: ConnectionPatch) => {
+    if (
+      patch.url !== undefined ||
+      patch.apiKey !== undefined ||
+      "nextLabsToken" in patch ||
+      patch.authMode !== undefined ||
+      patch.connectionType !== undefined
+    ) setConnectionResume(undefined);
+    else keepResumeReceipts();
     patchConnection(patch);
     if (patch.url !== undefined || patch.apiKey !== undefined ||
         patch.authMode !== undefined || patch.proxyMode !== undefined) {
@@ -203,6 +240,7 @@ export function ModelServiceForm({
     setError("");
   };
   const loadModels = async () => {
+    keepResumeReceipts();
     if (fetchPrerequisite) {
       setDiscoveryError(t(fetchPrerequisite));
       if (fetchPrerequisite === "generation.picker.addressRequired") setConnectionOpen(true);
@@ -289,8 +327,10 @@ export function ModelServiceForm({
     }
   };
   const chooseProvider = (id: string) => {
+    setConnectionResume(undefined);
     const preset = PROVIDER_PRESETS.find((item) => item.id === id);
     setPresetId(id);
+    setProtocolChosen(true);
     setConnection(undefined);
     const presetModels = [...(preset?.modelsByKind?.[kind] ?? [])];
     setSelectedModels(presetModels);
@@ -318,7 +358,9 @@ export function ModelServiceForm({
     });
   };
   const reuseConnection = (model: ModelConfig) => {
+    setConnectionResume(undefined);
     setConnection(model);
+    setProtocolChosen(true);
     resetConnection({
       kind,
       url: model.url,
@@ -367,6 +409,49 @@ export function ModelServiceForm({
       inputModalities: saved ? saved.inputModalities ?? ["text"] : ["text", "image"],
       ...modelOptions[id],
     };
+  }
+  if (!existing && multiModal && multi) {
+    const initialDraft = {
+      url: value.url,
+      apiKey: value.apiKey,
+      authMode: value.authMode,
+      connectionType: value.connectionType,
+      proxyMode: value.proxyMode,
+      capabilityAutoCheck:
+        value.capabilityAutoCheck ?? value.connectionType === "self_hosted",
+    };
+    const draft: Partial<Record<SettingsModelKind, ConnectionKindDraft>> = {
+      [kind]: {
+        enabled: true,
+        protocol: value.protocol ?? PROTOCOL_OPTIONS[kind][0][0],
+        protocolChosen,
+        models: modelIds.length ? modelIds : selectedModels,
+        selected: selectedModels,
+        modelOptions: Object.fromEntries(
+          selectedModels.map((id) => [id, optionsFor(id)]),
+        ),
+      },
+    };
+    return (
+      <ModelConnectionForm
+        catalog={catalog}
+        initial={{ ...initialDraft, ...(connectionResume?.draft ?? {}) }}
+        initialKinds={connectionResume?.kinds ?? draft}
+        initialState={connectionResume}
+        onStateChange={(state) => {
+          setConnectionResume(state);
+          if (state.draft?.connectionType)
+            patchConnection({ connectionType: state.draft.connectionType });
+        }}
+        onClose={() => setMulti(false)}
+        onSaved={(receipt) => {
+          setConnectionResume(undefined);
+          const saved = receipt.saved.filter((model) => model.kind === kind);
+          if (onSaved) onSaved(saved);
+          else onClose();
+        }}
+      />
+    );
   }
   return (
     <form
@@ -581,6 +666,7 @@ export function ModelServiceForm({
           canFetch={canFetch}
           onFetch={() => void loadModels()}
           onChange={(ids) => {
+            keepResumeReceipts();
             setSelectedModels(ids);
             setSelectionEdited(true);
             setError("");
@@ -603,12 +689,13 @@ export function ModelServiceForm({
                 saved={savedModel(id)}
                 options={optionsFor(id)}
                 disabled={locked}
-                onChange={(patch) =>
+                onChange={(patch) => {
+                  keepResumeReceipts();
                   setModelOptions((current) => ({
                     ...current,
                     [id]: { ...current[id], ...patch },
-                  }))
-                }
+                  }));
+                }}
                 onValidity={(message) =>
                   setModelErrors((current) => ({ ...current, [id]: message }))
                 }
@@ -646,6 +733,22 @@ export function ModelServiceForm({
                   })
                 : t("models.service.selectAtLeastOne"))}
         </div>
+        {!existing && multiModal && !connection && (
+          <button
+            type="button"
+            className="cw-settings-button"
+            disabled={locked}
+            onClick={() => {
+              if (fetchPrerequisite) {
+                setError(t(fetchPrerequisite));
+                return;
+              }
+              setMulti(true);
+            }}
+          >
+            {t("models.connection.configureOthers")}
+          </button>
+        )}
         <button
           ref={cancelButtonRef}
           className="cw-settings-button"

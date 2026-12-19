@@ -1,8 +1,9 @@
 services:
   opendirector:
-    image: ${OPENDIRECTOR_IMAGE:-opendirector:local}
-    build: .
-    pull_policy: never
+    image: ${OPENDIRECTOR_IMAGE:-ghcr.io/thinkflowlab/opendirector:latest}
+    environment:
+      OPENDIRECTOR_GUARD: /var/lib/opendirector
+      OPENDIRECTOR_EXISTING: "${OPENDIRECTOR_EXTERNAL:-false}"
     init: true
     read_only: true
     cap_drop: [ALL]
@@ -14,8 +15,10 @@ services:
     volumes:
       - workspace:/data
       - scratch:/tmp
+      - guard:/var/lib/opendirector
 volumes:
   scratch: {}
+  guard: {}
   workspace:
-    external: true
+    external: ${OPENDIRECTOR_EXTERNAL:-false}
     name: ${OPENDIRECTOR_VOLUME:-opendirector-workspace}

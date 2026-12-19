@@ -14,7 +14,7 @@ FROM python:3.12-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg git \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --home-dir /data --no-create-home director \
-    && install -d -m 0700 -o director -g director /data
+    && install -d -m 0700 -o director -g director /data /var/lib/opendirector
 COPY --from=build /install/ /usr/local/
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/LICENSE /usr/local/share/doc/node/LICENSE

@@ -4,6 +4,8 @@ import {
   deleteVoice,
   listVoices,
   VOICE_PAGE_SIZE,
+  voiceConnectionMatches,
+  voiceRowSelected,
   voiceSelection,
   type VoiceCapabilities,
   type VoiceRecord,
@@ -332,7 +334,7 @@ export function VoiceLibrary({
     }
   };
   const isSelectedVoice = (voice: VoiceRecord) =>
-    selected?.connectionId === voice.connectionId && selected.voiceId === voice.voiceId;
+    voiceRowSelected(voice, selected, capabilities);
   const relevant = voices.filter(
     (voice) =>
       tab === "all" ||
@@ -557,7 +559,7 @@ export function VoiceLibrary({
         !displayError &&
         !paginated &&
         selected &&
-        selected.connectionId === capabilities.connectionId &&
+        voiceConnectionMatches(selected.connectionId, capabilities) &&
         !voices.some((voice) => voice.voiceId === selected.voiceId) && (
           <p className="cw-voice-hint" role="status">
             {t("voiceLibrary.selectionMissing")}

@@ -186,6 +186,7 @@ export type ChatEvent =
   | { type: "delta"; text: string }
   | { type: "replace"; text: string }
   | { type: "sources"; sources: ChatSource[] }
+  | { type: "compaction"; active: boolean; reason?: string }
   | { type: "end"; nextTurnId?: string | null; conversation: Conversation | null; error: string | null };
 
 export const streamedText = (

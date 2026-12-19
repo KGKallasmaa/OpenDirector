@@ -10,7 +10,7 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit
 import httpx
 
 from opendirector.domain.projects import ProjectError
-from opendirector.domain.voices import VOICE_CREATE_TEXT_LIMITS, VOICE_MESSAGES, is_local_breeze, voice_error, voice_library_capabilities, valid_voice_name, voice_incompatibility
+from opendirector.domain.voices import VOICE_CREATE_TEXT_LIMITS, VOICE_MESSAGES, connection_matches, is_local_breeze, voice_error, voice_library_capabilities, valid_voice_name, voice_incompatibility
 from opendirector.domain.providers.zhipu_speech import ZHIPU_CLONE_MODEL, ZHIPU_CLONE_PREVIEW_TEXT, ZHIPU_PRESET_VOICES
 from opendirector.integrations.http_settings import auth_headers, public_target_sync, trust_environment
 from opendirector.integrations.volcengine import endpoint
@@ -307,7 +307,7 @@ class VoiceLibrary:
     def list(self, model_config_id, *, page_size=None, after=None, connection_id=None):
         # page_size bounds MOSS pages; other providers return one complete catalog.
         config, capabilities = self._config(model_config_id)
-        if connection_id is not None and connection_id != capabilities['connectionId']:
+        if connection_id is not None and not connection_matches(capabilities, connection_id, config):
             raise voice_error('voice_connection_changed', 409)
         if page_size is not None and (type(page_size) is not int or not 1 <= page_size <= 150):
             raise VoiceInputError('每页音色数量必须为 1 至 150。', 422)
@@ -336,7 +336,7 @@ class VoiceLibrary:
     def create(self, model_config_id, data, *, filename, name, consent=None, ref_text=None, speaker_description=None,
                connection_id=_CURRENT_CONNECTION, before_submit=None):
         config, capabilities = self._config(model_config_id)
-        if connection_id is not _CURRENT_CONNECTION and connection_id != capabilities['connectionId']:
+        if connection_id is not _CURRENT_CONNECTION and not connection_matches(capabilities, connection_id, config):
             raise voice_error('voice_connection_changed', 409)
         if not capabilities['supportsUploadedVoices'] or not capabilities['formats']:
             raise voice_error('voice_model_unsupported')
@@ -428,7 +428,7 @@ class VoiceLibrary:
 
     def preview(self, model_config_id, voice_id, connection_id):
         config, capabilities = self._config(model_config_id)
-        if connection_id != capabilities['connectionId']: raise voice_error('voice_connection_changed', 409)
+        if not connection_matches(capabilities, connection_id, config): raise voice_error('voice_connection_changed', 409)
         _, url = self._find(config, capabilities, voice_id)
         if url is None: raise voice_error('voice_not_found', 404)
         parsed, configured = urlsplit(url), urlsplit(config['url'])
@@ -458,8 +458,8 @@ class VoiceLibrary:
         except httpx.HTTPError: raise voice_error('voice_provider_error', 502) from None
 
     def delete(self, model_config_id, voice_id, connection_id, *, before_submit=None):
-        _, capabilities = self._config(model_config_id)
-        if connection_id != capabilities['connectionId']: raise voice_error('voice_connection_changed', 409)
+        config, capabilities = self._config(model_config_id)
+        if not connection_matches(capabilities, connection_id, config): raise voice_error('voice_connection_changed', 409)
         if not capabilities['canDelete']: raise voice_error('voice_delete_unsupported', 409)
         if not valid_voice_name(voice_id):
             raise VoiceInputError(VOICE_MESSAGES['voice_not_found'], 404, code='voice_not_found')
@@ -468,7 +468,7 @@ class VoiceLibrary:
         if record is None: raise voice_error('voice_not_found', 404)
         if not record['canDelete']: raise voice_error('voice_delete_unsupported', 409)
         config, current = self._config(model_config_id)
-        if current['connectionId'] != connection_id: raise voice_error('voice_connection_changed', 409)
+        if not connection_matches(current, connection_id, config): raise voice_error('voice_connection_changed', 409)
         if before_submit is not None:
             before_submit()
         if current['provider'] == 'zhipu':
@@ -490,7 +490,7 @@ class VoiceLibrary:
         capabilities = voice_library_capabilities(config)
         if selection is not None:
             selection = selection.model_dump() if hasattr(selection, 'model_dump') else selection
-            if capabilities is None or selection['connectionId'] != capabilities['connectionId'] or selection['voiceId'] != voice_id:
+            if capabilities is None or not connection_matches(capabilities, selection['connectionId'], config) or selection['voiceId'] != voice_id:
                 raise voice_error('voice_connection_changed', 409)
         if capabilities is None:
             return

@@ -93,6 +93,33 @@ class ModelCatalog:
     def delete(self, config_id):
         self.configs.delete(config_id)
 
+    async def discover_many(self, kinds, url, api_key, *, connection_type='api', auth_mode=None, proxy_mode=None):
+        outcomes = await asyncio.gather(*(
+            self._discover_one(kind['kind'], url, api_key, connection_type=connection_type,
+                               protocol=kind.get('protocol'), auth_mode=auth_mode, proxy_mode=proxy_mode)
+            for kind in kinds))
+        return [{'kind': kind['kind'], 'protocol': outcome['protocol'], 'models': outcome['models'], 'error': outcome['error']}
+                for kind, outcome in zip(kinds, outcomes)]
+
+    async def _discover_one(self, kind, url, api_key, *, connection_type, protocol, auth_mode, proxy_mode):
+        try:
+            config = _draft(kind, url, 'discovery', api_key, connection_type, protocol, auth_mode, proxy_mode)
+            models = await read_service_models(config)
+            return {'protocol': config['protocol'], 'models': list(dict.fromkeys(item['id'] for item in models)), 'error': None}
+        except ProjectError as error:
+            resolved = None
+            try:
+                resolved = connection_fields(kind, connection_type, protocol, auth_mode, proxy_mode)['protocol']
+            except ProjectError:
+                pass
+            return {'protocol': resolved, 'models': [], 'error': {'code': error.code, 'message': str(error)}}
+
+    def save_connection(self, entries, url, api_key, *, connection_type='api', auth_mode=None, proxy_mode=None,
+                        capability_auto_check=None, provider_id=None):
+        return self.configs.save_connection(url, api_key, entries, connection_type=connection_type,
+                                            auth_mode=auth_mode, proxy_mode=proxy_mode,
+                                            capability_auto_check=capability_auto_check, provider_id=provider_id)
+
     def delete_service(self, config_id):
         self.configs.delete_service(config_id)
 

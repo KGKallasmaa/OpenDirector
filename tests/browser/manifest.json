@@ -304,6 +304,11 @@
       "note": "Pointing at a labelled action opens its menu without a click, keeps it open across the pointer gap, and never steals focus."
     },
     {
+      "file": "model_connection.mjs",
+      "lanes": ["gate"],
+      "note": "One connection configures several modalities in one pass with per-kind discovery, one providerId and a reported per-modality failure. Mounts /tests/browser/model_connection_fixture.tsx through Vite for the final onSaved receipt check; vite preview cannot serve that module."
+    },
+    {
       "file": "providers/model_editor_hosts.mjs",
       "previewSafe": true,
       "lanes": [

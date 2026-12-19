@@ -767,6 +767,7 @@ export interface GenerationSubmitInput extends ContractInput {
   readonly previousJobId?: string | null;
   readonly adoptionPolicy?: "if_current" | "candidate_only";
   readonly batchId?: string | null;
+  readonly batchCount?: number | null;
   readonly showAdditionalResult?: boolean;
 }
 
@@ -2199,6 +2200,7 @@ export interface VoiceLibraryCapabilitiesInput extends ContractInput {
   readonly provider: "vllm_omni" | "moss" | "minimax" | "zhipu" | "seed";
   readonly connectionId: string;
   readonly autoRecordingId?: boolean;
+  readonly legacyConnectionId?: string | null;
   readonly requiresTranscript: boolean;
   readonly acceptsTranscript?: boolean;
   readonly requiresReferenceAudio: boolean;
@@ -3137,6 +3139,7 @@ export interface GenerationSubmit extends Contract {
   readonly previousJobId: string | null;
   readonly adoptionPolicy: "if_current" | "candidate_only";
   readonly batchId: string | null;
+  readonly batchCount?: number | null;
   readonly showAdditionalResult: boolean;
 }
 
@@ -4568,6 +4571,7 @@ export interface VoiceLibraryCapabilities extends Contract {
   readonly provider: "vllm_omni" | "moss" | "minimax" | "zhipu" | "seed";
   readonly connectionId: string;
   readonly autoRecordingId?: boolean;
+  readonly legacyConnectionId?: string | null;
   readonly requiresTranscript: boolean;
   readonly acceptsTranscript: boolean;
   readonly requiresReferenceAudio: boolean;

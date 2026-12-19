@@ -109,9 +109,20 @@ def submit_answer(client, root, decision, question_id, source, **fields):
 
 
 @pytest.mark.parametrize('followup_has_reference', [False, True])
-def test_task_segments_preserve_turn_references(configured_agent, monkeypatch, followup_has_reference):
+@pytest.mark.parametrize('memory_mode', ['off', 'auto'])
+def test_task_segments_preserve_turn_references(configured_agent, monkeypatch, followup_has_reference, memory_mode):
     runs = []
     followup_continuation_id = None
+    memory_references = {}
+    memory_prefix = '<memory>Use the selected project sources.</memory>'
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', memory_mode)
+
+    def prepare_memory(store, mode, *, references, conversation_id, turn_id):
+        memory_references[turn_id] = tuple(TurnReference.model_validate(ref) for ref in references)
+        return agent.agent_memory.MemoryContext(memory_prefix, len(memory_prefix.encode()), None, {})
+
+    monkeypatch.setattr(agent.agent_memory, 'prepare_memory_context', prepare_memory)
+    monkeypatch.setattr(agent.Conversations, 'record_memory', lambda *args: None)
 
     async def stream(runtimes, run):
         runs.append(run)
@@ -233,8 +244,12 @@ def test_task_segments_preserve_turn_references(configured_agent, monkeypatch, f
             assert str(run.task_id) == task_id
             assert run.turn_references == expected_refs
             assert run.earlier_references == expected_earlier
+            if memory_mode == 'auto':
+                assert memory_references[run.turn_id] == expected_refs
+                assert run.messages[-1]['content'].startswith(memory_prefix + agent.agent_memory.MEMORY_SEPARATOR)
             if run.task_stage != 'executing':
                 assert 'Latest user refinement request for this decision:\nRefine the same plan' in run.messages[-1]['content']
+        assert memory_prefix not in json.dumps(client.get(root + '/assistant').json(), ensure_ascii=False)
 
 
 def record_plan_references(monkeypatch, question_turn_id=None):
