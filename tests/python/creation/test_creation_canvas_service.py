@@ -794,6 +794,32 @@ def test_group_color_is_set_reset_and_validated(project):
             itemId=group.id, color='blue')
 
 
+@pytest.mark.parametrize('batched', [False, True])
+@pytest.mark.parametrize('explicit', [False, True])
+def test_canvas_update_replay_preserves_parent_intent(project, batched, explicit):
+    store, pid, session = project
+    item, _ = text_material(project)
+    payload = dict(itemId=item.id, locked=True)
+    if explicit:
+        payload['parentId'] = None
+    update = dict(type='canvas.update', payload=payload)
+    command = dict(type='creation.batch', payload=dict(operations=[update])) if batched else update
+    args = dict(projectId=pid, commandId=uuid4(), expectedVersions=[ver('canvas_item', item)], **command)
+    receipt = store.execute(parse_command(args), session=session)
+    assert receipt.status == 'applied'
+    before = store.snapshot(pid)
+    reopened = CreationProjects(LocalProjects(store.local.repository))
+    assert reopened.execute(parse_command(args)) == receipt
+    if explicit:
+        del payload['parentId']
+    else:
+        payload['parentId'] = None
+    with pytest.raises(ProjectError) as conflict:
+        reopened.execute(parse_command(args))
+    assert conflict.value.code == 'command_conflict'
+    assert reopened.snapshot(pid) == before
+
+
 def test_canvas_update_without_color_keeps_its_historical_fingerprint():
     # Commands recorded before the color field existed must hash the same, or
     # history validation rejects every project containing a canvas.update.

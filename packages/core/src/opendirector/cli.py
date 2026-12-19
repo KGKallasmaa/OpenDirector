@@ -1318,8 +1318,7 @@ class Client:
             # is a 404. That 404 is reported here. The workspace maps it to
             # success only because the project it already listed is gone; a CLI
             # caller can pass a wrong id, and there is no receipt to replay.
-            body = command.model_dump(mode="json", exclude_unset=kind in {"canvas.update", "creation.batch"})
-            value = self.request("POST", self.path("/commands"), json=body)
+            value = self.request("POST", self.path("/commands"), json=command.model_dump(mode="json"))
         if value.get("status") == "rejected":
             for issue in value.get("issues", []):
                 message = contract_message(issue["code"], os.environ.get("OPENDIRECTOR_LANGUAGE", "en-US"),

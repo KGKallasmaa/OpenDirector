@@ -100,15 +100,6 @@ try {
     await page.goto(base + "/ai-tool/ai-canvas/" + f.id + mode);
     await page.getByText("已保存到本机", { exact: true }).waitFor();
     const node = (id) => page.locator(`.react-flow__node[data-id="${id}"]`);
-    await page.evaluate(async ({ id, locked }) => {
-      const { creationClient } = await import("/src/backend/creationClient.ts");
-      const client = creationClient(id);
-      await client.refresh();
-      if (
-        !client.snapshot.canvasItems.find((item) => item.id === locked)?.locked
-      )
-        throw Error("Subject lock was not persisted");
-    }, f);
     await node(f.locked).locator(".cw-node-locked").waitFor();
     const summary = page.locator(".cw-node-info-trigger");
     const summaryPanel = page.getByRole("tooltip", {
@@ -296,6 +287,7 @@ try {
     }
     await page.reload();
     await page.getByText("已保存到本机", { exact: true }).waitFor();
+    assert.equal(saved.canvasItems.find((item) => item.id === f.locked).locked, true);
     assert.equal(
       await node(f.blank).locator(".cw-node-title").innerText(),
       "新的主体名称",
