@@ -5,7 +5,7 @@ import { creationClient, creationPath } from "../../../backend/creationClient.ts
 import { type GenerationRequest } from "../../../backend/generation.ts";
 import { readDelay, resilientRead } from "../../../backend/resilientRead.ts";
 import { sameJsonValue } from "../../../backend/sameJsonValue.ts";
-import { backendModel, modelLabel } from "../../../backend/rules.ts";
+import { modelLabel } from "../../../backend/rules.ts";
 import { workspaceProjection } from "../../../backend/workspace.ts";
 import type {
   PipelineExecutionQuery,
@@ -32,10 +32,12 @@ import {
   type LinkedMediaResult,
   type ResultSource,
 } from "../linkedResults";
-import { type CanvasNode } from "../../providers/model";
+import { type CanvasDocument, type CanvasNode } from "../../providers/model";
 import { incomingReferenceNodes } from "../generationReferenceContent.ts";
 import { getNodeGenerationSettings } from "../NodeComposer";
 import {
+  imagePresetPromptPrefix,
+  presetGenerationPlan,
   presetReferenceSources,
   serviceGenerationPlan,
   textGenerationPlan,
@@ -45,7 +47,6 @@ import { JobFailureNotifications } from "./jobFailureNotifications.ts";
 import { CANVAS_TOOLS, toolModelConfigIds, type CanvasToolTask } from "../../media-tools/toolCatalog";
 
 import { translateToolText } from "../../media-tools/toolText.ts";
-import { imagePresetsFromFields, presetImageTitles, presetSkillText } from "../../assistant/promptSkill.ts";
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
 import { toolOutputKind, jobTime, incomingNodes } from "./workspaceChrome.tsx";
 import type { ServiceRun } from "./workspaceChrome.tsx";
@@ -207,6 +208,7 @@ export function useWorkspaceGeneration(
     origin: ResultSource,
     _title: string,
     count = 1,
+    baseDocument?: CanvasDocument,
   ): Promise<string[]> => {
     const id = crypto.randomUUID();
     let jobIds: string[] = [];
@@ -225,7 +227,7 @@ export function useWorkspaceGeneration(
     serviceRuns.current.set(id, run);
     refreshRunning();
     try {
-      const current = historyRef.current.present;
+      const current = baseDocument ?? historyRef.current.present;
       const configured = {
         ...current,
         nodes: current.nodes.map((node) =>
@@ -660,37 +662,72 @@ export function useWorkspaceGeneration(
     ...(creationClient(doc.id).snapshot?.assets ?? []),
     ...referenceAssets.assets,
   ];
-  const imagePresetSkill = (node: CanvasNode, sources: readonly CanvasNode[] = []) => {
-    if (node.type !== "image") return undefined;
-    // The persisted choice leads the prompt; the chip only mirrors it.
-    const settings = getNodeGenerationSettings(node, backendCatalog.models);
-    const value = settings.imagePreset ?? "none";
-    if (value === "none") return undefined;
-    const preset = imagePresetsFromFields(
-      toolCatalog.capabilities["image-presets"]?.fields,
-    ).find((item) => item.value === value);
-    if (!preset) return undefined;
-    const config = backendModel(settings, backendCatalog.models);
-    return presetSkillText(preset, presetImageTitles(settings, sources, config), settings.faceEmphasis === true);
-  };
   const runServiceGeneration = (node: CanvasNode, incoming: CanvasNode[]) => {
     const document = historyRef.current.present;
     const assets = submissionAssets();
+    const presetSources = node.type === "image"
+      ? presetReferenceSources({ node, incoming: incomingReferenceNodes(document, node.id, true), assets })
+      : undefined;
     const plan = serviceGenerationPlan({
       document,
       node,
       incoming,
       models: backendCatalog.models,
       assets,
-      promptPrefix: imagePresetSkill(node, node.type === "image"
-        ? presetReferenceSources({ node, incoming: incomingReferenceNodes(document, node.id, true), assets })
-        : []),
+      promptPrefix: imagePresetPromptPrefix({
+        node,
+        sources: presetSources,
+        models: backendCatalog.models,
+        fields: toolCatalog.capabilities["image-presets"]?.fields,
+      }),
     });
     if (plan.status === "blocked") {
       notify(plan.message ?? t("canvas.workspace.error.modelUnavailable"));
       return Promise.resolve<string[]>([]);
     }
     return runServiceTask(plan.request, plan.origin, plan.label, plan.count);
+  };
+  const runPresetGeneration = async (origin: ResultSource, task: CanvasToolTask) => {
+    const present = historyRef.current.present;
+    if (present.id !== origin.documentId) return;
+    const validation = validateNodeActionSource(present, origin);
+    if (validation.error) {
+      notify(validation.error);
+      return;
+    }
+    if (!validation.node) return;
+    const presetValue =
+      typeof task.parameters.preset === "string"
+        ? task.parameters.preset
+        : "none";
+    const presetLabel = toolCatalog.capabilities["image-presets"]?.fields
+      ?.find((field) => field.key === "preset")
+      ?.options?.find((option) => option.value === presetValue)?.label;
+    const plan = presetGenerationPlan({
+      document: present,
+      source: validation.node,
+      task,
+      models: backendCatalog.models,
+      assets: submissionAssets(),
+      title: translateToolText(locale, presetLabel ?? presetValue),
+      fields: toolCatalog.capabilities["image-presets"]?.fields,
+    });
+    if (plan.status === "blocked") {
+      notify(plan.message ?? t("canvas.workspace.error.modelUnavailable"));
+      return;
+    }
+    closeAction();
+    change(() => plan.document);
+    rt.setSelected([plan.node.id]);
+    rt.setDismissedComposer(null);
+    rt.focusSelection(plan.node.id);
+    await runServiceTask(
+      plan.plan.request,
+      plan.plan.origin,
+      plan.plan.label,
+      plan.plan.count,
+      plan.document,
+    );
   };
   const cancelServiceRuns = (nodeId: string) => {
     for (const job of jobs)
@@ -1001,6 +1038,7 @@ export function useWorkspaceGeneration(
   rt.runServiceTask = runServiceTask;
   rt.recoverServiceTask = recoverServiceTask;
   rt.runToolTask = runToolTask;
+  rt.runPresetGeneration = runPresetGeneration;
   rt.observedRuns = observedRuns;
   rt.failureWatch = failureWatch;
   rt.toolPlacementQueue = toolPlacementQueue;

@@ -298,6 +298,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     resultInput,
     revealResults,
     root,
+    runPresetGeneration,
     runQuickAction,
     runToolTask,
     saveActionDraft,
@@ -2099,7 +2100,11 @@ export function WorkspaceView({ rt, editingState, editSession }: {
                   openEditor(actionNode, "mask");
                 }}
                 capability={actionCapability}
-                onGenerate={(task) => void runToolTask(activeAction, task)}
+                onGenerate={(task) =>
+                  task.tool === "image-presets"
+                    ? void runPresetGeneration(activeAction, task)
+                    : void runToolTask(activeAction, task)
+                }
               />
             )}
           </div>
