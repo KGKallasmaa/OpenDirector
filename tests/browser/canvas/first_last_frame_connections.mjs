@@ -236,6 +236,10 @@ try {
       value.generationSpecs.filter((spec) => spec.parameters?.videoMode === "first_frame").length >= 3,
     "new video and mode saved while the picker is open",
   );
+  await page.waitForFunction(() => {
+    const thumbs = document.querySelectorAll(".cw-lib-dialog .cw-lib-thumb img");
+    return thumbs.length === 2 && [...thumbs].every((img) => img.naturalWidth > 0);
+  });
   await library.locator(".cw-lib-footer button").click();
   const updated = await until(
     snapshot,
