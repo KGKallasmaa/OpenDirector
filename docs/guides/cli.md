@@ -89,6 +89,10 @@ Use the draft and version from placement. Submit 1–12 distinct shot IDs from t
 
 Leave conflict, locked and unavailable items untouched. After explicit approval, rerun the comparison. For each unchanged, approved `review` entry, use its `expectedVersion` with `canvas text update`. Each update commits separately. Check each receipt.
 
+上一轮获准的文本也可能与原稿不同。仅当用户澄清某镜的文本冲突后，把该行的 `currentRevision` 作为 `resolvedRevision` 随选定文本再次预览。版本变化后需重新澄清，写入仍需另外确认。没有返回 `currentRevision` 时保留原状。
+
+A previous approved edit can differ from the original draft too. After the user resolves a specific text conflict, copy that row's `currentRevision` into `resolvedRevision` alongside the chosen text and preview again. Ask again if the revision changes. Get separate approval to write. Leave conflicts without `currentRevision` untouched.
+
 ### 画布坐标与分组 / Canvas coordinates and groups
 
 单独设置锁定状态会保留分组。首次打开项目也会保留已有锁。需要解锁时，在画布右键菜单选择「解锁」。显式传入 `--parent-id null` 才会移到顶层。

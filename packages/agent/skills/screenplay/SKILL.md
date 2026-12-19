@@ -33,6 +33,8 @@ Read the new source by its asset ID, even if its name matches. Map affected shot
 
 Run `opendirector canvas storyboard-diff --draft draft.json --version VERSION --file changes.json` with up to 12 distinct shots per call. Use `{"changes":[{"itemId":"UUID","text":"full proposed Markdown including source notes"}]}`. Preserve citations and identify revised sources accurately. Compare the returned base, current and proposed text. Skip unchanged shots. Keep locked or unavailable items untouched. Group conflicts for clarification and preserve hand edits. A clarification does not authorize edits.
 
+A prior approved edit can also appear as a conflict. Only when the user resolves a specific text conflict, include that row's returned currentRevision as resolvedRevision with the chosen text and preview it again. Never infer consent from the asset or reuse a resolution after another change. Leave conflicts without currentRevision untouched.
+
 Ask separately which review rows to apply. After explicit approval recheck the diff and stop on changes. For each approved review row only, use `opendirector canvas text update --id ITEM_ID --file shot.md --expected-version EXPECTED_VERSION` with its exact proposed Markdown and expectedVersion. Verify the receipt and reread the text. Never move, unlock or recreate nodes. Report any failures and stop before media work.
 
 ### Reconcile a shot list with the script and sound cues

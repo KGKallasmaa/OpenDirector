@@ -94,6 +94,7 @@ def test_screenplay_snapshot_keeps_shot_list_checks_and_preview_boundary(tmp_pat
     assert 'preview again and request fresh approval' in rules
     assert '[opendirector-canvas]: #PROJECT_ID/SCENE_ID/SHOT_ID' in rules
     assert 'canvas storyboard-diff --draft draft.json --version VERSION --file changes.json' in rules
+    assert 'currentRevision as resolvedRevision' in rules
     assert 'After explicit approval recheck the diff and stop on changes' in rules
     assert 'Never move, unlock or recreate nodes' in rules
     assert 'An answer revises the preview only' in rules

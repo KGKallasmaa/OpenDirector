@@ -337,7 +337,7 @@ def test_storyboard_requires_matching_approval_and_current_project(canvas_cli, t
     assert projects.snapshot(project).canvasItems[0] == locked.canvasItems[0]
 
 
-def test_storyboard_revision_compares_only_changed_shots(canvas_cli, tmp_path):
+def placed_storyboard(canvas_cli, tmp_path):
     invoke, projects, project = canvas_cli
     invoke(['canvas', 'text', 'create', '--file', '-', '--x', '0', '--y', '0'], content='拍摄本')
     source = str(projects.snapshot(project).assets[0].id)
@@ -351,6 +351,12 @@ def test_storyboard_revision_compares_only_changed_shots(canvas_cli, tmp_path):
     placed = invoke(['canvas', 'storyboard-place', '--file', str(draft), '--confirmed-version', version])
     scene, *ids = [item['itemId'] for item in placed['canvasPlacements'][2:]]
     command = ['canvas', 'storyboard-diff', '--draft', str(draft), '--version', version, '--file', '-']
+    return command, scene, ids
+
+
+def test_storyboard_revision_compares_only_changed_shots(canvas_cli, tmp_path):
+    invoke, projects, project = canvas_cli
+    command, scene, ids = placed_storyboard(canvas_cli, tmp_path)
     proposed = [dict(itemId=key, text=f'新版 {i}\n\n[1] R{i}') for i, key in enumerate(ids)]
     proposed[0]['text'] = '原稿 0\n\n[1] R0'
     data = json.dumps(dict(changes=proposed[::-1]))
@@ -408,3 +414,35 @@ def test_storyboard_revision_compares_only_changed_shots(canvas_cli, tmp_path):
         result = CliRunner().invoke(cli.app, ['--project', str(project), *args], input=json.dumps(content))
         assert result.exit_code == 1 and result.exception.code in ('storyboard_revision', 'storyboard_draft')
     assert projects.snapshot(project) == final
+
+
+def test_storyboard_revision_requires_fresh_clarification_and_respects_batch_lock(canvas_cli, tmp_path):
+    invoke, projects, project = canvas_cli
+    command, scene, ids = placed_storyboard(canvas_cli, tmp_path)
+    shot = ids[1]
+    invoke(['canvas', 'text', 'update', '--id', shot, '--file', '-',
+            '--expected-version', f'canvas_item:{shot}:1'], content='第一次换稿')
+    saved = projects.snapshot(project)
+    next_change = dict(itemId=shot, text='第二次换稿')
+
+    def compare_next():
+        return invoke(command, content=json.dumps(dict(changes=[next_change])))['changes'][0]
+
+    conflict = compare_next()
+    assert conflict['status'] == 'conflict' and conflict['current'] == '第一次换稿'
+    assert 'expectedVersion' not in conflict
+    next_change['resolvedRevision'] = conflict['currentRevision']
+    review = compare_next()
+    assert review['status'] == 'review' and review['expectedVersion'] == f'canvas_item:{shot}:2'
+    assert projects.snapshot(project) == saved
+    invoke(['canvas', 'text', 'update', '--id', shot, '--file', '-',
+            '--expected-version', review['expectedVersion']], content=review['proposed'])
+    next_change['text'] = '第三次换稿'
+    stale_resolution = compare_next()
+    assert stale_resolution['status'] == 'conflict' and 'expectedVersion' not in stale_resolution
+    assert stale_resolution['current'] == '第二次换稿'
+    next_change['resolvedRevision'] = stale_resolution['currentRevision']
+    batch = [dict(type='canvas.update', payload=dict(itemId=shot, locked=True))]
+    invoke(['creation', 'batch', '--operations', json.dumps(batch), '--expected-version', f'canvas_item:{shot}:3'])
+    locked = compare_next()
+    assert locked['status'] == 'locked' and locked['parentId'] == scene and 'expectedVersion' not in locked

@@ -64,6 +64,8 @@ def confirmed_storyboard(raw: str, version: UUID):
 class ShotChange(Contract):
     itemId: UUID = Field(description='Placed shot ID in the confirmed storyboard.')
     text: str = Field(pattern=r'\S', description='Full proposed Markdown, including source notes.')
+    resolvedRevision: int | None = Field(default=None, strict=True, gt=0,
+        description='Current shot revision whose text conflict the user clarified.')
 
 
 class StoryboardRevision(Contract):
@@ -74,13 +76,13 @@ def storyboard_diff(project: ProjectSnapshot, payload: BatchPayload, revision: S
     shots = {op.payload.item.id: op.payload.item for op in payload.operations if op.payload.item.parentId}
     if not shots or any(item.projectId != project.project.id for item in shots.values()):
         raise storyboard_error('storyboard_draft')
-    proposals = {change.itemId: change.text for change in revision.changes}
+    proposals = {change.itemId: change for change in revision.changes}
     if len(proposals) != len(revision.changes) or not proposals.keys() <= shots.keys():
         raise storyboard_error('storyboard_revision')
     items = {item.id: item for item in project.canvasItems}
     changes = []
     for key, original in shots.items():
-        if key not in proposals or proposals[key] == original.binding.manualText:
+        if key not in proposals or proposals[key].text == original.binding.manualText:
             continue
         row = _compare_shot(original, proposals[key], items, read_text)
         if row is not None:
@@ -88,7 +90,8 @@ def storyboard_diff(project: ProjectSnapshot, payload: BatchPayload, revision: S
     return dict(projectId=str(project.project.id), eventCursor=project.eventCursor, changes=changes)
 
 
-def _compare_shot(original: TextCanvasItem, proposed: str, items, read_text):
+def _compare_shot(original: TextCanvasItem, change: ShotChange, items, read_text):
+    proposed = change.text
     row = dict(itemId=str(original.id), title=original.title, base=original.binding.manualText,
                proposed=proposed, status='unavailable')
     item = items.get(original.id)
@@ -114,8 +117,12 @@ def _compare_shot(original: TextCanvasItem, proposed: str, items, read_text):
                parentId=str(item.parentId) if item.parentId else None)
     if any(node.locked for node in chain):
         row['status'] = 'locked'
-    elif binding != original.binding or item.title != original.title or item.parentId != original.parentId:
+    elif item.title != original.title or item.parentId != original.parentId:
         row['status'] = 'conflict'
+    elif (binding != original.binding or change.resolvedRevision is not None) and (
+        change.resolvedRevision != item.revision
+    ):
+        row.update(status='conflict', currentRevision=item.revision)
     else:
         row.update(status='review', expectedVersion=f'canvas_item:{item.id}:{item.revision}')
     return row
