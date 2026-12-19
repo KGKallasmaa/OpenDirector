@@ -114,7 +114,6 @@ export const GENERATION_MODELS: readonly GenerationModel[] = [
 
 export const GENERATION_RATIOS = RULE_FACTS.videoAspectRatios;
 
-/** Help shown beside a preset chip while the prompt is empty. */
 export const PRESET_HELP: Record<
   string,
   { description: MessageKey; ratios: readonly string[]; size: readonly [number, number] }

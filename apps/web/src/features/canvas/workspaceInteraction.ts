@@ -474,7 +474,6 @@ export function imagePresetPromptPrefix(input: {
   fields?: readonly Pick<ToolField, "key" | "options">[];
 }): string | undefined {
   if (input.node.type !== "image") return undefined;
-  // The persisted choice leads the prompt; the chip only mirrors it.
   const settings = getNodeGenerationSettings(input.node, input.models);
   const value = settings.imagePreset ?? "none";
   if (value === "none") return undefined;
