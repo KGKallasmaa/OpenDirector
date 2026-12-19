@@ -148,6 +148,7 @@ export const models = {
   "models.localH3.removeNothing": "请至少选择一项。",
   "models.localH3.close": "关闭",
   "models.localH3.provider": "本地模型",
+  "models.comfyuiRemoteProvider": "ComfyUI 服务",
   "models.protocolOption.comfyuiImage": "本地图片（ComfyUI）",
   "models.protocolOption.comfyuiLocal": "本地 H3（ComfyUI）",
   "models.protocolOption.bigmodelVideo": "智谱 BigModel 视频接口（CogVideoX-3）",

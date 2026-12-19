@@ -4,19 +4,31 @@ from __future__ import annotations
 import asyncio
 import base64
 import secrets
+from contextlib import asynccontextmanager
 from io import BytesIO
+from urllib.parse import urlsplit
 
 import httpx
 from PIL import Image
 
 from opendirector.domain.projects import ProjectError
+from opendirector.domain.providers.comfyui import is_remote_comfyui
 from opendirector.domain.providers.local_models import local_error
+from opendirector.integrations.generation_errors import protocol_failure, transport_failure
+from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_headers, trust_environment
 from opendirector.integrations.reference_inputs import generation_references
+from opendirector.integrations.volcengine import bounded
 from opendirector.local_h3 import h3_image, moss
 from opendirector.local_h3.moss_runtime import H3ImageManager, MossManager
 from opendirector.local_h3.client import ComfyUIClient
 from opendirector.local_h3.errors import LocalH3Error
-from opendirector.local_h3.manager import LocalH3Manager
+from opendirector.local_h3.manager import LocalH3Manager, generate_with_client
+
+
+def _origin(url):
+    parts = urlsplit(url)
+    return (parts.scheme.lower(), (parts.hostname or '').lower(),
+            parts.port or {'http': 80, 'https': 443}.get(parts.scheme.lower()))
 
 
 def _decode_frame(data_uri: str, index: int) -> tuple[str, bytes]:
@@ -58,9 +70,19 @@ class ComfyLocalGeneration(_ComfyGeneration):
         except LookupError:
             raise ProjectError('本地 H3 运行时尚未启动。', 409, code='local_h3_not_running') from None
 
+    @asynccontextmanager
+    async def _remote_client(self, config):
+        async with httpx.AsyncClient(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport,
+                                     trust_env=trust_environment(config['url'], config=config),
+                                     timeout=httpx.Timeout(60, connect=10),
+                                     follow_redirects=False) as http:
+            yield ComfyUIClient(config['url'], client=http, headers=auth_headers(config))
+
     def validate(self, kind, config):
         if kind != 'video':
             raise ProjectError('本地 H3 只用于视频生成。', 409, code='local_h3_kind')
+        if is_remote_comfyui(config):
+            return
         if not self._status()['installed']:
             raise ProjectError('本地 H3 运行时尚未安装。', 409, code='local_h3_not_installed')
 
@@ -76,7 +98,42 @@ class ComfyLocalGeneration(_ComfyGeneration):
                 first = frame
         return first, last
 
+    async def _generate_remote(self, config, task, submitted):
+        external_id = task.get('externalTaskId')
+        try:
+            async with self._remote_client(config) as client:
+                if external_id:
+                    result = await generate_with_client(client, '', poll=self.poll_interval,
+                                                        resume_prompt_id=external_id)
+                else:
+                    prepared = await asyncio.to_thread(generation_references, self.store, task, config)
+                    parameters = task.get('parameters') or {}
+                    size = str(parameters.get('size') or '').lower()
+                    width, height = (int(part) for part in size.split('x', 1)) if 'x' in size else (864, 480)
+                    mode = task.get('videoMode', 'first_frame')
+                    first = last = None
+                    references = None
+                    if mode == 'reference':
+                        references = [self._decode(uri, index)
+                                      for index, uri in enumerate((prepared.get('images') or [])[:9], 1)]
+                    else:
+                        first, last = self._frames(prepared)
+                    result = await generate_with_client(
+                        client, prepared['prompt'], width=width, height=height,
+                        seconds=float(parameters.get('duration') or 5.0),
+                        seed=parameters.get('seed'), turbo=bool(parameters.get('turbo', True)),
+                        steps=parameters.get('steps'), first_frame=first, last_frame=last,
+                        reference_images=references, mode=mode,
+                        on_submitted=submitted, poll=self.poll_interval)
+        except LocalH3Error as error:
+            raise ProjectError(str(error), 502, code=error.code) from None
+        except httpx.HTTPError:
+            raise ProjectError('远程 ComfyUI 生成失败。', 502, code='local_h3_generation') from None
+        return 'mp4', result['data']
+
     async def generate(self, config, task, submitted, *, result_ready=None):
+        if is_remote_comfyui(config):
+            return await self._generate_remote(config, task, submitted)
         status = self._status()
         if not status['installed']:
             raise ProjectError('本地 H3 运行时尚未安装。', 409, code='local_h3_not_installed')
@@ -116,9 +173,38 @@ class ComfyLocalGeneration(_ComfyGeneration):
         name, data = _decode_frame(uri, index)
         return name, data
 
+    async def resume_result(self, config, suffix, url):
+        if not is_remote_comfyui(config):
+            return await super().resume_result(config, suffix, url)
+        try:
+            same_origin = _origin(config['url']) == _origin(url)
+        except (ValueError, TypeError):
+            same_origin = False
+        headers = auth_headers(config) if same_origin else {}
+        secrets = (config.get('apiKey') or '',)
+        try:
+            async with httpx.AsyncClient(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport,
+                                         trust_env=trust_environment(url, config=config),
+                                         timeout=httpx.Timeout(240, connect=15),
+                                         follow_redirects=False) as client:
+                async with client.stream('GET', url, headers=headers) as response:
+                    return suffix, await bounded(response, stage='download', secrets=secrets)
+        except httpx.TimeoutException as failure:
+            raise transport_failure('download', timeout=True, kind=type(failure).__name__) from None
+        except httpx.HTTPError as failure:
+            raise transport_failure('download', kind=type(failure).__name__) from None
+        except (httpx.InvalidURL, ValueError, TypeError):
+            raise protocol_failure('download') from None
+
     async def cancel(self, config, external_id):
         if not external_id:
             return 'not-ready'
+        if is_remote_comfyui(config):
+            try:
+                async with self._remote_client(config) as client:
+                    return 'accepted' if await client.cancel(external_id) else 'not-ready'
+            except (LocalH3Error, httpx.HTTPError, LookupError, ProjectError, ValueError):
+                return 'not-ready'
         try:
             return 'accepted' if await self._client().cancel(external_id) else 'not-ready'
         except (LocalH3Error, LookupError, ProjectError):

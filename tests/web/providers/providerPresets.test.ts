@@ -16,7 +16,9 @@ import {
 } from "../../../apps/web/src/features/providers/providerPresets.ts";
 import { PROTOCOL_OPTIONS, protocolLabel } from "../../../apps/web/src/features/canvas/modelProtocols.ts";
 import {
+  isLocalComfyui,
   klingResolution,
+  localComfyuiStopped,
   type ModelConfig,
   type ServiceModelConfig,
   backendBlocker,
@@ -1590,4 +1592,30 @@ test("Seedance 2.6 uses standard Ark and checks the edit source before submissio
   assert.equal(backendBlocker({ ...settings, seedance }, [], [ark]), null);
   const other = config("video", "other");
   assert.equal(serviceGenerationSettings(settings, other, [], true).seedance, undefined);
+});
+
+test("ComfyUI labels follow managed loopback versus remote connections", () => {
+  const base: ModelConfig = {
+    id: "saved-comfy", kind: "video", modelId: "minimax-h3-lite", protocol: "comfyui",
+    connectionType: "self_hosted", authMode: "bearer",
+    url: "http://127.0.0.1:18188",
+    inputRules: { profile: "comfyui-h3", allowedKinds: ["text", "image"], maxImages: 2, maxVideos: 0, maxAudios: 0, videoModes: ["first_frame"] },
+  };
+  assert.equal(isLocalComfyui(base), true);
+  assert.equal(isLocalComfyui({ ...base, url: "http://localhost:18188" }), true);
+  assert.equal(isLocalComfyui({ ...base, url: "http://[::1]:18188" }), true);
+  assert.equal(isLocalComfyui({ ...base, url: "https://comfy.remote.example:8188" }), false);
+  assert.equal(localComfyuiStopped({ ...base, localRuntimeRunning: false }), true);
+  assert.equal(localComfyuiStopped({ ...base, url: "https://comfy.remote.example:8188", localRuntimeRunning: false }), false);
+  const previous = getActiveLocale();
+  try {
+    setActiveLocale("zh-CN");
+    assert.equal(providerLabel(base), "本地模型");
+    assert.equal(providerLabel({ ...base, url: "https://comfy.remote.example:8188" }), "ComfyUI 服务");
+    setActiveLocale("en-US");
+    assert.equal(providerLabel(base), "Local model");
+    assert.equal(providerLabel({ ...base, url: "https://comfy.remote.example:8188" }), "ComfyUI service");
+  } finally {
+    setActiveLocale(previous);
+  }
 });

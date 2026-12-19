@@ -135,6 +135,24 @@ python -m opendirector.local_h3.cli install --accept-license --capabilities t2v,
 python -m opendirector.local_h3.cli install --accept-license --capabilities t2v,r2v
 ```
 
+## Remote ComfyUI connections
+
+A `comfyui` video connection whose URL is not a loopback address is treated as
+an external service rather than the managed local runtime. It never probes,
+starts or depends on the local H3 installation. Generation uploads, `/prompt`,
+`/history/{prompt_id}`, `/view`, cancellation and `externalTaskId` continuation
+all use the saved URL and authentication (`authMode: bearer` sends
+`Authorization: Bearer`, `authMode: none` sends no credential). Proxy selection,
+request logging redaction and result downloads follow the shared model HTTP
+rules; same-origin result downloads keep the configured credential while
+cross-origin URLs do not receive it. The model picker shows these entries as a
+ComfyUI service instead of a local model, and a remote connection is not
+disabled when the local runtime is stopped.
+
+Connections saved by LocalH3Manager/MossManager use loopback URLs and remain
+managed connections: they still probe the local port, start the runtime before
+generation and send `X-OpenDirector-Token` on every runtime request.
+
 ## Generation contract
 
 The `comfyui` video protocol uses stock ComfyUI nodes:

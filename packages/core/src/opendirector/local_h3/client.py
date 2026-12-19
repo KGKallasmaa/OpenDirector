@@ -21,13 +21,18 @@ def _now_ms() -> int:
 
 
 class ComfyUIClient:
-    def __init__(self, base_url: str, *, client: httpx.AsyncClient | None = None, token: str = ''):
+    def __init__(self, base_url: str, *, client: httpx.AsyncClient | None = None, token: str = '',
+                 headers: dict[str, str] | None = None):
         self.base_url = base_url.rstrip('/')
         self._client = client
         self.token = token
+        self.headers = dict(headers or {})
 
     def _headers(self) -> dict:
-        return {'X-OpenDirector-Token': self.token} if self.token else {}
+        headers = dict(self.headers)
+        if self.token:
+            headers['X-OpenDirector-Token'] = self.token
+        return headers
 
     @asynccontextmanager
     async def _session(self):

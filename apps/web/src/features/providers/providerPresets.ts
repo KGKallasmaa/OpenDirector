@@ -1,5 +1,5 @@
 import type { ModelConfigInput } from "../../backend/models.ts";
-import type { ModelConfig, ModelKind } from "../../backend/rules.ts";
+import { isLocalComfyui, type ModelConfig, type ModelKind } from "../../backend/rules.ts";
 import { getActiveLocale, tNow } from "../../i18n/messages.ts";
 import type { MessageKey } from "../../i18n/types";
 import { BAILIAN_CANONICAL_PATTERN, BAILIAN_DEFAULT_URL, BAILIAN_WORKSPACE_PATTERN, bailianUrlRegion, type BailianRegion } from "../canvas/bailianWorkspace.ts";
@@ -549,7 +549,7 @@ export function providerOptions(
 
 export function providerLabel(model: ModelConfig) {
   if (model.protocol === "comfyui") {
-    return getActiveLocale() === "en-US" ? "Local model" : "本地模型";
+    return tNow(isLocalComfyui(model) ? "models.localH3.provider" : "models.comfyuiRemoteProvider");
   }
   const presetId = providerPresetFor(model);
   if (presetId === "bailian-beijing") {

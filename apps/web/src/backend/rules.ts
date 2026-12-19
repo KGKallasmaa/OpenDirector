@@ -168,6 +168,32 @@ export function isMusicModel(model: Pick<ModelConfig, "kind" | "protocol">) {
   return model.kind === "audio" && model.protocol === "vllm_omni_music";
 }
 
+/** Managed local ComfyUI connections use loopback addresses; other URLs are remote services. */
+export function isLocalComfyui(
+  model: Pick<ModelConfig, "protocol" | "url"> | null | undefined,
+) {
+  if (!model || model.protocol !== "comfyui") return false;
+  try {
+    const host = new URL(model.url).hostname
+      .replace(/^\[|\]$/g, "")
+      .replace(/\.$/, "")
+      .toLowerCase();
+    if (host === "localhost" || host.endsWith(".localhost") || host === "::1") return true;
+    const parts = host.split(".");
+    return parts.length === 4 &&
+      parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255) &&
+      Number(parts[0]) === 127;
+  } catch {
+    return true;
+  }
+}
+
+export function localComfyuiStopped(
+  model: Pick<ModelConfig, "protocol" | "url" | "localRuntimeRunning"> | null | undefined,
+) {
+  return isLocalComfyui(model) && model?.localRuntimeRunning === false;
+}
+
 /** Music models count audio frames at 25 per second, between 200 and 9000 frames. */
 export const MUSIC_SECONDS = {
   min: RULE_FACTS.musicSecondsMin,
