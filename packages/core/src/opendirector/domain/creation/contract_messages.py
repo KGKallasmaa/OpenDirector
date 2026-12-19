@@ -12,7 +12,7 @@ CONTRACT_MESSAGES = {
         'Save the full preview without --shot and choose a new writable file path.',
     ),
     'storyboard_revision': (
-        '请提供原草稿中的 1 至 12 个不同镜头 ID 及完整非空文本。JSON 文件上限为 524,288 字节。',
+        '请提供原草稿中的 1 至 12 个不同镜头 ID 及完整非空文本。文件上限为 524,288 字节。',
         'Supply 1 to 12 distinct shot IDs from the original draft and their full nonblank text. Maximum 512 KiB of JSON.',
     ),
     'storyboard_draft': (
