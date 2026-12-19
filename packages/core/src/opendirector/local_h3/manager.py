@@ -120,9 +120,8 @@ class LocalH3Manager:
                        on_submitted=None, poll: float = 2.0, timeout: float = 3600.0,
                        client: ComfyUIClient | None = None,
                        resume_prompt_id: str | None = None) -> dict:
-        if client is None:
-            await asyncio.to_thread(self.start)
-            client = self.client()
+        await asyncio.to_thread(self.start)
+        client = client or self.client()
         if resume_prompt_id:
             started = time.monotonic()
             entry = await client.history(resume_prompt_id)

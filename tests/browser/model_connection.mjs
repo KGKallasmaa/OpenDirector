@@ -224,7 +224,7 @@ try {
   await backToServiceList(connectionUrl);
 
   const presetUrl = "https://open.bigmodel.cn/api/paas/v4";
-  const presetForm = await openConnectionForm(presetUrl);
+  const presetForm = await openConnectionForm(presetUrl, { connectionType: "api" });
   await presetForm.getByRole("checkbox", { name: "Video generation", exact: true }).check();
   assert.equal(
     await presetForm.getByRole("region", { name: "Video generation" })
@@ -248,6 +248,15 @@ try {
   );
   const manualProtocol = presetForm.getByRole("region", { name: "Video generation" })
     .getByRole("combobox", { name: "Protocol" });
+  const connectionType = presetForm.getByRole("combobox", { name: "Connection type" });
+  await connectionType.selectOption("self_hosted");
+  assert.equal(await manualProtocol.inputValue(), "vllm_omni", "self-hosted video defaults to /videos");
+  await presetForm.getByLabel("Service URL (Base URL)").fill("https://video.example.org/v1");
+  assert.equal(await manualProtocol.inputValue(), "vllm_omni", "an unknown server stays on /videos");
+  await manualProtocol.selectOption("comfyui");
+  await connectionType.selectOption("api");
+  await connectionType.selectOption("self_hosted");
+  assert.equal(await manualProtocol.inputValue(), "comfyui", "an explicit protocol wins");
   await manualProtocol.selectOption({ label: "Higgsfield Open API" });
   await presetForm.getByLabel("Service URL (Base URL)").fill("http://127.0.0.1:19877/v1");
   assert.equal(
@@ -409,7 +418,7 @@ try {
   ).waitFor();
   const retryVideo = retryForm.getByRole("region", { name: "Video generation" });
   await retryVideo.getByRole("combobox", { name: "Protocol" })
-    .selectOption({ label: "H3 video (ComfyUI)" });
+    .selectOption({ label: "Local H3 (ComfyUI)" });
   await retryForm.getByRole("checkbox", { name: retriedVideoModel, exact: true }).waitFor();
   await retryForm.getByRole("checkbox", { name: retriedVideoModel, exact: true }).check();
   const recoveredRequest = page.waitForRequest(
@@ -474,7 +483,7 @@ try {
   createdIds.push(...mergeSaved.map((item) => item.id));
   await mergeForm.getByRole("region", { name: "Video generation" })
     .getByRole("combobox", { name: "Protocol" })
-    .selectOption({ label: "H3 video (ComfyUI)" });
+    .selectOption({ label: "Local H3 (ComfyUI)" });
   await mergeForm.getByRole("checkbox", { name: retriedVideoModel, exact: true }).waitFor();
   await mergeForm.getByRole("checkbox", { name: retriedVideoModel, exact: true }).check();
   await mergeForm.getByRole("checkbox", { name: "Audio generation", exact: true }).uncheck();
@@ -609,7 +618,7 @@ try {
   await parentMulti.getByRole("checkbox", { name: "Video generation", exact: true }).check();
   await parentMulti.getByRole("region", { name: "Video generation" })
     .getByRole("combobox", { name: "Protocol" })
-    .selectOption({ label: "H3 video (ComfyUI)" });
+    .selectOption({ label: "Local H3 (ComfyUI)" });
   await parentMulti.getByRole("checkbox", { name: retriedVideoModel, exact: true }).waitFor();
   await parentMulti.getByRole("checkbox", { name: retriedVideoModel, exact: true }).check();
   const parentRetryRequest = page.waitForRequest(
@@ -704,7 +713,7 @@ try {
   await modalIdentityReopened.getByRole("checkbox", { name: "Video generation", exact: true }).check();
   await modalIdentityReopened.getByRole("region", { name: "Video generation" })
     .getByRole("combobox", { name: "Protocol" })
-    .selectOption({ label: "H3 video (ComfyUI)" });
+    .selectOption({ label: "Local H3 (ComfyUI)" });
   await modalIdentityReopened.getByRole("checkbox", { name: retriedVideoModel, exact: true }).waitFor();
   await modalIdentityReopened.getByRole("checkbox", { name: retriedVideoModel, exact: true }).check();
   const modalRetryRequest = page.waitForRequest(
@@ -1330,6 +1339,32 @@ try {
     const row = await service.first().innerText();
     assert.ok(row.includes(modelId), row);
   }
+  const legacyUrl = `https://video.example.org/${suffix}/v1`;
+  const legacyResponse = await fetch(base + "/api/model-configs", {
+    method: "POST", headers,
+    body: JSON.stringify({
+      kind: "video", modelId: retriedVideoModel, url: legacyUrl, connectionType: "self_hosted",
+      protocol: "comfyui", authMode: "bearer", apiKey: "fixture-key", capabilityAutoCheck: false,
+    }),
+  });
+  assert.ok(legacyResponse.ok);
+  const legacy = await legacyResponse.json();
+  createdIds.push(legacy.id);
+  await page.goto(`${base}/ai-tool/ai-canvas/${projectId}?setup=models`);
+  await videoRow.getByRole("button").first().click();
+  const legacyService = dialog.locator(".cw-model-service").filter({ hasText: legacyUrl });
+  await legacyService.getByRole("button", { name: "Manage" }).click();
+  const editService = dialog.getByRole("form", { name: "Edit service" });
+  await editService.getByRole("combobox", { name: "Provider" }).click();
+  await page.getByRole("option", { name: /vLLM-Omni video API/ }).click();
+  await editService.getByRole("button", { name: "Save service" }).click();
+  await legacyService.waitFor();
+  const repaired = (await (await fetch(base + "/api/model-configs", { headers })).json())
+    .filter((item) => item.url === legacyUrl);
+  assert.deepEqual(repaired.map((item) => [item.id, item.modelId, item.protocol, item.authMode]),
+    [[legacy.id, retriedVideoModel, "vllm_omni", "bearer"]]);
+  assert.notEqual(repaired[0].localRuntimeRunning, false);
+
   const wizardProjectId = crypto.randomUUID();
   const wizardCreate = await fetch(`${base}/api/creation/projects/${wizardProjectId}/commands`, {
     method: "POST", headers,

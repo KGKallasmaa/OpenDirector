@@ -3,8 +3,6 @@ from contextlib import asynccontextmanager
 import logging
 import sqlite3
 from urllib.parse import urlparse
-
-from opendirector.domain.providers.model_connection import remote_comfy_video
 from uuid import UUID
 
 from fastapi import FastAPI, Header, Request
@@ -111,7 +109,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     local_moss = creation_generation.provider.comfy_moss.manager if generation_provider is None else MossManager()
 
     def local_runtime_state(item: dict) -> dict:
-        if item.get('protocol') == 'comfyui' and not remote_comfy_video(item):
+        if item.get('protocol') == 'comfyui':
             try:
                 runtime = local_moss if item['kind'] == 'image' else local_h3
                 port = urlparse(item['url']).port or runtime.supervisor.port

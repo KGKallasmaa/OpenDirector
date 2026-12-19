@@ -27,8 +27,6 @@
 
 ## 接入模型
 
-使用远程 ComfyUI 视频服务时，选择 H3 视频（ComfyUI）并填写非回环服务地址。服务器需预先配齐 OpenDirector 使用的 H3 工作流、权重和节点。桌面端不会在服务器上安装这些依赖。回环地址仍使用本机托管运行时。
-
 首次打开时，在欢迎页选择「开始设置」。为内置助手配置一个语言模型，或选择已有的 Harness。接着勾选一项或多项任务。每个勾选项可以选用已有模型，缺模型时直接显示对应的配置表单。点击「开始创作」后，画布会为每项任务添加一个节点。点「导入素材」可直接选文件，点「打开示例画布」可直接进入可编辑的示例项目，下载进度在第二步显示。取消时会保留已勾选的任务。之后可随时在设置中添加其他模型。
 
 选择外部 Agent harness（Codex、OpenCode、Claude Code、DeepSeek Harness、JiuwenSwarm、Pi、Antigravity 和 WorkBuddy Code）时，OpenDirector 优先检查后端的 `PATH`，再查找常见 CLI 安装目录，包括用户命令目录、npm/nvm、Bun、Volta、Windows Scoop 与 Python Scripts，以及 macOS Homebrew 和用户 Python 命令目录。同时检查 Codex 桌面版、OpenCode 的 `.opencode/bin`、Claude 的 `.claude/local`，Pi 的 `~/.pi/agent/bin`、Antigravity 的 `~/.gemini/bin`、WorkBuddy 桌面应用内置的 CLI 目录，以及配置的 npm、pipx 和 uv 命令目录。检测仅访问已知目录，不扫描整个磁盘；找到 CLI 后仍需检查认证与配置是否就绪。其他安装位置可加入后端的 `PATH`，然后重启后端。
@@ -63,6 +61,8 @@ WorkBuddy Code 使用 `codebuddy` 或 `cbc` 可执行程序。可独立安装 np
 同一类别下，一个服务可启用多个模型：填写地址和鉴权后，点击“获取模型”，搜索并勾选需要的模型后保存。未列出的模型可通过“手动添加”补充；对话模型可在列表中逐个测试。服务地址和密钥只保存一份，编辑服务时可统一更新；取消勾选会移除对应模型配置，已选用该配置的位置需要重新选择。
 
 服务地址和 Model ID 应与自己的模型服务一致。自部署服务的地址通常包含 `/v1`，Model ID 使用服务实际公开的模型名称；第三方服务按其提供的信息填写。
+
+自部署视频服务默认使用异步 `/videos` 接口。若旧的 vLLM-Omni 服务误显示为本地 H3，打开“设置 → 模型接入 → 视频模型 → 管理”，选择“vLLM-Omni 视频接口”并保存。原地址、密钥和模型选择会保留。
 
 使用 MiniMax 对话模型时，打开**设置 → 模型接入 → 对话 → 添加服务**，选择 **MiniMax（中国站）**或 **MiniMax（国际站）**。预设会选中 `MiniMax-M4` 和 `MiniMax-M3.1-Flash`，并填入对应的 `https://api.minimax.cn/v1` 或 `https://api.minimax.io/v1`。填写对应平台的 API Key，测试并保存需要的模型，然后在内置助手中选择使用。思考强度选**自动**时使用 MiniMax 的默认档位。[MiniMax OpenAI SDK 指南](https://platform.minimax.cn/docs/api-reference/text-openai-api)
 
