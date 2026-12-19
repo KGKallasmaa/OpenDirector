@@ -4,6 +4,13 @@ export const settings = {
   "settings.close": "Close settings",
   "settings.general": "General",
   "settings.models": "Model connections",
+  "settings.projects": "Project location",
+  "settings.projectsHint": "Projects use the projects subfolder. Restart to switch lists. Existing projects stay in place.",
+  "settings.projectsPending": "Restart to use this path. Switch back to see your previous projects.",
+  "settings.projectsChoose": "Choose folder",
+  "settings.projectsReset": "Reset to default",
+  "settings.projectsFailed": "Could not save the location. Choose a writable folder.",
+  "settings.projectsUnavailable": "The saved folder is unavailable. Using the default location.",
   "settings.watermark": "Remove watermark",
   "settings.watermarkHint":
     "Hide visible watermarks in model-generated content. This applies to future generations only; existing assets keep their current appearance.",

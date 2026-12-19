@@ -151,7 +151,7 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
         versions = await asyncio.to_thread(runtime_check)
         store = LocalProjects(data_root())
         app = create_app(store, desktop_updates=desktop_updates)
-    migration = DesktopMigration(store.repository, legacy_workspace(), migration_token)
+    migration = DesktopMigration(store.repository, None if os.environ.get('OPENDIRECTOR_PROJECT_HOME') else legacy_workspace(), migration_token)
     app.include_router(migration.routes())
     listener = bind_local_listener(preferred_port)
     port = listener.getsockname()[1]
@@ -175,7 +175,7 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
             nonlocal discovery_path
             await super().startup(sockets)
             if not self.should_exit:
-                discovery_path = write_server_discovery(store.state_dir, url=url, port=port, workspace=store.repository)
+                discovery_path = write_server_discovery(store.repository / '.opendirector', url=url, port=port, workspace=store.repository)
                 emit({'type': 'ready', 'version': 1, 'url': url, 'runtime': versions, 'workspace': str(store.repository)})
 
     server = DesktopServer(uvicorn.Config(app, log_config=logging_config(), access_log=False,

@@ -328,6 +328,8 @@ Keep the page and editor open while rendering. Closing the editor or canceling s
 
 ## Save, back up, and download
 
+In the desktop app, go to **Settings → General → Project location** and choose a folder. Restart to open the project list under its `projects` subfolder. Existing projects stay where they are. Choose the previous folder or reset to the default and restart to return. Model credentials remain in the original workspace.
+
 - Use a node's download control to save its asset.
 - Use **Export canvas** at the top right to save a JSON copy of the canvas.
 - Local projects are stored in the `projects/` folder inside the repository directory. To preserve complete projects, stop the application and back up that folder.

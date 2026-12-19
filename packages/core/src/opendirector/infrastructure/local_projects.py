@@ -17,6 +17,7 @@ from uuid import uuid4
 from filelock import FileLock
 from opendirector.domain.projects import ProjectError, identifier
 from opendirector.infrastructure.process import pid_alive
+from opendirector.installation import data_root
 
 class _DatabaseCoordinator:
     def __init__(self):
@@ -212,8 +213,12 @@ class LocalProjects:
 
     def __init__(self, repository: Path):
         self.repository = repository.resolve()
-        self.root = self.repository / "projects"
-        self.state_dir = self.repository / ".opendirector"
+        home = self.repository
+        location = os.environ.get('OPENDIRECTOR_PROJECT_HOME')
+        if location and home == data_root():
+            home = Path(location).resolve(strict=True)
+        self.root = home / "projects"
+        self.state_dir = home / ".opendirector"
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.lock = FileLock(self.state_dir / "catalog.lock", timeout=15)
         self.database = self.state_dir / "catalog.sqlite3"

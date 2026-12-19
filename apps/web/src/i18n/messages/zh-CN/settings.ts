@@ -5,6 +5,13 @@ export const settings = {
   "settings.close": "关闭设置",
   "settings.general": "通用",
   "settings.models": "模型接入",
+  "settings.projects": "工程保存路径",
+  "settings.projectsHint": "工程保存在所选目录的 projects 子目录中。重启后切换工程列表，原工程不会移动。",
+  "settings.projectsPending": "重启后使用此路径。切回原路径可查看原工程。",
+  "settings.projectsChoose": "选择目录",
+  "settings.projectsReset": "恢复默认",
+  "settings.projectsFailed": "无法保存路径，请选择可写的目录。",
+  "settings.projectsUnavailable": "上次选择的目录不可用，当前使用默认路径。",
   "settings.watermark": "去除水印",
   "settings.watermarkHint":
     "关闭服务商模型 AI 生成内容中的可见水印。仅对未来生成内容生效，已生成的素材保留原状。",

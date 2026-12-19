@@ -264,3 +264,21 @@ test('Windows inspection accepts only a complete, bounded wrapper and releases t
   await mkdir(path);
   assert.equal((await readWindowsCommand(path)).target, null);
 });
+
+test('project home changes on restart and reset leaves existing directories alone', async t => {
+  const { projectLocation } = await import('../src/project-location.mjs');
+  const data = await mkdtemp(join(tmpdir(), 'od-location-'));
+  t.after(() => rm(data, { recursive: true, force: true }));
+  const home = join(data, 'studio');
+  await mkdir(home);
+  const first = projectLocation(data);
+  assert.equal(first.active, undefined);
+  assert.equal(first.save(home).pending, true);
+  assert.equal(first.active, undefined);
+  const reopened = projectLocation(data);
+  assert.equal(reopened.active, home);
+  assert.equal(reopened.save(null).pending, true);
+  assert.equal(projectLocation(data).active, undefined);
+  await writeFile(join(home, 'still-here'), 'ok');
+  assert.throws(() => first.save(join(home, 'still-here')));
+});
