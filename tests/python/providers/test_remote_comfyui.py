@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import socket
 from types import SimpleNamespace
 
@@ -307,6 +308,9 @@ def test_model_list_probes_only_managed_loopback_comfyui(tmp_path, monkeypatch):
 def test_remote_comfyui_classification_is_shared_with_local_engines(tmp_path):
     assert is_remote_comfyui(remote_config())
     assert not is_local_comfyui(remote_config())
+    image = {**remote_config(), 'kind': 'image'}
+    assert not is_remote_comfyui(image)
+    assert is_local_comfyui(image)
     for url in ('http://127.0.0.1:8188', 'http://127.1:8188', 'http://2130706433:8188',
                 'http://0177.0.0.1:8188', 'http://localhost:8188', 'http://[::1]:8188',
                 'http://[::ffff:127.0.0.1]:8188', 'http://[::ffff:7f00:1]:8188'):
@@ -506,3 +510,31 @@ def test_local_managed_generate_keeps_manager_sequence_and_token(monkeypatch):
     assert asyncio.run(run()) == ('mp4', b'local-mp4')
     assert manager_calls == ['status', 'start', 'client', 'generate']
     assert http_calls == [('POST', '/prompt'), ('GET', '/history/local-1'), ('GET', '/view')]
+
+
+
+def test_model_list_keeps_remote_image_comfyui_on_local_moss(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path / 'data'))
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'h3'))
+    from opendirector.infrastructure import model_configs as model_configs_module
+    from opendirector.local_h3.supervisor import Supervisor
+
+    monkeypatch.setattr(model_configs_module, 'input_rules', lambda item: {
+        'profile': 'comfyui-moss-image', 'allowedKinds': ['text'], 'maxImages': 0,
+        'maxVideos': 0, 'maxAudios': 0, 'videoModes': []})
+    configs = model_configs_module.ModelConfigs(tmp_path / 'data')
+    config_id = '11111111-1111-4111-8111-111111111111'
+    configs.path.write_text(json.dumps({'version': 1, 'models': [{
+        'id': config_id, 'kind': 'image', 'url': 'https://comfy.remote.example:18288',
+        'modelId': 'OpenMOSS-Team/MOSS-Image-SFT', 'apiKey': '', 'connectionType': 'self_hosted',
+        'protocol': 'comfyui', 'authMode': 'none', 'proxyMode': 'system', 'videoAdapter': 'auto',
+        'localCapabilities': ['t2i']}], 'services': {}}), encoding='utf-8')
+    probed = []
+    monkeypatch.setattr(Supervisor, 'healthy',
+                        lambda self, port, timeout=2: probed.append(port) or False)
+    with TestClient(create_app(), headers={'x-opendirector-request': '1'}) as client:
+        response = client.get('/api/model-configs')
+        assert response.status_code == 200, response.text
+        row = next(item for item in response.json() if item['id'] == config_id)
+        assert row['localRuntimeRunning'] is False
+        assert probed == [18288]

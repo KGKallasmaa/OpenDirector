@@ -1616,14 +1616,19 @@ test("ComfyUI labels follow managed loopback versus remote connections", () => {
   assert.equal(isLocalComfyui({ ...base, url: "https://comfy.remote.example:8188" }), false);
   assert.equal(localComfyuiStopped({ ...base, localRuntimeRunning: false }), true);
   assert.equal(localComfyuiStopped({ ...base, url: "https://comfy.remote.example:8188", localRuntimeRunning: false }), false);
+  const remoteImage = { ...base, kind: "image" as const, url: "https://comfy.remote.example:8188" };
+  assert.equal(isLocalComfyui(remoteImage), true);
+  assert.equal(localComfyuiStopped({ ...remoteImage, localRuntimeRunning: false }), true);
   const previous = getActiveLocale();
   try {
     setActiveLocale("zh-CN");
     assert.equal(providerLabel(base), "本地模型");
     assert.equal(providerLabel({ ...base, url: "https://comfy.remote.example:8188" }), "ComfyUI 服务");
+    assert.equal(providerLabel(remoteImage), "本地模型");
     setActiveLocale("en-US");
     assert.equal(providerLabel(base), "Local model");
     assert.equal(providerLabel({ ...base, url: "https://comfy.remote.example:8188" }), "ComfyUI service");
+    assert.equal(providerLabel(remoteImage), "Local model");
   } finally {
     setActiveLocale(previous);
   }

@@ -138,8 +138,10 @@ python -m opendirector.local_h3.cli install --accept-license --capabilities t2v,
 ## Remote ComfyUI connections
 
 A `comfyui` video connection whose URL is not a loopback address is treated as
-an external service rather than the managed local runtime. It never probes,
-starts or depends on the local H3 installation. Generation uploads, `/prompt`,
+an external service rather than the managed local runtime. Only video
+connections use this remote classification; `comfyui` image connections remain
+managed local MOSS connections. The remote branch never probes, starts or
+depends on the local H3 installation. Generation uploads, `/prompt`,
 `/history/{prompt_id}`, `/view`, cancellation and `externalTaskId` continuation
 all use the saved URL and authentication (`authMode: bearer` sends
 `Authorization: Bearer`, `authMode: none` sends no credential). Proxy selection,

@@ -110,7 +110,8 @@ python -m opendirector.local_h3.cli install --accept-license --capabilities t2v,
 ## 远程 ComfyUI 连接
 
 `comfyui` 视频连接如果地址不是回环地址，会被视为外部服务而不是本机托管运行时：
-它不会探测、启动或依赖本机 H3 安装。生成时的上传、`/prompt`、`/history/{prompt_id}`、
+只有视频连接使用远程分类，`comfyui` 图片连接仍属于本机托管的 MOSS 连接。远程分支
+不会探测、启动或依赖本机 H3 安装。生成时的上传、`/prompt`、`/history/{prompt_id}`、
 `/view`、取消以及按 `externalTaskId` 恢复都使用保存的地址和鉴权配置
 （`authMode: bearer` 发送 `Authorization: Bearer`，`authMode: none` 不发送凭据）。
 代理选择、请求日志脱敏和结果下载沿用统一的模型 HTTP 规则：同源结果下载保留已保存的

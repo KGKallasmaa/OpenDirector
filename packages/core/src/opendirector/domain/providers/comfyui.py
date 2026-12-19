@@ -31,6 +31,7 @@ def is_loopback_url(url) -> bool:
 
 def is_remote_comfyui(config) -> bool:
     return (bool(config) and config.get('protocol') == 'comfyui'
+            and config.get('kind') == 'video'
             and not is_loopback_url(config.get('url')))
 
 
