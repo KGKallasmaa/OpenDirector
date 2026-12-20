@@ -145,20 +145,22 @@ def test_accelerator(): assert False
     assert data['layers'] == {'ready': 1, 'merge': 1}
 
 
-@pytest.mark.parametrize('marks', [
-    '@pytest.mark.cpu\n@pytest.mark.cuda',
-    '@pytest.mark.gpu\n@pytest.mark.rocm',
-    'pytestmark = pytest.mark.cpu\n@pytest.mark.npu',
-])
-def test_conflicts_fail_even_if_cpu_filter_would_hide_them(tmp_path, marks):
-    result, _ = run_hardware_sample(tmp_path, marks + '\ndef test_conflict(): pass\n', '-m', 'cpu')
-    assert result.returncode == 4, result.stdout + result.stderr
-    assert 'Conflicting hardware platforms' in result.stderr
+def test_conflicts_fail_even_if_cpu_filter_would_hide_them(tmp_path_factory):
+    for marks in [
+        '@pytest.mark.cpu\n@pytest.mark.cuda',
+        '@pytest.mark.gpu\n@pytest.mark.rocm',
+        'pytestmark = pytest.mark.cpu\n@pytest.mark.npu',
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        result, _ = run_hardware_sample(tmp_path, marks + '\ndef test_conflict(): pass\n', '-m', 'cpu')
+        assert result.returncode == 4, result.stdout + result.stderr
+        assert 'Conflicting hardware platforms' in result.stderr
 
 
-@pytest.mark.parametrize('platform', ['gpu', 'cuda', 'rocm', 'xpu', 'npu'])
-def test_reserved_platform_is_not_mislabeled_cpu(tmp_path, platform):
-    result, report = run_hardware_sample(tmp_path,
-        '@pytest.mark.' + platform + '\ndef test_reserved(): pass\n')
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert json.loads(report.read_text(encoding='utf-8'))['hardware'] == {platform: 1}
+def test_reserved_platform_is_not_mislabeled_cpu(tmp_path_factory):
+    for platform in ['gpu', 'cuda', 'rocm', 'xpu', 'npu']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        result, report = run_hardware_sample(tmp_path,
+            '@pytest.mark.' + platform + '\ndef test_reserved(): pass\n')
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(report.read_text(encoding='utf-8'))['hardware'] == {platform: 1}

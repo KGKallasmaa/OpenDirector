@@ -1,5 +1,8 @@
 """Subject library preparation, owned copies and atomic import validation."""
 
+from test_library import make_app_case
+from test_library import make_client_case
+from test_library import make_store_case
 import pytest
 from copy import deepcopy
 from uuid import uuid4
@@ -43,7 +46,20 @@ def subject_item(client, *, main=None, aux=()):
     return response.json()
 
 
-def test_prepare_enforces_revision_state_and_every_blob(client):
+def test_prepare_enforces_revision_state_and_every_blob(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    store = make_store_case(tmp_path)
+    app = make_app_case(tmp_path, store)
+    client = make_client_case(app)
+    check_prepare_enforces_revision_state_and_every_blob(client)
+    tmp_path = tmp_path_factory.mktemp('case')
+    store = make_store_case(tmp_path)
+    app = make_app_case(tmp_path, store)
+    client = make_client_case(app)
+    check_prepare_rejects_blank_duplicate_and_incomplete_subjects(client, tmp_path)
+
+
+def check_prepare_enforces_revision_state_and_every_blob(client):
     item = subject_item(client)
     def prepare(revision=1):
         return client.post('/api/library/subjects/prepare', json=dict(items=[dict(id=item['id'], revision=revision)]))
@@ -61,7 +77,7 @@ def test_prepare_enforces_revision_state_and_every_blob(client):
     assert client.get(f"/api/library/items/{item['id']}/subject-media/main?revision=1").status_code == 409
 
 
-def test_prepare_rejects_blank_duplicate_and_incomplete_subjects(client, tmp_path):
+def check_prepare_rejects_blank_duplicate_and_incomplete_subjects(client, tmp_path):
     blank = client.post('/api/library/items/from-subject', json=dict(projectId=str(uuid4()), nodeId=str(uuid4()), name='Blank')).json()
     assert client.post('/api/library/subjects/prepare', json=dict(items=[dict(id=blank['id'], revision=1)])).status_code == 422
     item = subject_item(client)

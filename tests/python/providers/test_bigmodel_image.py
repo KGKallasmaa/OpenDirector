@@ -67,19 +67,23 @@ def test_profile_sizes_and_capabilities_are_official_text_to_image_only():
         validate_bigmodel_image('A lake', *map(int, size.split('x')))
 
 
-@pytest.mark.parametrize('patch', [
-    {'url': 'https://open.bigmodel.cn.evil.test/api/paas/v4'}, {'url': 'http://open.bigmodel.cn/api/paas/v4'},
-    {'url': 'https://open.bigmodel.cn:8443/api/paas/v4'}, {'url': 'https://other.test/v1'},
-    {'modelId': 'glm-4'}, {'kind': 'agent'}, {'protocol': 'volcengine'},
-])
-def test_lookalikes_keep_their_existing_adapter(patch):
-    assert input_rules({**CONFIG, **patch})['profile'] != 'bigmodel-glm-image'
+def test_lookalikes_keep_their_existing_adapter():
+    for patch in [
+        {'url': 'https://open.bigmodel.cn.evil.test/api/paas/v4'}, {'url': 'http://open.bigmodel.cn/api/paas/v4'},
+        {'url': 'https://open.bigmodel.cn:8443/api/paas/v4'}, {'url': 'https://other.test/v1'},
+        {'modelId': 'glm-4'}, {'kind': 'agent'}, {'protocol': 'volcengine'},
+    ]:
+        assert input_rules({**CONFIG, **patch})['profile'] != 'bigmodel-glm-image'
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('format', ['PNG', 'JPEG', 'WEBP'])
-@pytest.mark.parametrize('watermark', [True, False])
-async def test_documented_payload_checkpoint_and_public_download(format, watermark):
+async def test_documented_payload_checkpoint_and_public_download():
+    for watermark in [True, False]:
+        for format in ['PNG', 'JPEG', 'WEBP']:
+            await check_documented_payload_checkpoint_and_public_download(format, watermark)
+
+
+async def check_documented_payload_checkpoint_and_public_download(format, watermark):
     calls, checkpoints = [], []
     async def ready(suffix, url):
         checkpoints.append((suffix, url))
@@ -104,12 +108,16 @@ async def test_documented_payload_checkpoint_and_public_download(format, waterma
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('image_request', [
-    ImageRequest('', 1280, 1280), ImageRequest('A lake', 1280, 1280, image=b'image'),
-    ImageRequest('A lake', 1280, 1280, references=(b'image',)), ImageRequest('A lake', 1025, 1024),
-    ImageRequest('A lake', '1280', 1280), ImageRequest('A lake', True, 1280),
-])
-async def test_invalid_input_never_submits(image_request):
+async def test_invalid_input_never_submits():
+    for image_request in [
+        ImageRequest('', 1280, 1280), ImageRequest('A lake', 1280, 1280, image=b'image'),
+        ImageRequest('A lake', 1280, 1280, references=(b'image',)), ImageRequest('A lake', 1025, 1024),
+        ImageRequest('A lake', '1280', 1280), ImageRequest('A lake', True, 1280),
+    ]:
+        await check_invalid_input_never_submits(image_request)
+
+
+async def check_invalid_input_never_submits(image_request):
     def handle(_):
         pytest.fail('Invalid GLM-Image input must not submit')
     with pytest.raises(ProjectError):
@@ -117,12 +125,16 @@ async def test_invalid_input_never_submits(image_request):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('response', [None, httpx.Response(200, json={}),
-    httpx.Response(200, json={'data': [{'url': 'file:///tmp/result'}]}),
-    httpx.Response(401, json={'error': {'code': '1002', 'message': SECRET}}),
-    httpx.Response(429, json={'error': {'code': '1302', 'message': SECRET}}),
-])
-async def test_failed_or_unknown_submission_never_reposts(response):
+async def test_failed_or_unknown_submission_never_reposts():
+    for response in [None, httpx.Response(200, json={}),
+        httpx.Response(200, json={'data': [{'url': 'file:///tmp/result'}]}),
+        httpx.Response(401, json={'error': {'code': '1002', 'message': SECRET}}),
+        httpx.Response(429, json={'error': {'code': '1302', 'message': SECRET}}),
+    ]:
+        await check_failed_or_unknown_submission_never_reposts(response)
+
+
+async def check_failed_or_unknown_submission_never_reposts(response):
     calls = []
     def handle(request):
         calls.append(request)
@@ -136,8 +148,12 @@ async def test_failed_or_unknown_submission_never_reposts(response):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('data', [b'not an image', b'\x89PNG\r\n\x1a\ntruncated', picture()[:50]])
-async def test_invalid_download_cannot_become_media(data):
+async def test_invalid_download_cannot_become_media():
+    for data in [b'not an image', b'\x89PNG\r\n\x1a\ntruncated', picture()[:50]]:
+        await check_invalid_download_cannot_become_media(data)
+
+
+async def check_invalid_download_cannot_become_media(data):
     with pytest.raises(GenerationError) as caught:
         await BigModelImages(httpx.MockTransport(lambda _: httpx.Response(200, content=data))).download(CONFIG, URL)
     assert caught.value.details.stage == 'download'
@@ -154,9 +170,14 @@ async def test_result_redirect_to_private_network_is_rejected():
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize('source', ['ui', 'agent'])
-@pytest.mark.parametrize('invalid', ['image', 'blank', 'size'])
-def test_preflight_rejects_unsupported_intent_without_jobs_or_http(tmp_path, source, invalid):
+def test_preflight_rejects_unsupported_intent_without_jobs_or_http(tmp_path_factory):
+    for invalid in ['image', 'blank', 'size']:
+        for source in ['ui', 'agent']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_preflight_rejects_unsupported_intent_without_jobs_or_http(tmp_path, source, invalid)
+
+
+def check_preflight_rejects_unsupported_intent_without_jobs_or_http(tmp_path, source, invalid):
     project = new_project(tmp_path)
     store, pid, session = project
     configs = ModelConfigs(tmp_path)
@@ -175,9 +196,14 @@ def test_preflight_rejects_unsupported_intent_without_jobs_or_http(tmp_path, sou
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('source', ['ui', 'agent'])
-@pytest.mark.parametrize('remove_watermark', [True, False])
-async def test_candidate_adoption_and_reopen_through_both_entry_points(tmp_path, source, remove_watermark):
+async def test_candidate_adoption_and_reopen_through_both_entry_points(tmp_path_factory):
+    for remove_watermark in [True, False]:
+        for source in ['ui', 'agent']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            await check_candidate_adoption_and_reopen_through_both_entry_points(tmp_path, source, remove_watermark)
+
+
+async def check_candidate_adoption_and_reopen_through_both_entry_points(tmp_path, source, remove_watermark):
     project = new_project(tmp_path)
     store, pid, session = project
     configs = ModelConfigs(tmp_path)
@@ -302,12 +328,12 @@ def test_z_image_accepts_one_image_from_its_existing_edit_adapter():
     assert image_input_policy(config)['maxImages'] == 1
 
 
-@pytest.mark.parametrize('count', [0, 1, 4])
-def test_every_accepted_image_is_counted(count):
-    value = request()
-    value.image = png() if count else None
-    value.references = (png(),) * max(0, count - 1)
-    validate_image_request(value, policy())
+def test_every_accepted_image_is_counted():
+    for count in [0, 1, 4]:
+        value = request()
+        value.image = png() if count else None
+        value.references = (png(),) * max(0, count - 1)
+        validate_image_request(value, policy())
 
 
 def test_overflow_is_rejected_without_truncating_inputs():
@@ -327,18 +353,23 @@ def test_mask_and_independent_reference_are_not_ordinary_images():
         validate_image_request(value, native_policy())
 
 
-@pytest.mark.parametrize('width,height', [(63, 64), (65, 64), (2048, 1024)])
-def test_native_selection_never_changes_requested_dimensions(width, height):
-    assert not native_mask_applicable(native_policy(), width, height)
+def test_native_selection_never_changes_requested_dimensions():
+    for width, height in [(63, 64), (65, 64), (2048, 1024)]:
+        assert not native_mask_applicable(native_policy(), width, height)
 
 
 def test_missing_geometry_does_not_enable_native_mask():
+    check_missing_geometry_does_not_enable_native_mask()
+    check_native_selection_applies_enum_steps_and_both_count_bounds()
+
+
+def check_missing_geometry_does_not_enable_native_mask():
     value = native_policy()
     del value['nativeMask']['widthMultiple']
     assert not native_mask_applicable(value, 64, 64)
 
 
-def test_native_selection_applies_enum_steps_and_both_count_bounds():
+def check_native_selection_applies_enum_steps_and_both_count_bounds():
     value = native_policy()
     value['nativeMask'].update(widthValues=[1024], heightValues=[1024])
     assert not native_mask_applicable(value, 64, 64)
@@ -351,13 +382,19 @@ def test_native_selection_applies_enum_steps_and_both_count_bounds():
 
 
 def test_actual_mask_and_source_geometry_are_checked():
+    check_actual_mask_and_source_geometry_are_checked()
+    check_mask_requires_normalized_grayscale_and_nonempty_selection()
+    check_bytes_include_mask_and_independent_reference()
+
+
+def check_actual_mask_and_source_geometry_are_checked():
     value = request()
     value.mask = png('L', (80, 64))
     with pytest.raises(ProjectError):
         validate_image_request(value, native_policy())
 
 
-def test_mask_requires_normalized_grayscale_and_nonempty_selection():
+def check_mask_requires_normalized_grayscale_and_nonempty_selection():
     value = request()
     for invalid in (png('RGBA'), png('L', color=0)):
         value.mask = invalid
@@ -365,7 +402,7 @@ def test_mask_requires_normalized_grayscale_and_nonempty_selection():
             validate_image_request(value, native_policy())
 
 
-def test_bytes_include_mask_and_independent_reference():
+def check_bytes_include_mask_and_independent_reference():
     value = request()
     value.mask, value.reference = png('L'), png()
     limited = native_policy()

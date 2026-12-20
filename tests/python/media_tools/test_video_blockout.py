@@ -1,3 +1,4 @@
+from test_tool_tasks import make_project_case
 import asyncio
 import base64
 import gc
@@ -171,7 +172,19 @@ def test_body_models_are_saved_as_tool_services_and_never_generate(project):
         configs.save('image', BODIES[1], BODIES[2], '', connection_type='self_hosted', protocol='vllm_omni_bodies')
 
 
-def test_blockout_renders_the_person_over_the_scene_on_the_source_timeline_and_saves_the_layout(project, tmp_path):
+def test_blockout_renders_the_person_over_the_scene_on_the_source_timeline_and_saves_the_layout(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_blockout_renders_the_person_over_the_scene_on_the_source_timeline_and_saves_the_layout(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_blockout_without_people_renders_the_scene_and_skips_body_reconstruction(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_blockout_of_a_clip_with_no_people_and_no_confident_depth_is_the_background_alone(project, tmp_path)
+
+
+def check_blockout_renders_the_person_over_the_scene_on_the_source_timeline_and_saves_the_layout(project, tmp_path):
     store, project_id, session = project
     source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1, size=f'{WIDTH}x{HEIGHT}'))
     log = []
@@ -223,7 +236,7 @@ def test_blockout_renders_the_person_over_the_scene_on_the_source_timeline_and_s
     assert len(first['bodyPose']) == 133 and len(first['keypoints3d']) == 70 and len(first['skeletonScale']) == 28
 
 
-def test_blockout_without_people_renders_the_scene_and_skips_body_reconstruction(project, tmp_path):
+def check_blockout_without_people_renders_the_scene_and_skips_body_reconstruction(project, tmp_path):
     store, project_id, session = project
     source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1, size=f'{WIDTH}x{HEIGHT}'))
     log = []
@@ -237,7 +250,7 @@ def test_blockout_without_people_renders_the_scene_and_skips_body_reconstruction
     assert max(pixel) - min(pixel) < 16
 
 
-def test_blockout_of_a_clip_with_no_people_and_no_confident_depth_is_the_background_alone(project, tmp_path):
+def check_blockout_of_a_clip_with_no_people_and_no_confident_depth_is_the_background_alone(project, tmp_path):
     store, project_id, session = project
     source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1, size=f'{WIDTH}x{HEIGHT}'))
     task = run(store, configure_blockout(store), httpx.MockTransport(services([], people=False, confidence=1.0)), project_id, session,
@@ -249,21 +262,32 @@ def test_blockout_of_a_clip_with_no_people_and_no_confident_depth_is_the_backgro
     assert json.loads(output_bytes(store, project_id, task, 1))['scene']['triangles'] == 0
 
 
-@pytest.mark.parametrize(('seconds', 'rate', 'code'), [(31, 24, 'tool_blockout_duration'), (30, 72, 'tool_blockout_frames')])
-def test_blockout_refuses_long_clips_before_any_model_call(project, seconds, rate, code):
-    store, project_id, session = project
-    clip = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'testsrc=size=32x24:rate={rate}', '-t', str(seconds),
-                           '-pix_fmt', 'yuv420p', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov', 'pipe:1'],
-                          capture_output=True, check=True).stdout
-    source = upload(store, project_id, session, 'long.mp4', clip)
-    log = []
-    task = run(store, configure_blockout(store), httpx.MockTransport(services(log)), project_id, session,
-               {'tool': 'video-blockout', 'sourceAssetIds': [source]})
-    assert task['status'] == 'failed' and task['errorDetails']['code'] == code
-    assert log == [] and task['modelCalls'] == []
+def test_blockout_refuses_long_clips_before_any_model_call(tmp_path_factory):
+    for seconds, rate, code in [(31, 24, 'tool_blockout_duration'), (30, 72, 'tool_blockout_frames')]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        store, project_id, session = project
+        clip = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'testsrc=size=32x24:rate={rate}', '-t', str(seconds),
+                               '-pix_fmt', 'yuv420p', '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov', 'pipe:1'],
+                              capture_output=True, check=True).stdout
+        source = upload(store, project_id, session, 'long.mp4', clip)
+        log = []
+        task = run(store, configure_blockout(store), httpx.MockTransport(services(log)), project_id, session,
+                   {'tool': 'video-blockout', 'sourceAssetIds': [source]})
+        assert task['status'] == 'failed' and task['errorDetails']['code'] == code
+        assert log == [] and task['modelCalls'] == []
 
 
-def test_blockout_puts_a_variable_frame_rate_source_on_a_constant_timeline_and_records_that_it_was_resampled(project, tmp_path):
+def test_blockout_puts_a_variable_frame_rate_source_on_a_constant_timeline_and_records_that_it_was_resampled(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_blockout_puts_a_variable_frame_rate_source_on_a_constant_timeline_and_records_that_it_was_resampled(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_blockout_records_a_resampled_timeline_when_the_frame_count_is_unchanged_but_the_gaps_are_not(project, tmp_path)
+
+
+def check_blockout_puts_a_variable_frame_rate_source_on_a_constant_timeline_and_records_that_it_was_resampled(project, tmp_path):
     store, project_id, session = project
     path = tmp_path / 'variable.mp4'
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'testsrc2=size={WIDTH}x{HEIGHT}:rate=12:duration=2',
@@ -281,7 +305,7 @@ def test_blockout_puts_a_variable_frame_rate_source_on_a_constant_timeline_and_r
     assert timeline['sourceFrameOf'] == [0, 1, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 5]
 
 
-def test_blockout_records_a_resampled_timeline_when_the_frame_count_is_unchanged_but_the_gaps_are_not(project, tmp_path):
+def check_blockout_records_a_resampled_timeline_when_the_frame_count_is_unchanged_but_the_gaps_are_not(project, tmp_path):
     store, project_id, session = project
     path = tmp_path / 'uneven.mp4'
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'testsrc2=size={WIDTH}x{HEIGHT}:rate=24:duration=1',
@@ -324,28 +348,29 @@ def test_blockout_keeps_a_constant_rate_clip_with_millisecond_timestamps_frame_f
     assert (record['frames'], record['timeline']['resampled']) == (FRAMES, False)
 
 
-@pytest.mark.parametrize(('step', 'digits', 'probed', 'rate'), [
-    (1001 / 30000, 9, 30.0, 30000 / 1001), (1 / 30, 9, 30000 / 1001, 30.0), (1 / 24, 3, 24.0, 24.0),
-], ids=['ntsc-labelled-30', '30-labelled-ntsc', '24-in-milliseconds'])
-def test_a_regular_source_takes_the_rate_its_timestamps_fit_best_whatever_the_container_says(step, digits, probed, rate):
-    times = [round(index * step, digits) for index in range(124)]
-    assert processing.nominal_rate(times, probed) == (rate, True)
+def test_a_regular_source_takes_the_rate_its_timestamps_fit_best_whatever_the_container_says():
+    for step, digits, probed, rate in [
+        (1001 / 30000, 9, 30.0, 30000 / 1001), (1 / 30, 9, 30000 / 1001, 30.0), (1 / 24, 3, 24.0, 24.0),
+    ]:
+        times = [round(index * step, digits) for index in range(124)]
+        assert processing.nominal_rate(times, probed) == (rate, True)
 
 
-@pytest.mark.parametrize('jitter', [0.008, 0.010])
-def test_a_jittered_source_keeps_the_rate_its_container_states_when_no_other_fits_clearly_better(jitter):
-    times = [index / 30 + jitter * math.sin(index * 2.4 + 1) for index in range(124)]
-    assert processing.nominal_rate(times, 30.0) == (30.0, True)
+def test_a_jittered_source_keeps_the_rate_its_container_states_when_no_other_fits_clearly_better():
+    for jitter in [0.008, 0.010]:
+        times = [index / 30 + jitter * math.sin(index * 2.4 + 1) for index in range(124)]
+        assert processing.nominal_rate(times, 30.0) == (30.0, True)
 
 
-@pytest.mark.parametrize('rate', ['24', '30000/1001'])
-def test_a_regular_source_is_retimed_with_every_frame(tmp_path, rate):
-    path = tmp_path / 'long.mp4'
-    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'testsrc2=size={WIDTH}x{HEIGHT}:rate={rate}', '-frames:v', '124',
-                    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(path)], check=True, capture_output=True)
-    fps, regular = processing.nominal_rate(processing.frame_times(path), processing.video_info(path)['fps'])
-    out = processing.constant_rate_picture(path, tmp_path / 'out.mp4', width=WIDTH, height=HEIGHT, fps=fps, regular=regular)
-    assert regular and processing.frame_count(out) == 124
+def test_a_regular_source_is_retimed_with_every_frame(tmp_path_factory):
+    for rate in ['24', '30000/1001']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        path = tmp_path / 'long.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'testsrc2=size={WIDTH}x{HEIGHT}:rate={rate}', '-frames:v', '124',
+                        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(path)], check=True, capture_output=True)
+        fps, regular = processing.nominal_rate(processing.frame_times(path), processing.video_info(path)['fps'])
+        out = processing.constant_rate_picture(path, tmp_path / 'out.mp4', width=WIDTH, height=HEIGHT, fps=fps, regular=regular)
+        assert regular and processing.frame_count(out) == 124
 
 
 @pytest.mark.parametrize(('rate', 'jitter', 'phase'), [
@@ -368,8 +393,15 @@ def test_blockout_keeps_every_frame_of_a_constant_rate_clip_with_jittered_timest
     assert (record['frames'], record['fps'], record['timeline']['resampled']) == (FRAMES, rate, False)
 
 
-@pytest.mark.parametrize(('last', 'refused'), [(2047, False), (2048, True)], ids=['2048-frames', '2049-frames'])
-def test_blockout_bounds_the_frames_it_sends_when_the_container_understates_its_length(project, tmp_path, monkeypatch, last, refused):
+def test_blockout_bounds_the_frames_it_sends_when_the_container_understates_its_length(tmp_path_factory):
+    for last, refused in [(2047, False), (2048, True)]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_blockout_bounds_the_frames_it_sends_when_the_container_understates_its_length(project, tmp_path, monkeypatch, last, refused)
+
+
+def check_blockout_bounds_the_frames_it_sends_when_the_container_understates_its_length(project, tmp_path, monkeypatch, last, refused):
     store, project_id, session = project
     path = tmp_path / 'variable.mp4'
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'color=c=gray:size=32x24:rate=100:duration={(last + 1) / 100}',
@@ -395,7 +427,16 @@ def test_blockout_bounds_the_frames_it_sends_when_the_container_understates_its_
         assert requests == [('/v1/videos/segmentations', 2048)]
 
 
-def test_blockout_fails_on_a_camera_answer_for_frames_the_clip_does_not_have(project):
+def test_blockout_fails_on_a_camera_answer_for_frames_the_clip_does_not_have(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_blockout_fails_on_a_camera_answer_for_frames_the_clip_does_not_have(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_blockout_refuses_tracks_that_do_not_cover_every_frame_of_the_clip(project)
+
+
+def check_blockout_fails_on_a_camera_answer_for_frames_the_clip_does_not_have(project):
     store, project_id, session = project
     source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1, size=f'{WIDTH}x{HEIGHT}'))
     log = []
@@ -406,7 +447,7 @@ def test_blockout_fails_on_a_camera_answer_for_frames_the_clip_does_not_have(pro
     assert [path for path, _ in log] == ['/v1/videos/segmentations', '/v1/videos/depth']
 
 
-def test_blockout_refuses_tracks_that_do_not_cover_every_frame_of_the_clip(project):
+def check_blockout_refuses_tracks_that_do_not_cover_every_frame_of_the_clip(project):
     store, project_id, session = project
     source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1, size=f'{WIDTH}x{HEIGHT}'))
     log = []
@@ -460,60 +501,65 @@ def test_camera_adapter_reads_cameras_and_maps():
     assert track.intrinsics[1][0][0] == 100.0 and track.extrinsics[0][2] == (0.0, 0.0, 1.0, 0.0)
 
 
-@pytest.mark.parametrize('changes', [
-    {'inverse': True},
-    {'convention': 'opengl_camera_to_world'},
-    {'intrinsics': [[[100.0, 0], [0, 100.0], [0, 0]]] * 2},
-    {'extrinsics': [[[1, 0, 0], [0, 1, 0], [0, 0, 1]]] * 2},
-    {'frame_indices': [2, 0]},
-    {'num_frames': 3},
-    {'cameras': None},
-    {'frame_indices': [0, 3]},
-    {'depth': base64.b64encode(maps_archive(conf=(2, HEIGHT, WIDTH - 2))).decode()},
-    {'depth': base64.b64encode(maps_archive(depth=(3, HEIGHT, WIDTH))).decode()},
-    {'depth': base64.b64encode(b'not an archive').decode()},
-])
-def test_camera_adapter_rejects_answers_that_are_not_opencv_cameras_for_each_map(changes):
-    with pytest.raises(GenerationError):
-        call_camera(camera_answer(**changes))
+def test_camera_adapter_rejects_answers_that_are_not_opencv_cameras_for_each_map():
+    for changes in [
+        {'inverse': True},
+        {'convention': 'opengl_camera_to_world'},
+        {'intrinsics': [[[100.0, 0], [0, 100.0], [0, 0]]] * 2},
+        {'extrinsics': [[[1, 0, 0], [0, 1, 0], [0, 0, 1]]] * 2},
+        {'frame_indices': [2, 0]},
+        {'num_frames': 3},
+        {'cameras': None},
+        {'frame_indices': [0, 3]},
+        {'depth': base64.b64encode(maps_archive(conf=(2, HEIGHT, WIDTH - 2))).decode()},
+        {'depth': base64.b64encode(maps_archive(depth=(3, HEIGHT, WIDTH))).decode()},
+        {'depth': base64.b64encode(b'not an archive').decode()},
+    ]:
+        with pytest.raises(GenerationError):
+            call_camera(camera_answer(**changes))
 
 
-@pytest.mark.parametrize('matrix', [
-    [[0.0, 0, 48], [0, 100.0, 32], [0, 0, 1]],
-    [[100.0, 0, 48], [0, -100.0, 32], [0, 0, 1]],
-    [[float('nan'), 0, 48], [0, 100.0, 32], [0, 0, 1]],
-    [[float('inf'), 0, 48], [0, 100.0, 32], [0, 0, 1]],
-])
-def test_camera_adapter_refuses_focal_lengths_that_are_not_finite_and_positive(matrix):
-    with pytest.raises(GenerationError):
-        call_camera(camera_answer(intrinsics=[matrix] * 2))
+def test_camera_adapter_refuses_focal_lengths_that_are_not_finite_and_positive():
+    for matrix in [
+        [[0.0, 0, 48], [0, 100.0, 32], [0, 0, 1]],
+        [[100.0, 0, 48], [0, -100.0, 32], [0, 0, 1]],
+        [[float('nan'), 0, 48], [0, 100.0, 32], [0, 0, 1]],
+        [[float('inf'), 0, 48], [0, 100.0, 32], [0, 0, 1]],
+    ]:
+        with pytest.raises(GenerationError):
+            call_camera(camera_answer(intrinsics=[matrix] * 2))
 
 
-@pytest.mark.parametrize('changes', [
-    {'extrinsics': [[[1, 0, 0, float('nan')], [0, 1, 0, 0], [0, 0, 1, 0]]] * 2},
-    {'extrinsics': [[[1, 0, 0, 0], [0, float('inf'), 0, 0], [0, 0, 1, 0]]] * 2},
-    {'intrinsics': [[[100.0, 0, float('nan')], [0, 100.0, 32], [0, 0, 1]]] * 2},
-])
-def test_camera_adapter_refuses_any_value_that_is_not_finite(changes):
-    with pytest.raises(GenerationError):
-        call_camera(camera_answer(**changes))
+def test_camera_adapter_refuses_any_value_that_is_not_finite():
+    for changes in [
+        {'extrinsics': [[[1, 0, 0, float('nan')], [0, 1, 0, 0], [0, 0, 1, 0]]] * 2},
+        {'extrinsics': [[[1, 0, 0, 0], [0, float('inf'), 0, 0], [0, 0, 1, 0]]] * 2},
+        {'intrinsics': [[[100.0, 0, float('nan')], [0, 100.0, 32], [0, 0, 1]]] * 2},
+    ]:
+        with pytest.raises(GenerationError):
+            call_camera(camera_answer(**changes))
 
 
-@pytest.mark.parametrize('size', [(505, 211), (291, 505), (0, 211)])
-def test_camera_adapter_refuses_maps_outside_the_requested_edge(size):
-    width, height = size
-    answer = camera_answer(width=width, height=height,
-                           depth=base64.b64encode(maps_archive((2, height, width), (2, height, width))).decode())
-    with pytest.raises(GenerationError):
-        call_camera(answer)
+def test_camera_adapter_refuses_maps_outside_the_requested_edge():
+    for size in [(505, 211), (291, 505), (0, 211)]:
+        width, height = size
+        answer = camera_answer(width=width, height=height,
+                               depth=base64.b64encode(maps_archive((2, height, width), (2, height, width))).decode())
+        with pytest.raises(GenerationError):
+            call_camera(answer)
 
 
 def test_camera_adapter_accepts_maps_at_the_requested_edge():
+    check_camera_adapter_accepts_maps_at_the_requested_edge()
+    check_camera_adapter_refuses_more_frames_than_the_clip_has()
+
+
+def check_camera_adapter_accepts_maps_at_the_requested_edge():
     answer = camera_answer(width=504, height=211, depth=base64.b64encode(maps_archive((2, 211, 504), (2, 211, 504))).decode())
     assert (call_camera(answer).width, call_camera(answer).height) == (504, 211)
 
 
-def test_camera_adapter_refuses_more_frames_than_the_clip_has():
+def check_camera_adapter_refuses_more_frames_than_the_clip_has():
     with pytest.raises(GenerationError):
         call_camera(camera_answer(), frames=2)
 
@@ -560,6 +606,11 @@ def call_bodies(tracks, server):
 
 
 def test_body_adapter_sends_the_frames_it_is_given_in_one_request_with_their_intrinsics():
+    check_body_adapter_sends_the_frames_it_is_given_in_one_request_with_their_intrinsics()
+    check_body_adapter_refuses_an_answer_missing_a_body()
+
+
+def check_body_adapter_sends_the_frames_it_is_given_in_one_request_with_their_intrinsics():
     log = []
     capture = call_bodies(body_tracks({0, 1, 2, 4, 5, 6}, 200), bodies_server(log))
     assert [[frame['frame_index'] for frame in listed] for listed, _ in log] == [[0, 1, 2, 4, 5, 6]]
@@ -570,7 +621,7 @@ def test_body_adapter_sends_the_frames_it_is_given_in_one_request_with_their_int
                                                                              for person in range(200)}
 
 
-def test_body_adapter_refuses_an_answer_missing_a_body():
+def check_body_adapter_refuses_an_answer_missing_a_body():
     with pytest.raises(GenerationError):
         call_bodies(body_tracks({0, 1}, 3), bodies_server([], drop=1))
 
@@ -595,21 +646,25 @@ def replaced(key, value):
     return change
 
 
-@pytest.mark.parametrize('server', [
-    {'mutate': renamed},
-    {'mutate': doubled},
-    *({'mutate': without(key)} for key in ('box', 'camera_translation', 'global_rotation', 'body_pose', 'hand_pose', 'shape',
-                                            'scale', 'keypoints_3d')),
-    {'mutate': replaced('camera_translation', [0, 3])},
-    {'mutate': replaced('box', [0.0, 0.0, 'wide', 1.0])},
-    {'mutate': replaced('keypoints_3d', [[0.0, 0.0]] * 70)},
-    {'mutate': replaced('camera_translation', [0.0, float('nan'), 3.0])},
-    {'rows_of': lambda rows: rows[:-1]},
-    {'rows_of': lambda rows: [(rows[0][0], 99), *rows[1:]]},
-    {'vertices': (2,)},
-    {'vertices': (2, 2)},
-])
-def test_body_adapter_refuses_answers_that_do_not_hold_every_requested_body_and_mesh(server):
+def test_body_adapter_refuses_answers_that_do_not_hold_every_requested_body_and_mesh():
+    for server in [
+        {'mutate': renamed},
+        {'mutate': doubled},
+        *({'mutate': without(key)} for key in ('box', 'camera_translation', 'global_rotation', 'body_pose', 'hand_pose', 'shape',
+                                                'scale', 'keypoints_3d')),
+        {'mutate': replaced('camera_translation', [0, 3])},
+        {'mutate': replaced('box', [0.0, 0.0, 'wide', 1.0])},
+        {'mutate': replaced('keypoints_3d', [[0.0, 0.0]] * 70)},
+        {'mutate': replaced('camera_translation', [0.0, float('nan'), 3.0])},
+        {'rows_of': lambda rows: rows[:-1]},
+        {'rows_of': lambda rows: [(rows[0][0], 99), *rows[1:]]},
+        {'vertices': (2,)},
+        {'vertices': (2, 2)},
+    ]:
+        check_body_adapter_refuses_answers_that_do_not_hold_every_requested_body_and_mesh(server)
+
+
+def check_body_adapter_refuses_answers_that_do_not_hold_every_requested_body_and_mesh(server):
     with pytest.raises(GenerationError):
         call_bodies(body_tracks({0, 1}, 3), bodies_server([], **server))
 
@@ -693,7 +748,20 @@ def test_blockout_memory_is_bounded_by_the_person_frame_cap(project):
     assert (peaks['cap'] - peaks['short']) / (8 * 1020 - 4 * 120) < 16 * 1024
 
 
-def test_blockout_runs_through_the_agent_tools_and_publishes_its_outputs(project, tmp_path):
+def test_blockout_runs_through_the_agent_tools_and_publishes_its_outputs(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_blockout_runs_through_the_agent_tools_and_publishes_its_outputs(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_blockout_cancels_through_the_agent_task_tool(project)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_blockout_of_a_source_above_the_working_size_keeps_the_source_size_and_lays_out_at_the_working_size(project, tmp_path, monkeypatch)
+
+
+def check_blockout_runs_through_the_agent_tools_and_publishes_its_outputs(project, tmp_path):
     store, project_id, session = project
     source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1, size=f'{WIDTH}x{HEIGHT}'))
     log = []
@@ -732,7 +800,7 @@ def test_blockout_runs_through_the_agent_tools_and_publishes_its_outputs(project
     assert [path for path, _ in log] == ['/v1/videos/segmentations', '/v1/videos/depth', '/v1/videos/bodies', '/v1/videos/bodies']
 
 
-def test_blockout_cancels_through_the_agent_task_tool(project):
+def check_blockout_cancels_through_the_agent_task_tool(project):
     store, project_id, session = project
     source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1, size=f'{WIDTH}x{HEIGHT}'))
     log, answer = [], services([])
@@ -767,7 +835,7 @@ def test_blockout_cancels_through_the_agent_task_tool(project):
     assert log == ['/v1/videos/segmentations', '/v1/videos/depth']
 
 
-def test_blockout_of_a_source_above_the_working_size_keeps_the_source_size_and_lays_out_at_the_working_size(
+def check_blockout_of_a_source_above_the_working_size_keeps_the_source_size_and_lays_out_at_the_working_size(
         project, tmp_path, monkeypatch):
     store, project_id, session = project
     monkeypatch.setattr('opendirector.application.media_tools.tool_video_recipes.BLOCKOUT_SHORT_EDGE', HEIGHT)

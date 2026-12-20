@@ -59,7 +59,14 @@ def wav():
     return output.getvalue()
 
 
-def test_asr_adapter_sends_audio_and_diarized_format_and_preserves_result(tmp_path):
+def test_asr_adapter_sends_audio_and_diarized_format_and_preserves_result(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_asr_adapter_sends_audio_and_diarized_format_and_preserves_result(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_transcription_catalog_names_the_adapter_without_claiming_remote_support(tmp_path)
+
+
+def check_asr_adapter_sends_audio_and_diarized_format_and_preserves_result(tmp_path):
     configs = ModelConfigs(tmp_path)
     public = configs.save('audio', 'http://asr.test/v1', MOSS_MODEL, '',
                           connection_type='self_hosted', protocol='vllm_omni_asr')
@@ -80,7 +87,7 @@ def test_asr_adapter_sends_audio_and_diarized_format_and_preserves_result(tmp_pa
     assert caught.value.code == 'transcription_generation'
 
 
-def test_transcription_catalog_names_the_adapter_without_claiming_remote_support(tmp_path):
+def check_transcription_catalog_names_the_adapter_without_claiming_remote_support(tmp_path):
     configs = ModelConfigs(tmp_path)
     public = configs.save('audio', 'http://asr.test/v1', MOSS_MODEL, '',
                           connection_type='self_hosted', protocol='vllm_omni_asr', capability_auto_check=False)
@@ -99,21 +106,21 @@ def test_transcription_catalog_names_the_adapter_without_claiming_remote_support
     assert generation_request(config, spec, []) is None
 
 
-@pytest.mark.parametrize('changes', [
-    {'segments': []}, {'text': ''}, {'segments': [{'text': 'bad', 'start': -1, 'end': 1}]},
-    {'segments': [{'text': 'bad', 'start': 2, 'end': 1}]},
-    {'segments': [{'text': 'bad', 'start': False, 'end': 1}]},
-    {'segments': [{'text': 'bad', 'start': 0, 'end': float('nan')}]},
-])
-def test_invalid_transcription_cannot_be_registered_as_valid_output(changes):
-    with pytest.raises(ValueError):
-        transcription_result({**RESULT, **changes})
+def test_invalid_transcription_cannot_be_registered_as_valid_output():
+    for changes in [
+        {'segments': []}, {'text': ''}, {'segments': [{'text': 'bad', 'start': -1, 'end': 1}]},
+        {'segments': [{'text': 'bad', 'start': 2, 'end': 1}]},
+        {'segments': [{'text': 'bad', 'start': False, 'end': 1}]},
+        {'segments': [{'text': 'bad', 'start': 0, 'end': float('nan')}]},
+    ]:
+        with pytest.raises(ValueError):
+            transcription_result({**RESULT, **changes})
 
 
-@pytest.mark.parametrize('value', [{}, {'text': '  '}, {'text': 42}])
-def test_qwen_rejects_missing_or_empty_transcripts(value):
-    with pytest.raises(ValueError):
-        transcription_result(value, text_only=True)
+def test_qwen_rejects_missing_or_empty_transcripts():
+    for value in [{}, {'text': '  '}, {'text': 42}]:
+        with pytest.raises(ValueError):
+            transcription_result(value, text_only=True)
 
 
 @asr_models
@@ -223,13 +230,19 @@ def test_transcription_tool_saves_project_assets(tmp_path, entry, target, model_
         assert json.loads(reopened.read_bytes(project_id, outputs['json']['id'])) == RESULT
 
 
-@pytest.mark.parametrize('mode', ['ask', 'auto'])
-@pytest.mark.parametrize(('selection', 'lose_receipt'), [
-    ('explicit', False), ('explicit', True),
-    ('implicit', False), ('implicit', True),
-    ('missing', False),
-])
-def test_transcription_step_preserves_model_identity(tmp_path, monkeypatch, mode, selection, lose_receipt):
+def test_transcription_step_preserves_model_identity(tmp_path_factory):
+    for selection, lose_receipt in [
+        ('explicit', False), ('explicit', True),
+        ('implicit', False), ('implicit', True),
+        ('missing', False),
+    ]:
+        for mode in ['ask', 'auto']:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                tmp_path = tmp_path_factory.mktemp('case')
+                check_transcription_step_preserves_model_identity(tmp_path, monkeypatch, mode, selection, lose_receipt)
+
+
+def check_transcription_step_preserves_model_identity(tmp_path, monkeypatch, mode, selection, lose_receipt):
     from opendirector.agent.decisions import DecisionStore, PlanConfirmInput, UpdatePlanInput, step_operation_id
     from opendirector.infrastructure.creation_projects import CreationProjects
     from opendirector.infrastructure.local_projects import LocalProjects
@@ -439,11 +452,15 @@ def test_local_moss_images_only_advertise_text_to_image_and_start_at_small_size(
     assert model['inputRules']['imageOutputs'][0] == {'aspectRatio': '1:1', 'size': '512x512'}
 
 
-@pytest.mark.parametrize('model_id,connection,minimum_read_timeout', [
-    ('OpenMOSS-Team/MOSS-Image-Base', 'self_hosted', 900),
-    ('gpt-image-1', 'api', 240),
-])
-def test_image_http_timeout_allows_slow_local_moss_without_changing_api_defaults(model_id, connection, minimum_read_timeout):
+def test_image_http_timeout_allows_slow_local_moss_without_changing_api_defaults():
+    for model_id, connection, minimum_read_timeout in [
+        ('OpenMOSS-Team/MOSS-Image-Base', 'self_hosted', 900),
+        ('gpt-image-1', 'api', 240),
+    ]:
+        check_image_http_timeout_allows_slow_local_moss_without_changing_api_defaults(model_id, connection, minimum_read_timeout)
+
+
+def check_image_http_timeout_allows_slow_local_moss_without_changing_api_defaults(model_id, connection, minimum_read_timeout):
     output = io.BytesIO()
     Image.new('RGB', (16, 16), 'red').save(output, 'PNG')
     config = {'kind': 'image', 'url': 'http://image.test/v1', 'modelId': model_id, 'apiKey': '',

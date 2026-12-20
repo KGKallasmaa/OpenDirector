@@ -34,23 +34,33 @@ def test_unknown_429_does_not_diagnose_account_quota():
     assert '不会自动重新提交' in str(error)
 
 
-@pytest.fixture
-def project(tmp_path):
+def make_project_case(tmp_path):
     store, pid, session = new_project(tmp_path)
     return store, {'id': str(pid)}, session
 
 
-@pytest.mark.parametrize(('status', 'code', 'category'), [
-    (400, 'InputImageSensitiveContentDetected.PrivacyInformation', 'reference'),
-    (400, 'InvalidParameter', 'input'),
-    (401, 'AuthenticationError', 'authentication'),
-    (403, 'PermissionDenied', 'permission'),
-    (402, 'InsufficientBalance', 'quota'),
-    (429, 'QuotaExceeded', 'quota'),
-    (429, 'RateLimitExceeded', 'rate_limit'),
-    (500, 'InternalError', 'temporary'),
-])
-def test_http_failure_is_safe_and_never_retried(project, status, code, category):
+@pytest.fixture
+def project(tmp_path):
+    return make_project_case(tmp_path)
+
+
+def test_http_failure_is_safe_and_never_retried(tmp_path_factory):
+    for status, code, category in [
+        (400, 'InputImageSensitiveContentDetected.PrivacyInformation', 'reference'),
+        (400, 'InvalidParameter', 'input'),
+        (401, 'AuthenticationError', 'authentication'),
+        (403, 'PermissionDenied', 'permission'),
+        (402, 'InsufficientBalance', 'quota'),
+        (429, 'QuotaExceeded', 'quota'),
+        (429, 'RateLimitExceeded', 'rate_limit'),
+        (500, 'InternalError', 'temporary'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_http_failure_is_safe_and_never_retried(project, status, code, category)
+
+
+def check_http_failure_is_safe_and_never_retried(project, status, code, category):
     store, project, _ = project
     requests = []
     def handle(request):
@@ -75,8 +85,14 @@ def test_http_failure_is_safe_and_never_retried(project, status, code, category)
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('code', ['forbidden', 'permission_error'])
-def test_403_reports_access_checks_without_diagnosing_account_permissions(project, code):
+def test_403_reports_access_checks_without_diagnosing_account_permissions(tmp_path_factory):
+    for code in ['forbidden', 'permission_error']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_403_reports_access_checks_without_diagnosing_account_permissions(project, code)
+
+
+def check_403_reports_access_checks_without_diagnosing_account_permissions(project, code):
     store, project, _ = project
     requests = []
     raw_message = f'invalidKey: {SECRET} {SIGNED_URL}'
@@ -100,8 +116,14 @@ def test_403_reports_access_checks_without_diagnosing_account_permissions(projec
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('body', [b'<html>secret-signature private-key-never-record</html>', b'[]', b'{broken', b'x' * 100000], ids=['html', 'array', 'broken-json', 'oversized'])
-def test_non_json_and_oversized_errors_have_safe_fallback(project, body):
+def test_non_json_and_oversized_errors_have_safe_fallback(tmp_path_factory):
+    for body in [b'<html>secret-signature private-key-never-record</html>', b'[]', b'{broken', b'x' * 100000]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_non_json_and_oversized_errors_have_safe_fallback(project, body)
+
+
+def check_non_json_and_oversized_errors_have_safe_fallback(project, body):
     store, project, _ = project
     def handle(request):
         return httpx.Response(503, content=body, headers={'X-Tt-Logid': 'log-123'})
@@ -117,8 +139,14 @@ def test_non_json_and_oversized_errors_have_safe_fallback(project, body):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('source', ['body', 'header', 'message'])
-def test_identifiers_cannot_echo_credentials_or_signed_urls(project, source):
+def test_identifiers_cannot_echo_credentials_or_signed_urls(tmp_path_factory):
+    for source in ['body', 'header', 'message']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_identifiers_cannot_echo_credentials_or_signed_urls(project, source)
+
+
+def check_identifiers_cannot_echo_credentials_or_signed_urls(project, source):
     store, project, _ = project
     def handle(request):
         value = {'error': {'code': SECRET, 'message': 'Request id: ' + SECRET}}
@@ -135,8 +163,14 @@ def test_identifiers_cannot_echo_credentials_or_signed_urls(project, source):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('failure', ['video', 'audio'])
-def test_http_200_business_errors_keep_provider_diagnostics(project, failure):
+def test_http_200_business_errors_keep_provider_diagnostics(tmp_path_factory):
+    for failure in ['video', 'audio']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_http_200_business_errors_keep_provider_diagnostics(project, failure)
+
+
+def check_http_200_business_errors_keep_provider_diagnostics(project, failure):
     store, project, _ = project
     calls = []
     def handle(request):
@@ -161,8 +195,14 @@ def test_http_200_business_errors_keep_provider_diagnostics(project, failure):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('stage', ['submit', 'poll', 'download', 'cancel'])
-def test_transport_failure_reports_phase_without_leaking_request(project, stage):
+def test_transport_failure_reports_phase_without_leaking_request(tmp_path_factory):
+    for stage in ['submit', 'poll', 'download', 'cancel']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_transport_failure_reports_phase_without_leaking_request(project, stage)
+
+
+def check_transport_failure_reports_phase_without_leaking_request(project, stage):
     store, project, _ = project
     calls = []
     def handle(request):
@@ -187,7 +227,17 @@ def test_transport_failure_reports_phase_without_leaking_request(project, stage)
     asyncio.run(run())
 
 
-def test_local_processing_failure_is_distinct_from_provider_failure(project, monkeypatch):
+def test_local_processing_failure_is_distinct_from_provider_failure(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_local_processing_failure_is_distinct_from_provider_failure(project, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_a_local_input_refusal_is_reported_as_input_not_a_provider_failure(project)
+
+
+def check_local_processing_failure_is_distinct_from_provider_failure(project, monkeypatch):
     store, value, session = project
     configs = ModelConfigs(store.local.repository)
     config = configs.save('image', 'https://ark.test', 'image', SECRET)
@@ -213,7 +263,7 @@ def test_local_processing_failure_is_distinct_from_provider_failure(project, mon
     asyncio.run(run())
 
 
-def test_a_local_input_refusal_is_reported_as_input_not_a_provider_failure(project):
+def check_a_local_input_refusal_is_reported_as_input_not_a_provider_failure(project):
     store, value, session = project
     configs = ModelConfigs(store.local.repository)
     config = configs.save('image', 'https://ark.test', 'image', SECRET)
@@ -253,14 +303,20 @@ def test_chat_error_parser_is_shared_without_retrying():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(('kind', 'body', 'external_id', 'stage'), [
-    ('image', {}, None, 'submit'),
-    ('video', {'id': ''}, None, 'submit'),
-    ('video', [], 'existing-task', 'poll'),
-    ('video', {'status': 'succeeded', 'content': {}}, 'existing-task', 'download'),
-    ('audio', [], None, 'submit'),
-])
-def test_malformed_success_payloads_are_bounded_protocol_errors(project, kind, body, external_id, stage):
+def test_malformed_success_payloads_are_bounded_protocol_errors(tmp_path_factory):
+    for kind, body, external_id, stage in [
+        ('image', {}, None, 'submit'),
+        ('video', {'id': ''}, None, 'submit'),
+        ('video', [], 'existing-task', 'poll'),
+        ('video', {'status': 'succeeded', 'content': {}}, 'existing-task', 'download'),
+        ('audio', [], None, 'submit'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_malformed_success_payloads_are_bounded_protocol_errors(project, kind, body, external_id, stage)
+
+
+def check_malformed_success_payloads_are_bounded_protocol_errors(project, kind, body, external_id, stage):
     store, project, _ = project
     calls = []
     def handle(request):

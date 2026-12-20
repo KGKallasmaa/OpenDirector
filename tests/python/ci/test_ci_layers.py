@@ -13,8 +13,7 @@ audit_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit_module)
 
 
-@pytest.fixture
-def evidence():
+def make_evidence_case():
     profile = {
         'schema_version': 1, 'collection_complete': True, 'collected_count': 2,
         'deselected_count': 0,
@@ -35,6 +34,11 @@ def evidence():
     return profile, contract, manifest
 
 
+@pytest.fixture
+def evidence():
+    return make_evidence_case()
+
+
 def test_unmarked_representative_and_complete_partition(evidence):
     result = audit_module.audit(*evidence, require_executed=True)
     assert result['layers'] == {'ready': 1, 'merge': 1}
@@ -42,17 +46,29 @@ def test_unmarked_representative_and_complete_partition(evidence):
     assert result['representative_outcomes'] == {'passed': 1}
 
 
-@pytest.mark.parametrize('field,value', [
-    ('paths', ['tests/test_sample.py']), ('selection', 'ready'), ('keyword', 'core'),
-    ('ignore', ['tests/test_other.py']), ('ignore_glob', ['tests/test_media*']),
-])
-def test_partial_scope_cannot_claim_full_coverage(evidence, field, value):
-    evidence[0]['metadata'][field] = value
-    with pytest.raises(ValueError, match='unfiltered'):
-        audit_module.audit(*evidence)
+def test_partial_scope_cannot_claim_full_coverage():
+    for field, value in [
+        ('paths', ['tests/test_sample.py']), ('selection', 'ready'), ('keyword', 'core'),
+        ('ignore', ['tests/test_other.py']), ('ignore_glob', ['tests/test_media*']),
+    ]:
+        evidence = make_evidence_case()
+        evidence[0]['metadata'][field] = value
+        with pytest.raises(ValueError, match='unfiltered'):
+            audit_module.audit(*evidence)
 
 
-def test_missing_representative_is_rejected(evidence):
+def test_missing_representative_is_rejected():
+    evidence = make_evidence_case()
+    check_missing_representative_is_rejected(evidence)
+    evidence = make_evidence_case()
+    check_duplicate_ids_cannot_hide_a_missing_case(evidence)
+    evidence = make_evidence_case()
+    check_missing_collected_case_is_rejected(evidence)
+    evidence = make_evidence_case()
+    check_deselection_cannot_hide_nonrepresentative_tests(evidence)
+
+
+def check_missing_representative_is_rejected(evidence):
     evidence[0]['tests'][0]['nodeid'] = 'tests/test_sample.py::test_other'
     with pytest.raises(ValueError, match='Missing PR representative'):
         audit_module.audit(*evidence)
@@ -70,7 +86,7 @@ def test_overlapping_layers_are_rejected(evidence):
         audit_module.audit(*evidence)
 
 
-def test_duplicate_ids_cannot_hide_a_missing_case(evidence):
+def check_duplicate_ids_cannot_hide_a_missing_case(evidence):
     evidence[0]['tests'][1] = copy.deepcopy(evidence[0]['tests'][0])
     with pytest.raises(ValueError, match='Duplicate'):
         audit_module.audit(*evidence)
@@ -82,13 +98,13 @@ def test_incomplete_collection_is_rejected(evidence):
         audit_module.audit(*evidence)
 
 
-def test_missing_collected_case_is_rejected(evidence):
+def check_missing_collected_case_is_rejected(evidence):
     evidence[0]['collected_count'] += 1
     with pytest.raises(ValueError, match='missing collected'):
         audit_module.audit(*evidence)
 
 
-def test_deselection_cannot_hide_nonrepresentative_tests(evidence):
+def check_deselection_cannot_hide_nonrepresentative_tests(evidence):
     evidence[0]['deselected_count'] = 1
     with pytest.raises(ValueError, match='unfiltered'):
         audit_module.audit(*evidence)
@@ -125,7 +141,16 @@ def test_cpu_filter_cannot_hide_accelerator_cases_from_full_audit(evidence):
         audit_module.audit(*evidence)
 
 
-def test_shard_coverage_checks_collected_and_discovered_modules(evidence):
+def test_shard_coverage_checks_collected_and_discovered_modules():
+    evidence = make_evidence_case()
+    check_shard_coverage_checks_collected_and_discovered_modules(evidence)
+    evidence = make_evidence_case()
+    check_shard_coverage_rejects_overlapping_assignments(evidence)
+    evidence = make_evidence_case()
+    check_default_shard_automatically_absorbs_new_test_modules(evidence)
+
+
+def check_shard_coverage_checks_collected_and_discovered_modules(evidence):
     inventory, _, _ = evidence
     manifest = {'schema_version': 1, 'shards': {'core': ['tests/test_sample.py']}}
     assert audit_module.check_shard_coverage(
@@ -144,7 +169,7 @@ def test_shard_coverage_checks_collected_and_discovered_modules(evidence):
         )
 
 
-def test_shard_coverage_rejects_overlapping_assignments(evidence):
+def check_shard_coverage_rejects_overlapping_assignments(evidence):
     manifest = {
         'schema_version': 1,
         'shards': {'core': ['tests/test_sample.py'], 'media': ['tests/test_sample.py']},
@@ -155,7 +180,7 @@ def test_shard_coverage_rejects_overlapping_assignments(evidence):
         )
 
 
-def test_default_shard_automatically_absorbs_new_test_modules(evidence):
+def check_default_shard_automatically_absorbs_new_test_modules(evidence):
     manifest = {
         'schema_version': 1,
         'default_shard': 'core',

@@ -34,12 +34,17 @@ def entries(value):
 
 @pytest.mark.cpu
 def test_owner_projection_leaves_other_acl_verbatim():
+    check_owner_projection_leaves_other_acl_verbatim()
+    check_owner_projection_keeps_owner_aces_and_excludes_security_authority()
+    check_ancestor_projection_never_grants_write_or_inheritance()
+
+
+def check_owner_projection_leaves_other_acl_verbatim():
     before = acl(rights._ace(0, 3, 0x1F01FF, USER))
     assert rights.owner_entries(before, USER, writable=True) == (before, [])
 
 
-@pytest.mark.cpu
-def test_owner_projection_keeps_owner_aces_and_excludes_security_authority():
+def check_owner_projection_keeps_owner_aces_and_excludes_security_authority():
     original = rights._ace(0, 3, 0x1F01FF, rights.OWNER)
     before = acl(original)
     after, added = rights.owner_entries(before, USER, writable=True)
@@ -50,25 +55,30 @@ def test_owner_projection_keeps_owner_aces_and_excludes_security_authority():
     assert all(item[1] == 11 for item in added if item[8:] == rights.CREATOR)
 
 
-@pytest.mark.cpu
-def test_ancestor_projection_never_grants_write_or_inheritance():
+def check_ancestor_projection_never_grants_write_or_inheritance():
     before = acl(rights._ace(0, 3, 0x1F01FF, rights.OWNER))
     _, added = rights.owner_entries(before, USER)
     assert added == [rights._ace(0, 0, rights.READ, USER)]
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('flags', [0, 16, 19])
-def test_inherited_group_denies_cannot_be_bypassed_by_owner_allow(flags):
-    deny = rights._ace(1, flags, 0x2, WORLD)
-    owner = rights._ace(0, 3, 0x1F01FF, rights.OWNER)
-    after, added = rights.owner_entries(acl(deny, owner), USER, writable=True)
-    assert [item for item in entries(after) if item not in added] == [deny, owner]
-    assert not any(item[0] == 0 and item[8:] == USER and struct.unpack_from('<I', item, 4)[0] & 2 for item in added)
+def test_inherited_group_denies_cannot_be_bypassed_by_owner_allow():
+    for flags in [0, 16, 19]:
+        deny = rights._ace(1, flags, 0x2, WORLD)
+        owner = rights._ace(0, 3, 0x1F01FF, rights.OWNER)
+        after, added = rights.owner_entries(acl(deny, owner), USER, writable=True)
+        assert [item for item in entries(after) if item not in added] == [deny, owner]
+        assert not any(item[0] == 0 and item[8:] == USER and struct.unpack_from('<I', item, 4)[0] & 2 for item in added)
 
 
 @pytest.mark.cpu
 def test_owner_denial_is_retained_and_materialized_for_the_same_owner():
+    check_owner_denial_is_retained_and_materialized_for_the_same_owner()
+    check_inherit_only_does_not_become_effective_on_the_parent()
+    check_generic_owner_rights_are_limited_and_repeated_planning_is_idempotent()
+
+
+def check_owner_denial_is_retained_and_materialized_for_the_same_owner():
     deny = rights._ace(1, 3, 2, rights.OWNER)
     before = acl(deny, rights._ace(0, 3, 0x1F01FF, rights.OWNER))
     after, added = rights.owner_entries(before, USER, writable=True)
@@ -78,15 +88,13 @@ def test_owner_denial_is_retained_and_materialized_for_the_same_owner():
     assert all(not struct.unpack_from('<I', item, 4)[0] & 2 for item in added if item[0] == 0)
 
 
-@pytest.mark.cpu
-def test_inherit_only_does_not_become_effective_on_the_parent():
+def check_inherit_only_does_not_become_effective_on_the_parent():
     before = acl(rights._ace(0, 11, 0x1F01FF, rights.OWNER))
     _, added = rights.owner_entries(before, USER, writable=True)
     assert added == [rights._ace(0, 11, rights.MODIFY, rights.CREATOR)]
 
 
-@pytest.mark.cpu
-def test_generic_owner_rights_are_limited_and_repeated_planning_is_idempotent():
+def check_generic_owner_rights_are_limited_and_repeated_planning_is_idempotent():
     before = acl(rights._ace(0, 3, 0x10000000, rights.OWNER))
     after, added = rights.owner_entries(before, USER, writable=True)
     assert added and all(struct.unpack_from('<I', item, 4)[0] == rights.MODIFY for item in added)
@@ -94,9 +102,9 @@ def test_generic_owner_rights_are_limited_and_repeated_planning_is_idempotent():
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('value', [b'', b'\x02\0\x08\0\x01\0\0\0', b'\x02\0\x09\0\0\0\0\0'])
-def test_invalid_acl_is_rejected(value):
-    with pytest.raises(ValueError): rights.owner_entries(value, USER, writable=True)
+def test_invalid_acl_is_rejected():
+    for value in [b'', b'\x02\0\x08\0\x01\0\0\0', b'\x02\0\x09\0\0\0\0\0']:
+        with pytest.raises(ValueError): rights.owner_entries(value, USER, writable=True)
 
 
 @pytest.mark.cpu
@@ -461,9 +469,14 @@ def projection(monkeypatch, stage):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('stage', ['before_write', 'after_write'])
-@pytest.mark.parametrize('completed', [False, True])
-def test_journal_distinguishes_unwritten_retry_from_unconfirmed_installation(monkeypatch, stage, completed):
+def test_journal_distinguishes_unwritten_retry_from_unconfirmed_installation():
+    for completed in [False, True]:
+        for stage in ['before_write', 'after_write']:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                check_journal_distinguishes_unwritten_retry_from_unconfirmed_installation(monkeypatch, stage, completed)
+
+
+def check_journal_distinguishes_unwritten_retry_from_unconfirmed_installation(monkeypatch, stage, completed):
     state, acls, ancestor, work, external, races, closed = projection(monkeypatch, stage)
     if stage == 'after_write':
         with pytest.raises(rights.InstallationUnconfirmedError): state.apply()
@@ -491,9 +504,14 @@ def test_journal_distinguishes_unwritten_retry_from_unconfirmed_installation(mon
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('replay_stale', [False, True])
-@pytest.mark.parametrize('completed', [False, True])
-def test_cleanup_after_final_check_cannot_silently_accept_a_replayed_grant(monkeypatch, replay_stale, completed):
+def test_cleanup_after_final_check_cannot_silently_accept_a_replayed_grant():
+    for completed in [False, True]:
+        for replay_stale in [False, True]:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                check_cleanup_after_final_check_cannot_silently_accept_a_replayed_grant(monkeypatch, replay_stale, completed)
+
+
+def check_cleanup_after_final_check_cannot_silently_accept_a_replayed_grant(monkeypatch, replay_stale, completed):
     state, acls, ancestor, work, external, _, closed = projection(monkeypatch, 'setter_failure')
     unrelated = rights._ace(1, 0, 4, bytes.fromhex('010100000000000516000000'))
     cleanup, raced, broken = False, False, False
@@ -556,8 +574,13 @@ def test_failed_setter_does_not_commit_a_proposed_change(monkeypatch):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('failure_type', [OSError, asyncio.CancelledError, KeyboardInterrupt])
-def test_post_ack_setter_error_with_confirmed_guard_still_rolls_back(monkeypatch, failure_type):
+def test_post_ack_setter_error_with_confirmed_guard_still_rolls_back():
+    for failure_type in [OSError, asyncio.CancelledError, KeyboardInterrupt]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_post_ack_setter_error_with_confirmed_guard_still_rolls_back(monkeypatch, failure_type)
+
+
+def check_post_ack_setter_error_with_confirmed_guard_still_rolls_back(monkeypatch, failure_type):
     state, acls, ancestor, work, _, _, closed = projection(monkeypatch, 'setter_failure')
     failed = False
     def write(handle, acl, *, before_write=None, on_write=None):
@@ -605,9 +628,14 @@ def test_unconfirmed_workspace_does_not_block_confirmed_ancestor_cleanup(monkeyp
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('stage', ['after_native_ack', 'after_final_post_check', 'after_ack_exception'])
-@pytest.mark.parametrize('writer_policy', ['stale_without_read', 'stale_equal_counts', 'additive'])
-def test_installation_break_after_ack_never_spends_uncertain_ownership(monkeypatch, stage, writer_policy):
+def test_installation_break_after_ack_never_spends_uncertain_ownership():
+    for writer_policy in ['stale_without_read', 'stale_equal_counts', 'additive']:
+        for stage in ['after_native_ack', 'after_final_post_check', 'after_ack_exception']:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                check_installation_break_after_ack_never_spends_uncertain_ownership(monkeypatch, stage, writer_policy)
+
+
+def check_installation_break_after_ack_never_spends_uncertain_ownership(monkeypatch, stage, writer_policy):
     state, acls, ancestor, work, external, _, closed = projection(monkeypatch, 'setter_failure')
     receipts, events, snapshots = [], [], []
     broken = False
@@ -672,9 +700,14 @@ def test_installation_break_after_ack_never_spends_uncertain_ownership(monkeypat
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('stage', ['before_write', 'after_write', 'setter_conflict'])
-@pytest.mark.parametrize('completed', [False, True])
-def test_cleanup_consumes_only_its_committed_removal(monkeypatch, stage, completed):
+def test_cleanup_consumes_only_its_committed_removal():
+    for completed in [False, True]:
+        for stage in ['before_write', 'after_write', 'setter_conflict']:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                check_cleanup_consumes_only_its_committed_removal(monkeypatch, stage, completed)
+
+
+def check_cleanup_consumes_only_its_committed_removal(monkeypatch, stage, completed):
     # Exercise the real apply/edit/close loop; only WinAPI/oplock boundaries
     # are controlled here. Native lifecycle coverage lives in its own module.
     state, acls, ancestor, work, external, _, closed = projection(monkeypatch, 'setter_failure')
@@ -729,7 +762,14 @@ def test_cleanup_consumes_only_its_committed_removal(monkeypatch, stage, complet
 
 
 @pytest.mark.cpu
-def test_directory_alias_roundtrip_and_dangling_cleanup(tmp_path):
+def test_directory_alias_roundtrip_and_dangling_cleanup(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_directory_alias_roundtrip_and_dangling_cleanup(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_directory_alias_never_replaces_real_files_or_directories(tmp_path)
+
+
+def check_directory_alias_roundtrip_and_dangling_cleanup(tmp_path):
     target = tmp_path / 'private skills'
     target.mkdir()
     sentinel = target / 'resource.txt'
@@ -747,8 +787,7 @@ def test_directory_alias_roundtrip_and_dangling_cleanup(tmp_path):
     unlink_directory(alias)  # Missing aliases are harmless.
 
 
-@pytest.mark.cpu
-def test_directory_alias_never_replaces_real_files_or_directories(tmp_path):
+def check_directory_alias_never_replaces_real_files_or_directories(tmp_path):
     target = tmp_path / 'target'
     target.mkdir()
     occupied = tmp_path / 'occupied'

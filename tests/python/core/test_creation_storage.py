@@ -35,11 +35,15 @@ from typer.testing import CliRunner
 # Real filesystem commits, process interruption and file/receipt consistency.
 
 
-@pytest.fixture
-def unrecycled(monkeypatch):
+def make_unrecycled_case(monkeypatch):
     """Delete through the filesystem so tests never touch the machine recycle bin."""
     monkeypatch.setattr(creation_projects.recycle, 'remove',
                         lambda path, *, recoverable: shutil.rmtree(path))
+
+
+@pytest.fixture
+def unrecycled(monkeypatch):
+    return make_unrecycled_case(monkeypatch)
 
 
 def request(project_id, kind='project.create', *, versions=(), **payload):
@@ -68,9 +72,13 @@ def trash(command, revision=1):
                    versions=[version('project', command.projectId, revision)])
 
 
+def make_projects_case(tmp_path):
+    return CreationProjects(LocalProjects(tmp_path))
+
+
 @pytest.fixture
 def projects(tmp_path):
-    return CreationProjects(LocalProjects(tmp_path))
+    return make_projects_case(tmp_path)
 
 
 def restarted(projects):
@@ -122,23 +130,25 @@ def test_creation_recovers_from_each_file_commit_checkpoint(projects, stage):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('stage', ['journaled', 'directory_ready', 'bundle_written', 'directory_moved', 'published', 'finished'])
-@pytest.mark.parametrize('name', ['Renamed', 'example'])
-def test_rename_recovers_with_snapshot_receipt_and_outbox_together(projects, stage, name):
-    original = create(projects)
-    command = rename(original, name)
-    marker = project_dir(projects, original.projectId) / 'keep.txt'
-    marker.write_text('user-owned data')
-    fail_at(projects, stage)
-    with pytest.raises(OSError):
-        projects.execute(command)
-    restored = restarted(projects)
-    receipt = assert_committed(restored, command, name=name, cursor=2)
-    assert restored.execute(command) == receipt
-    assert restored.receipt(original.projectId, original.commandId).eventCursor == 1
-    assert (project_dir(restored, original.projectId) / 'keep.txt').read_text() == 'user-owned data'
-    assert [path.name for path in restored.root.iterdir()] == [str(original.projectId)]
-    assert list(restored.intents.glob('*.json')) == []
+def test_rename_recovers_with_snapshot_receipt_and_outbox_together(tmp_path_factory):
+    for name in ['Renamed', 'example']:
+        for stage in ['journaled', 'directory_ready', 'bundle_written', 'directory_moved', 'published', 'finished']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            projects = make_projects_case(tmp_path)
+            original = create(projects)
+            command = rename(original, name)
+            marker = project_dir(projects, original.projectId) / 'keep.txt'
+            marker.write_text('user-owned data')
+            fail_at(projects, stage)
+            with pytest.raises(OSError):
+                projects.execute(command)
+            restored = restarted(projects)
+            receipt = assert_committed(restored, command, name=name, cursor=2)
+            assert restored.execute(command) == receipt
+            assert restored.receipt(original.projectId, original.commandId).eventCursor == 1
+            assert (project_dir(restored, original.projectId) / 'keep.txt').read_text() == 'user-owned data'
+            assert [path.name for path in restored.root.iterdir()] == [str(original.projectId)]
+            assert list(restored.intents.glob('*.json')) == []
 
 
 @pytest.mark.cpu
@@ -191,13 +201,14 @@ def test_version_rejections_and_noops_are_durable_without_change_events(projects
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('name', ['', '../escape', 'CON', 'a:b', 'abc.', '.opendirector-reserved'])
-def test_invalid_creation_names_never_write_a_journal_or_project(projects, name):
-    # Empty names already fail at the contract boundary.
-    with pytest.raises((ProjectError, ValueError)):
-        projects.execute(request(uuid4(), name=name))
-    assert not projects.root.exists()
-    assert not projects.intents.exists()
+def test_invalid_creation_names_never_write_a_journal_or_project(tmp_path_factory):
+    for name in ['', '../escape', 'CON', 'a:b', 'abc.', '.opendirector-reserved']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        with pytest.raises((ProjectError, ValueError)):
+            projects.execute(request(uuid4(), name=name))
+        assert not projects.root.exists()
+        assert not projects.intents.exists()
 
 
 @pytest.mark.cpu
@@ -213,8 +224,15 @@ def test_name_conflicts_and_case_only_renames_preserve_files(projects):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('operation', ['create', 'rename'])
-def test_recovering_rename_reserves_its_target_name(projects, monkeypatch, operation):
+def test_recovering_rename_reserves_its_target_name(tmp_path_factory):
+    for operation in ['create', 'rename']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            projects = make_projects_case(tmp_path)
+            check_recovering_rename_reserves_its_target_name(projects, monkeypatch, operation)
+
+
+def check_recovering_rename_reserves_its_target_name(projects, monkeypatch, operation):
     first = create(projects, 'First')
     second = create(projects, 'Second')
     reader, competitor = restarted(projects), restarted(projects)
@@ -279,7 +297,17 @@ def test_leases_expiry_external_moves_and_closed_rename_guards(projects):
 
 
 @pytest.mark.cpu
-def test_reopening_a_persistent_editor_reuses_the_lease(projects):
+def test_reopening_a_persistent_editor_reuses_the_lease(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    projects = make_projects_case(tmp_path)
+    check_reopening_a_persistent_editor_reuses_the_lease(projects)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_navigation_reuses_index_and_rechecks_external_directory_changes(projects, monkeypatch)
+
+
+def check_reopening_a_persistent_editor_reuses_the_lease(projects):
     created = create(projects)
     session = str(uuid4())
     projects.open(created.projectId, session, persistent=True)
@@ -292,8 +320,7 @@ def test_reopening_a_persistent_editor_reuses_the_lease(projects):
     assert projects.editing_state(created.projectId, session) == {"mode": "edit"}
 
 
-@pytest.mark.cpu
-def test_navigation_reuses_index_and_rechecks_external_directory_changes(projects, monkeypatch):
+def check_navigation_reuses_index_and_rechecks_external_directory_changes(projects, monkeypatch):
     created = create(projects, 'Indexed')
     projects.list_projects(navigation=True)
     original = projects._scan
@@ -316,7 +343,16 @@ def test_navigation_reuses_index_and_rechecks_external_directory_changes(project
 
 
 @pytest.mark.cpu
-def test_duplicate_ids_unknown_projects_and_legacy_formats_are_rejected(projects):
+def test_duplicate_ids_unknown_projects_and_legacy_formats_are_rejected(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    projects = make_projects_case(tmp_path)
+    check_duplicate_ids_unknown_projects_and_legacy_formats_are_rejected(projects)
+    tmp_path = tmp_path_factory.mktemp('case')
+    projects = make_projects_case(tmp_path)
+    check_unrecoverable_commit_blocks_queries_but_preserves_other_projects(projects)
+
+
+def check_duplicate_ids_unknown_projects_and_legacy_formats_are_rejected(projects):
     legacy = legacy_project(projects.local)
     legacy_before = (Path(legacy['path']) / 'project.json').read_bytes()
     with pytest.raises(ProjectError) as error:
@@ -339,7 +375,24 @@ def test_duplicate_ids_unknown_projects_and_legacy_formats_are_rejected(projects
 
 
 @pytest.mark.cpu
-def test_cleanup_unreadable_removes_only_invalid_project_directories(projects, unrecycled):
+def test_cleanup_unreadable_removes_only_invalid_project_directories(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    projects = make_projects_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        unrecycled = make_unrecycled_case(monkeypatch)
+        check_cleanup_unreadable_removes_only_invalid_project_directories(projects, unrecycled)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_cleanup_unreadable_reports_partial_failures_and_preserves_files(projects, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    projects = make_projects_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        unrecycled = make_unrecycled_case(monkeypatch)
+        check_cleanup_unreadable_removes_pending_recovery_journal(projects, unrecycled)
+
+
+def check_cleanup_unreadable_removes_only_invalid_project_directories(projects, unrecycled):
     valid = create(projects)
     damaged = create(projects, 'Damaged')
     damaged_dir = project_dir(projects, damaged.projectId)
@@ -373,8 +426,7 @@ def test_cleanup_unreadable_removes_only_invalid_project_directories(projects, u
     assert final['unreadable'] == [] and final['warnings'] == []
 
 
-@pytest.mark.cpu
-def test_cleanup_unreadable_reports_partial_failures_and_preserves_files(projects, monkeypatch):
+def check_cleanup_unreadable_reports_partial_failures_and_preserves_files(projects, monkeypatch):
     disposable = legacy_project(projects.local, 'Disposable')
     recycle_failure = legacy_project(projects.local, 'Recycle failure')
     runtime_root = projects.local.state_dir / 'agent-work'
@@ -416,8 +468,7 @@ def test_cleanup_unreadable_reports_partial_failures_and_preserves_files(project
     assert {item['name'] for item in projects.list_projects()['unreadable']} == {'Blocked', 'Open', 'Recycle failure'}
 
 
-@pytest.mark.cpu
-def test_cleanup_unreadable_removes_pending_recovery_journal(projects, unrecycled):
+def check_cleanup_unreadable_removes_pending_recovery_journal(projects, unrecycled):
     created = create(projects)
     created_dir = project_dir(projects, created.projectId)
     command = rename(created)
@@ -450,8 +501,7 @@ def test_future_format_is_not_overwritten_or_read_as_an_empty_project(projects):
     assert file.read_bytes() == before
 
 
-@pytest.mark.cpu
-def test_unrecoverable_commit_blocks_queries_but_preserves_other_projects(projects):
+def check_unrecoverable_commit_blocks_queries_but_preserves_other_projects(projects):
     created = create(projects)
     other = create(projects, 'Other')
     command = rename(created)
@@ -494,27 +544,29 @@ def test_corrupt_journal_is_retained_without_exposing_a_partial_snapshot(project
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('damage', ['{broken', '{"record": {}}', 'wrong_project'])
-def test_bad_journal_does_not_block_another_projects_recovery(projects, damage):
-    broken = create(projects, 'Broken')
-    healthy = create(projects, 'Healthy')
-    pending = rename(healthy, 'Recovered')
-    fail_at(projects, 'journaled')
-    with pytest.raises(OSError, match='injected crash'):
-        projects.execute(pending)
-    if damage == 'wrong_project':
-        damage = projects._journal(healthy.projectId).read_text()
-    journal = projects._journal(broken.projectId)
-    journal.write_text(damage)
+def test_bad_journal_does_not_block_another_projects_recovery(tmp_path_factory):
+    for damage in ['{broken', '{"record": {}}', 'wrong_project']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        broken = create(projects, 'Broken')
+        healthy = create(projects, 'Healthy')
+        pending = rename(healthy, 'Recovered')
+        fail_at(projects, 'journaled')
+        with pytest.raises(OSError, match='injected crash'):
+            projects.execute(pending)
+        if damage == 'wrong_project':
+            damage = projects._journal(healthy.projectId).read_text()
+        journal = projects._journal(broken.projectId)
+        journal.write_text(damage)
 
-    restored = restarted(projects)
-    assert_committed(restored, pending, name='Recovered', cursor=2)
-    assert [item['id'] for item in restored.list_projects()['unreadable']] == [str(broken.projectId)]
-    other = create(restored, 'Other')
-    assert restored.execute(rename(other, 'Another')).status == 'applied'
-    with pytest.raises(ProjectError):
-        restored.snapshot(broken.projectId)
-    assert journal.read_text() == damage
+        restored = restarted(projects)
+        assert_committed(restored, pending, name='Recovered', cursor=2)
+        assert [item['id'] for item in restored.list_projects()['unreadable']] == [str(broken.projectId)]
+        other = create(restored, 'Other')
+        assert restored.execute(rename(other, 'Another')).status == 'applied'
+        with pytest.raises(ProjectError):
+            restored.snapshot(broken.projectId)
+        assert journal.read_text() == damage
 
 
 @pytest.mark.cpu
@@ -674,7 +726,18 @@ def test_byte_verified_cache_detects_rewrites_with_unchanged_file_signature(proj
 
 
 @pytest.mark.cpu
-def test_public_history_copies_do_not_hold_catalog_lock(projects, monkeypatch):
+def test_public_history_copies_do_not_hold_catalog_lock(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_public_history_copies_do_not_hold_catalog_lock(projects, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_caught_up_poll_uses_the_cached_head_without_replaying_history(projects, monkeypatch)
+
+
+def check_public_history_copies_do_not_hold_catalog_lock(projects, monkeypatch):
     import threading
     created = create(projects)
     projects.execute(rename(created))
@@ -736,8 +799,7 @@ def test_concurrent_same_revision_commands_have_one_winner(projects):
     assert len(projects.changes(created.projectId)['events']) == 2
 
 
-@pytest.mark.cpu
-def test_caught_up_poll_uses_the_cached_head_without_replaying_history(projects, monkeypatch):
+def check_caught_up_poll_uses_the_cached_head_without_replaying_history(projects, monkeypatch):
     created = create(projects)
     projects.execute(rename(created))
     warm = projects.changes(created.projectId)
@@ -764,8 +826,15 @@ def test_paginated_outbox_has_no_duplicate_or_skipped_events(projects):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('file_kind', ['journal', 'bundle', 'manifest'])
-def test_real_file_write_failure_preserves_recoverable_intent(projects, monkeypatch, file_kind):
+def test_real_file_write_failure_preserves_recoverable_intent(tmp_path_factory):
+    for file_kind in ['journal', 'bundle', 'manifest']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            projects = make_projects_case(tmp_path)
+            check_real_file_write_failure_preserves_recoverable_intent(projects, monkeypatch, file_kind)
+
+
+def check_real_file_write_failure_preserves_recoverable_intent(projects, monkeypatch, file_kind):
     from opendirector.infrastructure import creation_records
     created = create(projects)
     command = rename(created)
@@ -792,7 +861,18 @@ def test_real_file_write_failure_preserves_recoverable_intent(projects, monkeypa
 
 
 @pytest.mark.cpu
-def test_active_jobs_prevent_trash_and_background_completion_survives_closed_window(projects):
+def test_active_jobs_prevent_trash_and_background_completion_survives_closed_window(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    projects = make_projects_case(tmp_path)
+    check_active_jobs_prevent_trash_and_background_completion_survives_closed_window(projects)
+    tmp_path = tmp_path_factory.mktemp('case')
+    projects = make_projects_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        unrecycled = make_unrecycled_case(monkeypatch)
+        check_delete_requires_a_closed_project_and_removes_it_from_the_list(projects, unrecycled)
+
+
+def check_active_jobs_prevent_trash_and_background_completion_survives_closed_window(projects):
     fixture = json.loads((Path(__file__).resolve().parents[2] / 'fixtures/creation-project.json').read_text())
     created = request(fixture['project']['id'], name=fixture['project']['name'])
     projects.execute(created)
@@ -823,8 +903,7 @@ def test_active_jobs_prevent_trash_and_background_completion_survives_closed_win
     assert projects.execute(rename(created)).status == 'applied'
 
 
-@pytest.mark.cpu
-def test_delete_requires_a_closed_project_and_removes_it_from_the_list(projects, unrecycled):
+def check_delete_requires_a_closed_project_and_removes_it_from_the_list(projects, unrecycled):
     created = create(projects)
     directory = project_dir(projects, created.projectId)
     removal = trash(created)
@@ -853,7 +932,18 @@ def test_delete_requires_a_closed_project_and_removes_it_from_the_list(projects,
 
 
 @pytest.mark.cpu
-def test_delete_mode_reports_the_platform_recycle_bin(projects, monkeypatch):
+def test_delete_mode_reports_the_platform_recycle_bin(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_delete_mode_reports_the_platform_recycle_bin(projects, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_a_deletion_that_cannot_reach_the_recycle_bin_keeps_the_project(projects, monkeypatch)
+
+
+def check_delete_mode_reports_the_platform_recycle_bin(projects, monkeypatch):
     assert projects.delete_mode in {'recycle_bin', 'permanent'}
     monkeypatch.setattr(creation_projects.recycle, 'recyclable', lambda path: False)
     assert projects.delete_mode == 'permanent'
@@ -861,8 +951,7 @@ def test_delete_mode_reports_the_platform_recycle_bin(projects, monkeypatch):
     assert projects.delete_mode == 'recycle_bin'
 
 
-@pytest.mark.cpu
-def test_a_deletion_that_cannot_reach_the_recycle_bin_keeps_the_project(projects, monkeypatch):
+def check_a_deletion_that_cannot_reach_the_recycle_bin_keeps_the_project(projects, monkeypatch):
     created = create(projects)
     seen = {}
     def refuse(path, *, recoverable):
@@ -896,7 +985,26 @@ def seed_runtime_scope(projects, project_id):
 
 
 @pytest.mark.cpu
-def test_a_permanent_delete_drops_the_runtime_scope(projects, monkeypatch):
+def test_a_permanent_delete_drops_the_runtime_scope(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_a_permanent_delete_drops_the_runtime_scope(projects, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_a_failed_delete_keeps_the_runtime_scope(projects, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_a_failed_runtime_scope_cleanup_after_permanent_delete_retries_at_startup(projects, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_a_recoverable_delete_keeps_the_runtime_scope(projects, monkeypatch)
+
+
+def check_a_permanent_delete_drops_the_runtime_scope(projects, monkeypatch):
     created = create(projects)
     directory = project_dir(projects, created.projectId)
     scope = seed_runtime_scope(projects, created.projectId)
@@ -909,8 +1017,7 @@ def test_a_permanent_delete_drops_the_runtime_scope(projects, monkeypatch):
     assert not scope.exists()
 
 
-@pytest.mark.cpu
-def test_a_failed_delete_keeps_the_runtime_scope(projects, monkeypatch):
+def check_a_failed_delete_keeps_the_runtime_scope(projects, monkeypatch):
     created = create(projects)
     scope = seed_runtime_scope(projects, created.projectId)
     monkeypatch.setattr(creation_projects.recycle, 'recyclable', lambda path: False)
@@ -926,8 +1033,7 @@ def test_a_failed_delete_keeps_the_runtime_scope(projects, monkeypatch):
     assert scope.is_dir()
 
 
-@pytest.mark.cpu
-def test_a_failed_runtime_scope_cleanup_after_permanent_delete_retries_at_startup(projects, monkeypatch):
+def check_a_failed_runtime_scope_cleanup_after_permanent_delete_retries_at_startup(projects, monkeypatch):
     from opendirector.infrastructure import agent_work
 
     created = create(projects)
@@ -958,8 +1064,7 @@ def test_a_failed_runtime_scope_cleanup_after_permanent_delete_retries_at_startu
     assert not pending_file.exists()
 
 
-@pytest.mark.cpu
-def test_a_recoverable_delete_keeps_the_runtime_scope(projects, monkeypatch):
+def check_a_recoverable_delete_keeps_the_runtime_scope(projects, monkeypatch):
     created = create(projects)
     directory = project_dir(projects, created.projectId)
     scope = seed_runtime_scope(projects, created.projectId)
@@ -1003,8 +1108,14 @@ def test_unversioned_internal_writes_and_unknown_schema_versions_preserve_prior_
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('failure', ['validation', 'value', 'project'])
-def test_rejected_commit_reports_reason_and_preserves_snapshot(projects, failure):
+def test_rejected_commit_reports_reason_and_preserves_snapshot(tmp_path_factory):
+    for failure in ['validation', 'value', 'project']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_rejected_commit_reports_reason_and_preserves_snapshot(projects, failure)
+
+
+def check_rejected_commit_reports_reason_and_preserves_snapshot(projects, failure):
     created = create(projects)
     before = projects.snapshot(created.projectId)
     command = rename(created)
@@ -1031,7 +1142,17 @@ def test_rejected_commit_reports_reason_and_preserves_snapshot(projects, failure
 
 
 @pytest.mark.cpu
-def test_list_projects_scans_directories_and_manifests_once(projects, monkeypatch):
+def test_list_projects_scans_directories_and_manifests_once(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_list_projects_scans_directories_and_manifests_once(projects, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    projects = make_projects_case(tmp_path)
+    check_list_projects_still_checks_the_manifest_name_against_the_head(projects)
+
+
+def check_list_projects_scans_directories_and_manifests_once(projects, monkeypatch):
     for index in range(8):
         create(projects, f'Project {index}')
     scans, manifests = [], []
@@ -1060,7 +1181,26 @@ def test_list_projects_scans_directories_and_manifests_once(projects, monkeypatc
 
 
 @pytest.mark.cpu
-def test_unrelated_canvas_reads_during_journaled_commit(projects, monkeypatch):
+def test_unrelated_canvas_reads_during_journaled_commit(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_unrelated_canvas_reads_during_journaled_commit(projects, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_cold_snapshot_parses_only_the_head_then_history_validates_the_chain(projects, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_trash_removes_without_replaying_history_or_writing_a_commit(projects, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_first_autosave_after_a_cold_open_reuses_the_warmed_chain(projects, monkeypatch)
+
+
+def check_unrelated_canvas_reads_during_journaled_commit(projects, monkeypatch):
     from threading import Event
 
     writing = create(projects, 'Writing')
@@ -1138,8 +1278,7 @@ def test_publication_pause_allows_another_process_to_open_and_save(projects, mon
     assert other.execute(command_a, session=session_a) == receipt
 
 
-@pytest.mark.cpu
-def test_list_projects_still_checks_the_manifest_name_against_the_head(projects):
+def check_list_projects_still_checks_the_manifest_name_against_the_head(projects):
     created = create(projects)
     manifest_file = project_dir(projects, created.projectId) / 'project.json'
     manifest = read_json(manifest_file)
@@ -1153,8 +1292,7 @@ def test_list_projects_still_checks_the_manifest_name_against_the_head(projects)
     assert listing['warnings']
 
 
-@pytest.mark.cpu
-def test_cold_snapshot_parses_only_the_head_then_history_validates_the_chain(projects, monkeypatch):
+def check_cold_snapshot_parses_only_the_head_then_history_validates_the_chain(projects, monkeypatch):
     created = create(projects)
     for revision in range(1, 30):
         assert projects.execute(rename(created, f'Renamed {revision}', revision)).status == 'applied'
@@ -1181,8 +1319,7 @@ def test_cold_snapshot_parses_only_the_head_then_history_validates_the_chain(pro
     assert len(decoded) == 29  # History still replays every ancestor once.
 
 
-@pytest.mark.cpu
-def test_trash_removes_without_replaying_history_or_writing_a_commit(projects, monkeypatch):
+def check_trash_removes_without_replaying_history_or_writing_a_commit(projects, monkeypatch):
     created = create(projects)
     for revision in range(1, 12):
         assert projects.execute(rename(created, f'Renamed {revision}', revision)).status == 'applied'
@@ -1214,7 +1351,19 @@ def test_trash_removes_without_replaying_history_or_writing_a_commit(projects, m
 
 
 @pytest.mark.cpu
-def test_rejected_trash_is_a_durable_receipt_after_validating_ancestry(projects, monkeypatch):
+def test_rejected_trash_is_a_durable_receipt_after_validating_ancestry(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_rejected_trash_is_a_durable_receipt_after_validating_ancestry(projects, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        unrecycled = make_unrecycled_case(monkeypatch)
+        check_rejected_trash_on_a_corrupt_chain_publishes_nothing_and_still_allows_delete(projects, monkeypatch, unrecycled)
+
+
+def check_rejected_trash_is_a_durable_receipt_after_validating_ancestry(projects, monkeypatch):
     created = create(projects)
     projects.execute(rename(created))
     cold = restarted(projects)
@@ -1238,8 +1387,7 @@ def test_rejected_trash_is_a_durable_receipt_after_validating_ancestry(projects,
     assert len(histories) == 1
 
 
-@pytest.mark.cpu
-def test_rejected_trash_on_a_corrupt_chain_publishes_nothing_and_still_allows_delete(
+def check_rejected_trash_on_a_corrupt_chain_publishes_nothing_and_still_allows_delete(
         projects, monkeypatch, unrecycled):
     created = create(projects)
     projects.execute(rename(created))
@@ -1262,8 +1410,7 @@ def test_rejected_trash_on_a_corrupt_chain_publishes_nothing_and_still_allows_de
     assert not directory.exists()
 
 
-@pytest.mark.cpu
-def test_first_autosave_after_a_cold_open_reuses_the_warmed_chain(projects, monkeypatch):
+def check_first_autosave_after_a_cold_open_reuses_the_warmed_chain(projects, monkeypatch):
     created = create(projects)
     for revision in range(1, 20):
         assert projects.execute(rename(created, f'Renamed {revision}', revision)).status == 'applied'
@@ -1318,8 +1465,15 @@ def test_write_replays_outside_catalog_lock_and_rechecks_changed_head(projects, 
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('read', ['receipt', 'changes'])
-def test_commit_reads_keep_their_original_basis_during_online_rename(projects, monkeypatch, read):
+def test_commit_reads_keep_their_original_basis_during_online_rename(tmp_path_factory):
+    for read in ['receipt', 'changes']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            projects = make_projects_case(tmp_path)
+            check_commit_reads_keep_their_original_basis_during_online_rename(projects, monkeypatch, read)
+
+
+def check_commit_reads_keep_their_original_basis_during_online_rename(projects, monkeypatch, read):
     created = create(projects)
     moved = rename(created)
     history = projects._history
@@ -1344,7 +1498,26 @@ def test_commit_reads_keep_their_original_basis_during_online_rename(projects, m
 
 
 @pytest.mark.cpu
-def test_plain_snapshot_reads_do_not_warm_history_in_the_background(projects, monkeypatch):
+def test_plain_snapshot_reads_do_not_warm_history_in_the_background(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_plain_snapshot_reads_do_not_warm_history_in_the_background(projects, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_caught_up_changes_joins_the_open_warm(projects, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_caught_up_changes_validates_a_cold_head_chain(projects, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_autosave_racing_the_warm_joins_it_instead_of_replaying_in_parallel(projects, monkeypatch)
+
+
+def check_plain_snapshot_reads_do_not_warm_history_in_the_background(projects, monkeypatch):
     # Job scans call snapshot() for every project; that must not validate every
     # chain in the background the way opening a canvas does.
     created = create(projects)
@@ -1356,8 +1529,7 @@ def test_plain_snapshot_reads_do_not_warm_history_in_the_background(projects, mo
     assert scheduled == []
 
 
-@pytest.mark.cpu
-def test_caught_up_changes_joins_the_open_warm(projects, monkeypatch):
+def check_caught_up_changes_joins_the_open_warm(projects, monkeypatch):
     """A cold open's warm and the subscriber's caught-up poll share one replay.
 
     The poll used to replay the chain again while holding the catalog lock.
@@ -1414,7 +1586,17 @@ def test_caught_up_changes_joins_the_open_warm(projects, monkeypatch):
 
 
 @pytest.mark.cpu
-def test_failed_warm_is_retried_and_a_start_failure_does_not_stick(projects, monkeypatch):
+def test_failed_warm_is_retried_and_a_start_failure_does_not_stick(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_failed_warm_is_retried_and_a_start_failure_does_not_stick(projects, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    projects = make_projects_case(tmp_path)
+    check_commit_does_not_wait_for_a_warm_of_an_older_head(projects)
+
+
+def check_failed_warm_is_retried_and_a_start_failure_does_not_stick(projects, monkeypatch):
     import threading
     created = create(projects)
     assert projects.execute(rename(created)).status == 'applied'
@@ -1468,8 +1650,7 @@ def test_failed_warm_is_retried_and_a_start_failure_does_not_stick(projects, mon
     assert time.monotonic() - started < 1
 
 
-@pytest.mark.cpu
-def test_commit_does_not_wait_for_a_warm_of_an_older_head(projects):
+def check_commit_does_not_wait_for_a_warm_of_an_older_head(projects):
     import threading
     created = create(projects)
     assert projects.execute(rename(created)).status == 'applied'
@@ -1486,8 +1667,7 @@ def test_commit_does_not_wait_for_a_warm_of_an_older_head(projects):
         stale.set()
 
 
-@pytest.mark.cpu
-def test_caught_up_changes_validates_a_cold_head_chain(projects, monkeypatch):
+def check_caught_up_changes_validates_a_cold_head_chain(projects, monkeypatch):
     created = create(projects)
     projects.execute(rename(created))
     cold = restarted(projects)
@@ -1499,8 +1679,7 @@ def test_caught_up_changes_validates_a_cold_head_chain(projects, monkeypatch):
         cold.changes(created.projectId, after=opened.eventCursor)
 
 
-@pytest.mark.cpu
-def test_autosave_racing_the_warm_joins_it_instead_of_replaying_in_parallel(projects, monkeypatch):
+def check_autosave_racing_the_warm_joins_it_instead_of_replaying_in_parallel(projects, monkeypatch):
     import threading
     created = create(projects)
     for revision in range(1, 25):
@@ -1616,7 +1795,20 @@ def count_transactions(store, monkeypatch):
 
 
 @pytest.mark.cpu
-def test_snapshot_if_changed_copies_only_when_the_head_moves(projects, monkeypatch):
+def test_snapshot_if_changed_copies_only_when_the_head_moves(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_snapshot_if_changed_copies_only_when_the_head_moves(projects, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    projects = make_projects_case(tmp_path)
+    check_snapshot_if_changed_finishes_a_pending_publication_like_snapshot(projects)
+    tmp_path = tmp_path_factory.mktemp('case')
+    projects = make_projects_case(tmp_path)
+    check_snapshot_if_changed_rejects_a_rewritten_head_like_snapshot(projects)
+
+
+def check_snapshot_if_changed_copies_only_when_the_head_moves(projects, monkeypatch):
     created = create(projects)
     entered = count_transactions(projects, monkeypatch)
     head, first = projects.snapshot_if_changed(created.projectId, None)
@@ -1641,8 +1833,7 @@ def test_snapshot_if_changed_copies_only_when_the_head_moves(projects, monkeypat
     assert second is not projects.snapshot_if_changed(created.projectId, None)[1]
 
 
-@pytest.mark.cpu
-def test_snapshot_if_changed_finishes_a_pending_publication_like_snapshot(projects):
+def check_snapshot_if_changed_finishes_a_pending_publication_like_snapshot(projects):
     """head() skips journal recovery; the gated read must not."""
     created = create(projects)
     command = rename(created)
@@ -1657,8 +1848,7 @@ def test_snapshot_if_changed_finishes_a_pending_publication_like_snapshot(projec
     assert list(projects.intents.glob('*.json')) == []
 
 
-@pytest.mark.cpu
-def test_snapshot_if_changed_rejects_a_rewritten_head_like_snapshot(projects):
+def check_snapshot_if_changed_rejects_a_rewritten_head_like_snapshot(projects):
     created = create(projects)
     head, _ = projects.snapshot_if_changed(created.projectId, None)
     file = project_dir(projects, created.projectId) / 'commits' / f'{head}.json'
@@ -1688,8 +1878,16 @@ def test_rename_keeps_the_lease_and_the_directory_open(projects):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('source', ['upload', 'agent', 'pipeline', 'conversion'])
-def test_trash_refuses_background_activity(projects, source, unrecycled):
+def test_trash_refuses_background_activity(tmp_path_factory):
+    for source in ['upload', 'agent', 'pipeline', 'conversion']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            unrecycled = make_unrecycled_case(monkeypatch)
+            check_trash_refuses_background_activity(projects, source, unrecycled)
+
+
+def check_trash_refuses_background_activity(projects, source, unrecycled):
     created = create(projects)
     pid = created.projectId
     if source == 'agent':
@@ -1737,7 +1935,18 @@ def test_trash_refused_by_filesystem_preserves_directory_and_fence(projects, mon
 
 
 @pytest.mark.cpu
-def test_partial_permanent_removal_never_republishes_damaged_project(projects, monkeypatch):
+def test_partial_permanent_removal_never_republishes_damaged_project(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_partial_permanent_removal_never_republishes_damaged_project(projects, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        projects = make_projects_case(tmp_path)
+        check_os_recycle_restore_returns_a_visible_project(projects, tmp_path, monkeypatch)
+
+
+def check_partial_permanent_removal_never_republishes_damaged_project(projects, monkeypatch):
     created = create(projects)
 
     def fail_after_partial_removal(path, *, recoverable):
@@ -1755,8 +1964,7 @@ def test_partial_permanent_removal_never_republishes_damaged_project(projects, m
     assert len(list(projects.root.glob('.opendirector-trash-*'))) == 1
 
 
-@pytest.mark.cpu
-def test_os_recycle_restore_returns_a_visible_project(projects, tmp_path, monkeypatch):
+def check_os_recycle_restore_returns_a_visible_project(projects, tmp_path, monkeypatch):
     created = create(projects)
     original = projects.root / str(created.projectId)
     recycled = tmp_path / 'mock-bin'
@@ -1898,13 +2106,17 @@ def test_stream_detach_retries_after_writer_contention_without_removing_a_reconn
 
 # Command version contract
 
-@pytest.fixture
-def project(tmp_path):
+def make_project_case(tmp_path):
     store = CreationProjects(LocalProjects(tmp_path))
     pid, session = uuid4(), str(uuid4())
     assert send(store, pid, 'project.create', name='version contract').status == 'applied'
     store.open(pid, session)
     return store, pid, session
+
+
+@pytest.fixture
+def project(tmp_path):
+    return make_project_case(tmp_path)
 
 
 @pytest.fixture(scope="module")
@@ -1914,17 +2126,17 @@ def capabilities_by_type():
     return {entry['type']: entry for entry in json.loads(result.output)['commands'] if entry.get('type')}
 
 
-@pytest.mark.parametrize('kind', sorted(COMMANDS))
-def test_help_example_capabilities_and_parser_agree(kind, capabilities_by_type):
-    project_id = uuid4()
-    example = command_help(COMMANDS[kind].model_json_schema(), '', project_id)['example']
-    command = parse_command({**example, 'commandId': str(uuid4()), 'projectId': str(project_id)})
-    stated = [(version['objectType'], version['id']) for version in example.get('expectedVersions', [])]
-    assert stated == [(kind_, str(identity)) for kind_, identity in dict.fromkeys(command.required_versions())]
-    entry = capabilities_by_type[kind]
-    assert entry.get('expectedVersions', []) == [object_type for object_type, _ in stated]
-    if 'branches' not in entry:
-        assert set(entry['required']) <= set(example['payload'])
+def test_help_example_capabilities_and_parser_agree(capabilities_by_type):
+    for kind in sorted(COMMANDS):
+        project_id = uuid4()
+        example = command_help(COMMANDS[kind].model_json_schema(), '', project_id)['example']
+        command = parse_command({**example, 'commandId': str(uuid4()), 'projectId': str(project_id)})
+        stated = [(version['objectType'], version['id']) for version in example.get('expectedVersions', [])]
+        assert stated == [(kind_, str(identity)) for kind_, identity in dict.fromkeys(command.required_versions())]
+        entry = capabilities_by_type[kind]
+        assert entry.get('expectedVersions', []) == [object_type for object_type, _ in stated]
+        if 'branches' not in entry:
+            assert set(entry['required']) <= set(example['payload'])
 
 
 def _submit(store, pid, item, spec, versions):
@@ -1951,7 +2163,16 @@ def test_submit_business_validation_matches_the_help_example(project):
             pytest.fail(f'submission without {dropped["objectType"]} was accepted')
 
 
-def test_supplied_but_stale_version_is_a_conflict_with_current_revision(project):
+def test_supplied_but_stale_version_is_a_conflict_with_current_revision(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_supplied_but_stale_version_is_a_conflict_with_current_revision(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_rejection_is_stored_with_version_required(project)
+
+
+def check_supplied_but_stale_version_is_a_conflict_with_current_revision(project):
     store, pid, session = project
     item, spec = media(project, purpose='generation')
     stale = ver('canvas_item', item)
@@ -1977,7 +2198,7 @@ def test_recorded_submission_without_origin_version_still_parses():
     assert command.required_versions() == [('generation_spec', spec_id), ('canvas_item', item_id)]
 
 
-def test_rejection_is_stored_with_version_required(project):
+def check_rejection_is_stored_with_version_required(project):
     store, pid, session = project
     item, spec = media(project, purpose='generation')
     receipt = store.execute(parse_command(_submit(store, pid, item, spec, [ver('generation_spec', spec)])), session=session)
@@ -1985,13 +2206,15 @@ def test_rejection_is_stored_with_version_required(project):
     assert f'--expected-version canvas_item:{item.id}:REVISION' in receipt.issues[0].message
 
 
-@pytest.mark.parametrize('language, expected', [('zh-CN', '缺少本命令修改对象的当前版本'), ('en-US', 'missing current versions')])
-def test_version_required_is_localized_with_its_detail(project, language, expected):
-    store, pid, session = project
-    item, spec = media(project, purpose='generation')
-    receipt = store.execute(parse_command(_submit(store, pid, item, spec, [ver('generation_spec', spec)])), session=session)
-    message = localized_error_for_language(language, chinese=receipt.issues[0].message, status=422, code='version_required')
-    assert expected in message and f'canvas_item:{item.id}:REVISION' in message
+def test_version_required_is_localized_with_its_detail(tmp_path_factory):
+    for language, expected in [('zh-CN', '缺少本命令修改对象的当前版本'), ('en-US', 'missing current versions')]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        store, pid, session = project
+        item, spec = media(project, purpose='generation')
+        receipt = store.execute(parse_command(_submit(store, pid, item, spec, [ver('generation_spec', spec)])), session=session)
+        message = localized_error_for_language(language, chinese=receipt.issues[0].message, status=422, code='version_required')
+        assert expected in message and f'canvas_item:{item.id}:REVISION' in message
 
 
 def test_contract_messages_keep_fields_in_both_languages():
@@ -2030,20 +2253,22 @@ def test_invalid_help_field_returns_code_fields_and_runnable_example():
     command_help(schema, 'payload.spec', UUID(int=0))
 
 
-@pytest.mark.parametrize('language, expected', [('en-US', 'missing current versions'), ('zh-CN', '缺少本命令修改对象的当前版本')])
-def test_http_parse_rejection_keeps_code_and_detail(project, language, expected):
-    from fastapi.testclient import TestClient
-    from opendirector_api.main import create_app
-    store, pid, session = project
-    item, spec = media(project, purpose='generation')
-    raw = _submit(store, pid, item, spec, [])
-    with TestClient(create_app(store.local), headers={'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session,
-                                                      'Accept-Language': language}) as client:
-        response = client.post(f'/api/creation/projects/{pid}/commands', json=json.loads(json.dumps(raw, default=str)))
-    body = response.json()
-    assert response.status_code == 422 and body['code'] == 'version_required'
-    assert expected in body['detail'] and f'canvas_item:{item.id}:REVISION' in body['detail']
-    assert f'generation_spec:{spec.id}:{spec.revision}' in body['detail']
+def test_http_parse_rejection_keeps_code_and_detail(tmp_path_factory):
+    for language, expected in [('en-US', 'missing current versions'), ('zh-CN', '缺少本命令修改对象的当前版本')]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        from fastapi.testclient import TestClient
+        from opendirector_api.main import create_app
+        store, pid, session = project
+        item, spec = media(project, purpose='generation')
+        raw = _submit(store, pid, item, spec, [])
+        with TestClient(create_app(store.local), headers={'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session,
+                                                          'Accept-Language': language}) as client:
+            response = client.post(f'/api/creation/projects/{pid}/commands', json=json.loads(json.dumps(raw, default=str)))
+        body = response.json()
+        assert response.status_code == 422 and body['code'] == 'version_required'
+        assert expected in body['detail'] and f'canvas_item:{item.id}:REVISION' in body['detail']
+        assert f'generation_spec:{spec.id}:{spec.revision}' in body['detail']
 
 
 def test_cli_turns_the_stated_spec_revision_into_its_expected_version(monkeypatch):
@@ -2067,12 +2292,12 @@ def test_nearest_help_path_prefers_the_valid_prefix():
     assert 'Nearest valid path: payload.spec@' in str(error.value)
 
 
-@pytest.mark.parametrize('code', sorted(CONTRACT_MESSAGES))
-def test_chinese_templates_contain_no_english_prose(code):
-    import re
-    words = set(re.findall(r'[A-Za-z][\w.-]*', re.sub(r'\{\w+\}', '', CONTRACT_MESSAGES[code][0])))
-    assert words <= {'expectedVersions', 'query', 'object.get', 'object-id', 'ID', 'CLI', 'canvas.update', 'position',
-                     'parentId', 'canvas.move', 'NEXT_REVISION', 'UTF-8'}
+def test_chinese_templates_contain_no_english_prose():
+    for code in sorted(CONTRACT_MESSAGES):
+        import re
+        words = set(re.findall(r'[A-Za-z][\w.-]*', re.sub(r'\{\w+\}', '', CONTRACT_MESSAGES[code][0])))
+        assert words <= {'expectedVersions', 'query', 'object.get', 'object-id', 'ID', 'CLI', 'canvas.update', 'position',
+                         'parentId', 'canvas.move', 'NEXT_REVISION', 'UTF-8'}
 
 
 def _update_error(item_id, **payload):
@@ -2089,11 +2314,17 @@ def test_position_only_update_still_points_to_a_single_move():
     assert issue['type'] == 'use_canvas_move' and 'canvas.update' not in issue['msg'].split('Use canvas.move instead')[1]
 
 
-@pytest.mark.parametrize('locked_before, locked_after, first, title', [
-    (False, True, 'canvas.move', 'Hero shot'), (True, False, 'canvas.update', 'Hero shot'),
-    (False, True, 'canvas.move', 'NEXT_REVISION'), (True, False, 'canvas.update', 'REVISION'),
-])
-def test_mixed_update_is_split_and_both_steps_apply(project, locked_before, locked_after, first, title):
+def test_mixed_update_is_split_and_both_steps_apply(tmp_path_factory):
+    for locked_before, locked_after, first, title in [
+        (False, True, 'canvas.move', 'Hero shot'), (True, False, 'canvas.update', 'Hero shot'),
+        (False, True, 'canvas.move', 'NEXT_REVISION'), (True, False, 'canvas.update', 'REVISION'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_mixed_update_is_split_and_both_steps_apply(project, locked_before, locked_after, first, title)
+
+
+def check_mixed_update_is_split_and_both_steps_apply(project, locked_before, locked_after, first, title):
     import re
     store, pid, session = project
     item, _ = media(project)

@@ -1,3 +1,4 @@
+from test_creation_canvas_service import make_project_case
 import asyncio
 import base64
 import io
@@ -63,11 +64,15 @@ VOICES = dict(base_resp={'status_code': 0}, system_voice=[
 ])
 
 
-@pytest.fixture
-def context(project, tmp_path):
+def make_context_case(project, tmp_path):
     configs = ModelConfigs(tmp_path)
     saved = configs.save('audio', URL, CONFIG['modelId'], SECRET, protocol='openai')
     return project, configs, saved
+
+
+@pytest.fixture
+def context(project, tmp_path):
+    return make_context_case(project, tmp_path)
 
 
 def runner_for(context, handle):
@@ -84,38 +89,38 @@ def selection(saved, voice=VOICE):
         hasReferenceAudio=False, connectionId=saved['inputRules']['voiceLibrary']['connectionId']))
 
 
-@pytest.mark.parametrize('model', ['speech-2.8-hd', 'speech-2.8-turbo', 'speech-2.6-hd',
-    'speech-2.6-turbo', 'speech-02-hd', 'speech-02-turbo', 'speech-01-hd', 'speech-01-turbo'])
-def test_official_models_have_read_only_voice_library_and_shared_rules(model):
-    config = {**CONFIG, 'modelId': model, 'url': URL + '/'}
-    rules = input_rules(config)
-    assert isinstance(adapter_for(config), MinimaxSpeech)
-    assert rules['profile'] == 'minimax-speech'
-    assert rules['voiceRequired'] and rules['referencesAllowed'] is False
-    assert rules['maxPromptCharacters'] == 3000 and rules['allowedKinds'] == []
-    library = rules['voiceLibrary']
-    assert library['provider'] == 'minimax'
-    assert not library['supportsUploadedVoices'] and not library['canDelete']
-    assert not library['requiresReferenceAudio'] and not library['requiresTranscript']
+def test_official_models_have_read_only_voice_library_and_shared_rules():
+    for model in ['speech-2.8-hd', 'speech-2.8-turbo', 'speech-2.6-hd',
+        'speech-2.6-turbo', 'speech-02-hd', 'speech-02-turbo', 'speech-01-hd', 'speech-01-turbo']:
+        config = {**CONFIG, 'modelId': model, 'url': URL + '/'}
+        rules = input_rules(config)
+        assert isinstance(adapter_for(config), MinimaxSpeech)
+        assert rules['profile'] == 'minimax-speech'
+        assert rules['voiceRequired'] and rules['referencesAllowed'] is False
+        assert rules['maxPromptCharacters'] == 3000 and rules['allowedKinds'] == []
+        library = rules['voiceLibrary']
+        assert library['provider'] == 'minimax'
+        assert not library['supportsUploadedVoices'] and not library['canDelete']
+        assert not library['requiresReferenceAudio'] and not library['requiresTranscript']
 
 
-@pytest.mark.parametrize('patch', [
-    {'url': 'https://api.minimax.cn.evil.test/v1'}, {'url': 'https://api.minimax.io/v1'},
-    {'url': 'http://api.minimax.cn/v1'}, {'url': 'https://api.minimax.cn:8443/v1'},
-    {'url': 'https://api.minimax.cn/v2'},
-    {'connectionType': 'self_hosted'},
-])
-def test_other_services_and_lookalikes_keep_the_generic_adapter(patch):
-    config = {**CONFIG, **patch}
-    assert isinstance(adapter_for(config), OpenAISpeech)
-    assert input_rules(config)['profile'] != 'minimax-speech'
+def test_other_services_and_lookalikes_keep_the_generic_adapter():
+    for patch in [
+        {'url': 'https://api.minimax.cn.evil.test/v1'}, {'url': 'https://api.minimax.io/v1'},
+        {'url': 'http://api.minimax.cn/v1'}, {'url': 'https://api.minimax.cn:8443/v1'},
+        {'url': 'https://api.minimax.cn/v2'},
+        {'connectionType': 'self_hosted'},
+    ]:
+        config = {**CONFIG, **patch}
+        assert isinstance(adapter_for(config), OpenAISpeech)
+        assert input_rules(config)['profile'] != 'minimax-speech'
 
 
-@pytest.mark.parametrize('entry', [input_rules, adapter_for])
-def test_unknown_official_model_is_rejected(entry):
-    with pytest.raises(ProjectError) as failure:
-        entry({**CONFIG, 'modelId': 'speech-2.8-unknown'})
-    assert failure.value.code == 'minimax_speech_model'
+def test_unknown_official_model_is_rejected():
+    for entry in [input_rules, adapter_for]:
+        with pytest.raises(ProjectError) as failure:
+            entry({**CONFIG, 'modelId': 'speech-2.8-unknown'})
+        assert failure.value.code == 'minimax_speech_model'
 
 
 def test_unknown_official_model_has_no_voice_library(context):
@@ -132,28 +137,38 @@ def test_unknown_official_model_has_no_voice_library(context):
     assert failure.value.code == 'voice_connection_changed'
 
 
-@pytest.mark.parametrize('batch', [False, True])
-@pytest.mark.parametrize('locale, message', [
-    ('zh-CN', '不支持该 MiniMax 语音型号，请选择预设中的型号。'),
-    ('en-US', 'Unsupported MiniMax speech model. Choose a model from the preset.'),
-])
-def test_unknown_model_save_is_localized_and_atomic(context, batch, locale, message):
-    project, configs, _ = context
-    before = configs.path.read_bytes()
-    payload = {**CONFIG, 'modelId': 'speech-2.8-unknown'}
-    if batch:
-        payload['modelIds'] = ['speech-2.8-hd', payload.pop('modelId')]
-    with TestClient(create_app(project[0].local), headers={
-        'X-OpenDirector-Request': '1', 'Accept-Language': locale,
-    }) as client:
-        response = client.post('/api/model-configs' + ('/batch' if batch else ''), json=payload)
-    assert response.status_code == 422
-    assert response.json()['detail'] == message
-    assert configs.path.read_bytes() == before
+def test_unknown_model_save_is_localized_and_atomic(tmp_path_factory):
+    for locale, message in [
+        ('zh-CN', '不支持该 MiniMax 语音型号，请选择预设中的型号。'),
+        ('en-US', 'Unsupported MiniMax speech model. Choose a model from the preset.'),
+    ]:
+        for batch in [False, True]:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            context = make_context_case(project, tmp_path)
+            project, configs, _ = context
+            before = configs.path.read_bytes()
+            payload = {**CONFIG, 'modelId': 'speech-2.8-unknown'}
+            if batch:
+                payload['modelIds'] = ['speech-2.8-hd', payload.pop('modelId')]
+            with TestClient(create_app(project[0].local), headers={
+                'X-OpenDirector-Request': '1', 'Accept-Language': locale,
+            }) as client:
+                response = client.post('/api/model-configs' + ('/batch' if batch else ''), json=payload)
+            assert response.status_code == 422
+            assert response.json()['detail'] == message
+            assert configs.path.read_bytes() == before
 
 
-@pytest.mark.parametrize('page_size', [None, 1])
-def test_system_voices_preserve_ids_and_account_scope(context, page_size):
+def test_system_voices_preserve_ids_and_account_scope(tmp_path_factory):
+    for page_size in [None, 1]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        context = make_context_case(project, tmp_path)
+        check_system_voices_preserve_ids_and_account_scope(context, page_size)
+
+
+def check_system_voices_preserve_ids_and_account_scope(context, page_size):
     project, configs, saved = context
     calls = []
     def handle(request):
@@ -188,11 +203,18 @@ def test_system_voices_preserve_ids_and_account_scope(context, page_size):
         {'modelConfigId': saved['id']}, [], None)) == listed
 
 
-@pytest.mark.parametrize('body', [{}, {'base_resp': {'status_code': False}, 'system_voice': []},
-    {'base_resp': {'status_code': 0}, 'system_voice': None},
-    {'base_resp': {'status_code': 0}, 'system_voice': [{'voice_id': '../voice'}]},
-    {'base_resp': {'status_code': 0}, 'system_voice': [VOICES['system_voice'][0]] * 2}])
-def test_voice_library_rejects_malformed_catalog(context, body):
+def test_voice_library_rejects_malformed_catalog(tmp_path_factory):
+    for body in [{}, {'base_resp': {'status_code': False}, 'system_voice': []},
+        {'base_resp': {'status_code': 0}, 'system_voice': None},
+        {'base_resp': {'status_code': 0}, 'system_voice': [{'voice_id': '../voice'}]},
+        {'base_resp': {'status_code': 0}, 'system_voice': [VOICES['system_voice'][0]] * 2}]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        context = make_context_case(project, tmp_path)
+        check_voice_library_rejects_malformed_catalog(context, body)
+
+
+def check_voice_library_rejects_malformed_catalog(context, body):
     _, configs, saved = context
     library = VoiceLibrary(configs, httpx.MockTransport(lambda _: httpx.Response(200, json=body)))
     with pytest.raises(ProjectError) as failure:
@@ -211,8 +233,12 @@ def test_voice_library_error_does_not_echo_provider_secrets(context):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('retry_delays, attempts', [((), 1), ((0,), 2), ((0, 0), 3)])
-async def test_resume_result_honors_download_retry_budget(retry_delays, attempts):
+async def test_resume_result_honors_download_retry_budget():
+    for retry_delays, attempts in [((), 1), ((0,), 2), ((0, 0), 3)]:
+        await check_resume_result_honors_download_retry_budget(retry_delays, attempts)
+
+
+async def check_resume_result_honors_download_retry_budget(retry_delays, attempts):
     calls = []
 
     def handle(request):
@@ -227,8 +253,12 @@ async def test_resume_result_honors_download_retry_budget(retry_delays, attempts
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('voice', [VOICE, 'Santa_Claus '])
-async def test_exact_wire_request_checkpoint_and_credential_free_download(mp3, voice):
+async def test_exact_wire_request_checkpoint_and_credential_free_download(mp3):
+    for voice in [VOICE, 'Santa_Claus ']:
+        await check_exact_wire_request_checkpoint_and_credential_free_download(mp3, voice)
+
+
+async def check_exact_wire_request_checkpoint_and_credential_free_download(mp3, voice):
     calls, checkpoints = [], []
     async def ready(suffix, url):
         checkpoints.append((suffix, url))
@@ -250,12 +280,16 @@ async def test_exact_wire_request_checkpoint_and_credential_free_download(mp3, v
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('body', [{}, {'base_resp': {'status_code': False}, 'data': SUCCESS['data']},
-    {'base_resp': {'status_code': 0}, 'data': None},
-    {'base_resp': {'status_code': 0}, 'data': {'audio': RESULT, 'status': 1}},
-    {'base_resp': {'status_code': 0}, 'data': {'audio': 'file:///tmp/voice.mp3', 'status': 2}},
-    {'base_resp': {'status_code': 0}, 'data': {'audio': '494433', 'status': 2}}])
-async def test_malformed_or_incomplete_submission_is_unknown_and_never_reposted(body):
+async def test_malformed_or_incomplete_submission_is_unknown_and_never_reposted():
+    for body in [{}, {'base_resp': {'status_code': False}, 'data': SUCCESS['data']},
+        {'base_resp': {'status_code': 0}, 'data': None},
+        {'base_resp': {'status_code': 0}, 'data': {'audio': RESULT, 'status': 1}},
+        {'base_resp': {'status_code': 0}, 'data': {'audio': 'file:///tmp/voice.mp3', 'status': 2}},
+        {'base_resp': {'status_code': 0}, 'data': {'audio': '494433', 'status': 2}}]:
+        await check_malformed_or_incomplete_submission_is_unknown_and_never_reposted(body)
+
+
+async def check_malformed_or_incomplete_submission_is_unknown_and_never_reposted(body):
     calls = []
     def handle(request):
         calls.append(request)
@@ -267,9 +301,13 @@ async def test_malformed_or_incomplete_submission_is_unknown_and_never_reposted(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('code', 'category'), [(1004, 'authentication'), (1008, 'quota'),
-    (1002, 'rate_limit'), (2013, 'input'), (2054, 'input'), (1026, 'input'), (1001, 'temporary')])
-async def test_http_200_provider_errors_are_safe_and_not_retried(code, category):
+async def test_http_200_provider_errors_are_safe_and_not_retried():
+    for code, category in [(1004, 'authentication'), (1008, 'quota'),
+        (1002, 'rate_limit'), (2013, 'input'), (2054, 'input'), (1026, 'input'), (1001, 'temporary')]:
+        await check_http_200_provider_errors_are_safe_and_not_retried(code, category)
+
+
+async def check_http_200_provider_errors_are_safe_and_not_retried(code, category):
     calls = []
     def handle(request):
         calls.append(request)
@@ -295,28 +333,42 @@ async def test_submission_timeout_never_reposts():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('text', 'voice'), [('', VOICE), (' \n', VOICE), ('Read this', None),
-    ('Read this', 'bad\nvoice'), ('Read this', ' '), ('x' * 3001, VOICE)],
-    ids=['empty', 'blank', 'missing-voice', 'control-character', 'blank-voice', 'text-limit'])
-async def test_direct_adapter_rejects_invalid_inputs_without_http(text, voice):
+async def test_direct_adapter_rejects_invalid_inputs_without_http():
+    for text, voice in [('', VOICE), (' \n', VOICE), ('Read this', None),
+        ('Read this', 'bad\nvoice'), ('Read this', ' '), ('x' * 3001, VOICE)]:
+        await check_direct_adapter_rejects_invalid_inputs_without_http(text, voice)
+
+
+async def check_direct_adapter_rejects_invalid_inputs_without_http(text, voice):
     adapter = MinimaxSpeech(httpx.MockTransport(lambda _: pytest.fail('invalid input reached HTTP')))
     with pytest.raises(ProjectError):
         await adapter.speech(CONFIG, SpeechRequest(text, voice))
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('url', ['http://127.0.0.1/voice.mp3', 'http://169.254.169.254/latest/meta-data/',
-                                 'http://[::1]/voice.mp3'])
-async def test_result_download_rejects_private_addresses(url):
+async def test_result_download_rejects_private_addresses():
+    for url in ['http://127.0.0.1/voice.mp3', 'http://169.254.169.254/latest/meta-data/',
+                                     'http://[::1]/voice.mp3']:
+        await check_result_download_rejects_private_addresses(url)
+
+
+async def check_result_download_rejects_private_addresses(url):
     adapter = MinimaxSpeech(httpx.MockTransport(lambda _: pytest.fail('private destination reached HTTP')))
     with pytest.raises(GenerationError):
         await adapter.download(CONFIG, url)
 
 
-@pytest.mark.parametrize('source', ['ui', 'agent'])
-@pytest.mark.parametrize(('prompt', 'voice', 'code'), [('Read this', None, 'minimax_speech_voice'),
-    ('🎙' * 3001, VOICE, 'minimax_speech_text')], ids=['missing-voice', 'text-limit'])
-def test_preflight_rejects_input_before_http_or_job(context, source, prompt, voice, code):
+def test_preflight_rejects_input_before_http_or_job(tmp_path_factory):
+    for prompt, voice, code in [('Read this', None, 'minimax_speech_voice'),
+        ('🎙' * 3001, VOICE, 'minimax_speech_text')]:
+        for source in ['ui', 'agent']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            context = make_context_case(project, tmp_path)
+            check_preflight_rejects_input_before_http_or_job(context, source, prompt, voice, code)
+
+
+def check_preflight_rejects_input_before_http_or_job(context, source, prompt, voice, code):
     project, _, saved = context
     runner = runner_for(context, lambda _: pytest.fail('invalid input reached HTTP'))
     request = command(project, saved, prompt=prompt, parameters=selection(saved, voice) if voice else {})
@@ -327,8 +379,15 @@ def test_preflight_rejects_input_before_http_or_job(context, source, prompt, voi
     assert runner.prepare(request, session=project[2], source=source) == receipt
 
 
-@pytest.mark.parametrize('transmission', ['content', 'context_only'])
-def test_reference_boundaries_reject_even_context_only_inputs(context, transmission):
+def test_reference_boundaries_reject_even_context_only_inputs(tmp_path_factory):
+    for transmission in ['content', 'context_only']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        context = make_context_case(project, tmp_path)
+        check_reference_boundaries_reject_even_context_only_inputs(context, transmission)
+
+
+def check_reference_boundaries_reject_even_context_only_inputs(context, transmission):
     project, _, saved = context
     store, pid, session = project
     asset = CreationToolAssets(store).import_file(str(pid), str(uuid4()), 'note.md', b'Reference words', session)
@@ -346,36 +405,46 @@ def test_reference_boundaries_reject_even_context_only_inputs(context, transmiss
     assert failure.value.code == 'minimax_speech_reference' and not store.snapshot(pid).jobs
 
 
-@pytest.mark.parametrize(('prompt', 'voice', 'code', 'english', 'chinese'), [
-    ('Read this', None, 'minimax_speech_voice',
-     'Choose a voice available to your MiniMax account from the voice library.',
-     '请从音色库选择 MiniMax 账户可用的音色。'),
-    ('🎙' * 3001, VOICE, 'minimax_speech_text',
-     'Enter the text to read aloud, up to 3,000 characters.',
-     '请填写需要朗读的文本，且不超过 3,000 个字符。'),
-], ids=['missing-voice', 'text-limit'])
-def test_http_receipt_replay_switches_language_without_changing_storage(context, prompt, voice, code, english, chinese):
-    project, _, saved = context
-    store, pid, session = project
-    request = command(project, saved, prompt=prompt, parameters=selection(saved, voice) if voice else {})
-    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session}
-    path = f'/api/creation/projects/{pid}'
-    with TestClient(create_app(store.local), headers=headers) as client:
-        response = client.post(path + '/commands', json=request.model_dump(mode='json'), headers={'Accept-Language': 'en-US'})
-        assert response.status_code == 200
-        receipt = response.json()
-        assert receipt['issues'][0]['code'] == code
-        assert receipt['issues'][0]['message'] == english
-        assert client.get(path + f'/receipts/{request.commandId}', headers={'Accept-Language': 'en-US'}).json() == receipt
-        localized = client.get(path + f'/receipts/{request.commandId}', headers={'Accept-Language': 'zh-CN'}).json()
-        assert localized['issues'][0]['message'] == chinese
-        assert localized == store.receipt(pid, request.commandId).model_dump(mode='json')
-        assert not store.snapshot(pid).jobs
+def test_http_receipt_replay_switches_language_without_changing_storage(tmp_path_factory):
+    for prompt, voice, code, english, chinese in [
+        ('Read this', None, 'minimax_speech_voice',
+         'Choose a voice available to your MiniMax account from the voice library.',
+         '请从音色库选择 MiniMax 账户可用的音色。'),
+        ('🎙' * 3001, VOICE, 'minimax_speech_text',
+         'Enter the text to read aloud, up to 3,000 characters.',
+         '请填写需要朗读的文本，且不超过 3,000 个字符。'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        context = make_context_case(project, tmp_path)
+        project, _, saved = context
+        store, pid, session = project
+        request = command(project, saved, prompt=prompt, parameters=selection(saved, voice) if voice else {})
+        headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session}
+        path = f'/api/creation/projects/{pid}'
+        with TestClient(create_app(store.local), headers=headers) as client:
+            response = client.post(path + '/commands', json=request.model_dump(mode='json'), headers={'Accept-Language': 'en-US'})
+            assert response.status_code == 200
+            receipt = response.json()
+            assert receipt['issues'][0]['code'] == code
+            assert receipt['issues'][0]['message'] == english
+            assert client.get(path + f'/receipts/{request.commandId}', headers={'Accept-Language': 'en-US'}).json() == receipt
+            localized = client.get(path + f'/receipts/{request.commandId}', headers={'Accept-Language': 'zh-CN'}).json()
+            assert localized['issues'][0]['message'] == chinese
+            assert localized == store.receipt(pid, request.commandId).model_dump(mode='json')
+            assert not store.snapshot(pid).jobs
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('source', ['ui', 'agent'])
-async def test_real_mp3_snapshot_adoption_replay_and_reopen(context, mp3, source):
+async def test_real_mp3_snapshot_adoption_replay_and_reopen(mp3, tmp_path_factory):
+    for source in ['ui', 'agent']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        context = make_context_case(project, tmp_path)
+        await check_real_mp3_snapshot_adoption_replay_and_reopen(context, mp3, source)
+
+
+async def check_real_mp3_snapshot_adoption_replay_and_reopen(context, mp3, source):
     project, _, saved = context
     store, pid, session = project
     calls = []
@@ -535,7 +604,15 @@ def png(color):
     return buffer.getvalue()
 
 
-def test_self_hosted_h3_aspect_ratios_are_frozen_and_sent(project, monkeypatch):
+def test_self_hosted_h3_aspect_ratios_are_frozen_and_sent(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_self_hosted_h3_aspect_ratios_are_frozen_and_sent(project, monkeypatch)
+    check_self_hosted_h3_mentions_use_uploaded_image_order()
+
+
+def check_self_hosted_h3_aspect_ratios_are_frozen_and_sent(project, monkeypatch):
     projects, pid, session = project
     configs = ModelConfigs(projects.local.repository)
     url = 'http://gpu-box:18152/v1'
@@ -602,7 +679,7 @@ def test_self_hosted_h3_aspect_ratios_are_frozen_and_sent(project, monkeypatch):
     assert hosted['inputRules']['profile'] == 'compatible'
 
 
-def test_self_hosted_h3_mentions_use_uploaded_image_order():
+def check_self_hosted_h3_mentions_use_uploaded_image_order():
     first, second, instructions = map(str, (uuid4(), uuid4(), uuid4()))
     config = {'kind': 'image', 'url': 'http://gpu-box:18152/v1', 'modelId': MODELS[0],
               'protocol': 'openai', 'connectionType': 'self_hosted'}
@@ -630,8 +707,13 @@ def test_self_hosted_h3_mentions_use_uploaded_image_order():
     assert [base64.b64decode(uri.split(',', 1)[1]) for uri in prepared['images']] == [overrides[second][0], overrides[first][0]]
 
 
-@pytest.mark.parametrize('model', MODELS)
-def test_image_generation_and_ordered_edits(tmp_path, model):
+def test_image_generation_and_ordered_edits(tmp_path_factory):
+    for model in MODELS:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_image_generation_and_ordered_edits(tmp_path, model)
+
+
+def check_image_generation_and_ordered_edits(tmp_path, model):
     configs = ModelConfigs(tmp_path)
     saved = configs.save('image', URL, model, 'test-key', protocol='openai')
     assert saved['inputRules']['maxImages'] == 16
@@ -690,8 +772,13 @@ def test_image_generation_and_ordered_edits(tmp_path, model):
     assert checked == actual
 
 
-@pytest.mark.parametrize('field', ['mask', 'reference'])
-def test_unsupported_auxiliary_image_is_not_silently_dropped(tmp_path, field):
+def test_unsupported_auxiliary_image_is_not_silently_dropped(tmp_path_factory):
+    for field in ['mask', 'reference']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_unsupported_auxiliary_image_is_not_silently_dropped(tmp_path, field)
+
+
+def check_unsupported_auxiliary_image_is_not_silently_dropped(tmp_path, field):
     configs = ModelConfigs(tmp_path)
     saved = configs.save('image', URL, MODELS[0], 'test-key', protocol='openai')
     config = configs.resolve(saved['id'], 'image')
@@ -726,9 +813,15 @@ def test_submission_timeout_does_not_retry(tmp_path):
     assert calls == ['POST']
 
 
-@pytest.mark.parametrize('model', MODELS)
-@pytest.mark.parametrize('source', ['ui', 'agent'])
-def test_mixed_heif_edits_share_original_assets_and_frozen_order(project, model, source):
+def test_mixed_heif_edits_share_original_assets_and_frozen_order(tmp_path_factory):
+    for source in ['ui', 'agent']:
+        for model in MODELS:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_mixed_heif_edits_share_original_assets_and_frozen_order(project, model, source)
+
+
+def check_mixed_heif_edits_share_original_assets_and_frozen_order(project, model, source):
     projects, pid, session = project
     configs = ModelConfigs(projects.local.repository)
     saved = configs.save('image', URL, model, 'fixture-key', protocol='openai')
@@ -795,8 +888,13 @@ def test_mixed_heif_edits_share_original_assets_and_frozen_order(project, model,
     assert calls[0]['images'] == calls[1]['images'] == expected
 
 
-@pytest.mark.parametrize('invalid', ['corrupt', 'small', 'edge', 'ratio', 'count', 'bytes'])
-def test_heif_reference_limits_reject_before_provider_request(tmp_path, invalid):
+def test_heif_reference_limits_reject_before_provider_request(tmp_path_factory):
+    for invalid in ['corrupt', 'small', 'edge', 'ratio', 'count', 'bytes']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_heif_reference_limits_reject_before_provider_request(tmp_path, invalid)
+
+
+def check_heif_reference_limits_reject_before_provider_request(tmp_path, invalid):
     configs = ModelConfigs(tmp_path)
     saved = configs.save('image', URL, MODELS[0], 'fixture-key', protocol='openai')
     config = configs.resolve(saved['id'], 'image')

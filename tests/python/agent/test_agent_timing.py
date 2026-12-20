@@ -13,6 +13,12 @@ from opendirector.agent.cli_transport import start_server
 
 
 def test_a_running_then_finished_call_becomes_one_ledger_entry():
+    check_a_running_then_finished_call_becomes_one_ledger_entry()
+    check_a_runtime_without_transport_timing_still_records_call_time()
+    check_summary_separates_call_time_from_start_up_and_work()
+
+
+def check_a_running_then_finished_call_becomes_one_ledger_entry():
     ledger = {}
     timing.note(ledger, {'type': 'tool', 'id': 'cli:1', 'name': 'generation.submit', 'status': 'running',
                          'timing': {'spawn': 1.2}})
@@ -25,7 +31,7 @@ def test_a_running_then_finished_call_becomes_one_ledger_entry():
     assert entry['endedAt'] >= entry['startedAt']
 
 
-def test_a_runtime_without_transport_timing_still_records_call_time():
+def check_a_runtime_without_transport_timing_still_records_call_time():
     ledger = {}
     timing.note(ledger, {'type': 'tool', 'id': 'deepseek:a', 'name': 'bash', 'status': 'running'})
     timing.note(ledger, {'type': 'tool', 'id': 'deepseek:a', 'name': 'bash', 'status': 'complete'})
@@ -41,7 +47,7 @@ def test_events_without_identity_are_ignored():
     assert ledger == {}
 
 
-def test_summary_separates_call_time_from_start_up_and_work():
+def check_summary_separates_call_time_from_start_up_and_work():
     ledger = {}
     for index, spawn in enumerate([1.0, 1.2, 1.4]):
         timing.note(ledger, {'type': 'tool', 'id': f'cli:{index}', 'name': 'read_project',
@@ -73,7 +79,14 @@ def test_context_budget_is_written_without_tool_calls(tmp_path):
     assert stored['calls'] == []
 
 
-def test_the_ledger_lands_beside_the_other_runtime_state(tmp_path):
+def test_the_ledger_lands_beside_the_other_runtime_state(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_the_ledger_lands_beside_the_other_runtime_state(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_an_unwritable_ledger_never_raises(tmp_path)
+
+
+def check_the_ledger_lands_beside_the_other_runtime_state(tmp_path):
     ledger = {}
     timing.note(ledger, {'type': 'tool', 'id': 'cli:1', 'name': 'bash', 'status': 'complete'})
     turn = uuid4()
@@ -84,7 +97,7 @@ def test_the_ledger_lands_beside_the_other_runtime_state(tmp_path):
     assert [call['id'] for call in stored['calls']] == ['cli:1']
 
 
-def test_an_unwritable_ledger_never_raises(tmp_path):
+def check_an_unwritable_ledger_never_raises(tmp_path):
     (tmp_path / 'agent-runs').write_text('not a directory')
     ledger = {}
     timing.note(ledger, {'type': 'tool', 'id': 'cli:1', 'name': 'bash', 'status': 'complete'})

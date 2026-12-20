@@ -51,103 +51,107 @@ import {
       modelSelections: {agent: null, image: "image-model", video: null, audio: null}};
   }
 
-  test("refresh restores the selected harness and each harness's model before server autosave", () => {
-    const saved = draft();
-    const local = storage();
-    rememberAgentSelection("project", {...saved, runtime: "codex", runtimeModel: "gpt-model",
-      harnessModels: {codex: "gpt-model", claude: "sonnet"}}, local);
-    const restored = restoreAgentSelection("project", saved, local);
-    assert.equal(restored.runtime, "codex");
-    assert.equal(restored.runtimeModel, "gpt-model");
-    assert.deepEqual(restored.harnessModels, {codex: "gpt-model", claude: "sonnet"});
-    assert.equal(restored.draft, saved.draft);
-    assert.equal(restored.modelSelections.image, "image-model");
+  test("Agent Preferences — draft", () => {
+    // refresh restores the selected harness and each harness's model before server autosave
+    {
+      const saved = draft();
+      const local = storage();
+      rememberAgentSelection("project", {...saved, runtime: "codex", runtimeModel: "gpt-model",
+        harnessModels: {codex: "gpt-model", claude: "sonnet"}}, local);
+      const restored = restoreAgentSelection("project", saved, local);
+      assert.equal(restored.runtime, "codex");
+      assert.equal(restored.runtimeModel, "gpt-model");
+      assert.deepEqual(restored.harnessModels, {codex: "gpt-model", claude: "sonnet"});
+      assert.equal(restored.draft, saved.draft);
+      assert.equal(restored.modelSelections.image, "image-model");
+    }
+    // new projects inherit the last choice while configured conversations retain theirs
+    {
+      const local = storage();
+      rememberAgentSelection("old", {...draft(), runtime: "claude", runtimeModel: "sonnet"}, local);
+      assert.equal(restoreAgentSelection("new", draft(), local).runtime, "claude");
+      const configured = {...draft(), runtime: "codex" as const, runtimeModel: "gpt-model"};
+      assert.deepEqual(restoreAgentSelection("configured", configured, local), configured);
+    }
+    // conversation-specific choices and default service model are preserved
+    {
+      const local = storage();
+      rememberAgentSelection("project", {...draft("one"), runtime: "default",
+        modelSelections: {...draft().modelSelections, agent: "minimax"}}, local);
+      rememberAgentSelection("project", {...draft("two"), runtime: "codex", runtimeModel: "gpt-model"}, local);
+      const restored = restoreAgentSelection("project", draft("one"), local);
+      assert.equal(restored.runtime, "default");
+      assert.equal(restored.modelSelections.agent, "minimax");
+      assert.equal(restoreAgentSelection("project", draft("two"), local).runtimeModel, "gpt-model");
+    }
+    // invalid or unavailable preference storage leaves the server conversation intact
+    {
+      const saved = draft();
+      assert.equal(restoreAgentSelection("project", saved, {getItem: () => "broken", setItem() {}}), saved);
+      const blocked = {getItem(): string | null {throw new Error("blocked");}, setItem() {throw new Error("blocked");}};
+      assert.equal(restoreAgentSelection("project", saved, blocked), saved);
+      assert.doesNotThrow(() => rememberAgentSelection("project", saved, blocked));
+    }
+    // the last explicit media defaults travel by kind while a conversation keeps its own choice
+    {
+      const local = storage();
+      const videos = [{ id: "video-a" }, { id: "video-b" }];
+      rememberMediaSelection("first", "thread-a", "video", "video-a", local);
+      rememberMediaSelection("first", "thread-a", "image", "picture-a", local);
+      rememberMediaSelection("second", "thread-b", "video", "video-b", local);
+      rememberAgentSelection("second", draft(), local);
+
+      assert.equal(preferredMediaModel("first", "thread-a", "video", videos, local), "video-a");
+      assert.equal(preferredMediaModel("first", "thread-c", "video", videos, local), "video-b");
+      assert.equal(preferredMediaModel("new", undefined, "video", videos, local), "video-b");
+      assert.equal(preferredMediaModel("new", undefined, "image", [{ id: "picture-a" }], local), "picture-a");
+      assert.equal(preferredMediaModel("new", undefined, "audio", [{ id: "sound-a" }], local), undefined);
+    }
   });
 
-  test("new projects inherit the last choice while configured conversations retain theirs", () => {
-    const local = storage();
-    rememberAgentSelection("old", {...draft(), runtime: "claude", runtimeModel: "sonnet"}, local);
-    assert.equal(restoreAgentSelection("new", draft(), local).runtime, "claude");
-    const configured = {...draft(), runtime: "codex" as const, runtimeModel: "gpt-model"};
-    assert.deepEqual(restoreAgentSelection("configured", configured, local), configured);
-  });
-
-  test("conversation-specific choices and default service model are preserved", () => {
-    const local = storage();
-    rememberAgentSelection("project", {...draft("one"), runtime: "default",
-      modelSelections: {...draft().modelSelections, agent: "minimax"}}, local);
-    rememberAgentSelection("project", {...draft("two"), runtime: "codex", runtimeModel: "gpt-model"}, local);
-    const restored = restoreAgentSelection("project", draft("one"), local);
-    assert.equal(restored.runtime, "default");
-    assert.equal(restored.modelSelections.agent, "minimax");
-    assert.equal(restoreAgentSelection("project", draft("two"), local).runtimeModel, "gpt-model");
-  });
-
-  test("invalid or unavailable preference storage leaves the server conversation intact", () => {
-    const saved = draft();
-    assert.equal(restoreAgentSelection("project", saved, {getItem: () => "broken", setItem() {}}), saved);
-    const blocked = {getItem(): string | null {throw new Error("blocked");}, setItem() {throw new Error("blocked");}};
-    assert.equal(restoreAgentSelection("project", saved, blocked), saved);
-    assert.doesNotThrow(() => rememberAgentSelection("project", saved, blocked));
-  });
-
-  test("the last explicit media defaults travel by kind while a conversation keeps its own choice", () => {
-    const local = storage();
-    const videos = [{ id: "video-a" }, { id: "video-b" }];
-    rememberMediaSelection("first", "thread-a", "video", "video-a", local);
-    rememberMediaSelection("first", "thread-a", "image", "picture-a", local);
-    rememberMediaSelection("second", "thread-b", "video", "video-b", local);
-    rememberAgentSelection("second", draft(), local);
-
-    assert.equal(preferredMediaModel("first", "thread-a", "video", videos, local), "video-a");
-    assert.equal(preferredMediaModel("first", "thread-c", "video", videos, local), "video-b");
-    assert.equal(preferredMediaModel("new", undefined, "video", videos, local), "video-b");
-    assert.equal(preferredMediaModel("new", undefined, "image", [{ id: "picture-a" }], local), "picture-a");
-    assert.equal(preferredMediaModel("new", undefined, "audio", [{ id: "sound-a" }], local), undefined);
-  });
-
-  test("missing media configurations reveal the next valid preference without forgetting a choice", () => {
-    const local = storage();
-    rememberMediaSelection("project", "thread", "video", "original", local);
-    rememberMediaSelection("other", "other-thread", "video", "replacement", local);
-    assert.equal(preferredMediaModel("project", "thread", "video", [{ id: "replacement" }], local), "replacement");
-    assert.equal(preferredMediaModel("project", "thread", "video", [{ id: "fallback" }], local), undefined);
-    assert.equal(preferredMediaModel("project", "thread", "video", [{ id: "original" }], local), "original");
-  });
-
-  test("JiuwenSwarm model selection survives refresh without changing other harness choices", () => {
-    const local = storage();
-    const value: Conversation = {...draft(), runtime: "jiuwenswarm", runtimeModel: "local-model#0",
-      harnessModels: {jiuwenswarm: "local-model#0", codex: "gpt-model"}};
-    rememberAgentSelection("project", value, local);
-    const restored = restoreAgentSelection("project", draft(), local);
-    assert.equal(restored.runtime, "jiuwenswarm");
-    assert.equal(restored.runtimeModel, "local-model#0");
-    assert.deepEqual(restored.harnessModels, value.harnessModels);
-  });
-
-
-  test("DeepSeek Harness selection and native model survive refresh", () => {
-    const local = storage();
-    const value: Conversation = {...draft(), runtime: "deepseek", runtimeModel: "route/model",
-      harnessModels: {deepseek: "route/model", codex: "gpt-model"}};
-    rememberAgentSelection("project", value, local);
-    assert.deepEqual(restoreAgentSelection("project", draft(), local).harnessModels, value.harnessModels);
-    assert.equal(restoreAgentSelection("project", draft(), local).runtime, "deepseek");
-  });
-
-
-  test("bundled model effort stays per model across refresh and preserves external harness settings", () => {
-    const local = storage();
-    const value: Conversation = { ...draft(), runtime: "default", thinking: "high",
-      builtinModelThinking: { first: "low", second: "high" } };
-    rememberAgentSelection("project", value, local);
-    const restored = restoreAgentSelection("project", draft(), local);
-    assert.equal(builtinThinking(restored, "first"), "low");
-    assert.equal(builtinThinking(restored, "second"), "high");
-    assert.equal(builtinThinking(restored, "new"), "auto");
-    for (const runtime of ["opencode", "deepseek", "claude", "codex", "jiuwenswarm"] as const)
-      assert.equal(builtinThinking({ ...restored, runtime, thinking: "medium" }, "second"), "medium");
+  test("Agent Preferences — storage", () => {
+    // missing media configurations reveal the next valid preference without forgetting a choice
+    {
+      const local = storage();
+      rememberMediaSelection("project", "thread", "video", "original", local);
+      rememberMediaSelection("other", "other-thread", "video", "replacement", local);
+      assert.equal(preferredMediaModel("project", "thread", "video", [{ id: "replacement" }], local), "replacement");
+      assert.equal(preferredMediaModel("project", "thread", "video", [{ id: "fallback" }], local), undefined);
+      assert.equal(preferredMediaModel("project", "thread", "video", [{ id: "original" }], local), "original");
+    }
+    // JiuwenSwarm model selection survives refresh without changing other harness choices
+    {
+      const local = storage();
+      const value: Conversation = {...draft(), runtime: "jiuwenswarm", runtimeModel: "local-model#0",
+        harnessModels: {jiuwenswarm: "local-model#0", codex: "gpt-model"}};
+      rememberAgentSelection("project", value, local);
+      const restored = restoreAgentSelection("project", draft(), local);
+      assert.equal(restored.runtime, "jiuwenswarm");
+      assert.equal(restored.runtimeModel, "local-model#0");
+      assert.deepEqual(restored.harnessModels, value.harnessModels);
+    }
+    // DeepSeek Harness selection and native model survive refresh
+    {
+      const local = storage();
+      const value: Conversation = {...draft(), runtime: "deepseek", runtimeModel: "route/model",
+        harnessModels: {deepseek: "route/model", codex: "gpt-model"}};
+      rememberAgentSelection("project", value, local);
+      assert.deepEqual(restoreAgentSelection("project", draft(), local).harnessModels, value.harnessModels);
+      assert.equal(restoreAgentSelection("project", draft(), local).runtime, "deepseek");
+    }
+    // bundled model effort stays per model across refresh and preserves external harness settings
+    {
+      const local = storage();
+      const value: Conversation = { ...draft(), runtime: "default", thinking: "high",
+        builtinModelThinking: { first: "low", second: "high" } };
+      rememberAgentSelection("project", value, local);
+      const restored = restoreAgentSelection("project", draft(), local);
+      assert.equal(builtinThinking(restored, "first"), "low");
+      assert.equal(builtinThinking(restored, "second"), "high");
+      assert.equal(builtinThinking(restored, "new"), "auto");
+      for (const runtime of ["opencode", "deepseek", "claude", "codex", "jiuwenswarm"] as const)
+        assert.equal(builtinThinking({ ...restored, runtime, thinking: "medium" }, "second"), "medium");
+    }
   });
 }
 
@@ -162,74 +166,77 @@ import {
     };
   }
 
-  test("an unset or unreadable preference expands the panel", () => {
-    for (const value of [null, "", "{", '{"open":"false"}', '{"width":200}']) {
-      const preference = readAssistantLayoutPreference({ getItem: () => value });
-      assert.equal(preference.open, true, String(value));
-      assert.equal(preference.width, null, String(value));
+  test("Assistant Layout Preference — readAssistantLayoutPreference", () => {
+    // an unset or unreadable preference expands the panel
+    {
+      for (const value of [null, "", "{", '{"open":"false"}', '{"width":200}']) {
+        const preference = readAssistantLayoutPreference({ getItem: () => value });
+        assert.equal(preference.open, true, String(value));
+        assert.equal(preference.width, null, String(value));
+      }
     }
-  });
-
-  test("a collapsed panel and its dock layout are restored", () => {
-    const preference = readAssistantLayoutPreference({
-      getItem: () => JSON.stringify({ width: 412, side: "left", open: false }),
-    });
-    assert.deepEqual(preference, { width: 412, side: "left", open: false });
-  });
-
-  test("legacy layout preferences without an open state stay expanded", () => {
-    const preference = readAssistantLayoutPreference({
-      getItem: () => JSON.stringify({ width: 412, side: "left" }),
-    });
-    assert.deepEqual(preference, { width: 412, side: "left", open: true });
-  });
-
-  test("saving records one browser preference and leaves other keys alone", () => {
-    const values = new Map([["opendirector.locale.v1", "zh-CN"]]);
-    assert.equal(
-      saveAssistantLayoutPreference(
-        { width: 412, side: "left", open: false },
-        storage(values),
-      ),
-      true,
-    );
-    assert.deepEqual(
-      [...values],
-      [
-        ["opendirector.locale.v1", "zh-CN"],
+    // a collapsed panel and its dock layout are restored
+    {
+      const preference = readAssistantLayoutPreference({
+        getItem: () => JSON.stringify({ width: 412, side: "left", open: false }),
+      });
+      assert.deepEqual(preference, { width: 412, side: "left", open: false });
+    }
+    // legacy layout preferences without an open state stay expanded
+    {
+      const preference = readAssistantLayoutPreference({
+        getItem: () => JSON.stringify({ width: 412, side: "left" }),
+      });
+      assert.deepEqual(preference, { width: 412, side: "left", open: true });
+    }
+    // saving records one browser preference and leaves other keys alone
+    {
+      const values = new Map([["opendirector.locale.v1", "zh-CN"]]);
+      assert.equal(
+        saveAssistantLayoutPreference(
+          { width: 412, side: "left", open: false },
+          storage(values),
+        ),
+        true,
+      );
+      assert.deepEqual(
+        [...values],
         [
-          ASSISTANT_LAYOUT_KEY,
-          JSON.stringify({ width: 412, side: "left", open: false }),
+          ["opendirector.locale.v1", "zh-CN"],
+          [
+            ASSISTANT_LAYOUT_KEY,
+            JSON.stringify({ width: 412, side: "left", open: false }),
+          ],
         ],
-      ],
-    );
-    assert.deepEqual(readAssistantLayoutPreference(storage(values)), {
-      width: 412,
-      side: "left",
-      open: false,
-    });
-  });
-
-  test("a denied read or failed write does not replace the active layout", () => {
-    assert.deepEqual(
-      readAssistantLayoutPreference({
-        getItem: () => {
-          throw new Error("denied");
-        },
-      }),
-      { width: null, side: "right", open: true },
-    );
-    assert.equal(
-      saveAssistantLayoutPreference(
-        { width: null, side: "right", open: false },
-        {
-          setItem: () => {
-            throw new Error("quota exceeded");
+      );
+      assert.deepEqual(readAssistantLayoutPreference(storage(values)), {
+        width: 412,
+        side: "left",
+        open: false,
+      });
+    }
+    // a denied read or failed write does not replace the active layout
+    {
+      assert.deepEqual(
+        readAssistantLayoutPreference({
+          getItem: () => {
+            throw new Error("denied");
           },
-        },
-      ),
-      false,
-    );
+        }),
+        { width: null, side: "right", open: true },
+      );
+      assert.equal(
+        saveAssistantLayoutPreference(
+          { width: null, side: "right", open: false },
+          {
+            setItem: () => {
+              throw new Error("quota exceeded");
+            },
+          },
+        ),
+        false,
+      );
+    }
   });
 }
 
@@ -478,26 +485,30 @@ import {
 // Double Shift
 {
   const key = (name = "Shift", extra = {}) => ({ key: name, ctrlKey: false, altKey: false, metaKey: false, repeat: false, isComposing: false, ...extra });
-  test("double Shift toggles once after two short released taps", () => {
-    let now = 0;
-    const detector = doubleShiftDetector(() => now);
-    detector.keydown(key()); now = 50; assert.equal(detector.keyup(key()), false);
-    now = 140; detector.keydown(key()); now = 190; assert.equal(detector.keyup(key()), true);
-    assert.equal(detector.keyup(key()), false);
-  });
-  test("chords, long presses, composition and interruption do not trigger chat", () => {
-    for (const interrupt of ["letter", "repeat", "compose", "pointer", "modifier", "long"]) {
+  test("Double Shift — doubleShiftDetector / key", () => {
+    // double Shift toggles once after two short released taps
+    {
       let now = 0;
       const detector = doubleShiftDetector(() => now);
-      detector.keydown(key()); now = 30; detector.keyup(key());
-      now = 70; detector.keydown(key());
-      if (interrupt === "letter") detector.keydown(key("A"));
-      if (interrupt === "repeat") detector.keydown(key("Shift", { repeat: true }));
-      if (interrupt === "compose") detector.keydown(key("Shift", { isComposing: true }));
-      if (interrupt === "pointer") detector.reset();
-      if (interrupt === "modifier") detector.keydown(key("Control", { ctrlKey: true }));
-      now = interrupt === "long" ? 400 : 100;
-      assert.equal(detector.keyup(key()), false, interrupt);
+      detector.keydown(key()); now = 50; assert.equal(detector.keyup(key()), false);
+      now = 140; detector.keydown(key()); now = 190; assert.equal(detector.keyup(key()), true);
+      assert.equal(detector.keyup(key()), false);
+    }
+    // chords, long presses, composition and interruption do not trigger chat
+    {
+      for (const interrupt of ["letter", "repeat", "compose", "pointer", "modifier", "long"]) {
+        let now = 0;
+        const detector = doubleShiftDetector(() => now);
+        detector.keydown(key()); now = 30; detector.keyup(key());
+        now = 70; detector.keydown(key());
+        if (interrupt === "letter") detector.keydown(key("A"));
+        if (interrupt === "repeat") detector.keydown(key("Shift", { repeat: true }));
+        if (interrupt === "compose") detector.keydown(key("Shift", { isComposing: true }));
+        if (interrupt === "pointer") detector.reset();
+        if (interrupt === "modifier") detector.keydown(key("Control", { ctrlKey: true }));
+        now = interrupt === "long" ? 400 : 100;
+        assert.equal(detector.keyup(key()), false, interrupt);
+      }
     }
   });
 }

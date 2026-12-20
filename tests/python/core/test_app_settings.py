@@ -51,16 +51,17 @@ def test_default_and_saved_settings_survive_application_restart(tmp_path):
     assert not store.root.exists()
 
 
-@pytest.mark.parametrize('invalid', [None, {}, {'removeWatermark': None}, {'removeWatermark': 1},
-                                    {'removeWatermark': 'false'}, {'removeWatermark': True, 'unknown': 1}])
-def test_invalid_requests_do_not_change_saved_settings(tmp_path, invalid):
-    settings = AppSettings(tmp_path)
-    settings.update({'removeWatermark': False})
-    before = settings.path.read_bytes()
-    with TestClient(create_app(LocalProjects(tmp_path)), headers={'X-OpenDirector-Request': '1'}) as client:
-        assert client.patch('/api/settings', json=invalid).status_code == 422
-        assert settings.path.read_bytes() == before
-        assert client.get('/api/settings').json() == {'removeWatermark': False, 'generatedVideoMaxMiB': 256}
+def test_invalid_requests_do_not_change_saved_settings(tmp_path_factory):
+    for invalid in [None, {}, {'removeWatermark': None}, {'removeWatermark': 1},
+                                        {'removeWatermark': 'false'}, {'removeWatermark': True, 'unknown': 1}]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        settings = AppSettings(tmp_path)
+        settings.update({'removeWatermark': False})
+        before = settings.path.read_bytes()
+        with TestClient(create_app(LocalProjects(tmp_path)), headers={'X-OpenDirector-Request': '1'}) as client:
+            assert client.patch('/api/settings', json=invalid).status_code == 422
+            assert settings.path.read_bytes() == before
+            assert client.get('/api/settings').json() == {'removeWatermark': False, 'generatedVideoMaxMiB': 256}
 
 
 def test_settings_routes_keep_local_request_protection(tmp_path):
@@ -71,10 +72,15 @@ def test_settings_routes_keep_local_request_protection(tmp_path):
         assert client.get('/api/settings').json() == {'removeWatermark': True, 'generatedVideoMaxMiB': 256}
 
 
-@pytest.mark.parametrize('contents', ['{broken', '[]', '{"version":2,"removeWatermark":true}',
-                                      '{"version":1}', '{"version":1,"removeWatermark":"true"}',
-                                      '{"version":1,"removeWatermark":false,"unknown":1}'])
-def test_corrupt_settings_are_reported_and_preserved(tmp_path, contents):
+def test_corrupt_settings_are_reported_and_preserved(tmp_path_factory):
+    for contents in ['{broken', '[]', '{"version":2,"removeWatermark":true}',
+                                          '{"version":1}', '{"version":1,"removeWatermark":"true"}',
+                                          '{"version":1,"removeWatermark":false,"unknown":1}']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_corrupt_settings_are_reported_and_preserved(tmp_path, contents)
+
+
+def check_corrupt_settings_are_reported_and_preserved(tmp_path, contents):
     settings = AppSettings(tmp_path)
     settings.path.write_text(contents)
     for operation in (settings.get, lambda: settings.update({'removeWatermark': True})):
@@ -99,27 +105,28 @@ def test_failed_atomic_replace_preserves_settings_and_removes_temporary_file(tmp
         assert not list(settings.path.parent.glob('.opendirector-*.tmp'))
 
 
-@pytest.mark.parametrize('kind', ['image', 'video', 'audio', 'text'])
-@pytest.mark.parametrize('remove', [False, True])
-def test_task_snapshots_settings_and_duplicate_submission_keeps_original(tmp_path, kind, remove):
-    project = new_project(tmp_path)
-    store, pid, session = project
-    configs = ModelConfigs(tmp_path)
-    generation = CreationGeneration(store, configs)
-    config = configs.save('agent' if kind == 'text' else kind, 'https://ark.test', 'seed-tts-2.0' if kind == 'audio' else kind, 'private')
-    generation.settings.update({'removeWatermark': remove})
-    request = command(project, config)
-    receipt = generation.prepare(request, session=session)
-    assert receipt.status == 'accepted', receipt
-    task = tasks(generation, pid)[0]
-    if kind in {'image', 'video'}: assert task['parameters']['watermark'] is not remove
-    else: assert 'watermark' not in task['parameters']
-    before = store.snapshot(pid)
-    generation.settings.update({'removeWatermark': not remove})
-    assert generation.prepare(request, session=session) == receipt
-    assert store.snapshot(pid) == before
-    new_task, _, _ = prepared(generation, project, config)
-    if kind in {'image', 'video'}: assert new_task['parameters']['watermark'] is remove
+def test_task_snapshots_settings_and_duplicate_submission_keeps_original(tmp_path_factory):
+    for remove in [False, True]:
+        for kind in ['image', 'video', 'audio', 'text']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = new_project(tmp_path)
+            store, pid, session = project
+            configs = ModelConfigs(tmp_path)
+            generation = CreationGeneration(store, configs)
+            config = configs.save('agent' if kind == 'text' else kind, 'https://ark.test', 'seed-tts-2.0' if kind == 'audio' else kind, 'private')
+            generation.settings.update({'removeWatermark': remove})
+            request = command(project, config)
+            receipt = generation.prepare(request, session=session)
+            assert receipt.status == 'accepted', receipt
+            task = tasks(generation, pid)[0]
+            if kind in {'image', 'video'}: assert task['parameters']['watermark'] is not remove
+            else: assert 'watermark' not in task['parameters']
+            before = store.snapshot(pid)
+            generation.settings.update({'removeWatermark': not remove})
+            assert generation.prepare(request, session=session) == receipt
+            assert store.snapshot(pid) == before
+            new_task, _, _ = prepared(generation, project, config)
+            if kind in {'image', 'video'}: assert new_task['parameters']['watermark'] is remove
 
 
 def test_queued_task_recovery_uses_saved_parameters_after_restart(tmp_path):
@@ -151,12 +158,13 @@ def test_queued_task_recovery_uses_saved_parameters_after_restart(tmp_path):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("invalid", [None, True, 0, 1025, "512"])
-def test_invalid_video_limits_leave_saved_settings_unchanged(tmp_path, invalid):
-    with TestClient(create_app(LocalProjects(tmp_path)), headers={'X-OpenDirector-Request': '1'}) as client:
-        assert client.patch('/api/settings', json={'generatedVideoMaxMiB': 512}).status_code == 200
-        assert client.patch('/api/settings', json={'generatedVideoMaxMiB': invalid}).status_code == 422
-        assert client.get('/api/settings').json()['generatedVideoMaxMiB'] == 512
+def test_invalid_video_limits_leave_saved_settings_unchanged(tmp_path_factory):
+    for invalid in [None, True, 0, 1025, "512"]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with TestClient(create_app(LocalProjects(tmp_path)), headers={'X-OpenDirector-Request': '1'}) as client:
+            assert client.patch('/api/settings', json={'generatedVideoMaxMiB': 512}).status_code == 200
+            assert client.patch('/api/settings', json={'generatedVideoMaxMiB': invalid}).status_code == 422
+            assert client.get('/api/settings').json()['generatedVideoMaxMiB'] == 512
 
 
 def test_video_limit_patch_preserves_watermark_and_overrides_deployment_default(tmp_path, monkeypatch):
@@ -211,8 +219,14 @@ def test_atomic_json_publication_preserves_open_reader_and_publishes_after_close
     assert list(tmp_path.glob('.opendirector-*.tmp')) == []
 
 
-@pytest.mark.parametrize('winerror', [5, 32, 33, 2, 112])
-def test_atomic_json_persistent_and_unrelated_errors_keep_old_bytes(tmp_path, monkeypatch, winerror):
+def test_atomic_json_persistent_and_unrelated_errors_keep_old_bytes(tmp_path_factory):
+    for winerror in [5, 32, 33, 2, 112]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_atomic_json_persistent_and_unrelated_errors_keep_old_bytes(tmp_path, monkeypatch, winerror)
+
+
+def check_atomic_json_persistent_and_unrelated_errors_keep_old_bytes(tmp_path, monkeypatch, winerror):
     path = tmp_path / 'state.json'
     local.write_json(path, {'revision': 1})
     original = path.read_bytes()
@@ -267,7 +281,15 @@ def test_atomic_json_rechecks_link_rejection_before_retry(tmp_path, monkeypatch)
     assert list(tmp_path.glob('.opendirector-*.tmp')) == []
 
 
-def test_project_commit_and_reopen_with_metadata_path_beyond_max_path(tmp_path, monkeypatch):
+def test_project_commit_and_reopen_with_metadata_path_beyond_max_path(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_project_commit_and_reopen_with_metadata_path_beyond_max_path(tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_long_metadata_read_and_replace_use_the_same_checked_path(tmp_path)
+
+
+def check_project_commit_and_reopen_with_metadata_path_beyond_max_path(tmp_path, monkeypatch):
     # The project directory itself fits MAX_PATH; immutable commit paths do not.
     repository = tmp_path / ('p' * max(1, 140 - len(str(tmp_path.resolve()))))
     store = CreationProjects(local.LocalProjects(repository))
@@ -289,7 +311,7 @@ def test_project_commit_and_reopen_with_metadata_path_beyond_max_path(tmp_path, 
     assert list(directory.rglob('.opendirector-*.tmp')) == []
 
 
-def test_long_metadata_read_and_replace_use_the_same_checked_path(tmp_path):
+def check_long_metadata_read_and_replace_use_the_same_checked_path(tmp_path):
     directory = tmp_path / ('d' * 80) / ('n' * 80)
     type(directory)(local._json_path(directory)).mkdir(parents=True)
     path = directory / ('s' * 80 + '.json')

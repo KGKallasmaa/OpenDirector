@@ -49,10 +49,15 @@ def png():
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('profile', ['bf16', 'int8', 'int8-lowvram'])
-@pytest.mark.parametrize('source', ['ui', 'agent'])
-@pytest.mark.parametrize(('accelerated', 'resume'), [(False, False), (True, False), (True, True)])
-def test_comfy_moss_saves_prompt_identity_and_png_to_project(tmp_path, accelerated, resume, source, profile):
+def test_comfy_moss_saves_prompt_identity_and_png_to_project(tmp_path_factory):
+    for accelerated, resume in [(False, False), (True, False), (True, True)]:
+        for source in ['ui', 'agent']:
+            for profile in ['bf16', 'int8', 'int8-lowvram']:
+                tmp_path = tmp_path_factory.mktemp('case')
+                check_comfy_moss_saves_prompt_identity_and_png_to_project(tmp_path, accelerated, resume, source, profile)
+
+
+def check_comfy_moss_saves_prompt_identity_and_png_to_project(tmp_path, accelerated, resume, source, profile):
     project = new_project(tmp_path)
     store, pid, session = project
     configs = ModelConfigs(store.local.repository)
@@ -128,18 +133,24 @@ def test_comfy_moss_saves_prompt_identity_and_png_to_project(tmp_path, accelerat
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('capabilities', [None, ['t2i', 'int4'], ['t2i', 'int8', 'int8-lowvram']])
-def test_moss_rejects_unmanaged_and_invalid_profiles(tmp_path, capabilities):
-    store, _, _ = new_project(tmp_path)
-    configs = ModelConfigs(store.local.repository)
-    with pytest.raises(ProjectError):
-        configs.save('image', URL, MODEL_ID, '', protocol='comfyui', connection_type='self_hosted',
-                     local_capabilities=capabilities)
+def test_moss_rejects_unmanaged_and_invalid_profiles(tmp_path_factory):
+    for capabilities in [None, ['t2i', 'int4'], ['t2i', 'int8', 'int8-lowvram']]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        store, _, _ = new_project(tmp_path)
+        configs = ModelConfigs(store.local.repository)
+        with pytest.raises(ProjectError):
+            configs.save('image', URL, MODEL_ID, '', protocol='comfyui', connection_type='self_hosted',
+                         local_capabilities=capabilities)
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize(('accelerated', 'profile'), [(False, 'int8'), (True, 'int8-lowvram')])
-def test_moss_rejects_image_inputs_and_interrupts_changed_mode(tmp_path, accelerated, profile):
+def test_moss_rejects_image_inputs_and_interrupts_changed_mode(tmp_path_factory):
+    for accelerated, profile in [(False, 'int8'), (True, 'int8-lowvram')]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_moss_rejects_image_inputs_and_interrupts_changed_mode(tmp_path, accelerated, profile)
+
+
+def check_moss_rejects_image_inputs_and_interrupts_changed_mode(tmp_path, accelerated, profile):
     project = new_project(tmp_path)
     store, pid, session = project
     configs = ModelConfigs(store.local.repository)
@@ -174,9 +185,13 @@ def test_moss_weight_sources_pin_revisions_and_use_comfyui_adapter():
     assert moss.url(moss.ARTIFACTS[-1]).endswith('/moss_sft_4step_rank_64_lora_comfyui.safetensors')
 
 
-@pytest.mark.parametrize('accelerated', [False, True])
-@pytest.mark.parametrize('profile', moss.PROFILES)
-def test_moss_api_workflow_routes_selected_sampling_to_image(accelerated, profile):
+def test_moss_api_workflow_routes_selected_sampling_to_image():
+    for profile in moss.PROFILES:
+        for accelerated in [False, True]:
+            check_moss_api_workflow_routes_selected_sampling_to_image(accelerated, profile)
+
+
+def check_moss_api_workflow_routes_selected_sampling_to_image(accelerated, profile):
     nodes = moss.workflow('一只 cat', 1024, 768, 0, accelerated, profile)
     params = moss.sampling(accelerated, profile)
     assert params['memoryProfile'] == profile
@@ -350,12 +365,16 @@ async def test_speech_sends_wav_request_and_accepts_only_a_wave_body():
 
 @pytest.mark.cpu
 @pytest.mark.anyio
-@pytest.mark.parametrize('reply', [
-    httpx.Response(200, content=b'\x00\x00+\x00\xf5\x00', headers={'content-type': 'audio/pcm'}),
-    httpx.Response(200, content=b'', headers={'content-type': 'audio/wav'}),
-    httpx.Response(200, content=b'data: {"choices":[]}\n\n', headers={'content-type': 'text/event-stream'}),
-])
-async def test_non_wave_success_is_a_protocol_failure(reply):
+async def test_non_wave_success_is_a_protocol_failure():
+    for reply in [
+        httpx.Response(200, content=b'\x00\x00+\x00\xf5\x00', headers={'content-type': 'audio/pcm'}),
+        httpx.Response(200, content=b'', headers={'content-type': 'audio/wav'}),
+        httpx.Response(200, content=b'data: {"choices":[]}\n\n', headers={'content-type': 'text/event-stream'}),
+    ]:
+        await check_non_wave_success_is_a_protocol_failure(reply)
+
+
+async def check_non_wave_success_is_a_protocol_failure(reply):
     with pytest.raises(GenerationError) as caught:
         await ZhipuSpeech(httpx.MockTransport(lambda _: reply)).speech(config(), SpeechRequest('你好', 'tongtong'))
     assert caught.value.details.category == 'submission_unknown' or caught.value.details.category == 'protocol'
@@ -372,12 +391,16 @@ async def test_json_error_inside_a_success_status_is_a_provider_failure():
 
 @pytest.mark.cpu
 @pytest.mark.anyio
-@pytest.mark.parametrize('status,body,category', [
-    (429, {'error': {'code': '1113', 'message': '余额不足或无可用资源包,请充值。'}}, 'quota'),
-    (400, {'error': {'code': '1214', 'message': '音色不存在'}}, 'input'),
-    (401, {'error': {'code': '1000', 'message': '身份验证失败。'}}, 'authentication'),
-])
-async def test_provider_errors_are_classified(status, body, category):
+async def test_provider_errors_are_classified():
+    for status, body, category in [
+        (429, {'error': {'code': '1113', 'message': '余额不足或无可用资源包,请充值。'}}, 'quota'),
+        (400, {'error': {'code': '1214', 'message': '音色不存在'}}, 'input'),
+        (401, {'error': {'code': '1000', 'message': '身份验证失败。'}}, 'authentication'),
+    ]:
+        await check_provider_errors_are_classified(status, body, category)
+
+
+async def check_provider_errors_are_classified(status, body, category):
     with pytest.raises(GenerationError) as caught:
         await ZhipuSpeech(httpx.MockTransport(lambda _: httpx.Response(status, json=body))).speech(
             config(), SpeechRequest('你好', 'tongtong'))
@@ -395,11 +418,15 @@ def test_quota_is_not_a_rate_limit_and_missing_voice_is_readable():
 
 @pytest.mark.cpu
 @pytest.mark.anyio
-@pytest.mark.parametrize('text,voice,code', [
-    ('', 'tongtong', 'zhipu_speech_text'), ('字' * 1025, 'tongtong', 'zhipu_speech_text'),
-    ('你好', None, 'zhipu_speech_voice'), ('你好', '音色', 'zhipu_speech_voice'),
-])
-async def test_invalid_input_never_reaches_the_provider(text, voice, code):
+async def test_invalid_input_never_reaches_the_provider():
+    for text, voice, code in [
+        ('', 'tongtong', 'zhipu_speech_text'), ('字' * 1025, 'tongtong', 'zhipu_speech_text'),
+        ('你好', None, 'zhipu_speech_voice'), ('你好', '音色', 'zhipu_speech_voice'),
+    ]:
+        await check_invalid_input_never_reaches_the_provider(text, voice, code)
+
+
+async def check_invalid_input_never_reaches_the_provider(text, voice, code):
     adapter = ZhipuSpeech(httpx.MockTransport(lambda _: pytest.fail('invalid input reached provider')))
     with pytest.raises(ProjectError) as error:
         await adapter.speech(config(), SpeechRequest(text, voice))
@@ -424,8 +451,12 @@ def test_list_offers_documented_presets_and_private_clones_only():
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('body', [{'voice_list': [{'voice': 'x', 'voice_type': 'OFFICIAL'}]}, {'voice_list': None}, {}])
-def test_unexpected_listing_is_rejected(body):
+def test_unexpected_listing_is_rejected():
+    for body in [{'voice_list': [{'voice': 'x', 'voice_type': 'OFFICIAL'}]}, {'voice_list': None}, {}]:
+        check_unexpected_listing_is_rejected(body)
+
+
+def check_unexpected_listing_is_rejected(body):
     value = config()
     with pytest.raises(ProjectError) as error:
         library(value, lambda _: httpx.Response(200, json=body)).list(value['id'])
@@ -458,11 +489,15 @@ def test_create_uploads_clones_cleans_up_and_reads_back():
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('message,code,status', [
-    ('音色名称已存在', 'voice_name_taken', 409),
-    ('API 调用参数有误，请检查文档。no audio segment found', 'voice_provider_error', 400),
-])
-def test_failed_clone_still_deletes_the_uploaded_sample(message, code, status):
+def test_failed_clone_still_deletes_the_uploaded_sample():
+    for message, code, status in [
+        ('音色名称已存在', 'voice_name_taken', 409),
+        ('API 调用参数有误，请检查文档。no audio segment found', 'voice_provider_error', 400),
+    ]:
+        check_failed_clone_still_deletes_the_uploaded_sample(message, code, status)
+
+
+def check_failed_clone_still_deletes_the_uploaded_sample(message, code, status):
     value = config()
     deleted = []
     def handle(request):
@@ -506,11 +541,15 @@ def test_cleanup_failure_is_logged_and_never_hides_the_created_voice(caplog):
 # Name the cases explicitly: a generated id would carry the whole sample into
 # PYTEST_CURRENT_TEST, and an id past MAX_ARG_STRLEN breaks every ffprobe call.
 @pytest.mark.cpu
-@pytest.mark.parametrize('data,filename,code', [
-    (wav(1), 'sample.wav', 'voice_duration'), (wav(31), 'sample.wav', 'voice_duration'),
-    (wav(), 'sample.m4a', 'voice_format'), (b'not audio', 'sample.wav', 'voice_audio_invalid'),
-], ids=['too-short', 'too-long', 'wrong-container', 'not-audio'])
-def test_invalid_recording_never_reaches_the_provider(data, filename, code):
+def test_invalid_recording_never_reaches_the_provider():
+    for data, filename, code in [
+        (wav(1), 'sample.wav', 'voice_duration'), (wav(31), 'sample.wav', 'voice_duration'),
+        (wav(), 'sample.m4a', 'voice_format'), (b'not audio', 'sample.wav', 'voice_audio_invalid'),
+    ]:
+        check_invalid_recording_never_reaches_the_provider(data, filename, code)
+
+
+def check_invalid_recording_never_reaches_the_provider(data, filename, code):
     value = config()
     service = library(value, lambda _: pytest.fail('invalid upload reached provider'))
     with pytest.raises(ProjectError) as error:
@@ -520,6 +559,12 @@ def test_invalid_recording_never_reaches_the_provider(data, filename, code):
 
 @pytest.mark.cpu
 def test_quota_during_registry_calls_is_reported_as_quota():
+    check_quota_during_registry_calls_is_reported_as_quota()
+    check_delete_posts_the_voice_and_rejects_presets_and_unknown_voices()
+    check_delete_error_in_success_envelope_is_not_reported_as_deleted()
+
+
+def check_quota_during_registry_calls_is_reported_as_quota():
     value = config()
     reply = httpx.Response(429, json={'error': {'code': '1113', 'message': '余额不足或无可用资源包,请充值。'}})
     with pytest.raises(ProjectError) as error:
@@ -527,8 +572,7 @@ def test_quota_during_registry_calls_is_reported_as_quota():
     assert error.value.code == 'voice_provider_quota'
 
 
-@pytest.mark.cpu
-def test_delete_posts_the_voice_and_rejects_presets_and_unknown_voices():
+def check_delete_posts_the_voice_and_rejects_presets_and_unknown_voices():
     value = config()
     scope = input_rules(value)['voiceLibrary']['connectionId']
     posted = []
@@ -548,8 +592,7 @@ def test_delete_posts_the_voice_and_rejects_presets_and_unknown_voices():
     assert len(posted) == 1
 
 
-@pytest.mark.cpu
-def test_delete_error_in_success_envelope_is_not_reported_as_deleted():
+def check_delete_error_in_success_envelope_is_not_reported_as_deleted():
     value = config()
     scope = input_rules(value)['voiceLibrary']['connectionId']
     def handle(request):
@@ -563,6 +606,11 @@ def test_delete_error_in_success_envelope_is_not_reported_as_deleted():
 
 @pytest.mark.cpu
 def test_preview_downloads_cdn_wave_without_credentials():
+    check_preview_downloads_cdn_wave_without_credentials()
+    check_preview_rejects_non_wave_and_private_destinations()
+
+
+def check_preview_downloads_cdn_wave_without_credentials():
     value = config()
     scope = input_rules(value)['voiceLibrary']['connectionId']
     def handle(request):
@@ -574,8 +622,7 @@ def test_preview_downloads_cdn_wave_without_credentials():
     assert mime == 'audio/wav' and data[:4] == b'RIFF'
 
 
-@pytest.mark.cpu
-def test_preview_rejects_non_wave_and_private_destinations():
+def check_preview_rejects_non_wave_and_private_destinations():
     value = config()
     scope = input_rules(value)['voiceLibrary']['connectionId']
     def handle(request):

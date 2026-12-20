@@ -1,3 +1,4 @@
+from test_creation_canvas_service import make_project_case
 import asyncio
 import json
 import os
@@ -43,8 +44,7 @@ from test_pipeline import StubProvider, _make_runtime
 # Execution files become real project assets through ordinary command receipts.
 
 
-@pytest.fixture
-def publication(tmp_path):
+def make_publication_case(tmp_path):
     projects = CreationProjects(LocalProjects(tmp_path))
     project_id, session = uuid4(), str(uuid4())
     projects.execute(parse_command({'type': 'project.create', 'projectId': project_id,
@@ -56,6 +56,11 @@ def publication(tmp_path):
         modelSnapshot=ModelSnapshot(modelConfigId=uuid4(), kind='agent', modelId='test-model',
             url='http://localhost:1/v1', protocol='openai', connectionType='self_hosted'))
     return CreationAssets(projects), project_id, session, work, provenance
+
+
+@pytest.fixture
+def publication(tmp_path):
+    return make_publication_case(tmp_path)
 
 
 def command(publication, path, *, command_id=None, name=None, sources=(), **canvas_source):
@@ -97,8 +102,14 @@ def test_publish_replay_conflict_and_command_history(publication):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('kind', ['image', 'audio', 'file'])
-def test_shared_import_rules_and_source_identity(publication, kind):
+def test_shared_import_rules_and_source_identity(tmp_path_factory):
+    for kind in ['image', 'audio', 'file']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        publication = make_publication_case(tmp_path)
+        check_shared_import_rules_and_source_identity(publication, kind)
+
+
+def check_shared_import_rules_and_source_identity(publication, kind):
     assets, project_id, _, work, _ = publication
     (work / 'source.md').write_text('source')
     source_receipt = publish(publication, command(publication, 'source.md'))
@@ -330,7 +341,19 @@ async def settle(runner, timeout=30):
 
 @pytest.mark.cpu
 @pytest.mark.anyio
-async def test_output_and_its_siblings_commit_together(project):
+async def test_output_and_its_siblings_commit_together(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_output_and_its_siblings_commit_together(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_extra_files_are_never_adopted_in_place_of_the_output(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_each_same_role_sibling_keeps_its_own_handle(project)
+
+
+async def check_output_and_its_siblings_commit_together(project):
     extra = GeneratedArtifact('wav', wav(), role='audio_track', track='speaker:0')
     store, pid, _ = project
     snapshot = await run(project, Fanout((extra,)))
@@ -354,9 +377,7 @@ async def test_output_and_its_siblings_commit_together(project):
     assert queried['artifacts'] == delivery['artifacts']
 
 
-@pytest.mark.cpu
-@pytest.mark.anyio
-async def test_extra_files_are_never_adopted_in_place_of_the_output(project):
+async def check_extra_files_are_never_adopted_in_place_of_the_output(project):
     extra = GeneratedArtifact('wav', wav(), role='audio_track', track='speaker:0')
     snapshot = await run(project, Fanout((extra,)))
     track = next(result for result in snapshot.results if result.role == 'audio_track')
@@ -370,9 +391,7 @@ async def test_extra_files_are_never_adopted_in_place_of_the_output(project):
     assert store.snapshot(pid).generationSpecs[0].currentResultId != track.id
 
 
-@pytest.mark.cpu
-@pytest.mark.anyio
-async def test_each_same_role_sibling_keeps_its_own_handle(project):
+async def check_each_same_role_sibling_keeps_its_own_handle(project):
     extras = (GeneratedArtifact('wav', wav(), role='audio_track', track='speaker:0'),
               GeneratedArtifact('wav', wav(0.3), role='audio_track', track='speaker:1'))
     snapshot = await run(project, Fanout(extras))
@@ -397,7 +416,14 @@ def test_an_unusable_extra_never_reaches_the_project(tmp_path):
 
 
 @pytest.mark.cpu
-def test_artifact_index_survives_a_restart_and_clears_with_the_task(tmp_path):
+def test_artifact_index_survives_a_restart_and_clears_with_the_task(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_artifact_index_survives_a_restart_and_clears_with_the_task(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_artifact_identity_cannot_leave_the_cache_directory(tmp_path)
+
+
+def check_artifact_index_survives_a_restart_and_clears_with_the_task(tmp_path):
     task = str(uuid4())
     cache = GenerationResults(tmp_path, task)
     cache.save_artifacts([{'role': 'subtitle', 'variant': 'target_srt', 'track': None, 'suffix': 'srt',
@@ -415,8 +441,7 @@ def test_artifact_index_survives_a_restart_and_clears_with_the_task(tmp_path):
     assert not reopened.artifact_file(record).exists()
 
 
-@pytest.mark.cpu
-def test_artifact_identity_cannot_leave_the_cache_directory(tmp_path):
+def check_artifact_identity_cannot_leave_the_cache_directory(tmp_path):
     cache = GenerationResults(tmp_path, str(uuid4()))
     with pytest.raises(ProjectError) as rejected:
         cache.save_artifacts([{'role': '../../escape', 'variant': None, 'track': None, 'suffix': 'wav', 'data': b''}])
@@ -443,7 +468,21 @@ def test_stored_projects_without_a_role_still_load():
 
 @pytest.mark.cpu
 @pytest.mark.anyio
-async def test_an_interrupted_save_replays_every_file_once(project, monkeypatch):
+async def test_an_interrupted_save_replays_every_file_once(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_an_interrupted_save_replays_every_file_once(project, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_an_interrupted_artifact_save_never_caches_the_primary_alone(project, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_a_finished_job_never_hides_an_unregistered_sibling(project)
+
+
+async def check_an_interrupted_save_replays_every_file_once(project, monkeypatch):
     extra = GeneratedArtifact('wav', wav(), role='audio_track', track='speaker:0')
     store, pid, _ = project
     original = CreationGeneration._register_output
@@ -470,9 +509,7 @@ async def test_an_interrupted_save_replays_every_file_once(project, monkeypatch)
     assert len({result.asset.assetId for result in delivered}) == 2
 
 
-@pytest.mark.cpu
-@pytest.mark.anyio
-async def test_an_interrupted_artifact_save_never_caches_the_primary_alone(project, monkeypatch):
+async def check_an_interrupted_artifact_save_never_caches_the_primary_alone(project, monkeypatch):
     extra = GeneratedArtifact('wav', wav(), role='audio_track', track='speaker:0')
     store, pid, _ = project
 
@@ -489,9 +526,7 @@ async def test_an_interrupted_artifact_save_never_caches_the_primary_alone(proje
     assert cache.artifacts() == ()
 
 
-@pytest.mark.cpu
-@pytest.mark.anyio
-async def test_a_finished_job_never_hides_an_unregistered_sibling(project):
+async def check_a_finished_job_never_hides_an_unregistered_sibling(project):
     store, pid, _ = project
     runner, job_id = await start(project, Fanout((GeneratedArtifact('wav', wav(), role='audio_track', track='speaker:0'),)))
     await settle(runner)

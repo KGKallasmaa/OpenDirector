@@ -73,6 +73,13 @@ def test_fixed_scenario_matches_canvas_acceptance_scale():
 
 @pytest.mark.cpu
 def test_within_threshold_records_yesterday_without_notifying():
+    check_within_threshold_records_yesterday_without_notifying()
+    check_recent_rerun_is_labeled_previous_not_yesterday()
+    check_regression_uses_baseline_when_seeded_and_still_reports_yesterday()
+    check_render_probe_failure_is_not_a_benchmark_regression()
+
+
+def check_within_threshold_records_yesterday_without_notifying():
     prior = previous({
         'storage.coldOpen.snapshot': 42, 'storage.coldOpen.open': 40,
         'storage.catalog.listFirst': 110, 'storage.delete.clientSnapshot': 36,
@@ -89,16 +96,14 @@ def test_within_threshold_records_yesterday_without_notifying():
     assert result['samples']['ui']['render']['renderMs'] == 900
 
 
-@pytest.mark.cpu
-def test_recent_rerun_is_labeled_previous_not_yesterday():
+def check_recent_rerun_is_labeled_previous_not_yesterday():
     prior = previous({'storage.coldOpen.snapshot': 40}, recorded_at='2026-11-08T12:00:00Z')
     result = report(storage(), previous_payload=prior, sample=ui())
     assert result['comparison']['previous']['label'] == 'previous'
     assert 'vs previous' in result['summary']
 
 
-@pytest.mark.cpu
-def test_regression_uses_baseline_when_seeded_and_still_reports_yesterday():
+def check_regression_uses_baseline_when_seeded_and_still_reports_yesterday():
     loaded = config()
     loaded['baseline']['metrics'] = {'storage.coldOpen.snapshot': 100}
     prior = previous({'storage.coldOpen.snapshot': 390})
@@ -116,6 +121,12 @@ def test_regression_uses_baseline_when_seeded_and_still_reports_yesterday():
 
 @pytest.mark.cpu
 def test_ratio_alone_under_min_delta_does_not_notify():
+    check_ratio_alone_under_min_delta_does_not_notify()
+    check_no_previous_and_unseeded_baseline_does_not_notify()
+    check_incomparable_previous_artifact_is_ignored()
+
+
+def check_ratio_alone_under_min_delta_does_not_notify():
     loaded = config()
     loaded['baseline']['metrics'] = {
         'storage.coldOpen.snapshot': 100, 'storage.coldOpen.open': 100,
@@ -131,8 +142,7 @@ def test_ratio_alone_under_min_delta_does_not_notify():
     assert result['regressions'] == []
 
 
-@pytest.mark.cpu
-def test_no_previous_and_unseeded_baseline_does_not_notify():
+def check_no_previous_and_unseeded_baseline_does_not_notify():
     result = report(storage(), sample=ui())
     assert result['notify'] is False
     assert result['summary'].count('no yesterday') == 1
@@ -152,6 +162,13 @@ def test_storage_scenario_failure_notifies_even_without_a_slower_metric():
 
 @pytest.mark.cpu
 def test_missing_ui_sample_is_advisory_until_the_lane_requires_it():
+    check_missing_ui_sample_is_advisory_until_the_lane_requires_it()
+    check_empty_ui_sample_is_incomplete_when_the_lane_requires_it()
+    check_storage_sample_missing_a_required_field_is_incomplete()
+    check_partial_ui_sample_stays_advisory_while_the_lane_is_optional()
+
+
+def check_missing_ui_sample_is_advisory_until_the_lane_requires_it():
     optional = report(storage(), ui_error='perf file missing')
     required = report(storage(), ui_required=True, ui_error='perf file missing')
     assert optional['notify'] is False
@@ -160,8 +177,7 @@ def test_missing_ui_sample_is_advisory_until_the_lane_requires_it():
     assert 'SUITE ui sample missing' in required['summary']
 
 
-@pytest.mark.cpu
-def test_empty_ui_sample_is_incomplete_when_the_lane_requires_it():
+def check_empty_ui_sample_is_incomplete_when_the_lane_requires_it():
     # The artifact parsed, so ui is not None, but it carries no frame sample.
     empty = {'drag': {}, 'render': {}}
     optional = report(storage(), sample=empty)
@@ -173,8 +189,7 @@ def test_empty_ui_sample_is_incomplete_when_the_lane_requires_it():
     assert 'within threshold' not in required['summary']
 
 
-@pytest.mark.cpu
-def test_storage_sample_missing_a_required_field_is_incomplete():
+def check_storage_sample_missing_a_required_field_is_incomplete():
     partial = storage()
     del partial['cold-open']['data']['open']
     result = report(partial, sample=ui())
@@ -186,8 +201,7 @@ def test_storage_sample_missing_a_required_field_is_incomplete():
     assert 'within threshold' not in result['summary']
 
 
-@pytest.mark.cpu
-def test_partial_ui_sample_stays_advisory_while_the_lane_is_optional():
+def check_partial_ui_sample_stays_advisory_while_the_lane_is_optional():
     partial = {'drag': {'node': {'frameP95': 14}}, 'render': {}}
     result = report(storage(), sample=partial)
     assert result['notify'] is False
@@ -196,16 +210,14 @@ def test_partial_ui_sample_stays_advisory_while_the_lane_is_optional():
     assert 'within threshold' in result['summary']
 
 
-@pytest.mark.cpu
-def test_render_probe_failure_is_not_a_benchmark_regression():
+def check_render_probe_failure_is_not_a_benchmark_regression():
     result = report(storage(), sample=ui(passed=False))
     assert result['notify'] is False
     assert result['samples']['ui']['render']['passed'] is False
     assert result['regressions'] == []
 
 
-@pytest.mark.cpu
-def test_incomparable_previous_artifact_is_ignored():
+def check_incomparable_previous_artifact_is_ignored():
     result = report(storage(), previous_payload={'version': 2, 'metrics': {}}, sample=ui())
     assert result['notify'] is False
     assert result['comparison']['previous']['ignored'] == 'previous artifact version is not comparable'
@@ -354,6 +366,11 @@ def consumer_perf_path(job):
 
 @pytest.mark.cpu
 def test_report_is_at_the_artifact_root_where_the_benchmark_reads_it():
+    check_report_is_at_the_artifact_root_where_the_benchmark_reads_it()
+    check_profiles_ride_in_the_same_artifact_directory_not_absolute_tmp()
+
+
+def check_report_is_at_the_artifact_root_where_the_benchmark_reads_it():
     jobs = load_jobs()
     producer = jobs['perf-outputs']
     root = artifact_root(upload_paths(producer))
@@ -367,8 +384,7 @@ def test_report_is_at_the_artifact_root_where_the_benchmark_reads_it():
     assert f'if [ -f {expected} ]' in run
 
 
-@pytest.mark.cpu
-def test_profiles_ride_in_the_same_artifact_directory_not_absolute_tmp():
+def check_profiles_ride_in_the_same_artifact_directory_not_absolute_tmp():
     jobs = load_jobs()
     paths = upload_paths(jobs['perf-outputs'])
     assert all(not p.startswith('/tmp') for p in paths), paths
@@ -386,15 +402,13 @@ def test_missing_sample_still_fails_a_required_ui_lane():
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize(('paths', 'root'), [
-    (['nightly-perf.json', '/tmp/opendirector-drag-nightly-*.cpuprofile'], '/'),
-    (['nightly-perf/'], f'{WORKSPACE}/nightly-perf'),
-    (['nightly-perf/nightly-perf.json', 'nightly-perf/profiles/*.cpuprofile'], f'{WORKSPACE}/nightly-perf'),
-])
-def test_rooting_model_matches_upload_artifact(paths, root):
-    # The first case is the observed #299 archive: the report sat under
-    # home/runner/work/OpenDirector/OpenDirector/ in artifact 13903062139.
-    assert artifact_root(paths) == root
+def test_rooting_model_matches_upload_artifact():
+    for paths, root in [
+        (['nightly-perf.json', '/tmp/opendirector-drag-nightly-*.cpuprofile'], '/'),
+        (['nightly-perf/'], f'{WORKSPACE}/nightly-perf'),
+        (['nightly-perf/nightly-perf.json', 'nightly-perf/profiles/*.cpuprofile'], f'{WORKSPACE}/nightly-perf'),
+    ]:
+        assert artifact_root(paths) == root
 
 
 # Process helpers
@@ -403,7 +417,14 @@ def test_rooting_model_matches_upload_artifact(paths, root):
 
 
 @pytest.mark.cpu
-def test_native_directory_uses_same_owner_and_is_idempotent(tmp_path):
+def test_native_directory_uses_same_owner_and_is_idempotent(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_native_directory_uses_same_owner_and_is_idempotent(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_native_directory_preserves_denials_and_parent(tmp_path)
+
+
+def check_native_directory_uses_same_owner_and_is_idempotent(tmp_path):
     before = tmp_path.stat()
     report = native_user_directory(tmp_path)
     assert tmp_path.stat().st_ino == before.st_ino
@@ -416,23 +437,30 @@ def test_native_directory_uses_same_owner_and_is_idempotent(tmp_path):
 
 
 @pytest.mark.cpu
-def test_native_directory_refuses_nonempty_directory(tmp_path):
+def test_native_directory_refuses_nonempty_directory(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_native_directory_refuses_nonempty_directory(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_native_directory_refuses_file(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_native_directory_refuses_alias(tmp_path)
+
+
+def check_native_directory_refuses_nonempty_directory(tmp_path):
     sentinel = tmp_path / 'sentinel'; sentinel.write_bytes(b'keep')
     with pytest.raises(ValueError, match='empty'):
         native_user_directory(tmp_path)
     assert sentinel.read_bytes() == b'keep'
 
 
-@pytest.mark.cpu
-def test_native_directory_refuses_file(tmp_path):
+def check_native_directory_refuses_file(tmp_path):
     sentinel = tmp_path / 'sentinel'; sentinel.write_bytes(b'keep')
     with pytest.raises(ValueError, match='ordinary directory'):
         native_user_directory(sentinel)
     assert sentinel.read_bytes() == b'keep'
 
 
-@pytest.mark.cpu
-def test_native_directory_refuses_alias(tmp_path):
+def check_native_directory_refuses_alias(tmp_path):
     target = tmp_path / 'target'; target.mkdir()
     alias = tmp_path / 'alias'; directory_link(alias, target)
     try:
@@ -443,8 +471,7 @@ def test_native_directory_refuses_alias(tmp_path):
         alias.rmdir() if os.name == 'nt' else alias.unlink()
 
 
-@pytest.mark.cpu
-def test_native_directory_preserves_denials_and_parent(tmp_path):
+def check_native_directory_preserves_denials_and_parent(tmp_path):
     if os.name == 'nt':
         import subprocess
         parent_before = subprocess.check_output(['icacls.exe', str(tmp_path.parent)])
@@ -466,6 +493,12 @@ def test_native_directory_preserves_denials_and_parent(tmp_path):
 
 @pytest.mark.cpu
 def test_project_heartbeat_uses_one_existing_identity_and_stops():
+    check_project_heartbeat_uses_one_existing_identity_and_stops()
+    check_project_heartbeat_surfaces_a_refused_renewal()
+    check_project_heartbeat_stops_when_the_stream_fails()
+
+
+def check_project_heartbeat_uses_one_existing_identity_and_stops():
     import time
     from types import SimpleNamespace
     calls = []
@@ -482,8 +515,7 @@ def test_project_heartbeat_uses_one_existing_identity_and_stops():
     assert all(item == ('/api/creation/sessions/session', {'projectId': 'project'}) for item in calls)
 
 
-@pytest.mark.cpu
-def test_project_heartbeat_surfaces_a_refused_renewal():
+def check_project_heartbeat_surfaces_a_refused_renewal():
     import time
     from types import SimpleNamespace
     calls = []
@@ -499,8 +531,7 @@ def test_project_heartbeat_surfaces_a_refused_renewal():
     assert len(calls) == 2
 
 
-@pytest.mark.cpu
-def test_project_heartbeat_stops_when_the_stream_fails():
+def check_project_heartbeat_stops_when_the_stream_fails():
     import time
     from types import SimpleNamespace
     calls = []
@@ -549,10 +580,16 @@ def test_registry_errors_are_not_missing_tags(monkeypatch):
         release.digest("example.invalid/app:v1")
 
 
-@pytest.mark.parametrize("case", [
-    "stable", "draft", "prerelease", "older", "interrupted", "mismatch", "smoke-failure", "wrong-source",
-])
-def test_publication(monkeypatch, tmp_path, case):
+def test_publication(tmp_path_factory):
+    for case in [
+        "stable", "draft", "prerelease", "older", "interrupted", "mismatch", "smoke-failure", "wrong-source",
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_publication(monkeypatch, tmp_path, case)
+
+
+def check_publication(monkeypatch, tmp_path, case):
     calls = []
     current = {"id": 12, "tag_name": TAG, "draft": case == "draft", "prerelease": case == "prerelease", "body": ""}
     if case == "mismatch":
@@ -610,8 +647,14 @@ def test_publication(monkeypatch, tmp_path, case):
     assert any(c[:2] == ("docker", "--config") for c in calls)
 
 
-@pytest.mark.parametrize("case", ["before", "after", "replaced", "removed", "mismatch", "retry"])
-def test_notes_conflict_and_recovery(tmp_path, monkeypatch, case):
+def test_notes_conflict_and_recovery(tmp_path_factory):
+    for case in ["before", "after", "replaced", "removed", "mismatch", "retry"]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_notes_conflict_and_recovery(tmp_path, monkeypatch, case)
+
+
+def check_notes_conflict_and_recovery(tmp_path, monkeypatch, case):
     marker = f"<!-- docker-digest: {DIGEST} -->"
     initial = {"id": 12, "body": marker if case in {"retry", "removed"} else ""}
     latest = dict(initial, body="Edited notes")

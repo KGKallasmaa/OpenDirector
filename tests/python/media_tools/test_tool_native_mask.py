@@ -1,4 +1,5 @@
 """Real tool acceptance, serialized image roles and preserved output pixels."""
+from test_tool_tasks import make_project_case
 import asyncio
 import base64
 from copy import deepcopy
@@ -87,12 +88,18 @@ def declared_runtime(store, configs, calls, constraints):
     return tools, probe, declaration
 
 
-@pytest.mark.parametrize('constraints', [
-    {'max_output_pixels': 512 * 512},
-    {'parameters': {'width': {'support': 'supported', 'type': 'integer', 'enum': [64]}}},
-])
-@pytest.mark.parametrize('model', [MODEL, ('image', 'https://api.minimax.cn/v1', 'MiniMax-H3-Image')])
-def test_ordinary_edit_rejects_actual_render_size_before_task_or_post(project, constraints, model):
+def test_ordinary_edit_rejects_actual_render_size_before_task_or_post(tmp_path_factory):
+    for model in [MODEL, ('image', 'https://api.minimax.cn/v1', 'MiniMax-H3-Image')]:
+        for constraints in [
+        {'max_output_pixels': 512 * 512},
+        {'parameters': {'width': {'support': 'supported', 'type': 'integer', 'enum': [64]}}},
+    ]:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_ordinary_edit_rejects_actual_render_size_before_task_or_post(project, constraints, model)
+
+
+def check_ordinary_edit_rejects_actual_render_size_before_task_or_post(project, constraints, model):
     store, pid, session = project
     configs = configure(store, model)
     source = upload(store, pid, session, 'source.png', png((64, 64)))
@@ -113,7 +120,16 @@ def test_ordinary_edit_rejects_actual_render_size_before_task_or_post(project, c
         probe.close()
 
 
-def test_ordinary_edit_freezes_actual_render_contract_and_keeps_output_size(project):
+def test_ordinary_edit_freezes_actual_render_contract_and_keeps_output_size(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_ordinary_edit_freezes_actual_render_contract_and_keeps_output_size(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_batch_enhancement_checks_each_render_before_accepting_any_source(project)
+
+
+def check_ordinary_edit_freezes_actual_render_contract_and_keeps_output_size(project):
     store, pid, session = project
     configs = configure(store, MODEL)
     source = upload(store, pid, session, 'source.png', png((64, 64)))
@@ -150,7 +166,7 @@ def test_ordinary_edit_freezes_actual_render_contract_and_keeps_output_size(proj
         probe.close()
 
 
-def test_batch_enhancement_checks_each_render_before_accepting_any_source(project):
+def check_batch_enhancement_checks_each_render_before_accepting_any_source(project):
     store, pid, session = project
     configs = configure(store, MODEL)
     sources = [upload(store, pid, session, f'{index}.png', png(size))
@@ -172,11 +188,17 @@ def test_batch_enhancement_checks_each_render_before_accepting_any_source(projec
         probe.close()
 
 
-@pytest.mark.parametrize('tool,parameters,output_size', [
-    ('image-presets', {'preset': 'three-view'}, (2048, 1152)),
-    ('outpaint', {'right': 1, 'outputWidth': 512, 'outputHeight': 256}, (512, 256)),
-])
-def test_reframing_checks_adapter_render_size_and_preserves_requested_output(project, tool, parameters, output_size):
+def test_reframing_checks_adapter_render_size_and_preserves_requested_output(tmp_path_factory):
+    for tool, parameters, output_size in [
+        ('image-presets', {'preset': 'three-view'}, (2048, 1152)),
+        ('outpaint', {'right': 1, 'outputWidth': 512, 'outputHeight': 256}, (512, 256)),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_reframing_checks_adapter_render_size_and_preserves_requested_output(project, tool, parameters, output_size)
+
+
+def check_reframing_checks_adapter_render_size_and_preserves_requested_output(project, tool, parameters, output_size):
     store, pid, session = project
     configs = configure(store, MODEL)
     source = upload(store, pid, session, 'source.png', png((64, 64)))
@@ -201,22 +223,22 @@ def test_reframing_checks_adapter_render_size_and_preserves_requested_output(pro
         probe.close()
 
 
-@pytest.mark.parametrize('legacy', [False, True])
-def test_adapter_checks_frozen_render_limit_without_changing_old_requests(legacy):
-    config = {'kind': 'image', 'url': MODEL[1], 'modelId': MODEL[2], 'protocol': 'openai'}
-    policy = {**image_input_policy(config), 'requestConstraints': {'max_output_pixels': 512 * 512}}
-    calls = []
-    adapter = adapter_for(config, httpx.MockTransport(image_server(calls)), image_policy=policy, legacy_image_policy=legacy)
-    request = ImageRequest('edit', 64, 64, image=png())
-    if legacy:
-        asyncio.run(adapter.image(config, request))
-        assert len(calls) == 1 and calls[0][0]['size'] == '1024x1024'
-    else:
-        with pytest.raises(ProjectError) as failure:
+def test_adapter_checks_frozen_render_limit_without_changing_old_requests():
+    for legacy in [False, True]:
+        config = {'kind': 'image', 'url': MODEL[1], 'modelId': MODEL[2], 'protocol': 'openai'}
+        policy = {**image_input_policy(config), 'requestConstraints': {'max_output_pixels': 512 * 512}}
+        calls = []
+        adapter = adapter_for(config, httpx.MockTransport(image_server(calls)), image_policy=policy, legacy_image_policy=legacy)
+        request = ImageRequest('edit', 64, 64, image=png())
+        if legacy:
             asyncio.run(adapter.image(config, request))
-        assert failure.value.code == 'capability_unavailable'
-        assert str(failure.value) == '图片尺寸不符合服务要求。'
-        assert calls == []
+            assert len(calls) == 1 and calls[0][0]['size'] == '1024x1024'
+        else:
+            with pytest.raises(ProjectError) as failure:
+                asyncio.run(adapter.image(config, request))
+            assert failure.value.code == 'capability_unavailable'
+            assert str(failure.value) == '图片尺寸不符合服务要求。'
+            assert calls == []
 
 
 @pytest.mark.parametrize('tool,parameters', [
@@ -268,8 +290,14 @@ def test_checked_recipe_parameters_equal_serialized_provider_fields(project, too
         probe.close()
 
 
-@pytest.mark.parametrize('state', ['no_model', 'paused', 'unsupported'])
-def test_same_aspect_resize_needs_no_remote_model_or_admission(project, state):
+def test_same_aspect_resize_needs_no_remote_model_or_admission(tmp_path_factory):
+    for state in ['no_model', 'paused', 'unsupported']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_same_aspect_resize_needs_no_remote_model_or_admission(project, state)
+
+
+def check_same_aspect_resize_needs_no_remote_model_or_admission(project, state):
     store, pid, session = project
     configs = configure(store, *([] if state == 'no_model' else [MODEL]))
     source = upload(store, pid, session, 'source.png', png((64, 64)))
@@ -323,19 +351,25 @@ def test_same_aspect_resize_needs_no_remote_model_or_admission(project, state):
         probe.close()
 
 
-@pytest.mark.parametrize('reason,details,chinese,english', [
-    ('parameter_value_unsupported', {'parameter': 'size'}, '图片尺寸不符合服务要求。', 'Image dimensions do not meet the service requirements.'),
-    ('parameter_value_unsupported', {'parameter': 'width'}, '图片宽度不符合服务要求。', 'Image width does not meet the service requirements.'),
-    ('required_inputs_missing', {'input': 'image'}, '请添加图片。', 'Add images.'),
-])
-def test_frozen_constraint_rejection_keeps_specific_bilingual_reason(reason, details, chinese, english):
-    code, message = constraint_rejection(reason, details)
-    assert code == 'capability_unavailable' and message == chinese
-    assert english_capability_message(message) == english
+def test_frozen_constraint_rejection_keeps_specific_bilingual_reason():
+    for reason, details, chinese, english in [
+        ('parameter_value_unsupported', {'parameter': 'size'}, '图片尺寸不符合服务要求。', 'Image dimensions do not meet the service requirements.'),
+        ('parameter_value_unsupported', {'parameter': 'width'}, '图片宽度不符合服务要求。', 'Image width does not meet the service requirements.'),
+        ('required_inputs_missing', {'input': 'image'}, '请添加图片。', 'Add images.'),
+    ]:
+        code, message = constraint_rejection(reason, details)
+        assert code == 'capability_unavailable' and message == chinese
+        assert english_capability_message(message) == english
 
 
-@pytest.mark.parametrize('allowed', [False, True])
-def test_optional_layer_completion_checks_its_actual_render_parameters(project, allowed):
+def test_optional_layer_completion_checks_its_actual_render_parameters(tmp_path_factory):
+    for allowed in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_optional_layer_completion_checks_its_actual_render_parameters(project, allowed)
+
+
+def check_optional_layer_completion_checks_its_actual_render_parameters(project, allowed):
     store, pid, session = project
     configs = configure(store, ZIMAGE, SAM3)
     source = upload(store, pid, session, 'source.png', png())
@@ -368,8 +402,14 @@ def test_optional_layer_completion_checks_its_actual_render_parameters(project, 
         probe.close()
 
 
-@pytest.mark.parametrize('tool', ['smart-edit', 'combined', 'inpainting-remove', 'outpaint', 'product-replacement', 'multi-size'])
-def test_native_selection_serializes_actual_roles_and_preserves_unselected_pixels(project, tool):
+def test_native_selection_serializes_actual_roles_and_preserves_unselected_pixels(tmp_path_factory):
+    for tool in ['smart-edit', 'combined', 'inpainting-remove', 'outpaint', 'product-replacement', 'multi-size']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_native_selection_serializes_actual_roles_and_preserves_unselected_pixels(project, tool)
+
+
+def check_native_selection_serializes_actual_roles_and_preserves_unselected_pixels(project, tool):
     store, pid, session = project
     configs = configure(store, MODEL)
     config = configs.list()[0]
@@ -435,8 +475,14 @@ def test_native_selection_serializes_actual_roles_and_preserves_unselected_pixel
         assert primary.getpixel((32, 32)) == (0, 128, 0)  # Two sources composed into one transmitted image.
 
 
-@pytest.mark.parametrize('reason', ['unknown', 'geometry', 'output_size', 'annotation_only', 'no_reference_role'])
-def test_unsuitable_native_selection_chooses_existing_flow_once(project, reason):
+def test_unsuitable_native_selection_chooses_existing_flow_once(tmp_path_factory):
+    for reason in ['unknown', 'geometry', 'output_size', 'annotation_only', 'no_reference_role']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_unsuitable_native_selection_chooses_existing_flow_once(project, reason)
+
+
+def check_unsuitable_native_selection_chooses_existing_flow_once(project, reason):
     store, pid, session = project
     configs = configure(store, MODEL)
     config = configs.list()[0]
@@ -473,16 +519,16 @@ def test_unsuitable_native_selection_chooses_existing_flow_once(project, reason)
     assert len(calls) == 1 and all(name == 'image' for name, _ in calls[0][1])
 
 
-@pytest.mark.parametrize('model,count', [('compatible-image', 9), ('Qwen/Qwen-Image-2.1', 5), ('gpt-image-1', 17)])
-def test_over_limit_adapter_inputs_are_rejected_without_slicing_or_http(model, count):
-    config = {'kind': 'image', 'url': MODEL[1], 'modelId': model, 'protocol': 'openai'}
-    calls = []
-    adapter = adapter_for(config, httpx.MockTransport(image_server(calls)))
-    request = ImageRequest('edit', 64, 64, image=png(), references=(png(),) * (count - 1))
-    with pytest.raises(ProjectError) as failure:
-        asyncio.run(adapter.image(config, request))
-    assert failure.value.code == 'image_input_count'
-    assert len(request.references) == count - 1 and calls == []
+def test_over_limit_adapter_inputs_are_rejected_without_slicing_or_http():
+    for model, count in [('compatible-image', 9), ('Qwen/Qwen-Image-2.1', 5), ('gpt-image-1', 17)]:
+        config = {'kind': 'image', 'url': MODEL[1], 'modelId': model, 'protocol': 'openai'}
+        calls = []
+        adapter = adapter_for(config, httpx.MockTransport(image_server(calls)))
+        request = ImageRequest('edit', 64, 64, image=png(), references=(png(),) * (count - 1))
+        with pytest.raises(ProjectError) as failure:
+            asyncio.run(adapter.image(config, request))
+        assert failure.value.code == 'image_input_count'
+        assert len(request.references) == count - 1 and calls == []
 
 
 def test_compatible_adapter_sends_every_image_allowed_by_the_shared_policy():
@@ -494,21 +540,27 @@ def test_compatible_adapter_sends_every_image_allowed_by_the_shared_policy():
     assert [data for _, data in calls[0][1]] == images
 
 
-@pytest.mark.parametrize('model,count,sent', [('compatible-image', 9, 1), ('Qwen/Qwen-Image-2.1', 6, 4), ('gpt-image-1', 18, 16)])
-def test_legacy_adapter_reconstructs_the_accepted_request_without_new_limits(model, count, sent):
-    config = {'kind': 'image', 'url': MODEL[1], 'modelId': model, 'protocol': 'openai'}
-    calls = []
-    # New byte limits must not be retroactively applied to accepted old work.
-    policy = {**image_input_policy(config), 'imageBytes': 1, 'requestBytes': 1}
-    adapter = adapter_for(config, httpx.MockTransport(image_server(calls)), image_policy=policy, legacy_image_policy=True)
-    request = ImageRequest('edit', 64, 64, image=png(), references=(png(),) * (count - 1))
-    asyncio.run(adapter.image(config, request))
-    assert len(calls) == 1 and len(calls[0][1]) == sent
-    assert len(request.references) == count - 1
+def test_legacy_adapter_reconstructs_the_accepted_request_without_new_limits():
+    for model, count, sent in [('compatible-image', 9, 1), ('Qwen/Qwen-Image-2.1', 6, 4), ('gpt-image-1', 18, 16)]:
+        config = {'kind': 'image', 'url': MODEL[1], 'modelId': model, 'protocol': 'openai'}
+        calls = []
+        # New byte limits must not be retroactively applied to accepted old work.
+        policy = {**image_input_policy(config), 'imageBytes': 1, 'requestBytes': 1}
+        adapter = adapter_for(config, httpx.MockTransport(image_server(calls)), image_policy=policy, legacy_image_policy=True)
+        request = ImageRequest('edit', 64, 64, image=png(), references=(png(),) * (count - 1))
+        asyncio.run(adapter.image(config, request))
+        assert len(calls) == 1 and len(calls[0][1]) == sent
+        assert len(request.references) == count - 1
 
 
-@pytest.mark.parametrize('tool,count', [('outpaint', 2), ('product-replacement', 3)])
-def test_extra_recipe_sources_are_rejected_before_acceptance(project, tool, count):
+def test_extra_recipe_sources_are_rejected_before_acceptance(tmp_path_factory):
+    for tool, count in [('outpaint', 2), ('product-replacement', 3)]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_extra_recipe_sources_are_rejected_before_acceptance(project, tool, count)
+
+
+def check_extra_recipe_sources_are_rejected_before_acceptance(project, tool, count):
     store, pid, session = project
     configs = configure(store, MODEL)
     config = configs.list()[0]
@@ -580,8 +632,14 @@ def test_empty_selection_rejects_before_creating_a_task(project):
         probe.close()
 
 
-@pytest.mark.parametrize('maximum', [0, 1])
-def test_tool_admission_uses_declared_roles_and_limits_from_the_actual_route(project, maximum):
+def test_tool_admission_uses_declared_roles_and_limits_from_the_actual_route(tmp_path_factory):
+    for maximum in [0, 1]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_tool_admission_uses_declared_roles_and_limits_from_the_actual_route(project, maximum)
+
+
+def check_tool_admission_uses_declared_roles_and_limits_from_the_actual_route(project, maximum):
     store, pid, session = project
     configs = configure(store, MODEL)
     source = upload(store, pid, session, 'source.png', png((64, 64)))
@@ -651,12 +709,18 @@ def test_local_upscale_preserves_multiple_recipe_sources(project):
         probe.close()
 
 
-@pytest.mark.parametrize('state,reason,message', [
-    ('paused', 'execution_paused', '服务已暂停，请恢复后重试。'),
-    ('unsupported', 'operation_unsupported', '该模型不支持图片编辑。'),
-    ('disabled', 'route_disabled', '服务未开放图片编辑。'),
-])
-def test_tool_catalog_keeps_the_specific_cached_unavailability_reason(project, state, reason, message):
+def test_tool_catalog_keeps_the_specific_cached_unavailability_reason(tmp_path_factory):
+    for state, reason, message in [
+        ('paused', 'execution_paused', '服务已暂停，请恢复后重试。'),
+        ('unsupported', 'operation_unsupported', '该模型不支持图片编辑。'),
+        ('disabled', 'route_disabled', '服务未开放图片编辑。'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_tool_catalog_keeps_the_specific_cached_unavailability_reason(project, state, reason, message)
+
+
+def check_tool_catalog_keeps_the_specific_cached_unavailability_reason(project, state, reason, message):
     store, _, _ = project
     configs = configure(store, MODEL)
     config = configs.list()[0]
@@ -722,8 +786,15 @@ def test_accepted_legacy_tool_keeps_single_annotation_input_without_native_mask(
     assert Image.open(BytesIO(calls[0][1][0][1])).getpixel((32, 32)) == (0, 128, 0)
 
 
-@pytest.mark.parametrize('legacy', [False, True])
-def test_cutout_freezes_its_image_policy_and_preserves_accepted_legacy_validation(project, monkeypatch, legacy):
+def test_cutout_freezes_its_image_policy_and_preserves_accepted_legacy_validation(tmp_path_factory):
+    for legacy in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_cutout_freezes_its_image_policy_and_preserves_accepted_legacy_validation(project, monkeypatch, legacy)
+
+
+def check_cutout_freezes_its_image_policy_and_preserves_accepted_legacy_validation(project, monkeypatch, legacy):
     store, pid, session = project
     configs = configure(store, ('image', MODEL[1], 'Qwen/Qwen-Image-2.1'))
     config = configs.list()[0]

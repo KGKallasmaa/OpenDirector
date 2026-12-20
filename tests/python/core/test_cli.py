@@ -48,14 +48,19 @@ def test_cli_preserves_the_font_error_code_and_english_diagnostic(tmp_path, monk
     finally:
         client.http.close()
 
-@pytest.mark.parametrize('live', [False, True], ids=['http', 'agent'])
-@pytest.mark.parametrize('options,expected', [
-    ([], {}),
-    (['--page-size', '150'], {'pageSize': 150}),
-    (['--page-size', '45', '--after', 'opaque+/=', '--connection', 'scope'],
-     {'pageSize': 45, 'after': 'opaque+/=', 'connectionId': 'scope'}),
-])
-def test_voice_list_forwards_pagination(live, options, expected, monkeypatch):
+def test_voice_list_forwards_pagination():
+    for options, expected in [
+        ([], {}),
+        (['--page-size', '150'], {'pageSize': 150}),
+        (['--page-size', '45', '--after', 'opaque+/=', '--connection', 'scope'],
+         {'pageSize': 45, 'after': 'opaque+/=', 'connectionId': 'scope'}),
+    ]:
+        for live in [False, True]:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                check_voice_list_forwards_pagination(live, options, expected, monkeypatch)
+
+
+def check_voice_list_forwards_pagination(live, options, expected, monkeypatch):
     model = str(uuid4())
     client = Mock(live=live, opened=False, operation_id=None)
     page = {'voices': [], 'connectionId': 'scope', 'nextCursor': 'next'}
@@ -71,8 +76,13 @@ def test_voice_list_forwards_pagination(live, options, expected, monkeypatch):
         client.request.assert_called_once_with('GET', '/api/voices', params=arguments)
 
 
-@pytest.mark.parametrize('size', ['0', '151'])
-def test_voice_list_cli_rejects_invalid_page_size(size, monkeypatch):
+def test_voice_list_cli_rejects_invalid_page_size():
+    for size in ['0', '151']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_voice_list_cli_rejects_invalid_page_size(size, monkeypatch)
+
+
+def check_voice_list_cli_rejects_invalid_page_size(size, monkeypatch):
     client = Mock(live=False, opened=False)
     monkeypatch.setattr(cli, 'Client', lambda *args: client)
     result = CliRunner().invoke(cli.app, ['voice', 'list', '--model', str(uuid4()), '--page-size', size])
@@ -81,9 +91,14 @@ def test_voice_list_cli_rejects_invalid_page_size(size, monkeypatch):
     client.request.assert_not_called()
 
 
-@pytest.mark.parametrize('live', [False, True], ids=['http', 'agent'])
-@pytest.mark.parametrize('select_model', [False, True])
-def test_audio_transcribe_uses_project_tool_tasks(live, select_model, monkeypatch):
+def test_audio_transcribe_uses_project_tool_tasks():
+    for select_model in [False, True]:
+        for live in [False, True]:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                check_audio_transcribe_uses_project_tool_tasks(live, select_model, monkeypatch)
+
+
+def check_audio_transcribe_uses_project_tool_tasks(live, select_model, monkeypatch):
     source, task, model = [str(uuid4()) for _ in range(3)]
     client = Mock(live=live, opened=False)
     client.path.side_effect = lambda suffix: '/api/creation/projects/current' + suffix
@@ -104,9 +119,14 @@ def test_audio_transcribe_uses_project_tool_tasks(live, select_model, monkeypatc
             **({'modelConfigIds': {'audio.transcribe': model}} if select_model else {})))
 
 
-@pytest.mark.parametrize('live', [False, True], ids=['http', 'agent'])
-@pytest.mark.parametrize('action', ['get', 'cancel', 'publish'])
-def test_transcription_task_cli_uses_the_original_task(live, action, monkeypatch):
+def test_transcription_task_cli_uses_the_original_task():
+    for action in ['get', 'cancel', 'publish']:
+        for live in [False, True]:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                check_transcription_task_cli_uses_the_original_task(live, action, monkeypatch)
+
+
+def check_transcription_task_cli_uses_the_original_task(live, action, monkeypatch):
     task = str(uuid4())
     client = Mock(live=live, opened=False, operation_id=None)
     client.path.side_effect = lambda suffix: '/api/creation/projects/current' + suffix
@@ -121,7 +141,16 @@ def test_transcription_task_cli_uses_the_original_task(live, action, monkeypatch
         assert client.request.call_count == (1 if action == 'get' else 2)
 
 
-def test_voice_create_sends_private_fields_in_multipart_to_api(tmp_path, monkeypatch):
+def test_voice_create_sends_private_fields_in_multipart_to_api(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_voice_create_sends_private_fields_in_multipart_to_api(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_agent_voice_create_forwards_recording_path(tmp_path, monkeypatch)
+
+
+def check_voice_create_sends_private_fields_in_multipart_to_api(tmp_path, monkeypatch):
     model = ModelConfigs(tmp_path).save('audio', 'http://voice.test/v1', 'Drama3', '',
         connection_type='self_hosted', protocol='openai', auth_mode='none')['id']
     recording = tmp_path / 'private-take.wav'
@@ -150,7 +179,7 @@ def test_voice_create_sends_private_fields_in_multipart_to_api(tmp_path, monkeyp
         ref_text='私人文本 & words', speaker_description='Private description')
 
 
-def test_agent_voice_create_forwards_recording_path(tmp_path, monkeypatch):
+def check_agent_voice_create_forwards_recording_path(tmp_path, monkeypatch):
     model = str(uuid4())
     recording = tmp_path / 'take.wav'
     recording.touch()
@@ -177,7 +206,16 @@ def test_asset_read_uses_turn_gateway(monkeypatch):
     client.request.assert_not_called()
 
 
-def test_cli_project_write_replay_and_lock(tmp_path, monkeypatch):
+def test_cli_project_write_replay_and_lock(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_cli_project_write_replay_and_lock(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_cli_repeated_trash_reports_the_missing_project(tmp_path, monkeypatch)
+
+
+def check_cli_project_write_replay_and_lock(tmp_path, monkeypatch):
     api = TestClient(create_app(LocalProjects(tmp_path)), headers={"X-OpenDirector-Request": "1"})
     original_client = httpx.Client
     fail_geometry_read = False
@@ -310,7 +348,7 @@ def test_cli_project_write_replay_and_lock(tmp_path, monkeypatch):
     assert len(invoke(["project", "show"])["assets"]) == 3
 
 
-def test_cli_repeated_trash_reports_the_missing_project(tmp_path, monkeypatch):
+def check_cli_repeated_trash_reports_the_missing_project(tmp_path, monkeypatch):
     """An accepted trash stores no receipt, so the same commandId is a 404.
 
     The workspace maps that 404 to success. The CLI reports it: the id may
@@ -364,7 +402,16 @@ def plain_help(value):
     return re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', value)
 
 
-def test_cli_can_collaborate_or_explicitly_take_over_a_project_another_window_edits(tmp_path, monkeypatch):
+def test_cli_can_collaborate_or_explicitly_take_over_a_project_another_window_edits(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_cli_can_collaborate_or_explicitly_take_over_a_project_another_window_edits(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_a_cli_takeover_lease_expires_like_any_cli_lease(tmp_path, monkeypatch)
+
+
+def check_cli_can_collaborate_or_explicitly_take_over_a_project_another_window_edits(tmp_path, monkeypatch):
     api = TestClient(create_app(LocalProjects(tmp_path)), headers={"X-OpenDirector-Request": "1"})
     original_client = httpx.Client
 
@@ -413,7 +460,7 @@ def test_cli_can_collaborate_or_explicitly_take_over_a_project_another_window_ed
     assert api.get(path + "/edit-session", headers={"X-OpenDirector-Session": kept}).json() == {"mode": "edit"}
 
 
-def test_a_cli_takeover_lease_expires_like_any_cli_lease(tmp_path, monkeypatch):
+def check_a_cli_takeover_lease_expires_like_any_cli_lease(tmp_path, monkeypatch):
     from opendirector.infrastructure import local_projects
     api = TestClient(create_app(LocalProjects(tmp_path)), headers={"X-OpenDirector-Request": "1"})
     project = str(uuid4())
@@ -487,8 +534,13 @@ def test_model_selector_requires_a_unique_exact_name():
     assert identity in str(error.value) and other["id"] in str(error.value)
 
 
-@pytest.mark.parametrize("transport", ["agent", "http"])
-def test_accepted_cli_receipt_provides_wait_commands(monkeypatch, transport):
+def test_accepted_cli_receipt_provides_wait_commands():
+    for transport in ["agent", "http"]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_accepted_cli_receipt_provides_wait_commands(monkeypatch, transport)
+
+
+def check_accepted_cli_receipt_provides_wait_commands(monkeypatch, transport):
     project = uuid4()
     jobs = [str(uuid4()), str(uuid4())]
     receipt = {"status": "accepted", "projectId": str(project), "jobIds": jobs, "changed": []}
@@ -555,8 +607,13 @@ def delivery_variant(variant):
     return snapshot.model_copy(update={'canvasItems': tuple(items)}), job
 
 
-@pytest.mark.parametrize('variant', ['adopted', 'candidate', 'material', 'override'])
-def test_completed_job_inspection_takes_delivery_from_job_status(monkeypatch, variant):
+def test_completed_job_inspection_takes_delivery_from_job_status():
+    for variant in ['adopted', 'candidate', 'material', 'override']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_completed_job_inspection_takes_delivery_from_job_status(monkeypatch, variant)
+
+
+def check_completed_job_inspection_takes_delivery_from_job_status(monkeypatch, variant):
     """job show reports the same delivery as before without reading the whole project."""
     from copy import deepcopy
     from types import SimpleNamespace
@@ -609,7 +666,19 @@ def test_job_inspection_without_a_result_reads_nothing_more(monkeypatch):
         client.http.close()
 
 
-def test_spec_uuid_override_reports_json_help_without_executing(monkeypatch, tmp_path):
+def test_spec_uuid_override_reports_json_help_without_executing(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_spec_uuid_override_reports_json_help_without_executing(monkeypatch, tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_partial_spec_update_reports_missing_fields_before_execution(monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_full_spec_file_update_preserves_fields_and_rejects_stale_version(tmp_path, monkeypatch)
+    check_spec_update_help_explains_replacement_and_json()
+
+
+def check_spec_uuid_override_reports_json_help_without_executing(monkeypatch, tmp_path):
     monkeypatch.setattr(cli.Client, 'execute', lambda *args, **kwargs: pytest.fail('Invalid input reached execution'))
     file = tmp_path / 'update.json'
     file.write_text(json.dumps({'type': 'generationSpec.update', 'payload': {'spec': {'id': str(uuid4())}}}))
@@ -620,7 +689,7 @@ def test_spec_uuid_override_reports_json_help_without_executing(monkeypatch, tmp
     assert 'payload.spec.id' in message and 'omit --spec' in message
 
 
-def test_partial_spec_update_reports_missing_fields_before_execution(monkeypatch):
+def check_partial_spec_update_reports_missing_fields_before_execution(monkeypatch):
     monkeypatch.setattr(cli.Client, 'execute', lambda *args, **kwargs: pytest.fail('Partial spec reached execution'))
     spec = {'id': str(uuid4()), 'projectId': str(uuid4()), 'revision': 1, 'kind': 'video',
             'parameters': {'aspectRatio': '1:1'}}
@@ -640,7 +709,7 @@ def test_asset_query_error_suggests_existing_queries(monkeypatch):
     assert 'query asset.preview' in str(result.exception)
 
 
-def test_full_spec_file_update_preserves_fields_and_rejects_stale_version(tmp_path, monkeypatch):
+def check_full_spec_file_update_preserves_fields_and_rejects_stale_version(tmp_path, monkeypatch):
     api = TestClient(create_app(LocalProjects(tmp_path)), headers={'X-OpenDirector-Request': '1'})
     original_client = httpx.Client
     def forward(request):
@@ -673,7 +742,7 @@ def test_full_spec_file_update_preserves_fields_and_rejects_stale_version(tmp_pa
     assert json.loads(invoke(['project', 'show']).output)['generationSpecs'][0] == after
 
 
-def test_spec_update_help_explains_replacement_and_json():
+def check_spec_update_help_explains_replacement_and_json():
     result = CliRunner().invoke(cli.app, ['generation-spec', 'update', '--help'], terminal_width=200)
     assert result.exit_code == 0
     assert re.search(r'not a(?:\s|│)*spec ID', plain_help(result.output))
@@ -889,8 +958,14 @@ def test_agent_cli_discovers_one_command_for_a_visible_timeline(help_color):
     assert "timeline create" in commands["editor create"]["summary"]
 
 
-@pytest.mark.parametrize("live", [False, True], ids=["http", "agent"])
-def test_revision_scoped_object_queries_use_head_snapshot_before_shared_records(tmp_path, monkeypatch, live):
+def test_revision_scoped_object_queries_use_head_snapshot_before_shared_records(tmp_path_factory):
+    for live in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_revision_scoped_object_queries_use_head_snapshot_before_shared_records(tmp_path, monkeypatch, live)
+
+
+def check_revision_scoped_object_queries_use_head_snapshot_before_shared_records(tmp_path, monkeypatch, live):
     import asyncio
     from opendirector.agent.tools import AgentTools
     from opendirector.application.creation.creation_canvas import CreationCanvas
@@ -1079,8 +1154,14 @@ print(json.dumps({
     assert "Example command document for --file:" not in plain_help(create_help.output)
 
 
-@pytest.mark.parametrize("live", [False, True], ids=["http", "agent"])
-def test_receipt_show_works_in_http_and_agent_modes_and_reports_missing_receipt(tmp_path, monkeypatch, live):
+def test_receipt_show_works_in_http_and_agent_modes_and_reports_missing_receipt(tmp_path_factory):
+    for live in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_receipt_show_works_in_http_and_agent_modes_and_reports_missing_receipt(tmp_path, monkeypatch, live)
+
+
+def check_receipt_show_works_in_http_and_agent_modes_and_reports_missing_receipt(tmp_path, monkeypatch, live):
     import asyncio
     from opendirector.agent.tools import AgentTools
     from opendirector.infrastructure.creation_projects import CreationProjects
@@ -1133,8 +1214,13 @@ def test_receipt_show_works_in_http_and_agent_modes_and_reports_missing_receipt(
     assert any(entry["command"] == "receipt show" for entry in caps["commands"])
 
 
-@pytest.mark.parametrize("language", ["en-US", "zh-CN"])
-def test_cli_main_preserves_command_conflict_guidance_and_receipt_command_end_to_end(tmp_path, language):
+def test_cli_main_preserves_command_conflict_guidance_and_receipt_command_end_to_end(tmp_path_factory):
+    for language in ["en-US", "zh-CN"]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_cli_main_preserves_command_conflict_guidance_and_receipt_command_end_to_end(tmp_path, language)
+
+
+def check_cli_main_preserves_command_conflict_guidance_and_receipt_command_end_to_end(tmp_path, language):
     import asyncio
     import os
     import tempfile
@@ -1205,8 +1291,13 @@ def test_cli_main_preserves_command_conflict_guidance_and_receipt_command_end_to
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("language", ["en-US", "zh-CN"])
-def test_live_cli_asset_import_verifies_content_on_cross_turn_replay(tmp_path, language):
+def test_live_cli_asset_import_verifies_content_on_cross_turn_replay(tmp_path_factory):
+    for language in ["en-US", "zh-CN"]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_live_cli_asset_import_verifies_content_on_cross_turn_replay(tmp_path, language)
+
+
+def check_live_cli_asset_import_verifies_content_on_cross_turn_replay(tmp_path, language):
     import asyncio
     import tempfile
     from opendirector.agent.cli_transport import turn_environment
@@ -1631,18 +1722,19 @@ def test_agent_reads_forward_operation_id(monkeypatch):
         {'editorId': str(item_id), 'includeImage': False, 'mobilePreview': False}, identity=op_id)
 
 
-@pytest.mark.parametrize('command', ['receipt', 'generation'])
-def test_dedicated_query_forwards_step_id(monkeypatch, command):
-    client = _mock_live_client(monkeypatch)
-    client.query.return_value = {'allReady': True}
-    step_id, target = uuid4(), str(uuid4())
-    args = ['receipt', 'show', target] if command == 'receipt' else ['generation', 'precheck', '--spec-id', target]
-    result = CliRunner().invoke(cli.app, ['--operation-id', str(step_id), *args])
-    assert result.exit_code == 0
-    if command == 'receipt':
-        client.query.assert_called_once_with('receipt.get', identity=step_id, objectId=target)
-    else:
-        client.query.assert_called_once_with('generation.precheck', identity=step_id, specIds=[target])
+def test_dedicated_query_forwards_step_id():
+    for command in ['receipt', 'generation']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            client = _mock_live_client(monkeypatch)
+            client.query.return_value = {'allReady': True}
+            step_id, target = uuid4(), str(uuid4())
+            args = ['receipt', 'show', target] if command == 'receipt' else ['generation', 'precheck', '--spec-id', target]
+            result = CliRunner().invoke(cli.app, ['--operation-id', str(step_id), *args])
+            assert result.exit_code == 0
+            if command == 'receipt':
+                client.query.assert_called_once_with('receipt.get', identity=step_id, objectId=target)
+            else:
+                client.query.assert_called_once_with('generation.precheck', identity=step_id, specIds=[target])
 
 
 def test_motion_inspect_retry_preserves_relative_output_dir(tmp_path, monkeypatch):
@@ -1659,8 +1751,13 @@ def test_motion_inspect_retry_preserves_relative_output_dir(tmp_path, monkeypatc
     assert client.call.call_args == first
 
 
-@pytest.mark.parametrize('case', ['model_missing', 'wrong_kind', 'content_failure'])
-def test_unsuccessful_composite_read_never_binds_operation_id(monkeypatch, case):
+def test_unsuccessful_composite_read_never_binds_operation_id():
+    for case in ['model_missing', 'wrong_kind', 'content_failure']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_unsuccessful_composite_read_never_binds_operation_id(monkeypatch, case)
+
+
+def check_unsuccessful_composite_read_never_binds_operation_id(monkeypatch, case):
     client = _mock_live_client(monkeypatch)
     operation, item = uuid4(), uuid4()
     if case == 'model_missing':
@@ -1694,17 +1791,18 @@ def test_compression_task_forwards_explicit_operation_id(monkeypatch):
     client.call.assert_called_once_with('compression_task', {'taskId': str(task), 'action': 'publish'}, identity=operation)
 
 
-@pytest.mark.parametrize('summary', [False, True])
-def test_project_show_keeps_turn_references_and_step_identity(monkeypatch, summary):
-    operation = uuid4()
-    client = _mock_live_client(monkeypatch)
-    references = [{'id': str(uuid4()), 'name': 'Selected source'}]
-    client.call.return_value = {'project': {'project': {'id': str(uuid4())}}, 'turnReferences': references}
-    result = CliRunner().invoke(cli.app, ['--operation-id', str(operation), 'project', 'show',
-                                        *(['--summary'] if summary else [])])
-    assert result.exit_code == 0, result.exception
-    assert json.loads(result.output)['turnReferences'] == references
-    client.call.assert_called_once_with('read_project', {}, identity=operation)
+def test_project_show_keeps_turn_references_and_step_identity():
+    for summary in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            operation = uuid4()
+            client = _mock_live_client(monkeypatch)
+            references = [{'id': str(uuid4()), 'name': 'Selected source'}]
+            client.call.return_value = {'project': {'project': {'id': str(uuid4())}}, 'turnReferences': references}
+            result = CliRunner().invoke(cli.app, ['--operation-id', str(operation), 'project', 'show',
+                                                *(['--summary'] if summary else [])])
+            assert result.exit_code == 0, result.exception
+            assert json.loads(result.output)['turnReferences'] == references
+            client.call.assert_called_once_with('read_project', {}, identity=operation)
 
 
 def test_asset_download_forwards_step_identity(monkeypatch):
@@ -1718,64 +1816,67 @@ def test_asset_download_forwards_step_identity(monkeypatch):
         {'assetId': str(asset), 'revision': 1, 'path': 'source.mp4'}, identity=operation)
 
 
-@pytest.mark.parametrize(('terminal', 'exit_code'), [('succeeded', 0), ('failed', 1)])
-def test_agent_job_wait_uses_step_identity_only_for_successful_terminal_read(monkeypatch, terminal, exit_code):
-    op_id, job_id = uuid4(), str(uuid4())
-    client = _mock_live_client(monkeypatch)
-    finished = {'jobs': [{'id': job_id, 'status': terminal}]}
-    client.query.side_effect = [{'jobs': [{'id': job_id, 'status': 'running'}]}, finished]
+def test_agent_job_wait_uses_step_identity_only_for_successful_terminal_read():
+    for terminal, exit_code in [('succeeded', 0), ('failed', 1)]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            op_id, job_id = uuid4(), str(uuid4())
+            client = _mock_live_client(monkeypatch)
+            finished = {'jobs': [{'id': job_id, 'status': terminal}]}
+            client.query.side_effect = [{'jobs': [{'id': job_id, 'status': 'running'}]}, finished]
 
-    result = CliRunner().invoke(cli.app, ['--operation-id', str(op_id), 'job', 'wait', job_id])
+            result = CliRunner().invoke(cli.app, ['--operation-id', str(op_id), 'job', 'wait', job_id])
 
-    assert result.exit_code == exit_code, result.exception
-    emitted = json.loads(result.output)
-    assert emitted['jobs'] == finished['jobs']
-    assert len(client.query.call_args_list) == 2
-    assert all(item.args == ('job.status',) and item.kwargs['objectIds'] == [job_id] and item.kwargs['until'] == 'all'
-               for item in client.query.call_args_list)
-    if terminal == 'succeeded':
-        client.call.assert_called_once_with(
-            'query', {'type': 'job.status', 'objectIds': [job_id], 'waitSeconds': 0, 'until': 'all'}, identity=op_id,
-        )
-    else:
-        client.call.assert_not_called()
-
-
-@pytest.mark.parametrize(('arguments', 'body', 'tool'), [
-    (['ask-user', '--file', '-'], {'questions': [{
-        'id': 'duration', 'question': 'Duration?',
-        'options': [{'id': '8s', 'label': '8 seconds (Recommended)', 'impact': 'Compact story'}],
-    }]}, 'ask_user'),
-    (['plan', 'save', '--file', '-'], {'summary': 'Inspect and write', 'steps': [
-        {'content': 'Inspect media', 'kind': 'inspection'}, 'Write storyboard',
-    ]}, 'update_plan'),
-    (['plan', 'save', '--summary', '12 seconds', '--step', 'Write storyboard'], None, 'update_plan'),
-    (['plan', 'complete-step', '--step', 'step-1', '--summary', 'Verified media'], None, 'complete_step'),
-])
-def test_ask_plan_commands_validate_and_forward_step_identity(monkeypatch, arguments, body, tool):
-    from opendirector.agent.decisions import AskUserInput, CompleteStepInput, UpdatePlanInput
-    client = _mock_live_client(monkeypatch)
-    client.call.return_value = {'status': 'saved'}
-    operation = uuid4()
-    result = CliRunner().invoke(cli.app, ['--operation-id', str(operation), *arguments],
-                                input=json.dumps(body) if body else None)
-    assert result.exit_code == 0, (result.output, result.exception)
-    assert json.loads(result.output) == {'status': 'saved'}
-    model = {'ask_user': AskUserInput, 'update_plan': UpdatePlanInput, 'complete_step': CompleteStepInput}[tool]
-    expected = body if body is not None else (
-        {'summary': '12 seconds', 'steps': ['Write storyboard']} if tool == 'update_plan'
-        else {'stepId': 'step-1', 'summary': 'Verified media'}
-    )
-    client.call.assert_called_once_with(tool, model.model_validate(expected).model_dump(mode='json'), identity=operation)
-    client.request.assert_not_called()
+            assert result.exit_code == exit_code, result.exception
+            emitted = json.loads(result.output)
+            assert emitted['jobs'] == finished['jobs']
+            assert len(client.query.call_args_list) == 2
+            assert all(item.args == ('job.status',) and item.kwargs['objectIds'] == [job_id] and item.kwargs['until'] == 'all'
+                       for item in client.query.call_args_list)
+            if terminal == 'succeeded':
+                client.call.assert_called_once_with(
+                    'query', {'type': 'job.status', 'objectIds': [job_id], 'waitSeconds': 0, 'until': 'all'}, identity=op_id,
+                )
+            else:
+                client.call.assert_not_called()
 
 
-@pytest.mark.parametrize('command', [['ask-user', '--file', '-'], ['plan', 'save', '--file', '-']])
-def test_invalid_ask_plan_input_never_reaches_gateway(monkeypatch, command):
-    client = _mock_live_client(monkeypatch)
-    result = CliRunner().invoke(cli.app, command, input='{}')
-    assert result.exit_code != 0
-    client.call.assert_not_called()
+def test_ask_plan_commands_validate_and_forward_step_identity():
+    for arguments, body, tool in [
+        (['ask-user', '--file', '-'], {'questions': [{
+            'id': 'duration', 'question': 'Duration?',
+            'options': [{'id': '8s', 'label': '8 seconds (Recommended)', 'impact': 'Compact story'}],
+        }]}, 'ask_user'),
+        (['plan', 'save', '--file', '-'], {'summary': 'Inspect and write', 'steps': [
+            {'content': 'Inspect media', 'kind': 'inspection'}, 'Write storyboard',
+        ]}, 'update_plan'),
+        (['plan', 'save', '--summary', '12 seconds', '--step', 'Write storyboard'], None, 'update_plan'),
+        (['plan', 'complete-step', '--step', 'step-1', '--summary', 'Verified media'], None, 'complete_step'),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            from opendirector.agent.decisions import AskUserInput, CompleteStepInput, UpdatePlanInput
+            client = _mock_live_client(monkeypatch)
+            client.call.return_value = {'status': 'saved'}
+            operation = uuid4()
+            result = CliRunner().invoke(cli.app, ['--operation-id', str(operation), *arguments],
+                                        input=json.dumps(body) if body else None)
+            assert result.exit_code == 0, (result.output, result.exception)
+            assert json.loads(result.output) == {'status': 'saved'}
+            model = {'ask_user': AskUserInput, 'update_plan': UpdatePlanInput, 'complete_step': CompleteStepInput}[tool]
+            expected = body if body is not None else (
+                {'summary': '12 seconds', 'steps': ['Write storyboard']} if tool == 'update_plan'
+                else {'stepId': 'step-1', 'summary': 'Verified media'}
+            )
+            client.call.assert_called_once_with(tool, model.model_validate(expected).model_dump(mode='json'), identity=operation)
+            client.request.assert_not_called()
+
+
+def test_invalid_ask_plan_input_never_reaches_gateway():
+    for command in [['ask-user', '--file', '-'], ['plan', 'save', '--file', '-']]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            client = _mock_live_client(monkeypatch)
+            result = CliRunner().invoke(cli.app, command, input='{}')
+            assert result.exit_code != 0
+            client.call.assert_not_called()
 
 
 def test_cli_version_is_local_unless_url_is_explicit(monkeypatch, tmp_path):
@@ -1788,12 +1889,18 @@ def test_cli_version_is_local_unless_url_is_explicit(monkeypatch, tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("args, language, expected, absent", [
-    ([], "zh-CN", ["更新说明", "Timeline", "更新源码"], ["Release notes"]),
-    (["--check"], "en-US", ["Available update", "1.0.0"], ["Timeline", "pip install"]),
-    (["--dry-run"], "en-US", ["pip install -e ."], ["Timeline"]),
-])
-def test_cli_checks_the_local_installation_without_a_server(args, language, expected, absent, monkeypatch, tmp_path):
+def test_cli_checks_the_local_installation_without_a_server(tmp_path_factory):
+    for args, language, expected, absent in [
+        ([], "zh-CN", ["更新说明", "Timeline", "更新源码"], ["Release notes"]),
+        (["--check"], "en-US", ["Available update", "1.0.0"], ["Timeline", "pip install"]),
+        (["--dry-run"], "en-US", ["pip install -e ."], ["Timeline"]),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_cli_checks_the_local_installation_without_a_server(args, language, expected, absent, monkeypatch, tmp_path)
+
+
+def check_cli_checks_the_local_installation_without_a_server(args, language, expected, absent, monkeypatch, tmp_path):
     monkeypatch.setenv("OPENDIRECTOR_ROOT", str(tmp_path))
     monkeypatch.setenv("OPENDIRECTOR_LANGUAGE", language)
     monkeypatch.delenv("OPENDIRECTOR_DESKTOP_EXECUTABLE", raising=False)
@@ -1848,13 +1955,19 @@ def test_cli_explicit_url_checks_server_without_project_context(monkeypatch, tmp
     assert all("X-OpenDirector-Session" not in request.headers for request in requests)
 
 
-@pytest.mark.parametrize("change", [
-    {"latest": None},
-    {"compatible": None},
-    {"releaseUrl": "https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.0.1"},
-    {"downloadUrl": "https://example.org/fake.dmg"},
-])
-def test_cli_rejects_invalid_remote_updates(monkeypatch, tmp_path, change):
+def test_cli_rejects_invalid_remote_updates(tmp_path_factory):
+    for change in [
+        {"latest": None},
+        {"compatible": None},
+        {"releaseUrl": "https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.0.1"},
+        {"downloadUrl": "https://example.org/fake.dmg"},
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_cli_rejects_invalid_remote_updates(monkeypatch, tmp_path, change)
+
+
+def check_cli_rejects_invalid_remote_updates(monkeypatch, tmp_path, change):
     from opendirector.updates import Updates
     state = Updates(tmp_path).snapshot()
     state.update(current="0.1.2", latest="1.0.0", compatible="1.0.0", status="available",
@@ -1868,17 +1981,17 @@ def test_cli_rejects_invalid_remote_updates(monkeypatch, tmp_path, change):
     assert json.loads(result.output) == {"error": "invalid"}
 
 
-@pytest.mark.parametrize("kinds", [("video", "image", "image", "audio"), ("text", "video")])
-def test_happywan_edit_preserves_mixed_canvas_references(kinds):
-    client = Mock(operation_id=uuid4())
-    client.models.return_value = [dict(id=str(uuid4()), kind='video', modelId='happywan',
-                                       inputRules={'videoModes': ['edit', 'extend']})]
-    items = [dict(id=str(uuid4()), kind=k) for k in kinds]
-    client.snapshot.return_value = dict(project=dict(id=str(uuid4())), canvasItems=items)
-    client.execute.return_value = dict(changed=[dict(objectType=k, revision=1, id=str(uuid4()))
-                                                for k in ('canvas_item', 'generation_spec')])
-    cli.video_create(Mock(obj=client), 'happywan', 'Change costumes', 7, 0, 0, video_operation='edit',
-                     reference_item=[UUID(i['id']) for i in items])
-    payload = client.execute.call_args.args[1]
-    assert [r['source']['id'] for r in payload['references']] == [i['id'] for i in items]
-    assert payload['spec']['parameters'] == {'videoMode': 'edit', 'durationSeconds': None}
+def test_happywan_edit_preserves_mixed_canvas_references():
+    for kinds in [("video", "image", "image", "audio"), ("text", "video")]:
+        client = Mock(operation_id=uuid4())
+        client.models.return_value = [dict(id=str(uuid4()), kind='video', modelId='happywan',
+                                           inputRules={'videoModes': ['edit', 'extend']})]
+        items = [dict(id=str(uuid4()), kind=k) for k in kinds]
+        client.snapshot.return_value = dict(project=dict(id=str(uuid4())), canvasItems=items)
+        client.execute.return_value = dict(changed=[dict(objectType=k, revision=1, id=str(uuid4()))
+                                                    for k in ('canvas_item', 'generation_spec')])
+        cli.video_create(Mock(obj=client), 'happywan', 'Change costumes', 7, 0, 0, video_operation='edit',
+                         reference_item=[UUID(i['id']) for i in items])
+        payload = client.execute.call_args.args[1]
+        assert [r['source']['id'] for r in payload['references']] == [i['id'] for i in items]
+        assert payload['spec']['parameters'] == {'videoMode': 'edit', 'durationSeconds': None}

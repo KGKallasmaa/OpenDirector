@@ -1,3 +1,5 @@
+from test_model_availability import make_service_case
+from test_tool_tasks import make_project_case
 import asyncio
 import base64
 import hashlib
@@ -50,23 +52,22 @@ def config(kind, protocol='openai'):
             'modelId': 'demo'}
 
 
-@pytest.mark.parametrize('capability,kind,protocol,operation,profile,path,output', [
-    ('text.chat', 'agent', 'openai', 'chat', 'text_response', '/chat/completions', 'text'),
-    ('image.generate', 'image', 'openai', 'image_generation', 'text_to_image', '/images/generations', 'image'),
-    ('image.edit', 'image', 'openai', 'image_edit', 'image_to_image', '/images/edits', 'image'),
-    ('image.cutout', 'image', 'openai', 'image_edit', 'image_to_image', '/images/edits', 'image'),
-    ('video.generate', 'video', 'vllm_omni', 'video_generation', 'text_to_video', '/videos', 'video'),
-    ('video.first_frame', 'video', 'vllm_omni', 'video_generation', 'image_to_video', '/videos', 'video'),
-    ('video.edit', 'video', 'vllm_omni', 'video_generation', 'video_to_video', '/videos', 'video'),
-    ('audio.speech', 'audio', 'openai', 'speech', 'text_to_speech', '/audio/speech', 'audio'),
-    ('audio.music', 'audio', 'vllm_omni_music', 'speech', 'lyrics_to_music', '/audio/speech', 'audio'),
-])
-@pytest.mark.parametrize('actual', [False, True])
-def test_shared_candidates_keep_the_adapters_request(
-        capability, kind, protocol, operation, profile, path, output, actual):
-    request = tool_request(config(kind, protocol), capability, actual=actual)
-    assert (request.operation, request.profile, request.path, request.output, request.method) == (
-        operation, profile, '/proxy/v1' + path, output, 'POST')
+def test_shared_candidates_keep_the_adapters_request():
+    for actual in [False, True]:
+        for capability, kind, protocol, operation, profile, path, output in [
+        ('text.chat', 'agent', 'openai', 'chat', 'text_response', '/chat/completions', 'text'),
+        ('image.generate', 'image', 'openai', 'image_generation', 'text_to_image', '/images/generations', 'image'),
+        ('image.edit', 'image', 'openai', 'image_edit', 'image_to_image', '/images/edits', 'image'),
+        ('image.cutout', 'image', 'openai', 'image_edit', 'image_to_image', '/images/edits', 'image'),
+        ('video.generate', 'video', 'vllm_omni', 'video_generation', 'text_to_video', '/videos', 'video'),
+        ('video.first_frame', 'video', 'vllm_omni', 'video_generation', 'image_to_video', '/videos', 'video'),
+        ('video.edit', 'video', 'vllm_omni', 'video_generation', 'video_to_video', '/videos', 'video'),
+        ('audio.speech', 'audio', 'openai', 'speech', 'text_to_speech', '/audio/speech', 'audio'),
+        ('audio.music', 'audio', 'vllm_omni_music', 'speech', 'lyrics_to_music', '/audio/speech', 'audio'),
+    ]:
+            request = tool_request(config(kind, protocol), capability, actual=actual)
+            assert (request.operation, request.profile, request.path, request.output, request.method) == (
+                operation, profile, '/proxy/v1' + path, output, 'POST')
 
 
 def test_an_absent_shared_candidate_is_not_replaced_by_a_local_mapping(monkeypatch):
@@ -79,8 +80,13 @@ def test_a_matching_profile_under_another_operation_is_not_selected(monkeypatch)
     assert tool_request(config('video', 'vllm_omni'), 'video.first_frame') is None
 
 
-@pytest.mark.parametrize('capability', ['video.first_frame', 'video.edit'])
-def test_required_roles_are_read_from_the_shared_contract(monkeypatch, capability):
+def test_required_roles_are_read_from_the_shared_contract():
+    for capability in ['video.first_frame', 'video.edit']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_required_roles_are_read_from_the_shared_contract(monkeypatch, capability)
+
+
+def check_required_roles_are_read_from_the_shared_contract(monkeypatch, capability):
     calls = []
     original = contract.required_roles_for
 
@@ -94,14 +100,14 @@ def test_required_roles_are_read_from_the_shared_contract(monkeypatch, capabilit
     assert request.required_roles == frozenset(original(capability))
 
 
-@pytest.mark.parametrize('kind,protocol,capability', [
-    ('video', 'volcengine', 'video.first_frame'),
-    ('audio', 'openai', 'audio.music'),
-    ('audio', 'vllm_omni_music', 'audio.speech'),
-    ('audio', 'openai', 'audio.effect'),
-])
-def test_a_shared_candidate_cannot_add_an_adapter_request(kind, protocol, capability):
-    assert tool_request(config(kind, protocol), capability) is None
+def test_a_shared_candidate_cannot_add_an_adapter_request():
+    for kind, protocol, capability in [
+        ('video', 'volcengine', 'video.first_frame'),
+        ('audio', 'openai', 'audio.music'),
+        ('audio', 'vllm_omni_music', 'audio.speech'),
+        ('audio', 'openai', 'audio.effect'),
+    ]:
+        assert tool_request(config(kind, protocol), capability) is None
 
 
 def test_editing_support_does_not_grant_a_cutout_adapter():
@@ -132,16 +138,22 @@ def test_deployment_summary_does_not_grant_a_different_selected_model(service):
     assert availability.decision(private, tool_request(private, 'image.edit'))['status'] == 'unavailable'
 
 
-@pytest.mark.parametrize('capability,scenario,status,reason', [
-    ('video.first_frame', 'minimum_two', 'unavailable', 'required_inputs_missing'),
-    ('video.first_frame', 'maximum_zero', 'unavailable', 'input_count_exceeded'),
-    ('video.first_frame', 'complete', 'available', None),
-    ('video.edit', 'complete', 'available', None),
-    ('video.edit', 'split_routes', 'unknown', 'input_contract_unknown'),
-    ('video.first_frame', 'missing_roles', 'unknown', 'input_contract_unknown'),
-])
-@pytest.mark.parametrize('actual', [False, True])
-def test_catalogue_and_submission_check_counts_on_the_actual_route(
+def test_catalogue_and_submission_check_counts_on_the_actual_route(tmp_path_factory):
+    for actual in [False, True]:
+        for capability, scenario, status, reason in [
+        ('video.first_frame', 'minimum_two', 'unavailable', 'required_inputs_missing'),
+        ('video.first_frame', 'maximum_zero', 'unavailable', 'input_count_exceeded'),
+        ('video.first_frame', 'complete', 'available', None),
+        ('video.edit', 'complete', 'available', None),
+        ('video.edit', 'split_routes', 'unknown', 'input_contract_unknown'),
+        ('video.first_frame', 'missing_roles', 'unknown', 'input_contract_unknown'),
+    ]:
+            tmp_path = tmp_path_factory.mktemp('case')
+            with make_service_case(tmp_path) as service:
+                check_catalogue_and_submission_check_counts_on_the_actual_route(service, capability, scenario, status, reason, actual)
+
+
+def check_catalogue_and_submission_check_counts_on_the_actual_route(
         service, capability, scenario, status, reason, actual):
     configs, _, state, availability = service
     saved = configs.save('video', 'http://models.test/proxy/v1', 'MiniMaxAI/MiniMax-H3', '',
@@ -288,30 +300,32 @@ def observed(age):
     return datetime.fromtimestamp(NOW - age, timezone.utc).isoformat()
 
 
-@pytest.mark.parametrize('age,reason,remaining', [
-    (21 * 86400, 'stale_declaration', 0),
-    (30, 'stale_declaration', 0),
-    (29.5, 'operation_unsupported', .5),
-    (28, 'operation_unsupported', 2),
-    (0, 'operation_unsupported', 30),
-    (-2, 'operation_unsupported', 30),
-    (-2.001, 'observation_time_invalid', 0),
-])
-def test_declaration_age_limits_negative_evidence_and_cache(service, age, reason, remaining):
-    configs, saved, state, availability = service
-    state['document']['observed_at'] = observed(age)
-    operation = state['document']['models'][0]['operations']['chat']
-    operation['support'] = operation['profiles'][0]['support'] = 'unsupported'
-    availability.refresh()
-    config = private(configs, saved)
-    value = availability.model(config)
-    assert value['reasonCode'] == reason
-    assert value['status'] == ('unavailable' if remaining else 'unknown')
-    if remaining:
-        assert (value['expiresAt'] - value['checkedAt']) / 1000 == remaining
-        state['clock'] += remaining
-        assert availability.model(config)['status'] == 'unknown'
-    assert len(state['calls']) == 1  # Reading expiration never contacts the service.
+def test_declaration_age_limits_negative_evidence_and_cache(tmp_path_factory):
+    for age, reason, remaining in [
+        (21 * 86400, 'stale_declaration', 0),
+        (30, 'stale_declaration', 0),
+        (29.5, 'operation_unsupported', .5),
+        (28, 'operation_unsupported', 2),
+        (0, 'operation_unsupported', 30),
+        (-2, 'operation_unsupported', 30),
+        (-2.001, 'observation_time_invalid', 0),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, state, availability = service
+            state['document']['observed_at'] = observed(age)
+            operation = state['document']['models'][0]['operations']['chat']
+            operation['support'] = operation['profiles'][0]['support'] = 'unsupported'
+            availability.refresh()
+            config = private(configs, saved)
+            value = availability.model(config)
+            assert value['reasonCode'] == reason
+            assert value['status'] == ('unavailable' if remaining else 'unknown')
+            if remaining:
+                assert (value['expiresAt'] - value['checkedAt']) / 1000 == remaining
+                state['clock'] += remaining
+                assert availability.model(config)['status'] == 'unknown'
+            assert len(state['calls']) == 1  # Reading expiration never contacts the service.
 
 
 def test_refresh_cannot_renew_a_document_that_has_expired_at_its_source(service):
@@ -325,25 +339,27 @@ def test_refresh_cannot_renew_a_document_that_has_expired_at_its_source(service)
     assert len(state['calls']) == 2
 
 
-@pytest.mark.parametrize('age,remaining', [(21 * 86400, 0), (5, 0), (4.5, .5), (0, 5), (-2, 5), (-2.001, 0)])
-@pytest.mark.parametrize('scope', ['deployment', 'worker'])
-def test_execution_age_expires_independently_of_a_fresh_declaration(service, age, remaining, scope):
-    configs, saved, state, availability = service
-    execution = state['document']['models'][0]['operations']['chat']['execution']
-    execution.update(state='paused', scope=scope, observed_at=observed(age))
-    availability.refresh()
-    value = availability.model(private(configs, saved))['operations'][0]
-    assert value['declaration']['status'] == 'available'
-    assert value['execution']['state'] == ('paused' if remaining else 'unknown')
-    assert value['status'] == ('unavailable' if remaining and scope == 'deployment' else 'available')
-    if remaining:
-        assert (value['execution']['expiresAt'] - value['execution']['checkedAt']) / 1000 == remaining
-        state['clock'] += remaining
-        assert availability.model(private(configs, saved))['status'] == 'available'
-    else:
-        # An already rejected pause must not force a network query on each submit.
-        availability.prepare(private(configs, saved))
-    assert len(state['calls']) == 1
+def test_execution_age_expires_independently_of_a_fresh_declaration(tmp_path_factory):
+    for scope in ['deployment', 'worker']:
+        for age, remaining in [(21 * 86400, 0), (5, 0), (4.5, .5), (0, 5), (-2, 5), (-2.001, 0)]:
+            tmp_path = tmp_path_factory.mktemp('case')
+            with make_service_case(tmp_path) as service:
+                configs, saved, state, availability = service
+                execution = state['document']['models'][0]['operations']['chat']['execution']
+                execution.update(state='paused', scope=scope, observed_at=observed(age))
+                availability.refresh()
+                value = availability.model(private(configs, saved))['operations'][0]
+                assert value['declaration']['status'] == 'available'
+                assert value['execution']['state'] == ('paused' if remaining else 'unknown')
+                assert value['status'] == ('unavailable' if remaining and scope == 'deployment' else 'available')
+                if remaining:
+                    assert (value['execution']['expiresAt'] - value['execution']['checkedAt']) / 1000 == remaining
+                    state['clock'] += remaining
+                    assert availability.model(private(configs, saved))['status'] == 'available'
+                else:
+                    # An already rejected pause must not force a network query on each submit.
+                    availability.prepare(private(configs, saved))
+                assert len(state['calls']) == 1
 
 
 def test_pause_refresh_uses_the_remaining_remote_lifetime(service):
@@ -367,13 +383,15 @@ def test_execution_never_outlives_its_document(service):
     assert availability.model(private(configs, saved))['status'] == 'unknown'
 
 
-@pytest.mark.parametrize('invalid', [None, 'not a timestamp', '2026-11-11T12:00:00'])
-def test_invalid_optional_execution_timestamp_preserves_declaration(service, invalid):
-    configs, saved, state, availability = service
-    state['document']['models'][0]['operations']['chat']['execution'].update(state='paused', observed_at=invalid)
-    availability.refresh()
-    value = availability.model(private(configs, saved))['operations'][0]
-    assert value['status'] == 'available' and value['execution']['state'] == 'unknown'
+def test_invalid_optional_execution_timestamp_preserves_declaration(tmp_path_factory):
+    for invalid in [None, 'not a timestamp', '2026-11-11T12:00:00']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, state, availability = service
+            state['document']['models'][0]['operations']['chat']['execution'].update(state='paused', observed_at=invalid)
+            availability.refresh()
+            value = availability.model(private(configs, saved))['operations'][0]
+            assert value['status'] == 'available' and value['execution']['state'] == 'unknown'
 
 
 def test_system_clock_change_does_not_renew_remote_pause(service):
@@ -388,21 +406,23 @@ def test_system_clock_change_does_not_renew_remote_pause(service):
     assert availability.model(private(configs, saved))['status'] == 'available'
 
 
-@pytest.mark.parametrize('age', [0, 30, 21 * 86400, -2.001])
-def test_expired_request_constraints_cannot_reject_actual_inputs(service, age):
-    configs, saved, state, availability = service
-    state['document']['observed_at'] = observed(age)
-    state['document']['models'][0]['operations']['chat']['profiles'][0]['routes'][0]['request'] = {
-        'inputs': {'image': {'support': 'supported', 'max_count': 1}},
-        'parameters': {'max_tokens': {'support': 'supported', 'type': 'integer', 'maximum': 10}},
-    }
-    config = private(configs, saved)
-    availability.refresh()
-    request = replace(requests_for(config)[0], inputs=frozenset({'text', 'image'}),
-                      input_counts=(('text', 1), ('image', 2)), parameters=(('max_tokens', 42),))
-    value = availability.decision(config, request)
-    assert value['status'] == ('unavailable' if age == 0 else 'unknown')
-    assert (availability.request_constraints(config, request) is not None) == (age == 0)
+def test_expired_request_constraints_cannot_reject_actual_inputs(tmp_path_factory):
+    for age in [0, 30, 21 * 86400, -2.001]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, state, availability = service
+            state['document']['observed_at'] = observed(age)
+            state['document']['models'][0]['operations']['chat']['profiles'][0]['routes'][0]['request'] = {
+                'inputs': {'image': {'support': 'supported', 'max_count': 1}},
+                'parameters': {'max_tokens': {'support': 'supported', 'type': 'integer', 'maximum': 10}},
+            }
+            config = private(configs, saved)
+            availability.refresh()
+            request = replace(requests_for(config)[0], inputs=frozenset({'text', 'image'}),
+                              input_counts=(('text', 1), ('image', 2)), parameters=(('max_tokens', 42),))
+            value = availability.decision(config, request)
+            assert value['status'] == ('unavailable' if age == 0 else 'unknown')
+            assert (availability.request_constraints(config, request) is not None) == (age == 0)
 
 
 # Capability input projection
@@ -410,27 +430,27 @@ def test_expired_request_constraints_cannot_reject_actual_inputs(service, age):
 # Admission follows provider comparison rules and actual media transmission.
 
 
-@pytest.mark.parametrize('rule,options,value', [
-    ('title', ['English'], 'english'), ('title', ['english'], 'ENGLISH'),
-    ('lower', ['af_heart'], 'AF_HEART'), ('lower', ['default'], 'DEFAULT'),
-    ('strip_lower', ['default', ''], ' DEFAULT '), ('strip_lower', ['default', ''], '  '),
-])
-def test_enum_comparison_preserves_the_actual_parameter(rule, options, value):
-    contract = RequestConstraints.model_validate({'parameters': {'voice': {
-        'type': 'string', 'enum': options, 'enum_normalization': rule}}})
-    parameters = {'voice': value}
-    assert constraint_failure(contract, None, parameters) is None
-    assert parameters == {'voice': value}
-    assert contract.parameters['voice'].enum == options
-    assert constraint_failure(contract, None, {'voice': 'missing'}) == (
-        'parameter_value_unsupported', {'parameter': 'voice'})
+def test_enum_comparison_preserves_the_actual_parameter():
+    for rule, options, value in [
+        ('title', ['English'], 'english'), ('title', ['english'], 'ENGLISH'),
+        ('lower', ['af_heart'], 'AF_HEART'), ('lower', ['default'], 'DEFAULT'),
+        ('strip_lower', ['default', ''], ' DEFAULT '), ('strip_lower', ['default', ''], '  '),
+    ]:
+        contract = RequestConstraints.model_validate({'parameters': {'voice': {
+            'type': 'string', 'enum': options, 'enum_normalization': rule}}})
+        parameters = {'voice': value}
+        assert constraint_failure(contract, None, parameters) is None
+        assert parameters == {'voice': value}
+        assert contract.parameters['voice'].enum == options
+        assert constraint_failure(contract, None, {'voice': 'missing'}) == (
+            'parameter_value_unsupported', {'parameter': 'voice'})
 
 
-@pytest.mark.parametrize('rule,value', [(None, 'AF_HEART'), ('lower', ' af_heart ')])
-def test_enum_comparison_does_not_add_undeclared_normalization(rule, value):
-    contract = RequestConstraints.model_validate({'parameters': {'voice': {
-        'type': 'string', 'enum': ['af_heart'], 'enum_normalization': rule}}})
-    assert constraint_failure(contract, None, {'voice': value}) is not None
+def test_enum_comparison_does_not_add_undeclared_normalization():
+    for rule, value in [(None, 'AF_HEART'), ('lower', ' af_heart ')]:
+        contract = RequestConstraints.model_validate({'parameters': {'voice': {
+            'type': 'string', 'enum': ['af_heart'], 'enum_normalization': rule}}})
+        assert constraint_failure(contract, None, {'voice': value}) is not None
 
 
 def test_empty_voice_placeholder_is_accepted_without_becoming_a_displayed_voice():
@@ -440,15 +460,15 @@ def test_empty_voice_placeholder_is_accepted_without_becoming_a_displayed_voice(
     assert input_details(contract)[0]['values'] == ['default']
 
 
-@pytest.mark.parametrize('constraint', [
-    {'type': 'string', 'enum': ['default'], 'enum_normalization': 'future'},
-    {'type': 'string', 'enum_normalization': 'lower'},
-    {'type': 'integer', 'enum': [1], 'enum_normalization': 'lower'},
-    {'type': 'string', 'enum': ['default', 1], 'enum_normalization': 'lower'},
-])
-def test_invalid_enum_normalization_is_not_treated_as_exact(constraint):
-    with pytest.raises(ValidationError):
-        ParameterConstraint.model_validate(constraint)
+def test_invalid_enum_normalization_is_not_treated_as_exact():
+    for constraint in [
+        {'type': 'string', 'enum': ['default'], 'enum_normalization': 'future'},
+        {'type': 'string', 'enum_normalization': 'lower'},
+        {'type': 'integer', 'enum': [1], 'enum_normalization': 'lower'},
+        {'type': 'string', 'enum': ['default', 1], 'enum_normalization': 'lower'},
+    ]:
+        with pytest.raises(ValidationError):
+            ParameterConstraint.model_validate(constraint)
 
 
 def test_unknown_normalization_keeps_optional_discovery_unknown(service):
@@ -484,15 +504,17 @@ def reference(kind, transmission):
     return SimpleNamespace(asset=SimpleNamespace(kind=kind), transmission=transmission)
 
 
-@pytest.mark.parametrize('kind', ['audio', 'video'])
-def test_text_metadata_does_not_satisfy_required_media_input(service, kind):
-    configs, saved, state, availability = service
-    config = private(configs, saved)
-    state['document']['models'][0]['operations']['chat']['profiles'][0]['required_inputs'] = ['text', kind]
-    availability.prepare(config)
-    request = generation_request(config, SimpleNamespace(kind='text'), [reference(kind, 'metadata')])
-    assert dict(request.input_counts) == {'text': 1}
-    assert availability.decision(config, request)['reasonCode'] == 'required_inputs_missing'
+def test_text_metadata_does_not_satisfy_required_media_input(tmp_path_factory):
+    for kind in ['audio', 'video']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, state, availability = service
+            config = private(configs, saved)
+            state['document']['models'][0]['operations']['chat']['profiles'][0]['required_inputs'] = ['text', kind]
+            availability.prepare(config)
+            request = generation_request(config, SimpleNamespace(kind='text'), [reference(kind, 'metadata')])
+            assert dict(request.input_counts) == {'text': 1}
+            assert availability.decision(config, request)['reasonCode'] == 'required_inputs_missing'
 
 
 def test_content_image_counts_survive_metadata_and_context_filtering(service):
@@ -504,27 +526,29 @@ def test_content_image_counts_survive_metadata_and_context_filtering(service):
     assert dict(request.input_counts) == {'text': 1, 'image': 1}
 
 
-@pytest.mark.parametrize('paused', [False, True])
-def test_continuation_does_not_claim_video_upload_but_honors_route_pause(service, paused):
-    configs, saved, state, availability = service
-    config = {**private(configs, saved), 'kind': 'video', 'protocol': 'vllm_omni'}
-    state['document'] = document('video_generation', 'text_to_video', '/v1/videos', 'video', now=state['clock'])
-    operation = state['document']['models'][0]['operations']['video_generation']
-    upload = deepcopy(operation['profiles'][0])
-    upload.update(id='video_to_video', support='unsupported')
-    operation['profiles'].append(upload)
-    operation['execution']['state'] = 'paused' if paused else 'unpaused'
-    availability.prepare(config)
-    request = generation_request(config, SimpleNamespace(kind='video'), [
-        reference('video', 'latent'), reference('image', 'content')])
-    assert dict(request.input_counts) == {'text': 1, 'image': 1, 'reference_image': 1}
-    result = availability.decision(config, request)
-    assert result['declaration']['status'] == 'unknown'
-    assert result['declaration']['reasonCode'] == 'profile_not_declared'
-    assert result['reasonCode'] == ('execution_paused' if paused else 'profile_not_declared')
-    assert result['status'] == ('unavailable' if paused else 'unknown')
-    state['clock'] += 6
-    assert availability.decision(config, request)['status'] == 'unknown'
+def test_continuation_does_not_claim_video_upload_but_honors_route_pause(tmp_path_factory):
+    for paused in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, state, availability = service
+            config = {**private(configs, saved), 'kind': 'video', 'protocol': 'vllm_omni'}
+            state['document'] = document('video_generation', 'text_to_video', '/v1/videos', 'video', now=state['clock'])
+            operation = state['document']['models'][0]['operations']['video_generation']
+            upload = deepcopy(operation['profiles'][0])
+            upload.update(id='video_to_video', support='unsupported')
+            operation['profiles'].append(upload)
+            operation['execution']['state'] = 'paused' if paused else 'unpaused'
+            availability.prepare(config)
+            request = generation_request(config, SimpleNamespace(kind='video'), [
+                reference('video', 'latent'), reference('image', 'content')])
+            assert dict(request.input_counts) == {'text': 1, 'image': 1, 'reference_image': 1}
+            result = availability.decision(config, request)
+            assert result['declaration']['status'] == 'unknown'
+            assert result['declaration']['reasonCode'] == 'profile_not_declared'
+            assert result['reasonCode'] == ('execution_paused' if paused else 'profile_not_declared')
+            assert result['status'] == ('unavailable' if paused else 'unknown')
+            state['clock'] += 6
+            assert availability.decision(config, request)['status'] == 'unknown'
 
 
 def test_a_keyframe_is_not_counted_as_a_reference_image(service):
@@ -537,58 +561,64 @@ def test_a_keyframe_is_not_counted_as_a_reference_image(service):
     assert dict(request.input_counts) == {'text': 1, 'image': 1, 'reference_image': 1}
 
 
-@pytest.mark.parametrize('adapter', ['minimax_h3', 'fasth3'])
-def test_a_guided_request_is_checked_with_the_guide_fields_it_sends(service, adapter):
-    configs, saved, state, availability = service
-    config = {**private(configs, saved), 'kind': 'video', 'protocol': 'vllm_omni', 'videoAdapter': adapter}
-    spec = SimpleNamespace(kind='video', parameters=SimpleNamespace(videoMode='reference'))
-    ordinary = SimpleNamespace(asset=SimpleNamespace(kind='image'), transmission='content', role='reference')
-    guides = [SimpleNamespace(asset=SimpleNamespace(kind='image'), transmission='content', role='keyframe', frameTimeMs=time)
-              for time in (1250, 4000)]
-    parameters = {'duration': 5, 'size': '1280x720'}
-    plain = dict(generation_request(config, spec, [ordinary], parameters=parameters).parameters)
-    assert 'quality' not in plain and 'timeline_guides' not in plain
-    guided = dict(generation_request(config, spec, [ordinary, *guides], parameters=parameters).parameters)
-    assert guided['quality'] == 'lossless'
-    assert json.loads(guided['timeline_guides']) == [{'frame_index': 30, 'image': {'upload_index': 0}},
-                                                     {'frame_index': 96, 'image': {'upload_index': 1}}]
-    refused = RequestConstraints.model_validate({'parameters': {'timeline_guides': {'support': 'unsupported'}}})
-    assert constraint_failure(refused, None, guided) == ('parameter_unsupported', {'parameter': 'timeline_guides'})
-    assert constraint_failure(refused, None, plain) is None
+def test_a_guided_request_is_checked_with_the_guide_fields_it_sends(tmp_path_factory):
+    for adapter in ['minimax_h3', 'fasth3']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, state, availability = service
+            config = {**private(configs, saved), 'kind': 'video', 'protocol': 'vllm_omni', 'videoAdapter': adapter}
+            spec = SimpleNamespace(kind='video', parameters=SimpleNamespace(videoMode='reference'))
+            ordinary = SimpleNamespace(asset=SimpleNamespace(kind='image'), transmission='content', role='reference')
+            guides = [SimpleNamespace(asset=SimpleNamespace(kind='image'), transmission='content', role='keyframe', frameTimeMs=time)
+                      for time in (1250, 4000)]
+            parameters = {'duration': 5, 'size': '1280x720'}
+            plain = dict(generation_request(config, spec, [ordinary], parameters=parameters).parameters)
+            assert 'quality' not in plain and 'timeline_guides' not in plain
+            guided = dict(generation_request(config, spec, [ordinary, *guides], parameters=parameters).parameters)
+            assert guided['quality'] == 'lossless'
+            assert json.loads(guided['timeline_guides']) == [{'frame_index': 30, 'image': {'upload_index': 0}},
+                                                             {'frame_index': 96, 'image': {'upload_index': 1}}]
+            refused = RequestConstraints.model_validate({'parameters': {'timeline_guides': {'support': 'unsupported'}}})
+            assert constraint_failure(refused, None, guided) == ('parameter_unsupported', {'parameter': 'timeline_guides'})
+            assert constraint_failure(refused, None, plain) is None
 
 
-@pytest.mark.parametrize('route,unavailable', [
-    ({'method': 'POST', 'path': '/v1/videos', 'transport': 'http', 'exposure': 'disabled'}, True),
-    ({'method': 'GET', 'path': '/v1/videos', 'transport': 'http', 'exposure': 'disabled'}, False),
-    ({'method': 'POST', 'path': '/other/videos', 'transport': 'http', 'exposure': 'disabled'}, False),
-    ({'method': 'POST', 'path': '/v1/videos', 'transport': 'websocket', 'exposure': 'disabled'}, False),
-    (None, False),
-])
-def test_unknown_continuation_profile_still_honors_a_disabled_http_endpoint(service, route, unavailable):
-    configs, saved, state, availability = service
-    config = {**private(configs, saved), 'kind': 'video', 'protocol': 'vllm_omni'}
-    state['document'] = document('video_generation', 'text_to_video', '/v1/videos', 'video', now=state['clock'])
-    state['document']['routes'] = [route] if route else []
-    availability.prepare(config)
-    request = generation_request(config, SimpleNamespace(kind='video'), [reference('video', 'latent')])
-    result = availability.decision(config, request)
-    assert result['status'] == ('unavailable' if unavailable else 'unknown')
-    assert result['reasonCode'] == ('route_disabled' if unavailable else 'profile_not_declared')
+def test_unknown_continuation_profile_still_honors_a_disabled_http_endpoint(tmp_path_factory):
+    for route, unavailable in [
+        ({'method': 'POST', 'path': '/v1/videos', 'transport': 'http', 'exposure': 'disabled'}, True),
+        ({'method': 'GET', 'path': '/v1/videos', 'transport': 'http', 'exposure': 'disabled'}, False),
+        ({'method': 'POST', 'path': '/other/videos', 'transport': 'http', 'exposure': 'disabled'}, False),
+        ({'method': 'POST', 'path': '/v1/videos', 'transport': 'websocket', 'exposure': 'disabled'}, False),
+        (None, False),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, state, availability = service
+            config = {**private(configs, saved), 'kind': 'video', 'protocol': 'vllm_omni'}
+            state['document'] = document('video_generation', 'text_to_video', '/v1/videos', 'video', now=state['clock'])
+            state['document']['routes'] = [route] if route else []
+            availability.prepare(config)
+            request = generation_request(config, SimpleNamespace(kind='video'), [reference('video', 'latent')])
+            result = availability.decision(config, request)
+            assert result['status'] == ('unavailable' if unavailable else 'unknown')
+            assert result['reasonCode'] == ('route_disabled' if unavailable else 'profile_not_declared')
 
 
-@pytest.mark.parametrize('continuation', [False, True])
-def test_disabled_endpoint_reason_survives_a_fresh_pause_observation(service, continuation):
-    configs, saved, state, availability = service
-    config = {**private(configs, saved), 'kind': 'video', 'protocol': 'vllm_omni'}
-    state['document'] = document('video_generation', 'text_to_video', '/v1/videos', 'video', now=state['clock'])
-    state['document']['routes'][0]['exposure'] = 'disabled'
-    state['document']['models'][0]['operations']['video_generation']['execution']['state'] = 'paused'
-    availability.prepare(config)
-    request = (generation_request(config, SimpleNamespace(kind='video'), [reference('video', 'latent')])
-               if continuation else requests_for(config)[0])
-    result = availability.decision(config, request)
-    assert result['reasonCode'] == result['declaration']['reasonCode'] == 'route_disabled'
-    assert result['execution']['state'] == 'paused'
+def test_disabled_endpoint_reason_survives_a_fresh_pause_observation(tmp_path_factory):
+    for continuation in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, state, availability = service
+            config = {**private(configs, saved), 'kind': 'video', 'protocol': 'vllm_omni'}
+            state['document'] = document('video_generation', 'text_to_video', '/v1/videos', 'video', now=state['clock'])
+            state['document']['routes'][0]['exposure'] = 'disabled'
+            state['document']['models'][0]['operations']['video_generation']['execution']['state'] = 'paused'
+            availability.prepare(config)
+            request = (generation_request(config, SimpleNamespace(kind='video'), [reference('video', 'latent')])
+                       if continuation else requests_for(config)[0])
+            result = availability.decision(config, request)
+            assert result['reasonCode'] == result['declaration']['reasonCode'] == 'route_disabled'
+            assert result['execution']['state'] == 'paused'
 
 
 def test_global_endpoint_closure_does_not_require_a_profile_route(service):
@@ -607,8 +637,14 @@ def test_global_endpoint_closure_does_not_require_a_profile_route(service):
 # Cutout keeps image-edit admission, its RGBA adapter and accepted-task identity.
 
 
-@pytest.mark.parametrize('mode', ['unsupported', 'closed', 'background_denied', 'allowed'])
-def test_cutout_checks_edit_request_and_replays_accepted_output(project, mode):
+def test_cutout_checks_edit_request_and_replays_accepted_output(tmp_path_factory):
+    for mode in ['unsupported', 'closed', 'background_denied', 'allowed']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_cutout_checks_edit_request_and_replays_accepted_output(project, mode)
+
+
+def check_cutout_checks_edit_request_and_replays_accepted_output(project, mode):
     store, pid, session = project
     configs = configure(store, ('image', 'http://image.test/v1', 'Qwen/Qwen-Image-2.1'))
     saved = configs.list()[0]

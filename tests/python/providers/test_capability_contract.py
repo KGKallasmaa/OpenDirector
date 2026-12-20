@@ -149,17 +149,6 @@ def defensive_cases():
     return raw_documents((DEFENSIVE_TIER,))
 
 
-def fixture_cases():
-    for document, cases in raw_cases():
-        for case in cases:
-            yield pytest.param(case['payload'], case['expected'], id=f"{document['tier']}-{case['id']}")
-
-
-def defensive_params():
-    return [pytest.param(case['payload'], case['expected'], id=f"{document['tier']}-{case['id']}")
-            for document, cases in defensive_cases() for case in cases]
-
-
 def route(path, exposure='enabled', method='POST', transport='http'):
     return {'transport': transport, 'method': method, 'path': path, 'exposure': exposure}
 
@@ -236,20 +225,22 @@ def every_operation():
             for operation_id in OPERATIONS}
 
 
-@pytest.mark.parametrize('payload, expected', list(fixture_cases()))
-def test_declaration_resolves_to_the_reviewed_expectation(payload, expected):
-    assert resolve(payload) == expected
+def test_declaration_resolves_to_the_reviewed_expectation():
+    for document, cases in raw_cases():
+        for case in cases:
+            assert resolve(case['payload']) == case['expected'], (document['tier'], case['id'])
 
 
-@pytest.mark.parametrize('payload, expected', defensive_params())
-def test_defensive_fixture_bodies_resolve_to_the_reviewed_expectation(payload, expected):
+def test_defensive_fixture_bodies_resolve_to_the_reviewed_expectation():
     """`malformed.json` is input to defend against, not a sample of a real body.
 
     It is kept apart from the sample oracle precisely so the three tiers above
     can claim to be published shapes; these cases only prove the defensive
     branches still answer as reviewed.
     """
-    assert resolve(payload) == expected
+    for document, cases in defensive_cases():
+        for case in cases:
+            assert resolve(case['payload']) == case['expected'], (document['tier'], case['id'])
 
 
 # --- the table itself -----------------------------------------------------
@@ -369,6 +360,11 @@ def test_postable_routes_are_the_route_each_local_adapter_posts():
 
 
 def test_only_the_postable_route_is_evidence():
+    check_only_the_postable_route_is_evidence()
+    check_unowned_endpoints_are_not_in_the_route_table()
+
+
+def check_only_the_postable_route_is_evidence():
     """The one route the adapter posts decides; every other declaration is a note.
 
     Eight declarations, one rule: `/v1/videos/sync` and the socket are channels
@@ -513,7 +509,7 @@ def test_only_the_postable_route_is_evidence():
          'reason': ROUTE_MISMATCH}]
 
 
-def test_unowned_endpoints_are_not_in_the_route_table():
+def check_unowned_endpoints_are_not_in_the_route_table():
     """Registered routes without an operation must not be readable as capabilities.
 
     The top-level `routes[]` is display data: `resolve()` never consults it, which
@@ -539,6 +535,11 @@ def test_unowned_endpoints_are_not_in_the_route_table():
 
 
 def test_music_is_a_speech_profile_on_the_speech_route():
+    check_music_is_a_speech_profile_on_the_speech_route()
+    check_route_alone_cannot_distinguish_speech_profiles()
+
+
+def check_music_is_a_speech_profile_on_the_speech_route():
     """There is no music operation: MiniMax Music3 declares `lyrics_to_music` under `speech`."""
     assert capabilities_for('speech', 'lyrics_to_music') == ('audio.music',)
     assert capabilities_for('audio_generation', 'lyrics_to_music') == ()
@@ -605,7 +606,7 @@ def test_real_shaped_body_resolves_non_empty_pairs():
     assert result['capabilities']['video.edit'] == UNKNOWN
 
 
-def test_route_alone_cannot_distinguish_speech_profiles():
+def check_route_alone_cannot_distinguish_speech_profiles():
     """`/v1/audio/speech` is one path and three contracts; only the profile decides."""
     speech_routes = table_paths('speech')
     assert len(speech_routes) == 1
@@ -651,6 +652,11 @@ def test_stage_ids_do_not_collapse_capabilities():
 
 
 def test_one_model_refusing_while_another_stays_silent_is_not_missing():
+    check_one_model_refusing_while_another_stays_silent_is_not_missing()
+    check_a_verdict_note_from_one_model_does_not_survive_another_models_answer()
+
+
+def check_one_model_refusing_while_another_stays_silent_is_not_missing():
     """`missing` needs positive evidence from every model that could serve it.
 
     A deployment publishes several models and a capability is `available` when
@@ -697,7 +703,7 @@ def test_one_model_refusing_while_another_stays_silent_is_not_missing():
     assert both['reasons'] == {'video.first_frame': UNSUPPORTED_REASON}
 
 
-def test_a_verdict_note_from_one_model_does_not_survive_another_models_answer():
+def check_a_verdict_note_from_one_model_does_not_survive_another_models_answer():
     """A note explains the aggregated verdict, not one model's row.
 
     Capabilities are decided across models, so a row one model leaves `unknown`
@@ -766,6 +772,11 @@ def test_the_reverse_lookup_is_the_same_table_read_backwards():
 
 
 def test_a_video_profile_grants_a_narrower_id_only_when_its_route_declares_the_role():
+    check_a_video_profile_grants_a_narrower_id_only_when_its_route_declares_the_role()
+    check_a_role_on_a_route_the_tool_cannot_post_to_is_not_a_grant()
+
+
+def check_a_video_profile_grants_a_narrower_id_only_when_its_route_declares_the_role():
     """`i2v` and `v2v` are modality contracts, not tool contracts.
 
     Upstream's route-level `request.inputs` names modality roles only
@@ -845,7 +856,7 @@ def test_a_video_profile_grants_a_narrower_id_only_when_its_route_declares_the_r
             'reason': ROLE_NOT_DECLARED} in partial_roles['unresolved']
 
 
-def test_a_role_on_a_route_the_tool_cannot_post_to_is_not_a_grant():
+def check_a_role_on_a_route_the_tool_cannot_post_to_is_not_a_grant():
     """A websocket route is not evidence in either direction.
 
     `/v1/realtime/video` is one of `video_generation`'s own routes, but the
@@ -929,6 +940,11 @@ def test_a_role_on_a_route_the_tool_cannot_post_to_is_not_a_grant():
 
 
 def test_a_complete_request_needs_one_route_and_a_refusal_is_missing():
+    check_a_complete_request_needs_one_route_and_a_refusal_is_missing()
+    check_a_refusal_excludes_its_route_even_when_the_rest_is_silent()
+
+
+def check_a_complete_request_needs_one_route_and_a_refusal_is_missing():
     """Roles on two routes are not one request; a refusal is not a gap.
 
     The request leaves on `/v1/videos` — the one route this adapter posts — so
@@ -1139,6 +1155,11 @@ def test_a_count_window_that_excludes_one_item_is_not_a_grant():
 
 
 def test_each_unreadable_bound_class_is_pinned_on_its_own():
+    check_each_unreadable_bound_class_is_pinned_on_its_own()
+    check_a_malformed_bound_keeps_a_sibling_refusal_from_hardening()
+
+
+def check_each_unreadable_bound_class_is_pinned_on_its_own():
     """Seven rule classes, seventeen assertions: each class has its own killer.
 
     The count-window table above covers these shapes too, but a loop is one
@@ -1202,7 +1223,7 @@ def test_each_unreadable_bound_class_is_pinned_on_its_own():
     assert granted_report['reasons'] == {} and granted_report['unresolved'] == []
 
 
-def test_a_malformed_bound_keeps_a_sibling_refusal_from_hardening():
+def check_a_malformed_bound_keeps_a_sibling_refusal_from_hardening():
     """A window upstream rejects decides nothing, so a sibling refusal is not `missing`.
 
     `InputConstraint` refuses negative bounds and `min_count > max_count`, so a
@@ -1284,7 +1305,7 @@ def test_a_malformed_bound_keeps_a_sibling_refusal_from_hardening():
     assert both['reasons'] == {'video.edit': UNSUPPORTED_REASON}
 
 
-def test_a_refusal_excludes_its_route_even_when_the_rest_is_silent():
+def check_a_refusal_excludes_its_route_even_when_the_rest_is_silent():
     """One refused role is final on the route this tool posts, whatever else is silent.
 
     A request needs the whole set on the one postable route, so a route that
@@ -1401,8 +1422,12 @@ def test_a_malformed_route_reference_is_not_a_channel():
             'reason': MALFORMED_ROUTE} in result['unresolved']
 
 
-@pytest.mark.parametrize('name', list(ROLE_GATE_CASES))
-def test_the_role_gate_answers_as_resolve_does(name):
+def test_the_role_gate_answers_as_resolve_does():
+    for name in list(ROLE_GATE_CASES):
+        check_the_role_gate_answers_as_resolve_does(name)
+
+
+def check_the_role_gate_answers_as_resolve_does(name):
     """One declaration, one role answer: `resolve()` asks this gate, never re-derives it.
 
     The profile's own verdict and its routes' reachability are decided before the
@@ -1418,6 +1443,13 @@ def test_the_role_gate_answers_as_resolve_does(name):
 
 
 def test_role_verdict_and_resolve_agree_on_every_open_profile_body():
+    check_role_verdict_and_resolve_agree_on_every_open_profile_body()
+    check_a_role_string_is_one_role_and_an_undecided_role_stays_unknown()
+    check_a_role_key_is_stripped_before_it_is_matched()
+    check_an_undecided_postable_route_keeps_the_role_answer_unknown()
+
+
+def check_role_verdict_and_resolve_agree_on_every_open_profile_body():
     """The gate's answer and `resolve()`'s capability state are one answer.
 
     A general assertion, not another expected-value table: for bodies whose
@@ -1452,7 +1484,7 @@ def test_role_verdict_and_resolve_agree_on_every_open_profile_body():
         assert ROLE_GATE_STATES[verdict] == result['capabilities']['video.edit'], name
 
 
-def test_a_role_string_is_one_role_and_an_undecided_role_stays_unknown():
+def check_a_role_string_is_one_role_and_an_undecided_role_stays_unknown():
     """The gate's boundary cases: a bare string, no requirement, no declaration, no operation."""
     assert role_verdict({}, 'video_generation', ('first_frame',)) == 'unknown'
     assert role_verdict({'routes': [route('/v1/videos')]}, 'video_generation', ()) == 'yes'
@@ -1503,7 +1535,7 @@ def test_a_role_set_with_unreadable_members_keeps_only_its_strings():
                         'video_generation', ('first_frame', ['x'])) == 'no'
 
 
-def test_a_role_key_is_stripped_before_it_is_matched():
+def check_a_role_key_is_stripped_before_it_is_matched():
     """A padded role name is the same role: `{' first_frame ': …}` grants the id.
 
     `_role_support()` normalizes the key with `str(role).strip()` before it is
@@ -1522,7 +1554,7 @@ def test_a_role_key_is_stripped_before_it_is_matched():
     assert padded == exact
 
 
-def test_an_undecided_postable_route_keeps_the_role_answer_unknown():
+def check_an_undecided_postable_route_keeps_the_role_answer_unknown():
     """A postable route whose `exposure` is unreadable is doubt, not a grant or a refusal.
 
     Three shapes, three different parts of the rule. ① One open postable route
@@ -1656,13 +1688,18 @@ def test_a_doubtful_routes_roles_are_not_evidence():
 
 
 def test_a_profile_row_grants_at_most_one_role_gated_id():
+    check_a_profile_row_grants_at_most_one_role_gated_id()
+    check_every_profile_row_carries_at_most_one_id()
+
+
+def check_a_profile_row_grants_at_most_one_role_gated_id():
     """A role-gated row grants nothing else, so a refusal cannot reach a free id."""
     for operation, profile_id, capabilities in OPERATION_PROFILES:
         gated = [capability for capability in capabilities if required_roles_for(capability)]
         assert not gated or tuple(gated) == tuple(capabilities), (operation, profile_id, capabilities)
 
 
-def test_every_profile_row_carries_at_most_one_id():
+def check_every_profile_row_carries_at_most_one_id():
     """The flush guard's `any()` is about a row that *could* carry several ids.
 
     `resolve()` decides whether a deferred note still explains a doubt by asking
@@ -1696,6 +1733,11 @@ def test_a_gated_ids_refusal_does_not_reach_the_ids_beside_it(monkeypatch):
 # --- states ---------------------------------------------------------------
 
 def test_an_unanswered_endpoint_is_absent_and_unknown():
+    check_an_unanswered_endpoint_is_absent_and_unknown()
+    check_an_unanswered_operation_field_is_unknown_not_supported()
+
+
+def check_an_unanswered_endpoint_is_absent_and_unknown():
     """No body, no model list: the service did not answer, so nothing is claimed."""
     for payload in (None, {}, {'object': 'omni.capabilities', 'schema_version': 1},
                     {'models': 'not-a-list'}, {'stages': [{'id': '7', 'type': 'llm', 'depends_on': []}]}):
@@ -1779,7 +1821,7 @@ def test_a_topology_only_body_grants_nothing():
         {'id': '99', 'type': 'unknown', 'depends_on': []}]
 
 
-def test_an_unanswered_operation_field_is_unknown_not_supported():
+def check_an_unanswered_operation_field_is_unknown_not_supported():
     """Defensive: an operation that states neither enum. Upstream always states both."""
     payload = body({'chat': {'reason_code': 'request_contract_unverified',
                              'profiles': [profile('text_response', paths=table_paths('chat'))]}})
@@ -1789,9 +1831,12 @@ def test_an_unanswered_operation_field_is_unknown_not_supported():
     assert MISSING not in result['capabilities'].values()
 
 
-@pytest.mark.parametrize('value', [None, 'not-a-body', [], 3, 0, True, {}],
-                         ids=['null', 'string', 'list', 'int', 'zero', 'bool', 'empty-object'])
-def test_an_operation_value_that_is_not_a_body_records_unknown(value):
+def test_an_operation_value_that_is_not_a_body_records_unknown():
+    for value in [None, 'not-a-body', [], 3, 0, True, {}]:
+        check_an_operation_value_that_is_not_a_body_records_unknown(value)
+
+
+def check_an_operation_value_that_is_not_a_body_records_unknown(value):
     """Defensive: `{"chat": null}` answers nothing about chat, so its rows stay unknown.
 
     The doubt is attributed rather than left blank: the operation value is not a
@@ -1822,6 +1867,12 @@ def test_a_broken_operation_value_is_one_declaration_error_across_models():
 
 
 def test_a_profile_without_support_is_unknown_even_when_its_operation_is_supported():
+    check_a_profile_without_support_is_unknown_even_when_its_operation_is_supported()
+    check_a_supported_but_disabled_operation_is_missing()
+    check_an_unsupported_profile_is_missing_in_a_supported_operation()
+
+
+def check_a_profile_without_support_is_unknown_even_when_its_operation_is_supported():
     """Defensive: `support` is required upstream, so only a malformed body omits it.
 
     The operation says `supported`/`enabled` and the route is the right one, so
@@ -1842,7 +1893,7 @@ def test_a_profile_without_support_is_unknown_even_when_its_operation_is_support
     assert resolve(stated)['reasons'] == {'text.chat': 'unsupported'}
 
 
-def test_a_supported_but_disabled_operation_is_missing():
+def check_a_supported_but_disabled_operation_is_missing():
     result = resolve(body({'image_generation': operation(exposure='disabled',
                                                          profiles=[profile('text_to_image',
                                                                            paths=table_paths('image_generation'))])}))
@@ -1851,7 +1902,7 @@ def test_a_supported_but_disabled_operation_is_missing():
     assert result['unresolved'] == []
 
 
-def test_an_unsupported_profile_is_missing_in_a_supported_operation():
+def check_an_unsupported_profile_is_missing_in_a_supported_operation():
     result = resolve(body({'speech': operation(profiles=[
         profile('text_to_speech', paths=table_paths('speech')),
         profile('lyrics_to_music', 'unsupported', paths=table_paths('speech'))])}))
@@ -1861,6 +1912,13 @@ def test_an_unsupported_profile_is_missing_in_a_supported_operation():
 
 
 def test_a_refused_model_and_a_closed_route_are_told_apart():
+    check_a_refused_model_and_a_closed_route_are_told_apart()
+    check_reasons_never_explain_an_available_or_unknown_capability()
+    check_a_capability_no_profile_mentions_is_unknown_not_missing()
+    check_a_profile_whose_only_route_is_disabled_is_missing()
+
+
+def check_a_refused_model_and_a_closed_route_are_told_apart():
     """Both are a positive no, but the deployment did different things."""
     refused = resolve(body({'image_edit': operation(support='unsupported', profiles=[
         profile('image_to_image', 'unsupported', paths=table_paths('image_edit'))])}))
@@ -1877,12 +1935,12 @@ def test_a_refused_model_and_a_closed_route_are_told_apart():
     assert set(refused['reasons'].values()) <= set(MISSING_REASONS)
 
 
-def test_reasons_never_explain_an_available_or_unknown_capability():
+def check_reasons_never_explain_an_available_or_unknown_capability():
     result = resolve(body(every_operation()))
     assert set(result['reasons']) <= {item for item, state in result['capabilities'].items() if state == MISSING}
 
 
-def test_a_capability_no_profile_mentions_is_unknown_not_missing():
+def check_a_capability_no_profile_mentions_is_unknown_not_missing():
     result = resolve(body({'chat': operation(profiles=[profile('text_response', paths=table_paths('chat'))])}))
     assert result['capabilities']['video.generate'] == UNKNOWN
     assert result['capabilities']['audio.music'] == UNKNOWN
@@ -1891,7 +1949,7 @@ def test_a_capability_no_profile_mentions_is_unknown_not_missing():
 
 # --- profile-level route exposure ----------------------------------------
 
-def test_a_profile_whose_only_route_is_disabled_is_missing():
+def check_a_profile_whose_only_route_is_disabled_is_missing():
     """`support=supported` is not enough: the profile's own route says `disabled`."""
     result = resolve(body({'image_generation': operation(profiles=[
         profile('text_to_image', routes=[route('/v1/images/generations', exposure='disabled')])])}))
@@ -1924,8 +1982,12 @@ def test_a_path_this_table_cannot_place_is_a_note_not_a_channel():
     assert still_missing == result
 
 
-@pytest.mark.parametrize('exposure', ['enabled', 'unknown', None, 'disabled'])
-def test_unrecognised_route_outcome_depends_on_its_exposure(exposure):
+def test_unrecognised_route_outcome_depends_on_its_exposure():
+    for exposure in ['enabled', 'unknown', None, 'disabled']:
+        check_unrecognised_route_outcome_depends_on_its_exposure(exposure)
+
+
+def check_unrecognised_route_outcome_depends_on_its_exposure(exposure):
     """A path this table cannot place is a note, whatever its `exposure` says.
 
     Upstream sets a route's `exposure` to `unknown` when the route is registered
@@ -1961,8 +2023,12 @@ def test_a_profile_whose_routes_are_all_unknown_cannot_be_confirmed():
                                      'reason': EXPOSURE_UNKNOWN}]
 
 
-@pytest.mark.parametrize('exposure', [None, 'unknown'])
-def test_a_default_or_explicit_unknown_exposure_is_the_same_unreadable_state(exposure):
+def test_a_default_or_explicit_unknown_exposure_is_the_same_unreadable_state():
+    for exposure in [None, 'unknown']:
+        check_a_default_or_explicit_unknown_exposure_is_the_same_unreadable_state(exposure)
+
+
+def check_a_default_or_explicit_unknown_exposure_is_the_same_unreadable_state(exposure):
     """`exposure: unknown` is the upstream default; an absent field is that same state.
 
     Upstream types the field `exposure: Exposure = "unknown"`, so `unknown` is a
@@ -1983,8 +2049,12 @@ def test_a_default_or_explicit_unknown_exposure_is_the_same_unreadable_state(exp
     assert [entry['reason'] for entry in result['unresolved']] == [EXPOSURE_UNKNOWN], exposure
 
 
-@pytest.mark.parametrize('spelling', [' enabled', 'ENABLED', 'Enabled '])
-def test_an_exposure_is_normalized_before_the_closed_set_is_applied(spelling):
+def test_an_exposure_is_normalized_before_the_closed_set_is_applied():
+    for spelling in [' enabled', 'ENABLED', 'Enabled ']:
+        check_an_exposure_is_normalized_before_the_closed_set_is_applied(spelling)
+
+
+def check_an_exposure_is_normalized_before_the_closed_set_is_applied(spelling):
     """`exposure` is matched in the same closed set as `transport` and `method`.
 
     A proxy or a hand-built body may pad or upper-case the enum the way it may
@@ -2001,8 +2071,12 @@ def test_an_exposure_is_normalized_before_the_closed_set_is_applied(spelling):
     assert result['unresolved'] == [], spelling
 
 
-@pytest.mark.parametrize('exposure', ['Bogus ', 0, True, False, [], 1.0, {}])
-def test_an_exposure_outside_the_closed_set_is_unknown_not_a_fourth_state(exposure):
+def test_an_exposure_outside_the_closed_set_is_unknown_not_a_fourth_state():
+    for exposure in ['Bogus ', 0, True, False, [], 1.0, {}]:
+        check_an_exposure_outside_the_closed_set_is_unknown_not_a_fourth_state(exposure)
+
+
+def check_an_exposure_outside_the_closed_set_is_unknown_not_a_fourth_state(exposure):
     """Anything outside the closed set is not a fourth exposure: the fold, with a note.
 
     The other side of the same closed set: after stripping and lower-casing the
@@ -2025,6 +2099,11 @@ def test_an_exposure_outside_the_closed_set_is_unknown_not_a_fourth_state(exposu
 
 
 def test_every_level_normalizes_its_enums_the_way_the_route_does():
+    check_every_level_normalizes_its_enums_the_way_the_route_does()
+    check_one_enabled_route_is_enough_when_another_is_disabled()
+
+
+def check_every_level_normalizes_its_enums_the_way_the_route_does():
     """One vocabulary, one reader: profile and operation spellings match the route's.
 
     `support` and `exposure` are published at three levels, and a padded or
@@ -2082,6 +2161,13 @@ def test_every_level_normalizes_its_enums_the_way_the_route_does():
 
 
 def test_the_same_unreadable_route_declared_twice_is_reported_once():
+    check_the_same_unreadable_route_declared_twice_is_reported_once()
+    check_a_route_entry_without_a_usable_path_is_reported_not_dropped()
+    check_a_route_entry_without_a_usable_method_is_malformed_not_a_mismatch()
+    check_a_routes_field_that_is_not_a_list_is_reported_once_per_profile()
+
+
+def check_the_same_unreadable_route_declared_twice_is_reported_once():
     """`exposure_unknown` is one entry per distinct (profile, route), not per reference.
 
     Upstream hands every profile of an operation the operation's full route list,
@@ -2144,6 +2230,13 @@ def test_exposure_unknown_is_only_reported_when_it_explains_an_unknown():
 
 
 def test_exposure_unknown_is_not_attributed_to_a_profile_that_says_unknown():
+    check_exposure_unknown_is_not_attributed_to_a_profile_that_says_unknown()
+    check_a_profile_that_declares_no_route_is_unknown()
+    check_no_route_declared_is_not_blamed_on_a_profile_that_says_unknown()
+    check_one_unrecognised_route_does_not_void_a_profile_that_answered()
+
+
+def check_exposure_unknown_is_not_attributed_to_a_profile_that_says_unknown():
     """A route note explains a profile's `unknown`, not the document's own `unknown`.
 
     `support=unknown` at profile level is already the answer, so hanging
@@ -2177,7 +2270,7 @@ def test_exposure_unknown_is_not_attributed_to_a_profile_that_says_unknown():
     assert [entry['reason'] for entry in socket_only['unresolved']] == [ROUTE_MISMATCH]
 
 
-def test_one_enabled_route_is_enough_when_another_is_disabled():
+def check_one_enabled_route_is_enough_when_another_is_disabled():
     """The postable route decides; another declaration being off changes nothing."""
     result = resolve(body({'video_generation': operation(profiles=[
         profile('text_to_video', routes=[route('/v1/videos'), route('/v1/videos/sync', exposure='disabled')])])}))
@@ -2186,7 +2279,7 @@ def test_one_enabled_route_is_enough_when_another_is_disabled():
                                      'route': '/v1/videos/sync', 'reason': ROUTE_MISMATCH}]
 
 
-def test_a_profile_that_declares_no_route_is_unknown():
+def check_a_profile_that_declares_no_route_is_unknown():
     """`routes` is `default_factory=list` upstream: `[]` is a legal shape, not a refusal."""
     entry = profile('text_to_speech', paths=[])
     assert entry['routes'] == []
@@ -2196,7 +2289,7 @@ def test_a_profile_that_declares_no_route_is_unknown():
                                      'reason': NO_ROUTE_DECLARED}]
 
 
-def test_no_route_declared_is_not_blamed_on_a_profile_that_says_unknown():
+def check_no_route_declared_is_not_blamed_on_a_profile_that_says_unknown():
     """A profile publishing `support=unknown` is not attributed a second reason.
 
     The document itself says it does not know, so `no_route_declared` — which
@@ -2248,7 +2341,7 @@ def test_a_pair_with_no_capability_id_gets_no_verdict_note():
                                        'reason': NO_ROUTE_DECLARED}]
 
 
-def test_one_unrecognised_route_does_not_void_a_profile_that_answered():
+def check_one_unrecognised_route_does_not_void_a_profile_that_answered():
     """Upstream adds routes; one new path must not turn a confirmed profile into `unknown`."""
     result = resolve(body({'image_generation': operation(profiles=[
         profile('text_to_image', paths=['/v1/images/generations', '/v1/images/generations/stream'])])}))
@@ -2261,7 +2354,7 @@ def test_one_unrecognised_route_does_not_void_a_profile_that_answered():
     assert alone['capabilities']['image.generate'] == UNKNOWN
 
 
-def test_a_route_entry_without_a_usable_path_is_reported_not_dropped():
+def check_a_route_entry_without_a_usable_path_is_reported_not_dropped():
     entry = profile('text_to_speech')
     entry['routes'] = [{'method': 'POST'}, {'path': 123}]
     result = resolve(body({'speech': operation(profiles=[entry])}))
@@ -2297,7 +2390,7 @@ def test_two_broken_references_to_two_paths_are_two_notes():
          'reason': MALFORMED_ROUTE}]
 
 
-def test_a_route_entry_without_a_usable_method_is_malformed_not_a_mismatch():
+def check_a_route_entry_without_a_usable_method_is_malformed_not_a_mismatch():
     """An absent method says "unconfirmed", not "another operation's route".
 
     `method` has no default upstream (`transport` does), so an entry that omits it
@@ -2327,7 +2420,7 @@ def test_a_route_entry_without_a_usable_method_is_malformed_not_a_mismatch():
             'reason': ROUTE_MISMATCH} in stated['unresolved']
 
 
-def test_a_routes_field_that_is_not_a_list_is_reported_once_per_profile():
+def check_a_routes_field_that_is_not_a_list_is_reported_once_per_profile():
     """`routes` is `list[CapabilityRouteReference]` upstream, so a dict/str/null is broken.
 
     The mirror of `malformed_profile` for `profiles`: dropped in silence the field
@@ -2365,12 +2458,16 @@ def test_a_routes_field_that_is_not_a_list_is_reported_once_per_profile():
     assert role_verdict(gated, 'video_generation', ('source_video',)) == 'unknown'
 
 
-@pytest.mark.parametrize('element', [
-    pytest.param({'support': 'supported', 'routes': []}, id='no-id'),
-    pytest.param(['text_to_speech'], id='not-an-object'),
-    pytest.param({'id': '   ', 'support': 'supported', 'routes': []}, id='blank-id'),
-])
-def test_a_profile_element_without_a_readable_id_is_reported(element):
+def test_a_profile_element_without_a_readable_id_is_reported():
+    for element in [
+        {'support': 'supported', 'routes': []},  # 'no-id'
+        ['text_to_speech'],  # 'not-an-object'
+        {'id': '   ', 'support': 'supported', 'routes': []},  # 'blank-id'
+    ]:
+        check_a_profile_element_without_a_readable_id_is_reported(element)
+
+
+def check_a_profile_element_without_a_readable_id_is_reported(element):
     """A `profiles[]` element this table cannot name is reported, not dropped.
 
     Upstream names every profile it publishes, so an element with no readable
@@ -2421,6 +2518,13 @@ def test_a_profiles_field_that_is_not_a_list_is_reported_once():
 # --- transport / method ---------------------------------------------------
 
 def test_a_wrong_method_is_a_route_mismatch():
+    check_a_wrong_method_is_a_route_mismatch()
+    check_a_wrong_transport_is_a_route_mismatch()
+    check_the_video_websocket_route_needs_its_declared_method()
+    check_a_websocket_route_never_moves_a_verdict()
+
+
+def check_a_wrong_method_is_a_route_mismatch():
     """`DELETE /v1/chat/completions` would be a 405, not a chat request.
 
     The path belongs to `chat`, so the declaration is reported as a mismatch and
@@ -2436,7 +2540,7 @@ def test_a_wrong_method_is_a_route_mismatch():
                                      'route': '/v1/chat/completions', 'reason': ROUTE_MISMATCH}]
 
 
-def test_a_wrong_transport_is_a_route_mismatch():
+def check_a_wrong_transport_is_a_route_mismatch():
     """The websocket method literal belongs to one route only."""
     result = resolve(body({'speech': operation(profiles=[
         profile('text_to_speech', routes=[route('/v1/audio/speech', method='WEBSOCKET', transport='websocket')])])}))
@@ -2448,6 +2552,13 @@ def test_a_wrong_transport_is_a_route_mismatch():
 
 
 def test_a_route_key_is_normalized_before_it_is_compared():
+    check_a_route_key_is_normalized_before_it_is_compared()
+    check_a_socket_outside_the_operation_is_not_a_channel_either()
+    check_the_socket_grants_no_gated_role_even_when_it_names_all_four()
+    check_the_documented_all_disabled_case_is_missing_beside_an_unplaceable_route()
+
+
+def check_a_route_key_is_normalized_before_it_is_compared():
     """`method` and `transport` match without regard to case or padding.
 
     A body assembled by a proxy or by hand may spell `POST` as `" post "` and
@@ -2538,7 +2649,7 @@ def test_a_transport_that_is_present_but_unreadable_is_malformed_not_http():
          'reason': MALFORMED_ROUTE}]
 
 
-def test_the_video_websocket_route_needs_its_declared_method():
+def check_the_video_websocket_route_needs_its_declared_method():
     """`WEBSOCKET /v1/realtime/video` is a real route of the operation — and no capability.
 
     Spelling it correctly buys nothing: `/v1/realtime/video` is not in
@@ -2561,7 +2672,7 @@ def test_the_video_websocket_route_needs_its_declared_method():
     assert http_spelling['unresolved'] == accepted['unresolved']
 
 
-def test_a_websocket_route_never_moves_a_verdict():
+def check_a_websocket_route_never_moves_a_verdict():
     """The socket's presence, switch and exposure never change a verdict.
 
     The same profile is read with four variants of its socket — absent, `enabled`,
@@ -2620,7 +2731,7 @@ def test_a_websocket_route_never_moves_a_verdict():
     assert len({json.dumps(report, sort_keys=True) for report in gated.values()}) == 1
 
 
-def test_a_socket_outside_the_operation_is_not_a_channel_either():
+def check_a_socket_outside_the_operation_is_not_a_channel_either():
     """A websocket route the operation does not own is not evidence and not doubt.
 
     `/v1/realtime/video` belongs to `video_generation`; declared on
@@ -2657,7 +2768,7 @@ def test_a_socket_outside_the_operation_is_not_a_channel_either():
                                              'route': '/v1/realtime/audio', 'reason': UNKNOWN_ROUTE}]
 
 
-def test_the_socket_grants_no_gated_role_even_when_it_names_all_four():
+def check_the_socket_grants_no_gated_role_even_when_it_names_all_four():
     """All four gated roles on the socket grant neither video id.
 
     Upstream really does declare `image` on that socket
@@ -2698,6 +2809,13 @@ def test_the_socket_grants_no_gated_role_even_when_it_names_all_four():
 # --- what each chat profile grants ---------------------------------------
 
 def test_an_image_only_chat_deployment_does_not_read_as_text_chat():
+    check_an_image_only_chat_deployment_does_not_read_as_text_chat()
+    check_an_audio_only_chat_deployment_does_not_read_as_text_chat()
+    check_a_text_chat_deployment_still_reads_as_text_chat()
+    check_text_to_audio_alone_does_not_make_audio_music_available()
+
+
+def check_an_image_only_chat_deployment_does_not_read_as_text_chat():
     """`image_response` output is an image; `text.chat` is served by a text-only adapter."""
     result = resolve(body({'chat': operation(profiles=[
         profile('image_response', outputs=('image',), paths=table_paths('chat'))])}))
@@ -2706,7 +2824,7 @@ def test_an_image_only_chat_deployment_does_not_read_as_text_chat():
                                      'reason': NO_LOCAL_CAPABILITY}]
 
 
-def test_an_audio_only_chat_deployment_does_not_read_as_text_chat():
+def check_an_audio_only_chat_deployment_does_not_read_as_text_chat():
     result = resolve(body({'chat': operation(profiles=[
         profile('audio_response', outputs=('audio',), paths=table_paths('chat'))])}))
     assert result['capabilities']['text.chat'] == UNKNOWN
@@ -2714,14 +2832,14 @@ def test_an_audio_only_chat_deployment_does_not_read_as_text_chat():
                                      'reason': NO_LOCAL_CAPABILITY}]
 
 
-def test_a_text_chat_deployment_still_reads_as_text_chat():
+def check_a_text_chat_deployment_still_reads_as_text_chat():
     result = resolve(body({'chat': operation(profiles=[
         profile('text_response', paths=table_paths('chat'))])}))
     assert result['capabilities']['text.chat'] == AVAILABLE
     assert result['unresolved'] == []
 
 
-def test_text_to_audio_alone_does_not_make_audio_music_available():
+def check_text_to_audio_alone_does_not_make_audio_music_available():
     """`text_to_audio` is the diffusion `/v1/audio/generate` contract, not music.
 
     It carries no lyrics and no `instructions`, while the only `audio.music`
@@ -2747,6 +2865,13 @@ def test_text_to_audio_alone_does_not_make_audio_music_available():
 # --- untranslatable declarations -----------------------------------------
 
 def test_a_profile_declaring_another_operations_route_is_a_route_mismatch():
+    check_a_profile_declaring_another_operations_route_is_a_route_mismatch()
+    check_a_route_that_no_operation_owns_is_an_unknown_route()
+    check_a_profile_filed_under_the_wrong_operation_is_an_operation_mismatch()
+    check_unknown_operation_and_unknown_profile_stay_distinguishable()
+
+
+def check_a_profile_declaring_another_operations_route_is_a_route_mismatch():
     payload = body({'video_generation': operation(profiles=[
         profile('text_to_video', paths=['/v1/images/edits']),
         profile('image_to_video', paths=['/v1/videos'])])})
@@ -2767,7 +2892,7 @@ def test_a_profile_declaring_another_operations_route_is_a_route_mismatch():
     assert alone['capabilities']['video.generate'] == UNKNOWN
 
 
-def test_a_route_that_no_operation_owns_is_an_unknown_route():
+def check_a_route_that_no_operation_owns_is_an_unknown_route():
     for path in ('/v1/videos/segmentations', '/v1/images/segmentations'):
         result = resolve(body({'image_generation': operation(
             profiles=[profile('text_to_image', paths=[path])])}))
@@ -2779,7 +2904,7 @@ def test_a_route_that_no_operation_owns_is_an_unknown_route():
         assert result['capabilities']['image.segment'] == UNKNOWN
 
 
-def test_the_documented_all_disabled_case_is_missing_beside_an_unplaceable_route():
+def check_the_documented_all_disabled_case_is_missing_beside_an_unplaceable_route():
     """The status table's defensive row, resolved exactly as the table reads it.
 
     `wuzhf9`'s review of `ca10941a` reproduced this case: a supported/enabled
@@ -2873,6 +2998,13 @@ def test_the_documented_all_disabled_case_is_missing_beside_an_unplaceable_route
 
 
 def test_the_12d834c2_role_declarations_decide_as_the_document_says():
+    check_the_12d834c2_role_declarations_decide_as_the_document_says()
+    check_two_models_repeating_one_declaration_are_reported_once()
+    check_capabilities_are_reported_in_table_order()
+    check_declarations_keep_document_order_and_drop_repeats()
+
+
+def check_the_12d834c2_role_declarations_decide_as_the_document_says():
     """The representative responses published at `vllm-omni` `12d834c2`.
 
     Each shape is read off the upstream tree, not off prose: Wan I2V requires
@@ -2935,7 +3067,7 @@ def test_the_12d834c2_role_declarations_decide_as_the_document_says():
     assert h3['unresolved'] == []
 
 
-def test_a_profile_filed_under_the_wrong_operation_is_an_operation_mismatch():
+def check_a_profile_filed_under_the_wrong_operation_is_an_operation_mismatch():
     result = resolve(body({'audio_generation': operation(profiles=[
         profile('lyrics_to_music', paths=table_paths('speech'))])}))
     assert result['unresolved'] == [{'operation': 'audio_generation', 'profile': 'lyrics_to_music',
@@ -2944,7 +3076,7 @@ def test_a_profile_filed_under_the_wrong_operation_is_an_operation_mismatch():
     assert result['capabilities']['audio.speech'] == UNKNOWN
 
 
-def test_unknown_operation_and_unknown_profile_stay_distinguishable():
+def check_unknown_operation_and_unknown_profile_stay_distinguishable():
     result = resolve(body({'speech': operation(profiles=[profile('speech_to_speech',
                                                                  paths=table_paths('speech'))])}))
     assert result['unresolved'] == [{'operation': 'speech', 'profile': 'speech_to_speech',
@@ -2965,6 +3097,12 @@ def test_asr_is_an_upstream_gap_not_a_missing_row():
 
 
 def test_a_supported_profile_without_a_local_capability_is_reported():
+    check_a_supported_profile_without_a_local_capability_is_reported()
+    check_an_unsupported_profile_without_a_local_capability_stays_quiet()
+    check_profile_order_inside_a_model_does_not_change_the_result()
+
+
+def check_a_supported_profile_without_a_local_capability_is_reported():
     result = resolve(body({'speech': operation(profiles=[
         profile('caption_to_audio', paths=table_paths('speech'), inputs=('ambient_sound',), outputs=('audio',))])}))
     assert result['unresolved'] == [{'operation': 'speech', 'profile': 'caption_to_audio',
@@ -2973,13 +3111,13 @@ def test_a_supported_profile_without_a_local_capability_is_reported():
     assert MISSING not in result['capabilities'].values()
 
 
-def test_an_unsupported_profile_without_a_local_capability_stays_quiet():
+def check_an_unsupported_profile_without_a_local_capability_stays_quiet():
     result = resolve(body({'speech': operation(profiles=[
         profile('caption_to_audio', 'unsupported', paths=table_paths('speech'))])}))
     assert result['unresolved'] == []
 
 
-def test_profile_order_inside_a_model_does_not_change_the_result():
+def check_profile_order_inside_a_model_does_not_change_the_result():
     declared = [profile('text_to_speech', paths=table_paths('speech')),
                 profile('lyrics_to_music', 'unsupported', paths=table_paths('speech')),
                 profile('caption_to_audio', paths=table_paths('speech'), inputs=('ambient_sound',))]
@@ -2988,7 +3126,7 @@ def test_profile_order_inside_a_model_does_not_change_the_result():
     assert forward == backward
 
 
-def test_two_models_repeating_one_declaration_are_reported_once():
+def check_two_models_repeating_one_declaration_are_reported_once():
     declaration = {'video_generation': operation(profiles=[profile('text_to_video', paths=['/v1/images/edits'])])}
     result = resolve(body(models=[model(declaration, 'model-a', ('7',)),
                                   model(declaration, 'model-b', ('7',))]))
@@ -3000,7 +3138,7 @@ def test_two_models_repeating_one_declaration_are_reported_once():
 
 # --- shape and plumbing ---------------------------------------------------
 
-def test_capabilities_are_reported_in_table_order():
+def check_capabilities_are_reported_in_table_order():
     """Presentation reads this order; sorting here would make the table's order meaningless."""
     result = resolve(body({'speech': operation(profiles=[profile('lyrics_to_music', paths=table_paths('speech'))]),
                            'chat': operation(profiles=[profile('text_response', paths=table_paths('chat'))])}))
@@ -3008,7 +3146,7 @@ def test_capabilities_are_reported_in_table_order():
     assert list(result['capabilities'])[:2] == ['text.chat', 'image.generate']
 
 
-def test_declarations_keep_document_order_and_drop_repeats():
+def check_declarations_keep_document_order_and_drop_repeats():
     operations = {'speech': operation(profiles=[profile('lyrics_to_music', paths=table_paths('speech')),
                                                 profile('text_to_speech', paths=table_paths('speech'))]),
                   'chat': operation(profiles=[profile('text_response', paths=table_paths('chat'))])}
@@ -3044,15 +3182,15 @@ def test_declarations_is_a_raw_reader_that_capabilities_for_must_check():
     assert {'unmapped_stage', 'operation_mismatch', 'unknown_profile'} <= reasons
 
 
-@pytest.mark.parametrize('spelling', ['audio/speech', '/audio/speech', '/v1/audio/speech/',
-                                      '/v1/audio/speech?x=1'])
-def test_route_spellings_normalize_to_one_path(spelling):
-    assert route_path(spelling) == '/v1/audio/speech'
-    assert route_path({'path': spelling}) == '/v1/audio/speech'
-    result = resolve(body({'speech': operation(profiles=[
-        profile('text_to_speech', routes=[route(spelling)])])}))
-    assert result['capabilities']['audio.speech'] == AVAILABLE
-    assert result['unresolved'] == []
+def test_route_spellings_normalize_to_one_path():
+    for spelling in ['audio/speech', '/audio/speech', '/v1/audio/speech/',
+                                          '/v1/audio/speech?x=1']:
+        assert route_path(spelling) == '/v1/audio/speech'
+        assert route_path({'path': spelling}) == '/v1/audio/speech'
+        result = resolve(body({'speech': operation(profiles=[
+            profile('text_to_speech', routes=[route(spelling)])])}))
+        assert result['capabilities']['audio.speech'] == AVAILABLE
+        assert result['unresolved'] == []
 
 
 def test_results_use_only_the_contract_vocabulary():
@@ -3191,6 +3329,12 @@ def reason_names(constants, sites):
 
 
 def test_every_emitted_reason_is_in_the_closed_set():
+    check_every_emitted_reason_is_in_the_closed_set()
+    check_the_reason_set_is_the_reviewed_fourteen()
+    check_the_reason_collector_sees_every_emission_shape()
+
+
+def check_every_emitted_reason_is_in_the_closed_set():
     """Every reason the module can emit is one of the fourteen registered names.
 
     Read from the source, not from the module's objects: a reason that nobody
@@ -3215,7 +3359,7 @@ def test_every_emitted_reason_is_in_the_closed_set():
         constants[name] for name in REASON_CONSTANTS}
 
 
-def test_the_reason_set_is_the_reviewed_fourteen():
+def check_the_reason_set_is_the_reviewed_fourteen():
     """The closed set the presentation layer renders: fourteen names, one per kind.
 
     Kept beside `test_every_emitted_reason_is_in_the_closed_set` rather than
@@ -3231,7 +3375,7 @@ def test_the_reason_set_is_the_reviewed_fourteen():
     assert len(REASONS) == 14
 
 
-def test_the_reason_collector_sees_every_emission_shape():
+def check_the_reason_collector_sees_every_emission_shape():
     """The two shapes the old collector missed are collected, and reduce.
 
     The stale collector only read a fifth positional `_note(...)` argument and a

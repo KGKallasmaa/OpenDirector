@@ -67,80 +67,83 @@ async function assertExited(pid: number) {
   }
 }
 
-test("Python discovery supports PATH-only installs and preserves explicit and venv selection", () => {
-  const python = pythonExecutable();
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "browser Python 中文 ")));
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: dirname(python) };
-  delete env.PYTHON;
-  for (const key of Object.keys(env))
-    if (key.toUpperCase() === "PATH" && key !== "PATH") delete env[key];
-  const script = `
+test("Browser Host — pythonExecutable", () => {
+  // Python discovery supports PATH-only installs and preserves explicit and venv selection
+  {
+    const python = pythonExecutable();
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "browser Python 中文 ")));
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: dirname(python) };
+    delete env.PYTHON;
+    for (const key of Object.keys(env))
+      if (key.toUpperCase() === "PATH" && key !== "PATH") delete env[key];
+    const script = `
     import { pythonExecutable } from ${JSON.stringify(new URL("../../browser/host.mjs", import.meta.url).href)};
     import { execFileSync } from 'node:child_process';
     const python = pythonExecutable();
     const prefix = execFileSync(python, ['-c', 'import sys; print(sys.prefix)'], {encoding:'utf8'}).trim();
     console.log(JSON.stringify({python, prefix}));
   `;
-  const discover = (environment: NodeJS.ProcessEnv) => JSON.parse(execFileSync(
-    process.execPath, ["--input-type=module", "-e", script],
-    { cwd: root, env: environment, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-  ));
-  try {
-    const expectedPrefix = execFileSync(python, ["-c", "import sys; print(sys.prefix)"], {encoding:"utf8"}).trim();
-    assert.equal(realpathSync(discover(env).prefix), realpathSync(expectedPrefix));
-    const venv = join(root, ".venv");
-    execFileSync(python, ["-m", "venv", "--without-pip", venv], { timeout: 15000 });
-    const local = discover(env);
-    assert.equal(local.python, join(venv, process.platform === "win32" ? "Scripts/python.exe" : "bin/python"));
-    assert.equal(realpathSync(local.prefix), realpathSync(venv));
-    assert.equal(discover({ ...env, PYTHON: python }).python, python);
-    assert.throws(() => discover({ ...env, PYTHON: join(root, "missing-python") }), /executable unavailable/);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+    const discover = (environment: NodeJS.ProcessEnv) => JSON.parse(execFileSync(
+      process.execPath, ["--input-type=module", "-e", script],
+      { cwd: root, env: environment, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    ));
+    try {
+      const expectedPrefix = execFileSync(python, ["-c", "import sys; print(sys.prefix)"], {encoding:"utf8"}).trim();
+      assert.equal(realpathSync(discover(env).prefix), realpathSync(expectedPrefix));
+      const venv = join(root, ".venv");
+      execFileSync(python, ["-m", "venv", "--without-pip", venv], { timeout: 15000 });
+      const local = discover(env);
+      assert.equal(local.python, join(venv, process.platform === "win32" ? "Scripts/python.exe" : "bin/python"));
+      assert.equal(realpathSync(local.prefix), realpathSync(venv));
+      assert.equal(discover({ ...env, PYTHON: python }).python, python);
+      assert.throws(() => discover({ ...env, PYTHON: join(root, "missing-python") }), /executable unavailable/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }
-});
-
-test("source search path uses native separators and executable lookup retains a venv spelling", () => {
-  const entries = sourcePythonPath("tests").split(delimiter);
-  assert.equal(entries.length, 3);
-  assert(entries.every((entry) => entry.includes(dirname(process.cwd()))));
-  assert.equal(executable("node"), process.execPath);
-  assert.equal(executable(pythonExecutable()), pythonExecutable());
-});
-
-test("installed server env removes source imports, ambient Node PATH and agent credentials", () => {
-  const python = pythonExecutable();
-  const env = installedServerEnv(python, "isolated-root", {
-    ...process.env,
-    PythonPath: "untrusted-source",
-    PYTHONHOME: "foreign-home",
-    OPENDIRECTOR_AGENT_TOKEN: "fixture-token",
-    OPENDIRECTOR_AGENT_SOCKET: "fixture-socket",
-    PATH: dirname(process.execPath),
-  });
-  assert(
-    !Object.keys(env).some((key) =>
-      ["PYTHONPATH", "PYTHONHOME"].includes(key.toUpperCase()),
-    ),
-  );
-  assert(
-    !Object.keys(env).some((key) => key.startsWith("OPENDIRECTOR_AGENT_")),
-  );
-  const probe = execFileSync(
-    python,
-    ["-c", "import json,shutil; print(json.dumps(shutil.which('node')))"],
-    { env, encoding: "utf8" },
-  );
-  assert.equal(JSON.parse(probe), null);
-  if (process.platform === "win32") {
-    const shell = execFileSync(
+  // source search path uses native separators and executable lookup retains a venv spelling
+  {
+    const entries = sourcePythonPath("tests").split(delimiter);
+    assert.equal(entries.length, 3);
+    assert(entries.every((entry) => entry.includes(dirname(process.cwd()))));
+    assert.equal(executable("node"), process.execPath);
+    assert.equal(executable(pythonExecutable()), pythonExecutable());
+  }
+  // installed server env removes source imports, ambient Node PATH and agent credentials
+  {
+    const python = pythonExecutable();
+    const env = installedServerEnv(python, "isolated-root", {
+      ...process.env,
+      PythonPath: "untrusted-source",
+      PYTHONHOME: "foreign-home",
+      OPENDIRECTOR_AGENT_TOKEN: "fixture-token",
+      OPENDIRECTOR_AGENT_SOCKET: "fixture-socket",
+      PATH: dirname(process.execPath),
+    });
+    assert(
+      !Object.keys(env).some((key) =>
+        ["PYTHONPATH", "PYTHONHOME"].includes(key.toUpperCase()),
+      ),
+    );
+    assert(
+      !Object.keys(env).some((key) => key.startsWith("OPENDIRECTOR_AGENT_")),
+    );
+    const probe = execFileSync(
       python,
-      ["-c", "import shutil; assert shutil.which('powershell.exe')"],
+      ["-c", "import json,shutil; print(json.dumps(shutil.which('node')))"],
       { env, encoding: "utf8" },
     );
-    assert.equal(shell, "");
+    assert.equal(JSON.parse(probe), null);
+    if (process.platform === "win32") {
+      const shell = execFileSync(
+        python,
+        ["-c", "import shutil; assert shutil.which('powershell.exe')"],
+        { env, encoding: "utf8" },
+      );
+      assert.equal(shell, "");
+    }
+    assert.equal(env.OPENDIRECTOR_ROOT, "isolated-root");
   }
-  assert.equal(env.OPENDIRECTOR_ROOT, "isolated-root");
 });
 
 test(
@@ -277,26 +280,29 @@ async function check(apiHealth: object, webHealth = apiHealth, lane = "extendedH
   }
 }
 
-test("HTTP browser lane checks both required fixture flags", async () => {
-  await assert.rejects(check({ ...health, httpGenerationFixture: false }), /httpGenerationFixture/);
-  await assert.rejects(check({ ...health, assistantFixture: false }), /assistantFixture/);
-  await check(health);
-});
-
-test("browser proxy must reach the same isolated API as direct requests", async () => {
-  await assert.rejects(check(health, { ...health, root: "/other-projects" }), /same fixture/);
-  await assert.rejects(check(health, { ...health, httpGenerationFixture: false }), /httpGenerationFixture/);
-  await assert.rejects(check({ ...health, isolated: false }), /isolated/);
-});
-
-test("existing fixture lane keeps the generic provider", async () => {
-  await assert.rejects(check(health, health, "extendedFixture"), /httpGenerationFixture/);
-  const generic = { ...health, httpGenerationFixture: false };
-  await check(generic, generic, "extendedFixture");
-});
-
-test("a mistyped lane does not silently skip startup validation", async () => {
-  await assert.rejects(check(health, health, "extendedHttpFixure"), /Unknown fixture lane/);
+test("Browser Fixtures — check", async () => {
+  // HTTP browser lane checks both required fixture flags
+  {
+    await assert.rejects(check({ ...health, httpGenerationFixture: false }), /httpGenerationFixture/);
+    await assert.rejects(check({ ...health, assistantFixture: false }), /assistantFixture/);
+    await check(health);
+  }
+  // browser proxy must reach the same isolated API as direct requests
+  {
+    await assert.rejects(check(health, { ...health, root: "/other-projects" }), /same fixture/);
+    await assert.rejects(check(health, { ...health, httpGenerationFixture: false }), /httpGenerationFixture/);
+    await assert.rejects(check({ ...health, isolated: false }), /isolated/);
+  }
+  // existing fixture lane keeps the generic provider
+  {
+    await assert.rejects(check(health, health, "extendedFixture"), /httpGenerationFixture/);
+    const generic = { ...health, httpGenerationFixture: false };
+    await check(generic, generic, "extendedFixture");
+  }
+  // a mistyped lane does not silently skip startup validation
+  {
+    await assert.rejects(check(health, health, "extendedHttpFixure"), /Unknown fixture lane/);
+  }
 });
 
 // Vite Test Fixture Html
