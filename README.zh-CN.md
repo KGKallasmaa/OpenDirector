@@ -72,7 +72,7 @@ OpenDirector 是本地优先的开源 AI 多模态创作工具（Video Harness�
 
 ## 架构
 
-[![OpenDirector 架构：使用入口、本地 Project Host、模型服务与数据边界](docs/guides/assets/architecture.zh-CN.png)](docs/guides/assets/architecture.zh-CN.png)
+[![OpenDirector 架构：使用入口、本地 Project Host、模型服务与数据边界](docs/guides/assets/architecture.zh-CN.svg)](docs/guides/assets/architecture.zh-CN.svg)
 
 OpenDirector 的创作框架（Creative Harness）通过本地 Project Host 连接应用和 CLI。Host 管理工程状态，也负责运行任务。
 

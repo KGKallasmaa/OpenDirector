@@ -72,7 +72,7 @@ You and your agent work on the same editable project. Switch between **Chat** an
 
 ## Architecture
 
-[![OpenDirector architecture: endpoints, the local Project Host, model services, and the data boundary](docs/guides/assets/architecture.en.png)](docs/guides/assets/architecture.en.png)
+[![OpenDirector architecture: endpoints, the local Project Host, model services, and the data boundary](docs/guides/assets/architecture.en.svg)](docs/guides/assets/architecture.en.svg)
 
 OpenDirector’s creative harness connects the app and CLI to a local Project Host. The Host manages project state and runs jobs.
 
