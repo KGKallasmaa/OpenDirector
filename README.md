@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/guides/assets/opendirector-creative-harness.jpg" alt="OpenDirector — The Open-Source Creative Harness, with seven agent integrations and local and online models" width="900" />
+  <img src="docs/guides/assets/opendirector-creative-harness.jpg" alt="OpenDirector — The Open-Source Creative Harness, with eight agent integrations and local and online models" width="900" />
 </p>
 
 <p align="center">
