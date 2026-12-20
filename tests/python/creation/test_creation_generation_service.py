@@ -431,12 +431,10 @@ async def test_stale_dispatch_marker_blocks_only_undispatched_automatic_recovery
         return 'md', b'Actual generated text'
 
     try:
-        # Still undispatched: the surviving marker must keep automatic recovery from submitting.
         assert (await runner.recover(pid, job_id, wait=True)).status == 'queued'
         assert not provider.calls and marker_path.exists()
         assert runner.get_job(pid, job_id).status == 'queued'
 
-        # A recorded submission_not_sent failure may recover once while cleanup still leaves the marker.
         monkeypatch.setattr(provider, 'generate', fail_submission_once)
         await runner.recover(pid, job_id, explicit=True, wait=True)
         failed = runner.get_job(pid, job_id)
