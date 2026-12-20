@@ -102,12 +102,12 @@
 <text x="981" y="518" font-size="11.6" font-weight="400" fill="#64748B" text-anchor="middle">OpenAI · Ark · Kling</text>
 <text x="981" y="534" font-size="11.6" font-weight="400" fill="#64748B" text-anchor="middle">Zhipu · MiniMax · BigModel</text>
 <text x="981" y="551" font-size="10.5" font-weight="600" fill="#94A3B8" text-anchor="middle">Optional</text>
-<path d="M202 405 H287" stroke="#94A3B8" stroke-width="1.5" fill="none"/>
-<path d="M287 400.5 L294 405 L287 409.5" stroke="#94A3B8" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M202 405 H286" stroke="#94A3B8" stroke-width="1.5" fill="none"/>
+<polygon points="286,400.5 294,405 286,409.5" fill="#94A3B8"/>
 <text x="248" y="373" font-size="14" font-weight="600" fill="#64748B" text-anchor="middle">HTTP · WS</text>
 <text x="248" y="389" font-size="14" font-weight="600" fill="#64748B" text-anchor="middle">stdio</text>
-<path d="M802 405 H887" stroke="#94A3B8" stroke-width="1.5" fill="none"/>
-<path d="M887 400.5 L894 405 L887 409.5" stroke="#94A3B8" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M802 405 H886" stroke="#94A3B8" stroke-width="1.5" fill="none"/>
+<polygon points="886,400.5 894,405 886,409.5" fill="#94A3B8"/>
 <text x="848" y="389" font-size="13.75" font-weight="600" fill="#64748B" text-anchor="middle">Model calls</text>
 <path d="M12 782 H1068" stroke="#CBD5E1" stroke-width="1" stroke-dasharray="4 5" fill="none"/>
 <rect x="483.453" y="773" width="113.094" height="18" rx="8" fill="#F8FAFC" stroke="none" stroke-width="1"/>
