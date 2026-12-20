@@ -1,3 +1,4 @@
+from test_creation_canvas_service import make_project_case
 import asyncio
 from io import BytesIO
 from uuid import UUID, uuid4
@@ -91,7 +92,22 @@ def edit_command(project, *, color='red'):
 
 
 @pytest.mark.anyio
-async def test_generated_image_edit_roundtrip_replay_selection_and_undo(project):
+async def test_generated_image_edit_roundtrip_replay_selection_and_undo(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_generated_image_edit_roundtrip_replay_selection_and_undo(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_pending_generation_cannot_replace_a_later_image_edit(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_stale_locked_or_reused_edit_is_rejected_atomically(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_direct_edit_requires_document_version_and_available_output(project)
+
+
+async def check_generated_image_edit_roundtrip_replay_selection_and_undo(project):
     store, pid, session = project
     runner, _ = await generated(project)
     try:
@@ -137,8 +153,7 @@ async def test_generated_image_edit_roundtrip_replay_selection_and_undo(project)
         await runner.close()
 
 
-@pytest.mark.anyio
-async def test_pending_generation_cannot_replace_a_later_image_edit(project):
+async def check_pending_generation_cannot_replace_a_later_image_edit(project):
     store, pid, session = project
     runner, provider = await generated(project)
     try:
@@ -161,8 +176,7 @@ async def test_pending_generation_cannot_replace_a_later_image_edit(project):
         await runner.close()
 
 
-@pytest.mark.anyio
-async def test_stale_locked_or_reused_edit_is_rejected_atomically(project):
+async def check_stale_locked_or_reused_edit_is_rejected_atomically(project):
     store, pid, session = project
     runner, _ = await generated(project)
     try:
@@ -189,8 +203,7 @@ async def test_stale_locked_or_reused_edit_is_rejected_atomically(project):
         await runner.close()
 
 
-@pytest.mark.anyio
-async def test_direct_edit_requires_document_version_and_available_output(project):
+async def check_direct_edit_requires_document_version_and_available_output(project):
     store, pid, session = project
     runner, _ = await generated(project)
     try:
@@ -224,8 +237,14 @@ async def test_direct_edit_requires_document_version_and_available_output(projec
         await runner.close()
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('changed', ['parent_lock', 'item_revision'])
-async def test_hidden_result_edit_rechecks_original_version_and_current_parent_lock_on_save(project, changed):
+async def test_hidden_result_edit_rechecks_original_version_and_current_parent_lock_on_save(tmp_path_factory):
+    for changed in ['parent_lock', 'item_revision']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_hidden_result_edit_rechecks_original_version_and_current_parent_lock_on_save(project, changed)
+
+
+async def check_hidden_result_edit_rechecks_original_version_and_current_parent_lock_on_save(project, changed):
     store, pid, session = project
     runner, _ = await generated(project)
     try:
@@ -284,7 +303,19 @@ def crop_command(project, item_id, *, brightness=125):
 
 
 @pytest.mark.anyio
-async def test_crop_reopen_recrop_history_and_result_selection(project):
+async def test_crop_reopen_recrop_history_and_result_selection(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_crop_reopen_recrop_history_and_result_selection(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_copied_generation_and_crop_documents_are_independent(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_crop_rejects_unrelated_source_and_false_geometry_atomically(project)
+
+
+async def check_crop_reopen_recrop_history_and_result_selection(project):
     store, pid, session = project
     runner, _ = await generated(project)
     try:
@@ -321,8 +352,7 @@ async def test_crop_reopen_recrop_history_and_result_selection(project):
         await runner.close()
 
 
-@pytest.mark.anyio
-async def test_copied_generation_and_crop_documents_are_independent(project):
+async def check_copied_generation_and_crop_documents_are_independent(project):
     store, pid, session = project
     runner, _ = await generated(project)
     try:
@@ -362,8 +392,7 @@ async def test_copied_generation_and_crop_documents_are_independent(project):
         await runner.close()
 
 
-@pytest.mark.anyio
-async def test_crop_rejects_unrelated_source_and_false_geometry_atomically(project):
+async def check_crop_rejects_unrelated_source_and_false_geometry_atomically(project):
     store, pid, session = project
     runner, _ = await generated(project)
     try:
@@ -381,11 +410,11 @@ async def test_crop_rejects_unrelated_source_and_false_geometry_atomically(proje
         await runner.close()
 
 
-@pytest.mark.parametrize('options, expected', [
-    (dict(rotation=90, aspect='4:3'), (240, 180)),
-    (dict(rotation=90, aspect='9:16'), (180, 320)),
-    (dict(aspect='free', freeWidth=25, freeHeight=50), (80, 120)),
-    (dict(aspect='1:1', zoom=200), (120, 120)),
-])
-def test_crop_dimensions_follow_rotation_ratio_and_zoom(options, expected):
-    assert ImageCropOptions(**options).output_size(320, 240) == expected
+def test_crop_dimensions_follow_rotation_ratio_and_zoom():
+    for options, expected in [
+        (dict(rotation=90, aspect='4:3'), (240, 180)),
+        (dict(rotation=90, aspect='9:16'), (180, 320)),
+        (dict(aspect='free', freeWidth=25, freeHeight=50), (80, 120)),
+        (dict(aspect='1:1', zoom=200), (120, 120)),
+    ]:
+        assert ImageCropOptions(**options).output_size(320, 240) == expected

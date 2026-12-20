@@ -1,3 +1,5 @@
+from test_creation_canvas_service import make_project_case
+from test_model_availability import make_service_case
 import asyncio
 import socket
 import threading
@@ -37,8 +39,7 @@ pytestmark = pytest.mark.cpu
 # One pin-to-public-address guard for every unconfigured download host.
 
 
-@pytest.fixture
-def answers(monkeypatch):
+def make_answers_case(monkeypatch):
     values, calls = ['93.184.216.34'], []
 
     def lookup(host, port, **kwargs):
@@ -50,6 +51,11 @@ def answers(monkeypatch):
     return values, calls
 
 
+@pytest.fixture
+def answers(monkeypatch):
+    return make_answers_case(monkeypatch)
+
+
 UNSAFE = [
     'https://127.0.0.1/x.wav', 'https://localhost/x.wav', 'https://a.localhost./x.wav',
     'https://[fe80::1%25eth0]/x.wav', 'https://user:pw@cdn.test/x.wav',
@@ -57,14 +63,16 @@ UNSAFE = [
 ]
 
 
-@pytest.mark.parametrize('url', UNSAFE)
-def test_both_callers_reject_the_same_unsafe_urls_before_dns(url, answers):
-    with pytest.raises(ProjectError) as error:
-        _public_https(url)
-    assert error.value.code == 'voice_provider_error' and error.value.status == 502
-    with pytest.raises(GenerationError):
-        asyncio.run(_public_result_url(url))
-    assert answers[1] == []
+def test_both_callers_reject_the_same_unsafe_urls_before_dns():
+    for url in UNSAFE:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            answers = make_answers_case(monkeypatch)
+            with pytest.raises(ProjectError) as error:
+                _public_https(url)
+            assert error.value.code == 'voice_provider_error' and error.value.status == 502
+            with pytest.raises(GenerationError):
+                asyncio.run(_public_result_url(url))
+            assert answers[1] == []
 
 
 def test_voice_preview_is_https_only(answers):
@@ -73,13 +81,15 @@ def test_voice_preview_is_https_only(answers):
     assert answers[1] == []
 
 
-@pytest.mark.parametrize('address', ['10.0.0.1', '169.254.169.254', '::1', '::ffff:127.0.0.1', '224.0.0.1'])
-def test_any_private_answer_rejects_the_host(address, answers):
-    answers[0][:] = ['93.184.216.34', address]
-    with pytest.raises(ProjectError):
-        _public_https('https://cdn.test/x.wav')
-    with pytest.raises(GenerationError):
-        asyncio.run(_public_result_url('https://cdn.test/x.wav'))
+def test_any_private_answer_rejects_the_host():
+    for address in ['10.0.0.1', '169.254.169.254', '::1', '::ffff:127.0.0.1', '224.0.0.1']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            answers = make_answers_case(monkeypatch)
+            answers[0][:] = ['93.184.216.34', address]
+            with pytest.raises(ProjectError):
+                _public_https('https://cdn.test/x.wav')
+            with pytest.raises(GenerationError):
+                asyncio.run(_public_result_url('https://cdn.test/x.wav'))
 
 
 def test_pinned_address_is_normalised_and_keeps_tls_identity(answers):
@@ -110,7 +120,14 @@ def hung(monkeypatch):
     return release
 
 
-def test_a_hung_resolver_is_cut_off_for_the_sync_caller(monkeypatch):
+def test_a_hung_resolver_is_cut_off_for_the_sync_caller():
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_a_hung_resolver_is_cut_off_for_the_sync_caller(monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_a_hung_resolver_is_cut_off_for_the_async_caller(monkeypatch)
+
+
+def check_a_hung_resolver_is_cut_off_for_the_sync_caller(monkeypatch):
     release = hung(monkeypatch)
     started = time.monotonic()
     try:
@@ -122,7 +139,7 @@ def test_a_hung_resolver_is_cut_off_for_the_sync_caller(monkeypatch):
         release.set()
 
 
-def test_a_hung_resolver_is_cut_off_for_the_async_caller(monkeypatch):
+def check_a_hung_resolver_is_cut_off_for_the_async_caller(monkeypatch):
     release = hung(monkeypatch)
     loop = asyncio.new_event_loop()
     started = time.monotonic()
@@ -142,8 +159,7 @@ def test_a_hung_resolver_is_cut_off_for_the_async_caller(monkeypatch):
 # Unconfigured result hosts cannot turn a completed image call into SSRF.
 
 
-@pytest.fixture
-def resolve(monkeypatch):
+def make_resolve_case(monkeypatch):
     calls = []
     addresses = ['93.184.216.34']
 
@@ -154,6 +170,11 @@ def resolve(monkeypatch):
 
     monkeypatch.setattr(socket, 'getaddrinfo', lookup)
     return addresses, calls
+
+
+@pytest.fixture
+def resolve(monkeypatch):
+    return make_resolve_case(monkeypatch)
 
 
 def image_from(url, responder=None):
@@ -173,55 +194,69 @@ def generate(adapter, config=CONFIG):
     return asyncio.run(adapter.image(config, ImageRequest(prompt='edit', width=64, height=48)))
 
 
-@pytest.mark.parametrize('url', [
-    'http://127.0.0.1:8019/private', 'http://127.1/private',
-    'http://localhost:8019/private', 'http://LOCALHOST./private',
-    'http://10.0.0.1/private', 'http://172.16.0.1/private',
-    'http://192.168.1.1/private', 'http://169.254.169.254/latest/meta-data',
-    'http://100.64.0.1/private', 'http://0.0.0.0/private',
-    'http://224.0.0.1/private', 'http://[::1]/private',
-    'http://[fc00::1]/private', 'http://[fe80::1]/private',
-    'http://[::ffff:127.0.0.1]/private', 'file:///private.png',
-    'https://user:password@cdn.test/private',
-    'https://cdn.test:bad/result.png',
-])
-def test_unconfigured_local_result_is_rejected_before_any_get(url, resolve):
-    # Noncanonical numeric hosts and local aliases must be checked after DNS too.
-    resolve[0][:] = ['127.0.0.1']
-    adapter, calls = image_from(url)
-    with pytest.raises(GenerationError) as error:
-        generate(adapter)
-    assert (error.value.details.stage, error.value.details.category) == ('download', 'protocol')
-    assert [call.method for call in calls] == ['POST']
+def test_unconfigured_local_result_is_rejected_before_any_get():
+    for url in [
+        'http://127.0.0.1:8019/private', 'http://127.1/private',
+        'http://localhost:8019/private', 'http://LOCALHOST./private',
+        'http://10.0.0.1/private', 'http://172.16.0.1/private',
+        'http://192.168.1.1/private', 'http://169.254.169.254/latest/meta-data',
+        'http://100.64.0.1/private', 'http://0.0.0.0/private',
+        'http://224.0.0.1/private', 'http://[::1]/private',
+        'http://[fc00::1]/private', 'http://[fe80::1]/private',
+        'http://[::ffff:127.0.0.1]/private', 'file:///private.png',
+        'https://user:password@cdn.test/private',
+        'https://cdn.test:bad/result.png',
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            resolve = make_resolve_case(monkeypatch)
+            resolve[0][:] = ['127.0.0.1']
+            adapter, calls = image_from(url)
+            with pytest.raises(GenerationError) as error:
+                generate(adapter)
+            assert (error.value.details.stage, error.value.details.category) == ('download', 'protocol')
+            assert [call.method for call in calls] == ['POST']
 
 
-@pytest.mark.parametrize('addresses', [
-    ['127.0.0.1'], ['169.254.169.254'], ['::1'], ['::ffff:192.168.1.1'],
-    ['93.184.216.34', '10.0.0.1'], [],
-])
-def test_dns_names_and_mixed_answers_cannot_hide_private_addresses(resolve, addresses):
-    resolve[0][:] = addresses
-    adapter, calls = image_from('https://cdn.test/result.png')
-    with pytest.raises(GenerationError):
-        generate(adapter)
-    assert len(calls) == 1
+def test_dns_names_and_mixed_answers_cannot_hide_private_addresses():
+    for addresses in [
+        ['127.0.0.1'], ['169.254.169.254'], ['::1'], ['::ffff:192.168.1.1'],
+        ['93.184.216.34', '10.0.0.1'], [],
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            resolve = make_resolve_case(monkeypatch)
+            resolve[0][:] = addresses
+            adapter, calls = image_from('https://cdn.test/result.png')
+            with pytest.raises(GenerationError):
+                generate(adapter)
+            assert len(calls) == 1
 
 
-@pytest.mark.parametrize('address', ['198.18.1.38', '2001:2::122'])
-def test_fake_ip_dns_rejection_explains_recovery_without_another_request(resolve, address):
-    resolve[0][:] = [address]
-    adapter, calls = image_from('https://cdn.test/result.png?signature=private')
-    with pytest.raises(GenerationError) as error:
-        generate(adapter)
-    details = error.value.details
-    assert (details.stage, details.category) == ('download', 'protocol')
-    assert '非公网地址' in details.message
-    assert '域名解析' in details.suggestion
-    assert 'signature' not in str(error.value) and CONFIG['apiKey'] not in str(error.value)
-    assert [call.method for call in calls] == ['POST']
+def test_fake_ip_dns_rejection_explains_recovery_without_another_request():
+    for address in ['198.18.1.38', '2001:2::122']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            resolve = make_resolve_case(monkeypatch)
+            resolve[0][:] = [address]
+            adapter, calls = image_from('https://cdn.test/result.png?signature=private')
+            with pytest.raises(GenerationError) as error:
+                generate(adapter)
+            details = error.value.details
+            assert (details.stage, details.category) == ('download', 'protocol')
+            assert '非公网地址' in details.message
+            assert '域名解析' in details.suggestion
+            assert 'signature' not in str(error.value) and CONFIG['apiKey'] not in str(error.value)
+            assert [call.method for call in calls] == ['POST']
 
 
-def test_public_download_pins_checked_ip_and_preserves_host_tls_and_signed_path(resolve):
+def test_public_download_pins_checked_ip_and_preserves_host_tls_and_signed_path():
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        resolve = make_resolve_case(monkeypatch)
+        check_public_download_pins_checked_ip_and_preserves_host_tls_and_signed_path(resolve)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        resolve = make_resolve_case(monkeypatch)
+        check_public_ipv6_dns_answer_is_pinned(resolve)
+
+
+def check_public_download_pins_checked_ip_and_preserves_host_tls_and_signed_path(resolve):
     adapter, calls = image_from('https://cdn.test/result.png?signature=keep%2Bme')
     assert generate(adapter).data == png()
     post, download = calls
@@ -233,7 +268,7 @@ def test_public_download_pins_checked_ip_and_preserves_host_tls_and_signed_path(
     assert resolve[1] == ['cdn.test']  # No second, unchecked DNS lookup to connect.
 
 
-def test_public_ipv6_dns_answer_is_pinned(resolve):
+def check_public_ipv6_dns_answer_is_pinned(resolve):
     resolve[0][:] = ['2606:4700:4700::1111']
     adapter, calls = image_from('https://cdn.test/result.png')
     assert generate(adapter).data == png()
@@ -253,10 +288,16 @@ def test_failed_dns_cannot_fall_back_to_an_unchecked_request(monkeypatch):
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize('location', [
-    'http://127.0.0.1:8019/private', 'http://[::1]/private', 'https://[broken/result.png',
-])
-def test_public_redirect_cannot_reach_a_local_service(resolve, location):
+def test_public_redirect_cannot_reach_a_local_service():
+    for location in [
+        'http://127.0.0.1:8019/private', 'http://[::1]/private', 'https://[broken/result.png',
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            resolve = make_resolve_case(monkeypatch)
+            check_public_redirect_cannot_reach_a_local_service(resolve, location)
+
+
+def check_public_redirect_cannot_reach_a_local_service(resolve, location):
     adapter, calls = image_from('https://cdn.test/start',
                                lambda _: httpx.Response(302, headers={'Location': location}))
     with pytest.raises(GenerationError) as error:
@@ -301,8 +342,12 @@ def test_compatible_generation_recovery_uses_the_same_public_host_policy(resolve
     assert calls == []
 
 
-@pytest.mark.parametrize('redirect', [False, True])
-def test_vllm_same_origin_result_without_credentials_never_follows_redirects(redirect):
+def test_vllm_same_origin_result_without_credentials_never_follows_redirects():
+    for redirect in [False, True]:
+        check_vllm_same_origin_result_without_credentials_never_follows_redirects(redirect)
+
+
+def check_vllm_same_origin_result_without_credentials_never_follows_redirects(redirect):
     config = dict(kind='video', url='http://127.0.0.1:9000/v1', modelId='custom-video',
                   protocol='vllm_omni', connectionType='self_hosted', authMode='none', apiKey='')
     calls = []
@@ -319,12 +364,18 @@ def test_vllm_same_origin_result_without_credentials_never_follows_redirects(red
     assert len(calls) == 1 and 'authorization' not in calls[0].headers
 
 
-@pytest.mark.parametrize('url', [
-    'https://127.0.0.1:8443/private', 'https://[::1]/private',
-    'https://localhost/private', 'https://169.254.169.254/private',
-    'https://10.0.0.1/private', 'https://[fc00::1]/private',
-])
-def test_kling_recovery_rejects_private_destinations_before_get(url, resolve):
+def test_kling_recovery_rejects_private_destinations_before_get():
+    for url in [
+        'https://127.0.0.1:8443/private', 'https://[::1]/private',
+        'https://localhost/private', 'https://169.254.169.254/private',
+        'https://10.0.0.1/private', 'https://[fc00::1]/private',
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            resolve = make_resolve_case(monkeypatch)
+            check_kling_recovery_rejects_private_destinations_before_get(url, resolve)
+
+
+def check_kling_recovery_rejects_private_destinations_before_get(url, resolve):
     calls = []
     provider = GenerationProviders(None, httpx.MockTransport(
         lambda request: calls.append(request) or httpx.Response(200, content=b'video')))
@@ -333,11 +384,17 @@ def test_kling_recovery_rejects_private_destinations_before_get(url, resolve):
     assert calls == []
 
 
-@pytest.mark.parametrize('addresses', [
-    ['127.0.0.1'], ['::1'], ['169.254.169.254'],
-    ['93.184.216.34', '10.0.0.1'], ['2606:4700:4700::1111', 'fc00::1'], [],
-])
-def test_kling_recovery_rejects_private_or_mixed_dns_before_get(resolve, addresses):
+def test_kling_recovery_rejects_private_or_mixed_dns_before_get():
+    for addresses in [
+        ['127.0.0.1'], ['::1'], ['169.254.169.254'],
+        ['93.184.216.34', '10.0.0.1'], ['2606:4700:4700::1111', 'fc00::1'], [],
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            resolve = make_resolve_case(monkeypatch)
+            check_kling_recovery_rejects_private_or_mixed_dns_before_get(resolve, addresses)
+
+
+def check_kling_recovery_rejects_private_or_mixed_dns_before_get(resolve, addresses):
     resolve[0][:] = addresses
     calls = []
     provider = GenerationProviders(None, httpx.MockTransport(
@@ -347,7 +404,21 @@ def test_kling_recovery_rejects_private_or_mixed_dns_before_get(resolve, address
     assert calls == []
 
 
-def test_kling_initial_download_rejects_private_dns_before_result_get(resolve):
+def test_kling_initial_download_rejects_private_dns_before_result_get():
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        resolve = make_resolve_case(monkeypatch)
+        check_kling_initial_download_rejects_private_dns_before_result_get(resolve)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        resolve = make_resolve_case(monkeypatch)
+        check_kling_public_recovery_pins_ip_and_preserves_host_tls_and_signed_path(resolve)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_kling_recovery_rejects_dns_failure_before_get(monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        resolve = make_resolve_case(monkeypatch)
+        check_kling_download_does_not_follow_redirects(resolve)
+
+
+def check_kling_initial_download_rejects_private_dns_before_result_get(resolve):
     resolve[0][:] = ['10.0.0.1']
     calls = []
     def handle(request):
@@ -362,7 +433,7 @@ def test_kling_initial_download_rejects_private_dns_before_result_get(resolve):
     assert len(calls) == 1 and calls[0].url.path == '/tasks'
 
 
-def test_kling_public_recovery_pins_ip_and_preserves_host_tls_and_signed_path(resolve):
+def check_kling_public_recovery_pins_ip_and_preserves_host_tls_and_signed_path(resolve):
     calls = []
     provider = GenerationProviders(None, httpx.MockTransport(
         lambda request: calls.append(request) or httpx.Response(200, content=b'video')))
@@ -376,7 +447,7 @@ def test_kling_public_recovery_pins_ip_and_preserves_host_tls_and_signed_path(re
     assert resolve[1] == ['cdn.test']
 
 
-def test_kling_recovery_rejects_dns_failure_before_get(monkeypatch):
+def check_kling_recovery_rejects_dns_failure_before_get(monkeypatch):
     def failed(*args, **kwargs):
         raise socket.gaierror('resolver unavailable')
 
@@ -389,7 +460,7 @@ def test_kling_recovery_rejects_dns_failure_before_get(monkeypatch):
     assert calls == []
 
 
-def test_kling_download_does_not_follow_redirects(resolve):
+def check_kling_download_does_not_follow_redirects(resolve):
     calls = []
     provider = GenerationProviders(None, httpx.MockTransport(
         lambda request: calls.append(request) or httpx.Response(302, headers={'Location': 'https://127.0.0.1/private'})))
@@ -469,34 +540,42 @@ def missing_declaration(missing, **kwargs):
     return value
 
 
-@pytest.mark.parametrize('missing', ['model', 'operation'])
-@pytest.mark.parametrize('variant,blocked', [
-    ('exact', True), ('method', False), ('path', False), ('transport', False),
-    ('unknown', False), ('absent', False), ('expired', False),
-])
-def test_only_fresh_exact_route_closure_blocks_missing_declarations(service, missing, variant, blocked):
-    configs, saved, observed, availability = service
-    raw = missing_declaration(missing, now=observed['clock'])
-    route = raw['routes'][0]
-    if variant == 'method': route['method'] = 'GET'
-    if variant == 'path': route['path'] = '/v1/videos'
-    if variant == 'transport': route['transport'] = 'websocket'
-    if variant == 'unknown': route['exposure'] = 'unknown'
-    if variant == 'absent': raw['routes'] = []
-    observed['document'] = raw
-    config = private(configs, saved)
-    availability.prepare(config)
-    if variant == 'expired': observed['clock'] += 30
-    result = availability.decision(config, requests_for(config)[0])
-    assert result['status'] == ('unavailable' if blocked else 'unknown')
-    if blocked:
-        assert result['reasonCode'] == result['declaration']['reasonCode'] == 'route_disabled'
-    assert 'execution' not in result
+def test_only_fresh_exact_route_closure_blocks_missing_declarations(tmp_path_factory):
+    for variant, blocked in [
+        ('exact', True), ('method', False), ('path', False), ('transport', False),
+        ('unknown', False), ('absent', False), ('expired', False),
+    ]:
+        for missing in ['model', 'operation']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            with make_service_case(tmp_path) as service:
+                configs, saved, observed, availability = service
+                raw = missing_declaration(missing, now=observed['clock'])
+                route = raw['routes'][0]
+                if variant == 'method': route['method'] = 'GET'
+                if variant == 'path': route['path'] = '/v1/videos'
+                if variant == 'transport': route['transport'] = 'websocket'
+                if variant == 'unknown': route['exposure'] = 'unknown'
+                if variant == 'absent': raw['routes'] = []
+                observed['document'] = raw
+                config = private(configs, saved)
+                availability.prepare(config)
+                if variant == 'expired': observed['clock'] += 30
+                result = availability.decision(config, requests_for(config)[0])
+                assert result['status'] == ('unavailable' if blocked else 'unknown')
+                if blocked:
+                    assert result['reasonCode'] == result['declaration']['reasonCode'] == 'route_disabled'
+                assert 'execution' not in result
 
 
-@pytest.mark.parametrize('missing', ['model', 'operation'])
-@pytest.mark.parametrize('entry', ['service', 'http', 'agent'])
-def test_missing_facts_do_not_send_to_a_closed_chat_endpoint(project, missing, entry):
+def test_missing_facts_do_not_send_to_a_closed_chat_endpoint(tmp_path_factory):
+    for entry in ['service', 'http', 'agent']:
+        for missing in ['model', 'operation']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_missing_facts_do_not_send_to_a_closed_chat_endpoint(project, missing, entry)
+
+
+def check_missing_facts_do_not_send_to_a_closed_chat_endpoint(project, missing, entry):
     store, pid, session = project
     runner, config = runtime(project, Provider())
     calls = []

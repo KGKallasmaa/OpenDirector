@@ -106,8 +106,11 @@ sys.stdin.read()
 
 
 def test_model_catalog_tolerates_slow_workbuddy_initialize(tmp_path, monkeypatch):
+    assert catalog.WORKBUDDY_INITIALIZE_TIMEOUT >= 30 > catalog.DEFAULT_INITIALIZE_TIMEOUT
+    monkeypatch.setattr(catalog, 'DEFAULT_INITIALIZE_TIMEOUT', 0.05)
+    monkeypatch.setattr(catalog, 'WORKBUDDY_INITIALIZE_TIMEOUT', 2.0)
     cli = python_cli(tmp_path / 'slow-codebuddy', '''import json, sys, time
-time.sleep(16)
+time.sleep(0.15)
 request = json.loads(sys.stdin.readline())
 print(json.dumps({'type': 'control_response', 'response': {'subtype': 'success',
     'request_id': request['request_id'], 'response': {'models': [

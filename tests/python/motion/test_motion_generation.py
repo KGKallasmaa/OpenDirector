@@ -487,7 +487,14 @@ def test_openai_gpt5_gpt6_tools_use_responses_api_and_stream_progress():
     assert assistant_ev["message"]["tool_calls"][0]["function"]["name"] == "replace_composition"
 
 
-def test_chat_completions_tool_call_delta_and_generation_error_sse_no_crash(tmp_path: Path):
+def test_chat_completions_tool_call_delta_and_generation_error_sse_no_crash(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_chat_completions_tool_call_delta_and_generation_error_sse_no_crash(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_deepseek_motion_max_tokens_and_truncated_tool_call_cleanup(tmp_path)
+
+
+def check_chat_completions_tool_call_delta_and_generation_error_sse_no_crash(tmp_path: Path):
     from opendirector.domain.generation import GenerationError, GenerationFailure
 
     def ds_tool_handler(request: httpx.Request):
@@ -553,7 +560,7 @@ def test_chat_completions_tool_call_delta_and_generation_error_sse_no_crash(tmp_
     assert "生成服务拒绝了输入内容或参数" in events[0]["message"]
 
 
-def test_deepseek_motion_max_tokens_and_truncated_tool_call_cleanup(tmp_path: Path):
+def check_deepseek_motion_max_tokens_and_truncated_tool_call_cleanup(tmp_path: Path):
     from opendirector.application.motion.motion_generation import _motion_max_tokens
 
     ds_flash = {"modelId": "deepseek-flash", "url": "https://api.deepseek.com/v1"}

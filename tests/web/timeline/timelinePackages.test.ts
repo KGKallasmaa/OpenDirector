@@ -33,138 +33,141 @@ import { timelineOutputItem, timelinePublication } from "../../../apps/web/src/b
 import type { CommandReceipt, ProjectSnapshot } from "../../../apps/web/src/contracts/generated.ts";
 
 // Timeline Packages
-test("native import retries fixed request and upload identity after unknown delivery", async () => {
-  const original = globalThis.fetch;
-  const writes: Record<string, unknown>[] = [];
-  const uploads: string[] = [];
-  let lost = true,
-    refreshes = 0;
-  const receipt = {
-    operationId: "",
-    status: "applied",
-    editorId: "editor",
-    registeredAssetIds: [],
-    receipt: null,
-    errorCode: null,
-  };
-  globalThis.fetch = async (input, options) => {
-    const url = String(input);
-    if (options?.method === "PUT") {
-      uploads.push(url);
-      return Response.json({ fingerprint: "sha256:" + "a".repeat(64) });
-    }
-    if (options?.method === "POST") {
-      const body = JSON.parse(String(options.body));
-      writes.push(body);
-      receipt.operationId = body.operationId;
-      if (lost) throw new TypeError("connection lost");
+test("Timeline Packages — native import retries fixed request and upload identity after unknown delivery", async () => {
+  // native import retries fixed request and upload identity after unknown delivery
+  {
+    const original = globalThis.fetch;
+    const writes: Record<string, unknown>[] = [];
+    const uploads: string[] = [];
+    let lost = true,
+      refreshes = 0;
+    const receipt = {
+      operationId: "",
+      status: "applied",
+      editorId: "editor",
+      registeredAssetIds: [],
+      receipt: null,
+      errorCode: null,
+    };
+    globalThis.fetch = async (input, options) => {
+      const url = String(input);
+      if (options?.method === "PUT") {
+        uploads.push(url);
+        return Response.json({ fingerprint: "sha256:" + "a".repeat(64) });
+      }
+      if (options?.method === "POST") {
+        const body = JSON.parse(String(options.body));
+        writes.push(body);
+        receipt.operationId = body.operationId;
+        if (lost) throw new TypeError("connection lost");
+        return Response.json(receipt);
+      }
+      if (lost) return Response.json({ detail: "not found" }, { status: 404 });
       return Response.json(receipt);
+    };
+    try {
+      const client = new CreationClient("project");
+      client.refresh = async () => {
+        refreshes++;
+        return client.snapshot;
+      };
+      const operation = new TimelinePackageImport(
+        client,
+        new File(["archive"], "example.timeline.zip"),
+        { editorId: "existing", revision: 3 },
+      );
+      await assert.rejects(operation.run());
+      lost = false;
+      assert.equal((await operation.run()).status, "applied");
+      assert.equal(uploads.length, 1);
+      assert.equal(writes.length, 1); // Recovery queries the original operation before submitting again.
+      assert.equal(writes[0].replaceEditorId, "existing");
+      assert.equal(writes[0].expectedRevision, 3);
+      assert.equal(refreshes, 1);
+    } finally {
+      globalThis.fetch = original;
     }
-    if (lost) return Response.json({ detail: "not found" }, { status: 404 });
-    return Response.json(receipt);
-  };
-  try {
-    const client = new CreationClient("project");
-    client.refresh = async () => {
-      refreshes++;
-      return client.snapshot;
+  }
+  // native export sends the exact saved document revision and returns archive bytes
+  {
+    const original = globalThis.fetch;
+    let requested = "";
+    globalThis.fetch = async (input) => {
+      requested = String(input);
+      return new Response("ZIP");
     };
-    const operation = new TimelinePackageImport(
-      client,
-      new File(["archive"], "example.timeline.zip"),
-      { editorId: "existing", revision: 3 },
-    );
-    await assert.rejects(operation.run());
-    lost = false;
-    assert.equal((await operation.run()).status, "applied");
-    assert.equal(uploads.length, 1);
-    assert.equal(writes.length, 1); // Recovery queries the original operation before submitting again.
-    assert.equal(writes[0].replaceEditorId, "existing");
-    assert.equal(writes[0].expectedRevision, 3);
-    assert.equal(refreshes, 1);
-  } finally {
-    globalThis.fetch = original;
+    try {
+      const blob = await exportTimelinePackage(
+        new CreationClient("project"),
+        "editor",
+        7,
+      );
+      assert.equal(await blob.text(), "ZIP");
+      assert.equal(
+        requested,
+        "/api/creation/projects/project/timelines/editor/package?revision=7",
+      );
+    } finally {
+      globalThis.fetch = original;
+    }
   }
-});
-
-test("native export sends the exact saved document revision and returns archive bytes", async () => {
-  const original = globalThis.fetch;
-  let requested = "";
-  globalThis.fetch = async (input) => {
-    requested = String(input);
-    return new Response("ZIP");
-  };
-  try {
-    const blob = await exportTimelinePackage(
-      new CreationClient("project"),
-      "editor",
-      7,
-    );
-    assert.equal(await blob.text(), "ZIP");
-    assert.equal(
-      requested,
-      "/api/creation/projects/project/timelines/editor/package?revision=7",
-    );
-  } finally {
-    globalThis.fetch = original;
-  }
-});
-
-test("native replacement rejection stays rejected and never refreshes as a successful import", async () => {
-  const original = globalThis.fetch;
-  const writes: Record<string, unknown>[] = [];
-  let refreshes = 0;
-  const rejected = {
-    operationId: "",
-    status: "rejected",
-    editorId: "existing",
-    registeredAssetIds: ["retained"],
-    errorCode: null,
-    receipt: {
-      commandId: "apply",
-      projectId: "project",
-      inputFingerprint: "0".repeat(64),
+  // native replacement rejection stays rejected and never refreshes as a successful import
+  {
+    const original = globalThis.fetch;
+    const writes: Record<string, unknown>[] = [];
+    let refreshes = 0;
+    const rejected = {
+      operationId: "",
       status: "rejected",
-      changed: [],
-      jobIds: [],
-      eventCursor: 1,
-      issues: [
-        {
-          code: "revision_conflict",
-          message: "Changed",
-          objectId: "existing",
-          field: null,
-        },
-      ],
-    },
-  };
-  globalThis.fetch = async (_input, options) => {
-    if (options?.method === "PUT")
-      return Response.json({ fingerprint: "sha256:" + "b".repeat(64) });
-    if (options?.method === "POST")
-      writes.push(JSON.parse(String(options.body)));
-    return Response.json(rejected);
-  };
-  try {
-    const client = new CreationClient("project");
-    client.refresh = async () => {
-      refreshes++;
-      return client.snapshot;
+      editorId: "existing",
+      registeredAssetIds: ["retained"],
+      errorCode: null,
+      receipt: {
+        commandId: "apply",
+        projectId: "project",
+        inputFingerprint: "0".repeat(64),
+        status: "rejected",
+        changed: [],
+        jobIds: [],
+        eventCursor: 1,
+        issues: [
+          {
+            code: "revision_conflict",
+            message: "Changed",
+            objectId: "existing",
+            field: null,
+          },
+        ],
+      },
     };
-    const target = { editorId: "existing", revision: 2 };
-    const operation = new TimelinePackageImport(
-      client,
-      new File(["zip"], "x.timeline.zip"),
-      target,
-    );
-    target.revision = 99;
-    await assert.rejects(operation.run(), /Changed/);
-    await assert.rejects(operation.run(), /Changed/);
-    assert.equal(refreshes, 0);
-    assert.equal(writes.length, 1);
-    assert.equal(writes[0].expectedRevision, 2);
-  } finally {
-    globalThis.fetch = original;
+    globalThis.fetch = async (_input, options) => {
+      if (options?.method === "PUT")
+        return Response.json({ fingerprint: "sha256:" + "b".repeat(64) });
+      if (options?.method === "POST")
+        writes.push(JSON.parse(String(options.body)));
+      return Response.json(rejected);
+    };
+    try {
+      const client = new CreationClient("project");
+      client.refresh = async () => {
+        refreshes++;
+        return client.snapshot;
+      };
+      const target = { editorId: "existing", revision: 2 };
+      const operation = new TimelinePackageImport(
+        client,
+        new File(["zip"], "x.timeline.zip"),
+        target,
+      );
+      target.revision = 99;
+      await assert.rejects(operation.run(), /Changed/);
+      await assert.rejects(operation.run(), /Changed/);
+      assert.equal(refreshes, 0);
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].expectedRevision, 2);
+    } finally {
+      globalThis.fetch = original;
+    }
   }
 });
 
@@ -191,91 +194,94 @@ function textTimeline(): TimelineData {
   return data;
 }
 
-test("timeline JSON preserves v1 media and marks text/font structure as same-project v2", () => {
-  const legacy = createNode("timeline").data.timeline!;
-  legacy.importedAssets = [];
-  const oldJson = exportTimeline(legacy, "Legacy");
-  assert.equal(JSON.parse(oldJson).version, 1);
-  assert.deepEqual(importTimeline(oldJson), legacy);
-  for (const data of [
-    textTimeline(),
-    { ...legacy, fonts: textTimeline().fonts },
-  ]) {
-    const json = exportTimeline(data, "Text");
-    const envelope = JSON.parse(json);
-    assert.equal(envelope.version, 2);
-    assert.deepEqual(envelope.requiredCapabilities, ["timeline.text.v1"]);
-    assert.equal(envelope.resourceScope, "same-project");
-    assert.equal(envelope.resourcesEmbedded, false);
-    assert.deepEqual(importTimeline(json), data);
-  }
-});
-
-test("timeline JSON rejects unknown versions/capabilities and downgraded text before losing fields", () => {
-  const envelope = JSON.parse(exportTimeline(textTimeline(), "Text"));
-  for (const patch of [
-    { version: 3 },
-    { version: 0 },
-    { requiredCapabilities: ["future.text.v9"] },
-    { requiredCapabilities: "timeline.text.v1" },
-    { requiredCapabilities: [] },
-    { version: 1, requiredCapabilities: undefined },
-  ])
-    assert.throws(() =>
-      importTimeline(JSON.stringify({ ...envelope, ...patch })),
-    );
-  const old = JSON.parse(
-    exportTimeline(createNode("timeline").data.timeline!, "Old"),
-  );
-  assert.throws(() =>
-    importTimeline(
-      JSON.stringify({ ...old, requiredCapabilities: ["future.v1"] }),
-    ),
-  );
-});
-
-test("text cannot disappear through FCPXML or its ZIP and rejection follows selected language", async () => {
-  try {
-    for (const [locale, pattern] of [
-      ["zh-CN", /原生可编辑包.*MP4/],
-      ["en-US", /native editable package.*MP4/],
-    ] as const) {
-      setActiveLocale(locale);
-      assert.throws(
-        () => exportTimelineFcpxml(textTimeline(), "Text"),
-        pattern,
-      );
-      await assert.rejects(
-        exportTimelineExchange(
-          textTimeline(),
-          "Text",
-          new AbortController().signal,
-        ),
-        pattern,
-      );
+test("Timeline Exchange — textTimeline", async () => {
+  // timeline JSON preserves v1 media and marks text/font structure as same-project v2
+  {
+    const legacy = createNode("timeline").data.timeline!;
+    legacy.importedAssets = [];
+    const oldJson = exportTimeline(legacy, "Legacy");
+    assert.equal(JSON.parse(oldJson).version, 1);
+    assert.deepEqual(importTimeline(oldJson), legacy);
+    for (const data of [
+      textTimeline(),
+      { ...legacy, fonts: textTimeline().fonts },
+    ]) {
+      const json = exportTimeline(data, "Text");
+      const envelope = JSON.parse(json);
+      assert.equal(envelope.version, 2);
+      assert.deepEqual(envelope.requiredCapabilities, ["timeline.text.v1"]);
+      assert.equal(envelope.resourceScope, "same-project");
+      assert.equal(envelope.resourcesEmbedded, false);
+      assert.deepEqual(importTimeline(json), data);
     }
-  } finally {
-    setActiveLocale("zh-CN");
   }
-});
-
-test("untrusted View registration identities are bounded text before import", () => {
-  for (const importIdentity of [null, {}, "", "x".repeat(513)]) {
+  // timeline JSON rejects unknown versions/capabilities and downgraded text before losing fields
+  {
     const envelope = JSON.parse(exportTimeline(textTimeline(), "Text"));
-    envelope.timeline.fonts[0].importIdentity = importIdentity;
-    assert.throws(() => importTimeline(JSON.stringify(envelope)));
+    for (const patch of [
+      { version: 3 },
+      { version: 0 },
+      { requiredCapabilities: ["future.text.v9"] },
+      { requiredCapabilities: "timeline.text.v1" },
+      { requiredCapabilities: [] },
+      { version: 1, requiredCapabilities: undefined },
+    ])
+      assert.throws(() =>
+        importTimeline(JSON.stringify({ ...envelope, ...patch })),
+      );
+    const old = JSON.parse(
+      exportTimeline(createNode("timeline").data.timeline!, "Old"),
+    );
+    assert.throws(() =>
+      importTimeline(
+        JSON.stringify({ ...old, requiredCapabilities: ["future.v1"] }),
+      ),
+    );
   }
-});
-
-test("legacy ZIP reports its text limitation before inspecting unrelated missing media", async () => {
-  const data = textTimeline();
-  data.importedAssets = [
-    { id: "missing", title: "Unavailable", kind: "image" },
-  ];
-  await assert.rejects(
-    exportTimelineExchange(data, "Text", new AbortController().signal),
-    /原生可编辑包.*MP4/,
-  );
+  // text cannot disappear through FCPXML or its ZIP and rejection follows selected language
+  {
+    try {
+      for (const [locale, pattern] of [
+        ["zh-CN", /原生可编辑包.*MP4/],
+        ["en-US", /native editable package.*MP4/],
+      ] as const) {
+        setActiveLocale(locale);
+        assert.throws(
+          () => exportTimelineFcpxml(textTimeline(), "Text"),
+          pattern,
+        );
+        await assert.rejects(
+          exportTimelineExchange(
+            textTimeline(),
+            "Text",
+            new AbortController().signal,
+          ),
+          pattern,
+        );
+      }
+    } finally {
+      setActiveLocale("zh-CN");
+    }
+  }
+  // untrusted View registration identities are bounded text before import
+  {
+    for (const importIdentity of [null, {}, "", "x".repeat(513)]) {
+      const envelope = JSON.parse(exportTimeline(textTimeline(), "Text"));
+      envelope.timeline.fonts[0].importIdentity = importIdentity;
+      assert.throws(() => importTimeline(JSON.stringify(envelope)));
+    }
+  }
+  // legacy ZIP reports its text limitation before inspecting unrelated missing media
+  {
+    const data = textTimeline();
+    data.importedAssets = [
+      { id: "missing", title: "Unavailable", kind: "image" },
+    ];
+    await assert.rejects(
+      exportTimelineExchange(data, "Text", new AbortController().signal),
+      /原生可编辑包.*MP4/,
+    );
+  }
 });
 
 // Timeline Font Budget

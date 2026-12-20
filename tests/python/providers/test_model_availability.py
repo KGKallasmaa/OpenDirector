@@ -1,4 +1,5 @@
 """Optional discovery uses real request contracts and never changes saved intent."""
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -37,8 +38,8 @@ def document(operation='chat', profile='text_response', path='/v1/chat/completio
             'routes': [{'transport': 'http', 'method': 'POST', 'path': path, 'exposure': 'enabled'}]}
 
 
-@pytest.fixture
-def service(tmp_path):
+@contextmanager
+def make_service_case(tmp_path):
     configs = ModelConfigs(tmp_path)
     saved = configs.save('agent', 'http://models.test/v1', 'demo', '', connection_type='self_hosted', auth_mode='none')
     state = {'document': document(now=NOW), 'status': 200, 'calls': [], 'clock': NOW}
@@ -51,6 +52,12 @@ def service(tmp_path):
     availability = ModelAvailability(configs, probe)
     yield configs, saved, state, availability
     probe.close()
+
+
+@pytest.fixture
+def service(tmp_path):
+    with make_service_case(tmp_path) as value:
+        yield value
 
 
 def private(configs, saved):
@@ -69,15 +76,17 @@ def image_contract(service, *, maximum=4):
     return private(configs, saved), profile
 
 
-@pytest.mark.parametrize('count,expected', [(0, 'unavailable'), (1, 'available'), (4, 'available'), (5, 'unavailable')])
-def test_actual_image_count_uses_exact_route_constraints(service, count, expected):
-    _, _, _, availability = service
-    config, _ = image_contract(service)
-    request = replace(requests_for(config)[1], inputs=frozenset({'text', 'image'}), input_counts=(('text', 1), ('image', count)))
-    assert availability.decision(config, request)['status'] == expected
-    if count == 5:
-        with pytest.raises(ProjectError, match='最多支持 4 张图片，当前为 5 张'):
-            availability.require(config, request)
+def test_actual_image_count_uses_exact_route_constraints(tmp_path_factory):
+    for count, expected in [(0, 'unavailable'), (1, 'available'), (4, 'available'), (5, 'unavailable')]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            _, _, _, availability = service
+            config, _ = image_contract(service)
+            request = replace(requests_for(config)[1], inputs=frozenset({'text', 'image'}), input_counts=(('text', 1), ('image', count)))
+            assert availability.decision(config, request)['status'] == expected
+            if count == 5:
+                with pytest.raises(ProjectError, match='最多支持 4 张图片，当前为 5 张'):
+                    availability.require(config, request)
 
 
 def test_missing_route_contract_does_not_apply_model_wide_limit(service):
@@ -122,8 +131,14 @@ def test_explicit_parameter_constraints_do_not_treat_defaults_as_enum(service):
         availability.require(config, replace(request, parameters=(('width', 81),)))
 
 
-@pytest.mark.parametrize('adapter', ['openai', 'minimax'])
-def test_native_mask_policy_uses_actual_geometry_and_operator_limits(service, adapter):
+def test_native_mask_policy_uses_actual_geometry_and_operator_limits(tmp_path_factory):
+    for adapter in ['openai', 'minimax']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            check_native_mask_policy_uses_actual_geometry_and_operator_limits(service, adapter)
+
+
+def check_native_mask_policy_uses_actual_geometry_and_operator_limits(service, adapter):
     _, _, _, availability = service
     config, profile = image_contract(service)
     if adapter == 'minimax':
@@ -155,21 +170,23 @@ def test_native_mask_policy_uses_actual_geometry_and_operator_limits(service, ad
     assert availability.decision(config, requests_for(config)[1])['status'] == 'available'
 
 
-@pytest.mark.parametrize('operation,profile,path,output,role', [
-    ('chat', 'text_response', '/v1/chat/completions', 'text', 'image'),
-    ('video_generation', 'text_to_video', '/v1/videos', 'video', 'audio'),
-    ('speech', 'text_to_speech', '/v1/audio/speech', 'audio', 'reference_audio'),
-    ('speech', 'lyrics_to_music', '/v1/audio/speech', 'audio', 'voice'),
-])
-def test_explicit_role_constraints_are_shared_across_operations(service, operation, profile, path, output, role):
-    configs, saved, state, availability = service
-    state['document'] = document(operation, profile, path, output, now=state['clock'])
-    item = state['document']['models'][0]['operations'][operation]['profiles'][0]
-    item['routes'][0]['request'] = {'inputs': {role: {'support': 'unsupported'}}}
-    availability.refresh()
-    from opendirector.application.providers.model_availability import RequestOperation
-    request = RequestOperation(operation, profile, path, output, input_counts=(('text', 1), (role, 1)))
-    assert availability.decision(private(configs, saved), request)['reasonCode'] == 'input_unsupported'
+def test_explicit_role_constraints_are_shared_across_operations(tmp_path_factory):
+    for operation, profile, path, output, role in [
+        ('chat', 'text_response', '/v1/chat/completions', 'text', 'image'),
+        ('video_generation', 'text_to_video', '/v1/videos', 'video', 'audio'),
+        ('speech', 'text_to_speech', '/v1/audio/speech', 'audio', 'reference_audio'),
+        ('speech', 'lyrics_to_music', '/v1/audio/speech', 'audio', 'voice'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, state, availability = service
+            state['document'] = document(operation, profile, path, output, now=state['clock'])
+            item = state['document']['models'][0]['operations'][operation]['profiles'][0]
+            item['routes'][0]['request'] = {'inputs': {role: {'support': 'unsupported'}}}
+            availability.refresh()
+            from opendirector.application.providers.model_availability import RequestOperation
+            request = RequestOperation(operation, profile, path, output, input_counts=(('text', 1), (role, 1)))
+            assert availability.decision(private(configs, saved), request)['reasonCode'] == 'input_unsupported'
 
 
 def test_invalid_boolean_count_is_unknown_and_does_not_block(service):
@@ -212,28 +229,32 @@ def test_catalog_is_network_free_and_manual_refresh_runs_no_inference(service):
     assert configs.path.read_bytes() == before
 
 
-@pytest.mark.parametrize('status,body', [(404, {}), (401, {}), (500, {}), (200, {'object': 'list'}),
-    (200, {**document(), 'schema_version': 2}), (200, {**document(), 'models': document()['models'] * 2})])
-def test_legacy_or_invalid_service_stays_unknown_and_preserves_manual_config(service, status, body):
-    configs, saved, state, availability = service
-    state.update(status=status, document=body)
-    before = configs.path.read_bytes()
-    availability.refresh()
-    config = private(configs, saved)
-    availability.require(config, requests_for(config)[0])
-    assert availability.model(config)['status'] == 'unknown'
-    assert configs.path.read_bytes() == before
+def test_legacy_or_invalid_service_stays_unknown_and_preserves_manual_config(tmp_path_factory):
+    for status, body in [(404, {}), (401, {}), (500, {}), (200, {'object': 'list'}),
+        (200, {**document(), 'schema_version': 2}), (200, {**document(), 'models': document()['models'] * 2})]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, state, availability = service
+            state.update(status=status, document=body)
+            before = configs.path.read_bytes()
+            availability.refresh()
+            config = private(configs, saved)
+            availability.require(config, requests_for(config)[0])
+            assert availability.model(config)['status'] == 'unknown'
+            assert configs.path.read_bytes() == before
 
 
-@pytest.mark.parametrize('status,body,reason', [(401, {}, 'authentication_failed'), (403, {}, 'authentication_failed'),
-    (404, {}, 'protocol_unavailable'), (200, {**document(), 'schema_version': 2}, 'unsupported_version'),
-    (200, {**document(), 'models': 'invalid'}, 'invalid_response')])
-def test_query_failures_keep_actionable_sanitized_reasons(service, status, body, reason):
-    configs, saved, state, availability = service
-    state.update(status=status, document=body)
-    availability.refresh()
-    value = availability.model(private(configs, saved))
-    assert value['status'] == 'unknown' and value['reasonCode'] == reason
+def test_query_failures_keep_actionable_sanitized_reasons(tmp_path_factory):
+    for status, body, reason in [(401, {}, 'authentication_failed'), (403, {}, 'authentication_failed'),
+        (404, {}, 'protocol_unavailable'), (200, {**document(), 'schema_version': 2}, 'unsupported_version'),
+        (200, {**document(), 'models': 'invalid'}, 'invalid_response')]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, state, availability = service
+            state.update(status=status, document=body)
+            availability.refresh()
+            value = availability.model(private(configs, saved))
+            assert value['status'] == 'unknown' and value['reasonCode'] == reason
 
 
 def test_connection_failure_is_distinct_from_invalid_document(service):
@@ -247,14 +268,20 @@ def test_connection_failure_is_distinct_from_invalid_document(service):
     assert 'secret response' not in str(value)
 
 
-@pytest.mark.parametrize('mutation,reason', [
-    (lambda op, doc: (op.update(support='unsupported'), op['profiles'][0].update(support='unsupported')), 'operation_unsupported'),
-    (lambda op, doc: op.update(exposure='disabled'), 'operation_disabled'),
-    (lambda op, doc: op['profiles'][0].update(support='unsupported'), 'profile_unsupported'),
-    (lambda op, doc: op['profiles'][0].update(outputs=['image']), 'output_unsupported'),
-    (lambda op, doc: doc['routes'][0].update(exposure='disabled'), 'route_disabled'),
-])
-def test_explicit_negative_evidence_rejects_exact_request(service, mutation, reason):
+def test_explicit_negative_evidence_rejects_exact_request(tmp_path_factory):
+    for mutation, reason in [
+        (lambda op, doc: (op.update(support='unsupported'), op['profiles'][0].update(support='unsupported')), 'operation_unsupported'),
+        (lambda op, doc: op.update(exposure='disabled'), 'operation_disabled'),
+        (lambda op, doc: op['profiles'][0].update(support='unsupported'), 'profile_unsupported'),
+        (lambda op, doc: op['profiles'][0].update(outputs=['image']), 'output_unsupported'),
+        (lambda op, doc: doc['routes'][0].update(exposure='disabled'), 'route_disabled'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            check_explicit_negative_evidence_rejects_exact_request(service, mutation, reason)
+
+
+def check_explicit_negative_evidence_rejects_exact_request(service, mutation, reason):
     configs, saved, state, availability = service
     mutation(state['document']['models'][0]['operations']['chat'], state['document'])
     availability.refresh()
@@ -265,20 +292,35 @@ def test_explicit_negative_evidence_rejects_exact_request(service, mutation, rea
     assert error.value.code == 'capability_unavailable'
 
 
-@pytest.mark.parametrize('mutation', [
-    lambda doc: doc['models'][0].update(id='different-alias'),
-    lambda doc: doc['models'][0]['operations']['chat']['profiles'][0].update(id='image_response'),
-    lambda doc: doc['models'][0]['operations']['chat']['profiles'][0]['routes'][0].update(path='/v1/other'),
-    lambda doc: doc['models'][0]['operations']['chat']['profiles'][0]['routes'][0].update(method='GET'),
-])
-def test_no_inference_from_a_different_model_profile_or_route(service, mutation):
+def test_no_inference_from_a_different_model_profile_or_route(tmp_path_factory):
+    for mutation in [
+        lambda doc: doc['models'][0].update(id='different-alias'),
+        lambda doc: doc['models'][0]['operations']['chat']['profiles'][0].update(id='image_response'),
+        lambda doc: doc['models'][0]['operations']['chat']['profiles'][0]['routes'][0].update(path='/v1/other'),
+        lambda doc: doc['models'][0]['operations']['chat']['profiles'][0]['routes'][0].update(method='GET'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            check_no_inference_from_a_different_model_profile_or_route(service, mutation)
+
+
+def check_no_inference_from_a_different_model_profile_or_route(service, mutation):
     configs, saved, state, availability = service
     mutation(state['document'])
     availability.refresh()
     assert availability.model(private(configs, saved))['status'] == 'unknown'
 
 
-def test_other_model_support_does_not_override_the_selected_model(service):
+def test_other_model_support_does_not_override_the_selected_model(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_service_case(tmp_path) as service:
+        check_other_model_support_does_not_override_the_selected_model(service)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_service_case(tmp_path) as service:
+        check_video_tool_modes_cannot_grant_each_other_support(service)
+
+
+def check_other_model_support_does_not_override_the_selected_model(service):
     configs, saved, state, availability = service
     selected = state['document']['models'][0]['operations']['chat']
     selected['support'] = selected['profiles'][0]['support'] = 'unsupported'
@@ -290,7 +332,7 @@ def test_other_model_support_does_not_override_the_selected_model(service):
     assert availability.decision({**config, 'modelId': 'another-model'}, requests_for(config)[0])['status'] == 'available'
 
 
-def test_video_tool_modes_cannot_grant_each_other_support(service):
+def check_video_tool_modes_cannot_grant_each_other_support(service):
     configs, saved, state, availability = service
     config = {**private(configs, saved), 'kind': 'video', 'protocol': 'vllm_omni'}
     state['document'] = document('video_generation', 'text_to_video', '/v1/videos', 'video', now=state['clock'])
@@ -319,30 +361,34 @@ def test_independent_pause_and_declaration_expiry_changes_projection_without_net
     assert len(state['calls']) == 1
 
 
-@pytest.mark.parametrize('scope,observed', [('worker', NOW), ('deployment', NOW - 10), ('deployment', NOW + 100)])
-def test_worker_stale_and_future_pauses_do_not_block_requests(service, scope, observed):
-    configs, saved, state, availability = service
-    state['document']['models'][0]['operations']['chat']['execution'].update(state='paused', scope=scope,
-        observed_at=datetime.fromtimestamp(observed, timezone.utc).isoformat())
-    availability.refresh()
-    assert availability.list()['models'][0]['status'] == 'available'
-    state['clock'] += 5.01
-    assert availability.list()['models'][0]['status'] == 'available'
+def test_worker_stale_and_future_pauses_do_not_block_requests(tmp_path_factory):
+    for scope, observed in [('worker', NOW), ('deployment', NOW - 10), ('deployment', NOW + 100)]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, state, availability = service
+            state['document']['models'][0]['operations']['chat']['execution'].update(state='paused', scope=scope,
+                observed_at=datetime.fromtimestamp(observed, timezone.utc).isoformat())
+            availability.refresh()
+            assert availability.list()['models'][0]['status'] == 'available'
+            state['clock'] += 5.01
+            assert availability.list()['models'][0]['status'] == 'available'
 
 
-@pytest.mark.parametrize('contradiction', ['operation_profile', 'duplicate_route', 'duplicate_profile_route'])
-def test_contradictory_document_is_unknown(service, contradiction):
-    configs, saved, state, availability = service
-    doc = state['document']
-    if contradiction == 'operation_profile':
-        doc['models'][0]['operations']['chat']['support'] = 'unsupported'
-    elif contradiction == 'duplicate_route':
-        doc['routes'].append({**doc['routes'][0], 'exposure': 'disabled'})
-    else:
-        routes = doc['models'][0]['operations']['chat']['profiles'][0]['routes']
-        routes.append({**routes[0], 'exposure': 'disabled'})
-    availability.refresh()
-    assert availability.model(private(configs, saved))['reasonCode'] == 'invalid_response'
+def test_contradictory_document_is_unknown(tmp_path_factory):
+    for contradiction in ['operation_profile', 'duplicate_route', 'duplicate_profile_route']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, state, availability = service
+            doc = state['document']
+            if contradiction == 'operation_profile':
+                doc['models'][0]['operations']['chat']['support'] = 'unsupported'
+            elif contradiction == 'duplicate_route':
+                doc['routes'].append({**doc['routes'][0], 'exposure': 'disabled'})
+            else:
+                routes = doc['models'][0]['operations']['chat']['profiles'][0]['routes']
+                routes.append({**routes[0], 'exposure': 'disabled'})
+            availability.refresh()
+            assert availability.model(private(configs, saved))['reasonCode'] == 'invalid_response'
 
 
 def test_unknown_profile_outputs_do_not_create_negative_evidence(service):
@@ -389,7 +435,16 @@ def test_shared_service_preference_preserves_omitted_and_explicit_false(tmp_path
     assert next(iter(stored['services'].values()))['capabilityAutoCheck'] is False
 
 
-def test_disabled_independent_connection_does_not_suppress_enabled_peer(service):
+def test_disabled_independent_connection_does_not_suppress_enabled_peer(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_service_case(tmp_path) as service:
+        check_disabled_independent_connection_does_not_suppress_enabled_peer(service)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_service_case(tmp_path) as service:
+        check_independent_service_owners_do_not_share_cache_at_the_same_url(service)
+
+
+def check_disabled_independent_connection_does_not_suppress_enabled_peer(service):
     configs, saved, state, availability = service
     configs.save('agent', saved['url'], 'demo', '', saved['id'], connection_type='self_hosted', capability_auto_check=False)
     configs.save('agent', saved['url'], 'demo', '', connection_type='self_hosted', capability_auto_check=True)
@@ -397,7 +452,7 @@ def test_disabled_independent_connection_does_not_suppress_enabled_peer(service)
     assert len(state['calls']) == 1
 
 
-def test_independent_service_owners_do_not_share_cache_at_the_same_url(service):
+def check_independent_service_owners_do_not_share_cache_at_the_same_url(service):
     configs, saved, state, availability = service
     availability.refresh()
     other = configs.save('agent', saved['url'], 'demo', '', connection_type='self_hosted')
@@ -521,33 +576,35 @@ def test_cache_is_bounded_and_does_not_persist(tmp_path):
         probe.close()
 
 
-@pytest.mark.parametrize('references,expected', [
-    ([('image', 'content')], 'unavailable'),
-    ([('image', 'content'), ('audio', 'content')], 'available'),
-    ([('image', 'content'), ('audio', 'context_only')], 'unavailable'),
-])
-def test_video_required_audio_is_checked_on_actual_request_not_catalog(service, references, expected):
-    configs, _, state, availability = service
-    config = {**configs.resolve(configs.list()[0]['id'], 'agent'), 'kind': 'video', 'protocol': 'vllm_omni'}
-    state['document'] = document('video_generation', 'image_to_video', '/v1/videos', 'video', now=state['clock'])
-    profile = state['document']['models'][0]['operations']['video_generation']['profiles'][0]
-    profile.update(required_inputs=['text', 'image', 'audio'], outputs=['video', 'audio'])
-    profile['routes'][0].update(exposure='enabled', request={'inputs': {
-        'first_frame': {'support': 'supported'}, 'reference_audio': {'support': 'supported'}}})
-    availability.prepare(config)
-    catalog_request = next(item for item in requests_for(config) if item.profile == 'image_to_video')
-    assert availability.decision(config, catalog_request)['status'] == 'available'
-    refs = [SimpleNamespace(asset=SimpleNamespace(kind=kind), transmission=transmission) for kind, transmission in references]
-    actual = generation_request(config, SimpleNamespace(kind='video'), refs)
-    assert actual.profile == 'image_to_video'
-    value = availability.decision(config, actual)
-    assert value['status'] == expected
-    if expected == 'unavailable':
-        assert value['reasonCode'] == 'required_inputs_missing'
-        with pytest.raises(ProjectError):
-            availability.require(config, actual)
-    else:
-        availability.require(config, actual)
+def test_video_required_audio_is_checked_on_actual_request_not_catalog(tmp_path_factory):
+    for references, expected in [
+        ([('image', 'content')], 'unavailable'),
+        ([('image', 'content'), ('audio', 'content')], 'available'),
+        ([('image', 'content'), ('audio', 'context_only')], 'unavailable'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, _, state, availability = service
+            config = {**configs.resolve(configs.list()[0]['id'], 'agent'), 'kind': 'video', 'protocol': 'vllm_omni'}
+            state['document'] = document('video_generation', 'image_to_video', '/v1/videos', 'video', now=state['clock'])
+            profile = state['document']['models'][0]['operations']['video_generation']['profiles'][0]
+            profile.update(required_inputs=['text', 'image', 'audio'], outputs=['video', 'audio'])
+            profile['routes'][0].update(exposure='enabled', request={'inputs': {
+                'first_frame': {'support': 'supported'}, 'reference_audio': {'support': 'supported'}}})
+            availability.prepare(config)
+            catalog_request = next(item for item in requests_for(config) if item.profile == 'image_to_video')
+            assert availability.decision(config, catalog_request)['status'] == 'available'
+            refs = [SimpleNamespace(asset=SimpleNamespace(kind=kind), transmission=transmission) for kind, transmission in references]
+            actual = generation_request(config, SimpleNamespace(kind='video'), refs)
+            assert actual.profile == 'image_to_video'
+            value = availability.decision(config, actual)
+            assert value['status'] == expected
+            if expected == 'unavailable':
+                assert value['reasonCode'] == 'required_inputs_missing'
+                with pytest.raises(ProjectError):
+                    availability.require(config, actual)
+            else:
+                availability.require(config, actual)
 
 
 def test_unrecognized_required_input_stays_unknown(service):
@@ -581,7 +638,14 @@ def test_generation_profiles_and_tool_inputs_follow_the_actual_adapter(service):
     assert tool_request(video, 'video.first_frame', actual=True).inputs == {'text', 'image', 'first_frame'}
 
 
-def test_refresh_two_slow_services_uses_one_total_wait_budget(tmp_path):
+def test_refresh_two_slow_services_uses_one_total_wait_budget(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_refresh_two_slow_services_uses_one_total_wait_budget(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_batch_refresh_keeps_worker_and_queue_limits(tmp_path)
+
+
+def check_refresh_two_slow_services_uses_one_total_wait_budget(tmp_path):
     configs = ModelConfigs(tmp_path)
     for name in ['one', 'two']:
         configs.save('agent', f'http://{name}.test/v1', 'demo', '', connection_type='self_hosted')
@@ -606,7 +670,7 @@ def test_refresh_two_slow_services_uses_one_total_wait_budget(tmp_path):
         probe.close()
 
 
-def test_batch_refresh_keeps_worker_and_queue_limits(tmp_path):
+def check_batch_refresh_keeps_worker_and_queue_limits(tmp_path):
     finish = threading.Event()
     calls, lock = [], threading.Lock()
     def respond(request):

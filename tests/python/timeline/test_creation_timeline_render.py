@@ -1,3 +1,4 @@
+from test_creation_canvas_service import make_project_case
 import json
 import shutil
 import subprocess
@@ -83,8 +84,14 @@ def test_publish_replay_reopen_and_undo(project, actor):
     assert next(a for a in store.snapshot(pid).assets if a.id == output.id).provenance.source == "rendered"
 
 
-@pytest.mark.parametrize('change', ['stale', 'locked', 'size', 'duration', 'missing', 'missing_source'])
-def test_rejected_render_does_not_publish_or_change_provenance(project, change):
+def test_rejected_render_does_not_publish_or_change_provenance(tmp_path_factory):
+    for change in ['stale', 'locked', 'size', 'duration', 'missing', 'missing_source']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_rejected_render_does_not_publish_or_change_provenance(project, change)
+
+
+def check_rejected_render_does_not_publish_or_change_provenance(project, change):
     store, pid, session = project
     _, output, versions, payload = prepared(project)
     before = store.snapshot(pid)
@@ -198,9 +205,15 @@ def prepared_text(project, tmp_path, *, pure_text=False, output_seconds=3):
     return media_source, font, text_source, output, versions, payload
 
 
-@pytest.mark.parametrize('actor', ['ui', 'agent'])
-@pytest.mark.parametrize('pure_text', [False, True])
-def test_text_tail_publication_keeps_exact_input_revision_and_immutable_outputs(project, tmp_path, actor, pure_text):
+def test_text_tail_publication_keeps_exact_input_revision_and_immutable_outputs(tmp_path_factory):
+    for pure_text in [False, True]:
+        for actor in ['ui', 'agent']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_text_tail_publication_keeps_exact_input_revision_and_immutable_outputs(project, tmp_path, actor, pure_text)
+
+
+def check_text_tail_publication_keeps_exact_input_revision_and_immutable_outputs(project, tmp_path, actor, pure_text):
     from opendirector.application.creation.creation_canvas import CreationCanvas
     from opendirector.domain.creation.commands import ObjectQuery, parse_command
     store, pid, session = project
@@ -247,8 +260,14 @@ def test_text_tail_publication_keeps_exact_input_revision_and_immutable_outputs(
     assert conflict.value.code == 'command_conflict'
 
 
-@pytest.mark.parametrize('change', ['duration', 'missing_font', 'missing_text_source', 'stale', 'parent_locked'])
-def test_text_render_publish_rechecks_resources_versions_and_parent_lock(project, tmp_path, change):
+def test_text_render_publish_rechecks_resources_versions_and_parent_lock(tmp_path_factory):
+    for change in ['duration', 'missing_font', 'missing_text_source', 'stale', 'parent_locked']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_text_render_publish_rechecks_resources_versions_and_parent_lock(project, tmp_path, change)
+
+
+def check_text_render_publish_rechecks_resources_versions_and_parent_lock(project, tmp_path, change):
     store, pid, session = project
     _, font, text_source, output, versions, payload = prepared_text(project, tmp_path,
         output_seconds=2 if change == 'duration' else 3)
@@ -282,16 +301,18 @@ def test_text_render_publish_rechecks_resources_versions_and_parent_lock(project
         assert stream.read() == clip(2 if change == 'duration' else 3)
 
 
-@pytest.mark.parametrize('omitted', ['editor_document', 'canvas_item'])
-def test_publication_requires_captured_source_versions_for_every_actor(project, omitted):
-    from pydantic import ValidationError
-    store, pid, session = project
-    _, _, versions, payload = prepared(project)
-    before = store.snapshot(pid)
-    with pytest.raises(ValidationError, match='expectedVersions missing current versions'):
-        send(store, pid, 'timeline.publishRender', session=session,
-             versions=[value for value in versions if value['objectType'] != omitted], **payload)
-    assert store.snapshot(pid) == before
+def test_publication_requires_captured_source_versions_for_every_actor(tmp_path_factory):
+    for omitted in ['editor_document', 'canvas_item']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        from pydantic import ValidationError
+        store, pid, session = project
+        _, _, versions, payload = prepared(project)
+        before = store.snapshot(pid)
+        with pytest.raises(ValidationError, match='expectedVersions missing current versions'):
+            send(store, pid, 'timeline.publishRender', session=session,
+                 versions=[value for value in versions if value['objectType'] != omitted], **payload)
+        assert store.snapshot(pid) == before
 
 
 def test_atomic_text_save_and_publication_is_rejected_before_it_can_change_render_basis(project, tmp_path):
@@ -310,8 +331,14 @@ def test_atomic_text_save_and_publication_is_rejected_before_it_can_change_rende
     assert next(a for a in before.assets if a.id == output.id).provenance.source == 'upload'
 
 
-@pytest.mark.parametrize('actor', ['ui', 'agent'])
-def test_repeat_render_keeps_output_identity_and_versions(project, actor):
+def test_repeat_render_keeps_output_identity_and_versions(tmp_path_factory):
+    for actor in ['ui', 'agent']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_repeat_render_keeps_output_identity_and_versions(project, actor)
+
+
+def check_repeat_render_keeps_output_identity_and_versions(project, actor):
     from opendirector.application.creation.creation_history import CreationHistory
     from opendirector.domain.creation.commands import parse_command
     store, pid, session = project
@@ -348,25 +375,27 @@ def test_repeat_render_keeps_output_identity_and_versions(project, actor):
     assert store.snapshot(pid).canvasItems[-1].binding.objectRef.assetId == first.id
 
 
-@pytest.mark.parametrize('change', ['locked', 'stale'])
-def test_repeat_render_respects_output_lock_and_revision(project, change):
-    store, pid, session = project
-    _, _, versions, payload = prepared(project)
-    assert send(store, pid, 'timeline.publishRender', session=session, versions=versions, **payload).status == 'applied'
-    target = store.snapshot(pid).canvasItems[-1]
-    record = CreationToolAssets(store).import_file(pid, uuid4(), 'next-render.mp4', clip(color='red'), session,
-                                                  provenance=AssetProvenance(source='upload'))
-    output = CreationToolAssets(store).assets.get(pid, record['id'])
-    assert send(store, pid, 'canvas.update', session=session, versions=[ver('canvas_item', target)],
-                itemId=target.id, **({'locked': True} if change == 'locked' else {'title': 'Renamed'})).status == 'applied'
-    snapshot = store.snapshot(pid)
-    expected = snapshot.canvasItems[-1] if change == 'locked' else target
-    receipt = send(store, pid, 'timeline.publishRender', session=session,
-        versions=[ver('canvas_item', snapshot.canvasItems[0]), ver('editor_document', snapshot.editorDocuments[0]),
-                  ver('asset', output), ver('canvas_item', expected)],
-        **{**payload, 'asset': asset_ref(output), 'expectedOutputRevision': expected.revision})
-    assert receipt.status == 'rejected'
-    assert store.snapshot(pid) == snapshot
+def test_repeat_render_respects_output_lock_and_revision(tmp_path_factory):
+    for change in ['locked', 'stale']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        store, pid, session = project
+        _, _, versions, payload = prepared(project)
+        assert send(store, pid, 'timeline.publishRender', session=session, versions=versions, **payload).status == 'applied'
+        target = store.snapshot(pid).canvasItems[-1]
+        record = CreationToolAssets(store).import_file(pid, uuid4(), 'next-render.mp4', clip(color='red'), session,
+                                                      provenance=AssetProvenance(source='upload'))
+        output = CreationToolAssets(store).assets.get(pid, record['id'])
+        assert send(store, pid, 'canvas.update', session=session, versions=[ver('canvas_item', target)],
+                    itemId=target.id, **({'locked': True} if change == 'locked' else {'title': 'Renamed'})).status == 'applied'
+        snapshot = store.snapshot(pid)
+        expected = snapshot.canvasItems[-1] if change == 'locked' else target
+        receipt = send(store, pid, 'timeline.publishRender', session=session,
+            versions=[ver('canvas_item', snapshot.canvasItems[0]), ver('editor_document', snapshot.editorDocuments[0]),
+                      ver('asset', output), ver('canvas_item', expected)],
+            **{**payload, 'asset': asset_ref(output), 'expectedOutputRevision': expected.revision})
+        assert receipt.status == 'rejected'
+        assert store.snapshot(pid) == snapshot
 
 
 # Creation timeline text
@@ -395,22 +424,22 @@ def test_text_normalizes_line_endings_and_uses_half_open_frames_and_seconds():
     assert editors.timeline_duration(editors.TimelineData.model_validate({**data(),'overlays':[{**data()['overlays'][0],'start':2,'end':4}]})) == 4
 
 
-@pytest.mark.parametrize('change', ['duplicate','unknown_font','time','empty_frame','nan','color','bounds','blank','control','length','total','font_kind'])
-def test_invalid_text_is_rejected_at_the_shared_contract(change):
-    value=data(); overlay=value['overlays'][0]
-    if change=='duplicate': value['overlays'] *= 2
-    elif change=='unknown_font': overlay['fontId']='missing'
-    elif change=='time': overlay['end']=1
-    elif change=='empty_frame': overlay.update(start=.001,end=.002)
-    elif change=='nan': overlay['x']=float('nan')
-    elif change=='color': overlay['style']['color']='red'
-    elif change=='bounds': overlay['maxWidth']=1
-    elif change=='blank': overlay['text']=' \n '
-    elif change=='control': overlay['text']='a\0b'
-    elif change=='length': overlay['text']='字'*4097
-    elif change=='total': value['overlays']=[{**overlay,'id':str(i),'text':'字'*4096} for i in range(49)]
-    elif change=='font_kind': value['fonts'][0]['asset']={**FONT,'kind':'image'}
-    with pytest.raises(ValidationError): editors.TimelineData.model_validate(value)
+def test_invalid_text_is_rejected_at_the_shared_contract():
+    for change in ['duplicate','unknown_font','time','empty_frame','nan','color','bounds','blank','control','length','total','font_kind']:
+        value=data(); overlay=value['overlays'][0]
+        if change=='duplicate': value['overlays'] *= 2
+        elif change=='unknown_font': overlay['fontId']='missing'
+        elif change=='time': overlay['end']=1
+        elif change=='empty_frame': overlay.update(start=.001,end=.002)
+        elif change=='nan': overlay['x']=float('nan')
+        elif change=='color': overlay['style']['color']='red'
+        elif change=='bounds': overlay['maxWidth']=1
+        elif change=='blank': overlay['text']=' \n '
+        elif change=='control': overlay['text']='a\0b'
+        elif change=='length': overlay['text']='字'*4097
+        elif change=='total': value['overlays']=[{**overlay,'id':str(i),'text':'字'*4096} for i in range(49)]
+        elif change=='font_kind': value['fonts'][0]['asset']={**FONT,'kind':'image'}
+        with pytest.raises(ValidationError): editors.TimelineData.model_validate(value)
 
 
 def test_unicode_limits_count_codepoints_and_empty_new_fields_are_omitted():
@@ -434,8 +463,13 @@ def test_pre_text_commits_reopen_and_replay_without_rewriting_fingerprints(tmp_p
         assert store.execute(command).model_dump(mode='json')==bundle['receipt']
     assert before=={p.name:p.read_bytes() for p in (target/'commits').glob('*.json')}
 
-@pytest.mark.parametrize('actor', ['ui', 'agent'])
-def test_saved_text_fonts_order_and_source_survive_restart_and_shared_editor_save(tmp_path, actor):
+def test_saved_text_fonts_order_and_source_survive_restart_and_shared_editor_save(tmp_path_factory):
+    for actor in ['ui', 'agent']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_saved_text_fonts_order_and_source_survive_restart_and_shared_editor_save(tmp_path, actor)
+
+
+def check_saved_text_fonts_order_and_source_survive_restart_and_shared_editor_save(tmp_path, actor):
     from uuid import uuid4
 
     from opendirector.application.creation.creation_canvas import asset_ref
@@ -465,19 +499,19 @@ def test_saved_text_fonts_order_and_source_survive_restart_and_shared_editor_sav
     assert editors.timeline_duration(saved.data)==4
     assert reopened.receipt(pid,receipt.commandId)==receipt
 
-@pytest.mark.parametrize('change', ['track_collision','clip_collision','font_duplicate','font_limit','overlay_limit','style_limit','source_kind'])
-def test_document_ids_counts_and_source_roles_are_bounded(change):
-    value=data(); overlay=value['overlays'][0]
-    if change=='track_collision': overlay['id']='visual'
-    elif change=='clip_collision':
-        image={**FONT,'kind':'image'}
-        value['tracks'][0]['clips']=[dict(id='a',inPoint=0,outPoint=1,resource=dict(asset=image,title='Image'))]
-    elif change=='font_duplicate':value['fonts']*=2
-    elif change=='font_limit':value['fonts']=[{**value['fonts'][0],'id':f'font-{i}'} for i in range(17)]
-    elif change=='overlay_limit':value['overlays']=[{**overlay,'id':f'text-{i}'} for i in range(2001)]
-    elif change=='style_limit':overlay['style']['background']['padding']=129
-    elif change=='source_kind':overlay['sourceAsset']=FONT
-    with pytest.raises(ValidationError):editors.TimelineData.model_validate(value)
+def test_document_ids_counts_and_source_roles_are_bounded():
+    for change in ['track_collision','clip_collision','font_duplicate','font_limit','overlay_limit','style_limit','source_kind']:
+        value=data(); overlay=value['overlays'][0]
+        if change=='track_collision': overlay['id']='visual'
+        elif change=='clip_collision':
+            image={**FONT,'kind':'image'}
+            value['tracks'][0]['clips']=[dict(id='a',inPoint=0,outPoint=1,resource=dict(asset=image,title='Image'))]
+        elif change=='font_duplicate':value['fonts']*=2
+        elif change=='font_limit':value['fonts']=[{**value['fonts'][0],'id':f'font-{i}'} for i in range(17)]
+        elif change=='overlay_limit':value['overlays']=[{**overlay,'id':f'text-{i}'} for i in range(2001)]
+        elif change=='style_limit':overlay['style']['background']['padding']=129
+        elif change=='source_kind':overlay['sourceAsset']=FONT
+        with pytest.raises(ValidationError):editors.TimelineData.model_validate(value)
 
 
 # Timeline source connections
@@ -529,7 +563,16 @@ def _connections(snapshot, document_id):
     return doc, list(doc.inputConnections)
 
 
-def test_agent_create_with_clip_assets_keeps_unique_visible_source_connections(project, tmp_path):
+def test_agent_create_with_clip_assets_keeps_unique_visible_source_connections(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_agent_create_with_clip_assets_keeps_unique_visible_source_connections(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_same_asset_on_two_visible_nodes_is_not_guessed(project, tmp_path)
+
+
+def check_agent_create_with_clip_assets_keeps_unique_visible_source_connections(project, tmp_path):
     store, pid, session = project
     first_source, first = upload_source(project, tmp_path, 'video', seconds=1)
     second_source, second = upload_source(project, tmp_path, 'video', seconds=2, color='red')
@@ -549,7 +592,7 @@ def test_agent_create_with_clip_assets_keeps_unique_visible_source_connections(p
     assert [clip.resource.asset.assetId for clip in clips] == [first.id, second.id]
 
 
-def test_same_asset_on_two_visible_nodes_is_not_guessed(project, tmp_path):
+def check_same_asset_on_two_visible_nodes_is_not_guessed(project, tmp_path):
     store, pid, session = project
     source, asset = upload_source(project, tmp_path, 'video')
     duplicate_id = uuid4()
@@ -574,7 +617,22 @@ def _import_video(project, tmp_path, name, color='green', seconds=1):
     return asset
 
 
-def test_imported_asset_without_canvas_node_stays_unconnected(project, tmp_path):
+def test_imported_asset_without_canvas_node_stays_unconnected(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_imported_asset_without_canvas_node_stays_unconnected(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_mixed_unique_source_and_external_asset_only_binds_the_unique_node(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_hidden_only_source_is_not_bound(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_same_batch_can_show_unique_source_after_editor_create(project, tmp_path)
+
+
+def check_imported_asset_without_canvas_node_stays_unconnected(project, tmp_path):
     store, pid, session = project
     source, _ = upload_source(project, tmp_path, 'video', seconds=1)
     orphan = _import_video(project, tmp_path, 'imported.mp4')
@@ -584,7 +642,7 @@ def test_imported_asset_without_canvas_node_stays_unconnected(project, tmp_path)
     assert connections == []
 
 
-def test_mixed_unique_source_and_external_asset_only_binds_the_unique_node(project, tmp_path):
+def check_mixed_unique_source_and_external_asset_only_binds_the_unique_node(project, tmp_path):
     store, pid, session = project
     source, visible = upload_source(project, tmp_path, 'video', seconds=1)
     external = _import_video(project, tmp_path, 'external.mp4', color='green', seconds=2)
@@ -639,7 +697,7 @@ def test_save_binds_only_newly_added_clips(project, tmp_path):
     assert [clip.id for track in restored.data.tracks for clip in track.clips] == ['existing', 'added']
 
 
-def test_hidden_only_source_is_not_bound(project, tmp_path):
+def check_hidden_only_source_is_not_bound(project, tmp_path):
     store, pid, session = project
     source, asset = upload_source(project, tmp_path, 'video')
     assert send(store, pid, 'canvas.hide', session=session,
@@ -651,7 +709,7 @@ def test_hidden_only_source_is_not_bound(project, tmp_path):
     assert connections == []
 
 
-def test_same_batch_can_show_unique_source_after_editor_create(project, tmp_path):
+def check_same_batch_can_show_unique_source_after_editor_create(project, tmp_path):
     store, pid, session = project
     asset = _import_video(project, tmp_path, 'batch.mp4')
     source_id = uuid4()

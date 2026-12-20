@@ -28,6 +28,11 @@ def anyio_backend():
 
 
 def test_tool_events_preserve_concrete_capability_error_codes():
+    check_tool_events_preserve_concrete_capability_error_codes()
+    check_tool_event_preserves_nested_import_receipt_issue()
+
+
+def check_tool_events_preserve_concrete_capability_error_codes():
     text = '最多支持 4 张图片，当前为 5 张。'
     result = ToolResult(value={'error': text, 'code': 'image_input_count'}, error=text)
     assert result.event('image.edit')['code'] == 'image_input_count'
@@ -37,7 +42,7 @@ def test_tool_events_preserve_concrete_capability_error_codes():
     assert receipt.event('generation.submit')['error'] == '该模型不支持文字回复。'
 
 
-def test_tool_event_preserves_nested_import_receipt_issue():
+def check_tool_event_preserves_nested_import_receipt_issue():
     result = ToolResult(value={'status': 'rejected', 'receipt': {'issues': [
         {'code': 'timeline_font_coverage', 'message': 'Missing glyphs'}]}}, error='Missing glyphs')
     assert result.event('timeline.import_package')['code'] == 'timeline_font_coverage'
@@ -60,13 +65,17 @@ def cross_turn_gateway_workspace(tmp_path, name):
     return projects, project_id, session, make_gateway
 
 
-@pytest.fixture
-def gateway(tmp_path):
+def make_gateway_case(tmp_path):
     projects = CreationProjects(LocalProjects(tmp_path))
     business = AgentTools(projects, None, ModelConfigs(tmp_path))
     run = RunContext(runtime='codex', project_id=uuid4(), turn_id=uuid4(), session=str(uuid4()),
         directory=tmp_path, config=None, messages=[], selected_skills=[])
     return ToolGateway(business, run)
+
+
+@pytest.fixture
+def gateway(tmp_path):
+    return make_gateway_case(tmp_path)
 
 
 @pytest.mark.anyio
@@ -152,7 +161,18 @@ async def test_concurrent_replay_executes_once_and_conflicting_input_is_rejected
 
 
 @pytest.mark.anyio
-async def test_non_uuid_native_write_conflict_guides_receipt_lookup_by_original_command_id(tmp_path):
+async def test_non_uuid_native_write_conflict_guides_receipt_lookup_by_original_command_id(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    await check_non_uuid_native_write_conflict_guides_receipt_lookup_by_original_command_id(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    await check_cli_call_id_conflict_guides_receipt_lookup_without_duplicate_writes(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    await check_non_cli_and_malformed_cli_call_ids_keep_turn_scoped_command_ids(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    await check_receipt_get_keeps_legacy_turn_scoped_cli_candidate(tmp_path)
+
+
+async def check_non_uuid_native_write_conflict_guides_receipt_lookup_by_original_command_id(tmp_path):
     from opendirector.domain.creation.commands import parse_command
     projects = CreationProjects(LocalProjects(tmp_path))
     project_id = uuid4()
@@ -181,8 +201,7 @@ async def test_non_uuid_native_write_conflict_guides_receipt_lookup_by_original_
     await gateway.close()
 
 
-@pytest.mark.anyio
-async def test_cli_call_id_conflict_guides_receipt_lookup_without_duplicate_writes(tmp_path):
+async def check_cli_call_id_conflict_guides_receipt_lookup_without_duplicate_writes(tmp_path):
     from opendirector.domain.creation.commands import parse_command
     projects = CreationProjects(LocalProjects(tmp_path))
     project_id = uuid4()
@@ -266,8 +285,7 @@ async def test_cli_operation_id_replays_assets_and_canvas_items_across_turns(tmp
     await third_turn.close()
 
 
-@pytest.mark.anyio
-async def test_non_cli_and_malformed_cli_call_ids_keep_turn_scoped_command_ids(tmp_path):
+async def check_non_cli_and_malformed_cli_call_ids_keep_turn_scoped_command_ids(tmp_path):
     from opendirector.domain.creation.base import agent_command_id
 
     projects, project_id, _, make_gateway = cross_turn_gateway_workspace(tmp_path, 'Turn-scoped calls')
@@ -295,8 +313,7 @@ async def test_non_cli_and_malformed_cli_call_ids_keep_turn_scoped_command_ids(t
     await second.close()
 
 
-@pytest.mark.anyio
-async def test_receipt_get_keeps_legacy_turn_scoped_cli_candidate(tmp_path):
+async def check_receipt_get_keeps_legacy_turn_scoped_cli_candidate(tmp_path):
     from opendirector.domain.creation.base import agent_command_id
 
     projects, project_id, session, make_gateway = cross_turn_gateway_workspace(tmp_path, 'Legacy CLI receipt')
@@ -316,7 +333,18 @@ async def test_receipt_get_keeps_legacy_turn_scoped_cli_candidate(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_failed_calls_replay_without_limiting_subsequent_calls(gateway, monkeypatch):
+async def test_failed_calls_replay_without_limiting_subsequent_calls(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await check_failed_calls_replay_without_limiting_subsequent_calls(gateway, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await check_timeline_errors_keep_the_code_at_the_agent_boundary(gateway, monkeypatch)
+
+
+async def check_failed_calls_replay_without_limiting_subsequent_calls(gateway, monkeypatch):
     attempts = []
     async def execute(*args):
         attempts.append(args[3])
@@ -331,8 +359,7 @@ async def test_failed_calls_replay_without_limiting_subsequent_calls(gateway, mo
     await gateway.close()
 
 
-@pytest.mark.anyio
-async def test_timeline_errors_keep_the_code_at_the_agent_boundary(gateway, monkeypatch):
+async def check_timeline_errors_keep_the_code_at_the_agent_boundary(gateway, monkeypatch):
     async def reject(*args):
         raise ProjectError('Specific diagnostic', code='timeline_font_coverage')
     monkeypatch.setattr(gateway.business, 'execute', reject)
@@ -448,31 +475,40 @@ async def test_skill_read_resolves_directory_alias_and_preserves_boundary(gatewa
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('kind', ['missing', 'directory', 'too-large'])
-async def test_skill_read_retries_rejected_file_with_original_id(gateway, tmp_path, kind):
-    gateway.roots = [tmp_path]
-    invalid = tmp_path / kind
-    if kind == 'directory':
-        invalid.mkdir()
-    elif kind == 'too-large':
-        invalid.write_bytes(b'a' * 65537)
-    valid = tmp_path / 'SKILL.md'
-    valid.write_text('skill content', encoding='utf-8')
+async def test_skill_read_retries_rejected_file_with_original_id(tmp_path_factory):
+    for kind in ['missing', 'directory', 'too-large']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        gateway.roots = [tmp_path]
+        invalid = tmp_path / kind
+        if kind == 'directory':
+            invalid.mkdir()
+        elif kind == 'too-large':
+            invalid.write_bytes(b'a' * 65537)
+        valid = tmp_path / 'SKILL.md'
+        valid.write_text('skill content', encoding='utf-8')
 
-    rejected = await gateway.call('read', 'read', {'path': str(invalid)})
-    assert rejected.value['code'] == 'invalid_input'
-    corrected = {'path': str(valid)}
-    accepted = await gateway.call('read', 'read', corrected)
-    assert accepted.value == 'skill content'
-    valid.write_text('new skill content', encoding='utf-8')
-    assert (await gateway.call('read', 'read', corrected)).value == accepted.value
-    assert (await gateway.call('read', 'read', {'path': str(invalid)})).value['code'] == 'command_conflict'
-    await gateway.close()
+        rejected = await gateway.call('read', 'read', {'path': str(invalid)})
+        assert rejected.value['code'] == 'invalid_input'
+        corrected = {'path': str(valid)}
+        accepted = await gateway.call('read', 'read', corrected)
+        assert accepted.value == 'skill content'
+        valid.write_text('new skill content', encoding='utf-8')
+        assert (await gateway.call('read', 'read', corrected)).value == accepted.value
+        assert (await gateway.call('read', 'read', {'path': str(invalid)})).value['code'] == 'command_conflict'
+        await gateway.close()
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('kind', ['outside', 'invalid-utf8', 'asset'])
-async def test_skill_read_keeps_access_and_read_failures_bound(gateway, tmp_path, monkeypatch, kind):
+async def test_skill_read_keeps_access_and_read_failures_bound(tmp_path_factory):
+    for kind in ['outside', 'invalid-utf8', 'asset']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            await check_skill_read_keeps_access_and_read_failures_bound(gateway, tmp_path, monkeypatch, kind)
+
+
+async def check_skill_read_keeps_access_and_read_failures_bound(gateway, tmp_path, monkeypatch, kind):
     from unittest.mock import Mock
 
     skill = tmp_path / 'skill'
@@ -545,13 +581,19 @@ async def test_file_stat_failure_keeps_original_receipt(gateway, saved_motion, t
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('name,arguments,invalid', [
-    ('voice_list', {}, {'modelConfigId': 'invalid'}),
-    ('voice_delete', {'voiceId': 'voice', 'connectionId': 'scope'}, {'modelConfigId': []}),
-    ('voice_create', {'name': 'Voice', 'path': 'voice.wav', 'connectionId': 'scope'}, {'modelConfigId': None}),
-    ('voice_create', {'name': 'Voice', 'path': 'voice.wav', 'connectionId': 'scope'}, {'path': []}),
-])
-async def test_voice_input_failure_releases_call_id_before_registry_call(gateway, tmp_path, name, arguments, invalid):
+async def test_voice_input_failure_releases_call_id_before_registry_call(tmp_path_factory):
+    for name, arguments, invalid in [
+        ('voice_list', {}, {'modelConfigId': 'invalid'}),
+        ('voice_delete', {'voiceId': 'voice', 'connectionId': 'scope'}, {'modelConfigId': []}),
+        ('voice_create', {'name': 'Voice', 'path': 'voice.wav', 'connectionId': 'scope'}, {'modelConfigId': None}),
+        ('voice_create', {'name': 'Voice', 'path': 'voice.wav', 'connectionId': 'scope'}, {'path': []}),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        await check_voice_input_failure_releases_call_id_before_registry_call(gateway, tmp_path, name, arguments, invalid)
+
+
+async def check_voice_input_failure_releases_call_id_before_registry_call(gateway, tmp_path, name, arguments, invalid):
     from unittest.mock import Mock
 
     registry = Mock()
@@ -577,8 +619,7 @@ async def test_voice_input_failure_releases_call_id_before_registry_call(gateway
     await gateway.close()
 
 
-@pytest.fixture
-def voice_registry(gateway, tmp_path):
+def make_voice_registry_case(gateway, tmp_path):
     from unittest.mock import Mock
 
     voices = Mock()
@@ -589,10 +630,22 @@ def voice_registry(gateway, tmp_path):
     return voices
 
 
+@pytest.fixture
+def voice_registry(gateway, tmp_path):
+    return make_voice_registry_case(gateway, tmp_path)
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize('original_kind', ['missing', 'empty', 'directory'])
-@pytest.mark.parametrize('corrected_path', ['ready.wav', 'input.wav'], ids=['correct-path', 'repair-original'])
-async def test_voice_create_retries_invalid_recording_with_original_id(gateway, tmp_path, voice_registry, corrected_path, original_kind):
+async def test_voice_create_retries_invalid_recording_with_original_id(tmp_path_factory):
+    for corrected_path in ['ready.wav', 'input.wav']:
+        for original_kind in ['missing', 'empty', 'directory']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            gateway = make_gateway_case(tmp_path)
+            voice_registry = make_voice_registry_case(gateway, tmp_path)
+            await check_voice_create_retries_invalid_recording_with_original_id(gateway, tmp_path, voice_registry, corrected_path, original_kind)
+
+
+async def check_voice_create_retries_invalid_recording_with_original_id(gateway, tmp_path, voice_registry, corrected_path, original_kind):
     original = tmp_path / 'input.wav'
     if original_kind == 'empty':
         original.touch()
@@ -633,29 +686,31 @@ async def test_voice_create_keeps_outside_path_rejection_bound(gateway, tmp_path
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('missing_part', ['root', 'ancestor'])
-async def test_voice_create_keeps_missing_host_directory_failure_bound(gateway, tmp_path, voice_registry, missing_part):
-    work = tmp_path / 'host' / 'work'
-    work.mkdir(parents=True)
-    (work / 'voice.wav').write_bytes(b'recording')
-    gateway.execution_directory = work
-    missing = work if missing_part == 'root' else work.parent
-    backup = tmp_path / 'backup'
-    missing.rename(backup)
-    args = {'modelConfigId': str(uuid4()), 'connectionId': 'scope', 'name': 'Voice', 'path': 'voice.wav'}
-    failed = await gateway.call('register', 'voice_create', args)
-    assert failed.error and not failed.release_id
-    backup.rename(missing)
-    assert (await gateway.call('register', 'voice_create', args)).value == failed.value
-    corrected = {**args, 'name': 'Other'}
-    assert (await gateway.call('register', 'voice_create', corrected)).value['code'] == 'command_conflict'
-    voice_registry.create.assert_not_called()
-    assert (await gateway.call('fresh', 'voice_create', corrected)).value == {'id': 'created'}
-    await gateway.close()
+async def test_voice_create_keeps_missing_host_directory_failure_bound(tmp_path_factory):
+    for missing_part in ['root', 'ancestor']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        voice_registry = make_voice_registry_case(gateway, tmp_path)
+        work = tmp_path / 'host' / 'work'
+        work.mkdir(parents=True)
+        (work / 'voice.wav').write_bytes(b'recording')
+        gateway.execution_directory = work
+        missing = work if missing_part == 'root' else work.parent
+        backup = tmp_path / 'backup'
+        missing.rename(backup)
+        args = {'modelConfigId': str(uuid4()), 'connectionId': 'scope', 'name': 'Voice', 'path': 'voice.wav'}
+        failed = await gateway.call('register', 'voice_create', args)
+        assert failed.error and not failed.release_id
+        backup.rename(missing)
+        assert (await gateway.call('register', 'voice_create', args)).value == failed.value
+        corrected = {**args, 'name': 'Other'}
+        assert (await gateway.call('register', 'voice_create', corrected)).value['code'] == 'command_conflict'
+        voice_registry.create.assert_not_called()
+        assert (await gateway.call('fresh', 'voice_create', corrected)).value == {'id': 'created'}
+        await gateway.close()
 
 
-@pytest.fixture
-def voice_project(gateway):
+def make_voice_project_case(gateway):
     run = gateway.run
     projects = gateway.business.projects
     projects.execute(parse_command(dict(type='project.create', projectId=run.project_id,
@@ -663,32 +718,36 @@ def voice_project(gateway):
     projects.open(run.project_id, run.session)
 
 
+@pytest.fixture
+def voice_project(gateway):
+    return make_voice_project_case(gateway)
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize(('tool', 'invalid', 'corrected', 'code'), [
-    pytest.param('voice_list', {'pageSize': 0}, {'pageSize': 1}, 'invalid_input', id='page-size'),
-    pytest.param('voice_list', {'pageSize': 1, 'after': ' page2'}, {'pageSize': 1, 'after': 'page2'},
-                 'invalid_input', id='malformed-cursor'),
-    pytest.param('voice_list', {'after': 'page2'}, {'pageSize': 1, 'after': 'page2'},
-                 'invalid_input', id='cursor-needs-page-size'),
-    pytest.param('voice_create', {'name': '', 'refText': 'hello'}, {'refText': 'hello'},
-                 'voice_name_invalid', id='voice-name'),
-    pytest.param('voice_create', {'refText': []}, {'refText': 'hello'}, 'invalid_input', id='transcript-type'),
-    pytest.param('voice_create', {'refText': 'x' * 100_001}, {'refText': 'hello'},
-                 'voice_transcript_too_long', id='transcript-length'),
-    pytest.param('voice_create', {}, {'refText': 'hello'}, 'voice_transcript_required', id='missing-transcript'),
-    pytest.param('voice_create', {'refText': '  '}, {'refText': 'hello'},
-                 'voice_transcript_required', id='blank-transcript'),
-    pytest.param('voice_create', {'refText': 'hello', 'speakerDescription': False},
-                 {'refText': 'hello', 'speakerDescription': 'voice note'}, 'invalid_input', id='description-type'),
-    pytest.param('voice_create', {'refText': 'hello', 'speakerDescription': 'x' * 4_001},
-                 {'refText': 'hello', 'speakerDescription': 'voice note'},
-                 'voice_description_too_long', id='description-length'),
-    pytest.param('voice_create', {'path': 'voice.txt'}, {'refText': 'hello'}, 'voice_format', id='suffix'),
-    pytest.param('voice_create', {'path': 'renamed.mp3'}, {'refText': 'hello'}, 'voice_format', id='container'),
-    pytest.param('voice_create', {'path': 'too-long.wav'}, {'refText': 'hello'}, 'voice_duration', id='duration'),
-    pytest.param('voice_create', {'path': 'oversized.wav'}, {'refText': 'hello'}, 'voice_size', id='byte-limit'),
-])
-async def test_voice_library_argument_retry_precedes_provider(gateway, voice_project, tmp_path, tool, invalid, corrected, code):
+async def test_voice_library_argument_retry_precedes_provider(tmp_path_factory):
+    for tool, invalid, corrected, code in [
+        ('voice_list', {'pageSize': 0}, {'pageSize': 1}, 'invalid_input'),  # 'page-size'
+        ('voice_list', {'pageSize': 1, 'after': ' page2'}, {'pageSize': 1, 'after': 'page2'}, 'invalid_input'),  # 'malformed-cursor'
+        ('voice_list', {'after': 'page2'}, {'pageSize': 1, 'after': 'page2'}, 'invalid_input'),  # 'cursor-needs-page-size'
+        ('voice_create', {'name': '', 'refText': 'hello'}, {'refText': 'hello'}, 'voice_name_invalid'),  # 'voice-name'
+        ('voice_create', {'refText': []}, {'refText': 'hello'}, 'invalid_input'),  # 'transcript-type'
+        ('voice_create', {'refText': 'x' * 100_001}, {'refText': 'hello'}, 'voice_transcript_too_long'),  # 'transcript-length'
+        ('voice_create', {}, {'refText': 'hello'}, 'voice_transcript_required'),  # 'missing-transcript'
+        ('voice_create', {'refText': '  '}, {'refText': 'hello'}, 'voice_transcript_required'),  # 'blank-transcript'
+        ('voice_create', {'refText': 'hello', 'speakerDescription': False}, {'refText': 'hello', 'speakerDescription': 'voice note'}, 'invalid_input'),  # 'description-type'
+        ('voice_create', {'refText': 'hello', 'speakerDescription': 'x' * 4_001}, {'refText': 'hello', 'speakerDescription': 'voice note'}, 'voice_description_too_long'),  # 'description-length'
+        ('voice_create', {'path': 'voice.txt'}, {'refText': 'hello'}, 'voice_format'),  # 'suffix'
+        ('voice_create', {'path': 'renamed.mp3'}, {'refText': 'hello'}, 'voice_format'),  # 'container'
+        ('voice_create', {'path': 'too-long.wav'}, {'refText': 'hello'}, 'voice_duration'),  # 'duration'
+        ('voice_create', {'path': 'oversized.wav'}, {'refText': 'hello'}, 'voice_size'),  # 'byte-limit'
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        voice_project = make_voice_project_case(gateway)
+        await check_voice_library_argument_retry_precedes_provider(gateway, voice_project, tmp_path, tool, invalid, corrected, code)
+
+
+async def check_voice_library_argument_retry_precedes_provider(gateway, voice_project, tmp_path, tool, invalid, corrected, code):
     import httpx
     from test_voice_library import config, library, wav
 
@@ -746,15 +805,21 @@ async def test_voice_library_argument_retry_precedes_provider(gateway, voice_pro
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('failure', 'code', 'request_count'), [
-    ('missing-connection', 'voice_connection_changed', 0),
-    ('stale-connection', 'voice_connection_changed', 0),
-    ('unsupported-cursor', 'invalid_input', 0),
-    ('provider-rejection', 'voice_provider_error', 1),
-    ('missing-consent', 'voice_consent_required', 0),
-    ('unreadable-audio', 'voice_audio_invalid', 0),
-])
-async def test_voice_library_scope_and_provider_errors_keep_call_id_bound(gateway, tmp_path, failure, code, request_count):
+async def test_voice_library_scope_and_provider_errors_keep_call_id_bound(tmp_path_factory):
+    for failure, code, request_count in [
+        ('missing-connection', 'voice_connection_changed', 0),
+        ('stale-connection', 'voice_connection_changed', 0),
+        ('unsupported-cursor', 'invalid_input', 0),
+        ('provider-rejection', 'voice_provider_error', 1),
+        ('missing-consent', 'voice_consent_required', 0),
+        ('unreadable-audio', 'voice_audio_invalid', 0),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        await check_voice_library_scope_and_provider_errors_keep_call_id_bound(gateway, tmp_path, failure, code, request_count)
+
+
+async def check_voice_library_scope_and_provider_errors_keep_call_id_bound(gateway, tmp_path, failure, code, request_count):
     import httpx
     from test_voice_library import config, library, wav
 
@@ -798,25 +863,39 @@ async def test_voice_library_scope_and_provider_errors_keep_call_id_bound(gatewa
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('failing_method', ['_config', 'create'])
-@pytest.mark.parametrize('failure_type', [FileNotFoundError, ProjectError])
-async def test_voice_create_service_file_error_keeps_call_id_bound(gateway, tmp_path, voice_registry, failing_method, failure_type):
-    service_call = getattr(voice_registry, failing_method)
-    service_call.side_effect = failure_type('service file unavailable')
-    (tmp_path / 'voice.wav').write_bytes(b'recording')
-    arguments = {'modelConfigId': str(uuid4()), 'connectionId': 'scope', 'name': 'Voice', 'path': 'voice.wav'}
+async def test_voice_create_service_file_error_keeps_call_id_bound(tmp_path_factory):
+    for failure_type in [FileNotFoundError, ProjectError]:
+        for failing_method in ['_config', 'create']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            gateway = make_gateway_case(tmp_path)
+            voice_registry = make_voice_registry_case(gateway, tmp_path)
+            service_call = getattr(voice_registry, failing_method)
+            service_call.side_effect = failure_type('service file unavailable')
+            (tmp_path / 'voice.wav').write_bytes(b'recording')
+            arguments = {'modelConfigId': str(uuid4()), 'connectionId': 'scope', 'name': 'Voice', 'path': 'voice.wav'}
 
-    failed = await gateway.call('register', 'voice_create', arguments)
-    assert failed.error == 'service file unavailable' and not failed.release_id
-    assert (await gateway.call('register', 'voice_create', arguments)).value == failed.value
-    conflict = await gateway.call('register', 'voice_create', {**arguments, 'name': 'Other'})
-    assert conflict.value['code'] == 'command_conflict'
-    service_call.assert_called_once()
-    await gateway.close()
+            failed = await gateway.call('register', 'voice_create', arguments)
+            assert failed.error == 'service file unavailable' and not failed.release_id
+            assert (await gateway.call('register', 'voice_create', arguments)).value == failed.value
+            conflict = await gateway.call('register', 'voice_create', {**arguments, 'name': 'Other'})
+            assert conflict.value['code'] == 'command_conflict'
+            service_call.assert_called_once()
+            await gateway.close()
 
 
 @pytest.mark.anyio
-async def test_voice_provider_failure_keeps_call_id_bound(gateway, voice_project):
+async def test_voice_provider_failure_keeps_call_id_bound(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    voice_project = make_voice_project_case(gateway)
+    await check_voice_provider_failure_keeps_call_id_bound(gateway, voice_project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    voice_project = make_voice_project_case(gateway)
+    await check_voice_delete_retries_invalid_identity_before_provider_lookup(gateway, voice_project)
+
+
+async def check_voice_provider_failure_keeps_call_id_bound(gateway, voice_project):
     from unittest.mock import Mock
 
     def fail_after_submit(*args, before_submit):
@@ -837,8 +916,7 @@ async def test_voice_provider_failure_keeps_call_id_bound(gateway, voice_project
     await gateway.close()
 
 
-@pytest.mark.anyio
-async def test_voice_delete_retries_invalid_identity_before_provider_lookup(gateway, voice_project):
+async def check_voice_delete_retries_invalid_identity_before_provider_lookup(gateway, voice_project):
     import httpx
     from test_voice_library import config, library
 
@@ -905,43 +983,58 @@ async def test_command_schema_validates_present_model_id_before_config_lookup(ga
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('path', [None, [], 0, False, {}, ['payload']])
-async def test_command_schema_retries_wrong_path_type_before_config_lookup(gateway, monkeypatch, path):
-    from unittest.mock import Mock
+async def test_command_schema_retries_wrong_path_type_before_config_lookup(tmp_path_factory):
+    for path in [None, [], 0, False, {}, ['payload']]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            from unittest.mock import Mock
 
-    model_id = str(uuid4())
-    configs = Mock(return_value=[{'id': model_id, 'kind': 'agent'}])
-    monkeypatch.setattr(gateway.business.configs, 'list', configs)
-    args = {'type': 'canvas.hide', 'modelConfigId': model_id}
-    rejected = await gateway.call('schema', 'command_schema', {**args, 'path': path})
-    assert rejected.error and rejected.release_id
-    configs.assert_not_called()
-    corrected = {**args, 'path': 'payload'}
-    accepted = await gateway.call('schema', 'command_schema', corrected)
-    assert accepted.error is None and accepted.value['path'] == 'payload'
-    assert (await gateway.call('schema', 'command_schema', corrected)).value == accepted.value
-    assert (await gateway.call('schema', 'command_schema', args)).value['code'] == 'command_conflict'
-    configs.assert_called_once()
-    await gateway.close()
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize('path', ['paylod', 'payload.'])
-async def test_command_schema_retries_invalid_field_path(gateway, path):
-    args = {'type': 'canvas.hide'}
-    rejected = await gateway.call('schema', 'command_schema', {**args, 'path': path})
-    assert rejected.value['code'] == 'help_field_invalid' and rejected.release_id
-    corrected = {**args, 'path': 'payload'}
-    accepted = await gateway.call('schema', 'command_schema', corrected)
-    assert accepted.error is None and accepted.value['path'] == 'payload'
-    assert (await gateway.call('fresh', 'command_schema', corrected)).value == accepted.value
-    assert (await gateway.call('schema', 'command_schema', corrected)).value == accepted.value
-    assert (await gateway.call('schema', 'command_schema', args)).value['code'] == 'command_conflict'
-    await gateway.close()
+            model_id = str(uuid4())
+            configs = Mock(return_value=[{'id': model_id, 'kind': 'agent'}])
+            monkeypatch.setattr(gateway.business.configs, 'list', configs)
+            args = {'type': 'canvas.hide', 'modelConfigId': model_id}
+            rejected = await gateway.call('schema', 'command_schema', {**args, 'path': path})
+            assert rejected.error and rejected.release_id
+            configs.assert_not_called()
+            corrected = {**args, 'path': 'payload'}
+            accepted = await gateway.call('schema', 'command_schema', corrected)
+            assert accepted.error is None and accepted.value['path'] == 'payload'
+            assert (await gateway.call('schema', 'command_schema', corrected)).value == accepted.value
+            assert (await gateway.call('schema', 'command_schema', args)).value['code'] == 'command_conflict'
+            configs.assert_called_once()
+            await gateway.close()
 
 
 @pytest.mark.anyio
-async def test_command_schema_config_failure_keeps_field_lookup_bound(gateway, monkeypatch):
+async def test_command_schema_retries_invalid_field_path(tmp_path_factory):
+    for path in ['paylod', 'payload.']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        args = {'type': 'canvas.hide'}
+        rejected = await gateway.call('schema', 'command_schema', {**args, 'path': path})
+        assert rejected.value['code'] == 'help_field_invalid' and rejected.release_id
+        corrected = {**args, 'path': 'payload'}
+        accepted = await gateway.call('schema', 'command_schema', corrected)
+        assert accepted.error is None and accepted.value['path'] == 'payload'
+        assert (await gateway.call('fresh', 'command_schema', corrected)).value == accepted.value
+        assert (await gateway.call('schema', 'command_schema', corrected)).value == accepted.value
+        assert (await gateway.call('schema', 'command_schema', args)).value['code'] == 'command_conflict'
+        await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_command_schema_config_failure_keeps_field_lookup_bound(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await check_command_schema_config_failure_keeps_field_lookup_bound(gateway, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    await check_canvas_hide_schema_and_field_errors(gateway)
+
+
+async def check_command_schema_config_failure_keeps_field_lookup_bound(gateway, monkeypatch):
     from unittest.mock import Mock
 
     configs = Mock(side_effect=ProjectError('lookup failed', code='help_field_invalid'))
@@ -955,8 +1048,7 @@ async def test_command_schema_config_failure_keeps_field_lookup_bound(gateway, m
     await gateway.close()
 
 
-@pytest.mark.anyio
-async def test_canvas_hide_schema_and_field_errors(gateway):
+async def check_canvas_hide_schema_and_field_errors(gateway):
     from opendirector.agent.tools import tools
     item = str(uuid4())
     schema = next(tool['function']['parameters'] for tool in tools()
@@ -974,7 +1066,19 @@ async def test_canvas_hide_schema_and_field_errors(gateway):
 
 
 @pytest.mark.anyio
-async def test_clear_canvas_preserves_contents_and_respects_locks(gateway):
+async def test_clear_canvas_preserves_contents_and_respects_locks(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    await check_clear_canvas_preserves_contents_and_respects_locks(gateway)
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    await check_batch_schema_and_rejection_preserve_agent_scope(gateway)
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    await check_agent_batch_returns_persisted_canvas_placement(gateway)
+
+
+async def check_clear_canvas_preserves_contents_and_respects_locks(gateway):
     from opendirector.domain.creation.commands import parse_command
     projects, run = gateway.business.projects, gateway.run
     projects.execute(parse_command(dict(type='project.create', projectId=run.project_id,
@@ -1021,8 +1125,7 @@ async def test_clear_canvas_preserves_contents_and_respects_locks(gateway):
     assert after['canvasItems'][2] == before['canvasItems'][2]
 
 
-@pytest.mark.anyio
-async def test_batch_schema_and_rejection_preserve_agent_scope(gateway):
+async def check_batch_schema_and_rejection_preserve_agent_scope(gateway):
     schema = (await gateway.call('schema', 'command_schema', {'type': 'creation.batch', 'path': 'payload.operations'})).value
     choices = schema['items']['branches']
     assert 'canvas.hide' in choices
@@ -1039,8 +1142,7 @@ async def test_batch_schema_and_rejection_preserve_agent_scope(gateway):
     assert rejected.error == '批量命令包含未开放的 Agent 操作。'
 
 
-@pytest.mark.anyio
-async def test_agent_batch_returns_persisted_canvas_placement(gateway):
+async def check_agent_batch_returns_persisted_canvas_placement(gateway):
     from opendirector.domain.creation.commands import parse_command
 
     run = gateway.run
@@ -1128,16 +1230,18 @@ async def test_selected_models_are_turn_context_not_global_state(gateway, monkey
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('kind', 'payload', 'object_type'), [
-    ('generation.submit', {'specId': str(uuid4()), 'expectedSpecRevision': 1}, 'generation_spec'),
-    ('canvas.hide', {'itemId': str(uuid4())}, 'canvas_item'),
-])
-async def test_missing_versions_identify_target(gateway, kind, payload, object_type):
-    result = await gateway.call('missing', 'execute_command', {'type': kind, 'payload': payload})
-    identity = payload.get('specId', payload.get('itemId'))
-    assert f'{object_type}:{identity}' in result.error
-    assert 'expectedVersions' in result.error
-    assert result.value['code'] == 'version_required'
+async def test_missing_versions_identify_target(tmp_path_factory):
+    for kind, payload, object_type in [
+        ('generation.submit', {'specId': str(uuid4()), 'expectedSpecRevision': 1}, 'generation_spec'),
+        ('canvas.hide', {'itemId': str(uuid4())}, 'canvas_item'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        result = await gateway.call('missing', 'execute_command', {'type': kind, 'payload': payload})
+        identity = payload.get('specId', payload.get('itemId'))
+        assert f'{object_type}:{identity}' in result.error
+        assert 'expectedVersions' in result.error
+        assert result.value['code'] == 'version_required'
 
 
 @pytest.mark.anyio
@@ -1202,25 +1306,27 @@ async def test_a_query_argument_shape_that_is_not_read_only_stays_a_tool_error(g
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('query_type', [[], {}])
-async def test_close_drains_malformed_pending_query_and_closes_motion_inspector(gateway, query_type):
-    from unittest.mock import Mock
+async def test_close_drains_malformed_pending_query_and_closes_motion_inspector(tmp_path_factory):
+    for query_type in [[], {}]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        from unittest.mock import Mock
 
-    inspector = Mock()
-    gateway.motion_inspect_session = inspector
-    async with gateway._rw_lock.write_lock():
-        caller = asyncio.create_task(gateway.call('malformed', 'query', {'type': query_type}))
-        await asyncio.sleep(0)
-        assert not gateway.calls['malformed'][1].done()
-        closing = asyncio.create_task(gateway.close())
-        await asyncio.sleep(0)
-    try:
-        await asyncio.wait_for(closing, timeout=1)
-        assert gateway.calls['malformed'][1].done()
-        assert gateway.motion_inspect_session is None
-        inspector.close.assert_called_once_with()
-    finally:
-        assert (await caller).error
+        inspector = Mock()
+        gateway.motion_inspect_session = inspector
+        async with gateway._rw_lock.write_lock():
+            caller = asyncio.create_task(gateway.call('malformed', 'query', {'type': query_type}))
+            await asyncio.sleep(0)
+            assert not gateway.calls['malformed'][1].done()
+            closing = asyncio.create_task(gateway.close())
+            await asyncio.sleep(0)
+        try:
+            await asyncio.wait_for(closing, timeout=1)
+            assert gateway.calls['malformed'][1].done()
+            assert gateway.motion_inspect_session is None
+            inspector.close.assert_called_once_with()
+        finally:
+            assert (await caller).error
 
 
 @pytest.mark.anyio
@@ -1283,10 +1389,15 @@ async def test_read_only_query_answers_while_a_write_holds_the_execution_slot(ga
     await gateway.close()
 
 
-@pytest.mark.parametrize('lease_state', ['expired', 'swept'])
-@pytest.mark.parametrize('project_change', ['rename', 'trash'])
 @pytest.mark.anyio
-async def test_active_turn_recovers_expired_agent_lease_unless_project_moved_or_trashed(tmp_path, lease_state, project_change):
+async def test_active_turn_recovers_expired_agent_lease_unless_project_moved_or_trashed(tmp_path_factory):
+    for project_change in ['rename', 'trash']:
+        for lease_state in ['expired', 'swept']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            await check_active_turn_recovers_expired_agent_lease_unless_project_moved_or_trashed(tmp_path, lease_state, project_change)
+
+
+async def check_active_turn_recovers_expired_agent_lease_unless_project_moved_or_trashed(tmp_path, lease_state, project_change):
     from opendirector.domain.creation.commands import parse_command
     from opendirector.infrastructure.creation_projects import CreationProjects
     from opendirector.infrastructure.local_projects import LocalProjects
@@ -1491,22 +1602,42 @@ async def test_schema_validation_failure_releases_call_id_until_valid_command_co
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('arguments', [None, [], {}, {'path': 7}, {'path': 'unused', 'unknown': True}])
-async def test_invalid_tool_arguments_allow_corrected_input_with_same_call_id(gateway, tmp_path, arguments):
-    resource = tmp_path / 'resource.md'
-    resource.write_text('tool input retry')
-    gateway.roots = [tmp_path]
+async def test_invalid_tool_arguments_allow_corrected_input_with_same_call_id(tmp_path_factory):
+    for arguments in [None, [], {}, {'path': 7}, {'path': 'unused', 'unknown': True}]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        resource = tmp_path / 'resource.md'
+        resource.write_text('tool input retry')
+        gateway.roots = [tmp_path]
 
-    invalid = await gateway.call('read', 'read', arguments)
-    assert invalid.error and invalid.release_id
-    assert 'read' not in gateway.calls
-    corrected = await gateway.call('read', 'read', {'path': str(resource)})
-    assert corrected.error is None and corrected.value == 'tool input retry'
-    await gateway.close()
+        invalid = await gateway.call('read', 'read', arguments)
+        assert invalid.error and invalid.release_id
+        assert 'read' not in gateway.calls
+        corrected = await gateway.call('read', 'read', {'path': str(resource)})
+        assert corrected.error is None and corrected.value == 'tool input retry'
+        await gateway.close()
 
 
 @pytest.mark.anyio
-async def test_malformed_asset_uri_allows_same_id_retry_before_open(gateway, monkeypatch):
+async def test_malformed_asset_uri_allows_same_id_retry_before_open(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await check_malformed_asset_uri_allows_same_id_retry_before_open(gateway, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    await check_invalid_project_view_allows_corrected_input_with_same_call_id(gateway)
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await check_project_reference_shape_retry_precedes_snapshot_but_foreign_references_stay_bound(gateway, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await check_model_availability_refresh_retries_only_local_arguments(gateway, monkeypatch)
+
+
+async def check_malformed_asset_uri_allows_same_id_retry_before_open(gateway, monkeypatch):
     from unittest.mock import Mock
 
     run, projects = gateway.run, gateway.business.projects
@@ -1533,8 +1664,7 @@ async def test_malformed_asset_uri_allows_same_id_retry_before_open(gateway, mon
     await gateway.close()
 
 
-@pytest.mark.anyio
-async def test_invalid_project_view_allows_corrected_input_with_same_call_id(gateway):
+async def check_invalid_project_view_allows_corrected_input_with_same_call_id(gateway):
     from opendirector.domain.creation.commands import parse_command
 
     run, projects = gateway.run, gateway.business.projects
@@ -1550,8 +1680,7 @@ async def test_invalid_project_view_allows_corrected_input_with_same_call_id(gat
     await gateway.close()
 
 
-@pytest.mark.anyio
-async def test_project_reference_shape_retry_precedes_snapshot_but_foreign_references_stay_bound(gateway, monkeypatch):
+async def check_project_reference_shape_retry_precedes_snapshot_but_foreign_references_stay_bound(gateway, monkeypatch):
     from unittest.mock import Mock
 
     from opendirector.agent.references import TurnReference
@@ -1590,8 +1719,7 @@ async def test_project_reference_shape_retry_precedes_snapshot_but_foreign_refer
     await gateway.close()
 
 
-@pytest.mark.anyio
-async def test_model_availability_refresh_retries_only_local_arguments(gateway, monkeypatch):
+async def check_model_availability_refresh_retries_only_local_arguments(gateway, monkeypatch):
     from unittest.mock import Mock
 
     availability = gateway.business.availability
@@ -1628,8 +1756,15 @@ async def test_model_availability_refresh_retries_only_local_arguments(gateway, 
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('invalid_item_id', ['invalid-uuid', ['invalid-uuid']], ids=['invalid-uuid', 'array'])
-async def test_invalid_prompt_item_id_allows_corrected_input_with_same_call_id(gateway, monkeypatch, invalid_item_id):
+async def test_invalid_prompt_item_id_allows_corrected_input_with_same_call_id(tmp_path_factory):
+    for invalid_item_id in ['invalid-uuid', ['invalid-uuid']]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            await check_invalid_prompt_item_id_allows_corrected_input_with_same_call_id(gateway, monkeypatch, invalid_item_id)
+
+
+async def check_invalid_prompt_item_id_allows_corrected_input_with_same_call_id(gateway, monkeypatch, invalid_item_id):
     item_id = uuid4()
     prompt = 'A street at dusk'
     calls = []
@@ -1649,7 +1784,18 @@ async def test_invalid_prompt_item_id_allows_corrected_input_with_same_call_id(g
 
 
 @pytest.mark.anyio
-async def test_prompt_draft_retry_distinguishes_local_markers_from_project_references(gateway, monkeypatch):
+async def test_prompt_draft_retry_distinguishes_local_markers_from_project_references(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await check_prompt_draft_retry_distinguishes_local_markers_from_project_references(gateway, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await check_text_asset_retry_precedes_staging_and_keeps_staging_failures_bound(gateway, monkeypatch)
+
+
+async def check_prompt_draft_retry_distinguishes_local_markers_from_project_references(gateway, monkeypatch):
     from unittest.mock import AsyncMock, Mock
 
     run, projects = gateway.run, gateway.business.projects
@@ -1685,8 +1831,7 @@ async def test_prompt_draft_retry_distinguishes_local_markers_from_project_refer
     await gateway.close()
 
 
-@pytest.mark.anyio
-async def test_text_asset_retry_precedes_staging_and_keeps_staging_failures_bound(gateway, monkeypatch):
+async def check_text_asset_retry_precedes_staging_and_keeps_staging_failures_bound(gateway, monkeypatch):
     from unittest.mock import Mock
 
     run, projects = gateway.run, gateway.business.projects
@@ -1749,27 +1894,36 @@ async def test_cancelled_waiter_releases_call_id_after_validation_rejection(gate
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('arguments', [
-    {'type': 'canvas_items'}, {'type': 'canvas.status'},
-    {'type': 'project.get', 'unknown': True}, {'type': 'project.get', 'projectId': str(uuid4())},
-])
-async def test_invalid_query_allows_corrected_input_with_same_call_id(gateway, arguments):
-    from opendirector.domain.creation.commands import parse_command
+async def test_invalid_query_allows_corrected_input_with_same_call_id(tmp_path_factory):
+    for arguments in [
+        {'type': 'canvas_items'}, {'type': 'canvas.status'},
+        {'type': 'project.get', 'unknown': True}, {'type': 'project.get', 'projectId': str(uuid4())},
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        from opendirector.domain.creation.commands import parse_command
 
-    run, projects = gateway.run, gateway.business.projects
-    projects.execute(parse_command(dict(type='project.create', projectId=run.project_id,
-        commandId=uuid4(), payload={'name': 'Query retry'})))
-    invalid = await gateway.call('query', 'query', arguments)
-    assert invalid.error and invalid.release_id
-    corrected = await gateway.call('query', 'query', {'type': 'project.get'})
-    assert corrected.error is None
-    assert corrected.value['project']['id'] == str(run.project_id)
-    await gateway.close()
+        run, projects = gateway.run, gateway.business.projects
+        projects.execute(parse_command(dict(type='project.create', projectId=run.project_id,
+            commandId=uuid4(), payload={'name': 'Query retry'})))
+        invalid = await gateway.call('query', 'query', arguments)
+        assert invalid.error and invalid.release_id
+        corrected = await gateway.call('query', 'query', {'type': 'project.get'})
+        assert corrected.error is None
+        assert corrected.value['project']['id'] == str(run.project_id)
+        await gateway.close()
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('validation_error', [False, True])
-async def test_post_dispatch_failure_recovers_receipt_and_keeps_call_id_bound(gateway, monkeypatch, validation_error):
+async def test_post_dispatch_failure_recovers_receipt_and_keeps_call_id_bound(tmp_path_factory):
+    for validation_error in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            await check_post_dispatch_failure_recovers_receipt_and_keeps_call_id_bound(gateway, monkeypatch, validation_error)
+
+
+async def check_post_dispatch_failure_recovers_receipt_and_keeps_call_id_bound(gateway, monkeypatch, validation_error):
     from pydantic import TypeAdapter
     from opendirector.domain.creation.commands import parse_command
 
@@ -1807,23 +1961,29 @@ async def test_post_dispatch_failure_recovers_receipt_and_keeps_call_id_bound(ga
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('name', 'parameters', 'tool'), [
-    ('audio_transcribe', {}, 'audio-transcribe'),
-    ('transcription_task', {'action': 'get'}, 'audio-transcribe'),
-    ('video_compress', {'preset': 'preview'}, 'video-compress'),
-    ('video_matting', {}, 'video-matting'),
-    ('video_depth_capture', {}, 'video-depth-capture'),
-    ('video_mask_composite', {}, 'video-mask-composite'),
-    ('matting_task', {'action': 'get'}, 'video-matting'),
-    ('depth_capture_task', {'action': 'get'}, 'video-depth-capture'),
-    ('mask_composite_task', {'action': 'get'}, 'video-mask-composite'),
-    ('video_structure_reference', {'resolution': '480P', 'output': 'subject-depth'}, 'video-structure-reference'),
-    ('video_blockout', {}, 'video-blockout'),
-    ('compression_task', {'action': 'get'}, 'video-compress'),
-    ('structure_reference_task', {'action': 'get'}, 'video-structure-reference'),
-    ('blockout_task', {'action': 'get'}, 'video-blockout'),
-])
-async def test_task_tool_input_failure_releases_id_before_service_dispatch(gateway, name, parameters, tool):
+async def test_task_tool_input_failure_releases_id_before_service_dispatch(tmp_path_factory):
+    for name, parameters, tool in [
+        ('audio_transcribe', {}, 'audio-transcribe'),
+        ('transcription_task', {'action': 'get'}, 'audio-transcribe'),
+        ('video_compress', {'preset': 'preview'}, 'video-compress'),
+        ('video_matting', {}, 'video-matting'),
+        ('video_depth_capture', {}, 'video-depth-capture'),
+        ('video_mask_composite', {}, 'video-mask-composite'),
+        ('matting_task', {'action': 'get'}, 'video-matting'),
+        ('depth_capture_task', {'action': 'get'}, 'video-depth-capture'),
+        ('mask_composite_task', {'action': 'get'}, 'video-mask-composite'),
+        ('video_structure_reference', {'resolution': '480P', 'output': 'subject-depth'}, 'video-structure-reference'),
+        ('video_blockout', {}, 'video-blockout'),
+        ('compression_task', {'action': 'get'}, 'video-compress'),
+        ('structure_reference_task', {'action': 'get'}, 'video-structure-reference'),
+        ('blockout_task', {'action': 'get'}, 'video-blockout'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        await check_task_tool_input_failure_releases_id_before_service_dispatch(gateway, name, parameters, tool)
+
+
+async def check_task_tool_input_failure_releases_id_before_service_dispatch(gateway, name, parameters, tool):
     from types import SimpleNamespace
 
     run, projects = gateway.run, gateway.business.projects
@@ -1906,8 +2066,14 @@ async def test_audio_transcribe_retries_invalid_model_by_omitting_it(gateway):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('failure_kind', ['value', 'key', 'validation'])
-async def test_task_service_failure_keeps_id_bound(gateway, failure_kind):
+async def test_task_service_failure_keeps_id_bound(tmp_path_factory):
+    for failure_kind in ['value', 'key', 'validation']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        await check_task_service_failure_keeps_id_bound(gateway, failure_kind)
+
+
+async def check_task_service_failure_keeps_id_bound(gateway, failure_kind):
     from types import SimpleNamespace
     from pydantic import TypeAdapter
 
@@ -1935,62 +2101,73 @@ async def test_task_service_failure_keeps_id_bound(gateway, failure_kind):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('name', 'arguments'), [
-    ('motion_inspect', {'editorId': 'invalid-uuid'}),
-    ('motion_inspect', {'editorId': str(uuid4()), 'times': ['invalid']}),
-    ('motion_inspect', {'editorId': str(uuid4()), 'frameIndices': ['invalid']}),
-    ('motion_inspect', {'editorId': str(uuid4()), 'range': ['invalid', 1]}),
-    ('motion_inspect', {'editorId': str(uuid4()), 'count': 'invalid'}),
-    ('motion_inspect', {'editorId': str(uuid4()), 'seamAt': 'invalid'}),
-    ('motion_inspect', {'editorId': str(uuid4()), 'times': [None]}),
-    ('motion_inspect', {'editorId': str(uuid4()), 'frameIndices': 4}),
-    ('motion_inspect', {'editorId': str(uuid4()), 'count': {}}),
-    ('motion_inspect', {'editorId': str(uuid4()), 'targets': 1}),
-    ('motion_render', {'editorId': 'invalid-uuid', 'path': 'render.mp4'}),
-    ('motion_render', {'publishItemId': 'invalid-uuid'}),
-    ('motion_render', {'operationId': 'invalid-uuid', 'publishItemId': str(uuid4())}),
-    ('motion_render', {'operationId': [], 'editorId': str(uuid4()), 'path': 'render.mp4'}),
-    ('motion_render', {'operationId': None, 'publishItemId': str(uuid4())}),
-    ('motion_render', {'editorId': [], 'publishItemId': str(uuid4())}),
-    ('motion_render', {'publishItemId': False, 'editorId': str(uuid4()), 'path': 'render.mp4'}),
-    ('motion_render', {'editorId': str(uuid4())}),
-    ('motion_render', {'path': 'render.mp4'}),
-    ('motion_render', {'editorId': str(uuid4()), 'path': 'render.mp4', 'timeout': {}}),
-    ('asset_download', {'assetId': 'invalid-uuid', 'revision': 1, 'path': 'original.png'}),
-    ('read_project', {'view': 'invalid'}),
-    ('read_project', {'itemIds': 'invalid'}),
-    ('read_project', {'itemIds': ['invalid-uuid']}),
-    ('read_project', {'itemIds': [str(uuid4())] * 2}),
-])
-async def test_new_tool_input_validation_releases_id(gateway, tmp_path, name, arguments):
-    gateway.execution_directory = tmp_path
-    invalid = await gateway.call('invalid', name, arguments)
-    assert invalid.error and invalid.release_id
-    assert 'invalid' not in gateway.calls
-    await gateway.close()
+async def test_new_tool_input_validation_releases_id(tmp_path_factory):
+    for name, arguments in [
+        ('motion_inspect', {'editorId': 'invalid-uuid'}),
+        ('motion_inspect', {'editorId': str(uuid4()), 'times': ['invalid']}),
+        ('motion_inspect', {'editorId': str(uuid4()), 'frameIndices': ['invalid']}),
+        ('motion_inspect', {'editorId': str(uuid4()), 'range': ['invalid', 1]}),
+        ('motion_inspect', {'editorId': str(uuid4()), 'count': 'invalid'}),
+        ('motion_inspect', {'editorId': str(uuid4()), 'seamAt': 'invalid'}),
+        ('motion_inspect', {'editorId': str(uuid4()), 'times': [None]}),
+        ('motion_inspect', {'editorId': str(uuid4()), 'frameIndices': 4}),
+        ('motion_inspect', {'editorId': str(uuid4()), 'count': {}}),
+        ('motion_inspect', {'editorId': str(uuid4()), 'targets': 1}),
+        ('motion_render', {'editorId': 'invalid-uuid', 'path': 'render.mp4'}),
+        ('motion_render', {'publishItemId': 'invalid-uuid'}),
+        ('motion_render', {'operationId': 'invalid-uuid', 'publishItemId': str(uuid4())}),
+        ('motion_render', {'operationId': [], 'editorId': str(uuid4()), 'path': 'render.mp4'}),
+        ('motion_render', {'operationId': None, 'publishItemId': str(uuid4())}),
+        ('motion_render', {'editorId': [], 'publishItemId': str(uuid4())}),
+        ('motion_render', {'publishItemId': False, 'editorId': str(uuid4()), 'path': 'render.mp4'}),
+        ('motion_render', {'editorId': str(uuid4())}),
+        ('motion_render', {'path': 'render.mp4'}),
+        ('motion_render', {'editorId': str(uuid4()), 'path': 'render.mp4', 'timeout': {}}),
+        ('asset_download', {'assetId': 'invalid-uuid', 'revision': 1, 'path': 'original.png'}),
+        ('read_project', {'view': 'invalid'}),
+        ('read_project', {'itemIds': 'invalid'}),
+        ('read_project', {'itemIds': ['invalid-uuid']}),
+        ('read_project', {'itemIds': [str(uuid4())] * 2}),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        gateway.execution_directory = tmp_path
+        invalid = await gateway.call('invalid', name, arguments)
+        assert invalid.error and invalid.release_id
+        assert 'invalid' not in gateway.calls
+        await gateway.close()
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('arguments', [
-    {'name': 'missing-skill'}, {'name': 'motion-director', 'file': '../SKILL.md'},
-    {'name': 'motion-director', 'file': 'missing-guide.md'},
-])
-async def test_motion_skill_input_allows_corrected_retry(gateway, arguments):
-    invalid = await gateway.call('skill', 'motion_skill_read', arguments)
-    assert invalid.error and invalid.release_id
-    assert 'skill' not in gateway.calls
-    corrected = await gateway.call('skill', 'motion_skill_read', {'name': 'motion-director'})
-    assert corrected.error is None and corrected.value['ok'] is True
-    conflict = await gateway.call('skill', 'motion_skill_read', arguments)
-    assert conflict.value['code'] == 'command_conflict'
-    await gateway.close()
+async def test_motion_skill_input_allows_corrected_retry(tmp_path_factory):
+    for arguments in [
+        {'name': 'missing-skill'}, {'name': 'motion-director', 'file': '../SKILL.md'},
+        {'name': 'motion-director', 'file': 'missing-guide.md'},
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        invalid = await gateway.call('skill', 'motion_skill_read', arguments)
+        assert invalid.error and invalid.release_id
+        assert 'skill' not in gateway.calls
+        corrected = await gateway.call('skill', 'motion_skill_read', {'name': 'motion-director'})
+        assert corrected.error is None and corrected.value['ok'] is True
+        conflict = await gateway.call('skill', 'motion_skill_read', arguments)
+        assert conflict.value['code'] == 'command_conflict'
+        await gateway.close()
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('operation', 'file'), [
-    ('open', 'guide.md'), ('stat', 'guide.md'), ('open', 'SKILL.md'),
-])
-async def test_motion_skill_read_error_keeps_original_id(gateway, tmp_path, monkeypatch, operation, file):
+async def test_motion_skill_read_error_keeps_original_id(tmp_path_factory):
+    for operation, file in [
+        ('open', 'guide.md'), ('stat', 'guide.md'), ('open', 'SKILL.md'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            await check_motion_skill_read_error_keeps_original_id(gateway, tmp_path, monkeypatch, operation, file)
+
+
+async def check_motion_skill_read_error_keeps_original_id(gateway, tmp_path, monkeypatch, operation, file):
     import errno
     from pathlib import Path
     from opendirector.application.motion import motion_skills
@@ -2071,10 +2248,17 @@ async def test_motion_skill_root_resolution_error_keeps_original_id(gateway, tmp
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('operation', 'other_name'), [
-    ('open', 'other'), ('stat', 'Director'), ('iterdir', 'Director'),
-])
-async def test_motion_skill_incomplete_discovery_keeps_original_id(gateway, tmp_path, monkeypatch, operation, other_name):
+async def test_motion_skill_incomplete_discovery_keeps_original_id(tmp_path_factory):
+    for operation, other_name in [
+        ('open', 'other'), ('stat', 'Director'), ('iterdir', 'Director'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            await check_motion_skill_incomplete_discovery_keeps_original_id(gateway, tmp_path, monkeypatch, operation, other_name)
+
+
+async def check_motion_skill_incomplete_discovery_keeps_original_id(gateway, tmp_path, monkeypatch, operation, other_name):
     import errno
     from pathlib import Path
     from opendirector.application.motion import motion_skills
@@ -2115,8 +2299,15 @@ async def test_motion_skill_incomplete_discovery_keeps_original_id(gateway, tmp_
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('earlier_name', ['unrelated', 'healthy'])
-async def test_motion_skill_read_matches_partial_catalog_within_root(gateway, tmp_path, monkeypatch, earlier_name):
+async def test_motion_skill_read_matches_partial_catalog_within_root(tmp_path_factory):
+    for earlier_name in ['unrelated', 'healthy']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            await check_motion_skill_read_matches_partial_catalog_within_root(gateway, tmp_path, monkeypatch, earlier_name)
+
+
+async def check_motion_skill_read_matches_partial_catalog_within_root(gateway, tmp_path, monkeypatch, earlier_name):
     from pathlib import Path
     from opendirector.application.motion import motion_skills
 
@@ -2152,7 +2343,18 @@ async def test_motion_skill_read_matches_partial_catalog_within_root(gateway, tm
 
 
 @pytest.mark.anyio
-async def test_motion_skill_incomplete_discovery_preserves_exact_match_priority(gateway, tmp_path, monkeypatch):
+async def test_motion_skill_incomplete_discovery_preserves_exact_match_priority(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await check_motion_skill_incomplete_discovery_preserves_exact_match_priority(gateway, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await check_motion_input_retry_preserves_committed_document_and_tracking(gateway, tmp_path, monkeypatch)
+
+
+async def check_motion_skill_incomplete_discovery_preserves_exact_match_priority(gateway, tmp_path, monkeypatch):
     from pathlib import Path
     from opendirector.application.motion import motion_skills
 
@@ -2179,8 +2381,7 @@ async def test_motion_skill_incomplete_discovery_preserves_exact_match_priority(
     await gateway.close()
 
 
-@pytest.mark.anyio
-async def test_motion_input_retry_preserves_committed_document_and_tracking(gateway, tmp_path, monkeypatch):
+async def check_motion_input_retry_preserves_committed_document_and_tracking(gateway, tmp_path, monkeypatch):
     from unittest.mock import AsyncMock
     from opendirector.application.creation.creation_canvas import CreationCanvas
     from opendirector.domain.creation.commands import parse_command
@@ -2282,8 +2483,15 @@ async def test_motion_input_retry_preserves_committed_document_and_tracking(gate
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('failure_owner', ['renew_agent_turn_lease', '_execution_work_dir'])
-async def test_motion_host_validation_failure_keeps_call_id_bound(gateway, tmp_path, monkeypatch, failure_owner):
+async def test_motion_host_validation_failure_keeps_call_id_bound(tmp_path_factory):
+    for failure_owner in ['renew_agent_turn_lease', '_execution_work_dir']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            await check_motion_host_validation_failure_keeps_call_id_bound(gateway, tmp_path, monkeypatch, failure_owner)
+
+
+async def check_motion_host_validation_failure_keeps_call_id_bound(gateway, tmp_path, monkeypatch, failure_owner):
     from pydantic import TypeAdapter
 
     run, projects = gateway.run, gateway.business.projects
@@ -2315,8 +2523,15 @@ async def test_motion_host_validation_failure_keeps_call_id_bound(gateway, tmp_p
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('failure_type', [ValueError, FileNotFoundError, ValidationError])
-async def test_motion_failure_after_write_keeps_call_id_bound(gateway, monkeypatch, failure_type):
+async def test_motion_failure_after_write_keeps_call_id_bound(tmp_path_factory):
+    for failure_type in [ValueError, FileNotFoundError, ValidationError]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        gateway = make_gateway_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            await check_motion_failure_after_write_keeps_call_id_bound(gateway, monkeypatch, failure_type)
+
+
+async def check_motion_failure_after_write_keeps_call_id_bound(gateway, monkeypatch, failure_type):
     from pydantic import TypeAdapter
     from opendirector.domain.creation.commands import parse_command
 
@@ -2654,7 +2869,18 @@ async def test_writer_barrier_cancellation_releases_waiting_readers():
 
 
 @pytest.mark.anyio
-async def test_tool_keys_overlap_but_global_write_waits_for_both(gateway, monkeypatch):
+async def test_tool_keys_overlap_but_global_write_waits_for_both(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await check_tool_keys_overlap_but_global_write_waits_for_both(gateway, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    gateway = make_gateway_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await check_independent_canvas_writes_overlap_at_project_dispatch(gateway, monkeypatch)
+
+
+async def check_tool_keys_overlap_but_global_write_waits_for_both(gateway, monkeypatch):
     entered = asyncio.Queue()
     release = asyncio.Event()
 
@@ -2681,8 +2907,7 @@ async def test_tool_keys_overlap_but_global_write_waits_for_both(gateway, monkey
     await gateway.close()
 
 
-@pytest.mark.anyio
-async def test_independent_canvas_writes_overlap_at_project_dispatch(gateway, monkeypatch):
+async def check_independent_canvas_writes_overlap_at_project_dispatch(gateway, monkeypatch):
     projects, run = gateway.business.projects, gateway.run
     pid = str(run.project_id)
     projects.execute(parse_command({

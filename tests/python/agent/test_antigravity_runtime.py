@@ -110,8 +110,7 @@ if mode != 'incomplete':
 '''
 
 
-@pytest.fixture
-def cli(tmp_path, monkeypatch):
+def make_cli_case(tmp_path, monkeypatch):
     binary = python_cli(tmp_path / 'agy', FAKE)
     monkeypatch.setattr('opendirector.agent.native.executable', lambda _: str(binary))
     monkeypatch.setattr('opendirector.agent.catalog.executable', lambda _: str(binary))
@@ -123,6 +122,11 @@ def cli(tmp_path, monkeypatch):
     monkeypatch.setenv('AGY_RECORD', str(record))
     monkeypatch.setenv('AGY_MODELS', MODELS)
     return record
+
+
+@pytest.fixture
+def cli(tmp_path, monkeypatch):
+    return make_cli_case(tmp_path, monkeypatch)
 
 
 def run(tmp_path, *, messages=None, selected=(), conversation=None, model='acme-fast-low', thinking='auto'):
@@ -175,13 +179,18 @@ def body(events):
 
 
 def test_parse_models_skips_progress_line():
+    check_parse_models_skips_progress_line()
+    check_parse_models_keeps_xhigh_and_orchestrator_without_efforts()
+
+
+def check_parse_models_skips_progress_line():
     rows = antigravity.parse_models(MODELS)
     assert [(row['id'], row['label']) for row in rows] == [
         ('acme-fast-low', 'Acme Fast (Low)'), ('acme-pro-high', 'Acme Pro (High)')]
     assert all(row['efforts'] == [] for row in rows)
 
 
-def test_parse_models_keeps_xhigh_and_orchestrator_without_efforts():
+def check_parse_models_keeps_xhigh_and_orchestrator_without_efforts():
     output = (
         'Fetching available models...\n'
         'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n'
@@ -193,36 +202,45 @@ def test_parse_models_keeps_xhigh_and_orchestrator_without_efforts():
     ]
 
 
-@pytest.mark.parametrize(('mode', 'expected'), [
-    ('success', ['acme-fast-low', 'acme-pro-high']),
-    ('no_models', []),
-])
-def test_catalog_lists_models(cli, monkeypatch, mode, expected):
-    monkeypatch.setenv('AGY_TEST', mode)
-    assert [row['id'] for row in asyncio.run(model_choices('antigravity'))] == expected
+def test_catalog_lists_models(tmp_path_factory):
+    for mode, expected in [
+        ('success', ['acme-fast-low', 'acme-pro-high']),
+        ('no_models', []),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            cli = make_cli_case(tmp_path, monkeypatch)
+            monkeypatch.setenv('AGY_TEST', mode)
+            assert [row['id'] for row in asyncio.run(model_choices('antigravity'))] == expected
 
 
-@pytest.mark.parametrize(('mode', 'status', 'code'), [
-    ('no_catalog', 503, 'antigravity_models'),
-    ('logged_out', 401, 'antigravity_login'),
-])
-def test_catalog_failure_is_reported(cli, monkeypatch, mode, status, code):
-    monkeypatch.setenv('AGY_TEST', mode)
-    with pytest.raises(ProjectError) as error:
-        asyncio.run(model_choices('antigravity'))
-    assert (error.value.status, error.value.code) == (status, code)
+def test_catalog_failure_is_reported(tmp_path_factory):
+    for mode, status, code in [
+        ('no_catalog', 503, 'antigravity_models'),
+        ('logged_out', 401, 'antigravity_login'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            cli = make_cli_case(tmp_path, monkeypatch)
+            monkeypatch.setenv('AGY_TEST', mode)
+            with pytest.raises(ProjectError) as error:
+                asyncio.run(model_choices('antigravity'))
+            assert (error.value.status, error.value.code) == (status, code)
 
 
-@pytest.mark.parametrize(('mode', 'expected'), [
-    ('success', 'ready'),
-    ('logged_out', 'needs_login'),
-    ('no_models', 'needs_configuration'),
-    ('no_catalog', 'unknown'),
-    ('broken', 'unknown'),
-])
-def test_readiness_probes_version_and_catalog(cli, monkeypatch, mode, expected):
-    monkeypatch.setenv('AGY_TEST', mode)
-    assert asyncio.run(runtime_readiness('antigravity')) == expected
+def test_readiness_probes_version_and_catalog(tmp_path_factory):
+    for mode, expected in [
+        ('success', 'ready'),
+        ('logged_out', 'needs_login'),
+        ('no_models', 'needs_configuration'),
+        ('no_catalog', 'unknown'),
+        ('broken', 'unknown'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            cli = make_cli_case(tmp_path, monkeypatch)
+            monkeypatch.setenv('AGY_TEST', mode)
+            assert asyncio.run(runtime_readiness('antigravity')) == expected
 
 
 def test_missing_install(monkeypatch):
@@ -273,27 +291,33 @@ def test_turn_sends_stream_json_and_reconciles_result(cli, tmp_path):
     assert 'opendirector project show' in trace
 
 
-@pytest.mark.parametrize(('model', 'thinking'), [
-    ('acme-fast-low', 'high'),
-    ('gemini-4-neon-high', 'high'),
-    ('gemini-4-neon-xhigh', 'low'),
-    ('gemini-pro-orchestrator', 'low'),
-])
-def test_turn_omits_effort_flag_for_concrete_models(cli, tmp_path, model, thinking):
-    collect(run(tmp_path, model=model, thinking=thinking))
-    argv = json.loads(cli.read_text())['argv']
-    assert argv[argv.index('--model') + 1] == model
-    assert '--effort' not in argv
-    assert not any(arg.startswith('--effort=') for arg in argv)
+def test_turn_omits_effort_flag_for_concrete_models(tmp_path_factory):
+    for model, thinking in [
+        ('acme-fast-low', 'high'),
+        ('gemini-4-neon-high', 'high'),
+        ('gemini-4-neon-xhigh', 'low'),
+        ('gemini-pro-orchestrator', 'low'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            cli = make_cli_case(tmp_path, monkeypatch)
+            collect(run(tmp_path, model=model, thinking=thinking))
+            argv = json.loads(cli.read_text())['argv']
+            assert argv[argv.index('--model') + 1] == model
+            assert '--effort' not in argv
+            assert not any(arg.startswith('--effort=') for arg in argv)
 
 
-@pytest.mark.parametrize(('mode', 'expected'), [
-    ('longer', 'Checking the project.\n\nIt has two nodes. Done.'),
-    ('silent', 'Only the result carries text.'),
-])
-def test_result_fills_text_the_stream_did_not_show(cli, tmp_path, monkeypatch, mode, expected):
-    monkeypatch.setenv('AGY_TEST', mode)
-    assert body(collect(run(tmp_path))) == expected
+def test_result_fills_text_the_stream_did_not_show(tmp_path_factory):
+    for mode, expected in [
+        ('longer', 'Checking the project.\n\nIt has two nodes. Done.'),
+        ('silent', 'Only the result carries text.'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            cli = make_cli_case(tmp_path, monkeypatch)
+            monkeypatch.setenv('AGY_TEST', mode)
+            assert body(collect(run(tmp_path))) == expected
 
 
 def test_a_revised_final_response_replaces_the_streamed_draft(cli, tmp_path, monkeypatch):
@@ -306,19 +330,22 @@ def test_a_revised_final_response_replaces_the_streamed_draft(cli, tmp_path, mon
     assert body(events) == 'The project has three nodes.'
 
 
-@pytest.mark.parametrize(('mode', 'status', 'code'), [
-    ('auth', 401, 'antigravity_login'),
-    ('error', 502, 'antigravity_failed'),
-    ('denied', 502, 'antigravity_denied'),
-    ('empty', 502, 'antigravity_empty'),
-])
-def test_failed_or_empty_results_fail_the_turn(cli, tmp_path, monkeypatch, mode, status, code):
-    monkeypatch.setenv('AGY_TEST', mode)
-    with pytest.raises(ProjectError) as error:
-        collect(run(tmp_path))
-    assert (error.value.status, error.value.code) == (status, code)
-    if mode == 'denied':
-        assert 'command（Bash）' in str(error.value)
+def test_failed_or_empty_results_fail_the_turn(tmp_path_factory):
+    for mode, status, code in [
+        ('auth', 401, 'antigravity_login'),
+        ('error', 502, 'antigravity_failed'),
+        ('denied', 502, 'antigravity_denied'),
+        ('empty', 502, 'antigravity_empty'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            cli = make_cli_case(tmp_path, monkeypatch)
+            monkeypatch.setenv('AGY_TEST', mode)
+            with pytest.raises(ProjectError) as error:
+                collect(run(tmp_path))
+            assert (error.value.status, error.value.code) == (status, code)
+            if mode == 'denied':
+                assert 'command（Bash）' in str(error.value)
 
 
 def test_skill_instruction_reaches_the_cli(cli, tmp_path):
@@ -345,7 +372,18 @@ def test_resume_keeps_the_workspace_and_skips_history(cli, tmp_path):
     assert 'read_file' not in prompt and 'opendirector --operation-id' not in prompt
 
 
-def test_missing_completion_does_not_save_a_resumable_session(cli, tmp_path, monkeypatch):
+def test_missing_completion_does_not_save_a_resumable_session(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        cli = make_cli_case(tmp_path, monkeypatch)
+        check_missing_completion_does_not_save_a_resumable_session(cli, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        cli = make_cli_case(tmp_path, monkeypatch)
+        check_missing_native_conversation_replays_the_history(cli, tmp_path)
+
+
+def check_missing_completion_does_not_save_a_resumable_session(cli, tmp_path, monkeypatch):
     monkeypatch.setenv('AGY_TEST', 'incomplete')
     context = run(tmp_path)
     assert body(collect(context)) == 'Checking the project.\n\nIt has two nodes.'
@@ -357,7 +395,7 @@ def test_missing_completion_does_not_save_a_resumable_session(cli, tmp_path, mon
     assert 'Make a video' in prompt and 'And a title' in prompt
 
 
-def test_missing_native_conversation_replays_the_history(cli, tmp_path):
+def check_missing_native_conversation_replays_the_history(cli, tmp_path):
     conversation = uuid4()
     collect(run(tmp_path, conversation=conversation))
     work = json.loads(cli.read_text())['cwd']
@@ -387,7 +425,18 @@ def test_antigravity_error_codes_have_english_localization():
         assert 'Antigravity' in english and chinese not in english
 
 
-def test_native_tool_steps_become_tool_rows_with_allowed_arguments(cli, tmp_path, monkeypatch):
+def test_native_tool_steps_become_tool_rows_with_allowed_arguments(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        cli = make_cli_case(tmp_path, monkeypatch)
+        check_native_tool_steps_become_tool_rows_with_allowed_arguments(cli, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        cli = make_cli_case(tmp_path, monkeypatch)
+        check_nonzero_exit_fails_the_step_even_when_agy_reports_done(cli, tmp_path, monkeypatch)
+
+
+def check_native_tool_steps_become_tool_rows_with_allowed_arguments(cli, tmp_path, monkeypatch):
     monkeypatch.setenv('AGY_TEST', 'tools')
     events = collect(run(tmp_path))
     rows = tools(events)
@@ -405,7 +454,7 @@ def test_native_tool_steps_become_tool_rows_with_allowed_arguments(cli, tmp_path
     assert body(events) == 'Read and wrote the files.'
 
 
-def test_nonzero_exit_fails_the_step_even_when_agy_reports_done(cli, tmp_path, monkeypatch):
+def check_nonzero_exit_fails_the_step_even_when_agy_reports_done(cli, tmp_path, monkeypatch):
     monkeypatch.setenv('AGY_TEST', 'exit')
     rows = tools(collect(run(tmp_path)))
     assert [(row['status'], row['error']) for row in rows] == [
@@ -414,13 +463,21 @@ def test_nonzero_exit_fails_the_step_even_when_agy_reports_done(cli, tmp_path, m
     ]
 
 
-def test_opendirector_step_without_a_bridge_call_stays_visible(cli, tmp_path):
+def test_opendirector_step_without_a_bridge_call_stays_visible(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        cli = make_cli_case(tmp_path, monkeypatch)
+        check_opendirector_step_without_a_bridge_call_stays_visible(cli, tmp_path)
+    check_opendirector_step_seen_by_the_bridge_is_not_shown_twice()
+
+
+def check_opendirector_step_without_a_bridge_call_stays_visible(cli, tmp_path):
     rows = tools(collect(run(tmp_path)))
     assert [(row['name'], row['status'], row['arguments']) for row in rows] == [
         ('run_command', 'complete', {'CommandLine': 'opendirector project show'})]
 
 
-def test_opendirector_step_seen_by_the_bridge_is_not_shown_twice():
+def check_opendirector_step_seen_by_the_bridge_is_not_shown_twice():
     state = {}
     command = {'name': 'run_command', 'parameters': {'CommandLine': 'opendirector project show'}}
 
@@ -447,7 +504,22 @@ def test_opendirector_step_seen_by_the_bridge_is_not_shown_twice():
     assert native(4, 'DONE', output='Command exited with code 0.') == []
 
 
-def test_denied_steps_are_listed_before_the_empty_reply_fails(cli, tmp_path, monkeypatch):
+def test_denied_steps_are_listed_before_the_empty_reply_fails(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        cli = make_cli_case(tmp_path, monkeypatch)
+        check_denied_steps_are_listed_before_the_empty_reply_fails(cli, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        cli = make_cli_case(tmp_path, monkeypatch)
+        check_partly_denied_turn_keeps_the_reply_and_lists_each_denial(cli, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        cli = make_cli_case(tmp_path, monkeypatch)
+        check_empty_reply_keeps_the_steps_it_already_took(cli, tmp_path, monkeypatch)
+
+
+def check_denied_steps_are_listed_before_the_empty_reply_fails(cli, tmp_path, monkeypatch):
     monkeypatch.setenv('AGY_TEST', 'denied')
     events, error = collect_partial(run(tmp_path))
     assert (error.status, error.code) == (502, 'antigravity_denied')
@@ -458,7 +530,7 @@ def test_denied_steps_are_listed_before_the_empty_reply_fails(cli, tmp_path, mon
     assert rows[0]['error'] == antigravity.DENIED_TEXT
 
 
-def test_partly_denied_turn_keeps_the_reply_and_lists_each_denial(cli, tmp_path, monkeypatch):
+def check_partly_denied_turn_keeps_the_reply_and_lists_each_denial(cli, tmp_path, monkeypatch):
     monkeypatch.setenv('AGY_TEST', 'partial_denied')
     events = collect(run(tmp_path))
     rows = tools(events)
@@ -468,7 +540,7 @@ def test_partly_denied_turn_keeps_the_reply_and_lists_each_denial(cli, tmp_path,
     assert body(events) == 'Done without the download.'
 
 
-def test_empty_reply_keeps_the_steps_it_already_took(cli, tmp_path, monkeypatch):
+def check_empty_reply_keeps_the_steps_it_already_took(cli, tmp_path, monkeypatch):
     monkeypatch.setenv('AGY_TEST', 'empty')
     events, error = collect_partial(run(tmp_path))
     assert error.code == 'antigravity_empty'
@@ -505,6 +577,13 @@ def replay(name):
 
 
 def test_recorded_success_shows_each_call_once():
+    check_recorded_success_shows_each_call_once()
+    check_recorded_nonzero_exit_is_failed()
+    check_recorded_denial_after_a_bridge_call_is_listed_once()
+    check_recorded_denied_empty_turn_keeps_the_denied_row()
+
+
+def check_recorded_success_shows_each_call_once():
     rows, failure = replay('success')
     assert failure is None
     assert [(row['name'], row['status']) for row in rows] == [
@@ -518,14 +597,14 @@ def test_recorded_success_shows_each_call_once():
                for row in rows if row['name'] in ('read_file', 'write_file'))
 
 
-def test_recorded_nonzero_exit_is_failed():
+def check_recorded_nonzero_exit_is_failed():
     [row], failure = replay('exit')
     assert failure is None
     assert row['status'] == 'failed'
     assert row['error'].startswith('Command exited with code 1: ls: /no/such/dir')
 
 
-def test_recorded_denial_after_a_bridge_call_is_listed_once():
+def check_recorded_denial_after_a_bridge_call_is_listed_once():
     rows, failure = replay('steps-then-denied')
     assert [(row['name'], row['status'], row.get('code')) for row in rows] == [
         ('opendirector project show', 'complete', None),
@@ -534,7 +613,7 @@ def test_recorded_denial_after_a_bridge_call_is_listed_once():
     assert failure.code == 'antigravity_denied'
 
 
-def test_recorded_denied_empty_turn_keeps_the_denied_row():
+def check_recorded_denied_empty_turn_keeps_the_denied_row():
     rows, failure = replay('denied-empty')
     assert [(row['name'], row.get('code')) for row in rows] == [('run_command', 'antigravity_denied_action')]
     assert failure.code == 'antigravity_denied'

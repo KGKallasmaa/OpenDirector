@@ -22,30 +22,48 @@ def turn(turn_seconds, calls):
 
 
 def test_start_up_above_forty_percent_of_the_turn_replaces_the_transport():
+    check_start_up_above_forty_percent_of_the_turn_replaces_the_transport()
+    check_start_up_between_twenty_and_forty_percent_runs_both_channels()
+    check_start_up_below_twenty_percent_keeps_the_cli_transport()
+
+
+def check_start_up_above_forty_percent_of_the_turn_replaces_the_transport():
     numbers = bench.report([turn(100.0, [(1.2, 0.1)] * 40)])
     assert numbers['spawnShareOfTurn'] == 0.48
     assert 'replace the CLI transport' in bench.verdict(numbers)
 
 
-def test_start_up_between_twenty_and_forty_percent_runs_both_channels():
+def check_start_up_between_twenty_and_forty_percent_runs_both_channels():
     numbers = bench.report([turn(100.0, [(1.2, 0.1)] * 25)])
     assert numbers['spawnShareOfTurn'] == 0.3
     assert 'alongside the CLI' in bench.verdict(numbers)
 
 
-def test_start_up_below_twenty_percent_keeps_the_cli_transport():
+def check_start_up_below_twenty_percent_keeps_the_cli_transport():
     numbers = bench.report([turn(100.0, [(1.2, 0.1)] * 10)])
     assert numbers['spawnShareOfTurn'] == 0.12
     assert 'not the problem' in bench.verdict(numbers)
 
 
-def test_a_turn_spent_outside_tool_calls_says_so():
+def test_a_turn_spent_outside_tool_calls_says_so(tmp_path_factory):
+    check_a_turn_spent_outside_tool_calls_says_so()
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_the_report_reads_what_a_turn_writes(tmp_path)
+    check_nested_calls_do_not_report_more_tool_time_than_the_turn()
+
+
+def check_a_turn_spent_outside_tool_calls_says_so():
     numbers = bench.report([turn(100.0, [(1.2, 0.1)] * 10)])
     assert numbers['unaccountedShare'] > 0.5
     assert 'outside tool calls' in bench.verdict(numbers)
 
 
 def test_calls_without_transport_timing_are_counted_but_not_decomposed():
+    check_calls_without_transport_timing_are_counted_but_not_decomposed()
+    check_calls_without_launch_timing_make_the_transport_decision_inconclusive()
+
+
+def check_calls_without_transport_timing_are_counted_but_not_decomposed():
     numbers = bench.report([{'summary': {'turnSeconds': 10.0}, 'calls': [
         {'id': 'deepseek:a', 'startedAt': 0.0, 'endedAt': 2.0}]}])
     assert numbers['calls'] == 1 and numbers['measurableCalls'] == 1
@@ -58,7 +76,7 @@ def test_an_empty_or_missing_directory_is_not_an_error(tmp_path):
     assert bench.main(['--project', str(tmp_path)]) == 1
 
 
-def test_the_report_reads_what_a_turn_writes(tmp_path):
+def check_the_report_reads_what_a_turn_writes(tmp_path):
     from opendirector.agent import timing
 
     ledger = {}
@@ -74,7 +92,7 @@ def test_the_report_reads_what_a_turn_writes(tmp_path):
     assert json.loads(json.dumps(numbers))['turns'] == 1
 
 
-def test_nested_calls_do_not_report_more_tool_time_than_the_turn():
+def check_nested_calls_do_not_report_more_tool_time_than_the_turn():
     numbers = bench.report([{'summary': {'turnSeconds': 10.0}, 'calls': [
         {'id': 'bash:1', 'name': 'bash', 'startedAt': 0.0, 'endedAt': 8.0},
         {'id': 'cli:1', 'name': 'opendirector job wait', 'startedAt': 1.0, 'endedAt': 7.0,
@@ -95,7 +113,7 @@ def test_a_call_is_charged_the_start_up_it_paid_for():
     assert numbers['spawnShareOfCalls'] == 0.923
 
 
-def test_calls_without_launch_timing_make_the_transport_decision_inconclusive():
+def check_calls_without_launch_timing_make_the_transport_decision_inconclusive():
     numbers = bench.report([{'summary': {'turnSeconds': 100.0}, 'calls': [
         {'id': f'cli:{index}', 'name': 'opendirector project show', 'startedAt': 0.0,
          'endedAt': 1.3, 'spawn': 1.2, 'work': 0.1} for index in range(40)] + [

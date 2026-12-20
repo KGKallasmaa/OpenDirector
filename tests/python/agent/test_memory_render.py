@@ -84,6 +84,13 @@ def record(seq, kind='fact', status='active', text='note', subject=None, updated
 
 
 def test_render_envelope_orders_sections_and_excludes_inactive_records():
+    check_render_envelope_orders_sections_and_excludes_inactive_records()
+    check_render_envelope_places_correction_in_observations_section()
+    check_render_envelope_soft_and_hard_byte_bounds()
+    check_render_envelope_handles_model_dumped_references()
+
+
+def check_render_envelope_orders_sections_and_excludes_inactive_records():
     records = [
         record(1, kind='fact', text='observation', updated='2026-01-01T00:03:00Z'),
         record(2, kind='decision', text='decision text'),
@@ -111,7 +118,7 @@ def test_render_envelope_orders_sections_and_excludes_inactive_records():
     assert render_envelope(records, references) == rendered
 
 
-def test_render_envelope_places_correction_in_observations_section():
+def check_render_envelope_places_correction_in_observations_section():
     records = [
         record(1, kind='preference', text='prefer image model'),
         record(2, kind='correction', text='correction note'),
@@ -128,7 +135,7 @@ def test_render_envelope_places_correction_in_observations_section():
     assert lines.index('[rules]') < correction
 
 
-def test_render_envelope_soft_and_hard_byte_bounds():
+def check_render_envelope_soft_and_hard_byte_bounds():
     many = [
         record(index, kind='constraint', text=f'rule {index} ' + 'x' * 80,
                updated=f'2026-01-01T00:00:{index:02d}Z')
@@ -151,6 +158,12 @@ def test_render_envelope_soft_and_hard_byte_bounds():
 
 
 def test_memory_version_is_stable_and_ignores_inactive_records():
+    check_memory_version_is_stable_and_ignores_inactive_records()
+    check_memory_version_matches_canonical_json_hash()
+    check_memory_version_matches_json_dumps_for_escaped_and_multi_evidence_records()
+
+
+def check_memory_version_is_stable_and_ignores_inactive_records():
     active = record(1, kind='fact', text='stable')
     candidate = record(2, kind='fact', status='candidate', text='candidate')
     first = memory_version(fold([active, candidate]))
@@ -161,7 +174,7 @@ def test_memory_version_is_stable_and_ignores_inactive_records():
     assert memory_version(fold([candidate])) == memory_version(fold([]))
 
 
-def test_memory_version_matches_canonical_json_hash():
+def check_memory_version_matches_canonical_json_hash():
     item = MemoryRecord(
         seq=2,
         id=UUID('00000000-0000-0000-0000-000000000001'),
@@ -203,7 +216,19 @@ def test_memory_version_matches_canonical_json_hash():
     assert memory_version([item]) == expected
 
 
-def test_prepare_memory_context_shadow_records_metrics_without_prefix(tmp_path):
+def test_prepare_memory_context_shadow_records_metrics_without_prefix(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prepare_memory_context_shadow_records_metrics_without_prefix(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prepare_memory_context_auto_returns_bounded_prefix_and_reserve(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prepare_memory_context_auto_reserve_covers_serialized_json_delta(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_prepare_memory_context_uses_snapshot_and_falls_back_safely(tmp_path, monkeypatch)
+
+
+def check_prepare_memory_context_shadow_records_metrics_without_prefix(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -232,7 +257,7 @@ def test_prepare_memory_context_shadow_records_metrics_without_prefix(tmp_path):
     assert event['version'] == context.stats['version']
 
 
-def test_prepare_memory_context_auto_returns_bounded_prefix_and_reserve(tmp_path):
+def check_prepare_memory_context_auto_returns_bounded_prefix_and_reserve(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -258,7 +283,16 @@ def test_prepare_memory_context_auto_returns_bounded_prefix_and_reserve(tmp_path
     assert events[-1]['type'] == 'auto_envelope' and events[-1]['injected'] is True
 
 
-def test_prepare_memory_context_does_not_wait_for_the_store_lock(tmp_path):
+def test_prepare_memory_context_does_not_wait_for_the_store_lock(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prepare_memory_context_does_not_wait_for_the_store_lock(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prepare_memory_context_is_read_only_for_missing_off_or_corrupt_store(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prepare_memory_context_respects_reference_lines_and_drops_to_fit(tmp_path)
+
+
+def check_prepare_memory_context_does_not_wait_for_the_store_lock(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -276,7 +310,7 @@ def test_prepare_memory_context_does_not_wait_for_the_store_lock(tmp_path):
     assert not store.events_path.exists()
 
 
-def test_prepare_memory_context_is_read_only_for_missing_off_or_corrupt_store(tmp_path):
+def check_prepare_memory_context_is_read_only_for_missing_off_or_corrupt_store(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     empty_store = MemoryStore(root)
@@ -295,7 +329,7 @@ def test_prepare_memory_context_is_read_only_for_missing_off_or_corrupt_store(tm
     assert store.records_path.read_bytes() == original
 
 
-def test_prepare_memory_context_respects_reference_lines_and_drops_to_fit(tmp_path):
+def check_prepare_memory_context_respects_reference_lines_and_drops_to_fit(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -308,7 +342,7 @@ def test_prepare_memory_context_respects_reference_lines_and_drops_to_fit(tmp_pa
     ).encode('utf-8')) - 2
 
 
-def test_prepare_memory_context_auto_reserve_covers_serialized_json_delta(tmp_path):
+def check_prepare_memory_context_auto_reserve_covers_serialized_json_delta(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -325,7 +359,7 @@ def test_prepare_memory_context_auto_reserve_covers_serialized_json_delta(tmp_pa
     assert estimate_context(selected).bytes <= budget
 
 
-def test_render_envelope_handles_model_dumped_references():
+def check_render_envelope_handles_model_dumped_references():
     class Ref:
         def model_dump(self, mode='json'):
             return {'asset': {'id': 'a1', 'name': 'photo.png'}, 'role': 'input'}
@@ -337,7 +371,14 @@ def test_render_envelope_handles_model_dumped_references():
     assert memory_version(fold([])) in rendered.text
 
 
-def test_context_snapshot_rendering_matches_full_render():
+def test_context_snapshot_rendering_matches_full_render(tmp_path_factory):
+    check_context_snapshot_rendering_matches_full_render()
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_context_snapshot_file_mode_and_metadata_validation(tmp_path)
+    check_render_envelope_matches_reference_budget_walk()
+
+
+def check_context_snapshot_rendering_matches_full_render():
     from opendirector.domain.creation.assets import AssetRef
 
     asset_ref = AssetRef(
@@ -380,7 +421,7 @@ def test_context_snapshot_rendering_matches_full_render():
     assert agent_memory.render_context_snapshot(truncated, [], max_bytes=4096) is None
 
 
-def test_prepare_memory_context_uses_snapshot_and_falls_back_safely(tmp_path, monkeypatch):
+def check_prepare_memory_context_uses_snapshot_and_falls_back_safely(tmp_path, monkeypatch):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -445,7 +486,7 @@ def test_prepare_memory_context_uses_snapshot_and_falls_back_safely(tmp_path, mo
     store.context_index_path.rmdir()
 
 
-def test_memory_version_matches_json_dumps_for_escaped_and_multi_evidence_records():
+def check_memory_version_matches_json_dumps_for_escaped_and_multi_evidence_records():
     from opendirector.domain.creation.assets import AssetRef
 
     asset_ref = AssetRef(
@@ -496,7 +537,7 @@ def test_memory_version_matches_json_dumps_for_escaped_and_multi_evidence_record
     assert memory_version(fold([item])) == expected
 
 
-def test_context_snapshot_file_mode_and_metadata_validation(tmp_path):
+def check_context_snapshot_file_mode_and_metadata_validation(tmp_path):
     from opendirector.infrastructure.memory_store import CONTEXT_INDEX_MAX_BYTES
 
     root = tmp_path / 'project'
@@ -535,7 +576,7 @@ def test_context_snapshot_file_mode_and_metadata_validation(tmp_path):
     assert store.read_context_index() is None
 
 
-def test_render_envelope_matches_reference_budget_walk():
+def check_render_envelope_matches_reference_budget_walk():
     records = [
         record(index, kind='decision', text=f'decision {index} ' + 'x' * (index * 17),
                updated=f'2026-01-01T00:00:{index:02d}Z')
@@ -679,6 +720,13 @@ def test_memory_mode_env_switch(monkeypatch):
 
 
 def test_extract_turn_consumes_complete_turn_signals_only():
+    check_extract_turn_consumes_complete_turn_signals_only()
+    check_extract_turn_reads_text_parts_from_structured_content()
+    check_extract_turn_skips_non_complete_and_non_trigger_text()
+    check_extract_turn_requires_published_asset_in_snapshot()
+
+
+def check_extract_turn_consumes_complete_turn_signals_only():
     asset_id = uuid4()
     published = {'id': str(asset_id), 'name': 'shot.png', 'fingerprint': 'sha256:' + 'f' * 64}
     decision = {
@@ -711,7 +759,7 @@ def test_extract_turn_consumes_complete_turn_signals_only():
     assert correction.source == 'deterministic:v1:revision'
 
 
-def test_extract_turn_reads_text_parts_from_structured_content():
+def check_extract_turn_reads_text_parts_from_structured_content():
     message = {
         'id': str(TURN), 'role': 'user', 'text': '记住：wide shots',
         'content': [
@@ -734,7 +782,7 @@ def test_extract_turn_reads_text_parts_from_structured_content():
     ]
 
 
-def test_extract_turn_skips_non_complete_and_non_trigger_text():
+def check_extract_turn_skips_non_complete_and_non_trigger_text():
     interrupted = extract_turn(inputs(
         reply={'status': 'interrupted'},
         message={'id': str(TURN), 'role': 'user', 'text': '记住：这一个不抽取'},
@@ -749,7 +797,7 @@ def test_extract_turn_skips_non_complete_and_non_trigger_text():
     assert english_negative == []
 
 
-def test_extract_turn_requires_published_asset_in_snapshot():
+def check_extract_turn_requires_published_asset_in_snapshot():
     asset_id = uuid4()
     drafts = extract_turn(inputs(
         published_assets=({'id': str(asset_id), 'name': 'shot.png'},),
@@ -786,6 +834,13 @@ def test_promote_deduplicates_and_supersedes_preferences():
 
 
 def test_repeated_inputs_append_evidence_without_duplicate_active_records():
+    check_repeated_inputs_append_evidence_without_duplicate_active_records()
+    check_config_change_downgrades_active_records_and_stays_read_only_on_read()
+    check_tombstone_and_suppressed_records_do_not_resurrect()
+    check_asset_reconciliation_and_read_time_validity()
+
+
+def check_repeated_inputs_append_evidence_without_duplicate_active_records():
     draft = extract_turn(inputs(message={'id': str(TURN), 'role': 'user', 'text': '记住：wide shots'}))[0]
     first = promote([draft], fold([]), config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:00Z')
     index = fold(first)
@@ -821,7 +876,7 @@ def test_revision_candidate_promotes_after_two_distinct_turns():
     assert len(promoted[-1].evidence) == 2
 
 
-def test_config_change_downgrades_active_records_and_stays_read_only_on_read():
+def check_config_change_downgrades_active_records_and_stays_read_only_on_read():
     draft = extract_turn(inputs(message={'id': str(TURN), 'role': 'user', 'text': '记住：16:9'}))[0]
     first = promote([draft], fold([]), config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:00Z')
     record = first[0].model_copy(update={'status': 'active'})
@@ -841,7 +896,7 @@ def test_config_change_downgrades_active_records_and_stays_read_only_on_read():
     assert memory_version(folded) != memory_version(index)
 
 
-def test_tombstone_and_suppressed_records_do_not_resurrect():
+def check_tombstone_and_suppressed_records_do_not_resurrect():
     draft = extract_turn(inputs(message={'id': str(TURN), 'role': 'user', 'text': '记住：keep'}))[0]
     first = promote([draft], fold([]), config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:00Z')
     for status in ('tombstone', 'suppressed'):
@@ -850,7 +905,7 @@ def test_tombstone_and_suppressed_records_do_not_resurrect():
         assert promote([draft], index, config_fingerprint=FINGERPRINT, now='2026-01-01T00:02:00Z') == []
 
 
-def test_asset_reconciliation_and_read_time_validity():
+def check_asset_reconciliation_and_read_time_validity():
     asset_id = uuid4()
     published = {'id': str(asset_id), 'name': 'shot.png'}
     first_input = inputs(
@@ -874,7 +929,21 @@ def test_asset_reconciliation_and_read_time_validity():
     assert reconcile_assets(fold([*versions, *missing]), {}, now='2026-01-01T00:03:00Z') == []
 
 
-def test_record_turn_writes_journal_state_and_events_without_creating_duplicates(tmp_path):
+def test_record_turn_writes_journal_state_and_events_without_creating_duplicates(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_record_turn_writes_journal_state_and_events_without_creating_duplicates(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_record_turn_stops_before_writing_when_deadline_expires_inside_the_worker(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_record_turn_checks_deadline_before_each_record_append(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_record_turn_recovers_journal_sequence_after_timeout_following_journal_append(tmp_path, monkeypatch)
+
+
+def check_record_turn_writes_journal_state_and_events_without_creating_duplicates(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -915,7 +984,7 @@ def test_record_turn_writes_journal_state_and_events_without_creating_duplicates
     assert [event['type'] for event in events] == ['extract', 'extract', 'extract']
 
 
-def test_record_turn_stops_before_writing_when_deadline_expires_inside_the_worker(tmp_path, monkeypatch):
+def check_record_turn_stops_before_writing_when_deadline_expires_inside_the_worker(tmp_path, monkeypatch):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -945,7 +1014,7 @@ def test_record_turn_stops_before_writing_when_deadline_expires_inside_the_worke
     assert not store.events_path.exists()
 
 
-def test_record_turn_checks_deadline_before_each_record_append(tmp_path, monkeypatch):
+def check_record_turn_checks_deadline_before_each_record_append(tmp_path, monkeypatch):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -981,7 +1050,7 @@ def test_record_turn_checks_deadline_before_each_record_append(tmp_path, monkeyp
     assert store.read_journal(CONVERSATION) == ([], False)
 
 
-def test_record_turn_recovers_journal_sequence_after_timeout_following_journal_append(tmp_path, monkeypatch):
+def check_record_turn_recovers_journal_sequence_after_timeout_following_journal_append(tmp_path, monkeypatch):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -1033,7 +1102,18 @@ def test_record_turn_recovers_journal_sequence_after_timeout_following_journal_a
     assert recovered.read_state().conversations[str(CONVERSATION)].journalEvents == 3
 
 
-def test_record_turn_tombstones_deleted_asset_on_next_complete_turn(tmp_path):
+def test_record_turn_tombstones_deleted_asset_on_next_complete_turn(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_record_turn_tombstones_deleted_asset_on_next_complete_turn(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_transition_record_is_idempotent_and_project_scoped(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_suppress_then_tombstone_and_project_mismatch(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_record_turn_and_transition_refresh_context_snapshot(tmp_path)
+
+
+def check_record_turn_tombstones_deleted_asset_on_next_complete_turn(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -1059,7 +1139,7 @@ def test_record_turn_tombstones_deleted_asset_on_next_complete_turn(tmp_path):
     assert latest.status == 'tombstone'
 
 
-def test_transition_record_is_idempotent_and_project_scoped(tmp_path):
+def check_transition_record_is_idempotent_and_project_scoped(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -1092,7 +1172,7 @@ def test_transition_record_is_idempotent_and_project_scoped(tmp_path):
         transition_record(MemoryStore(tmp_path / 'missing'), PROJECT, entry.id, 'tombstone')
 
 
-def test_suppress_then_tombstone_and_project_mismatch(tmp_path):
+def check_suppress_then_tombstone_and_project_mismatch(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -1112,7 +1192,13 @@ def test_suppress_then_tombstone_and_project_mismatch(tmp_path):
     assert idempotent is False and third.status == 'tombstone'
 
 
-def test_decisions_for_turn_is_read_only_and_skips_invalidated(tmp_path):
+def test_decisions_for_turn_is_read_only_and_skips_invalidated(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_decisions_for_turn_is_read_only_and_skips_invalidated(tmp_path)
+    check_extract_turn_includes_answered_decision_from_read_only_store()
+
+
+def check_decisions_for_turn_is_read_only_and_skips_invalidated(tmp_path):
     projects = CreationProjects(LocalProjects(tmp_path))
     pid, session = uuid4(), str(uuid4())
     receipt = projects.execute(parse_command({
@@ -1145,7 +1231,7 @@ def test_decisions_for_turn_is_read_only_and_skips_invalidated(tmp_path):
     assert store.decisions_for_turn(uuid4(), turn) == []
 
 
-def test_extract_turn_includes_answered_decision_from_read_only_store():
+def check_extract_turn_includes_answered_decision_from_read_only_store():
     decision = {
         'requestId': 'req-9',
         'questions': [{'id': 'q', 'question': 'Pick one'}],
@@ -1180,7 +1266,7 @@ def test_memory_lock_releases_lock_when_guard_exit_fails(tmp_path):
     other.lock.release()
 
 
-def test_record_turn_and_transition_refresh_context_snapshot(tmp_path):
+def check_record_turn_and_transition_refresh_context_snapshot(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -1219,7 +1305,15 @@ def test_record_turn_and_transition_refresh_context_snapshot(tmp_path):
     assert context.stats['records'] == transitioned['active']
 
 
-def test_snapshot_refreshes_without_new_records_and_isolates_write_failure(tmp_path, monkeypatch):
+def test_snapshot_refreshes_without_new_records_and_isolates_write_failure(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_snapshot_refreshes_without_new_records_and_isolates_write_failure(tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_idempotent_transition_refreshes_missing_snapshot(tmp_path)
+
+
+def check_snapshot_refreshes_without_new_records_and_isolates_write_failure(tmp_path, monkeypatch):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -1260,7 +1354,7 @@ def test_snapshot_refreshes_without_new_records_and_isolates_write_failure(tmp_p
     monkeypatch.undo()
 
 
-def test_idempotent_transition_refreshes_missing_snapshot(tmp_path):
+def check_idempotent_transition_refreshes_missing_snapshot(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)

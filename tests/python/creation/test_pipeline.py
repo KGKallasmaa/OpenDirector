@@ -1,5 +1,6 @@
 """Tests for Pipeline DAG compilation, caching, concurrent execution, and control lifecycle."""
 
+from test_creation_canvas_service import make_project_case
 import asyncio
 from uuid import UUID, uuid4, uuid5
 
@@ -116,7 +117,19 @@ async def _wait_pipeline(pipelines, project_id, execution_id, *, targets=('succe
 
 
 @pytest.mark.anyio
-async def test_pipeline_compile_cycle_rejected_before_execution(project):
+async def test_pipeline_compile_cycle_rejected_before_execution(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_pipeline_compile_cycle_rejected_before_execution(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_pipeline_concurrent_branches_and_default_cache_reuse(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_pipeline_partial_failure_skips_downstream_and_retry_reuses_succeeded(project)
+
+
+async def check_pipeline_compile_cycle_rejected_before_execution(project):
     store, pid, session = project
     provider = StubProvider()
     generation, pipelines, config = _make_runtime(project, provider)
@@ -145,8 +158,7 @@ async def test_pipeline_compile_cycle_rejected_before_execution(project):
     assert store.snapshot(pid).jobs == ()
 
 
-@pytest.mark.anyio
-async def test_pipeline_concurrent_branches_and_default_cache_reuse(project):
+async def check_pipeline_concurrent_branches_and_default_cache_reuse(project):
     store, pid, session = project
     provider = StubProvider(barrier_prompts={'branch-left', 'branch-right'})
     generation, pipelines, config = _make_runtime(project, provider)
@@ -228,8 +240,7 @@ async def test_pipeline_concurrent_branches_and_default_cache_reuse(project):
         await generation.close()
 
 
-@pytest.mark.anyio
-async def test_pipeline_partial_failure_skips_downstream_and_retry_reuses_succeeded(project):
+async def check_pipeline_partial_failure_skips_downstream_and_retry_reuses_succeeded(project):
     store, pid, session = project
     provider = StubProvider(fail_prompts={'step-a'})
     generation, pipelines, config = _make_runtime(project, provider)
@@ -274,7 +285,16 @@ async def test_pipeline_partial_failure_skips_downstream_and_retry_reuses_succee
 
 
 @pytest.mark.anyio
-async def test_pipeline_pause_resume_and_idempotent_replay(project):
+async def test_pipeline_pause_resume_and_idempotent_replay(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_pipeline_pause_resume_and_idempotent_replay(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_pipeline_cancel_marks_pending_steps_cancelled(project)
+
+
+async def check_pipeline_pause_resume_and_idempotent_replay(project):
     store, pid, session = project
     gate = asyncio.Event()
     provider = StubProvider(gate=gate)
@@ -338,8 +358,7 @@ async def test_pipeline_pause_resume_and_idempotent_replay(project):
         await generation.close()
 
 
-@pytest.mark.anyio
-async def test_pipeline_cancel_marks_pending_steps_cancelled(project):
+async def check_pipeline_cancel_marks_pending_steps_cancelled(project):
     store, pid, session = project
     gate = asyncio.Event()
     provider = StubProvider(gate=gate)
@@ -379,8 +398,14 @@ async def test_pipeline_cancel_marks_pending_steps_cancelled(project):
 
 @pytest.mark.anyio
 @pytest.mark.requires_ffmpeg
-@pytest.mark.parametrize('hybrid', [False, True])
-async def test_pipeline_assembles_and_reuses_other_video_segments(project, tmp_path, hybrid):
+async def test_pipeline_assembles_and_reuses_other_video_segments(tmp_path_factory):
+    for hybrid in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_pipeline_assembles_and_reuses_other_video_segments(project, tmp_path, hybrid)
+
+
+async def check_pipeline_assembles_and_reuses_other_video_segments(project, tmp_path, hybrid):
     from pathlib import Path
     import subprocess
 

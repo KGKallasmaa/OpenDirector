@@ -52,8 +52,7 @@ def task(**changes):
                    referenceIds=[], videoMode='first_frame', parameters={}), **changes}
 
 
-@pytest.fixture
-def images(tmp_path):
+def make_images_case(tmp_path):
     project = new_project(tmp_path)
     projects, pid, session = project
     assets = []
@@ -62,6 +61,11 @@ def images(tmp_path):
         Image.new('RGB', (640, 360), color).save(output, fmt)
         assets.append(CreationToolAssets(projects).import_file(str(pid), str(uuid4()), 'frame.' + fmt.lower(), output.getvalue(), session))
     return project, CreationGeneration(projects, ModelConfigs(tmp_path)).store, assets
+
+
+@pytest.fixture
+def images(tmp_path):
+    return make_images_case(tmp_path)
 
 
 @pytest.fixture(scope='module')
@@ -93,11 +97,11 @@ def test_model_configuration_and_native_limits(tmp_path):
             'outputs': [{'resolution': '8K', 'durations': [5]}], 'defaultResolution': '8K'})
 
 
-@pytest.mark.parametrize('size', COGVIDEO_SIZES)
-@pytest.mark.parametrize('duration', [5, 10])
-def test_supported_pixel_sizes_and_durations(size, duration):
-    value = cogvideo_parameters(CONFIG, dict(resolution=size.upper(), durationSeconds=duration, generateAudio=False))
-    assert value['size'] == size and value['duration'] == duration and not value['generate_audio']
+def test_supported_pixel_sizes_and_durations():
+    for duration in [5, 10]:
+        for size in COGVIDEO_SIZES:
+            value = cogvideo_parameters(CONFIG, dict(resolution=size.upper(), durationSeconds=duration, generateAudio=False))
+            assert value['size'] == size and value['duration'] == duration and not value['generate_audio']
 
 
 @pytest.mark.anyio
@@ -106,43 +110,48 @@ async def test_model_catalog_does_not_make_a_paid_probe():
     assert [m['id'] for m in models] == ['cogvideox-3']
 
 
-@pytest.mark.parametrize('roles', [[], ['reference'], ['last_frame', 'first_frame']])
-def test_modes_send_project_bytes_with_first_then_last_order(images, roles):
-    project, store, assets = images
-    value = task(projectId=str(project[1]), referenceIds=[a['id'] for a in assets[:len(roles)]],
-                 referenceRoles=[dict(assetId=assets[i]['id'], role=role) for i, role in enumerate(roles)])
-    adapter = BigModelVideoGeneration(store)
-    data = adapter.prepare_inputs(value['projectId'], value, CONFIG)
-    payload = adapter.payload(CONFIG, value, data)
-    assert payload['request_id'] == value['id']
-    assert set(payload) <= {'model', 'prompt', 'size', 'duration', 'fps', 'quality', 'with_audio', 'watermark_enabled', 'request_id', 'image_url'}
-    if not roles:
-        assert 'image_url' not in payload
-    else:
-        actual = [payload['image_url']] if len(roles) == 1 else payload['image_url']
-        ordered = [0] if len(roles) == 1 else [1, 0]
-        for wire, index in zip(actual, ordered):
-            assert base64.b64decode(wire.split(',', 1)[1]) == store.asset(value['projectId'], assets[index]['id'])[0]
+def test_modes_send_project_bytes_with_first_then_last_order(tmp_path_factory):
+    for roles in [[], ['reference'], ['last_frame', 'first_frame']]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        images = make_images_case(tmp_path)
+        project, store, assets = images
+        value = task(projectId=str(project[1]), referenceIds=[a['id'] for a in assets[:len(roles)]],
+                     referenceRoles=[dict(assetId=assets[i]['id'], role=role) for i, role in enumerate(roles)])
+        adapter = BigModelVideoGeneration(store)
+        data = adapter.prepare_inputs(value['projectId'], value, CONFIG)
+        payload = adapter.payload(CONFIG, value, data)
+        assert payload['request_id'] == value['id']
+        assert set(payload) <= {'model', 'prompt', 'size', 'duration', 'fps', 'quality', 'with_audio', 'watermark_enabled', 'request_id', 'image_url'}
+        if not roles:
+            assert 'image_url' not in payload
+        else:
+            actual = [payload['image_url']] if len(roles) == 1 else payload['image_url']
+            ordered = [0] if len(roles) == 1 else [1, 0]
+            for wire, index in zip(actual, ordered):
+                assert base64.b64decode(wire.split(',', 1)[1]) == store.asset(value['projectId'], assets[index]['id'])[0]
 
 
-@pytest.mark.parametrize('roles', [['last_frame'], ['first_frame', 'first_frame'], ['reference', 'reference']])
-def test_ambiguous_or_missing_frame_order_is_rejected(images, roles):
-    project, store, assets = images
-    value = task(projectId=str(project[1]), referenceIds=[a['id'] for a in assets[:len(roles)]],
-                 referenceRoles=[dict(assetId=assets[i]['id'], role=role) for i, role in enumerate(roles)])
-    with pytest.raises(ProjectError):
-        BigModelVideoGeneration(store).prepare_inputs(value['projectId'], value, CONFIG)
+def test_ambiguous_or_missing_frame_order_is_rejected(tmp_path_factory):
+    for roles in [['last_frame'], ['first_frame', 'first_frame'], ['reference', 'reference']]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        images = make_images_case(tmp_path)
+        project, store, assets = images
+        value = task(projectId=str(project[1]), referenceIds=[a['id'] for a in assets[:len(roles)]],
+                     referenceRoles=[dict(assetId=assets[i]['id'], role=role) for i, role in enumerate(roles)])
+        with pytest.raises(ProjectError):
+            BigModelVideoGeneration(store).prepare_inputs(value['projectId'], value, CONFIG)
 
 
-@pytest.mark.parametrize('parameters', [dict(durationSeconds=6), dict(resolution='720P'), dict(aspectRatio='16:9')])
-def test_invalid_intent_never_creates_a_job(tmp_path, parameters):
-    project = new_project(tmp_path)
-    configs = ModelConfigs(tmp_path)
-    runner = CreationGeneration(project[0], configs)
-    request = command(project, saved(configs), parameters=parameters)
-    before = project[0].snapshot(project[1])
-    receipt = runner.prepare(request, session=project[2])
-    assert receipt.status == 'rejected' and project[0].snapshot(project[1]) == before
+def test_invalid_intent_never_creates_a_job(tmp_path_factory):
+    for parameters in [dict(durationSeconds=6), dict(resolution='720P'), dict(aspectRatio='16:9')]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = new_project(tmp_path)
+        configs = ModelConfigs(tmp_path)
+        runner = CreationGeneration(project[0], configs)
+        request = command(project, saved(configs), parameters=parameters)
+        before = project[0].snapshot(project[1])
+        receipt = runner.prepare(request, session=project[2])
+        assert receipt.status == 'rejected' and project[0].snapshot(project[1]) == before
 
 
 def test_long_prompt_and_unsupported_real_image_rejected_before_submit(images):
@@ -189,8 +198,12 @@ async def test_poll_retry_and_download_use_saved_id_without_reposting():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('status', ['FAIL', 'MYSTERY', 'SUCCESS'])
-async def test_failed_or_malformed_task_preserves_original_identity(status):
+async def test_failed_or_malformed_task_preserves_original_identity():
+    for status in ['FAIL', 'MYSTERY', 'SUCCESS']:
+        await check_failed_or_malformed_task_preserves_original_identity(status)
+
+
+async def check_failed_or_malformed_task_preserves_original_identity(status):
     async def submitted(_): pytest.fail('Resume must not submit')
     adapter = BigModelVideoGeneration(None, httpx.MockTransport(lambda _: httpx.Response(200,
         json={'task_status': status, 'video_result': []})), retry_delays=())
@@ -200,8 +213,13 @@ async def test_failed_or_malformed_task_preserves_original_identity(status):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('failure_stage', ['submit', 'poll', 'download'])
-async def test_restart_preserves_unknown_submission_or_recovers_original_task(tmp_path, video_bytes, failure_stage):
+async def test_restart_preserves_unknown_submission_or_recovers_original_task(tmp_path_factory, video_bytes):
+    for failure_stage in ['submit', 'poll', 'download']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_restart_preserves_unknown_submission_or_recovers_original_task(tmp_path, video_bytes, failure_stage)
+
+
+async def check_restart_preserves_unknown_submission_or_recovers_original_task(tmp_path, video_bytes, failure_stage):
     project = new_project(tmp_path)
     projects, pid, session = project
     configs = ModelConfigs(tmp_path)
@@ -252,9 +270,15 @@ async def test_restart_preserves_unknown_submission_or_recovers_original_task(tm
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('source', ['ui', 'agent'])
-@pytest.mark.parametrize('roles', [[], ['first_frame'], ['last_frame', 'first_frame']])
-async def test_all_modes_register_candidates_adopt_and_reopen(images, video_bytes, source, roles):
+async def test_all_modes_register_candidates_adopt_and_reopen(tmp_path_factory, video_bytes):
+    for roles in [[], ['first_frame'], ['last_frame', 'first_frame']]:
+        for source in ['ui', 'agent']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            images = make_images_case(tmp_path)
+            await check_all_modes_register_candidates_adopt_and_reopen(images, video_bytes, source, roles)
+
+
+async def check_all_modes_register_candidates_adopt_and_reopen(images, video_bytes, source, roles):
     project, _, assets = images
     projects, pid, session = project
     configs = ModelConfigs(projects.local.repository)

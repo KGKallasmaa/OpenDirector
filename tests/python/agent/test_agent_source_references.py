@@ -325,6 +325,12 @@ def snapshot(*, project_id=None, assets=(), nodes=()):
 
 
 def test_relative_link_uses_the_turn_provenance_and_never_picks_an_unrelated_duplicate():
+    check_relative_link_uses_the_turn_provenance_and_never_picks_an_unrelated_duplicate()
+    check_directory_qualified_link_focuses_its_directory_and_never_a_basename_duplicate()
+    check_unique_asset_resolves_by_name_regardless_of_turn_provenance()
+
+
+def check_relative_link_uses_the_turn_provenance_and_never_picks_an_unrelated_duplicate():
     turn, other = uuid4(), uuid4()
     current = asset(uuid4(), 'notes.md', run=turn)
     unrelated = asset(uuid4(), 'notes.md', run=other)
@@ -339,7 +345,7 @@ def test_relative_link_uses_the_turn_provenance_and_never_picks_an_unrelated_dup
     assert resolve_canvas_link('notes.md', project)['status'] == 'ambiguous'
 
 
-def test_directory_qualified_link_focuses_its_directory_and_never_a_basename_duplicate():
+def check_directory_qualified_link_focuses_its_directory_and_never_a_basename_duplicate():
     turn, other = uuid4(), uuid4()
     first_asset = asset(uuid4(), 'folder1/notes.md', run=other)
     second_asset = asset(uuid4(), 'folder2/notes.md', run=turn)
@@ -355,7 +361,7 @@ def test_directory_qualified_link_focuses_its_directory_and_never_a_basename_dup
     assert resolve_canvas_link('folder3/notes.md', project, turn)['status'] == 'missing'
 
 
-def test_unique_asset_resolves_by_name_regardless_of_turn_provenance():
+def check_unique_asset_resolves_by_name_regardless_of_turn_provenance():
     turn = uuid4()
 
     imported = asset(uuid4(), 'notes.md')
@@ -385,6 +391,11 @@ def test_missing_malformed_and_external_targets_are_typed_and_never_raise():
 
 
 def test_hidden_materialize_ambiguous_and_explicit_nodes():
+    check_hidden_materialize_ambiguous_and_explicit_nodes()
+    check_cross_project_targets_report_the_destination_project()
+
+
+def check_hidden_materialize_ambiguous_and_explicit_nodes():
     hidden = node(uuid4(), title='Old wording', visible=False)
     unplaced = asset(uuid4(), 'draft.md')
     shared = asset(uuid4(), 'shared.mp4', kind='video')
@@ -411,7 +422,7 @@ def test_hidden_materialize_ambiguous_and_explicit_nodes():
     assert resolve_canvas_link(f'canvas:{uuid4()}', project)['status'] == 'missing'
 
 
-def test_cross_project_targets_report_the_destination_project():
+def check_cross_project_targets_report_the_destination_project():
     foreign_project = uuid4()
     item = node(uuid4())
     project = snapshot(nodes=[item])
@@ -425,14 +436,14 @@ def test_cross_project_targets_report_the_destination_project():
     assert resolve_canvas_link(own, project)['status'] == 'focused'
 
 
-@pytest.mark.parametrize('kind', ['text', 'image', 'video', 'audio', 'subject',
-                                  'timeline', 'group', 'stack', 'tool', 'external'])
-def test_explicit_identity_resolves_every_canvas_kind(kind):
-    item = node(uuid4(), kind=kind, title='Item')
-    project = snapshot(nodes=[item])
-    resolved = resolve_canvas_link(f'canvas:{item.id}', project)
-    assert resolved == {'target': f'canvas:{item.id}', 'status': 'focused',
-                        'nodeId': str(item.id), 'kind': kind}
+def test_explicit_identity_resolves_every_canvas_kind():
+    for kind in ['text', 'image', 'video', 'audio', 'subject',
+                                      'timeline', 'group', 'stack', 'tool', 'external']:
+        item = node(uuid4(), kind=kind, title='Item')
+        project = snapshot(nodes=[item])
+        resolved = resolve_canvas_link(f'canvas:{item.id}', project)
+        assert resolved == {'target': f'canvas:{item.id}', 'status': 'focused',
+                            'nodeId': str(item.id), 'kind': kind}
 
 
 def test_code_examples_are_not_navigable_links():
@@ -456,6 +467,13 @@ def test_markdown_parser_ignores_nested_image_labels_and_malformed_destinations(
 
 
 def test_markdown_escaped_filename_resolves_to_real_asset():
+    check_markdown_escaped_filename_resolves_to_real_asset()
+    check_child_under_hidden_group_is_hidden()
+    check_adopted_generation_asset_resolves_through_current_result()
+    check_stable_identity_does_not_depend_on_position_or_title()
+
+
+def check_markdown_escaped_filename_resolves_to_real_asset():
     stored = asset(uuid4(), 'notes.md')
     item = node(uuid4(), title='Finished note', asset_id=stored.id)
     resolved, = canvas_links_for_text(r'[note](notes\.md)', snapshot(assets=[stored], nodes=[item]))
@@ -463,7 +481,7 @@ def test_markdown_escaped_filename_resolves_to_real_asset():
     assert resolved['nodeId'] == str(item.id)
 
 
-def test_child_under_hidden_group_is_hidden():
+def check_child_under_hidden_group_is_hidden():
     group = node(uuid4(), kind='group', visible=False)
     child = node(uuid4(), title='Child', parent_id=group.id)
     resolved = resolve_canvas_link(f'canvas:{child.id}', snapshot(nodes=[group, child]))
@@ -471,7 +489,7 @@ def test_child_under_hidden_group_is_hidden():
     assert resolved['action'] == 'reveal'
 
 
-def test_adopted_generation_asset_resolves_through_current_result():
+def check_adopted_generation_asset_resolves_through_current_result():
     asset_id, spec_id, result_id, item_id = (uuid4() for _ in range(4))
     stored = asset(asset_id, 'adopted.png', kind='image')
     item = node(item_id, kind='image', parent_id=None)
@@ -486,7 +504,7 @@ def test_adopted_generation_asset_resolves_through_current_result():
     assert resolved['nodeId'] == str(item_id)
 
 
-def test_stable_identity_does_not_depend_on_position_or_title():
+def check_stable_identity_does_not_depend_on_position_or_title():
     stored = asset(uuid4(), 'notes.md')
     item = node(uuid4(), title='Before', asset_id=stored.id)
     original = snapshot(assets=[stored], nodes=[item])
@@ -506,6 +524,11 @@ def validated_example():
 
 
 def test_unique_other_turn_filename_resolves_and_explicit_history_identity_works():
+    check_unique_other_turn_filename_resolves_and_explicit_history_identity_works()
+    check_material_override_links_only_to_the_displayed_asset()
+
+
+def check_unique_other_turn_filename_resolves_and_explicit_history_identity_works():
     from opendirector.domain.creation import ProjectSnapshot
     data = validated_example()
     data['assets'][0]['name'] = 'notes.md'
@@ -518,7 +541,7 @@ def test_unique_other_turn_filename_resolves_and_explicit_history_identity_works
     assert resolve_canvas_link(f'canvas:{project.canvasItems[0].id}', project, uuid4())['nodeId'] == str(project.canvasItems[0].id)
 
 
-def test_material_override_links_only_to_the_displayed_asset():
+def check_material_override_links_only_to_the_displayed_asset():
     from opendirector.application.creation.creation_canvas import current_asset
     from opendirector.domain.creation import ProjectSnapshot
     from test_creation_contracts import asset_ref
@@ -537,24 +560,29 @@ def test_material_override_links_only_to_the_displayed_asset():
     assert resolve_canvas_link('replacement.png', project)['nodeId'] == str(item.id)
 
 
-@pytest.mark.parametrize(('target', 'name'), [
-    ('report%2520final.md', 'report%20final.md'),
-    ('folder%252Freport.md', 'folder%2Freport.md'),
-    ('folder%2Freport.md', 'folder/report.md'),
-    ('report%23final.md', 'report#final.md'),
-    ('report%3Ffinal.md', 'report?final.md'),
-    ('100%25.md', '100%.md'),
-])
-def test_url_path_is_decoded_once_after_structure_parsing(target, name):
-    stored = asset(uuid4(), name)
-    wrong = asset(uuid4(), 'report final.md')
-    item = node(uuid4(), asset_id=stored.id)
-    other = node(uuid4(), asset_id=wrong.id)
-    links = canvas_links_for_text(f'[file]({target})', snapshot(assets=[stored, wrong], nodes=[item, other]))
-    assert links[0]['nodeId'] == str(item.id)
+def test_url_path_is_decoded_once_after_structure_parsing():
+    for target, name in [
+        ('report%2520final.md', 'report%20final.md'),
+        ('folder%252Freport.md', 'folder%2Freport.md'),
+        ('folder%2Freport.md', 'folder/report.md'),
+        ('report%23final.md', 'report#final.md'),
+        ('report%3Ffinal.md', 'report?final.md'),
+        ('100%25.md', '100%.md'),
+    ]:
+        stored = asset(uuid4(), name)
+        wrong = asset(uuid4(), 'report final.md')
+        item = node(uuid4(), asset_id=stored.id)
+        other = node(uuid4(), asset_id=wrong.id)
+        links = canvas_links_for_text(f'[file]({target})', snapshot(assets=[stored, wrong], nodes=[item, other]))
+        assert links[0]['nodeId'] == str(item.id)
 
 
 def test_empty_link_destinations_are_not_persisted_as_missing_noise():
+    check_empty_link_destinations_are_not_persisted_as_missing_noise()
+    check_reference_style_markdown_links_are_supported()
+
+
+def check_empty_link_destinations_are_not_persisted_as_missing_noise():
     item = node(uuid4(), title='Finished note')
     project = snapshot(nodes=[item])
     links = canvas_links_for_text('[x]() [y]( ) [z](notes.md)', project)
@@ -562,7 +590,7 @@ def test_empty_link_destinations_are_not_persisted_as_missing_noise():
     assert link_targets('[x]() [y]( )') == []
 
 
-def test_reference_style_markdown_links_are_supported():
+def check_reference_style_markdown_links_are_supported():
     item = node(uuid4(), title='Finished note')
     links = canvas_links_for_text(f'[Finished note][ref]\n\n[ref]: canvas:{item.id}', snapshot(nodes=[item]))
     assert links[0]['nodeId'] == str(item.id)
@@ -781,6 +809,13 @@ def test_finished_turn_persists_canvas_links_across_move_rename_and_reopen(tmp_p
         assert restored_item['parentId'] == group_id
 
 def test_ambiguous_candidate_inside_a_hidden_group_asks_for_the_reveal():
+    check_ambiguous_candidate_inside_a_hidden_group_asks_for_the_reveal()
+    check_duplicate_names_outside_the_turn_resolve_as_a_choice_not_missing()
+    check_ambiguous_name_offers_only_unrepresented_assets_and_canvas_items()
+    check_persisted_reference_identity_is_not_rebound_to_a_new_same_name_asset()
+
+
+def check_ambiguous_candidate_inside_a_hidden_group_asks_for_the_reveal():
     group = node(uuid4(), kind='group', title='Group', visible=False)
     shared = asset(uuid4(), 'shared.mp4', kind='video')
     first = node(uuid4(), kind='video', title='Same', asset_id=shared.id, parent_id=group.id)
@@ -792,7 +827,7 @@ def test_ambiguous_candidate_inside_a_hidden_group_asks_for_the_reveal():
     hidden = [candidate['hidden'] for candidate in resolved['candidates'] if candidate.get('nodeId')]
     assert hidden == [True, True]
 
-def test_duplicate_names_outside_the_turn_resolve_as_a_choice_not_missing():
+def check_duplicate_names_outside_the_turn_resolve_as_a_choice_not_missing():
     turn, other_a, other_b = uuid4(), uuid4(), uuid4()
     first = asset(uuid4(), 'clip.mp4', run=other_a)
     second = asset(uuid4(), 'clip.mp4', run=other_b)
@@ -803,7 +838,7 @@ def test_duplicate_names_outside_the_turn_resolve_as_a_choice_not_missing():
     assert {candidate['assetId'] for candidate in resolved['candidates']} == {str(first.id), str(second.id)}
 
 
-def test_ambiguous_name_offers_only_unrepresented_assets_and_canvas_items():
+def check_ambiguous_name_offers_only_unrepresented_assets_and_canvas_items():
     shared = asset(uuid4(), 'clip.mp4', kind='video')
     unplaced = asset(uuid4(), 'clip.mp4', kind='video')
     represented = node(uuid4(), kind='video', title='Take 1', asset_id=shared.id)
@@ -816,7 +851,7 @@ def test_ambiguous_name_offers_only_unrepresented_assets_and_canvas_items():
         str(unplaced.id)}
 
 
-def test_persisted_reference_identity_is_not_rebound_to_a_new_same_name_asset():
+def check_persisted_reference_identity_is_not_rebound_to_a_new_same_name_asset():
     old_asset = asset(uuid4(), 'notes.md')
     old_node = node(uuid4(), title='Old note', asset_id=old_asset.id)
     replacement_asset = asset(uuid4(), 'notes.md')
@@ -841,6 +876,11 @@ def test_plain_at_mentions_are_not_links_and_never_resolve_by_title():
 
 
 def test_canvas_link_guide_and_every_runtime_instruction_share_the_format():
+    check_canvas_link_guide_and_every_runtime_instruction_share_the_format()
+    check_cli_discovery_and_project_summary_expose_the_canvas_link_guide()
+
+
+def check_canvas_link_guide_and_every_runtime_instruction_share_the_format():
     guide = canvas_link_guide()
     assert guide['rule'] == canvas_link_rule()
     assert guide['examples'] == {
@@ -856,7 +896,7 @@ def test_canvas_link_guide_and_every_runtime_instruction_share_the_format():
         assert canvas_link_rule() in runtime_instructions(runtime)
 
 
-def test_cli_discovery_and_project_summary_expose_the_canvas_link_guide():
+def check_cli_discovery_and_project_summary_expose_the_canvas_link_guide():
     from opendirector.cli import app, summarize
     from typer.testing import CliRunner
     result = CliRunner().invoke(app, ["capabilities", "--compact"])

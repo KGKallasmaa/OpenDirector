@@ -37,14 +37,20 @@ def test_windows_codex_prefers_desktop_over_npm_shim(monkeypatch, tmp_path):
     assert runtime.installation('codex') == str(desktop)
 
 
-@pytest.mark.parametrize(('platform', 'relative'), [
-    ('win32', 'AppData/Local/OpenAI/Codex/bin/version/codex.exe'),
-    ('win32', 'AppData/Roaming/npm/codex.cmd'),
-    ('linux', '.local/bin/codex'),
-    ('linux', '.nvm/versions/node/v24/bin/codex'),
-    ('darwin', 'Applications/Codex.app/Contents/Resources/codex'),
-])
-def test_common_installs_reach_shared_runtime(monkeypatch, tmp_path, platform, relative):
+def test_common_installs_reach_shared_runtime(tmp_path_factory):
+    for platform, relative in [
+        ('win32', 'AppData/Local/OpenAI/Codex/bin/version/codex.exe'),
+        ('win32', 'AppData/Roaming/npm/codex.cmd'),
+        ('linux', '.local/bin/codex'),
+        ('linux', '.nvm/versions/node/v24/bin/codex'),
+        ('darwin', 'Applications/Codex.app/Contents/Resources/codex'),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_common_installs_reach_shared_runtime(monkeypatch, tmp_path, platform, relative)
+
+
+def check_common_installs_reach_shared_runtime(monkeypatch, tmp_path, platform, relative):
     binary = tmp_path / relative
     binary.parent.mkdir(parents=True)
     binary.touch()
@@ -84,17 +90,23 @@ def test_skip_missing_directory_and_nonexecutable(monkeypatch, tmp_path):
     assert native.executable('codex') is None
 
 
-@pytest.mark.parametrize('platform', ['win32', 'linux', 'darwin'])
-def test_custom_npm_prefix(tmp_path, platform):
-    prefix = tmp_path / 'custom-npm'
-    candidates = list(discovery.codex_candidates(tmp_path, platform, {'NPM_CONFIG_PREFIX': str(prefix)}))
-    expected = prefix / ('codex.cmd' if platform == 'win32' else 'bin/codex')
-    assert expected in candidates
+def test_custom_npm_prefix(tmp_path_factory):
+    for platform in ['win32', 'linux', 'darwin']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        prefix = tmp_path / 'custom-npm'
+        candidates = list(discovery.codex_candidates(tmp_path, platform, {'NPM_CONFIG_PREFIX': str(prefix)}))
+        expected = prefix / ('codex.cmd' if platform == 'win32' else 'bin/codex')
+        assert expected in candidates
 
 
-@pytest.mark.parametrize('name', ['opencode', 'claude', 'dsh', 'jiuwenswarm-process'])
-@pytest.mark.parametrize('platform', ['win32', 'linux', 'darwin'])
-def test_external_harness_path_priority(monkeypatch, name, platform):
+def test_external_harness_path_priority():
+    for platform in ['win32', 'linux', 'darwin']:
+        for name in ['opencode', 'claude', 'dsh', 'jiuwenswarm-process']:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                check_external_harness_path_priority(monkeypatch, name, platform)
+
+
+def check_external_harness_path_priority(monkeypatch, name, platform):
     monkeypatch.setattr(discovery.sys, 'platform', platform)
     monkeypatch.setattr(discovery.shutil, 'which', lambda command: '/chosen/' + command)
     def unexpected(*args):
@@ -103,23 +115,29 @@ def test_external_harness_path_priority(monkeypatch, name, platform):
     assert discovery.cli_executable(name) == '/chosen/' + name
 
 
-@pytest.mark.parametrize(('name', 'platform', 'relative'), [
-    ('opencode', 'win32', '.opencode/bin/opencode.exe'),
-    ('opencode', 'linux', '.opencode/bin/opencode'),
-    ('claude', 'win32', '.local/bin/claude.exe'),
-    ('claude', 'linux', '.claude/local/claude'),
-    ('claude', 'darwin', '.local/bin/claude'),
-    ('opencode', 'darwin', '.bun/bin/opencode'),
-    ('dsh', 'win32', 'AppData/Roaming/Python/Python314/Scripts/dsh.exe'),
-    ('dsh', 'linux', '.local/bin/dsh'),
-    ('dsh', 'darwin', 'Library/Python/3.14/bin/dsh'),
-    ('jiuwenswarm-process', 'win32', 'AppData/Local/Programs/Python/Python314/Scripts/jiuwenswarm-process.exe'),
-    ('jiuwenswarm-process', 'linux', '.local/bin/jiuwenswarm-process'),
-    ('jiuwenswarm-process', 'darwin', 'Library/Python/3.14/bin/jiuwenswarm-process'),
-    ('claude', 'win32', 'AppData/Roaming/npm/claude.cmd'),
-    ('opencode', 'linux', '.nvm/versions/node/v24/bin/opencode'),
-])
-def test_fallback_shared_by_detection_and_commands(monkeypatch, tmp_path, name, platform, relative):
+def test_fallback_shared_by_detection_and_commands(tmp_path_factory):
+    for name, platform, relative in [
+        ('opencode', 'win32', '.opencode/bin/opencode.exe'),
+        ('opencode', 'linux', '.opencode/bin/opencode'),
+        ('claude', 'win32', '.local/bin/claude.exe'),
+        ('claude', 'linux', '.claude/local/claude'),
+        ('claude', 'darwin', '.local/bin/claude'),
+        ('opencode', 'darwin', '.bun/bin/opencode'),
+        ('dsh', 'win32', 'AppData/Roaming/Python/Python314/Scripts/dsh.exe'),
+        ('dsh', 'linux', '.local/bin/dsh'),
+        ('dsh', 'darwin', 'Library/Python/3.14/bin/dsh'),
+        ('jiuwenswarm-process', 'win32', 'AppData/Local/Programs/Python/Python314/Scripts/jiuwenswarm-process.exe'),
+        ('jiuwenswarm-process', 'linux', '.local/bin/jiuwenswarm-process'),
+        ('jiuwenswarm-process', 'darwin', 'Library/Python/3.14/bin/jiuwenswarm-process'),
+        ('claude', 'win32', 'AppData/Roaming/npm/claude.cmd'),
+        ('opencode', 'linux', '.nvm/versions/node/v24/bin/opencode'),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_fallback_shared_by_detection_and_commands(monkeypatch, tmp_path, name, platform, relative)
+
+
+def check_fallback_shared_by_detection_and_commands(monkeypatch, tmp_path, name, platform, relative):
     binary = tmp_path / relative
     binary.parent.mkdir(parents=True)
     binary.touch()
@@ -140,9 +158,15 @@ def test_fallback_shared_by_detection_and_commands(monkeypatch, tmp_path, name, 
         assert native.command(engine, tmp_path, str(tmp_path / 'socket'), 'token', '', '', [])[0][0] == str(binary)
 
 
-@pytest.mark.parametrize('name', ['opencode', 'claude', 'dsh', 'jiuwenswarm-process'])
-@pytest.mark.parametrize('platform', ['win32', 'linux', 'darwin'])
-def test_external_harness_custom_prefix_and_missing(monkeypatch, tmp_path, name, platform):
+def test_external_harness_custom_prefix_and_missing(tmp_path_factory):
+    for platform in ['win32', 'linux', 'darwin']:
+        for name in ['opencode', 'claude', 'dsh', 'jiuwenswarm-process']:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                tmp_path = tmp_path_factory.mktemp('case')
+                check_external_harness_custom_prefix_and_missing(monkeypatch, tmp_path, name, platform)
+
+
+def check_external_harness_custom_prefix_and_missing(monkeypatch, tmp_path, name, platform):
     prefix = tmp_path / 'npm'
     candidates = list(discovery.common_candidates(name, tmp_path, platform, {'NPM_CONFIG_PREFIX': str(prefix)}))
     assert prefix / (name + '.cmd' if platform == 'win32' else 'bin/' + name) in candidates

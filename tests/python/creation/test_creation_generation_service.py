@@ -1,4 +1,5 @@
 """Provider doubles exercise the real durable runtime, files and restart path."""
+from test_creation_canvas_service import make_project_case
 import asyncio
 from io import BytesIO
 from threading import Event
@@ -61,7 +62,17 @@ def configure(project, config):
 
 
 @pytest.mark.anyio
-async def test_batch_accepts_original_draft_atomically_before_workers(project, monkeypatch):
+async def test_batch_accepts_original_draft_atomically_before_workers(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_batch_accepts_original_draft_atomically_before_workers(project, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_execute_dispatches_prepared_batch_once_after_reopen(project)
+
+
+async def check_batch_accepts_original_draft_atomically_before_workers(project, monkeypatch):
     store, pid, session = project
     runner, config = runtime(project, Provider())
     target, spec = configure(project, config)
@@ -105,8 +116,7 @@ async def test_batch_accepts_original_draft_atomically_before_workers(project, m
     assert store.snapshot(pid).jobs == jobs
 
 
-@pytest.mark.anyio
-async def test_execute_dispatches_prepared_batch_once_after_reopen(project):
+async def check_execute_dispatches_prepared_batch_once_after_reopen(project):
     store, pid, session = project
     provider = Provider()
     runner, config = runtime(project, provider)
@@ -137,8 +147,15 @@ async def test_execute_dispatches_prepared_batch_once_after_reopen(project):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('boundary', ['before_recover', 'before_claim'])
-async def test_receipt_replay_does_not_dispatch_after_peer_records_failure(project, monkeypatch, boundary):
+async def test_receipt_replay_does_not_dispatch_after_peer_records_failure(tmp_path_factory):
+    for boundary in ['before_recover', 'before_claim']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_receipt_replay_does_not_dispatch_after_peer_records_failure(project, monkeypatch, boundary)
+
+
+async def check_receipt_replay_does_not_dispatch_after_peer_records_failure(project, monkeypatch, boundary):
     store, pid, session = project
     provider = Provider()
     provider.finish.set()
@@ -215,8 +232,15 @@ async def test_dispatch_failure_checkpoint_does_not_interrupt_peer_claim(project
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('checkpoint_fails', [False, True], ids=['recorded', 'storage_unavailable'])
-async def test_batch_dispatch_failure_returns_original_receipt_for_pending_cancel(project, monkeypatch, checkpoint_fails):
+async def test_batch_dispatch_failure_returns_original_receipt_for_pending_cancel(tmp_path_factory):
+    for checkpoint_fails in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_batch_dispatch_failure_returns_original_receipt_for_pending_cancel(project, monkeypatch, checkpoint_fails)
+
+
+async def check_batch_dispatch_failure_returns_original_receipt_for_pending_cancel(project, monkeypatch, checkpoint_fails):
     store, pid, session = project
     provider = Provider()
     runner, config = runtime(project, provider)
@@ -323,9 +347,16 @@ async def test_peer_replay_does_not_reconcile_a_live_dispatch_reservation(projec
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('entry', ['replay', 'startup'])
-@pytest.mark.parametrize('checkpoint_fails', [False, True], ids=['recorded', 'catalog_unavailable'])
-async def test_failed_dispatch_cannot_submit_from_a_new_runner(project, monkeypatch, entry, checkpoint_fails):
+async def test_failed_dispatch_cannot_submit_from_a_new_runner(tmp_path_factory):
+    for checkpoint_fails in [False, True]:
+        for entry in ['replay', 'startup']:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                tmp_path = tmp_path_factory.mktemp('case')
+                project = make_project_case(tmp_path)
+                await check_failed_dispatch_cannot_submit_from_a_new_runner(project, monkeypatch, entry, checkpoint_fails)
+
+
+async def check_failed_dispatch_cannot_submit_from_a_new_runner(project, monkeypatch, entry, checkpoint_fails):
     store, pid, session = project
     provider = Provider()
     provider.finish.set()
@@ -453,8 +484,15 @@ async def test_abandoned_dispatch_checkpoint_failure_does_not_block_api_startup(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('show', [False, True])
-async def test_candidate_batch_preserves_explicit_placement_policy(project, monkeypatch, show):
+async def test_candidate_batch_preserves_explicit_placement_policy(tmp_path_factory):
+    for show in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_candidate_batch_preserves_explicit_placement_policy(project, monkeypatch, show)
+
+
+async def check_candidate_batch_preserves_explicit_placement_policy(project, monkeypatch, show):
     store, pid, session = project
     runner, config = runtime(project, Provider())
     target, spec = configure(project, config)
@@ -477,8 +515,15 @@ async def test_candidate_batch_preserves_explicit_placement_policy(project, monk
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('peer_cancel', [False, True], ids=['local-running', 'peer-submit'])
-async def test_cancel_wins_over_an_in_flight_running_checkpoint(project, monkeypatch, peer_cancel):
+async def test_cancel_wins_over_an_in_flight_running_checkpoint(tmp_path_factory):
+    for peer_cancel in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_cancel_wins_over_an_in_flight_running_checkpoint(project, monkeypatch, peer_cancel)
+
+
+async def check_cancel_wins_over_an_in_flight_running_checkpoint(project, monkeypatch, peer_cancel):
     store, pid, session = project
     provider = Provider()
     runner, config = runtime(project, provider)
@@ -537,21 +582,26 @@ async def test_cancel_wins_over_an_in_flight_running_checkpoint(project, monkeyp
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('preset_key, with_reference, face_emphasis, user_prompt, steps', [
-    pytest.param('four-view', False, False, '蓝色外套和短发', (FOUR_VIEW_TEXT,), id='four-view-text'),
-    pytest.param('four-view', False, True, '', (FOUR_VIEW_FACE_TEXT,), id='four-view-text-face-emphasis'),
-    pytest.param('four-view', True, False, '', PRESETS['four-view'].prompts, id='four-view-reference'),
-    pytest.param('four-view', 'duplicate', False, '', PRESETS['four-view'].prompts, id='four-view-duplicate-image'),
-    pytest.param('four-view', True, True, '', (FOUR_VIEW_FACE_EMPHASIS,), id='four-view-reference-face-emphasis'),
-    *(
-        pytest.param(key, with_image, False, '' if with_image else '暖色调，主体偏左。',
-                     preset.prompts if with_image else preset.text_prompts,
-                     id=f'{key}-{"reference" if with_image else "text"}')
-        for key, preset in PRESETS.items() if key != 'four-view'
-        for with_image in (False, True)
-    ),
-])
-async def test_image_preset_freezes_the_instructions_for_the_available_inputs(
+async def test_image_preset_freezes_the_instructions_for_the_available_inputs(tmp_path_factory):
+    for preset_key, with_reference, face_emphasis, user_prompt, steps in [
+        ('four-view', False, False, '蓝色外套和短发', (FOUR_VIEW_TEXT,)),  # 'four-view-text'
+        ('four-view', False, True, '', (FOUR_VIEW_FACE_TEXT,)),  # 'four-view-text-face-emphasis'
+        ('four-view', True, False, '', PRESETS['four-view'].prompts),  # 'four-view-reference'
+        ('four-view', 'duplicate', False, '', PRESETS['four-view'].prompts),  # 'four-view-duplicate-image'
+        ('four-view', True, True, '', (FOUR_VIEW_FACE_EMPHASIS,)),  # 'four-view-reference-face-emphasis'
+        *(
+            (key, with_image, False, '' if with_image else '暖色调，主体偏左。',
+             preset.prompts if with_image else preset.text_prompts)
+            for key, preset in PRESETS.items() if key != 'four-view'
+            for with_image in (False, True)
+        ),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_image_preset_freezes_the_instructions_for_the_available_inputs(project, preset_key, with_reference, face_emphasis, user_prompt, steps)
+
+
+async def check_image_preset_freezes_the_instructions_for_the_available_inputs(
     project, preset_key, with_reference, face_emphasis, user_prompt, steps,
 ):
     store, pid, session = project
@@ -639,28 +689,30 @@ async def test_image_preset_freezes_the_instructions_for_the_available_inputs(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('title', ['Output.md', 'Output.md.md'])
-async def test_result_registration_uses_one_extension_when_the_node_title_has_one(project, title):
-    store, pid, session = project
-    provider = Provider()
-    runner, config = runtime(project, provider)
-    try:
-        target, spec = configure(project, config)
-        assert send(store, pid, 'generationSpec.update', session=session,
-            versions=[ver('generation_spec', spec)], spec=spec.model_copy(update={'prompt': title})).status == 'applied'
-        spec = store.snapshot(pid).generationSpecs[-1]
-        provider.finish.set()
-        command = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
-            expectedVersions=[ver('canvas_item', target), ver('generation_spec', spec)],
-            payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=target.id)))
-        assert (await runner.execute(command, session=session)).status == 'accepted'
-        await asyncio.gather(*(job.future for job in list(runner.jobs.values())))
-        snapshot = store.snapshot(pid)
-        assert snapshot.jobs[0].status == 'succeeded'
-        assert len(snapshot.assets) == 1
-        assert snapshot.assets[0].name == 'Output.md'
-    finally:
-        await runner.close()
+async def test_result_registration_uses_one_extension_when_the_node_title_has_one(tmp_path_factory):
+    for title in ['Output.md', 'Output.md.md']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        store, pid, session = project
+        provider = Provider()
+        runner, config = runtime(project, provider)
+        try:
+            target, spec = configure(project, config)
+            assert send(store, pid, 'generationSpec.update', session=session,
+                versions=[ver('generation_spec', spec)], spec=spec.model_copy(update={'prompt': title})).status == 'applied'
+            spec = store.snapshot(pid).generationSpecs[-1]
+            provider.finish.set()
+            command = parse_command(dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+                expectedVersions=[ver('canvas_item', target), ver('generation_spec', spec)],
+                payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=target.id)))
+            assert (await runner.execute(command, session=session)).status == 'accepted'
+            await asyncio.gather(*(job.future for job in list(runner.jobs.values())))
+            snapshot = store.snapshot(pid)
+            assert snapshot.jobs[0].status == 'succeeded'
+            assert len(snapshot.assets) == 1
+            assert snapshot.assets[0].name == 'Output.md'
+        finally:
+            await runner.close()
 
 
 @pytest.mark.anyio
@@ -726,9 +778,15 @@ async def test_hidden_source_generation_frozen_history_restart_and_idempotent_co
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('binding', ['follow_current', 'pinned'])
-@pytest.mark.parametrize('hidden_by', ['source', 'group'])
-async def test_hidden_reference_keeps_structured_prompt_and_real_frozen_input(project, binding, hidden_by):
+async def test_hidden_reference_keeps_structured_prompt_and_real_frozen_input(tmp_path_factory):
+    for hidden_by in ['source', 'group']:
+        for binding in ['follow_current', 'pinned']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_hidden_reference_keeps_structured_prompt_and_real_frozen_input(project, binding, hidden_by)
+
+
+async def check_hidden_reference_keeps_structured_prompt_and_real_frozen_input(project, binding, hidden_by):
     from opendirector.application.creation.creation_canvas import asset_ref, current_generation_inputs
     store, pid, session = project
     provider = Provider()

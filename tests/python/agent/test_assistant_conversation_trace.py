@@ -1,3 +1,4 @@
+from test_assistant_conversations import make_assistant_case
 import asyncio
 from opendirector.agent import conversations as disk_store
 from concurrent.futures import ThreadPoolExecutor
@@ -16,7 +17,26 @@ from test_assistant_conversations import assistant, conversation_file, frames, s
 pytestmark = pytest.mark.cpu
 
 
-def test_trace_lists_executed_turns_in_order_with_their_own_runtime(assistant, tmp_path):
+def test_trace_lists_executed_turns_in_order_with_their_own_runtime(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            check_trace_lists_executed_turns_in_order_with_their_own_runtime(assistant, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            check_trace_ignores_messages_that_never_executed_and_does_not_pair_by_position(assistant, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            check_trace_resolves_archived_and_aliased_conversations_without_activating(assistant, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            check_turn_resolves_to_its_own_conversation_including_archived(assistant)
+
+
+def check_trace_lists_executed_turns_in_order_with_their_own_runtime(assistant, tmp_path):
     client, path, _ = assistant
     conversation = client.get(path).json()['conversationId']
     for text in ('第一轮', '第二轮', '第三轮'):
@@ -74,7 +94,7 @@ def test_default_trace_engine_survives_switch_between_desktop_and_source(assista
         ('default', None), ('default', 'pi')]
 
 
-def test_trace_ignores_messages_that_never_executed_and_does_not_pair_by_position(assistant, tmp_path):
+def check_trace_ignores_messages_that_never_executed_and_does_not_pair_by_position(assistant, tmp_path):
     client, path, _ = assistant
     conversation = client.get(path).json()['conversationId']
     send(client, path, conversation, '已执行')
@@ -126,7 +146,7 @@ def test_peer_trace_cursor_follows_only_the_live_turn_until_execution_lock_relea
     assert client.get(path).json()['messages'][-1]['status'] == 'interrupted'
 
 
-def test_trace_resolves_archived_and_aliased_conversations_without_activating(assistant, tmp_path):
+def check_trace_resolves_archived_and_aliased_conversations_without_activating(assistant, tmp_path):
     client, path, _ = assistant
     first = client.get(path).json()['conversationId']
     send(client, path, first, '旧对话')
@@ -157,7 +177,7 @@ def test_trace_of_unknown_conversation_is_404_and_empty_conversation_has_no_turn
     assert client.get(f'{path}/conversations/{conversation}/trace').json()['turns'] == []
 
 
-def test_turn_resolves_to_its_own_conversation_including_archived(assistant):
+def check_turn_resolves_to_its_own_conversation_including_archived(assistant):
     client, path, _ = assistant
     first = client.get(path).json()['conversationId']
     send(client, path, first, '旧对话')
@@ -172,8 +192,15 @@ def test_turn_resolves_to_its_own_conversation_including_archived(assistant):
     assert client.get(path + '/conversations').json()['activeId'] == second
 
 
-@pytest.mark.parametrize('source', ['deepseek', 'pi', 'antigravity'])
-def test_trace_cursor_reads_appended_bytes_and_preserves_original_export(assistant, tmp_path, source):
+def test_trace_cursor_reads_appended_bytes_and_preserves_original_export(tmp_path_factory):
+    for source in ['deepseek', 'pi', 'antigravity']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            with make_assistant_case(tmp_path, monkeypatch) as assistant:
+                check_trace_cursor_reads_appended_bytes_and_preserves_original_export(assistant, tmp_path, source)
+
+
+def check_trace_cursor_reads_appended_bytes_and_preserves_original_export(assistant, tmp_path, source):
     client, path, _ = assistant
     conversation = client.get(path).json()['conversationId']
     send(client, path, conversation, '轨迹')
@@ -232,12 +259,16 @@ class Clock:
         return self.now
 
 
-@pytest.fixture
-def clock(monkeypatch):
+def make_clock_case(monkeypatch):
     fake = Clock()
     monkeypatch.setattr(agent, '_monotonic', fake.monotonic)
     monkeypatch.setattr(agent, '_utc_now', lambda: '2026-01-02T03:04:05.678Z')
     return fake
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    return make_clock_case(monkeypatch)
 
 
 def trace_turns(client, path):
@@ -245,7 +276,25 @@ def trace_turns(client, path):
     return client.get(f'{path}/conversations/{conversation}/trace').json()['turns']
 
 
-def test_complete_turn_persists_timing_and_trace_reports_it(assistant, clock, tmp_path):
+def test_complete_turn_persists_timing_and_trace_reports_it(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            clock = make_clock_case(monkeypatch)
+            check_complete_turn_persists_timing_and_trace_reports_it(assistant, clock, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            clock = make_clock_case(monkeypatch)
+            check_stop_route_and_runtime_failure_keep_timing(assistant, clock, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            clock = make_clock_case(monkeypatch)
+            check_rejected_turns_record_no_timing(assistant, clock)
+
+
+def check_complete_turn_persists_timing_and_trace_reports_it(assistant, clock, tmp_path):
     client, path, _ = assistant
     conversation = client.get(path).json()['conversationId']
     events = frames(send(client, path, conversation, '计时'))
@@ -259,7 +308,7 @@ def test_complete_turn_persists_timing_and_trace_reports_it(assistant, clock, tm
         saved['startedAt'], saved['finishedAt'], 250)
 
 
-def test_stop_route_and_runtime_failure_keep_timing(assistant, clock, monkeypatch):
+def check_stop_route_and_runtime_failure_keep_timing(assistant, clock, monkeypatch):
     client, path, _ = assistant
     started = threading.Event()
     async def hang(self, run):
@@ -286,7 +335,7 @@ def test_stop_route_and_runtime_failure_keep_timing(assistant, clock, monkeypatc
     assert events[-1]['error'] is not None
 
 
-def test_rejected_turns_record_no_timing(assistant, clock):
+def check_rejected_turns_record_no_timing(assistant, clock):
     client, path, _ = assistant
     conversation = client.get(path).json()['conversationId']
     turn = str(uuid4())
@@ -300,7 +349,24 @@ def test_rejected_turns_record_no_timing(assistant, clock):
     assert len(trace_turns(client, path)) == 1
 
 
-def test_sse_disconnect_keeps_timing(assistant, clock, monkeypatch):
+def test_sse_disconnect_keeps_timing(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            clock = make_clock_case(monkeypatch)
+            check_sse_disconnect_keeps_timing(assistant, clock, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            clock = make_clock_case(monkeypatch)
+            check_archived_conversation_trace_keeps_timing(assistant, clock)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            check_legacy_messages_report_null_not_zero_and_trace_is_read_only(assistant, tmp_path)
+
+
+def check_sse_disconnect_keeps_timing(assistant, clock, monkeypatch):
     client, path, _ = assistant
     release = asyncio.Event()
     started = threading.Event()
@@ -317,7 +383,7 @@ def test_sse_disconnect_keeps_timing(assistant, clock, monkeypatch):
     assert client.get(path).json()['messages'][-1]['durationMs'] == 250
 
 
-def test_archived_conversation_trace_keeps_timing(assistant, clock):
+def check_archived_conversation_trace_keeps_timing(assistant, clock):
     client, path, _ = assistant
     first = client.get(path).json()['conversationId']
     send(client, path, first, '旧')
@@ -326,7 +392,7 @@ def test_archived_conversation_trace_keeps_timing(assistant, clock):
     assert turn['durationMs'] == 250 and turn['finishedAt'] and turn['startedAt']
 
 
-def test_legacy_messages_report_null_not_zero_and_trace_is_read_only(assistant, tmp_path):
+def check_legacy_messages_report_null_not_zero_and_trace_is_read_only(assistant, tmp_path):
     client, path, _ = assistant
     conversation = client.get(path).json()['conversationId']
     send(client, path, conversation, '旧数据')
@@ -359,7 +425,25 @@ def finish_message(turn, **extra):
     return {'id': str(uuid5(UUID(turn), 'assistant')), 'role': 'assistant', 'text': '好', 'status': 'complete', **extra}
 
 
-def test_finish_without_started_at_keeps_the_stored_start(assistant, clock, tmp_path):
+def test_finish_without_started_at_keeps_the_stored_start(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            clock = make_clock_case(monkeypatch)
+            check_finish_without_started_at_keeps_the_stored_start(assistant, clock, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            clock = make_clock_case(monkeypatch)
+            check_streaming_and_finish_after_restart_keep_start_without_inventing_duration(assistant, clock, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            clock = make_clock_case(monkeypatch)
+            check_finish_payload_cannot_override_the_stored_start(assistant, clock, tmp_path)
+
+
+def check_finish_without_started_at_keeps_the_stored_start(assistant, clock, tmp_path):
     client, path, _ = assistant
     project = UUID(path.split('/projects/')[1].split('/')[0])
     conversations = agent.Conversations(CreationProjects(LocalProjects(tmp_path)))
@@ -375,7 +459,7 @@ def test_finish_without_started_at_keeps_the_stored_start(assistant, clock, tmp_
     assert (kept['durationMs'], kept['finishedAt']) == (7, 'x')
 
 
-def test_streaming_and_finish_after_restart_keep_start_without_inventing_duration(assistant, clock, tmp_path):
+def check_streaming_and_finish_after_restart_keep_start_without_inventing_duration(assistant, clock, tmp_path):
     client, path, _ = assistant
     project = UUID(path.split('/projects/')[1].split('/')[0])
     turn = str(uuid4())
@@ -391,7 +475,7 @@ def test_streaming_and_finish_after_restart_keep_start_without_inventing_duratio
     assert client.get(f'{path}/conversations/{conversation}/trace').json()['turns'][0]['durationMs'] is None
 
 
-def test_finish_payload_cannot_override_the_stored_start(assistant, clock, tmp_path):
+def check_finish_payload_cannot_override_the_stored_start(assistant, clock, tmp_path):
     client, path, _ = assistant
     project = UUID(path.split('/projects/')[1].split('/')[0])
     conversations = agent.Conversations(CreationProjects(LocalProjects(tmp_path)))
@@ -425,11 +509,15 @@ class ManualClock:
         self.now += milliseconds / 1000
 
 
-@pytest.fixture
-def manual(monkeypatch):
+def make_manual_case(monkeypatch):
     fake = ManualClock()
     monkeypatch.setattr(agent, '_monotonic', fake.monotonic)
     return fake
+
+
+@pytest.fixture
+def manual(monkeypatch):
+    return make_manual_case(monkeypatch)
 
 
 def slow_writes(monkeypatch, manual, delays):
@@ -457,14 +545,31 @@ def run_turn(conversations, project, manual, run_ms=250, status='complete'):
     return conversations.update(project, finish={**finish_message(turn), 'status': status})['messages'][-1]
 
 
-@pytest.mark.parametrize('delay', [0, 200, 2000])
-def test_duration_excludes_the_initial_write_delay(assistant, manual, tmp_path, monkeypatch, delay):
-    project, conversations = new_conversations(assistant, tmp_path)
-    slow_writes(monkeypatch, manual, [delay])
-    assert run_turn(conversations, project, manual)['durationMs'] == 250
+def test_duration_excludes_the_initial_write_delay(tmp_path_factory):
+    for delay in [0, 200, 2000]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            with make_assistant_case(tmp_path, monkeypatch) as assistant:
+                manual = make_manual_case(monkeypatch)
+                project, conversations = new_conversations(assistant, tmp_path)
+                slow_writes(monkeypatch, manual, [delay])
+                assert run_turn(conversations, project, manual)['durationMs'] == 250
 
 
-def test_duration_is_identical_across_write_delays(assistant, manual, tmp_path, monkeypatch):
+def test_duration_is_identical_across_write_delays(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            manual = make_manual_case(monkeypatch)
+            check_duration_is_identical_across_write_delays(assistant, manual, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            manual = make_manual_case(monkeypatch)
+            check_finish_write_delay_is_excluded_too(assistant, manual, tmp_path, monkeypatch)
+
+
+def check_duration_is_identical_across_write_delays(assistant, manual, tmp_path, monkeypatch):
     project, conversations = new_conversations(assistant, tmp_path)
     seen = []
     for delay in (0, 200, 2000):
@@ -473,21 +578,48 @@ def test_duration_is_identical_across_write_delays(assistant, manual, tmp_path, 
     assert seen == [250, 250, 250]
 
 
-def test_finish_write_delay_is_excluded_too(assistant, manual, tmp_path, monkeypatch):
+def check_finish_write_delay_is_excluded_too(assistant, manual, tmp_path, monkeypatch):
     project, conversations = new_conversations(assistant, tmp_path)
     slow_writes(monkeypatch, manual, [2000, 3000])
     assert run_turn(conversations, project, manual)['durationMs'] == 250
 
 
-@pytest.mark.parametrize('status', ['complete', 'stopped', 'interrupted'])
-def test_every_terminal_status_excludes_the_initial_write(assistant, manual, tmp_path, monkeypatch, status):
-    project, conversations = new_conversations(assistant, tmp_path)
-    slow_writes(monkeypatch, manual, [2000])
-    done = run_turn(conversations, project, manual, status=status)
-    assert done['status'] == status and done['durationMs'] == 250
+def test_every_terminal_status_excludes_the_initial_write(tmp_path_factory):
+    for status in ['complete', 'stopped', 'interrupted']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            with make_assistant_case(tmp_path, monkeypatch) as assistant:
+                manual = make_manual_case(monkeypatch)
+                project, conversations = new_conversations(assistant, tmp_path)
+                slow_writes(monkeypatch, manual, [2000])
+                done = run_turn(conversations, project, manual, status=status)
+                assert done['status'] == status and done['durationMs'] == 250
 
 
-def test_startedat_is_acceptance_time_and_duration_uses_the_monotonic_clock(assistant, manual, tmp_path, monkeypatch):
+def test_startedat_is_acceptance_time_and_duration_uses_the_monotonic_clock(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            manual = make_manual_case(monkeypatch)
+            check_startedat_is_acceptance_time_and_duration_uses_the_monotonic_clock(assistant, manual, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            manual = make_manual_case(monkeypatch)
+            check_restart_after_slow_begin_invents_no_duration(assistant, manual, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            manual = make_manual_case(monkeypatch)
+            check_concurrent_turns_keep_independent_durations(assistant, manual, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            manual = make_manual_case(monkeypatch)
+            check_dispatch_starts_the_clock_after_its_write_and_a_failed_write_leaves_no_entry(assistant, manual, tmp_path, monkeypatch)
+
+
+def check_startedat_is_acceptance_time_and_duration_uses_the_monotonic_clock(assistant, manual, tmp_path, monkeypatch):
     project, conversations = new_conversations(assistant, tmp_path)
     stamps = iter(['2026-01-01T00:00:00.000Z', '2030-05-05T00:00:00.000Z'])
     monkeypatch.setattr(agent, '_utc_now', lambda: next(stamps))
@@ -501,7 +633,30 @@ def test_startedat_is_acceptance_time_and_duration_uses_the_monotonic_clock(assi
     assert done['durationMs'] == 250
 
 
-def test_failed_begin_write_is_not_an_accepted_turn(assistant, manual, tmp_path, monkeypatch):
+def test_failed_begin_write_is_not_an_accepted_turn(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            manual = make_manual_case(monkeypatch)
+            check_failed_begin_write_is_not_an_accepted_turn(assistant, manual, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            manual = make_manual_case(monkeypatch)
+            check_start_is_not_recorded_until_the_begin_write_returns(assistant, manual, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            manual = make_manual_case(monkeypatch)
+            check_duplicate_begin_does_not_reset_the_running_start(assistant, manual, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_assistant_case(tmp_path, monkeypatch) as assistant:
+            manual = make_manual_case(monkeypatch)
+            check_failed_finish_write_keeps_the_start_for_a_retry(assistant, manual, tmp_path, monkeypatch)
+
+
+def check_failed_begin_write_is_not_an_accepted_turn(assistant, manual, tmp_path, monkeypatch):
     project, conversations = new_conversations(assistant, tmp_path)
     real = disk_store.staged_json
     def fail(*args, **kwargs):
@@ -522,7 +677,7 @@ def test_failed_begin_write_is_not_an_accepted_turn(assistant, manual, tmp_path,
     assert conversations.update(project, finish=finish_message(turn))['messages'][-1]['durationMs'] == 250
 
 
-def test_start_is_not_recorded_until_the_begin_write_returns(assistant, manual, tmp_path, monkeypatch):
+def check_start_is_not_recorded_until_the_begin_write_returns(assistant, manual, tmp_path, monkeypatch):
     project, conversations = new_conversations(assistant, tmp_path)
     during = []
     real = disk_store.staged_json
@@ -534,7 +689,7 @@ def test_start_is_not_recorded_until_the_begin_write_returns(assistant, manual, 
     assert during and not any(during) and len(conversations._started) == 1
 
 
-def test_duplicate_begin_does_not_reset_the_running_start(assistant, manual, tmp_path, monkeypatch):
+def check_duplicate_begin_does_not_reset_the_running_start(assistant, manual, tmp_path, monkeypatch):
     project, conversations = new_conversations(assistant, tmp_path)
     slow_writes(monkeypatch, manual, [2000])
     turn = str(uuid4())
@@ -546,7 +701,7 @@ def test_duplicate_begin_does_not_reset_the_running_start(assistant, manual, tmp
     assert conversations.update(project, finish=finish_message(turn))['messages'][-1]['durationMs'] == 250
 
 
-def test_failed_finish_write_keeps_the_start_for_a_retry(assistant, manual, tmp_path, monkeypatch):
+def check_failed_finish_write_keeps_the_start_for_a_retry(assistant, manual, tmp_path, monkeypatch):
     project, conversations = new_conversations(assistant, tmp_path)
     turn = str(uuid4())
     conversations.update(project, begin=begin_message(turn))
@@ -559,7 +714,7 @@ def test_failed_finish_write_keeps_the_start_for_a_retry(assistant, manual, tmp_
     assert conversations.update(project, finish=finish_message(turn))['messages'][-1]['durationMs'] == 250
 
 
-def test_restart_after_slow_begin_invents_no_duration(assistant, manual, tmp_path, monkeypatch):
+def check_restart_after_slow_begin_invents_no_duration(assistant, manual, tmp_path, monkeypatch):
     project, conversations = new_conversations(assistant, tmp_path)
     slow_writes(monkeypatch, manual, [2000])
     turn = str(uuid4())
@@ -570,7 +725,7 @@ def test_restart_after_slow_begin_invents_no_duration(assistant, manual, tmp_pat
     assert 'durationMs' not in done and restarted._started == {}
 
 
-def test_concurrent_turns_keep_independent_durations(assistant, manual, tmp_path, monkeypatch):
+def check_concurrent_turns_keep_independent_durations(assistant, manual, tmp_path, monkeypatch):
     project, conversations = new_conversations(assistant, tmp_path)
     slow_writes(monkeypatch, manual, [2000, 0, 0, 0])
     first, second = str(uuid4()), str(uuid4())
@@ -620,7 +775,7 @@ def test_tool_ledger_and_turn_duration_are_independent(assistant, clock, monkeyp
     assert 'durationMs' not in json.dumps(ledger)
 
 
-def test_dispatch_starts_the_clock_after_its_write_and_a_failed_write_leaves_no_entry(assistant, manual, tmp_path, monkeypatch):
+def check_dispatch_starts_the_clock_after_its_write_and_a_failed_write_leaves_no_entry(assistant, manual, tmp_path, monkeypatch):
     project, conversations = new_conversations(assistant, tmp_path)
     turn = str(uuid4())
     queued = conversations.queue(project, assistant[0].headers['X-OpenDirector-Session'], begin_message(turn))

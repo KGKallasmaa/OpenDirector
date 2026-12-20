@@ -44,7 +44,14 @@ def test_one_identity_keeps_its_colour_when_its_position_among_instances_changes
     assert is_gray(first.getpixel((16, 8)))
 
 
-def test_every_depth_frame_is_rendered_and_untracked_frames_keep_the_scene(tmp_path):
+def test_every_depth_frame_is_rendered_and_untracked_frames_keep_the_scene(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_every_depth_frame_is_rendered_and_untracked_frames_keep_the_scene(tmp_path)
+    check_relief_is_neutral_with_nearer_surfaces_lighter_and_depth_steps_outlined()
+    check_a_mask_of_another_size_is_fitted_to_the_depth_frame()
+
+
+def check_every_depth_frame_is_rendered_and_untracked_frames_keep_the_scene(tmp_path):
     tracks = Tracks(WIDTH, HEIGHT, 24.0, ((LEFT,), ()))
     write_structure_reference(depth_frames(tmp_path / 'depth', 3), tracks, tmp_path / 'out')
     frames = [Image.open(path).convert('RGB') for path in sorted((tmp_path / 'out').glob('*.png'))]
@@ -55,7 +62,7 @@ def test_every_depth_frame_is_rendered_and_untracked_frames_keep_the_scene(tmp_p
         write_structure_reference([], tracks, tmp_path / 'empty')
 
 
-def test_relief_is_neutral_with_nearer_surfaces_lighter_and_depth_steps_outlined():
+def check_relief_is_neutral_with_nearer_surfaces_lighter_and_depth_steps_outlined():
     step = Image.new('L', (64, 32), 40)
     step.paste(200, (32, 0, 64, 32))
     frame = structure_frame(step, [])
@@ -65,7 +72,7 @@ def test_relief_is_neutral_with_nearer_surfaces_lighter_and_depth_steps_outlined
     assert all(value <= limit for value, limit in zip(near, SCENE))
 
 
-def test_a_mask_of_another_size_is_fitted_to_the_depth_frame():
+def check_a_mask_of_another_size_is_fitted_to_the_depth_frame():
     mask = Image.new('L', (16, 8), 0)
     mask.paste(255, (0, 0, 8, 8))
     frame = structure_frame(Image.new('L', (64, 32), 96), [(SUBJECTS[1], mask)])

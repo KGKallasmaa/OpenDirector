@@ -40,199 +40,205 @@ import {
     };
   }
 
-  test("the history projection retains the execution revision used by confirmed recovery", () => {
-    const { snapshot, active } = fixture();
-    const job = { ...active, status: "failed" as const, revision: 17 };
-    const projected = creationJobs({ ...snapshot, jobs: [job] })[0]!;
-    assert.equal(projected.revision, 17);
-    assert.equal(projected.status, "failed");
-  });
-
-  test("a slow old preview cannot delay preparation or cancellation metadata", async () => {
-    const { snapshot, active } = fixture();
-    const asset = snapshot.assets.find(
-      (a) => a.id === snapshot.results[0]!.asset.assetId,
-    )!;
-    let release!: (src: string) => void;
-    creationClient(snapshot.project.id).mediaUrl = () =>
-      new Promise((resolve) => {
-        release = resolve;
-      });
-    const pending = creationJobPreview(snapshot.project.id, asset);
-    let rows = creationJobs(snapshot);
-    assert.equal(
-      rows.find((j) => j.id === active.id)!.activityPhase,
-      "preparing",
-    );
-    rows = creationJobs(
-      { ...snapshot, jobs: [snapshot.jobs[0]!, { ...active, phase: "submit" }] },
-      rows,
-    );
-    assert.equal(
-      rows.find((j) => j.id === active.id)!.activityPhase,
-      "submitting",
-    );
-    rows = creationJobs(
-      {
-        ...snapshot,
-        jobs: [snapshot.jobs[0]!, { ...active, status: "cancelled" }],
-      },
-      rows,
-    );
-    assert.equal(rows.find((j) => j.id === active.id)!.status, "cancelled");
-    assert.equal(rows.find((j) => j.id === active.id)!.activityPhase, undefined);
-    release("blob:history");
-    const preview = await pending;
-    const historical = rows.find((j) => j.id !== active.id)!;
-    const changed = {
-      ...historical,
-      message: "结果已保留为候选",
-      serviceTask: { cancelRequested: true },
-    };
-    const hydrated = applyCreationPreview(changed, preview);
-    assert.equal(hydrated.message, changed.message);
-    assert.equal(hydrated.serviceTask?.cancelRequested, true);
-    assert.equal(hydrated.outputs?.[0]?.kind, "image");
-    assert.equal(
-      hydrated.outputs?.[0] && "src" in hydrated.outputs[0]
-        ? hydrated.outputs[0].src
-        : undefined,
-      "blob:history",
-    );
-    assert.equal(
-      applyCreationPreview(
-        { ...changed, preview: { assetId: "replacement", state: "pending" } },
-        preview,
-      ).outputs,
-      undefined,
-    );
-  });
-
-  test("a missing preview preserves the successful execution and available previews survive newer snapshots", async () => {
-    const { snapshot } = fixture();
-    const asset = snapshot.assets.find(
-      (a) => a.id === snapshot.results[0]!.asset.assetId,
-    )!;
-    creationClient(snapshot.project.id).mediaUrl = async () => {
-      throw Error("missing media");
-    };
-    const rows = creationJobs(snapshot);
-    const history = rows.find((row) => row.status === "succeeded")!;
-    const hydrated = applyCreationPreview(
-      history,
-      await creationJobPreview(snapshot.project.id, asset),
-    );
-    assert.equal(hydrated.status, "succeeded");
-    assert.equal(hydrated.preview?.state, "unavailable");
-    assert.match(hydrated.message!, /文件缺失/);
-    assert.equal(
-      creationJobs({ ...snapshot, eventCursor: snapshot.eventCursor + 1 }, [
-        hydrated,
-      ]).find((j) => j.id === hydrated.id)?.preview?.state,
-      "pending",
-    );
-    const ready = {
-      ...hydrated,
-      preview: { assetId: asset.id, state: "ready" as const },
-      outputs: [
+  test("Creation Jobs — fixture / creationJobs", async () => {
+    // the history projection retains the execution revision used by confirmed recovery
+    {
+      const { snapshot, active } = fixture();
+      const job = { ...active, status: "failed" as const, revision: 17 };
+      const projected = creationJobs({ ...snapshot, jobs: [job] })[0]!;
+      assert.equal(projected.revision, 17);
+      assert.equal(projected.status, "failed");
+    }
+    // a slow old preview cannot delay preparation or cancellation metadata
+    {
+      const { snapshot, active } = fixture();
+      const asset = snapshot.assets.find(
+        (a) => a.id === snapshot.results[0]!.asset.assetId,
+      )!;
+      let release!: (src: string) => void;
+      creationClient(snapshot.project.id).mediaUrl = () =>
+        new Promise((resolve) => {
+          release = resolve;
+        });
+      const pending = creationJobPreview(snapshot.project.id, asset);
+      let rows = creationJobs(snapshot);
+      assert.equal(
+        rows.find((j) => j.id === active.id)!.activityPhase,
+        "preparing",
+      );
+      rows = creationJobs(
+        { ...snapshot, jobs: [snapshot.jobs[0]!, { ...active, phase: "submit" }] },
+        rows,
+      );
+      assert.equal(
+        rows.find((j) => j.id === active.id)!.activityPhase,
+        "submitting",
+      );
+      rows = creationJobs(
         {
-          kind: "image" as const,
-          src: "blob:cached",
-          title: "result",
-          mimeType: "image/png",
+          ...snapshot,
+          jobs: [snapshot.jobs[0]!, { ...active, status: "cancelled" }],
         },
-      ],
-    };
-    const refreshed = creationJobs(snapshot, [ready]).find(
-      (j) => j.id === ready.id,
-    )!;
-    assert.equal(refreshed.outputs, ready.outputs);
+        rows,
+      );
+      assert.equal(rows.find((j) => j.id === active.id)!.status, "cancelled");
+      assert.equal(rows.find((j) => j.id === active.id)!.activityPhase, undefined);
+      release("blob:history");
+      const preview = await pending;
+      const historical = rows.find((j) => j.id !== active.id)!;
+      const changed = {
+        ...historical,
+        message: "结果已保留为候选",
+        serviceTask: { cancelRequested: true },
+      };
+      const hydrated = applyCreationPreview(changed, preview);
+      assert.equal(hydrated.message, changed.message);
+      assert.equal(hydrated.serviceTask?.cancelRequested, true);
+      assert.equal(hydrated.outputs?.[0]?.kind, "image");
+      assert.equal(
+        hydrated.outputs?.[0] && "src" in hydrated.outputs[0]
+          ? hydrated.outputs[0].src
+          : undefined,
+        "blob:history",
+      );
+      assert.equal(
+        applyCreationPreview(
+          { ...changed, preview: { assetId: "replacement", state: "pending" } },
+          preview,
+        ).outputs,
+        undefined,
+      );
+    }
+    // a missing preview preserves the successful execution and available previews survive newer snapshots
+    {
+      const { snapshot } = fixture();
+      const asset = snapshot.assets.find(
+        (a) => a.id === snapshot.results[0]!.asset.assetId,
+      )!;
+      creationClient(snapshot.project.id).mediaUrl = async () => {
+        throw Error("missing media");
+      };
+      const rows = creationJobs(snapshot);
+      const history = rows.find((row) => row.status === "succeeded")!;
+      const hydrated = applyCreationPreview(
+        history,
+        await creationJobPreview(snapshot.project.id, asset),
+      );
+      assert.equal(hydrated.status, "succeeded");
+      assert.equal(hydrated.preview?.state, "unavailable");
+      assert.match(hydrated.message!, /文件缺失/);
+      assert.equal(
+        creationJobs({ ...snapshot, eventCursor: snapshot.eventCursor + 1 }, [
+          hydrated,
+        ]).find((j) => j.id === hydrated.id)?.preview?.state,
+        "pending",
+      );
+      const ready = {
+        ...hydrated,
+        preview: { assetId: asset.id, state: "ready" as const },
+        outputs: [
+          {
+            kind: "image" as const,
+            src: "blob:cached",
+            title: "result",
+            mimeType: "image/png",
+          },
+        ],
+      };
+      const refreshed = creationJobs(snapshot, [ready]).find(
+        (j) => j.id === ready.id,
+      )!;
+      assert.equal(refreshed.outputs, ready.outputs);
+    }
+    // a failed job carries its service reason so the toast can show it
+    {
+      const { snapshot, active } = fixture();
+      const failure = {
+        code: "provider_error",
+        message: "远端模型返回 500，请稍后重试。",
+        category: "provider" as const,
+        suggestion: "稍后重试或更换模型。",
+        stage: "submit" as const,
+      };
+      const failed = {
+        ...active,
+        status: "failed" as const,
+        errorDetails: failure,
+      };
+      const row = creationJobs({ ...snapshot, jobs: [failed] }).find(
+        (j) => j.id === active.id,
+      )!;
+      assert.equal(row.status, "failed");
+      assert.equal(row.failure, failure.message);
+      // A succeeded job has no failure text, so nothing announces a phantom error.
+      const done = creationJobs({
+        ...snapshot,
+        jobs: [{ ...active, status: "succeeded" as const }],
+      }).find((j) => j.id === active.id)!;
+      assert.equal(done.failure, undefined);
+    }
   });
 
-  test("a failed job carries its service reason so the toast can show it", () => {
-    const { snapshot, active } = fixture();
-    const failure = {
-      code: "provider_error",
-      message: "远端模型返回 500，请稍后重试。",
-      category: "provider" as const,
-      suggestion: "稍后重试或更换模型。",
-      stage: "submit" as const,
-    };
-    const failed = {
-      ...active,
-      status: "failed" as const,
-      errorDetails: failure,
-    };
-    const row = creationJobs({ ...snapshot, jobs: [failed] }).find(
-      (j) => j.id === active.id,
-    )!;
-    assert.equal(row.status, "failed");
-    assert.equal(row.failure, failure.message);
-    // A succeeded job has no failure text, so nothing announces a phantom error.
-    const done = creationJobs({
-      ...snapshot,
-      jobs: [{ ...active, status: "succeeded" as const }],
-    }).find((j) => j.id === active.id)!;
-    assert.equal(done.failure, undefined);
-  });
-
-  test("video history shows measured duration separately before the preview loads", () => {
-    const { snapshot } = fixture();
-    const job = snapshot.jobs[0]!;
-    const assetId = snapshot.results[0]!.asset.assetId;
-    const completed = {
-      ...snapshot,
-      jobs: [{
-        ...job,
-        inputSnapshot: {
-          ...job.inputSnapshot,
-          spec: {
-            ...job.inputSnapshot.spec,
-            kind: "video" as const,
-            parameters: {
-              generateAudio: true, videoMode: "first_frame" as const,
-              durationSeconds: 4, aspectRatio: "16:9", resolution: "480P",
+  test("Creation Jobs — video history shows measured duration separately before the preview loads", () => {
+    // video history shows measured duration separately before the preview loads
+    {
+      const { snapshot } = fixture();
+      const job = snapshot.jobs[0]!;
+      const assetId = snapshot.results[0]!.asset.assetId;
+      const completed = {
+        ...snapshot,
+        jobs: [{
+          ...job,
+          inputSnapshot: {
+            ...job.inputSnapshot,
+            spec: {
+              ...job.inputSnapshot.spec,
+              kind: "video" as const,
+              parameters: {
+                generateAudio: true, videoMode: "first_frame" as const,
+                durationSeconds: 4, aspectRatio: "16:9", resolution: "480P",
+              },
             },
           },
-        },
-        execution: {
-          kind: "video" as const, durationSeconds: 4,
-          size: "832x480", resolution: "480P", fps: 24, numFrames: 107,
-          numInferenceSteps: 20, guidanceScale: null, seed: null,
-          watermark: null, generateAudio: null,
-        },
-      }],
-      assets: snapshot.assets.map((asset) => asset.id === assetId ? {
-        ...asset,
-        kind: "video" as const,
-        metadata: { ...asset.metadata, mimeType: "video/mp4", durationSeconds: 107 / 24 },
-      } : asset),
-    };
-    const [row] = creationJobs(completed);
-    assert.equal(row?.preview?.state, "pending");
-    assert.deepEqual(row?.videoDuration, { requestedSeconds: 4, resultSeconds: 107 / 24 });
-    const [withoutResult] = creationJobs({ ...completed, results: [] });
-    assert.deepEqual(withoutResult?.videoDuration, { requestedSeconds: 4, resultSeconds: undefined });
-  });
-
-  test("a succeeded job names the result its origin node now shows", () => {
-    const { snapshot } = fixture();
-    const job = { ...snapshot.jobs[0]!, originItemId: "00000000-0000-0000-0000-000000000033" };
-    const delivered = (value: ProjectSnapshot) =>
-      creationJobs({ ...value, jobs: [job] })[0]!.deliveredAssetId;
-    assert.equal(delivered(snapshot), "00000000-0000-0000-0000-00000000000f");
-    // Another current result, or a running job, has nothing delivered yet.
-    assert.equal(
-      delivered({
-        ...snapshot,
-        generationSpecs: snapshot.generationSpecs.map((spec) => ({ ...spec, currentResultId: null })),
-      }),
-      undefined,
-    );
-    assert.equal(
-      creationJobs({ ...snapshot, jobs: [{ ...job, status: "running" as const }] })[0]!.deliveredAssetId,
-      undefined,
-    );
+          execution: {
+            kind: "video" as const, durationSeconds: 4,
+            size: "832x480", resolution: "480P", fps: 24, numFrames: 107,
+            numInferenceSteps: 20, guidanceScale: null, seed: null,
+            watermark: null, generateAudio: null,
+          },
+        }],
+        assets: snapshot.assets.map((asset) => asset.id === assetId ? {
+          ...asset,
+          kind: "video" as const,
+          metadata: { ...asset.metadata, mimeType: "video/mp4", durationSeconds: 107 / 24 },
+        } : asset),
+      };
+      const [row] = creationJobs(completed);
+      assert.equal(row?.preview?.state, "pending");
+      assert.deepEqual(row?.videoDuration, { requestedSeconds: 4, resultSeconds: 107 / 24 });
+      const [withoutResult] = creationJobs({ ...completed, results: [] });
+      assert.deepEqual(withoutResult?.videoDuration, { requestedSeconds: 4, resultSeconds: undefined });
+    }
+    // a succeeded job names the result its origin node now shows
+    {
+      const { snapshot } = fixture();
+      const job = { ...snapshot.jobs[0]!, originItemId: "00000000-0000-0000-0000-000000000033" };
+      const delivered = (value: ProjectSnapshot) =>
+        creationJobs({ ...value, jobs: [job] })[0]!.deliveredAssetId;
+      assert.equal(delivered(snapshot), "00000000-0000-0000-0000-00000000000f");
+      // Another current result, or a running job, has nothing delivered yet.
+      assert.equal(
+        delivered({
+          ...snapshot,
+          generationSpecs: snapshot.generationSpecs.map((spec) => ({ ...spec, currentResultId: null })),
+        }),
+        undefined,
+      );
+      assert.equal(
+        creationJobs({ ...snapshot, jobs: [{ ...job, status: "running" as const }] })[0]!.deliveredAssetId,
+        undefined,
+      );
+    }
   });
 
   test("only 480p RunningHub drafts expose a 14-day deadline based on remote success", () => {
@@ -318,166 +324,169 @@ import {
     resumeAllowed: true,
   };
 
-  test("tool tasks cancel through their own history and never offer a paid resubmission", () => {
-    const tool = {
-      version: 1 as const,
-      tool: "outpaint" as const,
-      sourceNodeIds: [job.nodeId],
-      parameters: {},
-    };
-    assert.deepEqual(generationTaskActions({ ...job, tool, status: "running" }), {
-      recover: false,
-      cancel: true,
-    });
-    for (const status of [
-      "interrupted",
-      "failed",
-      "cancelled",
-      "succeeded",
-    ] as const)
-      assert.deepEqual(generationTaskActions({ ...job, tool, status }), {
+  test("Generation Recovery — tool tasks cancel through their own history and never offer a paid resubmission", async () => {
+    // tool tasks cancel through their own history and never offer a paid resubmission
+    {
+      const tool = {
+        version: 1 as const,
+        tool: "outpaint" as const,
+        sourceNodeIds: [job.nodeId],
+        parameters: {},
+      };
+      assert.deepEqual(generationTaskActions({ ...job, tool, status: "running" }), {
         recover: false,
-        cancel: false,
+        cancel: true,
       });
-  });
-
-  test("history retains original task identity and offers explicit recovery/cancellation", () => {
-    const [next] = reconcileGenerationJobs(
-      [job],
-      [
-        {
-          id: "original-task",
-          status: "interrupted",
-          error: "query timed out",
-          ...remote,
-        },
-      ],
-    );
-    assert.equal(next!.taskId, "original-task");
-    assert.equal(next!.message, "query timed out");
-    const saved = parseGenerationJob(next);
-    assert.deepEqual(saved.serviceTask, remote);
-    assert.deepEqual(generationTaskActions(saved), {
-      recover: true,
-      cancel: true,
-    });
-    assert.equal(saved.outputs, undefined);
-    assert.deepEqual(generationTaskActions({ ...saved, status: "failed" }), {
-      recover: true,
-      cancel: true,
-    });
-  });
-
-  test("uncertain submissions and completed/failed jobs cannot be resubmitted through recovery actions", () => {
-    for (const value of [
-      job,
-      {
-        ...job,
-        serviceTask: {
-          ...remote,
-          externalTaskId: null,
-          recovery: "review",
-          resumeAllowed: false,
-        },
-      },
-      {
-        ...job,
-        status: "failed" as const,
-        serviceTask: { ...remote, recovery: "retry", resumeAllowed: false },
-      },
-      { ...job, status: "succeeded" as const, serviceTask: remote },
-    ])
-      assert.deepEqual(generationTaskActions(value), {
-        recover: false,
-        cancel: false,
-      });
-    assert.deepEqual(
-      generationTaskActions({
-        ...job,
-        serviceTask: { ...remote, recovery: "download" },
-      }),
-      { recover: true, cancel: false },
-    );
-    assert.throws(() =>
-      parseGenerationJob({
-        ...job,
-        serviceTask: { ...remote, resumeAllowed: "yes" },
-      }),
-    );
-  });
-
-  test("a resumed task rejoins the queue and successful local results are not downgraded", () => {
-    const [queued] = reconcileGenerationJobs(
-      [job],
-      [
-        {
-          id: "original-task",
-          status: "queued",
-          error: null,
-          ...remote,
-        },
-      ],
-    );
-    assert.equal(queued!.status, "running");
-    assert.match(queued!.message!, /前序任务/);
-    assert.deepEqual(generationTaskActions(queued!), {
-      recover: false,
-      cancel: false,
-    });
-    const [done] = reconcileGenerationJobs(
-      [{ ...job, status: "succeeded" }],
-      [
-        {
-          id: "original-task",
-          status: "queued",
-          error: null,
-          ...remote,
-        },
-      ],
-    );
-    assert.equal(done!.status, "succeeded");
-  });
-
-  test("continue querying calls only the existing task's recovery endpoint", async () => {
-    const fetch = globalThis.fetch;
-    const calls: { url: string; options?: RequestInit }[] = [];
-    globalThis.fetch = async (url, options) => {
-      calls.push({ url: String(url), options });
-      const snapshot = {
-        project: { id: "project" },
-        eventCursor: 1,
-        jobs: [
+      for (const status of [
+        "interrupted",
+        "failed",
+        "cancelled",
+        "succeeded",
+      ] as const)
+        assert.deepEqual(generationTaskActions({ ...job, tool, status }), {
+          recover: false,
+          cancel: false,
+        });
+    }
+    // history retains original task identity and offers explicit recovery/cancellation
+    {
+      const [next] = reconcileGenerationJobs(
+        [job],
+        [
           {
             id: "original-task",
-            revision: 2,
-            inputFingerprint: "frozen",
-            status: "queued",
-            inputSnapshot: { spec: { id: "spec", kind: "image" } },
+            status: "interrupted",
+            error: "query timed out",
+            ...remote,
           },
         ],
-      };
-      if (String(url).endsWith("/commands"))
-        return Response.json({
-          status: "accepted",
-          issues: [],
-          jobIds: ["original-task"],
+      );
+      assert.equal(next!.taskId, "original-task");
+      assert.equal(next!.message, "query timed out");
+      const saved = parseGenerationJob(next);
+      assert.deepEqual(saved.serviceTask, remote);
+      assert.deepEqual(generationTaskActions(saved), {
+        recover: true,
+        cancel: true,
+      });
+      assert.equal(saved.outputs, undefined);
+      assert.deepEqual(generationTaskActions({ ...saved, status: "failed" }), {
+        recover: true,
+        cancel: true,
+      });
+    }
+    // uncertain submissions and completed/failed jobs cannot be resubmitted through recovery actions
+    {
+      for (const value of [
+        job,
+        {
+          ...job,
+          serviceTask: {
+            ...remote,
+            externalTaskId: null,
+            recovery: "review",
+            resumeAllowed: false,
+          },
+        },
+        {
+          ...job,
+          status: "failed" as const,
+          serviceTask: { ...remote, recovery: "retry", resumeAllowed: false },
+        },
+        { ...job, status: "succeeded" as const, serviceTask: remote },
+      ])
+        assert.deepEqual(generationTaskActions(value), {
+          recover: false,
+          cancel: false,
         });
-      return Response.json({ snapshot, edges: [] });
-    };
-    try {
-      await recoverGeneration("project", "original-task");
-      const commands = calls.filter((call) => call.url.endsWith("/commands"));
-      assert.equal(commands.length, 1);
-      assert.equal(commands[0]!.url, "/api/creation/projects/project/commands");
-      const body = JSON.parse(String(commands[0]!.options?.body));
-      assert.equal(body.type, "job.recover");
-      assert.deepEqual(body.payload, { jobId: "original-task" });
-      assert.deepEqual(body.expectedVersions, [
-        { objectType: "job", id: "original-task", revision: 2 },
-      ]);
-      assert.ok(calls.every((call) => call.url.startsWith("/api/creation/")));
-    } finally {
-      globalThis.fetch = fetch;
+      assert.deepEqual(
+        generationTaskActions({
+          ...job,
+          serviceTask: { ...remote, recovery: "download" },
+        }),
+        { recover: true, cancel: false },
+      );
+      assert.throws(() =>
+        parseGenerationJob({
+          ...job,
+          serviceTask: { ...remote, resumeAllowed: "yes" },
+        }),
+      );
+    }
+    // a resumed task rejoins the queue and successful local results are not downgraded
+    {
+      const [queued] = reconcileGenerationJobs(
+        [job],
+        [
+          {
+            id: "original-task",
+            status: "queued",
+            error: null,
+            ...remote,
+          },
+        ],
+      );
+      assert.equal(queued!.status, "running");
+      assert.match(queued!.message!, /前序任务/);
+      assert.deepEqual(generationTaskActions(queued!), {
+        recover: false,
+        cancel: false,
+      });
+      const [done] = reconcileGenerationJobs(
+        [{ ...job, status: "succeeded" }],
+        [
+          {
+            id: "original-task",
+            status: "queued",
+            error: null,
+            ...remote,
+          },
+        ],
+      );
+      assert.equal(done!.status, "succeeded");
+    }
+    // continue querying calls only the existing task's recovery endpoint
+    {
+      const fetch = globalThis.fetch;
+      const calls: { url: string; options?: RequestInit }[] = [];
+      globalThis.fetch = async (url, options) => {
+        calls.push({ url: String(url), options });
+        const snapshot = {
+          project: { id: "project" },
+          eventCursor: 1,
+          jobs: [
+            {
+              id: "original-task",
+              revision: 2,
+              inputFingerprint: "frozen",
+              status: "queued",
+              inputSnapshot: { spec: { id: "spec", kind: "image" } },
+            },
+          ],
+        };
+        if (String(url).endsWith("/commands"))
+          return Response.json({
+            status: "accepted",
+            issues: [],
+            jobIds: ["original-task"],
+          });
+        return Response.json({ snapshot, edges: [] });
+      };
+      try {
+        await recoverGeneration("project", "original-task");
+        const commands = calls.filter((call) => call.url.endsWith("/commands"));
+        assert.equal(commands.length, 1);
+        assert.equal(commands[0]!.url, "/api/creation/projects/project/commands");
+        const body = JSON.parse(String(commands[0]!.options?.body));
+        assert.equal(body.type, "job.recover");
+        assert.deepEqual(body.payload, { jobId: "original-task" });
+        assert.deepEqual(body.expectedVersions, [
+          { objectType: "job", id: "original-task", revision: 2 },
+        ]);
+        assert.ok(calls.every((call) => call.url.startsWith("/api/creation/")));
+      } finally {
+        globalThis.fetch = fetch;
+      }
     }
   });
 }
@@ -490,124 +499,133 @@ import {
     createdAt,
   });
 
-  test("a synchronous rejection and its failed job projection notify once in either order", () => {
-    for (const first of ["submission", "observer"]) {
+  test("Job Failure Notifications — failure", () => {
+    // a synchronous rejection and its failed job projection notify once in either order
+    {
+      for (const first of ["submission", "observer"]) {
+        const watch = new JobFailureNotifications(100);
+        watch.observe({ ...failure(), status: "running" });
+        const notices =
+          first === "submission"
+            ? [watch.claim("task"), watch.observe(failure())]
+            : [watch.observe(failure()), watch.claim("task")];
+        assert.deepEqual(notices, [true, false]);
+        assert.equal(watch.observe(failure()), false);
+      }
+    }
+    // an accepted job's background failure is reported once across repeated snapshots
+    {
+      const watch = new JobFailureNotifications(100);
+      assert.equal(watch.observe({ ...failure(), status: "running" }), false);
+      assert.equal(watch.observe(failure()), true);
+      assert.equal(watch.observe(failure()), false);
+      assert.equal(watch.observe({ ...failure(), status: "interrupted" }), false);
+    }
+    // a render of the prior running snapshot cannot reopen a claimed failure
+    {
       const watch = new JobFailureNotifications(100);
       watch.observe({ ...failure(), status: "running" });
-      const notices =
-        first === "submission"
-          ? [watch.claim("task"), watch.observe(failure())]
-          : [watch.observe(failure()), watch.claim("task")];
-      assert.deepEqual(notices, [true, false]);
+      assert.equal(watch.claim("task"), true);
+      assert.equal(watch.observe({ ...failure(), status: "running" }), false);
       assert.equal(watch.observe(failure()), false);
+      // Only running after the failed projection establishes another attempt.
+      assert.equal(watch.observe({ ...failure(), status: "running" }), false);
+      assert.equal(watch.observe(failure()), true);
+    }
+    // distinct tasks with the same failure each own a notification
+    {
+      const watch = new JobFailureNotifications(100);
+      assert.equal(watch.observe(failure("first")), true);
+      assert.equal(watch.observe(failure("second")), true);
+      assert.equal(watch.claim("first"), false);
+      assert.equal(watch.claim("second"), false);
+    }
+    // a resumed job can fail again under the same task ID
+    {
+      const watch = new JobFailureNotifications(100);
+      assert.equal(watch.observe(failure()), true);
+      assert.equal(watch.observe({ ...failure(), status: "running" }), false);
+      assert.equal(watch.observe({ ...failure(), status: "running" }), false);
+      assert.equal(watch.observe(failure()), true);
+      assert.equal(watch.claim("task"), false);
     }
   });
 
-  test("an accepted job's background failure is reported once across repeated snapshots", () => {
-    const watch = new JobFailureNotifications(100);
-    assert.equal(watch.observe({ ...failure(), status: "running" }), false);
-    assert.equal(watch.observe(failure()), true);
-    assert.equal(watch.observe(failure()), false);
-    assert.equal(watch.observe({ ...failure(), status: "interrupted" }), false);
+  test("Job Failure Notifications — reopening does not repeat a recent historical failure", () => {
+    // reopening does not repeat a recent historical failure
+    {
+      const previous = new JobFailureNotifications(100);
+      assert.equal(previous.observe(failure()), true);
+      const reopened = new JobFailureNotifications(102);
+      assert.equal(reopened.observe(failure()), false);
+      assert.equal(reopened.observe(failure()), false);
+      assert.equal(reopened.observe(failure("new-task", 103)), true);
+    }
+    // an older job observed running still reports its later failure
+    {
+      const watch = new JobFailureNotifications(100);
+      assert.equal(
+        watch.observe({ ...failure("old-task", 90), status: "running" }),
+        false,
+      );
+      assert.equal(watch.observe(failure("old-task", 90)), true);
+    }
+    // an unconfirmed submission does not consume a later execution failure
+    {
+      const watch = new JobFailureNotifications(100);
+      // An uncertain delivery remains running; only a definitive rejection claims failure.
+      assert.equal(watch.observe({ ...failure(), status: "running" }), false);
+      assert.equal(watch.observe({ ...failure(), status: "running" }), false);
+      assert.equal(watch.observe(failure()), true);
+    }
+    // confirmed recovery reports a second failure without an intermediate running snapshot
+    {
+      const watch = new JobFailureNotifications(100);
+      const original = { ...failure(), revision: 4 };
+      assert.equal(watch.observe(original), true);
+      watch.recovered("task", 4);
+      assert.equal(watch.observe(original), false);
+      assert.equal(watch.observe({ ...original, revision: 6 }), true);
+      assert.equal(watch.observe({ ...original, revision: 6 }), false);
+      assert.equal(
+        watch.observe({ ...original, status: "running", revision: 5 }),
+        false,
+      );
+      assert.equal(watch.observe({ ...original, revision: 6 }), false);
+    }
+    // a recovery receipt cannot repeat a new failure already reported by the observer
+    {
+      const watch = new JobFailureNotifications(100);
+      watch.observe({ ...failure(), revision: 4 });
+      watch.observe({ ...failure(), status: "running", revision: 5 });
+      assert.equal(watch.observe({ ...failure(), revision: 6 }), true);
+      watch.recovered("task", 4);
+      assert.equal(watch.observe({ ...failure(), revision: 6 }), false);
+    }
   });
 
-  test("a render of the prior running snapshot cannot reopen a claimed failure", () => {
-    const watch = new JobFailureNotifications(100);
-    watch.observe({ ...failure(), status: "running" });
-    assert.equal(watch.claim("task"), true);
-    assert.equal(watch.observe({ ...failure(), status: "running" }), false);
-    assert.equal(watch.observe(failure()), false);
-    // Only running after the failed projection establishes another attempt.
-    assert.equal(watch.observe({ ...failure(), status: "running" }), false);
-    assert.equal(watch.observe(failure()), true);
-  });
-
-  test("distinct tasks with the same failure each own a notification", () => {
-    const watch = new JobFailureNotifications(100);
-    assert.equal(watch.observe(failure("first")), true);
-    assert.equal(watch.observe(failure("second")), true);
-    assert.equal(watch.claim("first"), false);
-    assert.equal(watch.claim("second"), false);
-  });
-
-  test("a resumed job can fail again under the same task ID", () => {
-    const watch = new JobFailureNotifications(100);
-    assert.equal(watch.observe(failure()), true);
-    assert.equal(watch.observe({ ...failure(), status: "running" }), false);
-    assert.equal(watch.observe({ ...failure(), status: "running" }), false);
-    assert.equal(watch.observe(failure()), true);
-    assert.equal(watch.claim("task"), false);
-  });
-
-  test("reopening does not repeat a recent historical failure", () => {
-    const previous = new JobFailureNotifications(100);
-    assert.equal(previous.observe(failure()), true);
-    const reopened = new JobFailureNotifications(102);
-    assert.equal(reopened.observe(failure()), false);
-    assert.equal(reopened.observe(failure()), false);
-    assert.equal(reopened.observe(failure("new-task", 103)), true);
-  });
-
-  test("an older job observed running still reports its later failure", () => {
-    const watch = new JobFailureNotifications(100);
-    assert.equal(
-      watch.observe({ ...failure("old-task", 90), status: "running" }),
-      false,
-    );
-    assert.equal(watch.observe(failure("old-task", 90)), true);
-  });
-
-  test("an unconfirmed submission does not consume a later execution failure", () => {
-    const watch = new JobFailureNotifications(100);
-    // An uncertain delivery remains running; only a definitive rejection claims failure.
-    assert.equal(watch.observe({ ...failure(), status: "running" }), false);
-    assert.equal(watch.observe({ ...failure(), status: "running" }), false);
-    assert.equal(watch.observe(failure()), true);
-  });
-
-  test("confirmed recovery reports a second failure without an intermediate running snapshot", () => {
-    const watch = new JobFailureNotifications(100);
-    const original = { ...failure(), revision: 4 };
-    assert.equal(watch.observe(original), true);
-    watch.recovered("task", 4);
-    assert.equal(watch.observe(original), false);
-    assert.equal(watch.observe({ ...original, revision: 6 }), true);
-    assert.equal(watch.observe({ ...original, revision: 6 }), false);
-    assert.equal(
-      watch.observe({ ...original, status: "running", revision: 5 }),
-      false,
-    );
-    assert.equal(watch.observe({ ...original, revision: 6 }), false);
-  });
-
-  test("a recovery receipt cannot repeat a new failure already reported by the observer", () => {
-    const watch = new JobFailureNotifications(100);
-    watch.observe({ ...failure(), revision: 4 });
-    watch.observe({ ...failure(), status: "running", revision: 5 });
-    assert.equal(watch.observe({ ...failure(), revision: 6 }), true);
-    watch.recovered("task", 4);
-    assert.equal(watch.observe({ ...failure(), revision: 6 }), false);
-  });
-
-  test("a fast failure observed before its recovery receipt is still reported after confirmation", () => {
-    const watch = new JobFailureNotifications(100);
-    assert.equal(watch.observe({ ...failure(), revision: 4 }), true);
-    assert.equal(watch.observe({ ...failure(), revision: 6 }), false);
-    watch.recovered("task", 4);
-    assert.equal(watch.observe({ ...failure(), revision: 6 }), true);
-    assert.equal(watch.observe({ ...failure(), revision: 6 }), false);
-  });
-
-  test("revision changes alone do not announce another failure without successful recovery", () => {
-    const watch = new JobFailureNotifications(100);
-    assert.equal(watch.observe({ ...failure(), revision: 4 }), true);
-    assert.equal(watch.observe({ ...failure(), revision: 5 }), false);
-  });
-
-  test("a confirmed recovery of historical failure can report new failure after reopening", () => {
-    const watch = new JobFailureNotifications(200);
-    assert.equal(watch.observe({ ...failure(), revision: 4 }), false);
-    watch.recovered("task", 4);
-    assert.equal(watch.observe({ ...failure(), revision: 6 }), true);
+  test("Job Failure Notifications — a fast failure observed before its recovery receipt is still reported after confirmation", () => {
+    // a fast failure observed before its recovery receipt is still reported after confirmation
+    {
+      const watch = new JobFailureNotifications(100);
+      assert.equal(watch.observe({ ...failure(), revision: 4 }), true);
+      assert.equal(watch.observe({ ...failure(), revision: 6 }), false);
+      watch.recovered("task", 4);
+      assert.equal(watch.observe({ ...failure(), revision: 6 }), true);
+      assert.equal(watch.observe({ ...failure(), revision: 6 }), false);
+    }
+    // revision changes alone do not announce another failure without successful recovery
+    {
+      const watch = new JobFailureNotifications(100);
+      assert.equal(watch.observe({ ...failure(), revision: 4 }), true);
+      assert.equal(watch.observe({ ...failure(), revision: 5 }), false);
+    }
+    // a confirmed recovery of historical failure can report new failure after reopening
+    {
+      const watch = new JobFailureNotifications(200);
+      assert.equal(watch.observe({ ...failure(), revision: 4 }), false);
+      watch.recovered("task", 4);
+      assert.equal(watch.observe({ ...failure(), revision: 6 }), true);
+    }
   });
 }

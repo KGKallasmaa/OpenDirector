@@ -118,8 +118,7 @@ def audio_bytes(tmp_path_factory):
     return path.read_bytes()
 
 
-@pytest.fixture
-def media_project(tmp_path, video_bytes, audio_bytes):
+def make_media_project_case(tmp_path, video_bytes, audio_bytes):
     project = new_project(tmp_path)
     projects, pid, session = project
     tools = CreationToolAssets(projects)
@@ -128,6 +127,11 @@ def media_project(tmp_path, video_bytes, audio_bytes):
     vid = tools.import_file(str(pid), str(uuid4()), 'clip.mp4', video_bytes, session)
     aud = tools.import_file(str(pid), str(uuid4()), 'voice.wav', audio_bytes, session)
     return project, CreationGeneration(projects, ModelConfigs(tmp_path)).store, dict(img1=img1, img2=img2, vid=vid, aud=aud)
+
+
+@pytest.fixture
+def media_project(tmp_path, video_bytes, audio_bytes):
+    return make_media_project_case(tmp_path, video_bytes, audio_bytes)
 
 
 def save_image(configs, model_id=MUSE_IMAGE_MODEL):
@@ -255,8 +259,14 @@ async def test_catalog_discovery_reads_image_and_video_endpoints():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('response_mode', ['b64', 'data_uri', 'signed_url'])
-async def test_image_generation_and_reference_edit(media_project, response_mode):
+async def test_image_generation_and_reference_edit(audio_bytes, tmp_path_factory, video_bytes):
+    for response_mode in ['b64', 'data_uri', 'signed_url']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        media_project = make_media_project_case(tmp_path, video_bytes, audio_bytes)
+        await check_image_generation_and_reference_edit(media_project, response_mode)
+
+
+async def check_image_generation_and_reference_edit(media_project, response_mode):
     project, store, assets = media_project
     png_out = make_image_bytes('green', 'PNG', (512, 512))
     jpeg_out = make_image_bytes('yellow', 'JPEG', (512, 512))
@@ -310,8 +320,13 @@ async def test_image_generation_and_reference_edit(media_project, response_mode)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('aspect_ratio', ['16:9', None])
-async def test_openrouter_image_request_body_matches_advertised_auto_sizing(tmp_path, aspect_ratio):
+async def test_openrouter_image_request_body_matches_advertised_auto_sizing(tmp_path_factory):
+    for aspect_ratio in ['16:9', None]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_openrouter_image_request_body_matches_advertised_auto_sizing(tmp_path, aspect_ratio)
+
+
+async def check_openrouter_image_request_body_matches_advertised_auto_sizing(tmp_path, aspect_ratio):
     project = new_project(tmp_path)
     projects, pid, session = project
     configs = ModelConfigs(tmp_path)
@@ -496,7 +511,13 @@ def test_video_input_references_and_frame_image_rules(media_project):
 
 
 @pytest.mark.anyio
-async def test_video_polling_regional_host_and_untrusted_poll_rejection():
+async def test_video_polling_regional_host_and_untrusted_poll_rejection(tmp_path_factory, video_bytes):
+    await check_video_polling_regional_host_and_untrusted_poll_rejection()
+    tmp_path = tmp_path_factory.mktemp('case')
+    await check_untrusted_polling_url_preserves_task_id_and_recovers_via_configured_endpoint(tmp_path, video_bytes)
+
+
+async def check_video_polling_regional_host_and_untrusted_poll_rejection():
     calls, submitted_ids = [], []
     regional_poll = 'https://us.openrouter.ai/api/v1/videos/gen-123'
     unsigned_download = 'https://us.openrouter.ai/api/v1/videos/gen-123/content'
@@ -550,8 +571,7 @@ async def test_video_polling_regional_host_and_untrusted_poll_rejection():
     assert len(leaked) == 1
 
 
-@pytest.mark.anyio
-async def test_untrusted_polling_url_preserves_task_id_and_recovers_via_configured_endpoint(tmp_path, video_bytes):
+async def check_untrusted_polling_url_preserves_task_id_and_recovers_via_configured_endpoint(tmp_path, video_bytes):
     project = new_project(tmp_path)
     projects, pid, _ = project
     configs = ModelConfigs(tmp_path)
@@ -616,8 +636,13 @@ async def test_untrusted_polling_url_preserves_task_id_and_recovers_via_configur
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('failure_stage', ['submit', 'poll', 'download'])
-async def test_video_restart_recovery_preserves_polling_url_without_resubmitting(tmp_path, video_bytes, failure_stage):
+async def test_video_restart_recovery_preserves_polling_url_without_resubmitting(tmp_path_factory, video_bytes):
+    for failure_stage in ['submit', 'poll', 'download']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_video_restart_recovery_preserves_polling_url_without_resubmitting(tmp_path, video_bytes, failure_stage)
+
+
+async def check_video_restart_recovery_preserves_polling_url_without_resubmitting(tmp_path, video_bytes, failure_stage):
     project = new_project(tmp_path)
     projects, pid, _ = project
     configs = ModelConfigs(tmp_path)
@@ -681,8 +706,14 @@ async def test_video_restart_recovery_preserves_polling_url_without_resubmitting
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('source', ['ui', 'agent'])
-async def test_ui_and_agent_submit_adopt_and_reopen_video_candidate(media_project, video_bytes, source):
+async def test_ui_and_agent_submit_adopt_and_reopen_video_candidate(audio_bytes, tmp_path_factory, video_bytes):
+    for source in ['ui', 'agent']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        media_project = make_media_project_case(tmp_path, video_bytes, audio_bytes)
+        await check_ui_and_agent_submit_adopt_and_reopen_video_candidate(media_project, video_bytes, source)
+
+
+async def check_ui_and_agent_submit_adopt_and_reopen_video_candidate(media_project, video_bytes, source):
     project, _, assets = media_project
     projects, pid, session = project
     configs = ModelConfigs(projects.local.repository)
@@ -837,7 +868,13 @@ def test_openrouter_error_codes_have_english_localization():
 
 
 @pytest.mark.anyio
-async def test_image_download_recovery_sniffs_actual_format_and_trusted_download_retries():
+async def test_image_download_recovery_sniffs_actual_format_and_trusted_download_retries(tmp_path_factory, video_bytes):
+    await check_image_download_recovery_sniffs_actual_format_and_trusted_download_retries()
+    tmp_path = tmp_path_factory.mktemp('case')
+    await check_signed_url_preferred_for_credential_free_recovery_and_crash_before_submitted(tmp_path, video_bytes)
+
+
+async def check_image_download_recovery_sniffs_actual_format_and_trusted_download_retries():
     jpeg_out = make_image_bytes('orange', 'JPEG', (320, 240))
     trusted_url = f'{BASE}/videos/or-retry/content'
     attempts = 0
@@ -863,8 +900,7 @@ async def test_image_download_recovery_sniffs_actual_format_and_trusted_download
     assert attempts == 3
 
 
-@pytest.mark.anyio
-async def test_signed_url_preferred_for_credential_free_recovery_and_crash_before_submitted(tmp_path, video_bytes):
+async def check_signed_url_preferred_for_credential_free_recovery_and_crash_before_submitted(tmp_path, video_bytes):
     project = new_project(tmp_path)
     projects, pid, _ = project
     configs = ModelConfigs(tmp_path)
@@ -960,8 +996,13 @@ async def test_signed_url_preferred_for_credential_free_recovery_and_crash_befor
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('fail_first_download', [False, True])
-async def test_url_image_missing_media_type_saves_and_recovers_actual_jpeg_format(tmp_path, fail_first_download):
+async def test_url_image_missing_media_type_saves_and_recovers_actual_jpeg_format(tmp_path_factory):
+    for fail_first_download in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_url_image_missing_media_type_saves_and_recovers_actual_jpeg_format(tmp_path, fail_first_download)
+
+
+async def check_url_image_missing_media_type_saves_and_recovers_actual_jpeg_format(tmp_path, fail_first_download):
     project = new_project(tmp_path)
     projects, pid, _ = project
     configs = ModelConfigs(tmp_path)
@@ -1009,8 +1050,13 @@ async def test_url_image_missing_media_type_saves_and_recovers_actual_jpeg_forma
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('mutation', ['delete', 'edit_url'])
-async def test_completed_video_signed_url_recovers_after_connection_removed_or_edited(tmp_path, video_bytes, mutation):
+async def test_completed_video_signed_url_recovers_after_connection_removed_or_edited(tmp_path_factory, video_bytes):
+    for mutation in ['delete', 'edit_url']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_completed_video_signed_url_recovers_after_connection_removed_or_edited(tmp_path, video_bytes, mutation)
+
+
+async def check_completed_video_signed_url_recovers_after_connection_removed_or_edited(tmp_path, video_bytes, mutation):
     project = new_project(tmp_path)
     projects, pid, _ = project
     configs = ModelConfigs(tmp_path)

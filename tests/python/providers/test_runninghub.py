@@ -65,11 +65,11 @@ async def test_preset_and_saved_capabilities(tmp_path):
                      video_capabilities={'outputs': [{'resolution': '720P', 'durations': [5]}]})
 
 
-@pytest.mark.parametrize('duration', [2, 45.5, 46, True])
-def test_invalid_duration(duration):
-    with pytest.raises(ProjectError) as error:
-        rh.runninghub_parameters(CONFIG, dict(durationSeconds=duration), False)
-    assert error.value.code == 'runninghub_output'
+def test_invalid_duration():
+    for duration in [2, 45.5, 46, True]:
+        with pytest.raises(ProjectError) as error:
+            rh.runninghub_parameters(CONFIG, dict(durationSeconds=duration), False)
+        assert error.value.code == 'runninghub_output'
 
 
 def test_invalid_frames_rejected_before_submit():
@@ -112,17 +112,21 @@ def request(roles=()):
                 referenceIds=list(roles), referenceRoles=[dict(assetId=role, role=role) for role in roles])
 
 
-@pytest.mark.parametrize('size,fmt', [((299, 300), 'PNG'), ((300, 751), 'JPEG'), ((300, 300), 'GIF')])
-def test_invalid_images_rejected_before_submit(size, fmt):
-    provider = GenerationProviders(Frames(size, fmt))
-    with pytest.raises(ProjectError) as error:
-        provider.prepare_inputs('project', request(['last_frame']), CONFIG)
-    assert error.value.code == 'kling_image'
+def test_invalid_images_rejected_before_submit():
+    for size, fmt in [((299, 300), 'PNG'), ((300, 751), 'JPEG'), ((300, 300), 'GIF')]:
+        provider = GenerationProviders(Frames(size, fmt))
+        with pytest.raises(ProjectError) as error:
+            provider.prepare_inputs('project', request(['last_frame']), CONFIG)
+        assert error.value.code == 'kling_image'
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('roles', [[], ['first_frame'], ['last_frame'], ['last_frame', 'first_frame'], ['draft']])
-async def test_submissions_and_results(roles):
+async def test_submissions_and_results():
+    for roles in [[], ['first_frame'], ['last_frame'], ['last_frame', 'first_frame'], ['draft']]:
+        await check_submissions_and_results(roles)
+
+
+async def check_submissions_and_results(roles):
     frames = Frames()
     task = request(roles)
     expected = {'resolution': '480p', 'watermark': False, 'duration': '45' if roles else '3'}
@@ -166,8 +170,12 @@ async def test_submissions_and_results(roles):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('failure', ['timeout', 'invalid-id', 'invalid-status', 'gateway'])
-async def test_unknown_submission_does_not_repost(failure):
+async def test_unknown_submission_does_not_repost():
+    for failure in ['timeout', 'invalid-id', 'invalid-status', 'gateway']:
+        await check_unknown_submission_does_not_repost(failure)
+
+
+async def check_unknown_submission_does_not_repost(failure):
     calls = []
 
     def respond(req):
@@ -186,8 +194,12 @@ async def test_unknown_submission_does_not_repost(failure):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('task_id', ['old-id', 'other-id'])
-async def test_resume_only_queries_original_id_and_checks_terminal_evidence(task_id):
+async def test_resume_only_queries_original_id_and_checks_terminal_evidence():
+    for task_id in ['old-id', 'other-id']:
+        await check_resume_only_queries_original_id_and_checks_terminal_evidence(task_id)
+
+
+async def check_resume_only_queries_original_id_and_checks_terminal_evidence(task_id):
     def respond(req):
         assert req.url.path == '/openapi/v2/query' and json.loads(req.content) == {'taskId': 'old-id'}
         return httpx.Response(200, json=dict(status='FAILED', taskId=task_id, errorCode='1501',

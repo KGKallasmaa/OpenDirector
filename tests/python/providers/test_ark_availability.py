@@ -1,4 +1,5 @@
 """Ark generation has its own task route, separate from standalone video tools."""
+from test_model_availability import make_service_case
 from types import SimpleNamespace
 
 import pytest
@@ -48,33 +49,40 @@ def test_ark_admission_uses_its_json_fields_and_first_frame_role(first_frame):
     assert generation_capability_parameters(config(), 'video', parameters) == dict(request.parameters)
 
 
-@pytest.mark.parametrize('path,accepted', [('/doubao/api/v3/contents/generations/tasks', False),
-                                         ('/doubao/api/v3/videos', True)])
-def test_ark_checks_duration_only_on_its_actual_json_route(service, path, accepted):
-    _, _, state, availability = service
-    selected = config()
-    declaration = document('video_generation', 'text_to_video', path, 'video',
-                           model=selected['modelId'], now=state['clock'])
-    declaration['models'][0]['operations']['video_generation']['profiles'][0]['routes'][0]['request'] = {
-        'parameters': {'duration': {'type': 'integer', 'maximum': 5}}}
-    state['document'] = declaration
-    availability.prepare(selected, manual=True)
-    request = generation_request(selected, SimpleNamespace(kind='video',
-        parameters=SimpleNamespace(videoMode='first_frame')), [], parameters={'duration': 8.0})
-    if accepted:
-        availability.require(selected, request)
-        assert availability.decision(selected, request)['reasonCode'] == 'route_not_declared'
-    else:
-        from opendirector.domain.projects import ProjectError
-        with pytest.raises(ProjectError):
-            availability.require(selected, request)
+def test_ark_checks_duration_only_on_its_actual_json_route(tmp_path_factory):
+    for path, accepted in [('/doubao/api/v3/contents/generations/tasks', False),
+                                             ('/doubao/api/v3/videos', True)]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            _, _, state, availability = service
+            selected = config()
+            declaration = document('video_generation', 'text_to_video', path, 'video',
+                                   model=selected['modelId'], now=state['clock'])
+            declaration['models'][0]['operations']['video_generation']['profiles'][0]['routes'][0]['request'] = {
+                'parameters': {'duration': {'type': 'integer', 'maximum': 5}}}
+            state['document'] = declaration
+            availability.prepare(selected, manual=True)
+            request = generation_request(selected, SimpleNamespace(kind='video',
+                parameters=SimpleNamespace(videoMode='first_frame')), [], parameters={'duration': 8.0})
+            if accepted:
+                availability.require(selected, request)
+                assert availability.decision(selected, request)['reasonCode'] == 'route_not_declared'
+            else:
+                from opendirector.domain.projects import ProjectError
+                with pytest.raises(ProjectError):
+                    availability.require(selected, request)
 
 
-@pytest.mark.parametrize('parameters', [
-    {'duration': 5.0}, {'duration': 5}, {'duration': 5.5},
-    {'duration': False}, {'duration': '5'}, {},
-])
-def test_ark_checked_duration_matches_actual_json_without_mutating_intent(parameters, monkeypatch):
+def test_ark_checked_duration_matches_actual_json_without_mutating_intent():
+    for parameters in [
+        {'duration': 5.0}, {'duration': 5}, {'duration': 5.5},
+        {'duration': False}, {'duration': '5'}, {},
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_ark_checked_duration_matches_actual_json_without_mutating_intent(parameters, monkeypatch)
+
+
+def check_ark_checked_duration_matches_actual_json_without_mutating_intent(parameters, monkeypatch):
     import asyncio
     import json
     import httpx

@@ -44,8 +44,13 @@ def test_missing_install(monkeypatch):
     assert asyncio.run(runtime.runtime_readiness('codex')) == 'not_installed'
 
 
-@pytest.mark.parametrize('engine', ['default', 'opencode'])
-def test_missing_git_is_not_reported_ready(engine, monkeypatch):
+def test_missing_git_is_not_reported_ready():
+    for engine in ['default', 'opencode']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_missing_git_is_not_reported_ready(engine, monkeypatch)
+
+
+def check_missing_git_is_not_reported_ready(engine, monkeypatch):
     class Process:
         returncode = 0
 
@@ -79,7 +84,16 @@ def test_catalog_probes_cli_and_bundled_separately(monkeypatch):
     assert [item['status'] for item in result] == ['ready', 'ready', 'ready', 'ready', 'ready', 'needs_login', 'ready', 'ready', 'ready']
 
 
-def test_opencode_binary_sources(monkeypatch, tmp_path):
+def test_opencode_binary_sources(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_opencode_binary_sources(monkeypatch, tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_opencode_cli_and_default_use_separate_model_paths(tmp_path, monkeypatch)
+
+
+def check_opencode_binary_sources(monkeypatch, tmp_path):
     monkeypatch.setattr(runtime.native, 'ROOT', tmp_path)
     monkeypatch.setattr(runtime.native, 'BUNDLED', tmp_path / 'bundled')
     monkeypatch.setattr(runtime.native.shutil, 'which', lambda name: '/local/bin/' + name)
@@ -91,7 +105,7 @@ def test_opencode_binary_sources(monkeypatch, tmp_path):
     assert runtime.native.executable('opencode') == '/local/bin/opencode'
 
 
-def test_opencode_cli_and_default_use_separate_model_paths(tmp_path, monkeypatch):
+def check_opencode_cli_and_default_use_separate_model_paths(tmp_path, monkeypatch):
     import json
 
     monkeypatch.setattr(runtime.native, 'executable', lambda name: '/bin/' + name)
@@ -204,8 +218,14 @@ def test_jiuwenswarm_readiness_uses_the_executable_installation_resolved(monkeyp
 
 # Runtime catalog
 
-@pytest.mark.parametrize('engine', ['codex', 'claude'])
-def test_native_model_catalog(tmp_path, monkeypatch, engine):
+def test_native_model_catalog(tmp_path_factory):
+    for engine in ['codex', 'claude']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_native_model_catalog(tmp_path, monkeypatch, engine)
+
+
+def check_native_model_catalog(tmp_path, monkeypatch, engine):
     script = tmp_path / 'cli'
     script = python_cli(script, f'''#!{sys.executable}
 import json, sys
@@ -230,13 +250,21 @@ for line in sys.stdin:
     assert result == [{'id': 'native-model', 'label': 'Native Model', 'efforts': ['high'] if engine == 'codex' else []}]
 
 
-def test_uninstalled_catalog(monkeypatch):
+def test_uninstalled_catalog(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_uninstalled_catalog(monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_opencode_native_catalog(tmp_path, monkeypatch)
+
+
+def check_uninstalled_catalog(monkeypatch):
     monkeypatch.setattr(catalog, 'executable', lambda _: None)
     with pytest.raises(ProjectError, match='尚未安装'):
         asyncio.run(catalog.model_choices('codex'))
 
 
-def test_opencode_native_catalog(tmp_path, monkeypatch):
+def check_opencode_native_catalog(tmp_path, monkeypatch):
     script = tmp_path / 'opencode'
     script = python_cli(script, f'#!{sys.executable}\nimport sys\nif sys.argv[1:] == ["debug", "config"]: print("{{}}")\nelse: print("local/my-model\\nopencode/free-model")\n')
     script.chmod(0o755)
@@ -246,8 +274,14 @@ def test_opencode_native_catalog(tmp_path, monkeypatch):
         {'id': 'opencode/free-model', 'label': 'opencode/free-model', 'efforts': []}]
 
 
-@pytest.mark.parametrize('engine', ['codex', 'claude'])
-def test_catalog_marks_the_configured_default(tmp_path, monkeypatch, engine):
+def test_catalog_marks_the_configured_default(tmp_path_factory):
+    for engine in ['codex', 'claude']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_catalog_marks_the_configured_default(tmp_path, monkeypatch, engine)
+
+
+def check_catalog_marks_the_configured_default(tmp_path, monkeypatch, engine):
     script = tmp_path / 'cli'
     script = python_cli(script, f'''#!{sys.executable}
 import sys,json
@@ -273,7 +307,16 @@ for line in sys.stdin:
     assert defaults[0]['label'] == ('Configured' if engine == 'codex' else 'configured-model')
 
 
-def test_opencode_default_prefers_config_over_recent(tmp_path, monkeypatch):
+def test_opencode_default_prefers_config_over_recent(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_opencode_default_prefers_config_over_recent(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_codex_default_is_forwarded_to_isolated_launch(tmp_path, monkeypatch)
+
+
+def check_opencode_default_prefers_config_over_recent(tmp_path, monkeypatch):
     script = tmp_path / 'cli'
     script = python_cli(script, f'''#!{sys.executable}
 import sys,json
@@ -288,7 +331,7 @@ print(json.dumps({{'model':'local/configured'}}) if sys.argv[1:]==['debug','conf
     assert [item['id'] for item in asyncio.run(catalog.model_choices('opencode')) if item.get('isDefault')] == ['local/configured']
 
 
-def test_codex_default_is_forwarded_to_isolated_launch(tmp_path, monkeypatch):
+def check_codex_default_is_forwarded_to_isolated_launch(tmp_path, monkeypatch):
     from uuid import uuid4
 
     from opendirector.agent.context import RunContext
@@ -312,9 +355,15 @@ def test_codex_default_is_forwarded_to_isolated_launch(tmp_path, monkeypatch):
     assert run.runtime_model is None
 
 
-@pytest.mark.parametrize('configured_providers, expected', [
-    ([], 'native/ranked-model'), (['local'], 'local/local-default')])
-def test_opencode_fallback_uses_native_provider_defaults(tmp_path, monkeypatch, configured_providers, expected):
+def test_opencode_fallback_uses_native_provider_defaults(tmp_path_factory):
+    for configured_providers, expected in [
+        ([], 'native/ranked-model'), (['local'], 'local/local-default')]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_opencode_fallback_uses_native_provider_defaults(tmp_path, monkeypatch, configured_providers, expected)
+
+
+def check_opencode_fallback_uses_native_provider_defaults(tmp_path, monkeypatch, configured_providers, expected):
     script = tmp_path / 'cli'
     script = python_cli(script, f'''#!{sys.executable}
 import json, sys
@@ -385,8 +434,14 @@ def test_json_input_is_utf8_with_optional_bom(tmp_path, monkeypatch, source, bom
     assert received == [{'text': title, 'name': 'story.md'}]
 
 
-@pytest.mark.parametrize('source', ['stdin', 'file'])
-def test_json_input_rejects_invalid_utf8_before_dispatch(tmp_path, monkeypatch, source):
+def test_json_input_rejects_invalid_utf8_before_dispatch(tmp_path_factory):
+    for source in ['stdin', 'file']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_json_input_rejects_invalid_utf8_before_dispatch(tmp_path, monkeypatch, source)
+
+
+def check_json_input_rejects_invalid_utf8_before_dispatch(tmp_path, monkeypatch, source):
     def execute(*args):
         pytest.fail('invalid input reached the project gateway')
 

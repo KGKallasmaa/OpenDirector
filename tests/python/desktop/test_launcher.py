@@ -37,6 +37,12 @@ def bound_port():
 
 
 def test_port_in_use_detects_a_bound_socket_and_its_release():
+    check_port_in_use_detects_a_bound_socket_and_its_release()
+    check_bound_port_names_the_switch_and_a_free_alternative()
+    check_free_port_passes_without_raising()
+
+
+def check_port_in_use_detects_a_bound_socket_and_its_release():
     module = launcher()
     listener, port = bound_port()
     try:
@@ -46,7 +52,7 @@ def test_port_in_use_detects_a_bound_socket_and_its_release():
     assert module.port_in_use(port) is False
 
 
-def test_bound_port_names_the_switch_and_a_free_alternative():
+def check_bound_port_names_the_switch_and_a_free_alternative():
     module = launcher()
     listener, port = bound_port()
     try:
@@ -63,7 +69,7 @@ def test_bound_port_names_the_switch_and_a_free_alternative():
     assert str(module.suggested_port(port)) in message
 
 
-def test_free_port_passes_without_raising():
+def check_free_port_passes_without_raising():
     module = launcher()
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
@@ -72,8 +78,14 @@ def test_free_port_passes_without_raising():
     module.require_free_port(free, "--port")
 
 
-@pytest.mark.parametrize(('encoding', 'hint'), [('cp1252', 'Ctrl+C to stop'), ('utf-8', 'Ctrl+C 退出')])
-def test_serve_keeps_running_after_reporting_ready(tmp_path, monkeypatch, encoding, hint):
+def test_serve_keeps_running_after_reporting_ready(tmp_path_factory):
+    for encoding, hint in [('cp1252', 'Ctrl+C to stop'), ('utf-8', 'Ctrl+C 退出')]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_serve_keeps_running_after_reporting_ready(tmp_path, monkeypatch, encoding, hint)
+
+
+def check_serve_keeps_running_after_reporting_ready(tmp_path, monkeypatch, encoding, hint):
     module = launcher()
     (tmp_path / 'index.html').touch()
     process = Mock()
@@ -237,7 +249,16 @@ def test_cli_exit_and_abrupt_parent_death_release_api_port_and_runtime_lock(tmp_
 # Installed resources and writable project storage have distinct roots.
 
 
-def test_wheel_defaults_to_user_workspace_not_package(monkeypatch, tmp_path):
+def test_wheel_defaults_to_user_workspace_not_package(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_wheel_defaults_to_user_workspace_not_package(monkeypatch, tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_explicit_workspace_does_not_replace_application_resources(monkeypatch, tmp_path)
+
+
+def check_wheel_defaults_to_user_workspace_not_package(monkeypatch, tmp_path):
     monkeypatch.delenv('OPENDIRECTOR_ROOT', raising=False)
     monkeypatch.setattr(installation, 'SOURCE_ROOT', None)
     monkeypatch.setattr(installation.Path, 'home', lambda: tmp_path)
@@ -246,7 +267,7 @@ def test_wheel_defaults_to_user_workspace_not_package(monkeypatch, tmp_path):
     assert installation.builtin_skills() == installation.BUNDLED / 'skills'
 
 
-def test_explicit_workspace_does_not_replace_application_resources(monkeypatch, tmp_path):
+def check_explicit_workspace_does_not_replace_application_resources(monkeypatch, tmp_path):
     source = tmp_path / 'source'
     monkeypatch.setattr(installation, 'SOURCE_ROOT', source)
     monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path / 'data'))
@@ -255,7 +276,16 @@ def test_explicit_workspace_does_not_replace_application_resources(monkeypatch, 
     assert installation.builtin_skills() == source / 'packages/agent/skills'
 
 
-def test_default_timeline_font_is_readonly_installation_resource(monkeypatch, tmp_path):
+def test_default_timeline_font_is_readonly_installation_resource(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_default_timeline_font_is_readonly_installation_resource(monkeypatch, tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_default_timeline_font_uses_wheel_web_resources(monkeypatch, tmp_path)
+
+
+def check_default_timeline_font_is_readonly_installation_resource(monkeypatch, tmp_path):
     import json
     from hashlib import sha256
 
@@ -274,7 +304,7 @@ def test_default_timeline_font_is_readonly_installation_resource(monkeypatch, tm
     assert not (tmp_path / 'workspace').exists()
 
 
-def test_default_timeline_font_uses_wheel_web_resources(monkeypatch, tmp_path):
+def check_default_timeline_font_uses_wheel_web_resources(monkeypatch, tmp_path):
     import shutil
     from pathlib import Path
     source = Path(__file__).resolve().parents[3] / 'apps/web/public/fonts'
@@ -287,7 +317,16 @@ def test_default_timeline_font_uses_wheel_web_resources(monkeypatch, tmp_path):
     assert (path.parent / 'LICENSE.txt').is_file()
 
 
-def test_production_server_serves_packaged_fonts_without_exposing_other_files(monkeypatch, tmp_path):
+def test_production_server_serves_packaged_fonts_without_exposing_other_files(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_production_server_serves_packaged_fonts_without_exposing_other_files(monkeypatch, tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_packaged_web_and_motion_render_routes_serve_upstream_threejs_license(monkeypatch, tmp_path)
+
+
+def check_production_server_serves_packaged_fonts_without_exposing_other_files(monkeypatch, tmp_path):
     """Missing /fonts mount broke default text only after an installed build."""
     import os
     import shutil
@@ -328,7 +367,7 @@ def test_production_server_serves_packaged_fonts_without_exposing_other_files(mo
     assert client.get('/api/creation/projects', headers={'X-OpenDirector-Request': '1'}).status_code == 200
 
 
-def test_packaged_web_and_motion_render_routes_serve_upstream_threejs_license(monkeypatch, tmp_path):
+def check_packaged_web_and_motion_render_routes_serve_upstream_threejs_license(monkeypatch, tmp_path):
     import shutil
     from pathlib import Path
 

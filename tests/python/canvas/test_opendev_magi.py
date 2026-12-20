@@ -55,8 +55,14 @@ def configured(tmp_path):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('source', ['ui', 'agent'])
-async def test_generate_adopt_and_reopen(tmp_path, monkeypatch, mp4, source):
+async def test_generate_adopt_and_reopen(mp4, tmp_path_factory):
+    for source in ['ui', 'agent']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            await check_generate_adopt_and_reopen(tmp_path, monkeypatch, mp4, source)
+
+
+async def check_generate_adopt_and_reopen(tmp_path, monkeypatch, mp4, source):
     (projects, pid, session), model, runner = configured(tmp_path)
     assert model['inputRules']['outputResolutions'] == ['1080P']
     assert model['inputRules']['generateAudioOptions'] == [True, False]
@@ -131,18 +137,19 @@ async def test_generate_adopt_and_reopen(tmp_path, monkeypatch, mp4, source):
         await runner.close()
 
 
-@pytest.mark.parametrize(('parameters', 'prompt', 'code'), [
-    ({'referenceMediaUrls': [{'kind': 'image', 'url': 'https://127.0.0.1/image.png'}]}, 'Animate', 'opendev_magi_url'),
-    ({'referenceMediaUrls': [LINKS[1]] * 6}, 'Animate', 'opendev_magi_reference_count'),
-    ({'durationSeconds': 4.5}, 'Animate', 'invalid_input'),
-    ({}, 'x' * 15001, 'opendev_magi_prompt'),
-])
-def test_reject_invalid_inputs_before_acceptance(tmp_path, parameters, prompt, code):
-    project, model, runner = configured(tmp_path)
-    receipt = runner.prepare(command(project, model, prompt=prompt, parameters=parameters), session=project[2])
-    assert receipt.status == 'rejected'
-    assert receipt.issues[0].code == code
-    assert not project[0].snapshot(project[1]).jobs
+def test_reject_invalid_inputs_before_acceptance(tmp_path_factory):
+    for parameters, prompt, code in [
+        ({'referenceMediaUrls': [{'kind': 'image', 'url': 'https://127.0.0.1/image.png'}]}, 'Animate', 'opendev_magi_url'),
+        ({'referenceMediaUrls': [LINKS[1]] * 6}, 'Animate', 'opendev_magi_reference_count'),
+        ({'durationSeconds': 4.5}, 'Animate', 'invalid_input'),
+        ({}, 'x' * 15001, 'opendev_magi_prompt'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project, model, runner = configured(tmp_path)
+        receipt = runner.prepare(command(project, model, prompt=prompt, parameters=parameters), session=project[2])
+        assert receipt.status == 'rejected'
+        assert receipt.issues[0].code == code
+        assert not project[0].snapshot(project[1]).jobs
 
 
 @pytest.mark.anyio
@@ -209,8 +216,13 @@ async def test_opendev_seedance_preset_reuses_ark_wire(tmp_path, mp4):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('source', ['ui', 'agent'])
-async def test_local_image_upload_bytes_snapshot_and_adoption(tmp_path, mp4, source):
+async def test_local_image_upload_bytes_snapshot_and_adoption(mp4, tmp_path_factory):
+    for source in ['ui', 'agent']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_local_image_upload_bytes_snapshot_and_adoption(tmp_path, mp4, source)
+
+
+async def check_local_image_upload_bytes_snapshot_and_adoption(tmp_path, mp4, source):
     from io import BytesIO
 
     from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
@@ -318,8 +330,13 @@ def test_local_and_remote_image_limit_rejected_before_job(tmp_path):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('fault', ['private_host', 'credential_header', 'wrong_type', 'completion_failed', 'quota'])
-async def test_reject_unsafe_or_unconfirmed_upload_without_repeating(tmp_path, fault):
+async def test_reject_unsafe_or_unconfirmed_upload_without_repeating(tmp_path_factory):
+    for fault in ['private_host', 'credential_header', 'wrong_type', 'completion_failed', 'quota']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_reject_unsafe_or_unconfirmed_upload_without_repeating(tmp_path, fault)
+
+
+async def check_reject_unsafe_or_unconfirmed_upload_without_repeating(tmp_path, fault):
     cache = GenerationResults(tmp_path, str(uuid4()))
     record = {'key': 'task', 'uploads': {}}
     identity = str(uuid4())
@@ -376,6 +393,11 @@ def rotated_jpeg(width, height):
 
 
 def test_the_plan_uses_the_displayed_orientation():
+    check_the_plan_uses_the_displayed_orientation()
+    check_an_unrotated_image_keeps_its_orientation_in_the_plan()
+
+
+def check_the_plan_uses_the_displayed_orientation():
     data = rotated_jpeg(6000, 4000)
     normalised = normalize_reference_image(data, 'image/jpeg', 6000, 4000, EDGES, max_bytes=30 << 20)
     assert normalised is not None
@@ -389,7 +411,7 @@ def test_a_rotated_image_inside_the_range_is_sent_untouched():
     assert normalize_reference_image(data, 'image/jpeg', 1200, 800, EDGES, max_bytes=30 << 20) is None
 
 
-def test_an_unrotated_image_keeps_its_orientation_in_the_plan():
+def check_an_unrotated_image_keeps_its_orientation_in_the_plan():
     image = Image.new('RGB', (6336, 2688), (120, 90, 60))
     buffer = BytesIO()
     image.save(buffer, 'PNG')

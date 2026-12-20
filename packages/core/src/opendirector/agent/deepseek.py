@@ -15,6 +15,9 @@ from opendirector.agent.cli_discovery import cli_executable
 from opendirector.domain.projects import ProjectError
 
 
+CLEANUP_TIMEOUT_SECONDS = 5
+
+
 class Client:
     def __init__(self, process, observe=None):
         self.process = process
@@ -165,7 +168,7 @@ async def run(process, work, blocks, model, thinking, server, observe, session_i
                 await client.write({'jsonrpc': '2.0', 'method': 'session/cancel', 'params': {'sessionId': client.session}})
             await client.close()
         with suppress(TimeoutError, OSError, ProjectError, ValueError):
-            await asyncio.wait_for(cleanup(), 5)
+            await asyncio.wait_for(cleanup(), CLEANUP_TIMEOUT_SECONDS)
         await terminate(process, group=True)
 
 
