@@ -8,6 +8,10 @@ Preview for DSH Desktop 0.3.0-rc.4. The managed local service requires macOS. Ch
 - Local service / 本地服务 — Requires uv, ffmpeg and ffprobe. Installs the PyPI wheel into `$DSH_HOME/opendirector-connector/runtime` (default `~/.dsh` home). Project data is under `workspace`. 需要 uv、ffmpeg、ffprobe。本地服务单独保存工程，退出 DSH 不会停止本地服务。
 - Remote / 远程 — Requires a compatible installed CLI and an already authorized HTTPS API origin or local tunnel. No interactive login or token storage. 远程连接需本机已有兼容 CLI 和预先授权的 HTTPS 接口或本地隧道。暂不处理登录或保存令牌。
 
+Search by name or project ID across all projects in the current list, including collapsed entries. Clear the search with Esc. In chat, pass `projectQuery` to `opendirector_connection` without `prefix` for the same read-only search. Searching does not open a project.
+
+在「搜索工程」中输入名称或工程 ID，可搜索当前列表中的全部工程，包括折叠项。按 Esc 清空搜索。在会话中调用 `opendirector_connection` 时可单独传入 `projectQuery`。搜索只读，不会打开工程。
+
 Recent projects shows eight entries by last modification. Expand to see all, or select a row to open its canvas in OpenDirector. When the API omits dates, local connections use the project.json modification time. Undated lists keep the service order.
 
 最近工程按修改时间展示前八项，可展开全部，点击任意一行在 OpenDirector 打开画布。接口缺少时间时，本机连接使用 project.json 的修改时间。没有时间信息时，工程列表沿用服务返回的顺序。

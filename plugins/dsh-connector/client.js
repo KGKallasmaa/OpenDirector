@@ -11,6 +11,10 @@ window.__ModuleLoader__.load({
       projects: ['工程列表', 'Projects'],
       projectName: ['工程名称', 'Project name'],
       modified: ['最近修改', 'Last modified'],
+      searchProjects: ['搜索工程', 'Search projects'],
+      results: ['搜索结果', 'Search results'],
+      noResults: ['没有匹配的工程', 'No matching projects'],
+      clearSearch: ['清空搜索', 'Clear search'],
       refreshList: ['刷新', 'Refresh'],
       loadingList: ['正在读取工程…', 'Loading projects…'],
       emptyList: ['当前工作区暂无工程。', 'No projects in this workspace.'],
@@ -221,7 +225,14 @@ window.__ModuleLoader__.load({
       .odc-columns,.odc-project time{font-size:12px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
       .odc-actions .primary{min-width:0;font-size:13px;padding:8px 14px;margin:0}
       .odc-heading,.odc-columns{justify-content:space-between}
-      .odc-heading{margin-bottom:12px}
+      .odc-heading{margin-bottom:12px;flex-wrap:wrap;gap:8px}
+      .odc-search{display:flex;align-items:center;gap:7px;margin-left:auto;padding:0 9px;width:224px;max-width:100%;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;color:var(--dsw-alias-label-secondary)}
+      .odc-search:focus-within{border-color:var(--dsw-alias-label-secondary)}
+      .odc-search svg{flex:none}
+      .odc .odc-search input{margin:0;flex:1;min-width:0;border:0;outline:none;padding:7px 0;font:inherit;font-size:13px;line-height:18px}
+      .odc-search input::placeholder{color:var(--dsw-alias-label-secondary)}
+      .odc .odc-search button{width:24px;height:24px;padding:0;margin-right:-5px;flex:none;font-size:16px}
+      @container(max-width:560px){.odc-search{order:3;width:100%}.odc-heading .odc-refresh{margin-left:auto}}
       .odc-heading h2{font-size:16px;margin:0}
       .odc-columns{padding:8px 42px 9px;border-bottom:1px solid var(--dsw-alias-border-l2)}
       .odc a.odc-project{padding:14px 12px;justify-content:start;color:inherit;font-size:14px;border-radius:8px}
@@ -358,6 +369,12 @@ window.__ModuleLoader__.load({
           const [retry, refresh] = React.useReducer((n) => n + 1, 0)
           const [loading, setLoading] = React.useState(true)
           const [failed, setFailed] = React.useState(false)
+          const [query, setQuery] = React.useState('')
+          const search = React.useRef(null)
+          const clearSearch = () => {
+            setQuery('')
+            search.current.focus()
+          }
           const [all, expand] = React.useState(false)
           React.useEffect(() => {
             const controller = new AbortController()
@@ -395,7 +412,14 @@ window.__ModuleLoader__.load({
             hour12: false,
           })
           const recent = rows?.some((p) => p.modified)
-          const visible = all ? rows : rows?.slice(0, 8)
+          const term = query.trim().normalize('NFKC').toLowerCase()
+          const visible = React.useMemo(() => {
+            if (!term) return all ? rows : rows?.slice(0, 8)
+            return rows?.filter(
+              (p) =>
+                p.name.normalize('NFKC').toLowerCase().includes(term) || p.id.toLowerCase().includes(term),
+            )
+          }, [rows, all, term])
           const folder = h(
             'svg',
             {
@@ -420,8 +444,57 @@ window.__ModuleLoader__.load({
               { className: 'odc-heading' },
               h(
                 'h2',
-                null,
-                t(recent && !all ? 'recent' : 'projects') + (showSource ? ' · ' + t(connection.kind) : ''),
+                { 'aria-live': 'polite' },
+                (term && visible
+                  ? t('results') + ' (' + visible.length + ')'
+                  : t(recent && !all ? 'recent' : 'projects')) +
+                  (showSource ? ' · ' + t(connection.kind) : ''),
+              ),
+              h(
+                'div',
+                { className: 'odc-search', role: 'search' },
+                h(
+                  'svg',
+                  {
+                    width: 15,
+                    height: 15,
+                    viewBox: '0 0 24 24',
+                    fill: 'none',
+                    stroke: 'currentColor',
+                    strokeWidth: 1.8,
+                    strokeLinecap: 'round',
+                    'aria-hidden': true,
+                  },
+                  h('circle', { cx: 10, cy: 10, r: 7 }),
+                  h('path', { d: 'M15 15L21 21' }),
+                ),
+                h('input', {
+                  ref: search,
+                  type: 'text',
+                  role: 'searchbox',
+                  'aria-label': t('searchProjects'),
+                  placeholder: t('searchProjects'),
+                  value: query,
+                  onChange: (e) => setQuery(e.target.value),
+                  onKeyDown: (e) => {
+                    if (e.key === 'Escape' && query && !e.nativeEvent.isComposing) {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      clearSearch()
+                    }
+                  },
+                }),
+                query &&
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      'aria-label': t('clearSearch'),
+                      title: t('clearSearch'),
+                      onClick: clearSearch,
+                    },
+                    '×',
+                  ),
               ),
               h(
                 'button',
@@ -434,40 +507,43 @@ window.__ModuleLoader__.load({
               ? loading && h('p', { role: 'status' }, t('loadingList'))
               : !rows.length
                 ? h('p', null, t('emptyList'))
-                : h(
-                    'div',
-                    { className: 'odc-rows' },
-                    recent &&
-                      h(
-                        'div',
-                        { className: 'odc-columns' },
-                        h('span', null, t('projectName')),
-                        h('span', null, t('modified')),
+                : !visible.length
+                  ? h('p', { role: 'status' }, t('noResults'))
+                  : h(
+                      'div',
+                      { className: 'odc-rows' },
+                      recent &&
+                        h(
+                          'div',
+                          { className: 'odc-columns' },
+                          h('span', null, t('projectName')),
+                          h('span', null, t('modified')),
+                        ),
+                      visible.map((p) =>
+                        h(
+                          'a',
+                          {
+                            key: p.id,
+                            className: 'odc-project',
+                            target: '_blank',
+                            rel: 'noreferrer',
+                            title: p.name,
+                            href: connection.url + '/ai-tool/ai-canvas/' + p.id,
+                          },
+                          folder,
+                          h('span', null, p.name),
+                          h('time', null, p.modified ? date.format(p.modified) : ''),
+                          h('span', { 'aria-hidden': true }, '↗'),
+                        ),
                       ),
-                    visible.map((p) =>
-                      h(
-                        'a',
-                        {
-                          key: p.id,
-                          className: 'odc-project',
-                          target: '_blank',
-                          rel: 'noreferrer',
-                          title: p.name,
-                          href: connection.url + '/ai-tool/ai-canvas/' + p.id,
-                        },
-                        folder,
-                        h('span', null, p.name),
-                        h('time', null, p.modified ? date.format(p.modified) : ''),
-                        h('span', { 'aria-hidden': true }, '↗'),
-                      ),
+                      !term &&
+                        rows.length > 8 &&
+                        h(
+                          'button',
+                          { className: 'odc-more', onClick: () => expand(!all) },
+                          all ? t('less') : t('showAll') + ' (' + rows.length + ')',
+                        ),
                     ),
-                    rows.length > 8 &&
-                      h(
-                        'button',
-                        { className: 'odc-more', onClick: () => expand(!all) },
-                        all ? t('less') : t('showAll') + ' (' + rows.length + ')',
-                      ),
-                  ),
           )
         }
         function ServiceMenu({ kind, data, updates, disabled, onChoose }) {

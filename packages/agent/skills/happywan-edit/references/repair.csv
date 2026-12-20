@@ -1,0 +1,4 @@
+id,start,end,mode,task,returned_frames
+before,0,2034,keep,,
+patch,2034,2114,edit,repair,77
+after,2114,2984,keep,,

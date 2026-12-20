@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { status, change, connectionInfo, listProjects } from './runtime.js'
+import { status, change, connectionInfo, listProjects, searchProjects } from './runtime.js'
 
 export function apply(ctx) {
   const nonce = randomUUID()
@@ -60,10 +60,18 @@ export function apply(ctx) {
     scope.tools.register({
       name: 'opendirector_connection',
       description:
-        'Discover the connected OpenDirector CLI and its current commands. Call before using OpenDirector. Pass a command prefix to inspect its metadata. Use DSH shell with the returned absolute cli path and explicit --url URL before the command. Respect authorization and locks. If disconnected, ask the user to connect from the OpenDirector sidebar. Never guess another server.',
-      parameters: { type: 'object', properties: { prefix: { type: 'string' } }, additionalProperties: false },
+        'Discover the connected OpenDirector CLI and its current commands. Call before using OpenDirector. Pass a command prefix to inspect its metadata. Alternatively pass projectQuery to search current workspace projects by name or ID without opening them. Use DSH shell with the returned absolute cli path and explicit --url URL before the command. Respect authorization and locks. If disconnected, ask the user to connect from the OpenDirector sidebar. Never guess another server.',
+      parameters: {
+        type: 'object',
+        properties: { prefix: { type: 'string' }, projectQuery: { type: 'string', minLength: 1 } },
+        additionalProperties: false,
+      },
       output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
       async execute(args, exec) {
+        if (args.projectQuery !== undefined) {
+          if (args.prefix !== undefined) return JSON.stringify({ status: 'invalid' })
+          return JSON.stringify(await searchProjects(args.projectQuery, exec.signal))
+        }
         return JSON.stringify(await connectionInfo(args.prefix, exec.signal))
       },
     }),

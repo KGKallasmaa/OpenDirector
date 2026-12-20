@@ -616,10 +616,31 @@ export async function connectionInfo(query, signal) {
   return { status: 'connected', ...info(t), cli, catalog }
 }
 
+export async function searchProjects(query, signal) {
+  if (typeof query !== 'string' || !query.trim()) return { status: 'invalid' }
+  const target = boundTarget(binding(), discover())
+  if (!target) return { status: 'not_connected' }
+  const term = query.trim().normalize('NFKC').toLowerCase()
+  try {
+    const rows = await readProjects(target, signal)
+    const projects = rows.filter(
+      (p) => p.name.normalize('NFKC').toLowerCase().includes(term) || p.id.toLowerCase().includes(term),
+    )
+    return { status: 'connected', url: target.url, projects }
+  } catch (e) {
+    if (signal.aborted) throw e
+    return { status: e.message === 'changed' ? 'changed' : 'offline' }
+  }
+}
+
 export async function listProjects(origin, signal) {
-  const before = revision
   const target = boundTarget(binding(), discover())
   if (!target || origin !== target.url) throw Error('changed')
+  return readProjects(target, signal)
+}
+
+async function readProjects(target, signal) {
+  const before = revision
   const response = await fetch(
     address(target.url, target.kind === 'remote') + '/api/creation/projects?navigation=true',
     {

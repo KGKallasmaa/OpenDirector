@@ -1,0 +1,4 @@
+id,start,end,mode,task,returned_frames
+A,0,1041,edit,T1,1041
+B,1041,2034,edit,T2,993
+C,2034,2984,edit,T3,949

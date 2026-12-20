@@ -50,6 +50,10 @@ test('one generic tool and guarded mutations', async () => {
     tools.map((t) => t.name),
     ['opendirector_connection'],
   )
+  assert.equal(tools[0].parameters.properties.projectQuery.type, 'string')
+  assert.deepEqual(JSON.parse(await tools[0].execute({ prefix: 'project', projectQuery: 'test' }, {})), {
+    status: 'invalid',
+  })
   const r = await route.fetch(new Request('http://localhost/', { method: 'POST', body: '{}' }))
   assert.equal(r.status, 403)
 })
@@ -691,4 +695,52 @@ test('unhealthy local services remain stoppable only with verified ownership', a
   )
   assert.equal(await localPower(undefined, null, async () => assert.fail()), null)
   assert.deepEqual(await localPower(record, record, async () => assert.fail()), record)
+})
+
+test('search all projects without opening one or leaking paths across connections', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'od-search-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = home
+  let runtime
+  try {
+    runtime = await import('./runtime.js?search')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+  }
+  const signal = new AbortController().signal
+  const search = (query) => runtime.searchProjects(query, signal)
+  assert.equal((await search('鲸鱼')).status, 'not_connected')
+  const folder = join(home, 'opendirector-connector')
+  await mkdir(folder)
+  const url = 'https://studio.test'
+  const file = join(folder, 'connection.json')
+  const binding = JSON.stringify({ kind: 'remote', url })
+  await writeFile(file, binding)
+  const projects = Array.from({ length: 11 }, (_, i) => ({
+    id: randomUUID().toUpperCase(),
+    name: i === 10 ? 'HappyWan Ｖ２ 鲸鱼' : 'Other ' + i,
+    path: '/private',
+  }))
+  const requests = t.mock.method(globalThis, 'fetch', async (input, opts) => {
+    assert.equal(input, url + '/api/creation/projects?navigation=true')
+    assert.equal(opts.method ?? 'GET', 'GET')
+    return Response.json({ projects })
+  })
+  assert.equal((await search('  ')).status, 'invalid')
+  assert.equal(requests.mock.callCount(), 0)
+  const { id, name } = projects[10]
+  for (const query of ['  HAPPYwan v2 ', '鲸鱼', id.toLowerCase()]) {
+    assert.deepEqual(await search(query), {
+      status: 'connected',
+      url,
+      projects: [{ id, name, modified: null }],
+    })
+  }
+  assert.deepEqual((await search('missing')).projects, [])
+  assert.equal(await readFile(file, 'utf8'), binding)
+  const pending = search('鲸鱼')
+  await runtime.change('disconnect', null, 0)
+  assert.equal((await pending).status, 'changed')
 })

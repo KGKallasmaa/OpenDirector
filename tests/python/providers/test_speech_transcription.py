@@ -254,11 +254,14 @@ def check_transcription_step_preserves_model_identity(tmp_path, monkeypatch, mod
     configs = ModelConfigs(tmp_path)
     calls = []
 
-    def respond(request):
-        calls.append(request.url.path)
-        return httpx.Response(200, json={'text': 'Hello'})
-
     async def run():
+        replay_checked = asyncio.Event()
+
+        async def respond(request):
+            calls.append(request.url.path)
+            await replay_checked.wait()
+            return httpx.Response(200, json={'text': 'Hello'})
+
         service = ToolTasks(projects.local, configs, assets, projects=projects, transport=httpx.MockTransport(respond))
         tools = AgentTools(projects, SimpleNamespace(tool_tasks=service), configs)
         store = tools.decisions
@@ -307,6 +310,7 @@ def check_transcription_step_preserves_model_identity(tmp_path, monkeypatch, mod
                 assert (await submit(args)).value == first.value
                 changed = await submit({**args, 'modelConfigId': str(uuid4())})
                 assert changed.value.get('code') == 'command_conflict'
+            replay_checked.set()
             await asyncio.gather(*service.jobs.values())
             reopened = DecisionStore(CreationProjects(LocalProjects(tmp_path)))
             saved, = reopened.public_state(pid, conversation)['tasks']
@@ -319,6 +323,7 @@ def check_transcription_step_preserves_model_identity(tmp_path, monkeypatch, mod
             assert record['requestedModelConfigIds'] == ({'audio.transcribe': model['id']} if explicit else {})
             assert len(calls) == 1
         finally:
+            replay_checked.set()
             await service.close()
 
     asyncio.run(run())
