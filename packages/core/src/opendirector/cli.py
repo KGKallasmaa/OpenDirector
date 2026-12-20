@@ -33,6 +33,7 @@ from typer._click.core import ParameterSource
 from typer._click.exceptions import UsageError
 from typer.core import TyperCommand
 
+from opendirector.agent.canvas_links import canvas_link_guide
 from opendirector.agent.command_help import COMMANDS, PLAN_COMPLETE_STEP_HELP, PLAN_SAVE_HELP, command_help
 from opendirector.domain.creation.assets import (
     ASSET_DOWNLOAD_ENGLISH, ASSET_REVISION_HEADER, AssetDownloadFile, AssetDownloadReceipt,
@@ -1542,6 +1543,7 @@ def summarize(snapshot):
         "editorDocuments": [{"id": document["id"], "revision": document["revision"],
                              "kind": document.get("kind"), "title": document.get("title")}
                             for document in snapshot.get("editorDocuments", ())],
+        "canvasLinks": canvas_link_guide(),
     }
 
 
@@ -2369,6 +2371,7 @@ def capabilities(compact: Annotated[bool, typer.Option("--compact", help="Only n
     queries = sorted({type_name for model in get_args(get_args(QueryModel)[0])
                       for type_name in getattr(model.model_fields["type"].annotation, "__args__", ())})
     emit({"commands": commands, "queries": queries,
+          "canvasLinks": canvas_link_guide(),
           "wait": "opendirector job wait --all",
           "next": "Accepted receipts return ready-to-run next commands with current revisions."})
 

@@ -6,7 +6,12 @@ import {
   type ModelConfig,
 } from "../../../apps/web/src/backend/rules.ts";
 import { generationDefaults } from "../../../apps/web/src/features/canvas/generationCatalog.ts";
-import { createVoice, voiceIssue } from "../../../apps/web/src/backend/voices.ts";
+import {
+  createVoice,
+  voiceConnectionMatches,
+  voiceIssue,
+  voiceRowSelected,
+} from "../../../apps/web/src/backend/voices.ts";
 import {
   copyGenerationSettings,
   isGenerationSettings,
@@ -219,6 +224,55 @@ test("an upload transcript requirement permits plain speech and the default voic
     "voiceLibrary.transcriptRequired",
   );
   assert.equal(voiceIssue(selection, capabilities), null);
+});
+
+test("a keyless connection accepts the id released before the KDF change", () => {
+  const legacy = "b".repeat(64);
+  const capabilities = {
+    ...config.inputRules.voiceLibrary!,
+    legacyConnectionId: legacy,
+  };
+  assert.equal(voiceIssue(selection, capabilities), null);
+  assert.equal(voiceIssue({ ...selection, connectionId: legacy }, capabilities), null);
+  assert.equal(voiceConnectionMatches(legacy, capabilities), true);
+  assert.equal(voiceConnectionMatches(capabilities.connectionId, capabilities), true);
+  assert.equal(voiceConnectionMatches("c".repeat(64), capabilities), false);
+  assert.equal(voiceConnectionMatches(undefined, capabilities), false);
+  assert.equal(
+    voiceIssue({ ...selection, connectionId: "c".repeat(64) }, capabilities),
+    "voiceLibrary.connectionChanged",
+  );
+  assert.equal(
+    voiceIssue({ ...selection, connectionId: legacy }, {
+      ...capabilities,
+      legacyConnectionId: null,
+    }),
+    "voiceLibrary.connectionChanged",
+  );
+  assert.equal(
+    voiceConnectionMatches(legacy, { ...capabilities, legacyConnectionId: null }),
+    false,
+  );
+});
+
+test("a legacy selection still highlights its row on the current connection", () => {
+  const legacy = "b".repeat(64);
+  const capabilities = {
+    ...config.inputRules.voiceLibrary!,
+    legacyConnectionId: legacy,
+  };
+  const row = { connectionId: capabilities.connectionId, voiceId: selection.voiceId };
+  assert.equal(
+    voiceRowSelected(row, { ...selection, connectionId: legacy }, capabilities),
+    true,
+  );
+  assert.equal(voiceRowSelected(row, selection, capabilities), true);
+  assert.equal(voiceRowSelected({ ...row, voiceId: "Other" }, selection, capabilities), false);
+  assert.equal(
+    voiceRowSelected(row, { ...selection, connectionId: "c".repeat(64) }, capabilities),
+    false,
+  );
+  assert.equal(voiceRowSelected(row, undefined, capabilities), false);
 });
 
 test("scoped provider names are not coerced into legacy ASCII identifiers", () => {

@@ -418,6 +418,8 @@ export const generation = {
     other: "Select all {count} models",
   },
   "generation.picker.deselectAll": "Deselect all",
+  "generation.picker.current": "Current",
+  "generation.picker.currentAria": "Use {id} as the current model",
   "generation.picker.showDetails": "Show service capabilities for {id}",
   "generation.picker.hideDetails": "Hide service capabilities for {id}",
   "generation.picker.fetching": "Fetching the model list",

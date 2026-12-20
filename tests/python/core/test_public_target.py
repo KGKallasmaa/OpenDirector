@@ -71,6 +71,17 @@ def test_pinned_address_is_normalised_and_keeps_tls_identity(answers):
     assert answers[1] == [('cdn.test', 8443), ('cdn.test', 8443)]
 
 
+def test_dual_stack_answers_prefer_public_ipv4_while_validating_all(answers):
+    answers[0][:] = ['2607:f8b0:400a:80d::201b', '104.154.125.27']
+    target, headers, extensions = asyncio.run(_public_result_url('https://cdn.test/x.png'))
+    assert target.host == '104.154.125.27'
+    assert headers == {'Host': 'cdn.test', 'Connection': 'close'}
+    assert extensions == {'sni_hostname': 'cdn.test'}
+    answers[0][:] = ['104.154.125.27', '::1']
+    with pytest.raises(GenerationError):
+        asyncio.run(_public_result_url('https://cdn.test/x.png'))
+
+
 def hung(monkeypatch):
     release = threading.Event()
     monkeypatch.setattr(http_settings, 'PUBLIC_LOOKUP_SECONDS', 0.2)

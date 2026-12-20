@@ -23,6 +23,7 @@
       "tests/python/agent/test_assistant_conversations.py",
       "tests/python/agent/test_assistant_queue.py",
       "tests/python/agent/test_assistant_revision.py",
+      "tests/python/agent/test_canvas_links.py",
       "tests/python/core/test_cli.py",
       "tests/python/agent/test_cli_discovery.py",
       "tests/python/agent/test_context_budget.py",

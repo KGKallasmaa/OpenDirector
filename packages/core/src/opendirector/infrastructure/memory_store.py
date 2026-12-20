@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import stat
+import tempfile
 from uuid import UUID
 
 from filelock import FileLock
 from pydantic import ValidationError
 
-from opendirector.domain.memory import MemoryJournalEntry, MemoryRecord, MemoryState
+from opendirector.domain.memory import (
+    MEMORY_SECTION_NAMES, MemoryJournalEntry, MemoryRecord, MemoryState,
+)
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_records import durable_json
 from opendirector.infrastructure.directories import directory, sync_directory
@@ -20,10 +24,19 @@ JOURNAL_MAX_ENTRIES = 200
 JOURNAL_MAX_BYTES = 512 * 1024
 EVENTS_MAX_BYTES = 1024 * 1024
 EVENTS_KEEP_ENTRIES = 500
+CONTEXT_INDEX_VERSION = 1
+CONTEXT_INDEX_MAX_BYTES = 256 * 1024
 
 
 class MemoryCorrupt(Exception):
     pass
+
+
+def _internal_child(directory: Path, name: str) -> Path:
+    target = directory / name
+    if target.is_symlink():
+        raise ProjectError('项目内部文件不能是符号链接。', 409)
+    return target
 
 
 def _jsonl_lines(raw: str) -> list[str]:
@@ -34,16 +47,29 @@ class MemoryStore:
     def __init__(self, root: Path):
         self.root = Path(os.path.abspath(root))
         self.directory = child(self.root, 'memory')
-        self.journal_directory = child(self.directory, 'journal')
-        self.records_path = child(self.directory, 'records.jsonl')
-        self.state_path = child(self.directory, 'state.json')
-        self.events_path = child(self.directory, 'events.jsonl')
-        self.lock_path = child(self.directory, '.lock')
-        self.lock = FileLock(self.lock_path, timeout=15)
+        self.journal_directory = _internal_child(self.directory, 'journal')
+        self.records_path = _internal_child(self.directory, 'records.jsonl')
+        self.state_path = _internal_child(self.directory, 'state.json')
+        self.events_path = _internal_child(self.directory, 'events.jsonl')
+        self.context_index_path = self.directory / 'context-index.json'
+        self.lock_path = _internal_child(self.directory, '.lock')
+        self._lock: FileLock | None = None
         self._cache: tuple[tuple[int, int], list[MemoryRecord], bool] | None = None
 
+    @property
+    def lock(self) -> FileLock:
+        lock = self._lock
+        if lock is None:
+            lock = FileLock(self.lock_path, timeout=15)
+            self._lock = lock
+        return lock
+
     def exists(self) -> bool:
-        return self.directory.is_dir() and not self.directory.is_symlink()
+        try:
+            info = os.lstat(self.directory)
+        except OSError:
+            return False
+        return stat.S_ISDIR(info.st_mode)
 
     def ensure(self) -> None:
         directory(self.directory)
@@ -106,6 +132,182 @@ class MemoryStore:
         versions, corrupt_tail = self._parse_records(raw)
         self._cache = (signature, versions, corrupt_tail)
         return list(versions), corrupt_tail
+
+    @staticmethod
+    def _context_checksum(value: dict) -> str:
+        body = {key: item for key, item in value.items() if key != 'checksum'}
+        encoded = json.dumps(
+            body, sort_keys=True, separators=(',', ':'), ensure_ascii=False,
+        ).encode('utf-8')
+        return sha256(encoded).hexdigest()
+
+    def read_context_index(self) -> dict | None:
+        if not self.exists():
+            return None
+        try:
+            records_info = os.lstat(self.records_path)
+        except OSError:
+            return None
+        if not stat.S_ISREG(records_info.st_mode):
+            return None
+        cache_path = self.context_index_path
+        try:
+            cache_info = cache_path.lstat()
+        except OSError:
+            return None
+        if not stat.S_ISREG(cache_info.st_mode) or cache_info.st_size > CONTEXT_INDEX_MAX_BYTES:
+            return None
+        try:
+            descriptor = os.open(cache_path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+        except OSError:
+            return None
+        try:
+            opened_info = os.fstat(descriptor)
+            if (
+                (opened_info.st_dev, opened_info.st_ino) != (cache_info.st_dev, cache_info.st_ino)
+                or not stat.S_ISREG(opened_info.st_mode)
+                or opened_info.st_size > CONTEXT_INDEX_MAX_BYTES
+            ):
+                return None
+            with os.fdopen(descriptor, 'rb') as stream:
+                descriptor = -1
+                raw = stream.read(CONTEXT_INDEX_MAX_BYTES + 1)
+        except OSError:
+            return None
+        finally:
+            if descriptor >= 0:
+                os.close(descriptor)
+        if len(raw) > CONTEXT_INDEX_MAX_BYTES:
+            return None
+        try:
+            value = json.loads(raw.decode('utf-8'))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return None
+        if (
+            not isinstance(value, dict)
+            or set(value) != {'v', 'signature', 'checksum', 'seq', 'version', 'active', 'sections'}
+            or value.get('v') != CONTEXT_INDEX_VERSION
+        ):
+            return None
+        signature = value.get('signature')
+        expected_signature = [
+            records_info.st_dev,
+            records_info.st_ino,
+            records_info.st_size,
+            records_info.st_mtime_ns,
+            records_info.st_ctime_ns,
+        ]
+        if (
+            not isinstance(signature, list)
+            or len(signature) != 5
+            or any(type(item) is not int or item != expected for item, expected in zip(signature, expected_signature))
+        ):
+            return None
+        checksum = value.get('checksum')
+        if not isinstance(checksum, str) or len(checksum) != 64:
+            return None
+        try:
+            if self._context_checksum(value) != checksum:
+                return None
+        except (TypeError, ValueError, RecursionError):
+            return None
+        seq = value.get('seq')
+        active = value.get('active')
+        version = value.get('version')
+        sections = value.get('sections')
+        if type(seq) is not int or seq < 0:
+            return None
+        if type(active) is not int or active < 0:
+            return None
+        if (
+            not isinstance(version, str)
+            or len(version) != 71
+            or not version.startswith('sha256:')
+            or any(character not in '0123456789abcdef' for character in version[7:])
+        ):
+            return None
+        if not isinstance(sections, dict) or set(sections) != set(MEMORY_SECTION_NAMES):
+            return None
+        total_active = 0
+        for name in MEMORY_SECTION_NAMES:
+            entry = sections[name]
+            if not isinstance(entry, dict) or set(entry) != {'total', 'lines'}:
+                return None
+            total = entry.get('total')
+            lines = entry.get('lines')
+            if type(total) is not int or total < 0:
+                return None
+            if (
+                not isinstance(lines, list)
+                or len(lines) > total
+                or any(not isinstance(line, str) for line in lines)
+            ):
+                return None
+            total_active += total
+        if total_active != active:
+            return None
+        return value
+
+    def write_context_index(self, snapshot: dict) -> bool:
+        if not self.exists():
+            return False
+        try:
+            if self.records_path.is_symlink():
+                return False
+            records_info = self.records_path.stat()
+        except OSError:
+            return False
+        if not stat.S_ISREG(records_info.st_mode):
+            return False
+        cache_path = self.context_index_path
+        try:
+            try:
+                cache_info = cache_path.lstat()
+            except FileNotFoundError:
+                cache_info = None
+            if cache_path.is_symlink():
+                return False
+            if cache_info is not None and not stat.S_ISREG(cache_info.st_mode):
+                return False
+        except OSError:
+            return False
+        payload = {key: value for key, value in snapshot.items() if key not in {'v', 'signature', 'checksum'}}
+        payload['v'] = CONTEXT_INDEX_VERSION
+        payload['signature'] = [
+            records_info.st_dev,
+            records_info.st_ino,
+            records_info.st_size,
+            records_info.st_mtime_ns,
+            records_info.st_ctime_ns,
+        ]
+        payload['checksum'] = self._context_checksum(payload)
+        try:
+            encoded = json.dumps(
+                payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False,
+            ).encode('utf-8')
+        except (TypeError, ValueError):
+            return False
+        temporary = None
+        try:
+            fd, name = tempfile.mkstemp(
+                prefix='.opendirector-', suffix='.tmp', dir=str(self.directory),
+            )
+            temporary = Path(name)
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(encoded)
+            if cache_path.is_symlink():
+                return False
+            os.replace(temporary, cache_path)
+            temporary = None
+        except OSError:
+            return False
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink()
+                except OSError:
+                    pass
+        return True
 
     def read_state(self) -> MemoryState | None:
         if not self.exists() or not self.state_path.exists():

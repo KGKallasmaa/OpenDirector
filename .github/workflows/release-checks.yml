@@ -510,6 +510,7 @@ jobs:
           node tests/browser/agent/assistant_auxiliary_panels.mjs
           node tests/browser/agent/trace_original_export.mjs
           node tests/browser/agent/assistant_sessions.mjs
+          node tests/browser/agent/canvas_link_navigation.mjs
       - name: Print isolated service logs on failure
         if: failure()
         run: |

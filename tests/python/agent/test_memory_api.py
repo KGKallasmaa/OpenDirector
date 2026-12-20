@@ -143,6 +143,7 @@ def test_get_returns_version_records_stats_filters_and_computed_validity(api, mo
     after = {path.relative_to(store.directory): path.read_bytes()
              for path in store.directory.rglob('*') if path.is_file() and path.name != '.lock'}
     assert after == before
+    assert not store.context_index_path.exists()
     assert not list(store.directory.glob('*.tmp')) and not list(store.directory.glob('.opendirector-*.tmp'))
 
 

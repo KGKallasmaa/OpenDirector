@@ -14,6 +14,7 @@ from opendirector.agent.gateway import ToolGateway
 from opendirector.agent.skill_snapshot import prepare_skills, copy_skill_tree
 from opendirector.agent.directory_links import link_directory, unlink_directory
 from opendirector.agent.tools import CLI_DISCOVERY, SUGGESTED_REPLIES, SYSTEM
+from opendirector.agent.canvas_links import canvas_link_rule
 from opendirector.agent import cli_transport
 from opendirector.agent.cli_discovery import cli_executable
 from opendirector.agent.process import terminate
@@ -192,7 +193,9 @@ class JiuwenSwarmRuntime:
                         'Use inherited PATH to discover installed programs with command -v. '
                         'Read source assets at their supplied absolute paths; do not move or modify them. '
                         'Write intermediate files and outputs into the execution directory. '
-                        + CLI_DISCOVERY + SUGGESTED_REPLIES + '\n'
+                        + CLI_DISCOVERY + SUGGESTED_REPLIES
+                        + (('\n' + canvas_link_rule()) if session_id else '')
+                        + '\n'
                         + json.dumps(run.messages[-1:] if session_id else run.messages, ensure_ascii=False)),
                     'agent': {'name': 'opendirector', 'instructions': SYSTEM,
                         'tools': ['skill_tool', 'list_skill', 'read_file', 'bash']},

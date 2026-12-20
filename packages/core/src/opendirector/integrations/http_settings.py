@@ -138,9 +138,10 @@ def _public_pin(target, answers):
     addresses = [ip_address(answer) for answer in answers]
     if not addresses or not all(map(public_address, addresses)):
         return None
+    chosen = next((address for address in addresses if address.version == 4), addresses[0])
     # A pooled connection to one IP must not reuse another hostname's TLS identity.
     headers = {'Host': target.netloc.decode('ascii'), 'Connection': 'close'}
-    return target.copy_with(host=str(addresses[0])), headers, {'sni_hostname': target.host}
+    return target.copy_with(host=str(chosen)), headers, {'sni_hostname': target.host}
 
 
 def _literal(host):

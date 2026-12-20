@@ -133,14 +133,24 @@ class GenerationRuntime(ABC):
             submission = cache.submission()
             if submission:
                 return 'remote' if submission.get('remote') else 'submit'
+        if task.get('protocol') == 'openrouter':
+            submission = cache.submission()
+            if isinstance(submission, dict) and submission.get('external_id'):
+                return 'remote'
         return 'review'
+
+    def _persisted_recovery(self, task, directory):
+        recovery = self.recovery(task, directory)
+        if recovery == 'remote' and not task.get('externalTaskId'):
+            return 'submit'
+        return recovery
 
 
     async def _produce(self, config, task, submitted, result_ready, cache):
         if hasattr(self.provider, 'generate_all'):
             return tuple(await self.provider.generate_all(config, task, submitted,
                 result_ready=result_ready, recovery_cache=cache))
-        if task.get('protocol') in {'higgsfield_open', 'opendev_magi'}:
+        if task.get('protocol') in {'higgsfield_open', 'opendev_magi', 'openrouter'}:
             suffix, data = await self.provider.generate(config, task, submitted,
                 result_ready=result_ready, recovery_cache=cache)
         elif hasattr(self.provider, 'resume_result'):
@@ -368,7 +378,7 @@ class GenerationRuntime(ABC):
                 try:
                     if task['status'] != 'succeeded':
                         try:
-                            task['recovery'] = self.recovery(task, pinned)
+                            task['recovery'] = self._persisted_recovery(task, pinned)
                         except (ProjectError, OSError):
                             task['recovery'] = 'review'
                         task['resumeAllowed'] = task['recovery'] in {'submit', 'remote', 'download', 'local'}

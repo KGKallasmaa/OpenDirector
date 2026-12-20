@@ -15,7 +15,13 @@ import {
 } from "../contracts/ruleFacts.generated.ts";
 import { subjectReferenceNodes } from "../features/library/subjectReferences.ts";
 export { subjectReferenceNodes } from "../features/library/subjectReferences.ts";
-import { effectiveResolution, frameImageLimitIssue, frameRatios, normalizeFrameRatio } from "../features/canvas/frameReferences.ts";
+import {
+  effectiveResolution,
+  frameImageLimitIssue,
+  frameRatios,
+  normalizeFrameRatio,
+  normalizeVideoFrameMode,
+} from "../features/canvas/frameReferences.ts";
 import { nodeDownstreamKinds } from "../features/canvas/connectionPolicy.ts";
 import {
   chosenAudioTask,
@@ -94,6 +100,7 @@ export interface ModelConfig {
   protocol:
     | "openai"
     | "volcengine"
+    | "openrouter"
     | "higgsfield_open"
     | "opendev_magi"
     | "minimax_video_v2"
@@ -655,7 +662,7 @@ export function serviceVideoSettings(
   incoming: readonly CanvasNode[] = [],
   modelChanged = false,
 ): GenerationSettings {
-  const next = { ...settings };
+  let next = normalizeVideoFrameMode({ ...settings }, config.inputRules);
   if (config.protocol === "opendev_magi") next.videoMode = "reference";
   else if (modelChanged) next.referenceMediaUrls = undefined;
   const caps = config.inputRules.videoCapabilities;

@@ -1,6 +1,17 @@
 /** English assistant copy. Keys must match `zh-CN/assistant.ts`. */
 export const assistant = {
   "assistant.reply.sourceUnavailable": "Source unavailable",
+  "assistant.reply.canvasLink.materialize": "This item is not on the canvas yet.",
+  "assistant.reply.canvasLink.ambiguous": "This link matches several canvas items.",
+  "assistant.reply.canvasLink.missing": "This linked item is not in the project.",
+  "assistant.reply.canvasLink.unavailable": "Could not resolve this link. Try again.",
+  "assistant.reply.canvasLink.crossProject": "This link points to another project.",
+  "assistant.reply.canvasLink.hiddenHint": "This link points to a hidden canvas item.",
+  "assistant.reply.canvasLink.reveal": "Show it on the canvas",
+  "assistant.reply.canvasLink.showOnCanvas": "Add it to the canvas",
+  "assistant.reply.canvasLink.actions": "Canvas link actions",
+  "assistant.reply.canvasLink.openProject": "Open project",
+  "assistant.reply.canvasLink.hiddenCandidate": "hidden",
   "assistant.reply.copyLink": "Copy link",
   "assistant.reply.copyLinkFailed": "Copy failed; select the URL to copy it",
   "assistant.reply.openLink": "Open link",

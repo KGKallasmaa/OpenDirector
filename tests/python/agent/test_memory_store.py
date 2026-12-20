@@ -101,6 +101,61 @@ def test_unknown_record_schema_and_mid_file_corruption_raise(tmp_path):
         store.read_versions()
 
 
+def test_corrupt_record_fields_mid_file_raise_and_corrupt_tail_is_ignored(tmp_path):
+    root = tmp_path / 'project'
+    root.mkdir()
+    store = MemoryStore(root)
+    store.ensure()
+    good = record(1, UUID('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'))
+    bad = good.model_dump(mode='json')
+    bad['seq'] = 0
+    good_json = json.dumps(good.model_dump(mode='json'))
+    bad_json = json.dumps(bad)
+    store.records_path.write_text(f'{good_json}\n{bad_json}\n{good_json}\n', encoding='utf-8')
+    with pytest.raises(MemoryCorrupt, match='invalid record'):
+        store.read_versions()
+    store.records_path.write_text(f'{good_json}\n{bad_json}\n', encoding='utf-8')
+    versions, corrupt_tail = store.read_versions()
+    assert versions == [good]
+    assert corrupt_tail is True
+
+
+def test_invalid_utf8_tail_is_rejected_fail_closed(tmp_path):
+    from opendirector.agent.memory import prepare_memory_context
+
+    root = tmp_path / 'project'
+    root.mkdir()
+    store = MemoryStore(root)
+    store.ensure()
+    good = record(1, UUID('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'))
+    good_bytes = (json.dumps(good.model_dump(mode='json')) + '\n').encode('utf-8')
+    store.records_path.write_bytes(good_bytes + b'{"v":1,\xff}\n')
+    with pytest.raises(UnicodeDecodeError):
+        store.read_versions()
+    context = prepare_memory_context(store, 'auto')
+    assert context.prefix == ''
+    assert context.stats == {}
+    store.records_path.write_bytes(good_bytes + b'\xff')
+    with pytest.raises(UnicodeDecodeError):
+        MemoryStore(root).read_versions()
+
+
+def test_text_parser_differential_preserves_corrupt_tail_and_valid_prefix(tmp_path):
+    root = tmp_path / 'project'
+    root.mkdir()
+    store = MemoryStore(root)
+    store.ensure()
+    first = record(1, UUID('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'), text='one')
+    second = record(2, UUID('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'), text='two')
+    valid = [json.dumps(item.model_dump(mode='json'), ensure_ascii=False) for item in (first, second)]
+    fixture = '\n'.join(valid + ['{"v":1,"seq":3']).encode('utf-8')
+    store.records_path.write_bytes(fixture)
+    versions, corrupt_tail = store.read_versions()
+    reference = [MemoryRecord.model_validate(json.loads(line)) for line in fixture.decode('utf-8').splitlines()[:-1]]
+    assert versions == reference == [first, second]
+    assert corrupt_tail is True
+
+
 def test_compaction_keeps_latest_versions_and_tombstones(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()

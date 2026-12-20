@@ -24,7 +24,9 @@ from opendirector.agent.budget import ContextBudgetError, fit_context
 from opendirector.agent.conversations import ConversationIndex, conversation_summary, reused_ids
 from opendirector.agent.decisions import DecisionStore
 from opendirector.agent.catalog import model_choices
+from opendirector.agent.canvas_links import resolve_canvas_link, with_canvas_links
 from opendirector.agent.context import RunContext, RuntimeId
+from opendirector.domain.creation.chat import ChatCanvasLink
 from opendirector.agent.references import TurnReference, resolve_turn_references
 from opendirector.agent.citations import referenced_sources, with_trace_sources
 from opendirector.agent.runtime import AgentRuntimes, runtime_available, configured_runtimes, runtime_spec, runtime_catalog_cached, runtime_status
@@ -57,6 +59,13 @@ def _assistant_request(config, thinking: str = 'auto'):
     """Admission uses the same output ceiling as the configured model gateway."""
     return replace(requests_for(config, inputs={'text'})[0],
                    parameters=(gateway_output_limit(config, thinking),))
+
+
+class CanvasLinkResolve(BaseModel):
+    target: str
+    turnId: UUID | None = None
+    nodeId: UUID | None = None
+    assetId: UUID | None = None
 
 
 class Draft(BaseModel):
@@ -1120,6 +1129,16 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             return await deepseek_models(selected)
         return await model_choices(runtime)
 
+    @router.post('/canvas-links/resolve')
+    async def resolve_canvas_reference(project_id: UUID, request: CanvasLinkResolve):
+        await asyncio.to_thread(conversations.path, project_id)
+        snapshot = await asyncio.to_thread(projects.snapshot, project_id)
+        resolved = resolve_canvas_link(
+            request.target, snapshot, request.turnId,
+            node_id=request.nodeId, asset_id=request.assetId,
+        )
+        return ChatCanvasLink.model_validate(resolved).model_dump(mode='json')
+
     @router.get('/skills')
     async def catalog(project_id: UUID):
         directory = await asyncio.to_thread(conversations.path, project_id)
@@ -1430,6 +1449,16 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                 if activity['status'] == 'running':
                     activity['status'] = 'interrupted'
             try:
+                canvas_links = []
+                try:
+                    final_snapshot = await asyncio.to_thread(projects.snapshot, project_id)
+                    resolved = with_canvas_links(
+                        {'role': 'assistant', 'text': text}, final_snapshot, turn_id,
+                    ).get('canvasLinks', [])
+                    canvas_links = [ChatCanvasLink.model_validate(link).model_dump(mode='json')
+                                    for link in resolved]
+                except Exception:
+                    logger.exception('agent.canvas_links.failed')
                 saved = await asyncio.to_thread(conversations.update, project_id, finish={
                     'id': str(uuid5(turn_id, 'assistant')), 'role': 'assistant', 'text': text, 'status': status,
                     'model': plan['model'], 'modelIsCliDefault': plan.get('model_is_cli_default', False),
@@ -1438,6 +1467,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                     'runtime': message['runtime'], 'thinking': plan['thinking'], 'tools': activities,
                     'sources': list(sources.values()),
                     **({'plan': steps} if steps is not None else {}),
+                    **({'canvasLinks': canvas_links} if canvas_links else {}),
                     **({'error': error, 'errorCode': error_code} if error else {})},
                     conversation_id=chain.conversation_id,
                     finish_turn_id=turn_id, edited_documents=edited_documents)

@@ -15,6 +15,7 @@ MemoryStatus = Literal['candidate', 'active', 'superseded', 'suppressed', 'tombs
 MemorySource = Literal['preference-change', 'published-asset', 'revision', 'decision', 'remember']
 FINGERPRINT_PATTERN = r'^sha256:[0-9a-f]{64}$'
 TOOLS_DIGEST = 'sha256:' + sha256(b'opendirector:agent-tools:v1').hexdigest()
+MEMORY_SECTION_NAMES = ('rules', 'observations', 'decisions')
 
 
 class MemoryModel(BaseModel):

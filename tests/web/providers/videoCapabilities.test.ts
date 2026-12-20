@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  backendAspectRatios,
   backendBlocker,
   backendDurations,
   backendResolutions,
+  serviceGenerationSettings,
   serviceVideoSettings,
   type ModelConfig,
   type VideoCapabilities,
@@ -15,6 +17,11 @@ import {
 } from "../../../apps/web/src/backend/videoCapabilities.ts";
 import { createNode } from "../../../apps/web/src/features/providers/model.ts";
 import { generationDefaults } from "../../../apps/web/src/features/canvas/generationCatalog.ts";
+import { getNodeGenerationSettings } from "../../../apps/web/src/features/canvas/generationSettings.ts";
+import {
+  fillConnectedFrames,
+  modelFrameCapabilities,
+} from "../../../apps/web/src/features/canvas/frameReferences.ts";
 
 const caps: VideoCapabilities = {
   outputs: [
@@ -155,4 +162,200 @@ test("RunningHub accepts a last frame alone with no prompt and keeps text genera
   assert.equal(backendBlocker(last, [frame], [model]), null);
   assert.notEqual(backendBlocker({ ...last, durationSeconds: 46 }, [frame], [model]), null);
   assert.notEqual(backendBlocker({ ...last, resolution: "720P" }, [frame], [model]), null);
+});
+
+test("OpenRouter accepts dimensionless service video declarations and rejects explicit pixel dimensions", () => {
+  const veoCaps: VideoCapabilities = {
+    outputs: [
+      { resolution: "720P", durations: [4, 6, 8] },
+      { resolution: "1080P", durations: [4, 6, 8] },
+      { resolution: "4K", durations: [4, 6, 8] },
+    ],
+    defaultResolution: "auto",
+    defaultDuration: 4,
+    dimensionStep: 2,
+  };
+  assert.deepEqual(
+    createVideoCapabilities(videoOutputDrafts(veoCaps), "auto", 4, 2, "auto", "openrouter"),
+    veoCaps,
+  );
+  assert.throws(
+    () =>
+      createVideoCapabilities(
+        [{ resolution: "720P", seconds: "4,6,8", width: "1280", height: "720" }],
+        "720P",
+        4,
+        2,
+        "auto",
+        "openrouter",
+      ),
+    /像素|pixel/i,
+  );
+  assert.throws(
+    () => createVideoCapabilities(videoOutputDrafts(veoCaps), "auto", 4, 2, "auto", "vllm_omni"),
+    /像素|pixel/i,
+  );
+});
+
+test("switching from OpenDev MAGI-2 to OpenRouter Muse Video 2 clears referenceMediaUrls and normalizes videoMode", () => {
+  const muse: ModelConfig = {
+    ...config,
+    protocol: "openrouter",
+    connectionType: "api",
+    authMode: "bearer",
+    modelId: "meta/muse-video-2",
+    inputRules: {
+      ...config.inputRules,
+      profile: "openrouter-video",
+      allowedKinds: ["text", "image", "video", "audio"],
+      maxImages: 20,
+      maxVideos: 5,
+      maxAudios: 5,
+      videoModes: ["first_frame", "reference"],
+      frameRoles: [],
+      outputResolutions: ["720P"],
+      videoCapabilities: {
+        outputs: [{ resolution: "720P", durations: [4, 5, 6, 7, 8] }],
+        defaultResolution: "720P",
+        defaultDuration: 5,
+        dimensionStep: 2,
+      },
+    },
+  };
+  const updated = serviceVideoSettings(
+    {
+      ...settings,
+      videoMode: "first-last",
+      referenceMediaUrls: [{ kind: "image", url: "https://example.test/ref.png" }],
+    },
+    muse,
+    [],
+    true,
+  );
+  assert.equal(updated.videoMode, "reference");
+  assert.equal(updated.referenceMediaUrls, undefined);
+});
+
+test("reopening an agent-created OpenRouter Muse video normalizes first-last to reference before and after image connection", () => {
+  const muse: ModelConfig = {
+    ...config,
+    id: crypto.randomUUID(),
+    protocol: "openrouter",
+    connectionType: "api",
+    authMode: "bearer",
+    modelId: "meta/muse-video-2",
+    inputRules: {
+      ...config.inputRules,
+      profile: "openrouter-video",
+      allowedKinds: ["text", "image", "video", "audio"],
+      maxImages: 20,
+      maxVideos: 5,
+      maxAudios: 5,
+      videoModes: ["first_frame", "reference"],
+      frameRoles: [],
+      outputResolutions: ["720P"],
+      videoCapabilities: {
+        outputs: [{ resolution: "720P", durations: [4, 5, 6, 7, 8] }],
+        defaultResolution: "720P",
+        defaultDuration: 5,
+        dimensionStep: 2,
+      },
+    },
+  };
+  const veo: ModelConfig = {
+    ...muse,
+    id: crypto.randomUUID(),
+    modelId: "google/veo-3.1",
+    inputRules: {
+      ...muse.inputRules,
+      frameRoles: ["first_frame", "last_frame"],
+    },
+  };
+  const museNode = createNode("video");
+  museNode.data.prompt = "Slow camera push-in on a golden lantern";
+  museNode.data.settings = {
+    ...settings,
+    modelConfigId: muse.id,
+    videoMode: "first-last",
+    frameSlotsInitialized: true,
+    resolution: "720P",
+    durationSeconds: 5,
+  };
+  const img = createNode("image");
+  img.data.src = "data:image/png;base64,iVBORw0KGgo=";
+
+  const resolved = getNodeGenerationSettings(museNode, [muse, veo]);
+  assert.equal(resolved.videoMode, "reference");
+  assert.equal(resolved.firstFrameNodeId, undefined);
+  assert.equal(backendBlocker(resolved, [img], [muse, veo]), null);
+
+  const connected = fillConnectedFrames(
+    museNode.data.settings,
+    [img],
+    modelFrameCapabilities([muse, veo]),
+  );
+  assert.equal(connected.videoMode, "reference");
+  assert.equal(connected.firstFrameNodeId, undefined);
+
+  const veoNode = createNode("video");
+  veoNode.data.settings = {
+    ...settings,
+    modelConfigId: veo.id,
+    videoMode: "first-last",
+    frameSlotsInitialized: true,
+  };
+  const resolvedVeo = getNodeGenerationSettings(veoNode, [muse, veo]);
+  assert.equal(resolvedVeo.videoMode, "first-last");
+  const connectedVeo = fillConnectedFrames(
+    veoNode.data.settings,
+    [img],
+    modelFrameCapabilities([muse, veo]),
+  );
+  assert.equal(connectedVeo.videoMode, "first-last");
+  assert.equal(connectedVeo.firstFrameNodeId, img.id);
+});
+
+test("OpenRouter image capabilities expose aspect ratios with auto sizing only and block fixed pixel sizes", () => {
+  const openrouterImage: ModelConfig = {
+    id: crypto.randomUUID(),
+    kind: "image",
+    url: "https://openrouter.ai/api/v1",
+    modelId: "meta/muse-image-2",
+    connectionType: "api",
+    protocol: "openrouter",
+    authMode: "bearer",
+    inputRules: {
+      profile: "openrouter-image",
+      allowedKinds: ["text", "image"],
+      maxImages: 10,
+      maxVideos: 0,
+      maxAudios: 0,
+      videoModes: [],
+      imageOutputs: [
+        { aspectRatio: "1:1", size: "auto" },
+        { aspectRatio: "16:9", size: "auto" },
+        { aspectRatio: "9:16", size: "auto" },
+      ],
+    },
+  };
+  const selected = serviceGenerationSettings(
+    {
+      ...generationDefaults("image"),
+      prompt: "A lantern in rain",
+      modelConfigId: openrouterImage.id,
+      aspectRatio: "16:9",
+      resolution: "1344x768",
+    },
+    openrouterImage,
+    [],
+    true,
+  );
+  assert.equal(selected.aspectRatio, "16:9");
+  assert.equal(selected.resolution, "auto");
+  assert.deepEqual(backendAspectRatios(selected, openrouterImage), ["auto", "1:1", "16:9", "9:16"]);
+  assert.deepEqual(backendResolutions(selected, openrouterImage), ["auto"]);
+  assert.deepEqual(backendResolutions({ ...selected, aspectRatio: "auto" }, openrouterImage), ["auto"]);
+  assert.equal(backendBlocker(selected, [], [openrouterImage]), null);
+  assert.notEqual(backendBlocker({ ...selected, resolution: "1344x768" }, [], [openrouterImage]), null);
+  assert.notEqual(backendBlocker({ ...selected, resolution: "2K" }, [], [openrouterImage]), null);
 });

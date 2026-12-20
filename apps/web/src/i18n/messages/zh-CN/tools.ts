@@ -462,6 +462,8 @@ export const tools = {
     "H3 默认支持 4–15 秒。支持长视频的 FastH3 参考服务可声明最长 30 秒。输出按 32 像素对齐，480P、768P 可留空宽高，其余档位需填写横屏尺寸，竖屏交换宽高。",
   "tools.videoCapabilities.helpDefault":
     "填写服务实际支持的规格；时长可写 4-10,15。像素尺寸按横屏填写，竖屏交换宽高，且须按像素对齐步长填写。",
+  "tools.videoCapabilities.helpOpenRouter":
+    "OpenRouter 按分辨率档位（如 720P、1080P、4K）和整数时长声明规格；可点击「读取服务声明」自动读取当前模型目录，或手动编辑。",
   "tools.videoCapabilities.output.heading": "输出规格 {index}",
   "tools.videoCapabilities.output.remove": "移除规格 {index}",
   "tools.videoCapabilities.output.resolution": "分辨率名称",

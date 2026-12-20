@@ -62,6 +62,7 @@ assert 'opendirector --help' not in prompt, 'per-command help discovery contradi
 sid='native-session'
 if 'Continue plan' in prompt:
  assert request['session_id']==sid and 'Save plan' not in prompt
+ assert 'Use the real canvas item id' in prompt, 'missing resumed canvas link guidance'
 else:
  assert 'session_id' not in request
 workspace_marker = Path('.continuation-test')

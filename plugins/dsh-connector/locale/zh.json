@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "OpenDirector 连接器",
+    "description": "连接 OpenDirector 桌面版、独立版或远程服务，在当前会话中使用官方 CLI。"
+  }
+}

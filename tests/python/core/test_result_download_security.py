@@ -271,3 +271,58 @@ def test_kling_download_does_not_follow_redirects(resolve):
     with pytest.raises(GenerationError):
         asyncio.run(provider.resume_result(kling_config(), 'mp4', 'https://cdn.test/video'))
     assert len(calls) == 1
+
+
+def test_proxied_public_download_keeps_pinned_ip_and_fails_closed_for_https_tunnel(monkeypatch, public_cdn):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from opendirector.integrations.volcengine import VolcengineGeneration
+
+    seen = []
+
+    class Proxy(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(('GET', self.path, self.headers.get('Host'), 'authorization' in {k.lower() for k in self.headers}))
+            body = png()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_CONNECT(self):
+            seen.append(('CONNECT', self.path, self.headers.get('Host'), 'authorization' in {k.lower() for k in self.headers}))
+            self.send_response(200, 'Connection Established')
+            self.end_headers()
+            self.close_connection = True
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Proxy)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    proxy = f'http://127.0.0.1:{server.server_port}'
+    for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+        monkeypatch.setenv(name, proxy)
+    for name in ('ALL_PROXY', 'all_proxy'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('NO_PROXY', '')
+    monkeypatch.setenv('no_proxy', '')
+    provider = VolcengineGeneration(None, retry_delays=())
+    try:
+        assert asyncio.run(provider.resume_result(CONFIG, 'png', 'http://cdn.test/result.png?sig=1', public_only=True)) == ('png', png())
+        assert seen == [('GET', 'http://93.184.216.34/result.png?sig=1', 'cdn.test', False)]
+
+        with pytest.raises(GenerationError) as error:
+            asyncio.run(provider.resume_result(CONFIG, 'png', 'https://cdn.test/result.png?sig=1', public_only=True))
+        assert error.value.details.stage == 'download'
+        assert seen[1:] == [('CONNECT', '93.184.216.34:443', '93.184.216.34:443', False)]
+
+        with pytest.raises(GenerationError) as private_error:
+            asyncio.run(provider.resume_result(CONFIG, 'png', 'https://127.0.0.1/private.png', public_only=True))
+        assert (private_error.value.details.stage, private_error.value.details.category) == ('download', 'protocol')
+        assert len(seen) == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

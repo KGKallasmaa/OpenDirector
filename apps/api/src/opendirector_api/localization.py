@@ -163,6 +163,14 @@ ENGLISH_BY_CODE = {
     'bigmodel_video_frames': 'Use text, one first-frame image, or an explicit first/last pair. Each frame slot accepts one image; a last frame requires a first frame. Reference and continuation modes are not supported.',
     'bigmodel_video_prompt': 'CogVideoX-3 prompts allow up to 512 characters. Provide a prompt or frame image.',
     'bigmodel_video_cancel': 'Remote BigModel video cancellation is not connected. The task may continue running and incur charges.',
+    'openrouter_model': 'Choose a valid OpenRouter image or video model with API key authentication.',
+    'openrouter_output': 'Choose an output resolution, aspect ratio, or integer duration supported by the OpenRouter model. OpenRouter image models use automatic sizing with aspect ratio only.',
+    'openrouter_parameters': 'Choose a video mode, aspect ratio, and audio option supported by the OpenRouter model.',
+    'openrouter_image': 'OpenRouter reference images must be valid PNG, JPEG, WebP, or GIF files, up to 20 MB each.',
+    'openrouter_frames': 'Check frame slots for this OpenRouter video model. Models without frame slots require reference mode; each frame slot takes one image and a last frame requires a first frame.',
+    'openrouter_media': 'Check the reference file format, size, and count limits for OpenRouter.',
+    'openrouter_prompt': 'Enter an OpenRouter prompt of up to 20,000 characters.',
+    'openrouter_video_cancel': 'OpenRouter does not provide a unified remote video cancellation endpoint. The task may continue running and incur charges.',
     'execution_file_link': 'Execution files must not have hard links.',
     'runninghub_model': 'Choose Kling 4.5 Preview and the official RunningHub API endpoint.',
     'runninghub_prompt': 'Enter a prompt for text-to-video. The limit is 52,000 English or 22,000 other characters, weighted proportionally for mixed text.',
@@ -459,8 +467,18 @@ def model_list_message(chinese: str) -> str | None:
     status = int(upstream_status[1])
     queried = re.search(r'GET (\S+?)[）)]', chinese)
     where = f", GET {queried[1]}" if queried else ""
+    endpoint_path = "/models"
+    if queried:
+        for candidate in ("/images/models", "/videos/models"):
+            if queried[1].endswith(candidate):
+                endpoint_path = candidate
+                break
     if status >= 500:
         hint = "the service is temporarily unavailable"
+    elif status == 404:
+        hint = f"the address has no {endpoint_path} endpoint; check the Base URL, which usually ends with /v1"
+    elif status == 405:
+        hint = f"the address does not accept GET {endpoint_path}; check the Base URL"
     else:
         hint = MODEL_LIST_HINTS.get(status, "the service returned an unexpected status")
     return (
@@ -494,6 +512,9 @@ def localized_error_for_language(
         translated = model_list_message(chinese)
         if translated:
             return translated
+    size_limit = re.fullmatch(r'模型声明超过 (\d+) MB，未修改配置。', chinese)
+    if size_limit:
+        return f'The model declaration exceeds {size_limit[1]} MB. Nothing was changed.'
     if code.startswith(('capability_', 'image_input_', 'tool_source_')):
         translated = english_capability_message(chinese)
         if translated:

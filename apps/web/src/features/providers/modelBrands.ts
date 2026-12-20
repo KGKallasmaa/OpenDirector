@@ -21,6 +21,7 @@ export function modelBrand(modelId: string, explicitOrganization?: string) {
     [/^(gpt-|o[134](?:-|$))/i, "openai"],
     [/^(gemma|gemini|translategemma)/i, "google"],
     [/^(llama)/i, "meta-llama"],
+    [/^muse-/i, "meta-models"],
     [/^(phi-)/i, "microsoft"],
     [/^(mistral|ministral|mixtral)/i, "mistralai"],
     [/^(hunyuan)/i, "tencent"],
