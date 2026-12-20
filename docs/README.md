@@ -13,6 +13,7 @@ This directory is the entry point for the repository's shared documentation. The
 | [Desktop architecture](architecture/desktop.md) ([中文](architecture/desktop.zh-CN.md)) | Electron, the Python Host, project storage, and shutdown behavior | Process, request, storage, or lifecycle boundaries change |
 | [Test contracts](architecture/test-contracts.md) | Test/production boundaries, how to avoid stale assertions and environment-dependent red runs | Test infrastructure, capability gates, or contract ownership change |
 | [Capability mapping contract](architecture/capability-contract.md) | Evidenced upstream vocabulary, the `(operation, profile) → capability` table, the untranslatable declarations, and how it feeds discovery | Upstream vocabulary, capability ids, or discovery matching change |
+| [Multimodal model connections](architecture/model-connection-multimodal.md) | One connection (address + credentials) that adds text, image, video and audio models in one pass, with per-kind discovery and partial-save semantics | The connection object, its endpoints, or multi-kind save rules change |
 | [Roadmap](development/roadmap.md) | Capability dependencies and delivery criteria | Scope, dependencies, or acceptance criteria change |
 | [Validation guide](development/validation.md) | Reproducible checks and evidence requirements | Tools, runtime requirements, or validation entry points change |
 | [Agent turn timing](development/agent-timing.md) ([中文](development/agent-timing.zh-CN.md)) | Where one agent turn spends its time, and the pre-registered bands that decide the next optimization | The ledger, its reader, or a decision band changes |
@@ -20,6 +21,7 @@ This directory is the entry point for the repository's shared documentation. The
 | [CI layer assessment](development/ci-layer-assessment.md) | Timing evidence, critical PR representatives and staged Python classification | Measured evidence or classification decisions change |
 | [Issue #87 Windows handoff](development/issue-87-windows-handoff.md) ([中文](development/issue-87-windows-handoff.zh-CN.md)) | Native ACL repair and final text acceptance | The shared checkpoint or native validation scope changes |
 | [Development lessons](development/lessons.md) | Risks identified from recent fixes | New evidence emerges or a lesson no longer applies |
+| [Project memory sidecar](development/agent-memory.md) | P1 opt-in project memory storage, deterministic extraction, envelope injection, HTTP API, and performance bounds | Memory schema, extraction rules, API, or switch semantics change |
 | [CI failure patterns](development/ci-failures.md) | Known timing-sensitive CI failures and how to tell flakes from regressions | A pattern is fixed, newly observed, or the watchlist changes |
 | [Public website](../website/README.md) | Local preview, installer links, and GitHub Pages deployment | Website deployment or installer publishing changes |
 | [Release tags and daily cuts](development/release.md) | Public SemVer tags and the daily patch cut | The tag scheme, daily cut gate, or version-field set changes |
@@ -39,6 +41,7 @@ This directory is the entry point for the repository's shared documentation. The
 | [Local models](guides/local-models.md) ([中文](guides/local-models.zh-CN.md)) | Shared Omni runtime, deployment wizard, managed lifecycle and speech transcription | Local deployment, runtime pins, lifecycle or transcription changes |
 | [Ark video references / 方舟视频参考](guides/ark-video-references.md) | Connection-owned TOS configuration, video input transmission and recovery | Ark video references or transport requirements change |
 | [OpenAI Images](guides/openai-images.md) | Wiring gpt-image as an optional image service, request shape and failures | Integration fields, capability scope, or the OpenAI interface change |
+| [OpenRouter](guides/openrouter.md) ([中文](guides/openrouter.zh-CN.md)) | Chat, image generation/editing, and async video generation (including Meta Muse 2) through OpenRouter | OpenRouter presets, endpoints, capability parsing, or recovery behavior change |
 | [RunningHub](guides/runninghub.md) ([中文](guides/runninghub.zh-CN.md)) | Kling 4.5 Preview text, frame inputs and draft conversion | RunningHub connection, inputs or draft eligibility change |
 | [Kling video](guides/kling-video.md) ([中文](guides/kling-video.zh-CN.md)) | Kling 4.5 Preview drafts, 4.0 and Flash setup, model-specific inputs, and recovery limits | Kling inputs, model declarations, or recovery behavior change |
 | [BigModel video](guides/bigmodel-video.md) ([中文](guides/bigmodel-video.zh-CN.md)) | CogVideoX-3 text, single-image and first/last-frame generation, task recovery and adoption | BigModel protocol, inputs, output sizes or recovery behavior change |
@@ -47,7 +50,7 @@ This directory is the entry point for the repository's shared documentation. The
 | [Seed Audio 1.5 follow-up validation](development/seed-audio-1-5-followups.md) | Before/after screenshots and recordings for the composer, voice library, video link and captions | The captured workflow or evidence changes |
 | [Desktop application](development/desktop.md) ([中文](development/desktop.zh-CN.md)) | Desktop build, CLI registration, and release checks | Build, CLI registration, or release checks change |
 | [Assistant turn timing](development/turn-timing.md) ([中文](development/turn-timing.zh-CN.md)) | Turn duration fields, measurement boundary, states, and the Trace Timing Overview design | Timing fields, boundary, or Trace overview design change |
-| [Agent runtime](architecture/agent-runtime.md) | Agent runtime architecture and Job origin tracing | Runtime architecture or Job origin semantics change |
+| [Agent runtime](architecture/agent-runtime.md) | Agent runtime architecture, Pi compaction recovery and Job origin tracing | Runtime architecture, compaction contract or Job origin semantics change |
 
 The root [README](../README.md) introduces the product and examples and links to quick-start and documentation. See [installation and updates](guides/installation.md) ([中文](guides/installation.zh-CN.md)) for installation, and the [user guide](guides/user-guide.md) ([中文](guides/user-guide.zh-CN.md)) for configuration, creation, and troubleshooting. The README does not contain the full manual, implementation architecture, development tests, research sources, or iteration history. Source code and generated contracts describe the implementation; architecture and roadmap documents describe goals and do not establish that a capability is already available.
 

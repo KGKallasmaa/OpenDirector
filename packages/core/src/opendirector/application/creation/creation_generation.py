@@ -234,6 +234,12 @@ class CreationGeneration(GenerationRuntime):
             'video': {'duration': 5, 'ratio': 'adaptive', 'generate_audio': True},
             'audio': {'speaker': 'zh_female_vv_uranus_bigtts', 'audio_params': {'format': 'mp3', 'sample_rate': 24000}}}[spec.kind]
         intent = spec.parameters.model_dump(exclude_none=True)
+        if config['protocol'] == 'openrouter':
+            from opendirector.domain.providers import openrouter
+            if spec.kind == 'image':
+                return openrouter.image_parameters(config, intent)
+            if spec.kind == 'video':
+                return openrouter.video_parameters(config, intent)
         if spec.kind == 'video' and config['protocol'] == 'opendev_magi':
             from opendirector.domain.providers.opendev_magi import parameters as opendev_magi_parameters
             return opendev_magi_parameters(config, intent)
@@ -401,7 +407,7 @@ class CreationGeneration(GenerationRuntime):
             profile = input_rules(config)['profile']
             return dict(kind=kind, size=parameters['size'],
                 quality=parameters.get('quality', 'auto'),
-                responseFormat='b64_json' if profile in {'vllm-omni-image', 'vllm-omni-qwen-image'} else 'url' if config['protocol'] == 'volcengine' or profile in {'moss-image', 'minimax-h3-image', 'bigmodel-glm-image'} else None,
+                responseFormat='b64_json' if profile in {'vllm-omni-image', 'vllm-omni-qwen-image'} else 'url' if config['protocol'] == 'volcengine' or profile in {'moss-image', 'minimax-h3-image', 'bigmodel-glm-image', 'openrouter-image'} else None,
                 outputFormat='png', watermark=parameters.get('watermark_enabled', parameters.get('watermark')),
                 numInferenceSteps=parameters.get('num_inference_steps'), guidanceScale=parameters.get('guidance_scale'))
         if kind == 'audio' and parameters.get('creation_type') == 'music':
@@ -517,6 +523,12 @@ class CreationGeneration(GenerationRuntime):
                 elif requested_mode != 'submit-explicit':
                     if requested_mode != 'submit' or await retry_storage_lock(self._dispatch_requires_explicit_recovery, latest):
                         return
+            if requested_mode == 'download' and mode == 'remote':
+                fallback = await self._openrouter_signed_download(task, latest, pinned, mode)
+                if fallback is None:
+                    return
+                mode = 'download'
+                config = {**fallback, 'proxyMode': latest.inputSnapshot.model.proxyMode}
             if mode not in {'submit', 'remote', 'download', 'local'} or latest.cancelRequested and (latest.remoteCancellation == 'confirmed' or mode == 'submit'):
                 return
             if mode in {'submit', 'remote'} and config is None:
@@ -1000,8 +1012,14 @@ class CreationGeneration(GenerationRuntime):
                                   pipelineExecutionId=execution['executionId'])
         if command.type == 'generation.submit':
             key = (str(command.projectId), str(command.commandId))
+            fingerprint = command_fingerprint(command)
+            active = self.accepting.get(key)
+            if active is not None and not active[1].done():
+                if active[0] != fingerprint:
+                    raise ProjectError('该 commandId 已用于不同输入，请使用新的命令标识。', 409, code='command_conflict')
+                return await asyncio.shield(active[1])
             while previous := self.accepting.get(key):
-                await asyncio.gather(asyncio.shield(previous), return_exceptions=True)
+                await asyncio.gather(asyncio.shield(previous[1]), return_exceptions=True)
             pending = asyncio.create_task(retry_storage_lock(
                 self.prepare, command, session=session, source=source, agent_origin=agent_origin,
                 consent_job_id=consent_job_id))
@@ -1027,7 +1045,7 @@ class CreationGeneration(GenerationRuntime):
             # The continuation outlives a disconnected HTTP request.
             continuation = asyncio.create_task(finish())
             continuation.add_done_callback(lambda future: future.exception() if not future.cancelled() else None)
-            self.accepting[key] = continuation
+            self.accepting[key] = (fingerprint, continuation)
             return await asyncio.shield(continuation)
         if command.type not in {'job.cancel', 'job.recover'}:
             raise ProjectError('无效的任务命令。')
@@ -1308,6 +1326,20 @@ class CreationGeneration(GenerationRuntime):
             position={'x': x, 'y': y}, width=width, height=height, parentId=origin.parentId,
             binding={'role': 'material', 'objectRef': asset_ref(asset)})
 
+    @staticmethod
+    async def _openrouter_signed_download(task, job, pinned, mode):
+        if task.get('protocol') != 'openrouter' or mode != 'remote':
+            return None
+        from opendirector.integrations.openrouter import is_credential_free_result_url
+        snapshot_config = {**job.inputSnapshot.model.model_dump(mode='json'), 'apiKey': '', 'authMode': 'none'}
+        try:
+            metadata = await asyncio.to_thread(gateway().results(pinned, task['id']).metadata)
+        except ProjectError:
+            return None
+        if metadata and is_credential_free_result_url(metadata.get('url'), snapshot_config):
+            return snapshot_config
+        return None
+
     async def recover(self, project_id, job_id, session=None, *, explicit=False, wait=False, allow_submit=True, queued_only=False):
         job = await retry_storage_lock(self.get_job, project_id, job_id)
         if job is None or job.status == 'succeeded':
@@ -1362,9 +1394,10 @@ class CreationGeneration(GenerationRuntime):
                     else:
                         valid = config.get('imageAdapter', {}).get('id') == job.adapterParameters.get('imageAdapterId')
                 if valid and job.inputSnapshot.spec.kind == 'audio' and job.inputSnapshot.spec.parameters.voiceSelection is not None:
-                    from opendirector.domain.voices import voice_library_capabilities
+                    from opendirector.domain.voices import connection_matches, voice_library_capabilities
                     capabilities = voice_library_capabilities(config)
-                    valid = capabilities is not None and capabilities['connectionId'] == job.inputSnapshot.spec.parameters.voiceSelection.connectionId
+                    valid = capabilities is not None and connection_matches(
+                        capabilities, job.inputSnapshot.spec.parameters.voiceSelection.connectionId, config)
             except ProjectError:
                 valid = False
             if not valid:
@@ -1372,9 +1405,13 @@ class CreationGeneration(GenerationRuntime):
                     # Keep the accepted adapter and download policy without current credentials.
                     config = {**job.inputSnapshot.model.model_dump(mode='json'), 'apiKey': '', 'authMode': 'none'}
                 else:
-                    task.update(status='interrupted', recovery='review', resumeAllowed=False)
-                    await asyncio.to_thread(self.checkpoint, project_id, task, pinned)
-                    return job
+                    fallback = await self._openrouter_signed_download(task, job, pinned, mode)
+                    if fallback is not None:
+                        mode, config = 'download', fallback
+                    else:
+                        task.update(status='interrupted', recovery='review', resumeAllowed=False)
+                        await asyncio.to_thread(self.checkpoint, project_id, task, pinned)
+                        return job
         if config is not None:
             config = {**config, 'proxyMode': job.inputSnapshot.model.proxyMode}
         launch_mode = mode
@@ -1389,7 +1426,7 @@ class CreationGeneration(GenerationRuntime):
         """Wait for an already accepted submission continuation before control."""
         pending = self.accepting.get((str(project_id),str(command_id)))
         if pending:
-            await asyncio.shield(pending)
+            await asyncio.shield(pending[1])
 
     async def cancel(self, project_id, job_id, session):
         self.cancelled.add(job_id)
@@ -1421,7 +1458,7 @@ class CreationGeneration(GenerationRuntime):
             task = self.task(job)
             if stopped_before_dispatch:
                 task['errorDetails'] = None
-            task.update(status='cancelled', recovery=self.recovery(task, str(self.directory(project_id))), resumeAllowed=False)
+            task.update(status='cancelled', recovery=self._persisted_recovery(task, str(self.directory(project_id))), resumeAllowed=False)
             self.checkpoint(project_id, task, str(self.directory(project_id)))
         self.cancelled.discard(job_id)
 
@@ -1440,7 +1477,7 @@ class CreationGeneration(GenerationRuntime):
                         await self.recover(project['id'], str(job.id))
 
     async def close(self):
-        await asyncio.gather(*list(self.accepting.values()), return_exceptions=True)
+        await asyncio.gather(*(task for _, task in self.accepting.values()), return_exceptions=True)
         workers = list(self.jobs.values())
         for worker in workers:
             if not any(key in self.committing and value is worker for key, value in self.jobs.items()):

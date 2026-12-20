@@ -17,6 +17,26 @@ Work from the attachments without requiring a canvas item. Follow the active int
 4. Reread conflicting passages. Group only unresolved choices affecting the story or timing into one clarification with sources, options and a recommendation. Use the current mode's question flow. An answer revises the preview only.
 5. Show the grouped shots and total estimate in chat. Ask for separate confirmation of this version before placing text on the canvas. Stop here. Do not write assets or nodes, submit media jobs or change the timeline during preview.
 
+With Agent Shell, run `opendirector canvas storyboard-preview --help` for the JSON example. Prepare a UTF-8 plan in the execution directory with the title, overview and ordered scenes. Keep each shot number as a string, use positive integer durationMs and cite each source by assetId and locator. Run `opendirector canvas storyboard-preview --file plan.json`. Check the returned totals, version and first shot of each scene. To expand a shot, add `--shot N` counting from 1 across all scenes, even when labels repeat. Check the returned version before combining details. Preview again after changes. A version identifies a preview and grants no permission to write.
+
+### Place a confirmed storyboard
+
+In Agent Shell, save the full preview with `opendirector canvas storyboard-preview --file plan.json --save draft.json` in the execution directory. Show the version, scope and totals. Wait for explicit placement approval for that version and follow the current plan permissions. A clarification answer or a request to inspect one shot never authorizes placement.
+
+After approval run `opendirector --operation-id OPERATION_UUID canvas storyboard-place --file draft.json --confirmed-version VERSION`. Keep the operation ID, version and saved draft unchanged on retry. If the draft is lost, regenerate it and compare versions. On a conflict or changed version, stop, preview again and request fresh approval. Check the receipt, report the scene IDs and canvas positions from `canvasPlacements`, then stop. Do not launch media or change the timeline.
+
+Only after successful placement, end the reply with a blank line and a Markdown definition such as `[opendirector-canvas]: #PROJECT_ID/SCENE_ID/SHOT_ID`. Use the receipt's projectId and 1–12 distinct itemId values from canvasPlacements in display order. Include scene groups and any requested shots. Use actual UUIDs, never labels or preview IDs. Keep the human-readable summary above it.
+
+### Revise placed shot text
+
+Read the new source by its asset ID, even if its name matches. Map affected shots to their original placement item IDs. Never guess from repeated labels. If the original draft, confirmed version or mapping is missing, ask for the baseline or clarification and stop. Do not place a second storyboard.
+
+Run `opendirector canvas storyboard-diff --draft draft.json --version VERSION --file changes.json` with up to 12 distinct shots per call. Use `{"changes":[{"itemId":"UUID","text":"full proposed Markdown including source notes"}]}`. Preserve citations and identify revised sources accurately. Compare the returned base, current and proposed text. Skip unchanged shots. Keep locked or unavailable items untouched. Group conflicts for clarification and preserve hand edits. A clarification does not authorize edits.
+
+A prior approved edit can also appear as a conflict. Only when the user resolves a specific text conflict, include that row's returned currentRevision as resolvedRevision with the chosen text and preview it again. Never infer consent from the asset or reuse a resolution after another change. Leave conflicts without currentRevision untouched.
+
+Ask separately which review rows to apply. After explicit approval recheck the diff and stop on changes. For each approved review row only, use `opendirector canvas text update --id ITEM_ID --file shot.md --expected-version EXPECTED_VERSION` with its exact proposed Markdown and expectedVersion. Verify the receipt and reread the text. Never move, unlock or recreate nodes. Report any failures and stop before media work.
+
 ### Reconcile a shot list with the script and sound cues
 
 - Identify shot rows by their headers and content. Skip totals and unrelated sheets. Keep the original shot IDs, leading zeros and repeated rows. Cite sheet and cell addresses or CSV line ranges.

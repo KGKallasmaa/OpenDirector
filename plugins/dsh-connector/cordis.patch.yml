@@ -1,0 +1,3 @@
+- insert:
+    - id: opendirector-desk
+      name: '@local/opendirector-desk'

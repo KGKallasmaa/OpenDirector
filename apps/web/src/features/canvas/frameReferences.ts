@@ -29,6 +29,24 @@ export function normalizeFrameRatio(settings: GenerationSettings, rules?: InputR
     : settings;
 }
 
+export function normalizeVideoFrameMode(
+  settings: GenerationSettings,
+  rules?: Pick<InputRules, "frameRoles">,
+): GenerationSettings {
+  if (
+    settings.mode === "video" &&
+    settings.videoMode === "first-last" &&
+    rules?.frameRoles?.length === 0
+  )
+    return {
+      ...settings,
+      videoMode: "reference",
+      firstFrameNodeId: undefined,
+      lastFrameNodeId: undefined,
+    };
+  return settings;
+}
+
 export const FRAME_IMAGE_LIMIT = RULE_FACTS.frameImageLimit;
 export const frameImageLimitMessage = () =>
   tNow("errors.connection.frameCapacity");
@@ -87,6 +105,11 @@ export function fillConnectedFrames(
   incoming: readonly CanvasNode[],
   capabilities?: FrameCapabilities,
 ): GenerationSettings {
+  const normalized = normalizeVideoFrameMode(
+    settings,
+    capabilities?.rulesFor(settings),
+  );
+  if (normalized !== settings) return normalized;
   if (
     settings.mode !== "video" ||
     settings.videoMode !== "first-last" ||

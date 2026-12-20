@@ -5,28 +5,35 @@ import json
 import random
 import subprocess
 import time
+from copy import deepcopy
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from PIL import Image
-
+from fastapi.testclient import TestClient
+from generation_helpers import new_project
 from opendirector.agent.tools import AgentTools
+from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
 from opendirector.application.media_tools.tool_task_lifecycle import ToolTaskWriteRejected
 from opendirector.application.media_tools.tool_tasks import ToolTasks
-from opendirector.domain.providers.capability_messages import MissingToolModelError
-from opendirector.domain.providers.capabilities import TrackRequest
+from opendirector.application.providers.model_availability import ModelAvailability
 from opendirector.domain.projects import ProjectError
-from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
-from generation_helpers import new_project
+from opendirector.domain.providers.capabilities import TrackRequest
+from opendirector.domain.providers.capability_messages import MissingToolModelError
 from opendirector.infrastructure.local_projects import LocalProjects, child
 from opendirector.infrastructure.model_configs import ModelConfigs
-from opendirector.integrations.model_adapters import OpenAIImages, adapter_for, capabilities_of
+from opendirector.integrations.capability_probe import CapabilityProbe
+from opendirector.integrations.model_adapters import OpenAIImages, VllmOmniSegmentation, adapter_for, capabilities_of
 from opendirector.media import processing
-
+from opendirector_api.main import create_app
+from PIL import Image
+from test_model_availability import document
 
 pytestmark = pytest.mark.cpu
+
+
+# Tool tasks
 
 ZIMAGE = ('image', 'http://gpu:8210/v1', 'Tongyi-MAI/Z-Image-Turbo')
 H3 = ('video', 'http://gpu:8010/v1', 'MiniMaxAI/MiniMax-H3')
@@ -542,8 +549,8 @@ def test_interrupted_tasks_are_reported_after_restart(project):
 
 
 def test_qwen_image_edits_with_condition_images_on_its_grid_without_strength():
-    from opendirector.domain.providers.capabilities import ImageRequest
     from opendirector.domain.input_rules import input_rules
+    from opendirector.domain.providers.capabilities import ImageRequest
     config = {'kind': 'image', 'url': 'http://gpu:8210/v1', 'modelId': 'Qwen/Qwen-Image-2.1', 'protocol': 'openai', 'connectionType': 'self_hosted'}
     rules = input_rules(config)
     assert rules['profile'] == 'vllm-omni-qwen-image' and rules['maxImages'] == 4 and 'image' in rules['allowedKinds']
@@ -1470,3 +1477,121 @@ def test_mask_composite_rejects_a_mask_on_another_timeline(project):
         task = run(store, configs, None, project_id, session,
                    {'tool': 'video-mask-composite', 'sourceAssetIds': [depth, mask], 'parameters': {}})
         assert task['status'] == 'failed' and reason in task['error'], task['error']
+
+
+# Tool model errors
+
+# Missing tool models retain actionable reasons at the real HTTP boundary.
+
+
+@pytest.mark.parametrize('language', ['zh-CN', 'en-US'])
+@pytest.mark.parametrize('operation,capability,chinese,english', [
+    ('resize', 'image.edit', '图生图/图片编辑', 'image editing'),
+    ('selection', 'image.segment', '图像分割', 'image segmentation'),
+])
+def test_missing_tool_model_http_names_required_capability_without_creating_work(
+    project, monkeypatch, language, operation, capability, chinese, english,
+):
+    store, project_id, session = project
+    source = upload(store, project_id, session, 'source.png', png((64, 48)))
+    before = store.snapshot(project_id)
+    calls = []
+
+    async def unexpected_provider(*args, **kwargs):
+        calls.append(True)
+        raise AssertionError('A missing model must not submit a provider request')
+
+    monkeypatch.setattr(OpenAIImages, 'image', unexpected_provider)
+    monkeypatch.setattr(VllmOmniSegmentation, 'segment', unexpected_provider)
+    with TestClient(create_app(store.local), headers={
+        'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session,
+        'Accept-Language': language,
+    }) as client:
+        path = f'/api/creation/projects/{project_id}'
+        if operation == 'resize':
+            response = client.post(path + '/tool-tasks', json={
+                'id': str(uuid4()), 'tool': 'multi-size', 'sourceAssetIds': [source],
+                'parameters': {'aspectRatio': 'custom', 'outputWidth': 128, 'outputHeight': 128},
+            })
+        else:
+            response = client.post(path + '/image-selections', json={
+                'sourceAssetId': source, 'boxes': [{'x': 10, 'y': 8, 'width': 22, 'height': 24}],
+            })
+        assert response.status_code == 409, response.text
+        expected = (f'没有可用的「{chinese}」模型，请在“模型接入”中添加。' if language == 'zh-CN'
+                    else f'No {english} model is available. Add one in Model connections.')
+        assert response.json()['detail'] == expected
+        assert response.json()['code'] == 'tool_model_missing'
+        assert response.json()['requiredCapability'] == capability
+        assert client.get(path + '/tool-tasks').json()['tasks'] == []
+        assert store.snapshot(project_id) == before
+    assert calls == []
+
+
+# Tool optional image
+
+# Optional background completion fixes its model choice before segmentation.
+
+
+@pytest.mark.parametrize('state', ['paused', 'unsupported', 'added', 'changed', 'legacy'])
+def test_layer_background_completion_never_selects_a_later_model_for_new_work(project, state):
+    store, pid, session = project
+    configs = configure(store, SAM3)
+    model = None
+    if state in {'paused', 'unsupported', 'changed'}:
+        model = configs.save('image', 'http://image.test/v1', 'image-before', '', connection_type='self_hosted', protocol='openai')
+    declaration = document('image_edit', 'image_to_image', '/v1/images/edits', 'image', model='image-before',
+                           support='unsupported' if state == 'unsupported' else 'supported')
+    if state == 'paused':
+        declaration['models'][0]['operations']['image_edit']['execution']['state'] = 'paused'
+    probe = CapabilityProbe(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=declaration)))
+    source = upload(store, pid, session, 'source.png', png())
+    mask = upload(store, pid, session, 'mask.png', png(color='white', mode='L'))
+    segments, edits = [], []
+    tools = ToolTasks(store.local, configs, CreationToolAssets(store), projects=store, concurrency=1,
+        availability=ModelAvailability(configs, probe),
+        transport=httpx.MockTransport(segmentation_server(segments, {'person': [(0.9, (10, 8, 30, 32))]}, edits=edits)))
+    value = {'id': str(uuid4()), 'tool': 'layer-decompose', 'sourceAssetIds': [source],
+             'parameters': {'mode': 'description', 'prompt': 'person'}}
+    async def run():
+        try:
+            if state in {'paused', 'unsupported'}:
+                with pytest.raises(ProjectError) as error:
+                    await tools.submit(pid, {'id': str(uuid4()), 'tool': 'inpainting-remove',
+                        'sourceAssetIds': [source], 'maskAssetId': mask, 'parameters': {}}, session)
+                assert error.value.code == ('capability_paused' if state == 'paused' else 'capability_unavailable')
+                assert not tools.list(pid) and not segments and not edits
+            await tools.limit.acquire()
+            accepted = await tools.submit(pid, value, session)
+            expected = 'model' if state == 'changed' else 'transparent'
+            assert accepted['backgroundCompletion'] == expected
+            frozen = deepcopy(accepted['modelSnapshots'])
+            if state in {'added', 'legacy'}:
+                if state == 'legacy':
+                    with tools.store.transaction():
+                        old = tools.get(pid, accepted['id'])
+                        old.pop('backgroundCompletion')
+                        tools._write(tools._directory(pid), old)
+                configs.save('image', 'http://later.test/v1', 'image-later', '', connection_type='self_hosted', protocol='openai')
+            elif state == 'changed':
+                configs.save('image', 'http://later.test/v1', 'image-later', '', model['id'],
+                    connection_type='self_hosted', protocol='openai')
+            tools.limit.release()
+            await asyncio.gather(*tools.jobs.values())
+            result = tools.get(pid, accepted['id'])
+            assert result['status'] == 'succeeded', result['error']
+            assert result['modelSnapshots'] == frozen and len(result['outputs']) == 2
+            assert (await tools.submit(pid, value, session))['id'] == accepted['id']
+            assert segments == ['person']
+            if state == 'legacy':
+                assert len(edits) == 1 and 'backgroundCompletion' not in result
+                assert output_rgba(store, pid, result).getpixel((20, 20))[3] == 255
+            else:
+                assert not edits and output_rgba(store, pid, result).getpixel((20, 20))[3] == 0
+                assert result['backgroundCompletion'] == expected
+        finally:
+            await tools.close()
+    try:
+        asyncio.run(run())
+    finally:
+        probe.close()

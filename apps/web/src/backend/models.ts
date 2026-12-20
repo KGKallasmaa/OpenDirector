@@ -8,12 +8,15 @@ import type {
   VideoCapabilities,
 } from "./rules.ts";
 import {
+  availabilityBatches,
+  availabilityErrorSummary,
   availabilityModelKey,
   availabilityMatchesModel,
   currentAvailabilityForCatalog,
   failedAvailability,
   nextAvailabilityDelay,
   receiveAvailability,
+  updateAvailabilityErrors,
   type ModelAvailability,
 } from "./availability.ts";
 import type { AvailabilityCatalog } from "../contracts/generated.ts";
@@ -124,6 +127,54 @@ export function discoverModels(value: ModelConfigInput, configId?: string) {
   );
 }
 
+export type ConnectionKind = Exclude<ModelKind, "vision">;
+
+export interface ConnectionDiscoveryRequest {
+  url: string;
+  apiKey: string;
+  connectionType: "api" | "self_hosted";
+  authMode: "none" | "bearer";
+  proxyMode: "system" | "direct";
+  kinds: { kind: ConnectionKind; protocol: NonNullable<ModelConfig["protocol"]> }[];
+}
+
+export interface ConnectionDiscoveryResult {
+  kind: ConnectionKind;
+  protocol: NonNullable<ModelConfig["protocol"]> | null;
+  models: string[];
+  error: { code: string; message: string } | null;
+}
+
+export function discoverConnectionModels(value: ConnectionDiscoveryRequest) {
+  return request<{ results: ConnectionDiscoveryResult[] }>(
+    "/model-configs/discover-many",
+    json("POST", value),
+  );
+}
+
+export interface ConnectionSaveRequest {
+  url: string;
+  apiKey: string;
+  connectionType: "api" | "self_hosted";
+  authMode: "none" | "bearer";
+  proxyMode: "system" | "direct";
+  capabilityAutoCheck?: boolean | null;
+  providerId?: string;
+  entries: {
+    kind: ConnectionKind;
+    protocol: NonNullable<ModelConfig["protocol"]>;
+    modelIds: string[];
+    modelOptions?: Record<string, ModelOptions>;
+  }[];
+}
+
+export interface ConnectionSaveReceipt {
+  providerId: string;
+  saved: ModelConfig[];
+  rejected: { kind: ConnectionKind; code: string; message?: string }[];
+  kinds: ConnectionKind[];
+}
+
 export function testAgentModel(value: ModelConfigInput, configId?: string) {
   return request<{ elapsedMs: number }>(
     "/model-configs/test-agent",
@@ -167,7 +218,10 @@ export function useBackendModels() {
   const latestQuery = useRef(new Map<string, number>());
   const alive = useRef(true);
   const [availabilityRevision, setAvailabilityRevision] = useState(0);
-  const [availabilityError, setAvailabilityError] = useState("");
+  const [availabilityErrors, setAvailabilityErrors] = useState<
+    Readonly<Record<string, string>>
+  >({});
+  const availabilityError = availabilityErrorSummary(availabilityErrors);
   const [checkingIds, setCheckingIds] = useState<ReadonlySet<string>>(
     new Set(),
   );
@@ -244,7 +298,12 @@ export function useBackendModels() {
         const received = new Map(
           result.models.map((item) => [item.configId, item]),
         );
-        setAvailabilityError("");
+        const clearedIds = [...initial.keys()].filter(
+          (id) => latestQuery.current.get(id) === serial,
+        );
+        setAvailabilityErrors((current) =>
+          updateAvailabilityErrors(current, clearedIds, null),
+        );
         const identityChanged = modelsRef.current.some((model) => {
           const expected = initial.get(model.id);
           const observation = received.get(model.id);
@@ -296,7 +355,12 @@ export function useBackendModels() {
               : model,
           ),
         );
-        setAvailabilityError(errorMessage(failure));
+        const failedIds = [...initial.keys()].filter(
+          (id) => latestQuery.current.get(id) === serial,
+        );
+        setAvailabilityErrors((current) =>
+          updateAvailabilityErrors(current, failedIds, errorMessage(failure)),
+        );
       } finally {
         if (alive.current)
           setCheckingIds(
@@ -347,6 +411,18 @@ export function useBackendModels() {
     );
     await afterSave([saved]);
   };
+  const saveConnection = async (value: ConnectionSaveRequest) => {
+    epoch.current += 1;
+    const receipt = await request<ConnectionSaveReceipt>(
+      "/model-configs/connections",
+      json("POST", value),
+    );
+    await refresh();
+    for (const batch of availabilityBatches(receipt.saved.map((model) => model.id)))
+      void refreshAvailability(batch);
+    return receipt;
+  };
+
   const saveMany = async (
     value: ModelConfigInput,
     modelIds: string[],
@@ -414,11 +490,14 @@ export function useBackendModels() {
     save,
     saveMany,
     connect,
+    saveConnection,
+    discoverConnectionModels,
     remove,
     removeService,
     updateSettings,
     availabilityRevision,
     availabilityError,
+    availabilityErrors,
     checkingIds,
     refreshAvailability,
   };

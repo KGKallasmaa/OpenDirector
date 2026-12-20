@@ -1,15 +1,23 @@
-"""Owner projection keeps the original access policy and confines all ACL edits."""
 import asyncio
 import os
 import struct
+import subprocess
+import sys
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import pytest
-
 from opendirector.agent import owner_rights as rights
+from opendirector.agent.directory_links import link_directory, unlink_directory
 from process_helpers import directory_link
 
+# Owner rights
 
-pytestmark = pytest.mark.cpu
+# Owner projection keeps the original access policy and confines all ACL edits.
 
 
 USER = bytes.fromhex('010100000000000515000000')
@@ -24,11 +32,13 @@ def entries(value):
     return rights._entries(value)
 
 
+@pytest.mark.cpu
 def test_owner_projection_leaves_other_acl_verbatim():
     before = acl(rights._ace(0, 3, 0x1F01FF, USER))
     assert rights.owner_entries(before, USER, writable=True) == (before, [])
 
 
+@pytest.mark.cpu
 def test_owner_projection_keeps_owner_aces_and_excludes_security_authority():
     original = rights._ace(0, 3, 0x1F01FF, rights.OWNER)
     before = acl(original)
@@ -40,12 +50,14 @@ def test_owner_projection_keeps_owner_aces_and_excludes_security_authority():
     assert all(item[1] == 11 for item in added if item[8:] == rights.CREATOR)
 
 
+@pytest.mark.cpu
 def test_ancestor_projection_never_grants_write_or_inheritance():
     before = acl(rights._ace(0, 3, 0x1F01FF, rights.OWNER))
     _, added = rights.owner_entries(before, USER)
     assert added == [rights._ace(0, 0, rights.READ, USER)]
 
 
+@pytest.mark.cpu
 @pytest.mark.parametrize('flags', [0, 16, 19])
 def test_inherited_group_denies_cannot_be_bypassed_by_owner_allow(flags):
     deny = rights._ace(1, flags, 0x2, WORLD)
@@ -55,6 +67,7 @@ def test_inherited_group_denies_cannot_be_bypassed_by_owner_allow(flags):
     assert not any(item[0] == 0 and item[8:] == USER and struct.unpack_from('<I', item, 4)[0] & 2 for item in added)
 
 
+@pytest.mark.cpu
 def test_owner_denial_is_retained_and_materialized_for_the_same_owner():
     deny = rights._ace(1, 3, 2, rights.OWNER)
     before = acl(deny, rights._ace(0, 3, 0x1F01FF, rights.OWNER))
@@ -65,12 +78,14 @@ def test_owner_denial_is_retained_and_materialized_for_the_same_owner():
     assert all(not struct.unpack_from('<I', item, 4)[0] & 2 for item in added if item[0] == 0)
 
 
+@pytest.mark.cpu
 def test_inherit_only_does_not_become_effective_on_the_parent():
     before = acl(rights._ace(0, 11, 0x1F01FF, rights.OWNER))
     _, added = rights.owner_entries(before, USER, writable=True)
     assert added == [rights._ace(0, 11, rights.MODIFY, rights.CREATOR)]
 
 
+@pytest.mark.cpu
 def test_generic_owner_rights_are_limited_and_repeated_planning_is_idempotent():
     before = acl(rights._ace(0, 3, 0x10000000, rights.OWNER))
     after, added = rights.owner_entries(before, USER, writable=True)
@@ -78,16 +93,19 @@ def test_generic_owner_rights_are_limited_and_repeated_planning_is_idempotent():
     assert rights.owner_entries(after, USER, writable=True) == (after, [])
 
 
+@pytest.mark.cpu
 @pytest.mark.parametrize('value', [b'', b'\x02\0\x08\0\x01\0\0\0', b'\x02\0\x09\0\0\0\0\0'])
 def test_invalid_acl_is_rejected(value):
     with pytest.raises(ValueError): rights.owner_entries(value, USER, writable=True)
 
 
+@pytest.mark.cpu
 def test_unsupported_ace_is_not_reinterpreted():
     before = acl(rights._ace(0, 3, 0x1F01FF, rights.OWNER), rights._ace(9, 0, 2, USER))
     with pytest.raises(ValueError, match='Unsupported'): rights.owner_entries(before, USER, writable=True)
 
 
+@pytest.mark.cpu
 @pytest.mark.skipif(os.name != 'nt', reason='requires Windows security descriptors')
 class TestWindowsOwnerRights:
     @pytest.fixture
@@ -343,6 +361,7 @@ class TestWindowsOwnerRights:
         assert self.security(work) == before
 
 
+@pytest.mark.cpu
 def test_generic_execute_projection_never_adds_data_or_ea_reads():
     owner = bytes.fromhex('010100000000000515000000')
     before = rights._acl(b'\x02\0', [rights._ace(0, 11, 0x20000000, rights.OWNER)])
@@ -352,6 +371,7 @@ def test_generic_execute_projection_never_adds_data_or_ea_reads():
     assert all(not struct.unpack_from('<I', item, 4)[0] & 9 for item in added)
 
 
+@pytest.mark.cpu
 @pytest.mark.skipif(os.name != 'nt', reason='requires native Windows ACL inheritance')
 def test_execute_only_inheritance_does_not_become_readable_after_initialization(tmp_path):
     async def check():
@@ -381,3 +401,428 @@ def test_execute_only_inheritance_does_not_become_readable_after_initialization(
                 assert file.write_bytes(b'KEEP') == 4
                 with pytest.raises(PermissionError): file.read_bytes()
     asyncio.run(check())
+
+
+# Owner rights journal
+
+# Deterministic journaling checks; native races live in lifecycle tests.
+
+
+def failure(code):
+    error = OSError('controlled native failure')
+    error.winerror = code
+    return error
+
+
+def projection(monkeypatch, stage):
+    owner = bytes.fromhex('010100000000000515000000')
+    ancestor = rights._acl(b'\x02\0', [rights._ace(1, 0, 2, rights.OWNER),
+        rights._ace(0, 3, 0x1F01FF, rights.OWNER)])
+    work = rights._acl(b'\x02\0', [rights._ace(0, 3, 0x1F01FF, rights.OWNER)])
+    external = rights._ace(1, 0, 2, owner)
+    acls, writes, closed, races = {1: ancestor, 2: work}, [], [], []
+    def write(handle, acl, *, before_write=None, on_write=None):
+        if before_write is not None: before_write()
+        if stage == 'setter_failure': raise failure(5)
+        acls[handle % 100] = acl
+        writes.append((handle % 100, acl))
+        if on_write is not None: on_write()
+    api = SimpleNamespace(owner=owner, c=SimpleNamespace(WinError=failure),
+        kernel=SimpleNamespace(CloseHandle=closed.append),
+        checked=lambda handle: True, children=lambda handle: (),
+        identity=lambda handle: bytes([handle % 100]),
+        security=lambda handle: (owner, acls[handle % 100]),
+        open=lambda parent, name, **options: name + 100,
+        set_acl=write)
+    @contextmanager
+    def guard(api, handle):
+        # Read/transform check, native pre-write check, then post-write check.
+        checks = 0
+        def unchanged():
+            nonlocal checks
+            checks += 1
+            if (handle % 100 == 1 and not races
+                    and checks == (1 if stage == 'before_write' else 3)
+                    and stage != 'setter_failure'):
+                races.append({'writesBeforeConflict': len(writes)})
+                current = acls[1]
+                acls[1] = rights._acl(current, [external] + rights._entries(current))
+                raise failure(995)
+        try: yield unchanged
+        finally: closed.append(handle)
+    monkeypatch.setitem(sys.modules, 'opendirector.agent.windows_acl_guard',
+        SimpleNamespace(descriptor_guard=guard))
+    state = object.__new__(rights._Projection)
+    state.api, state.nodes, state.changes = api, [(1, False), (2, True)], []
+    state.unconfirmed = {}
+    state.locations, state.applied = {1: (0, 1), 2: (0, 2)}, False
+    state.initialized = False
+    return state, acls, ancestor, work, external, races, closed
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize('stage', ['before_write', 'after_write'])
+@pytest.mark.parametrize('completed', [False, True])
+def test_journal_distinguishes_unwritten_retry_from_unconfirmed_installation(monkeypatch, stage, completed):
+    state, acls, ancestor, work, external, races, closed = projection(monkeypatch, stage)
+    if stage == 'after_write':
+        with pytest.raises(rights.InstallationUnconfirmedError): state.apply()
+    else: state.apply()
+    assert races == [{'writesBeforeConflict': 0 if stage == 'before_write' else 1}]
+    recorded = [entry for handle, writable, added in state.changes if not writable for entry in added]
+    assert recorded.count(external) == (0 if stage == 'before_write' else 1)
+    if stage == 'after_write':
+        # Post-ack installation conflicts now reject execution, even when this
+        # particular writer happened to preserve the original installation.
+        # The host cannot distinguish that from an identical replacement.
+        before_close = acls[1]
+        with pytest.raises(ExceptionGroup) as error: state.close()
+        assert all(isinstance(item, rights.InstallationUnconfirmedError) for item in error.value.exceptions)
+        assert acls[1] == before_close and rights._entries(acls[1]).count(external) == 2
+        assert acls[2] == work and not state.applied
+    else:
+        state.applied = completed
+        state.close()
+        assert rights._entries(acls[1]) == [external] + rights._entries(ancestor)
+        if completed: assert acls[2] != work
+        else: assert acls[2] == work
+    assert closed.count(1) == closed.count(2) == 1
+    assert not state.changes and not state.nodes
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize('replay_stale', [False, True])
+@pytest.mark.parametrize('completed', [False, True])
+def test_cleanup_after_final_check_cannot_silently_accept_a_replayed_grant(monkeypatch, replay_stale, completed):
+    state, acls, ancestor, work, external, _, closed = projection(monkeypatch, 'setter_failure')
+    unrelated = rights._ace(1, 0, 4, bytes.fromhex('010100000000000516000000'))
+    cleanup, raced, broken = False, False, False
+    queued, events, removals = [], [], []
+    def write(handle, acl, *, before_write=None, on_write=None):
+        nonlocal raced, broken
+        if before_write is not None: before_write()
+        if cleanup and handle % 100 == 1 and not raced:
+            events.append('after_final_check')
+            snapshot = acls[1] if replay_stale else acl
+            queued.append(rights._acl(snapshot, [unrelated] + rights._entries(snapshot)))
+            raced = broken = True
+        acls[handle % 100] = acl
+        if cleanup and handle % 100 == 1: removals.append(acl)
+        if on_write is not None: on_write()
+        if broken: events.append('native_success')
+    @contextmanager
+    def guard(api, handle):
+        nonlocal broken
+        def unchanged():
+            if broken: raise failure(995)
+        try: yield unchanged
+        finally:
+            closed.append(handle)
+            if broken:
+                # A real writer waits for acknowledgment, then writes its
+                # saved descriptor. Do not replay it before native removal.
+                acls[1] = queued.pop()
+                broken = False
+                events.append('writer_replayed')
+    state.api.set_acl = write
+    monkeypatch.setitem(sys.modules, 'opendirector.agent.windows_acl_guard', SimpleNamespace(descriptor_guard=guard))
+    state.apply()
+    acls[1] = rights._acl(acls[1], [external] + rights._entries(acls[1]))
+    before = acls[1]
+    state.applied, cleanup = completed, True
+    if replay_stale:
+        with pytest.raises(ExceptionGroup) as error: state.close()
+        assert len(error.value.exceptions) == 1
+        assert isinstance(error.value.exceptions[0], rights.CleanupUnconfirmedError)
+    else: state.close()
+    assert events == ['after_final_check', 'native_success', 'writer_replayed']
+    assert len(removals) == 1, 'A committed removal must not be spent twice'
+    expected = before if replay_stale else rights._acl(ancestor, [external] + rights._entries(ancestor))
+    assert acls[1] == rights._acl(expected, [unrelated] + rights._entries(expected))
+    assert (acls[2] != work) is completed
+    assert closed.count(1) == closed.count(2) == 1
+    assert not state.changes and not state.nodes
+
+
+@pytest.mark.cpu
+def test_failed_setter_does_not_commit_a_proposed_change(monkeypatch):
+    state, acls, ancestor, work, _, _, _ = projection(monkeypatch, 'setter_failure')
+    try:
+        with pytest.raises(OSError) as error: state.apply()
+        assert error.value.winerror == 5
+        assert state.changes == []
+    finally: state.close()
+    assert acls == {1: ancestor, 2: work}
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize('failure_type', [OSError, asyncio.CancelledError, KeyboardInterrupt])
+def test_post_ack_setter_error_with_confirmed_guard_still_rolls_back(monkeypatch, failure_type):
+    state, acls, ancestor, work, _, _, closed = projection(monkeypatch, 'setter_failure')
+    failed = False
+    def write(handle, acl, *, before_write=None, on_write=None):
+        nonlocal failed
+        if before_write is not None: before_write()
+        acls[handle % 100] = acl
+        if on_write is not None: on_write()
+        if handle % 100 == 2 and not failed:
+            failed = True
+            raise failure_type('injected after actual ACL write')
+    state.api.set_acl = write
+    with pytest.raises(failure_type, match='injected after actual ACL write'): state.apply()
+    state.close()
+    assert failed and acls == {1: ancestor, 2: work}
+    assert closed.count(1) == closed.count(2) == 1
+    assert not state.changes and not state.nodes and not state.unconfirmed
+
+
+@pytest.mark.cpu
+def test_unconfirmed_workspace_does_not_block_confirmed_ancestor_cleanup(monkeypatch):
+    state, acls, ancestor, _, _, _, closed = projection(monkeypatch, 'setter_failure')
+    receipts, replay = [], []
+    def write(handle, acl, *, before_write=None, on_write=None):
+        if before_write is not None: before_write()
+        acls[handle % 100] = acl
+        if on_write is not None: on_write()
+        receipts.append(handle % 100)
+    @contextmanager
+    def guard(api, handle):
+        def unchanged():
+            if handle % 100 == 2 and 2 in receipts and not replay:
+                replay.append(acls[2])
+                raise failure(995)
+        try: yield unchanged
+        finally: closed.append(handle)
+    state.api.set_acl = write
+    monkeypatch.setitem(sys.modules, 'opendirector.agent.windows_acl_guard', SimpleNamespace(descriptor_guard=guard))
+    with pytest.raises(rights.InstallationUnconfirmedError): state.apply()
+    with pytest.raises(ExceptionGroup) as error: state.close()
+    assert len(error.value.exceptions) == 1 and isinstance(error.value.exceptions[0], rights.InstallationUnconfirmedError)
+    assert acls == {1: ancestor, 2: replay[0]}
+    assert receipts == [1, 2, 1], 'Only the confirmed ancestor installation may be removed'
+    assert closed.count(1) == closed.count(2) == 1
+    assert not state.changes and not state.nodes and not state.unconfirmed
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize('stage', ['after_native_ack', 'after_final_post_check', 'after_ack_exception'])
+@pytest.mark.parametrize('writer_policy', ['stale_without_read', 'stale_equal_counts', 'additive'])
+def test_installation_break_after_ack_never_spends_uncertain_ownership(monkeypatch, stage, writer_policy):
+    state, acls, ancestor, work, external, _, closed = projection(monkeypatch, 'setter_failure')
+    receipts, events, snapshots = [], [], []
+    broken = False
+    def compete():
+        nonlocal broken
+        entries = rights._entries(acls[1] if writer_policy == 'additive' else ancestor)
+        entries.insert(0, external)
+        if writer_policy == 'stale_equal_counts':
+            entries.append(rights._ace(0, 0, rights.READ, state.api.owner))
+        snapshots.append(rights._acl(ancestor, entries))
+        broken = True
+        events.append(stage)
+    def write(handle, acl, *, before_write=None, on_write=None):
+        if before_write is not None: before_write()
+        acls[handle % 100] = acl
+        if on_write is not None: on_write()
+        receipts.append(handle % 100)
+        if handle % 100 == 1 and not events and stage == 'after_ack_exception':
+            compete()
+            raise OSError('setter instrumentation failed after native acknowledgment')
+    @contextmanager
+    def guard(api, handle):
+        nonlocal broken
+        returned = False
+        def unchanged():
+            if handle % 100 == 1 and receipts and not events and stage == 'after_native_ack':
+                compete()
+            if broken: raise failure(995)
+        try:
+            yield unchanged
+            returned = True
+        finally:
+            if handle % 100 == 1 and receipts and not events and stage == 'after_final_post_check':
+                compete()
+            closed.append(handle)
+            if broken:
+                # The single independent writer commits only after the guard
+                # is released. Its saved descriptor can replace our receipt's
+                # ACEs, including an indistinguishable same-count replacement.
+                acls[1] = snapshots[0]
+                broken = False
+                if returned: raise failure(995)
+    state.api.set_acl = write
+    monkeypatch.setitem(sys.modules, 'opendirector.agent.windows_acl_guard', SimpleNamespace(descriptor_guard=guard))
+    application_error = cleanup_error = None
+    try: state.apply()
+    except BaseException as error: application_error = error
+    recorded = [item for handle, writable, added in state.changes if handle == 1 for item in added]
+    try: state.close()
+    except BaseException as error: cleanup_error = error
+    assert isinstance(application_error, rights.InstallationUnconfirmedError)
+    assert isinstance(cleanup_error, ExceptionGroup)
+    assert all(isinstance(error, rights.InstallationUnconfirmedError) for error in cleanup_error.exceptions)
+    assert recorded.count(external) == 1, 'Preserve the actual native install receipt'
+    assert receipts == [1], 'Unconfirmed installation must not retry or attempt removal'
+    assert events == [stage]
+    assert acls[1] == snapshots[0], 'Never remove an ACE from the independent writer'
+    assert rights._entries(acls[1]).count(external) == (2 if writer_policy == 'additive' else 1)
+    assert acls[2] == work and not state.applied
+    assert closed.count(1) == closed.count(2) == 1
+    assert not state.changes and not state.nodes
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize('stage', ['before_write', 'after_write', 'setter_conflict'])
+@pytest.mark.parametrize('completed', [False, True])
+def test_cleanup_consumes_only_its_committed_removal(monkeypatch, stage, completed):
+    # Exercise the real apply/edit/close loop; only WinAPI/oplock boundaries
+    # are controlled here. Native lifecycle coverage lives in its own module.
+    state, acls, ancestor, work, external, _, closed = projection(monkeypatch, 'setter_failure')
+    cleanup, raced = False, False
+    unrelated = rights._ace(1, 0, 4, bytes.fromhex('010100000000000516000000'))
+    writes = []
+    def compete():
+        nonlocal raced
+        raced = True
+        acls[1] = rights._acl(acls[1], [unrelated] + rights._entries(acls[1]))
+        raise failure(995)
+    def write(handle, acl, *, before_write=None, on_write=None):
+        if before_write is not None: before_write()
+        acls[handle % 100] = acl
+        if on_write is not None: on_write()
+        if cleanup and handle % 100 == 1:
+            writes.append(rights._entries(acl).count(external))
+            if stage == 'setter_conflict' and not raced: compete()
+    @contextmanager
+    def guard(api, handle):
+        # Keep after_write injection after the native acknowledgment, not the
+        # additional validation immediately preceding that native write.
+        checks = 0
+        def unchanged():
+            nonlocal checks
+            checks += 1
+            if (cleanup and handle % 100 == 1 and not raced
+                    and stage != 'setter_conflict'
+                    and checks == (1 if stage == 'before_write' else 3)):
+                compete()
+        try: yield unchanged
+        finally: closed.append(handle)
+    state.api.set_acl = write
+    monkeypatch.setitem(sys.modules, 'opendirector.agent.windows_acl_guard',
+        SimpleNamespace(descriptor_guard=guard))
+    state.apply()
+    acls[1] = rights._acl(acls[1], [external] + rights._entries(acls[1]))
+    assert rights._entries(acls[1]).count(external) == 2
+    state.applied, cleanup = completed, True
+    state.close()
+    assert raced
+    assert rights._entries(acls[1]) == [unrelated, external] + rights._entries(ancestor)
+    assert writes == [1], 'A successful removal must never run a second time'
+    assert (acls[2] != work) is completed
+    assert closed.count(1) == closed.count(2) == 1
+    assert not state.changes and not state.nodes
+
+
+# Directory links
+
+# Harness aliases must work without elevation and preserve their targets.
+
+
+@pytest.mark.cpu
+def test_directory_alias_roundtrip_and_dangling_cleanup(tmp_path):
+    target = tmp_path / 'private skills'
+    target.mkdir()
+    sentinel = target / 'resource.txt'
+    sentinel.write_text('keep')
+    alias = tmp_path / 'alias'
+    link_directory(alias, target)
+    assert (alias / sentinel.name).read_text() == 'keep'
+    unlink_directory(alias)
+    assert sentinel.read_text() == 'keep'
+    link_directory(alias, target)
+    sentinel.unlink()
+    target.rmdir()
+    unlink_directory(alias)
+    assert not alias.exists()
+    unlink_directory(alias)  # Missing aliases are harmless.
+
+
+@pytest.mark.cpu
+def test_directory_alias_never_replaces_real_files_or_directories(tmp_path):
+    target = tmp_path / 'target'
+    target.mkdir()
+    occupied = tmp_path / 'occupied'
+    occupied.mkdir()
+    sentinel = occupied / 'user.txt'
+    sentinel.write_text('keep')
+    with pytest.raises(OSError):
+        link_directory(occupied, target)
+    with pytest.raises(FileExistsError):
+        unlink_directory(occupied)
+    assert sentinel.read_text() == 'keep'
+    with pytest.raises(FileExistsError):
+        unlink_directory(sentinel)
+    assert sentinel.read_text() == 'keep'
+
+
+# Windows git control pipe
+
+# Windows desktop control-pipe regression for the bundled OpenCode worktree.
+
+
+def run_host(directory):
+    from opendirector.agent import native
+    from opendirector.agent.context import RunContext
+
+    # The desktop keeps its control reader blocked while the Agent starts.
+    reading = threading.Event()
+
+    def read_control():
+        reading.set()
+        os.read(0, 1)
+
+    threading.Thread(target=read_control, daemon=True).start()
+    assert reading.wait(5)
+    runtime_root = directory / '.opendirector' / 'agent-work'
+    run = RunContext(runtime='default', project_id=uuid4(), turn_id=uuid4(),
+                     session='test', directory=directory, runtime_root=runtime_root,
+                     config=None, messages=[], selected_skills=[])
+    work = runtime_root / str(run.project_id) / str(run.turn_id) / 'work'
+
+    class Initialized(Exception):
+        pass
+
+    async def start():
+        # Stop at the next startup step, before any model or CLI is needed.
+        with patch.object(native, 'prepare_skills', side_effect=Initialized):
+            with pytest.raises(Initialized):
+                await anext(native.NativeRuntime().stream(run, SimpleNamespace(close=AsyncMock())))
+        assert (work / '.git' / 'HEAD').is_file()
+
+    asyncio.run(start())
+
+
+@pytest.mark.cpu
+@pytest.mark.merge
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows desktop control pipe')
+def test_git_init_finishes_while_desktop_reads_control_pipe(tmp_path):
+    with subprocess.Popen([sys.executable, __file__, str(tmp_path)], stdin=subprocess.PIPE) as host:
+        try:
+            # Keep the writer open and idle, as Electron does between commands.
+            assert host.wait(timeout=15) == 0
+        except subprocess.TimeoutExpired:
+            work, = (tmp_path / '.opendirector' / 'agent-work').glob('*/*/work')
+            assert not (work / '.git' / 'HEAD').exists(), 'host stalled after git init'
+            pytest.fail('git init stalled while the desktop control pipe was open')
+        finally:
+            host.stdin.close()
+            if host.poll() is None:
+                # Closing the writer releases the reader and lets Git exit.
+                try:
+                    host.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    subprocess.run(['taskkill', '/F', '/T', '/PID', str(host.pid)], check=True)
+
+
+if __name__ == '__main__':
+    run_host(Path(sys.argv[1]))

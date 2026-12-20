@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -13,7 +13,8 @@ const run = (args: string[], cwd?: string) =>
 function list(args: string[]) {
   const result = run([...args, "--list"]);
   assert.equal(result.status, 0, result.stderr);
-  return (JSON.parse(result.stdout) as { script: string }[]).map(({ script }) => script);
+  return (JSON.parse(result.stdout) as { script: string; scenario?: string }[])
+    .map(({ script, scenario }) => scenario ? `${script}#${scenario}` : script);
 }
 
 test("browser shards cover the lane exactly once and preserve order within each shard", () => {
@@ -74,5 +75,45 @@ test("browser manifest rejects repeating a registered workflow", (t) => {
     const result = spawnSync(process.execPath, [checker], { cwd, encoding: "utf8", timeout: 10_000 });
     assert.equal(result.status, copies === 1 ? 0 : 1, result.stderr);
     if (copies > 1) assert.match(result.stderr, /example\.mjs is registered more than once/);
+  }
+});
+
+test("named browser scenarios must be registered exactly once and run in separate logs", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "opendirector-browser-cases-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const dir of ["scripts", "tests/browser", ".github/workflows"]) {
+    mkdirSync(join(cwd, dir), { recursive: true });
+  }
+  writeFileSync(join(cwd, "scripts/run-browser-suite.mjs"), "");
+  writeFileSync(join(cwd, ".github/workflows/release-checks.yml"), "");
+  const checker = join(dirname(runner), "check-browser-manifest.mjs");
+  const file = "example.mjs";
+  writeFileSync(join(cwd, "tests/browser", file), [
+    'import test from "node:test";',
+    'test("first_case", () => console.log("first marker"));',
+    'test("second_case", () => console.log("second marker"));',
+  ].join("\n"));
+  function check(...names: string[]) {
+    const scripts = names.map((scenario) => ({ file, scenario, lanes: ["extended"] }));
+    writeFileSync(join(cwd, "tests/browser/manifest.json"), JSON.stringify({ scripts }));
+    return spawnSync(process.execPath, [checker], { cwd, encoding: "utf8", timeout: 10_000 });
+  }
+  for (const names of [["first_case"], ["first_case", "wrong_case"], ["first_case", "first_case"]]) {
+    const result = check(...names);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /example\.mjs/);
+  }
+  const valid = check("first_case", "second_case");
+  assert.equal(valid.status, 0, valid.stderr);
+  const localRunner = join(cwd, "scripts/run-browser-suite.mjs");
+  copyFileSync(runner, localRunner);
+  const result = spawnSync(process.execPath, [
+    localRunner, "--lane", "extended", "--logs", "logs", "--report", "report",
+  ], { cwd, encoding: "utf8", timeout: 10_000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(join(cwd, "report"), "utf8"), "pass first_case.mjs\npass second_case.mjs\n");
+  for (const id of ["first", "second"]) {
+    const log = readFileSync(join(cwd, "logs", id + "_case.log"), "utf8");
+    assert.deepEqual(log.match(/(?:first|second) marker/g), [id + " marker"]);
   }
 });

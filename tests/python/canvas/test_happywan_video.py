@@ -1,5 +1,8 @@
 """HappyWan native HTTP mapping and project persistence with a provider double."""
+import asyncio
 from io import BytesIO
+import threading
+import time
 import hashlib
 import json
 import socket
@@ -10,8 +13,9 @@ import httpx
 from PIL import Image
 import pytest
 
-from generation_helpers import new_project, prepared, settled
+from generation_helpers import cancel, new_project, prepared, settled
 from opendirector.infrastructure.creation_projects import CreationProjects
+from opendirector.infrastructure.generation_results import GenerationResults
 from opendirector.domain.creation.assets import MediaMetadata
 from opendirector.domain.creation.generation import ResolvedReference, VideoGenerationSpec, validate_generation
 from opendirector.domain.creation.models import ModelConfigPublic
@@ -120,6 +124,28 @@ def public_download_dns(monkeypatch):
         return resolve(host, port, *args, **kwargs)
 
     monkeypatch.setattr(socket, 'getaddrinfo', getaddrinfo)
+
+
+
+
+
+class SequenceTransport(FixtureTransport):
+    def __init__(self, files, states):
+        super().__init__(files)
+        self.states = list(states)
+        self.downloads = 0
+
+    def __call__(self, request):
+        path = request.url.path
+        if path == f'/api/v1/tasks/{TASK_ID}':
+            assert request.headers['authorization'] == f'Bearer {KEY}'
+            self.polls += 1
+            state = self.states.pop(0) if self.states else 'SUCCEEDED'
+            return httpx.Response(200, json={'request_id': 'poll-fixture', 'output': {
+                'task_id': TASK_ID, 'task_status': state, 'video_url': CDN + '/video.mp4'}})
+        if path == '/video.mp4':
+            self.downloads += 1
+        return super().__call__(request)
 
 
 @pytest.mark.anyio
@@ -354,3 +380,238 @@ def test_edit_source_and_extension_limits(mode, kinds):
     with pytest.raises(ProjectError) as error:
         validate_intent({'videoMode': mode}, kinds, submitting=True)
     assert error.value.code == 'happywan_source'
+
+@pytest.mark.anyio
+async def test_remote_video_polls_past_local_timeout_until_success(tmp_path, config, files, monkeypatch):
+    project = new_project(tmp_path)
+    projects, project_id, _ = project
+    configs = ModelConfigs(tmp_path)
+    model = configs.save('video', WORKSPACE, config['modelId'], KEY, protocol='happywan_video')
+    scaled_timeout, poll_interval = 1.0, .05
+    states = ['PENDING'] * 30 + ['RUNNING'] * 30
+    monkeypatch.setattr('opendirector.application.creation.generation_runtime._execution_timeout',
+                        lambda task: scaled_timeout)
+    transport = SequenceTransport(files, states)
+    runner = CreationGeneration(projects, configs)
+    runner.provider = HappyWanVideoGeneration(runner.store, httpx.MockTransport(transport),
+                                              poll_interval=poll_interval, retry_delays=())
+    task, directory, credentials = prepared(runner, project, model,
+        parameters={'videoMode': 'first_frame', 'durationSeconds': 2})
+    try:
+        started = asyncio.get_running_loop().time()
+        await asyncio.wait_for(runner._run(task, directory, credentials), 10)
+        elapsed = asyncio.get_running_loop().time() - started
+    finally:
+        await runner.close()
+    snapshot = projects.snapshot(project_id)
+    job, = snapshot.jobs
+    assert job.status == 'succeeded', job.errorDetails
+    assert job.externalTaskId == TASK_ID and job.recovery == 'done'
+    assert len(transport.submissions) == 1
+    assert transport.polls == len(states) + 1
+    assert transport.downloads == 1
+    # 60 polls * 50 ms = 3 * scaled timeout (90 minutes at the real 30-minute cap).
+    assert elapsed > scaled_timeout * 2.5
+    assert len(snapshot.assets) == 1 and len(snapshot.results) == 1
+    stream, asset = runner.assets.open_media(project_id, job.asset.assetId)
+    with stream:
+        assert stream.read() == files['video']
+    assert asset.kind == 'video'
+
+
+@pytest.mark.anyio
+async def test_persistent_poll_timeout_keeps_remote_identity_and_restart_does_not_resubmit(tmp_path, config, files):
+    project = new_project(tmp_path)
+    projects, project_id, _ = project
+    configs = ModelConfigs(tmp_path)
+    model = configs.save('video', WORKSPACE, config['modelId'], KEY, protocol='happywan_video')
+    calls = []
+    healthy = False
+
+    async def handle(request):
+        path = request.url.path
+        if path == '/api/v1/services/aigc/video-generation/video-synthesis':
+            calls.append('POST')
+            return httpx.Response(200, json={'request_id': 'submit-fixture',
+                'output': {'task_id': TASK_ID, 'task_status': 'PENDING'}})
+        if path == f'/api/v1/tasks/{TASK_ID}':
+            calls.append('poll')
+            if not healthy:
+                raise httpx.ReadTimeout('poll timeout', request=request)
+            return httpx.Response(200, json={'request_id': 'poll-fixture', 'output': {
+                'task_id': TASK_ID, 'task_status': 'SUCCEEDED', 'video_url': CDN + '/video.mp4'}})
+        if path == '/video.mp4':
+            calls.append('download')
+            return httpx.Response(200, content=files['video'])
+        raise AssertionError(path)
+
+    runner = CreationGeneration(projects, configs)
+    runner.provider = HappyWanVideoGeneration(runner.store, httpx.MockTransport(handle),
+                                              poll_interval=0, retry_delays=(0, 0))
+    task, directory, credentials = prepared(runner, project, model,
+        parameters={'videoMode': 'first_frame', 'durationSeconds': 2})
+    try:
+        await asyncio.wait_for(runner._run(task, directory, credentials), 5)
+    finally:
+        await runner.close()
+    failed = projects.snapshot(project_id)
+    job, = failed.jobs
+    assert job.status == 'interrupted' and job.phase == 'poll'
+    assert job.externalTaskId == TASK_ID and job.recovery == 'remote' and job.resumeAllowed is True
+    assert job.errorDetails.stage == 'poll' and job.errorDetails.category == 'temporary'
+    assert calls.count('POST') == 1 and calls.count('poll') == 3
+    assert not failed.assets and not failed.results
+    healthy = True
+    restarted = CreationGeneration(CreationProjects(projects.local), configs)
+    restarted.provider = HappyWanVideoGeneration(restarted.store, httpx.MockTransport(handle),
+                                                 poll_interval=0, retry_delays=(0, 0))
+    try:
+        await restarted.start()
+        await settled(restarted)
+    finally:
+        await restarted.close()
+    saved = CreationProjects(projects.local).snapshot(project_id)
+    recovered, = saved.jobs
+    assert recovered.id == job.id and recovered.status == 'succeeded' and recovered.adopted
+    assert recovered.externalTaskId == TASK_ID
+    assert calls.count('POST') == 1 and calls.count('poll') == 4 and calls.count('download') == 1
+    assert len(saved.assets) == 1 and len(saved.results) == 1
+
+
+@pytest.mark.anyio
+async def test_long_poll_cancel_stops_waiting_preserves_remote_id_and_releases_slot(tmp_path, config, files):
+    project = new_project(tmp_path)
+    projects, project_id, session = project
+    configs = ModelConfigs(tmp_path)
+    model = configs.save('video', WORKSPACE, config['modelId'], KEY, protocol='happywan_video')
+    calls = []
+
+    async def handle(request):
+        path = request.url.path
+        if path == '/api/v1/services/aigc/video-generation/video-synthesis':
+            calls.append('POST')
+            return httpx.Response(200, json={'request_id': 'submit-fixture',
+                'output': {'task_id': TASK_ID, 'task_status': 'PENDING'}})
+        if path == f'/api/v1/tasks/{TASK_ID}':
+            calls.append('poll')
+            return httpx.Response(200, json={'request_id': 'poll-fixture', 'output': {
+                'task_id': TASK_ID, 'task_status': 'PENDING', 'video_url': CDN + '/video.mp4'}})
+        if path == f'/api/v1/tasks/{TASK_ID}/cancel':
+            calls.append('cancel')
+            return httpx.Response(200, json={'request_id': 'cancel-fixture'})
+        raise AssertionError(path)
+
+    runner = CreationGeneration(projects, configs)
+    runner.provider = HappyWanVideoGeneration(runner.store, httpx.MockTransport(handle),
+                                              poll_interval=.01, retry_delays=())
+    task, directory, credentials = prepared(runner, project, model,
+        parameters={'videoMode': 'first_frame', 'durationSeconds': 2})
+    try:
+        runner._launch(task, directory, credentials)
+        async with asyncio.timeout(5):
+            while 'poll' not in calls:
+                await asyncio.sleep(.01)
+        await cancel(runner, project_id, task['id'], session)
+        snapshot = projects.snapshot(project_id)
+        job, = snapshot.jobs
+        assert job.status == 'cancelled' and job.cancelRequested is True
+        assert job.externalTaskId == TASK_ID and job.recovery == 'remote'
+        assert job.remoteCancellation == 'requested'
+        assert calls.count('POST') == 1 and calls.count('cancel') == 1
+        assert not snapshot.assets and not snapshot.results and not runner.jobs
+        async with asyncio.timeout(1):
+            async with runner.projects.execution.cloud_slot(config['url'].rstrip('/')):
+                pass
+    finally:
+        await runner.close()
+
+
+@pytest.mark.anyio
+async def test_download_remains_timeout_bounded_after_unbounded_poll(tmp_path, config, files, monkeypatch):
+    project = new_project(tmp_path)
+    projects, project_id, _ = project
+    configs = ModelConfigs(tmp_path)
+    model = configs.save('video', WORKSPACE, config['modelId'], KEY, protocol='happywan_video')
+    scaled_timeout, poll_interval = 1.0, .08
+    calls = {'POST': 0, 'poll': 0, 'download': 0}
+
+    async def handle(request):
+        path = request.url.path
+        if path == '/api/v1/services/aigc/video-generation/video-synthesis':
+            calls['POST'] += 1
+            return httpx.Response(200, json={'request_id': 'submit-fixture',
+                'output': {'task_id': TASK_ID, 'task_status': 'PENDING'}})
+        if path == f'/api/v1/tasks/{TASK_ID}':
+            calls['poll'] += 1
+            state = 'PENDING' if calls['poll'] <= 20 else 'SUCCEEDED'
+            return httpx.Response(200, json={'request_id': 'poll-fixture', 'output': {
+                'task_id': TASK_ID, 'task_status': state, 'video_url': CDN + '/video.mp4'}})
+        if path == '/video.mp4':
+            calls['download'] += 1
+            await asyncio.sleep(60)
+        raise AssertionError(path)
+
+    monkeypatch.setattr('opendirector.application.creation.generation_runtime._execution_timeout',
+                        lambda task: scaled_timeout)
+    runner = CreationGeneration(projects, configs)
+    runner.provider = HappyWanVideoGeneration(runner.store, httpx.MockTransport(handle),
+                                              poll_interval=poll_interval, retry_delays=())
+    task, directory, credentials = prepared(runner, project, model,
+        parameters={'videoMode': 'first_frame', 'durationSeconds': 2})
+    try:
+        await asyncio.wait_for(runner._run(task, directory, credentials), 8)
+    finally:
+        await runner.close()
+    snapshot = projects.snapshot(project_id)
+    job, = snapshot.jobs
+    assert calls == {'POST': 1, 'poll': 21, 'download': 1}
+    assert job.status == 'interrupted' and job.externalTaskId == TASK_ID
+    assert job.recovery == 'remote' and job.resumeAllowed is True
+    assert '等待超过允许时长' in job.errorDetails.message
+    assert not snapshot.assets and not snapshot.results
+
+
+@pytest.mark.anyio
+async def test_return_last_frame_stalled_handoff_stays_bounded(tmp_path, config, files, monkeypatch):
+    project = new_project(tmp_path)
+    projects, project_id, _ = project
+    configs = ModelConfigs(tmp_path)
+    model = configs.save('video', WORKSPACE, config['modelId'], KEY, protocol='happywan_video')
+    scaled_timeout = 1.0
+    monkeypatch.setattr('opendirector.application.creation.generation_runtime._execution_timeout',
+                        lambda task: scaled_timeout)
+    entered, release = threading.Event(), threading.Event()
+    entered_at, stalled = [], []
+    original_locators = GenerationResults.save_artifact_locators
+
+    def stalled_locators(self, records):
+        if not stalled:
+            stalled.append(True)
+            entered_at.append(time.monotonic())
+            entered.set()
+            release.wait(5)
+            return None
+        return original_locators(self, records)
+
+    monkeypatch.setattr(GenerationResults, 'save_artifact_locators', stalled_locators)
+    transport = FixtureTransport(files)
+    runner = CreationGeneration(projects, configs)
+    runner.provider = GenerationProviders(runner.store, httpx.MockTransport(transport),
+                                          poll_interval=0, retry_delays=())
+    task, directory, credentials = prepared(runner, project, model,
+        parameters={'videoMode': 'first_frame', 'durationSeconds': 2, 'returnLastFrame': True})
+    try:
+        await asyncio.wait_for(runner._run(task, directory, credentials), 3)
+        finished = time.monotonic()
+    finally:
+        release.set()
+        await runner.close()
+    snapshot = projects.snapshot(project_id)
+    job, = snapshot.jobs
+    assert entered.is_set() and entered_at
+    assert job.status == 'interrupted' and job.externalTaskId == TASK_ID
+    assert job.recovery == 'remote' and job.resumeAllowed is True
+    assert job.errorDetails is not None and '等待超过允许时长' in job.errorDetails.message
+    assert len(transport.submissions) == 1
+    assert not snapshot.assets and not snapshot.results
+    assert finished - entered_at[0] < scaled_timeout * 2

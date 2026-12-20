@@ -244,14 +244,17 @@ class HappyWanVideoGeneration:
                         suffix = task['parameters'].get('output_format', 'mp4')
                         url = remote['video_url']
                         self._validate_result_url(url)
+                        tail = None
                         if task['parameters'].get('return_last_frame') and extra_ready:
                             tail = remote.get('last_frame_url')
                             self._validate_result_url(tail)
-                            await extra_ready('last_frame', None, None, 'jpg', tail)
+                        pending = None
                         if result_ready:
                             pending = await result_ready(suffix, url)
-                            if isinstance(pending, PendingDownload):
-                                return suffix, pending
+                        if tail is not None:
+                            await extra_ready('last_frame', None, None, 'jpg', tail)
+                        if isinstance(pending, PendingDownload):
+                            return suffix, pending
                         return await self.resume_result(config, suffix, url)
                     if status not in {'PENDING', 'RUNNING'}:
                         raise protocol_failure(stage)

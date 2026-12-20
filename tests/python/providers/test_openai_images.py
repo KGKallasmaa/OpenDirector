@@ -1,9 +1,3 @@
-"""OpenAI Images (gpt-image) as an optional provider: documented requests and failures.
-
-gpt-image always answers with base64 and rejects `response_format`, and it reads
-several reference pictures from repeated `image[]` parts. These tests pin the
-wire shape so a compatible vLLM-Omni service keeps its own behaviour.
-"""
 import asyncio
 import base64
 import io
@@ -11,21 +5,30 @@ import json
 from uuid import uuid4
 
 import httpx
-from PIL import Image
 import pytest
-
+from generation_helpers import new_project, prepared, tasks
 from opendirector.application.creation.creation_generation import CreationGeneration
 from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
-from generation_helpers import new_project, prepared, tasks
-from opendirector.domain.input_rules import input_rules
-from opendirector.infrastructure.model_configs import ModelConfigs
-from opendirector.domain.providers.capabilities import ImageRequest
 from opendirector.domain.generation import GenerationError
+from opendirector.domain.input_rules import input_rules
+from opendirector.domain.providers.capabilities import ImageRequest
+from opendirector.infrastructure.model_configs import ModelConfigs
+from opendirector.integrations.chat_completions import chat_payload
 from opendirector.integrations.model_adapters import OpenAIImages, adapter_for
 from opendirector.integrations.providers import GenerationProviders
-
+from PIL import Image
 
 pytestmark = pytest.mark.cpu
+
+
+# Openai images
+
+# OpenAI Images (gpt-image) as an optional provider: documented requests and failures.
+#
+# gpt-image always answers with base64 and rejects `response_format`, and it reads
+# several reference pictures from repeated `image[]` parts. These tests pin the
+# wire shape so a compatible vLLM-Omni service keeps its own behaviour.
+
 
 GPT_IMAGE = {'kind': 'image', 'url': 'https://api.openai.com/v1', 'modelId': 'gpt-image-1', 'protocol': 'openai'}
 KEY = 'sk-test-never-recorded'
@@ -208,3 +211,28 @@ def test_reference_parts_declare_the_type_detected_from_the_bytes(project):
     body = seen[0].read()
     assert b'Content-Type: image/jpeg' in body
     assert b'filename="image_1.jpg"' in body and b'image/png' not in body
+
+
+# Atlascloud
+
+# Atlas Cloud chat requests send reasoning_effort only at the level every model family accepts.
+
+
+ATLAS = {"modelId": "deepseek-ai/deepseek-v4-flash", "url": "https://api.atlascloud.ai/v1"}
+
+
+def test_atlascloud_sends_reasoning_effort_only_for_high():
+    assert chat_payload(ATLAS, [], "high")["reasoning_effort"] == "high"
+    for level in ("auto", "low", "medium"):
+        assert "reasoning_effort" not in chat_payload(ATLAS, [], level)
+
+
+def test_atlascloud_base_fields_and_other_hosts_unchanged():
+    payload = chat_payload(ATLAS, [{"role": "user", "content": "hi"}], "high")
+    assert payload["model"] == "deepseek-ai/deepseek-v4-flash"
+    assert payload["stream"] is True
+    assert payload["max_tokens"] == 8192
+    assert "thinking" not in payload
+    assert payload["messages"] == [{"role": "user", "content": "hi"}]
+    other = chat_payload({"modelId": "x", "url": "https://api.example.com/v1"}, [], "medium")
+    assert other["reasoning_effort"] == "medium"
