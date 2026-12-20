@@ -1,28 +1,53 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  applyCommand,
-  createDocument,
-  createNode,
-} from "../../../apps/web/src/features/providers/model.ts";
+import { applyCommand, createDocument, createNode } from "../../../apps/web/src/features/providers/model.ts";
 import {
   generationContent,
   generationContentPatch,
   nodeReferenceAsset,
 } from "../../../apps/web/src/features/canvas/generationReferenceContent.ts";
 import { referenceContentCommand } from "../../../apps/web/src/features/canvas/generationReferenceEdit.ts";
-import {
-  currentReferences,
-  referencePart,
-} from "../../../apps/web/src/features/assistant/chatReferenceContent.ts";
-import { referenceCandidates } from "../../../apps/web/src/features/canvas/referenceCandidates.ts";
+import { currentReferences, referencePart } from "../../../apps/web/src/features/assistant/chatReferenceContent.ts";
+import { referenceCandidates, assetOptionId } from "../../../apps/web/src/features/canvas/referenceCandidates.ts";
 import { cutSelection, pasteFragment, ungroupSelection } from "../../../apps/web/src/features/canvas/operations.ts";
 import { parseDocument, serializeDocument } from "../../../apps/web/src/features/canvas/storage.ts";
 import {
   generationDefaults,
   generationReferenceIssue,
 } from "../../../apps/web/src/features/canvas/generationCatalog.ts";
+import { generationEditIdentity } from "../../../apps/web/src/features/canvas/generationSettings.ts";
+import { fingerprint, fileName } from "../../../apps/web/src/backend/generation.ts";
+import { uploadReferenceFile } from "../../../apps/web/src/backend/referenceUploads.ts";
+import { referenceBudgetIssue, type ModelConfig } from "../../../apps/web/src/backend/rules.ts";
+import { classifyImportFile, readEditorResource } from "../../../apps/web/src/features/media-tools/editorMedia.ts";
+import { uploadIssue } from "../../../apps/web/src/features/library/uploadPolicy.ts";
+import { assetDisplayName } from "../../../apps/web/src/features/library/assetNames.ts";
+import {
+  insertMention,
+  isCaretNavigationKey,
+  mentionCategories,
+  mentionDismissAfterEvent,
+  mentionRange,
+  slashRange,
+  nodeMentionOptions,
+} from "../../../apps/web/src/features/canvas/referenceMentions.ts";
+import { canSourceReference, referenceMaterial } from "../../../apps/web/src/features/canvas/connectionPolicy.ts";
+import {
+  pendingCanvasReferences,
+  pendingReferenceInsertion,
+  samePendingReferences,
+  sameStagedPendingReferences,
+  unreferencedPendingItems,
+} from "../../../apps/web/src/features/canvas/pendingCanvasReferences.ts";
+import {
+  batchCreationKinds,
+  magneticSelectionPort,
+  multiSelectionGeometry,
+  planReferenceBatch,
+  sourceReferencePreviews,
+} from "../../../apps/web/src/features/canvas/selectionReferences.ts";
 
+// Reference System
 const fixture = () => {
   const source = createNode("image", undefined, {
     title: "Image",
@@ -463,4 +488,833 @@ test("text context and subject resources use the same type rules as actual model
     null,
   );
   assert.notEqual(generationReferenceIssue(subject, frame), null);
+});
+
+// Reference Parity
+test("direct replacement preserves type; global, subject and timeline uploads use their own rules", () => {
+  for (const target of ["image", "video", "audio", "text"] as const)
+    for (const uploaded of ["image", "video", "audio", "text"] as const)
+      assert.equal(
+        uploadIssue(uploaded, "replace", target) === null,
+        target === uploaded,
+      );
+  assert.equal(uploadIssue("video", "create"), null);
+  assert.equal(uploadIssue("video", "subject-main"), null);
+  assert.ok(uploadIssue("video", "subject-auxiliary"));
+  assert.ok(uploadIssue("text", "timeline"));
+});
+
+test("text imports decode UTF-8, retain real bytes, reject binary and survive storage", async () => {
+  const file = new File(["\uFEFF中文参考"], "notes.md", {
+    type: "application/octet-stream",
+  });
+  assert.equal(classifyImportFile(file).kind, "text");
+  const resource = await readEditorResource(file);
+  assert.equal(resource.text, "中文参考");
+  assert.equal(resource.byteSize, file.size);
+  await assert.rejects(
+    readEditorResource(new File([new Uint8Array([255, 254])], "invalid.txt")),
+  );
+  await assert.rejects(readEditorResource(new File(["a\0b"], "binary.md")));
+  const node = createNode("text", undefined, {
+    text: resource.text,
+    byteSize: resource.byteSize,
+  });
+  const serialized = serializeDocument({ ...createDocument(), nodes: [node] });
+  assert.ok(serialized.ok);
+  const parsed = parseDocument(serialized.value);
+  assert.ok(parsed.ok);
+  assert.equal(parsed.value.nodes[0]!.data.byteSize, file.size);
+});
+
+test("canonical metadata distinguishes two owners and subject roles when following versions", () => {
+  const base = {
+    id: "same",
+    name: "name",
+    kind: "image",
+    type: "image/png",
+    size: 20,
+    fingerprint: "v1",
+    available: true,
+  };
+  const main = { ...base, nodeId: "subject", sourceRole: "main" };
+  const voice = {
+    ...base,
+    nodeId: "subject",
+    sourceRole: "voice",
+    id: "voice",
+    fingerprint: "voice-v1",
+  };
+  const body = currentReferences(
+    [referencePart(main), referencePart(voice)],
+    [voice, { ...main, id: "new", fingerprint: "v2" }],
+  );
+  assert.equal(body[0]!.type === "reference" && body[0]!.assetId, "new");
+  assert.equal(body[1]!.type === "reference" && body[1]!.assetId, "voice");
+  const other = { ...base, nodeId: "other" };
+  const choices = referenceCandidates([], [main, other]);
+  assert.equal(new Set(choices.map((option) => option.id)).size, 2);
+  assert.notEqual(assetOptionId(main), assetOptionId(other));
+});
+
+test("one budget validates bytes and expanded subjects, including pinned virtual nodes", () => {
+  const config = {
+    kind: "image",
+    inputRules: {
+      allowedKinds: ["image"],
+      maxImages: 1,
+      maxVideos: 0,
+      maxAudios: 0,
+      imageBytes: 10,
+      requestBytes: 15,
+    },
+  } as ModelConfig;
+  const image = createNode("image", undefined, { src: "image", byteSize: 11 });
+  assert.match(referenceBudgetIssue([image], config)!, /大小限制/);
+  image.data.byteSize = 8;
+  const pin = { ...image, id: "pinned:asset" };
+  assert.match(referenceBudgetIssue([image, pin], config)!, /预算/);
+  const subject = createNode("subject", undefined, {
+    subject: {
+      category: "character",
+      description: "",
+      main: {
+        id: "main",
+        kind: "image",
+        title: "main",
+        src: "image",
+        byteSize: 11,
+      },
+      auxiliaries: [],
+    },
+  });
+  assert.match(referenceBudgetIssue([subject], config)!, /大小限制/);
+});
+
+test("upload source reuse requires an explicit choice for equal content and cancels without writes", async () => {
+  const oldFetch = globalThis.fetch;
+  const file = new File(["source"], "source.md", { type: "text/markdown" });
+  const digest = await fingerprint(file);
+  let writes = 0,
+    choices = 0;
+  const asset = {
+    id: "asset",
+    name: "source.md",
+    kind: "text",
+    type: "text/markdown",
+    size: file.size,
+    fingerprint: digest,
+  };
+  globalThis.fetch = async (url, init) => {
+    if (init?.method === "PUT") {
+      writes++;
+      throw new Error("must not upload again");
+    }
+    const path = String(url);
+    if (path.endsWith("/reference-catalog"))
+      return Response.json([
+        { ...asset, available: true, nodeId: "a", nodeTitle: "A" },
+        { ...asset, available: true, nodeId: "b", nodeTitle: "B" },
+      ]);
+    if (path.endsWith("/assets/asset/content")) return new Response(file);
+    throw new Error(path);
+  };
+  try {
+    const chosen = await uploadReferenceFile(
+      "project",
+      file,
+      new AbortController().signal,
+      async (matches) => {
+        choices++;
+        assert.equal(matches.length, 2);
+        return matches[1]!;
+      },
+    );
+    assert.equal(chosen.nodeId, "b");
+    assert.equal(choices, 1);
+    assert.equal(writes, 0);
+    await assert.rejects(
+      uploadReferenceFile(
+        "project",
+        file,
+        new AbortController().signal,
+        async () => {
+          throw new DOMException("cancel", "AbortError");
+        },
+      ),
+      { name: "AbortError" },
+    );
+    assert.equal(writes, 0);
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
+
+test("pinned tokens never inherit an owner's following edge", () => {
+  const source = createNode("image", undefined, {
+    src: "image",
+    mediaRole: "asset",
+  });
+  const target = createNode("image");
+  const part = referencePart({
+    id: "canonical",
+    nodeId: source.id,
+    name: "Pinned",
+    kind: "image",
+    type: "image/png",
+    size: 1,
+    fingerprint: "v1",
+    binding: "asset",
+  });
+  assert.equal(part.type === "reference" && part.nodeId, undefined);
+  const document = { ...createDocument(), nodes: [source, target] };
+  const change = referenceContentCommand(document, target.id, [part]);
+  assert.equal(
+    change.type === "batch" &&
+      change.commands.some((command) => command.type === "add-edge"),
+    false,
+  );
+});
+
+test("source canonicalization acknowledgements do not cancel uploads, actual intent edits do", () => {
+  const node = createNode("image");
+  const part = {
+    type: "reference" as const,
+    nodeId: "source",
+    referenceId: "relation",
+    assetId: "node:source",
+    name: "Display name",
+    fingerprint: "source:synthetic",
+  };
+  const before = generationEditIdentity(node, [
+    part,
+    { type: "text", text: "prompt" },
+  ]);
+  const canonical = {
+    ...part,
+    assetId: "canonical",
+    name: "Canonical name",
+    fingerprint: "sha256:canonical",
+  };
+  assert.equal(
+    generationEditIdentity(node, [canonical, { type: "text", text: "prompt" }]),
+    before,
+  );
+  assert.notEqual(
+    generationEditIdentity(node, [
+      canonical,
+      { type: "text", text: "changed" },
+    ]),
+    before,
+  );
+  assert.notEqual(
+    generationEditIdentity(
+      { ...node, data: { ...node.data, title: "Changed target" } },
+      [canonical],
+    ),
+    before,
+  );
+});
+
+// Reference Mentions
+test("asset labels collapse repeated media extensions but retain independent identities", () => {
+  for (const [name, expected] of [
+    ["原版.mp4.mp4", "原版.mp4"],
+    ["女王.jpg.jpg.jpg", "女王.jpg"],
+    ["女王.JPG.jpg", "女王.JPG"],
+    ["notes.v1.md", "notes.v1.md"],
+    ["archive.tar.gz", "archive.tar.gz"],
+  ])
+    assert.equal(assetDisplayName(name!), expected);
+  const assets = ["first", "second"].map((id) => ({
+    id,
+    name: "女王.jpg.jpg",
+    kind: "image",
+    type: "image/jpeg",
+    size: 1,
+    fingerprint: id,
+  }));
+  const choices = referenceCandidates([], assets);
+  assert.deepEqual(
+    choices.map((choice) => choice.title),
+    ["女王.jpg", "女王.jpg"],
+  );
+  assert.equal(new Set(choices.map((choice) => choice.id)).size, 2);
+  assert.equal(assets[0]!.name, "女王.jpg.jpg");
+});
+
+test("reference uploads add an extension once even when the node title includes it", () => {
+  assert.equal(fileName("原版.mp4", "mp4"), "原版.mp4");
+  assert.equal(fileName("女王.jpg.jpg", "jpg"), "女王.jpg");
+  assert.equal(fileName("女王.JPG", "jpg"), "女王.jpg");
+  assert.equal(fileName("原版", "mp4"), "原版.mp4");
+});
+
+test("a bare @ opens references; typing after it closes, and backspacing reopens", () => {
+  const text = "参考 @";
+  assert.deepEqual(mentionRange(text, text.length), { start: 3, end: 4 });
+  for (const suffix of ["x", "主", " ", "\n"]) {
+    const edited = text + suffix;
+    assert.equal(mentionRange(edited, edited.length), null);
+    const backspaced = edited.slice(0, -suffix.length);
+    assert.deepEqual(mentionRange(backspaced, backspaced.length), {
+      start: 3,
+      end: 4,
+    });
+  }
+  // A second @ moves the mention to the newer one instead of closing it.
+  assert.deepEqual(mentionRange(`${text}@`, text.length + 1), {
+    start: 4,
+    end: 5,
+  });
+  // Typing an @ straight after letters, digits or symbols must open references
+  // too: no separating space is required.
+  for (const value of ["name@", "a.b@", "user+tag@", "50%@", "@@", "asd@"])
+    assert.deepEqual(mentionRange(value, value.length), {
+      start: value.length - 1,
+      end: value.length,
+    });
+  assert.equal(mentionRange("@", 0, 1), null);
+  assert.deepEqual(mentionRange("@后文", 1), { start: 0, end: 1 });
+  assert.deepEqual(mentionRange("中文@", 3), { start: 2, end: 3 });
+});
+
+test("reference insertion replaces only the caret range and keeps surrounding text", () => {
+  const next = insertMention("前 @ 后", { start: 2, end: 3 }, "主角");
+  assert.equal(next.value, "前 @主角  后");
+  assert.equal(next.caret, 6);
+  assert.equal(
+    insertMention("前后", { start: 1, end: 1 }, "图片").value,
+    "前@图片 后",
+  );
+  assert.equal(
+    insertMention("替换我", { start: 0, end: 3 }, "视频").value,
+    "@视频 ",
+  );
+});
+
+test("upstream references exclude blank/missing/timeline nodes and include subjects", () => {
+  const image = createNode("image", undefined, {
+    title: "图片一",
+    src: "data:image/png;base64,AA==",
+  });
+  const subject = createNode("subject", undefined, {
+    title: "主角",
+    subject: {
+      description: "",
+      category: "person",
+      auxiliaries: [],
+      main: { id: "main", title: "肖像", kind: "image", src: image.data.src },
+    },
+  });
+  const text = createNode("text", undefined, { text: "参考正文" });
+  const missing = createNode("audio", undefined, {
+    src: "missing",
+    assetState: "missing",
+  });
+  const options = nodeMentionOptions(
+    [
+      image,
+      subject,
+      text,
+      missing,
+      createNode("video"),
+      createNode("timeline"),
+    ],
+    (node) => (node.type === "text" ? "模型不支持" : null),
+  );
+  assert.deepEqual(
+    options.map((option) => option.kind),
+    ["image", "subject", "text"],
+  );
+  assert.equal(options[1]!.thumbnail, image.data.src);
+  assert.deepEqual(mentionCategories(options), ["all", "image", "subject"]);
+  assert.deepEqual(mentionCategories([]), ["all"]);
+});
+
+
+test("skill slash commands follow the caret after text and atomic references", () => {
+  assert.deepEqual(slashRange("\ufffc\ufffc /character", 13), {start: 3, end: 13, query: "character"});
+  assert.deepEqual(slashRange("\ufffc/", 2), {start: 1, end: 2, query: ""});
+  assert.deepEqual(slashRange("先规划\n/换人 后文", 7), {start: 4, end: 7, query: "换人"});
+  assert.equal(slashRange("https://example.com", 19), null);
+  assert.equal(slashRange("/tmp/file", 9), null);
+  assert.equal(slashRange("文字/skill", 8), null);
+  assert.equal(slashRange("/skill", 1, 6), null);
+  assert.equal(slashRange("/skill", 0), null);
+});
+
+
+test("choosing a skill from the middle of a slash token replaces the complete token", () => {
+  assert.deepEqual(slashRange("\ufffc /character 后文", 7), {start: 2, end: 12, query: "char"});
+});
+
+test("a dismissed mention stays closed until the caret leaves and returns", () => {
+  const mention = 1;
+  assert.equal(isCaretNavigationKey("ArrowRight"), true);
+  assert.equal(isCaretNavigationKey("ArrowRight", true), false);
+  assert.equal(isCaretNavigationKey("a"), false);
+
+  const stayed = mentionDismissAfterEvent(mention, false, mention);
+  assert.deepEqual(stayed, {
+    dismissedStart: mention,
+    leftSinceDismiss: false,
+    open: false,
+  });
+
+  const left = mentionDismissAfterEvent(mention, false, null);
+  assert.deepEqual(left, {
+    dismissedStart: null,
+    leftSinceDismiss: false,
+    open: false,
+  });
+  const returned = mentionDismissAfterEvent(
+    left.dismissedStart,
+    left.leftSinceDismiss,
+    mention,
+  );
+  assert.deepEqual(returned, {
+    dismissedStart: null,
+    leftSinceDismiss: false,
+    open: true,
+  });
+
+  // Coalesced 2 → 3 → 2: the outside caret is never reported, but a
+  // navigation key has already marked the leave.
+  const coalesced = mentionDismissAfterEvent(mention, true, mention);
+  assert.deepEqual(coalesced, {
+    dismissedStart: null,
+    leftSinceDismiss: false,
+    open: true,
+  });
+});
+
+// Reference Fingerprint
+test("layout and relation changes do not rescan unchanged embedded media", () => {
+  const node = createNode("image", undefined, {
+    src: "data:image/png;base64," + "abcd".repeat(10000),
+    title: "Original",
+  });
+  const original = String.prototype.charCodeAt;
+  let reads = 0;
+  String.prototype.charCodeAt = function (this: string, index: number) {
+    reads++;
+    return original.call(this, index);
+  };
+  try {
+    const first = nodeReferenceAsset(node, "first relation");
+    assert.ok(reads > 40000);
+    const scanned = reads;
+    for (let index = 0; index < 30; index++) {
+      const moved = {
+        ...node,
+        position: { x: index, y: index * 2 },
+        width: 200 + index,
+      };
+      const next = nodeReferenceAsset(moved, "another relation");
+      assert.equal(next.fingerprint, first.fingerprint);
+      assert.equal(next.referenceId, "another relation");
+    }
+    assert.equal(
+      reads,
+      scanned,
+      "drag frames must not reread media characters",
+    );
+    node.data.title = "Renamed";
+    assert.equal(nodeReferenceAsset(node).name, "Renamed");
+    assert.equal(reads, scanned);
+    const copy = nodeReferenceAsset({ ...node, id: "independent copy" });
+    assert.notEqual(copy.fingerprint, first.fingerprint);
+    assert.equal(
+      reads,
+      scanned,
+      "equal data may share computation, not logical identity",
+    );
+    node.data.src += "AAAA";
+    assert.notEqual(nodeReferenceAsset(node).fingerprint, first.fingerprint);
+    assert.ok(
+      reads > scanned,
+      "real content changes must invalidate the digest",
+    );
+  } finally {
+    String.prototype.charCodeAt = original;
+  }
+});
+
+test("text, availability and actual byte changes invalidate cached metadata", () => {
+  const node = createNode("text", undefined, { text: "first" });
+  const first = nodeReferenceAsset(node);
+  node.data.text = "second 文本";
+  const second = nodeReferenceAsset(node);
+  assert.notEqual(second.fingerprint, first.fingerprint);
+  assert.equal(second.size, new TextEncoder().encode(node.data.text).length);
+  node.data.byteSize = 100;
+  assert.equal(nodeReferenceAsset(node).size, 100);
+  node.data.assetState = "missing";
+  assert.notEqual(nodeReferenceAsset(node).fingerprint, second.fingerprint);
+  node.data.assetState = "ready";
+  assert.equal(nodeReferenceAsset(node).fingerprint, second.fingerprint);
+});
+
+test("subject main, auxiliary and voice mutations refresh the source fingerprint", () => {
+  const node = createNode("subject", undefined, {
+    subject: {
+      category: "character",
+      description: "Description",
+      main: { id: "main", kind: "image", title: "Main", src: "main image" },
+      auxiliaries: [
+        {
+          id: "auxiliary",
+          kind: "image",
+          title: "Auxiliary",
+          src: "auxiliary image",
+        },
+      ],
+      voice: { id: "voice", kind: "audio", title: "Voice", src: "voice" },
+    },
+  });
+  const subject = node.data.subject!;
+  let before = nodeReferenceAsset(node).fingerprint;
+  subject.description = "Changed description";
+  assert.equal(nodeReferenceAsset(node).fingerprint, before);
+  for (const resource of [
+    subject.main!,
+    subject.auxiliaries[0]!,
+    subject.voice!,
+  ]) {
+    resource.src += " changed";
+    const current = nodeReferenceAsset(node).fingerprint;
+    assert.notEqual(current, before);
+    before = current;
+  }
+  subject.auxiliaries = [];
+  assert.notEqual(nodeReferenceAsset(node).fingerprint, before);
+});
+
+test("reference eligibility does not serialize subject media", () => {
+  const node = createNode("subject", undefined, {
+    subject: {
+      category: "character",
+      description: "",
+      main: { id: "main", kind: "image", title: "Image", src: "media" },
+      auxiliaries: [],
+    },
+  });
+  const original = JSON.stringify;
+  let calls = 0;
+  JSON.stringify = ((
+    value: unknown,
+    replacer?: any,
+    space?: string | number,
+  ) => {
+    calls++;
+    return original(value, replacer, space);
+  }) as typeof JSON.stringify;
+  try {
+    for (let index = 0; index < 50; index++)
+      assert.equal(canSourceReference(node), true);
+    assert.equal(calls, 0);
+    assert.equal(referenceMaterial(node), '["media",null]');
+    assert.equal(
+      calls,
+      1,
+      "full material serialization is reserved for explicit content reads",
+    );
+    node.data.assetState = "missing";
+    assert.equal(canSourceReference(node), false);
+  } finally {
+    JSON.stringify = original;
+  }
+});
+
+// Pending Canvas References
+test("staging keeps blank nodes and media information without treating generation prompts as saved text", () => {
+  const video = createNode("video", undefined, {
+    title: "镜头",
+    src: "data:video/mp4,fixture",
+  });
+  const blank = createNode("image", undefined, { title: "空白节点" });
+  const prompt = createNode("text", undefined, {
+    prompt: "Not a saved output",
+  });
+  const missing = createNode("image", undefined, {
+    src: "data:image/png,old",
+    assetState: "missing",
+  });
+  const before = structuredClone([video, blank, prompt, missing]);
+  const staged = pendingCanvasReferences([video, blank, prompt, missing]);
+  assert.equal(staged.length, 4);
+  assert.equal(staged[0]!.metadataOnly, true);
+  assert.equal(staged[0]!.error, null);
+  assert.match(staged[1]!.error!, /尚无已保存/);
+  assert.match(staged[2]!.error!, /尚无已保存/);
+  assert.match(staged[3]!.error!, /已丢失/);
+  assert.throws(
+    () => pendingReferenceInsertion("Keep the draft", 3, staged),
+    /整批未插入/,
+  );
+  assert.deepEqual([video, blank, prompt, missing], before);
+});
+
+test("batch insertion keeps existing text, respects the clicked caret and rejects an overlong batch atomically", () => {
+  const a = createNode("text", undefined, { title: "A", text: "Actual text" });
+  const b = createNode("image", undefined, {
+    title: "B",
+    src: "data:image/png,fixture",
+  });
+  const items = pendingCanvasReferences([a, b]);
+  const inserted = pendingReferenceInsertion("before after", 7, items);
+  assert.equal(inserted.value, "before @A @B after");
+  assert.equal(inserted.caret, 13);
+  assert.equal(
+    pendingReferenceInsertion("before after", 999, items).value,
+    "before after @A @B ",
+  );
+  assert.throws(
+    () => pendingReferenceInsertion("before after", 7, items, 15),
+    /整批未插入/,
+  );
+  const many = Array.from({ length: 70 }, () => items[0]!);
+  assert.equal(pendingReferenceInsertion("", 0, many).value, "@A ".repeat(70));
+});
+
+test("same-named selected nodes retain separate identities; title and material changes invalidate preparation", () => {
+  const a = createNode("text", undefined, { title: "Same", text: "one" }),
+    b = createNode("text", undefined, { title: "Same", text: "two" });
+  const selected = pendingCanvasReferences([a, b, a]);
+  assert.deepEqual(
+    selected.map((item) => item.nodeId),
+    [a.id, b.id],
+  );
+  assert.equal(samePendingReferences([selected[0]!], [selected[1]!]), false);
+  assert.equal(
+    samePendingReferences(
+      selected.slice(0, 1),
+      pendingCanvasReferences([
+        { ...a, data: { ...a.data, text: "new body" } },
+      ]),
+    ),
+    false,
+  );
+  assert.equal(
+    samePendingReferences(
+      selected.slice(0, 1),
+      pendingCanvasReferences([
+        { ...a, data: { ...a.data, title: "Renamed" } },
+      ]),
+    ),
+    false,
+  );
+  assert.equal(
+    samePendingReferences(
+      selected.slice(0, 1),
+      pendingCanvasReferences([{ ...a, position: { x: 100, y: 100 } }]),
+    ),
+    true,
+  );
+});
+
+test("subjects stage one node with its actual main image; description-only subjects cannot be inserted", () => {
+  const subject = createNode("subject", undefined, {
+    title: "角色",
+    subject: { description: "角色描述", category: "person", auxiliaries: [] },
+  });
+  assert.match(pendingCanvasReferences([subject])[0]!.error!, /尚无已保存/);
+  subject.data.subject!.main = {
+    id: "main",
+    kind: "image",
+    title: "肖像",
+    src: "data:image/png,fixture",
+  };
+  const staged = pendingCanvasReferences([subject])[0]!;
+  assert.equal(staged.error, null);
+  assert.equal(staged.thumbnail, subject.data.subject!.main.src);
+  assert.equal(pendingReferenceInsertion("", 0, [staged]).value, "@角色 ");
+});
+
+test("a node already referenced by the composer is not staged a second time", () => {
+  const text = createNode("text", undefined, { title: "文本 1", text: "正文" });
+  const image = createNode("image", undefined, {
+    title: "图 1",
+    src: "data:image/png,fixture",
+  });
+  const staged = pendingCanvasReferences([text, image]);
+  assert.deepEqual(
+    staged.map((item) => item.nodeId),
+    [text.id, image.id],
+  );
+  const referenced = new Set([text.id, image.id!]);
+  assert.deepEqual(unreferencedPendingItems(staged, referenced), []);
+  assert.deepEqual(
+    unreferencedPendingItems(staged, new Set([text.id])).map((item) => item.nodeId),
+    [image.id],
+  );
+  assert.equal(staged.length, 2);
+});
+
+test("a mixed selection stays fresh while its referenced item is already in the draft", () => {
+  const referencedNode = createNode("text", undefined, {
+    title: "已有参考",
+    text: "正文",
+  });
+  const freshNode = createNode("image", undefined, {
+    title: "新增参考",
+    src: "data:image/png,fixture",
+  });
+  const selected = [referencedNode, freshNode];
+  const referenced = new Set([referencedNode.id]);
+  const filtered = unreferencedPendingItems(
+    pendingCanvasReferences(selected),
+    referenced,
+  );
+  assert.deepEqual(filtered.map((item) => item.nodeId), [freshNode.id]);
+  assert.equal(sameStagedPendingReferences(selected, referenced, filtered), true);
+  assert.equal(
+    sameStagedPendingReferences(
+      selected,
+      referenced,
+      pendingCanvasReferences(selected),
+    ),
+    false,
+  );
+});
+
+// Selection References
+const image = () =>
+  createNode("image", undefined, { src: "fixture", mediaRole: "asset" });
+
+test("multi-selection includes headings and parent offsets at every zoom", () => {
+  const group = createNode("group", { x: 100, y: 50 });
+  const a = image(),
+    b = image();
+  a.parentId = group.id;
+  a.position = { x: 20, y: 30 };
+  b.position = { x: 600, y: 300 };
+  for (const zoom of [0.08, 0.6, 1, 4]) {
+    const layout = multiSelectionGeometry([a, b], [group, a, b], zoom)!;
+    assert.ok(layout.frame.x < 120);
+    assert.ok(layout.frame.y < 80 - 28);
+    assert.ok(layout.frame.x + layout.frame.width > b.position.x + b.width);
+    assert.equal(Math.round((120 - layout.frame.x) * zoom), 6);
+    assert.ok(
+      Math.abs(
+        (layout.port.x - layout.frame.x - layout.frame.width) * zoom - 16,
+      ) < 1e-8,
+    );
+  }
+  assert.equal(multiSelectionGeometry([a], [a], 1), null);
+});
+
+test("selection magnet uses screen-space travel and releases outside the activation radius", () => {
+  const anchor = { x: 100, y: 200 };
+  for (const zoom of [0.08, 0.6, 1, 4]) {
+    const near = { x: anchor.x + 5 / zoom, y: anchor.y };
+    assert.deepEqual(magneticSelectionPort(anchor, near, zoom), near);
+    const capped = magneticSelectionPort(
+      anchor,
+      { x: anchor.x + 24 / zoom, y: anchor.y },
+      zoom,
+    );
+    assert.ok(Math.abs((capped.x - anchor.x) * zoom - 12) < 1e-8);
+    assert.deepEqual(
+      magneticSelectionPort(
+        anchor,
+        { x: anchor.x + 50 / zoom, y: anchor.y },
+        zoom,
+      ),
+      anchor,
+    );
+  }
+});
+
+test("fan previews start at each material, including nested sources, and share the cursor endpoint", () => {
+  const group = createNode("group", { x: 100, y: 50 });
+  const a = image(),
+    b = image();
+  a.parentId = group.id;
+  a.position = { x: 20, y: 30 };
+  b.position = { x: 120, y: 500 };
+  const end = { x: 900, y: 350 };
+  const paths = sourceReferencePreviews([group, a, b], [a.id, b.id], end);
+  assert.deepEqual(
+    paths.map((item) => item.sourceId),
+    [a.id, b.id],
+  );
+  for (const [index, item] of paths.entries()) {
+    const numbers = item.path.match(/-?\d*\.?\d+(?:e[-+]?\d+)?/gi)!.map(Number);
+    const node = [a, b][index];
+    assert.deepEqual(numbers.slice(0, 2), [
+      120 + node.width,
+      (index ? 500 : 80) + node.height / 2,
+    ]);
+    assert.deepEqual(numbers.slice(-2), [end.x, end.y]);
+  }
+});
+
+test("batch references preserve source identity and skip existing relations", () => {
+  const document = createDocument();
+  const a = image(),
+    b = image(),
+    target = createNode("video");
+  document.nodes = [a, b, target];
+  const first = planReferenceBatch(document, [a.id, b.id, a.id], target.id);
+  assert.equal(first.issue, null);
+  assert.deepEqual(
+    first.edges.map((edge) => edge.source),
+    [a.id, b.id],
+  );
+  assert.equal(document.edges.length, 0);
+  document.edges = [first.edges[0]];
+  const repeated = planReferenceBatch(document, [a.id, b.id], target.id);
+  assert.deepEqual(
+    repeated.edges.map((edge) => edge.source),
+    [b.id],
+  );
+});
+
+test("cumulative capacity failures reject the entire batch", () => {
+  const document = createDocument();
+  const sources = [image(), image(), image()];
+  const target = createNode("video", undefined, {
+    settings: { videoMode: "first-last" },
+  });
+  document.nodes = [...sources, target];
+  const plan = planReferenceBatch(
+    document,
+    sources.map((node) => node.id),
+    target.id,
+  );
+  assert.equal(plan.issue?.code, "frame_capacity_exceeded");
+  assert.deepEqual(plan.edges, []);
+  assert.deepEqual(document.edges, []);
+});
+
+test("mixed kinds, missing sources and locked nodes cannot partially connect", () => {
+  const document = createDocument();
+  const a = image(),
+    b = createNode("audio", undefined, { src: "fixture" });
+  const target = createNode("image");
+  document.nodes = [a, b, target];
+  assert.equal(
+    planReferenceBatch(document, [a.id, b.id], target.id).issue?.code,
+    "source_type_unsupported",
+  );
+  assert.equal(
+    planReferenceBatch(document, [a.id, "missing"], target.id).issue?.code,
+    "endpoint_missing",
+  );
+  a.locked = true;
+  assert.equal(
+    planReferenceBatch(document, [a.id, b.id], target.id).issue?.code,
+    "locked",
+  );
+  a.locked = false;
+  assert.equal(
+    planReferenceBatch(document, [a.id, target.id], target.id).issue?.code,
+    "self_connection",
+  );
+  assert.deepEqual(
+    batchCreationKinds(document, [a.id, b.id], ["text", "image", "video"]),
+    ["text", "video"],
+  );
 });

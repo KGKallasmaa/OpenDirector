@@ -71,6 +71,7 @@ for line in sys.stdin:
   assert '[opendirector-replies]: #' in execution_context.splitlines(), 'missing suggested reply marker'
   if resumed:
    assert blocks[0].startswith('Execution directory:')
+   assert 'Use the real canvas item id' in execution_context
    assert not any('Conversation history' in block or 'You are OpenDirector' in block for block in blocks)
    assert 'Continue' in blocks[-1]
   else:

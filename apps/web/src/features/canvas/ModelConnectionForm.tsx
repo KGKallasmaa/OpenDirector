@@ -66,6 +66,8 @@ const REJECT_REASONS: Record<string, MessageKey> = {
   connection_entries_rejected: "models.connection.rejectReason.invalidInput",
   bigmodel_video_model: "models.connection.rejectReason.invalidInput",
   bigmodel_video_output: "models.connection.rejectReason.invalidInput",
+  openrouter_model: "models.connection.rejectReason.invalidInput",
+  openrouter_output: "models.connection.rejectReason.invalidInput",
   kling_model: "models.connection.rejectReason.invalidInput",
   kling_mode: "models.connection.rejectReason.invalidInput",
   kling_aspect: "models.connection.rejectReason.invalidInput",

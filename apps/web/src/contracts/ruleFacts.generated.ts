@@ -69,7 +69,7 @@ export function aspectRatioChoices(input: {
     ];
   }
   if (input.kind === "video" && input.publishedRatios != null) {
-    if (input.videoMode === "control" || input.videoMode === "edit" || input.videoMode === "extend" || (input.videoMode === "first-last" && input.modelId !== "kling-4.5-preview" && input.protocol !== "higgsfield_open" && input.protocol !== "happywan_video" && input.protocol !== "runninghub" && input.protocol !== "comfyui")) return ["auto"];
+    if (input.videoMode === "control" || input.videoMode === "edit" || input.videoMode === "extend" || (input.videoMode === "first-last" && input.modelId !== "kling-4.5-preview" && input.protocol !== "openrouter" && input.protocol !== "higgsfield_open" && input.protocol !== "happywan_video" && input.protocol !== "runninghub" && input.protocol !== "comfyui")) return ["auto"];
     return ["auto", ...input.publishedRatios];
   }
   const framed = input.protocol === "volcengine" || input.dimensioned;
@@ -112,9 +112,10 @@ export function resolutionChoices(input: {
     const sizes = input.imageOutputs
       .filter(
         (item) =>
-          !input.aspectRatio ||
-          input.aspectRatio === "auto" ||
-          item.aspectRatio === input.aspectRatio,
+          (!input.aspectRatio ||
+            input.aspectRatio === "auto" ||
+            item.aspectRatio === input.aspectRatio) &&
+          item.size !== "auto",
       )
       .map((item) => item.size);
     return ["auto", ...unique(sizes)];
@@ -193,6 +194,28 @@ export function promptOptionalWithMedia(input: {
 }
 
 export const RULE_DERIVATION_VECTORS = [
+  {
+    "name": "openrouter-video-ratios",
+    "fn": "aspectRatioChoices",
+    "input": {
+      "kind": "video",
+      "videoMode": "first-last",
+      "publishedRatios": [
+        "16:9",
+        "9:16",
+        "1:1"
+      ],
+      "protocol": "openrouter",
+      "dimensioned": false,
+      "imageOutputRatios": []
+    },
+    "expected": [
+      "auto",
+      "16:9",
+      "9:16",
+      "1:1"
+    ]
+  },
   {
     "name": "magi2-image-ratios",
     "fn": "aspectRatioChoices",
@@ -545,6 +568,33 @@ export const RULE_DERIVATION_VECTORS = [
       "auto",
       "1024x1024",
       "1536x1024"
+    ]
+  },
+  {
+    "name": "image-auto-size-only-dedupes-auto",
+    "fn": "resolutionChoices",
+    "input": {
+      "kind": "image",
+      "videoMode": null,
+      "aspectRatio": "16:9",
+      "imageOutputs": [
+        {
+          "aspectRatio": "1:1",
+          "size": "auto"
+        },
+        {
+          "aspectRatio": "16:9",
+          "size": "auto"
+        }
+      ],
+      "hasImageReference": false,
+      "outputResolutions": null,
+      "referenceImageResolutions": null,
+      "durationSeconds": null,
+      "capabilityOutputs": null
+    },
+    "expected": [
+      "auto"
     ]
   },
   {

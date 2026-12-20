@@ -345,16 +345,16 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
     }
   }
 
-  function finishModelSetup(capability: FirstRunCapability, saved: ModelConfig[]) {
+  function finishModelSetup(capability: FirstRunCapability, saved: ModelConfig[], primary?: ModelConfig) {
     closeModelSetup(capability);
-    const [item] = saved;
+    const item = primary ?? saved[0];
     if (capability !== "text_response") {
       if (saved.length === 1 && firstRunModelIssue(item, capability) === null) {
         setModelSelections(previous => ({ ...previous, [capability]: item.id }));
       }
     } else {
       navigate("language");
-      if (saved.length === 1 && firstRunModelIssue(item, "text_response") === null) {
+      if (item && firstRunModelIssue(item, "text_response") === null) {
         void connect(item.modelId, "default", item);
       }
     }
@@ -397,7 +397,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
       }}
       onLockChange={updateEditorLock}
       onClose={() => closeModelSetup(editor.capability)}
-      onSaved={(saved) => finishModelSetup(editor.capability, saved)}
+      onSaved={(saved, primary) => finishModelSetup(editor.capability, saved, primary)}
     />;
   }
 

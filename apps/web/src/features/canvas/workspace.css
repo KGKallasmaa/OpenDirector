@@ -1675,6 +1675,23 @@ html[data-desktop-chrome] .cw-rail {
   overflow-wrap: anywhere;
   line-height: 1.5;
 }
+.cw-toast-action {
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.cw-toast-action:hover {
+  background: var(--settings-hover);
+}
+.cw-toast-action:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
 .cw-toast-close {
   display: inline-flex;
   flex-shrink: 0;

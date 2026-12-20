@@ -70,5 +70,14 @@
     "license": "MIT",
     "licenseUrl": "https://github.com/lobehub/lobe-icons/blob/master/LICENSE",
     "usage": "Identify Kling video models alongside the name in the integration UI only. No endorsement."
+  },
+  {
+    "org": "OpenRouter",
+    "file": "openrouter.svg",
+    "sha256": "3d3eec1bfce4e5876ec076c166aebcf8d86c065c6d2640cdec05795ec2205220",
+    "source": "https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.102.0/icons/openrouter.svg",
+    "license": "MIT",
+    "licenseUrl": "https://github.com/lobehub/lobe-icons/blob/master/LICENSE",
+    "usage": "Identify OpenRouter services alongside the name in the integration UI only. No endorsement."
   }
 ]

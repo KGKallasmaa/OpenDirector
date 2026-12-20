@@ -292,6 +292,8 @@ export const errors = {
     "Enter both pixel width and height, or leave both empty.",
   "errors.videoCapabilities.pixelRequired":
     "This adapter needs explicit pixel width and height (only H3 480P and 768P can be derived from the tier).",
+  "errors.videoCapabilities.pixelUnsupported":
+    "OpenRouter requests video by resolution tier and aspect ratio rather than explicit pixel width and height.",
   "errors.videoCapabilities.pixelBounds":
     "Landscape width and height must be integers from 64 to 8192, with width at least height, and must match the pixel alignment step.",
   "errors.videoCapabilities.duplicateResolution": "Resolutions cannot repeat.",

@@ -1,11 +1,55 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ChatMessage, ChatTool } from "../../../apps/web/src/backend/chat.ts";
 import {
-  activityProgress, activitySegments, narrationTitle, replyParts, replySections, segmentProgress, toolCounts,
-  toolDisplayStatus, toolKind,
+  type ChatMessage,
+  type ChatTool,
+  attachChat,
+  ChatTurnEnded,
+  conversation,
+  streamedText,
+  type ChatEvent,
+  type Conversation,
+  conversationIsEmpty,
+  draftContentIsEmpty,
+} from "../../../apps/web/src/backend/chat.ts";
+import {
+  activityProgress,
+  activitySegments,
+  narrationTitle,
+  replyParts,
+  replySections,
+  segmentProgress,
+  toolCounts,
+  toolDisplayStatus,
+  toolKind,
 } from "../../../apps/web/src/features/assistant/assistantActivity.ts";
+import { needsAgentModel } from "../../../apps/web/src/features/assistant/assistantReadiness.ts";
+import {
+  assistantResultsByTurn,
+  withPublishedAssistantResults,
+} from "../../../apps/web/src/features/assistant/assistantResults.ts";
+import {
+  deliveredTimelineState,
+  prepareProjectEditorItem,
+  resolveProjectEditorItem,
+  timelinesForResultAssets,
+} from "../../../apps/web/src/features/assistant/assistantResultEditors.ts";
+import { findAssetItem } from "../../../apps/web/src/features/canvas/canvasAssetPlacement.ts";
+import type { CreationClient } from "../../../apps/web/src/backend/creationClient.ts";
+import type { ProjectSnapshot } from "../../../apps/web/src/contracts/generated.ts";
+import projectFixture from "../../fixtures/creation-project.json" with { type: "json" };
+import { getActiveLocale, setActiveLocale } from "../../../apps/web/src/i18n/messages.ts";
+import { assistantFailureText } from "../../../apps/web/src/features/assistant/assistantFailure.ts";
+import { defaultTranslate as tNow } from "../../../apps/web/src/features/assistant/assistantTranslate.ts";
+import { turnRequest } from "../../../apps/web/src/features/assistant/chatTurnRequest.ts";
+import { assistantCitationFormatter } from "../../../apps/web/src/features/assistant/assistantCitations.ts";
+import { assistantToolText } from "../../../apps/web/src/features/assistant/assistantToolText.ts";
+import {
+  hidePartialSuggestionMarker,
+  parseSuggestedReplies,
+} from "../../../apps/web/src/features/assistant/suggestedReplies.ts";
 
+// Assistant Activity
 const tool = (id: string, offset: number, status: ChatTool["status"] = "complete"): ChatTool => ({
   id, textOffset: offset, name: "web_fetch", status,
 });
@@ -279,4 +323,654 @@ test("call icons are chosen by name and arguments, the same for every harness", 
   assert.equal(toolKind(call("f", 0, "read_file", "complete", { Path: "/a" })), "tool");
   assert.equal(toolKind(call("w", 0, "web_search")), "tool");
   assert.equal(toolKind(call("p", 0, "constructor")), "tool");
+});
+
+// Assistant Readiness
+const ready = { status: "ready", modelSource: "settings" } as const;
+
+test("explains a disabled send only for a ready settings engine without a conversation model", () => {
+  assert.equal(needsAgentModel(true, ready, false), true);
+  assert.equal(needsAgentModel(true, ready, true), false);
+  assert.equal(needsAgentModel(false, ready, false), false);
+  assert.equal(needsAgentModel(true, { ...ready, status: "checking" }, false), false);
+  assert.equal(needsAgentModel(true, { ...ready, modelSource: "cli" }, false), false);
+  assert.equal(needsAgentModel(true, undefined, false), false);
+});
+
+// Assistant Results
+const project = structuredClone(projectFixture) as ProjectSnapshot;
+const result = project.results[0]!;
+const output = project.assets.find((asset) => asset.id === result.asset.assetId)!;
+const owner = project.canvasItems.find((item) => item.binding.role === "generation"
+  && item.binding.objectRef.id === result.specId)!;
+const job = { ...project.jobs[0]!, agentRunId: "turn-one", agentCallId: "call", originItemId: owner.id };
+
+test("only the submitting turn gets its registered result, including after asynchronous completion", () => {
+  assert.equal(assistantResultsByTurn(project).size, 0); // Ordinary canvas job.
+  assert.equal(assistantResultsByTurn({ ...project, jobs: [job], results: [] }).size, 0);
+  const cards = assistantResultsByTurn({ ...project, jobs: [job] });
+  assert.deepEqual([...cards.keys()], [job.agentRunId]);
+  assert.deepEqual(cards.get(job.agentRunId), [{
+    assetId: output.id, asset: output, resultId: result.id, status: "current", itemId: owner.id,
+  }]);
+});
+
+test("candidate and historical cards keep their produced asset when the owner shows another version", () => {
+  const changed = {
+    ...project,
+    generationSpecs: project.generationSpecs.map((spec) => ({ ...spec, currentResultId: null })),
+  };
+  const [candidate] = assistantResultsByTurn({ ...changed, jobs: [job] }).get(job.agentRunId)!;
+  assert.equal(candidate.status, "candidate");
+  assert.equal(candidate.asset?.id, output.id);
+  assert.equal(candidate.itemId, null);
+
+  const placement = project.canvasItems.find((item) => item.kind === "image")!;
+  const hidden = { ...placement, id: "hidden-copy", visible: false, binding: { role: "material" as const, objectRef: result.asset } };
+  const visible = { ...hidden, id: "visible-copy", visible: true };
+  const historical = (canvasItems: ProjectSnapshot["canvasItems"]) => assistantResultsByTurn({
+    ...changed, canvasItems, jobs: [{ ...job, adopted: true }],
+  }).get(job.agentRunId)![0];
+  assert.equal(historical([hidden]).itemId, hidden.id);
+  assert.equal(historical([hidden, visible]).itemId, visible.id);
+  assert.equal(historical([hidden, visible]).status, "historical");
+});
+
+test("written assets use trusted turn provenance and a missing or replaced result cannot redirect its actions", () => {
+  const written = {
+    ...project.assets[0], provenance: {
+      ...project.assets[0].provenance, source: "agent_written" as const, agentRunId: "another-turn",
+    },
+  };
+  const cards = assistantResultsByTurn({
+    ...project, jobs: [job], assets: [written, { ...output, fingerprint: "different-bytes" }],
+  });
+  const [text] = cards.get("another-turn")!;
+  assert.equal(text.asset, written);
+  assert.equal(text.status, "asset");
+  const [unavailable] = cards.get(job.agentRunId)!;
+  assert.equal(unavailable.resultId, result.id);
+  assert.equal(unavailable.asset, null);
+  assert.equal(unavailable.itemId, null);
+});
+
+test("locating a card after its original node changed reuses another item showing the same version", () => {
+  assert.equal(owner.kind, "image");
+  const lastOwner = { ...owner, id: "previous", binding: { role: "empty" as const, draftSpec: null, manualText: null } };
+  const hidden = { ...owner, visible: false };
+  const visible = { ...owner, id: "other", visible: true };
+  const snapshot = { ...project, canvasItems: [lastOwner, hidden, visible] };
+  assert.equal(findAssetItem(snapshot, output.id, lastOwner.id)?.id, visible.id);
+  assert.equal(findAssetItem(snapshot, output.id, hidden.id)?.id, hidden.id);
+  assert.equal(findAssetItem(snapshot, "no-longer-displayed", lastOwner.id), undefined);
+});
+
+test("direct publication receipts preserve deleted identities only in their project and after their cursor", () => {
+  const asset = {
+    ...project.assets[0], provenance: {
+      ...project.assets[0].provenance, source: "agent_written" as const, agentRunId: "turn",
+    },
+  };
+  const snapshot = { ...project, assets: [asset] };
+  const live = assistantResultsByTurn(snapshot);
+  const { id, name, fingerprint } = asset;
+  const messages: ChatMessage[] = [
+    { id: "turn", role: "user", status: "complete", text: "" },
+    { id: "reply", role: "assistant", status: "interrupted", text: "", publishedAssets: {
+      projectId: project.project.id, eventCursor: project.eventCursor, assets: [{ id, name, fingerprint }],
+    } },
+  ];
+  assert.equal(withPublishedAssistantResults(live, messages, snapshot), live);
+  const deleted = { ...snapshot, assets: [] };
+  const empty = assistantResultsByTurn(deleted);
+  const missing = { assetId: id, name, asset: null, resultId: null, itemId: null, status: "asset" };
+  assert.deepEqual(withPublishedAssistantResults(empty, messages, deleted).get("turn"), [missing]);
+  const replaced = { ...snapshot, assets: [{ ...asset, fingerprint: "other-content" }] };
+  assert.deepEqual(withPublishedAssistantResults(assistantResultsByTurn(replaced), messages, replaced).get("turn"), [missing]);
+  assert.equal(withPublishedAssistantResults(empty, messages, { ...deleted, eventCursor: project.eventCursor - 1 }), empty);
+  assert.equal(withPublishedAssistantResults(empty, messages, {
+    ...deleted, project: { ...project.project, id: "different-project" },
+  }), empty);
+  assert.equal(withPublishedAssistantResults(empty, messages.slice(1), snapshot), empty);
+});
+
+test("result editors bind the actual item and immutable media; a changed owner never redirects editing", () => {
+  const selected = { kind: "media" as const, asset: output, itemId: owner.id };
+  assert.equal(resolveProjectEditorItem(project, selected)?.id, owner.id);
+  const rebound = { ...project, canvasItems: project.canvasItems.filter(item => item.id !== owner.id) };
+  assert.throws(() => resolveProjectEditorItem(rebound, selected));
+  assert.throws(() => resolveProjectEditorItem(project, { ...selected, asset: { ...output, revision: output.revision + 1 } }));
+  assert.throws(() => resolveProjectEditorItem(project, { ...selected, asset: { ...output, fingerprint: "replaced" } }));
+  assert.throws(() => resolveProjectEditorItem(project, { ...selected, asset: { ...output, projectId: "other" } }));
+});
+
+test("result timelines match pinned inputs and render provenance across same-named edits and hidden items", () => {
+  const timeline = project.editorDocuments.find(doc => doc.kind === "timeline")!;
+  const item = project.canvasItems.find(item => item.kind === "timeline")!;
+  const imported = timeline.data.importedAssets[0].asset.assetId;
+  const clip = timeline.data.tracks[0].clips[0].resource.asset.assetId;
+  const other = { ...timeline, id: "second" };
+  const hidden = { ...item, id: "hidden", visible: false,
+    binding: { ...item.binding, objectRef: { ...item.binding.objectRef, id: other.id } } };
+  const rendered = { ...output, provenance: { ...output.provenance, source: "rendered" as const,
+    editorDocumentId: other.id, sourceItemId: hidden.id } };
+  const snapshot = { ...project, assets: [...project.assets.filter(asset => asset.id !== output.id), rendered],
+    canvasItems: [item, hidden], editorDocuments: [timeline, other] };
+  const targets = timelinesForResultAssets(snapshot);
+  for (const id of [imported, clip])
+    assert.deepEqual(targets.get(id)?.map(target => target.itemId), [item.id, hidden.id]);
+  assert.deepEqual(targets.get(rendered.id)?.map(target => target.itemId), [hidden.id]);
+  const selected = targets.get(clip)![1];
+  assert.equal(resolveProjectEditorItem(snapshot, selected)?.id, hidden.id);
+  assert.throws(() => resolveProjectEditorItem(snapshot, { ...selected, editorId: timeline.id }));
+  assert.throws(() => resolveProjectEditorItem(snapshot, { ...selected, revision: 99 }));
+  const orphan = { ...snapshot, canvasItems: [item] };
+  assert.throws(() => resolveProjectEditorItem(orphan, selected));
+  assert.equal(resolveProjectEditorItem(orphan, { ...selected, itemId: null }), undefined);
+  const replaced = { ...snapshot, assets: snapshot.assets.map(a => a.id === clip ? { ...a, fingerprint: "new" } : a) };
+  assert.equal(timelinesForResultAssets(replaced).has(clip), false);
+});
+
+test("a delivered timeline waits for its project cursor before reporting deletion or offering a revision", () => {
+  const editor = project.editorDocuments.find(doc => doc.kind === "timeline")!;
+  const item = project.canvasItems.find(item => item.kind === "timeline")!;
+  const receipt = { editorId: editor.id, revision: editor.revision + 1, itemId: item.id, title: "Cut" };
+  const projectId = project.project.id, cursor = project.eventCursor + 1;
+  const state = (snapshot?: ProjectSnapshot) => deliveredTimelineState(receipt, projectId, cursor, snapshot);
+  const delivered = { ...project, eventCursor: cursor,
+    editorDocuments: [{ ...editor, revision: receipt.revision }] };
+  const pending = { title: receipt.title, status: "pending" };
+  assert.deepEqual(state(), pending);
+  assert.deepEqual(state(project), pending); // The cached editor still has the earlier revision.
+  assert.deepEqual(state({ ...project, editorDocuments: [] }), pending);
+  assert.deepEqual(state(delivered), { status: "available", title: receipt.title, revision: receipt.revision });
+  assert.deepEqual(state({ ...delivered, editorDocuments: [] }), { status: "missing", title: receipt.title });
+  const edited = { ...delivered, eventCursor: cursor + 1,
+    editorDocuments: [{ ...editor, revision: receipt.revision + 1 }] };
+  assert.equal(state(edited).revision, receipt.revision + 1);
+  assert.deepEqual(deliveredTimelineState(receipt, projectId, undefined, edited), state(edited));
+});
+
+test("opening a result inside a hidden locked group rejects before changing visibility or history", async () => {
+  const group = project.canvasItems.find(item => item.kind === "group")!;
+  const timeline = project.editorDocuments.find(doc => doc.kind === "timeline")!;
+  const item = project.canvasItems.find(item => item.kind === "timeline")!;
+  const snapshot = { ...project, canvasItems: [
+    { ...group, parentId: null, locked: true, visible: false },
+    { ...item, parentId: group.id, locked: false, visible: true },
+    { ...owner, parentId: group.id, locked: false, visible: true },
+  ] };
+  let writes = 0;
+  const client = { snapshot, command: async () => { ++writes; } } as unknown as CreationClient;
+  const center = () => ({ x: 0, y: 0 });
+  await assert.rejects(prepareProjectEditorItem(client, {
+    kind: "timeline", projectId: project.project.id, itemId: item.id, editorId: timeline.id, revision: timeline.revision,
+  }, center));
+  await assert.rejects(prepareProjectEditorItem(client, { kind: "media", asset: output, itemId: owner.id }, center));
+  assert.equal(writes, 0);
+});
+
+test("opening existing hidden media or an unplaced candidate prepares an editor without project commands", async () => {
+  const hidden = { ...owner, visible: false };
+  const snapshot = { ...project, canvasItems: [hidden] };
+  const client = { snapshot, command: () => assert.fail("read-only editor open") } as unknown as CreationClient;
+  const center = () => ({ x: 250, y: 400 });
+  const target = { kind: "media" as const, asset: output, itemId: hidden.id };
+  assert.deepEqual(await prepareProjectEditorItem(client, target, center), { itemId: hidden.id });
+  client.snapshot = { ...snapshot, canvasItems: [] };
+  const candidate = await prepareProjectEditorItem(client, { ...target, itemId: null }, center);
+  assert.equal(candidate.unplaced?.id, candidate.itemId);
+  assert.deepEqual(candidate.unplaced?.binding, { role: "material", objectRef: result.asset });
+  assert.deepEqual(client.snapshot.canvasItems, []);
+});
+
+// Assistant Resume
+const sse = (events: unknown[]) =>
+  new Response(
+    events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+    { headers: { "Content-Type": "text/event-stream" } },
+  );
+
+test("returning to a project replays the running turn from its start", async (t) => {
+  const saved = { messages: [], draft: "", assets: [], thinking: "auto", modelSelections: {} };
+  const fetch = t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.ok(url.endsWith("/assistant/turns/turn-1/events"));
+    return sse([
+      { type: "start", conversation: saved },
+      { type: "sources", sources: [{ id: "turn1search0", url: "https://example.test/source", title: "Source" }] },
+      { type: "delta", text: "继续" },
+      { type: "end", conversation: saved, error: null },
+    ]);
+  });
+  const events: ChatEvent[] = [];
+  await attachChat("project", "turn-1", new AbortController().signal, (event) =>
+    events.push(event),
+  );
+  assert.deepEqual(
+    events.map((event) => event.type),
+    ["start", "sources", "delta", "end"],
+  );
+  assert.deepEqual(events[1], { type: "sources", sources: [{ id: "turn1search0", url: "https://example.test/source", title: "Source" }] });
+  assert.equal(fetch.mock.calls[0]!.arguments[1]?.method, undefined);
+});
+
+test("a turn that already ended is reported so the saved conversation is read", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ detail: "ended", code: "not_found" }, { status: 404 }),
+  );
+  await assert.rejects(
+    attachChat("project", "turn-1", new AbortController().signal, () => {}),
+    ChatTurnEnded,
+  );
+});
+
+test("the running turn id stays out of the conversation that drafts are saved from", async (t) => {
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      conversationId: "c",
+      messages: [{ id: "m", role: "assistant", text: "", status: "streaming" }],
+      draft: "",
+      assets: [],
+      thinking: "auto",
+      modelSelections: {},
+      activeTurnId: "turn-1",
+    }),
+  );
+  const result = await conversation("project");
+  assert.equal(result.activeTurnId, "turn-1");
+  assert.equal("activeTurnId" in result.conversation, false);
+  assert.equal(result.conversation.messages[0]!.status, "streaming");
+});
+
+test("a replace event overwrites the streamed draft while deltas append", async (t) => {
+  const saved = { messages: [], draft: "", assets: [], thinking: "auto", modelSelections: {} };
+  t.mock.method(globalThis, "fetch", async () => sse([
+    { type: "start", conversation: saved },
+    { type: "delta", text: "Draft" },
+    { type: "delta", text: " line" },
+    { type: "replace", text: "Final line" },
+    { type: "end", conversation: saved, error: null },
+  ]));
+  let text = "";
+  await attachChat("project", "turn-1", new AbortController().signal, (event) => {
+    if (event.type === "delta" || event.type === "replace") text = streamedText(text, event);
+  });
+  assert.equal(text, "Final line");
+  assert.equal(streamedText("Final line", { type: "delta", text: "." }), "Final line.");
+});
+
+test("a queued handoff cannot be mistaken for the end of the stream", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => sse([
+    { type: "end", nextTurnId: "turn-2", conversation: null, error: null },
+  ]));
+  await assert.rejects(
+    attachChat("project", "turn-1", new AbortController().signal, () => {}, (key) => String(key)),
+    /assistant.stream.interrupted/,
+  );
+});
+
+// Assistant Failure
+const original = getActiveLocale();
+
+function inLocale<T>(locale: typeof original, run: () => T): T {
+  setActiveLocale(locale);
+  try { return run(); } finally { setActiveLocale(original); }
+}
+
+test("translates a stored failure code in the language shown now", () => {
+  const message = { error: "Claude Code 登录已过期…", errorCode: "agent_cli_login" };
+  const chinese = inLocale("zh-CN", () => assistantFailureText(message, tNow));
+  const english = inLocale("en-US", () => assistantFailureText(message, tNow));
+  assert.equal(chinese, inLocale("zh-CN", () => tNow("assistant.failure.login")));
+  assert.equal(english, inLocale("en-US", () => tNow("assistant.failure.login")));
+  assert.notEqual(chinese, english);
+});
+
+test("translates the context budget failure in the language shown now", () => {
+  const message = { error: "本轮上下文超过请求预算。", errorCode: "context_budget_exceeded" };
+  const chinese = inLocale("zh-CN", () => assistantFailureText(message, tNow));
+  const english = inLocale("en-US", () => assistantFailureText(message, tNow));
+  assert.equal(chinese, inLocale("zh-CN", () => tNow("assistant.failure.budget")));
+  assert.equal(english, inLocale("en-US", () => tNow("assistant.failure.budget")));
+  assert.match(english, /request budget/);
+  assert.match(english, /Shorten the current message/);
+  assert.match(english, /start a new conversation/);
+  assert.match(english, /clear archived conversations/);
+  assert.match(chinese, /精简当前消息/);
+  assert.match(chinese, /新建对话/);
+  assert.match(chinese, /清理已归档对话/);
+  assert.notEqual(chinese, english);
+});
+
+test("translates the pi compaction failure in the language shown now", () => {
+  const message = { error: "Pi 自动压缩上下文连续失败，本轮已停止。", errorCode: "pi_compaction_failed" };
+  const chinese = inLocale("zh-CN", () => assistantFailureText(message, tNow));
+  const english = inLocale("en-US", () => assistantFailureText(message, tNow));
+  assert.equal(chinese, inLocale("zh-CN", () => tNow("assistant.failure.compaction")));
+  assert.equal(english, inLocale("en-US", () => tNow("assistant.failure.compaction")));
+  assert.match(chinese, /压缩上下文/);
+  assert.match(chinese, /新建对话/);
+  assert.match(english, /failed to compact/);
+  assert.match(english, /Start a new conversation/);
+  assert.notEqual(chinese, english);
+});
+
+test("keeps the stored reason for a code the interface does not translate", () => {
+  assert.equal(assistantFailureText({ error: "Agent 执行失败，请检查后端日志。", errorCode: "operation_rejected" }, tNow),
+    "Agent 执行失败，请检查后端日志。");
+});
+
+test("a turn without a stored failure has nothing to say", () => {
+  assert.equal(assistantFailureText({}, tNow), "");
+});
+
+// Assistant Revision
+const makeConversation = (patch: Partial<Conversation> = {}): Conversation => ({
+  messages: [],
+  draft: "NEW-标记",
+  assets: [],
+  thinking: "auto",
+  modelSelections: {},
+  conversationId: "conversation-1",
+  revision: 4,
+  ...patch,
+});
+
+test("an ordinary turn carries no revision identity", () => {
+  const body = turnRequest(makeConversation(), { id: "turn-2", modelId: "model", editing: null });
+  assert.equal(body.revisionOf, undefined);
+  assert.equal(body.expectedRevision, undefined);
+  assert.equal(body.text, "NEW-标记");
+});
+
+test("an edit names the stopped turn and the revision it was composed on", () => {
+  const editing = {
+    turnId: "turn-stopped",
+    conversationId: "conversation-1",
+    saved: { draft: "", draftContent: null, assets: [], skills: [] },
+  };
+  const body = turnRequest(makeConversation(), {
+    id: "turn-3", modelId: "model", editing, revision: 4,
+  });
+  assert.equal(body.revisionOf, "turn-stopped");
+  assert.equal(body.expectedRevision, 4);
+  assert.equal(body.text, "NEW-标记");
+});
+
+test("an edit keeps the references and skills of the message it revises", () => {
+  const editing = {
+    turnId: "turn-stopped",
+    conversationId: "conversation-1",
+    saved: { draft: "", draftContent: null, assets: [], skills: [] },
+  };
+  const body = turnRequest(
+    makeConversation({
+      assets: [{ id: "asset-1", name: "a", type: "image/png", size: 1, fingerprint: "f" }],
+      skills: ["canvas"],
+      draftContent: [{ type: "text", text: "NEW-标记" }],
+    }),
+    { id: "turn-3", modelId: "model", editing, revision: 4 },
+  );
+  assert.deepEqual(body.assets, ["asset-1"]);
+  assert.deepEqual(body.skills, ["canvas"]);
+  assert.deepEqual(body.content, [{ type: "text", text: "NEW-标记" }]);
+});
+
+// Assistant Citations
+const a = { id: "turn1search0", url: "https://example.test/a", title: 'A "quoted" source' };
+const b = { id: "turn2view0", url: "https://example.test/b?q=(x)", title: "Source B" };
+const cite = (...ids: string[]) => `\uE200cite${ids.map((id) => `\uE202${id}`).join("")}\uE201`;
+
+test("multiple citation groups resolve actual sources with stable numbering and escaped titles", () => {
+  const text = `赛果🌊${cite(a.id, b.id)}\n历史${cite(b.id, a.id, a.id)}`;
+  const result = assistantCitationFormatter(text, [b, a])(text);
+  assert.equal(result, '赛果🌊[\\[1\\]](<https://example.test/a> "A \\"quoted\\" source") [\\[2\\]](<https://example.test/b?q=(x)> "Source B")\n历史[\\[2\\]](<https://example.test/b?q=(x)> "Source B") [\\[1\\]](<https://example.test/a> "A \\"quoted\\" source")');
+  assert.doesNotMatch(result, /[\uE200-\uE202]|turn1search0/);
+});
+
+test("ordinary Markdown, inline and fenced code, and quoted protocol examples keep their bytes", () => {
+  const literal = cite(a.id);
+  const text = `# Heading\n\n**中文 English** [ordinary](https://example.test)\n\n\`${literal}\`\n\n\`\`\`text\n${literal}\n\`\`\`\n\n    ${literal}\n`;
+  assert.equal(assistantCitationFormatter(text, [a])(text), text);
+  const mixed = text + `\nReal${literal}`;
+  assert.equal(assistantCitationFormatter(mixed, [a])(mixed), text + '\nReal[\\[1\\]](<https://example.test/a> "A \\"quoted\\" source")');
+});
+
+test("missing and unsafe sources downgrade without inventing links or consuming adjacent prose", () => {
+  const text = `Before${cite(a.id, b.id)}After\nUnknown\uE200other\uE202ref\uE201End\nPartial\uE200cite\uE202turn3search0 正文`;
+  const result = assistantCitationFormatter(text, [{ ...a, url: "javascript:alert(1)" }, { ...b, url: "https://user:secret@example.test" }])(text);
+  assert.equal(result, "Before[来源不可用] [来源不可用]After\nUnknown[来源不可用]End\nPartial[来源不可用] 正文");
+  assert.doesNotMatch(result, /[\uE200-\uE202]|javascript|secret/);
+  const orphan = 'Before\uE202turn1search0\uE201After';
+  assert.doesNotMatch(assistantCitationFormatter(orphan)(orphan), /[\uE200-\uE202]|turn1search0/);
+});
+
+test("every streamed prefix hides unfinished protocol and eventually resolves it", () => {
+  const token = cite(a.id);
+  for (let i = 1; i < token.length; i++) {
+    const text = `Text${token.slice(0, i)}`;
+    assert.equal(assistantCitationFormatter(text, [a], true)(text), "Text");
+  }
+  const final = `Text${token}`;
+  assert.match(assistantCitationFormatter(final, [a], true)(final), /example\.test\/a/);
+  const stopped = `Text${token.slice(0, -1)}\nKeep this paragraph`;
+  assert.equal(assistantCitationFormatter(stopped)(stopped), "Text[来源不可用]\nKeep this paragraph");
+});
+
+test("formatting after raw Unicode tool offsets keeps tool placement and source numbers", () => {
+  const prefix = `🌊First${cite(a.id)}`;
+  const text = `${prefix}Second${cite(b.id)}`;
+  const parts = replyParts({ text, tools: [{ id: "tool", name: "read", status: "complete", textOffset: Array.from(prefix).length }] });
+  assert.equal(parts[0].type, "text");
+  assert.equal(parts[1].type, "tools");
+  const format = assistantCitationFormatter(text, [a, b]);
+  const rendered = parts.filter((p) => p.type === "text").map((p) => format(p.text));
+  assert.match(rendered[0], /^🌊First\[\\\[1/);
+  assert.match(rendered[1], /^Second\[\\\[2/);
+  assert.equal(rendered.join(""), format(text));
+});
+
+// Assistant Tool Text
+test("agent tool errors never show Chinese in the English reply card", () => {
+  setActiveLocale("en-US");
+  assert.equal(
+    assistantToolText("本轮工具入口已关闭。"),
+    "The tool entry point is closed for this turn.",
+  );
+  assert.equal(
+    assistantToolText("只能读取不超过 64 KB 的文本素材。"),
+    "Only text assets up to 64 KB can be read.",
+  );
+  assert.equal(
+    assistantToolText("新的中文错误"),
+    "The tool failed. Expand the details.",
+  );
+  assert.equal(
+    assistantToolText("provider returned 500"),
+    "provider returned 500",
+  );
+  setActiveLocale("zh-CN");
+  assert.equal(assistantToolText("本轮工具入口已关闭。"), "本轮工具入口已关闭。");
+});
+
+test("command_conflict and missing_receipt localize by code and keep legacy fallback", () => {
+  setActiveLocale("en-US");
+  assert.equal(
+    assistantToolText(
+      "工具调用标识被用于不同输入。修改输入后请省略 --operation-id 或使用新的操作标识；如需确认原操作是否已提交，请查询原操作回执。",
+      undefined,
+      "command_conflict",
+    ),
+    "The tool call ID was reused with different input. Use a new operation ID for changed input, or inspect the original receipt.",
+  );
+  assert.equal(
+    assistantToolText("工具调用标识被用于不同输入。"),
+    "The tool call ID was reused with different input. Use a new operation ID for changed input, or inspect the original receipt.",
+  );
+  assert.equal(
+    assistantToolText("没有该命令的已提交回执。", undefined, "missing_receipt"),
+    "No committed receipt was found for this command or operation ID.",
+  );
+  setActiveLocale("zh-CN");
+  assert.equal(
+    assistantToolText("工具调用标识被用于不同输入。", undefined, "command_conflict"),
+    "工具调用标识被用于不同输入。",
+  );
+});
+
+test("image geometry rejections retain their concrete cause in both languages", () => {
+  setActiveLocale("en-US");
+  assert.equal(
+    assistantToolText("图片尺寸不符合服务要求。", undefined, "capability_unavailable"),
+    "Image dimensions do not meet the service requirements.",
+  );
+  setActiveLocale("zh-CN");
+  assert.equal(
+    assistantToolText("图片尺寸不符合服务要求。", undefined, "capability_unavailable"),
+    "图片尺寸不符合服务要求。",
+  );
+});
+
+test("Antigravity denied actions localize by code", () => {
+  setActiveLocale("en-US");
+  assert.equal(
+    assistantToolText("已拒绝：超出 OpenDirector 的放行范围。", undefined, "antigravity_denied_action"),
+    "Denied: outside what OpenDirector allows.",
+  );
+  setActiveLocale("zh-CN");
+  assert.equal(
+    assistantToolText("已拒绝：超出 OpenDirector 的放行范围。", undefined, "antigravity_denied_action"),
+    "已拒绝：超出 OpenDirector 的放行范围。",
+  );
+});
+
+test("Asset read errors include recovery steps in the active locale", () => {
+  for (const [code, chinese, english] of [
+    ["asset_not_readable", /请选择.*65,536 字节/, /Choose DOCX, XLSX, CSV.*65,536 bytes/],
+    ["csv_encoding", /另存为 UTF-8/, /Save it as UTF-8/],
+    ["csv_invalid", /引号是否成对/, /unclosed quotes/],
+    ["csv_empty", /添加数据/, /Add data/],
+    ["csv_limit", /分成较小/, /Split it into smaller/],
+    ["xlsx_invalid", /另存为未加密/, /save an unencrypted/],
+    ["xlsx_empty", /取消隐藏/, /unhide/],
+    ["xlsx_limit", /拆分工作表/, /Split the sheets/],
+  ] as const) {
+    setActiveLocale("en-US");
+    assert.match(assistantToolText("error", undefined, code), english);
+    setActiveLocale("zh-CN");
+    assert.match(assistantToolText("error", undefined, code), chinese);
+  }
+});
+
+// Suggested Replies
+const marker = "[opendirector-replies]: #";
+const body = "有几个方向可以继续。";
+const options = ["扩写 A", "扩写 B", "试试混合版", "调整光线", "保存脚本"];
+const list = (items: string[]) => items.map((item) => "- " + item).join("\n");
+const marked = (items: string[]) => list(items) + "\n\n" + marker;
+
+test("reads 3 to 5 suggestions after the reply, or without a prefix", () => {
+  for (const count of [3, 4, 5]) {
+    const selected = options.slice(0, count);
+    const text = body + "\n\n" + list(selected);
+    assert.deepEqual(parseSuggestedReplies(text + "\n\n" + marker), {
+      textWithoutMarker: text,
+      suggestions: { prefix: body, options: selected },
+    });
+  }
+  assert.deepEqual(parseSuggestedReplies(marked(options)), {
+    textWithoutMarker: list(options),
+    suggestions: { prefix: "", options },
+  });
+});
+
+test("filters each overlong suggestion and keeps the original Markdown for fallback", () => {
+  const atLimit = "🌊".repeat(80);
+  const overLimit = atLimit + "🌊";
+  const items = [atLimit, overLimit, options[0], options[1]];
+  assert.deepEqual(parseSuggestedReplies(marked(items)), {
+    textWithoutMarker: list(items),
+    suggestions: { prefix: "", options: [atLimit, options[0], options[1]] },
+  });
+  const shortList = items.slice(0, 3);
+  assert.deepEqual(parseSuggestedReplies(marked(shortList)), {
+    textWithoutMarker: list(shortList),
+    suggestions: { prefix: "", options: [atLimit, options[0]] },
+  });
+});
+
+test("removes the final protocol definition while preserving invalid lists", () => {
+  for (const markdown of [
+    list(options.slice(0, 2)),
+    list([...options, "第六项"]),
+    list([options[0], options[0], options[1]]),
+    list(["**加粗**", options[0], options[1]]),
+    list(options.slice(0, 2)) + "\n\n[other-reference]: /guide",
+  ]) {
+    const text = body + "\n\n" + markdown;
+    assert.deepEqual(parseSuggestedReplies(text + "\n\n" + marker), {
+      textWithoutMarker: text,
+      suggestions: null,
+    });
+  }
+});
+
+test("ordinary Markdown and literal protocol examples keep their text", () => {
+  for (const text of [
+    list(options),
+    list(options) + "\n\n[other-reference]: #",
+    marked(options) + "\n\n后续正文",
+    '```md\n' + marked(options) + '\n```',
+    '```md\n' + marked(options),
+  ]) {
+    assert.equal(parseSuggestedReplies(text), null, text);
+  }
+});
+
+test("hides a streamed marker after a suggestion list and keeps code examples", () => {
+  const text = body + "\n\n" + list(options);
+  assert.equal(hidePartialSuggestionMarker(text + "\n\n[opendirector-rep"), text);
+  const code = '```md\n' + list(options) + '\n\n[opendirector-rep';
+  assert.equal(hidePartialSuggestionMarker(code), code);
+});
+
+// Conversation Empty
+function empty(): Conversation {
+  return {conversationId: "one", messages: [], draft: "", assets: [], thinking: "auto",
+    modelSelections: {agent: null, image: null, video: null, audio: null}};
+}
+
+test("empty conversations ignore runtime and thinking settings", () => {
+  assert.equal(conversationIsEmpty({...empty(), thinking: "high", runtime: "codex",
+    runtimeModel: "gpt-model"}), true);
+  assert.equal(conversationIsEmpty({...empty(), draft: "  \n\t"}), true);
+});
+
+test("messages, drafts, assets, skills, or draft content make a session reusable-ineligible", () => {
+  assert.equal(conversationIsEmpty({...empty(), messages: [{id: "m", role: "user", text: "hi",
+    status: "complete"}]}), false);
+  assert.equal(conversationIsEmpty({...empty(), draft: "还没发送"}), false);
+  assert.equal(conversationIsEmpty({...empty(), assets: [{id: "a", name: "clip", type: "video/mp4",
+    size: 1, fingerprint: "f"}]}), false);
+  assert.equal(conversationIsEmpty({...empty(), skills: ["lookup"]}), false);
+  assert.equal(conversationIsEmpty({...empty(), draftContent: [{type: "text", text: "引用"}]}),
+    false);
+  assert.equal(conversationIsEmpty({...empty(), draftContent: [{type: "text", text: "  \n"}]}),
+    true);
+  assert.equal(conversationIsEmpty({...empty(), draftContent: [
+    {type: "text", text: "  "}, {type: "skill", name: "lookup"}]}), false);
+  assert.equal(conversationIsEmpty({...empty(), draftContent: [
+    {type: "text", text: "  "}, {type: "reference", assetId: "a", name: "clip"}]}), false);
+});
+
+test("non-string draft text is not treated as empty and does not throw", () => {
+  const numeric = [{type: "text", text: 123}] as unknown as Conversation["draftContent"];
+  const flag = [{type: "text", text: true}] as unknown as Conversation["draftContent"];
+  const object = [{type: "text", text: {x: 1}}] as unknown as Conversation["draftContent"];
+  assert.equal(draftContentIsEmpty(numeric), false);
+  assert.equal(draftContentIsEmpty(flag), false);
+  assert.equal(draftContentIsEmpty(object), false);
+  assert.equal(conversationIsEmpty({...empty(), draftContent: numeric}), false);
+  assert.equal(conversationIsEmpty({...empty(), draftContent: flag}), false);
+  assert.equal(conversationIsEmpty({...empty(), draftContent: object}), false);
 });

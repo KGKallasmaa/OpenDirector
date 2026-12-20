@@ -1,7 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { Streamdown } from "streamdown";
-import type { LinkSafetyModalProps } from "streamdown";
-import type { ChatMessage, ChatTool } from "../../backend/chat";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Streamdown, defaultRehypePlugins } from "streamdown";
+import type { Components, ExtraProps, LinkSafetyModalProps, StreamdownProps } from "streamdown";
+import type { ChatCanvasLink, ChatMessage, ChatTool } from "../../backend/chat";
 import type { Translate } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/types.ts";
 import { CanvasIcon } from "../canvas/CanvasIcon";
@@ -14,8 +14,11 @@ import type { ToolDisplayStatus } from "./assistantActivity.ts";
 import { assistantToolText } from "./assistantToolText.ts";
 import { assistantCitationFormatter } from "./assistantCitations.ts";
 import { assistantFailureText } from "./assistantFailure";
+import { beginCanvasNavigation, canvasCandidateAction, canvasLabel, canvasLinkAction, canvasLinkHintKey, type CanvasLinkAction, type CanvasNavigationSequence, type CanvasNodeState } from "./assistantCanvasLink";
+import { prepareCanvasReferences, renderCanvasReferences } from "./canvasReferences.ts";
 import { defaultTranslate } from "./assistantTranslate.ts";
 import { chatTurnTiming } from "./turnTiming.ts";
+import { workspaceProjectPath } from "../../backend/workspace.ts";
 import { hidePartialSuggestionMarker, parseSuggestedReplies } from "./suggestedReplies.ts";
 
 const STATUS: Record<ToolDisplayStatus, MessageKey> = {
@@ -76,6 +79,13 @@ export const AssistantReply = memo(function AssistantReply({
   compacting = false,
   onSuggestion,
   canvas,
+  onFocusCanvasNode,
+  onRevealCanvasNode,
+  onMaterializeCanvasAsset,
+  onOpenProject,
+  onResolveCanvasLink,
+  onFocusLiveCanvasNode,
+  navigationSequence,
   t = defaultTranslate,
 }: {
   message: ChatMessage;
@@ -83,10 +93,18 @@ export const AssistantReply = memo(function AssistantReply({
   compacting?: boolean;
   canvas?: { projectId: string; visibleNodes: CanvasNode[]; locate: (id: string) => void };
   onSuggestion?: (text: string) => void;
+  onFocusCanvasNode?: (nodeId: string) => CanvasNodeState | void;
+  onRevealCanvasNode?: (nodeId: string) => void;
+  onMaterializeCanvasAsset?: (assetId: string) => void;
+  onOpenProject?: (projectId: string, nodeId?: string) => void;
+  onResolveCanvasLink?: (link: ChatCanvasLink) => Promise<ChatCanvasLink>;
+  onFocusLiveCanvasNode?: (nodeId: string, isCurrent: () => boolean) => Promise<CanvasNodeState>;
+  navigationSequence?: CanvasNavigationSequence;
   /** Injected by the panel; standalone mounts fall back to the active locale. */
   t?: Translate;
 }) {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const [canvasAction, setCanvasAction] = useState<CanvasLinkAction | null>(null);
   const formatText = useMemo(() => assistantCitationFormatter(
     message.text, message.sources, message.status === "streaming", t,
   ), [message.text, message.sources, message.status, t]);
@@ -94,6 +112,104 @@ export const AssistantReply = memo(function AssistantReply({
     enabled: true,
     renderModal: (props: LinkSafetyModalProps) => props.isOpen ? <AssistantLinkInfo {...props} t={t} /> : null,
   }), [t]);
+  const canvasCallbacks = useRef({
+    onFocusCanvasNode,
+    onRevealCanvasNode,
+    onMaterializeCanvasAsset,
+    onOpenProject,
+    onResolveCanvasLink,
+    onFocusLiveCanvasNode,
+  });
+  canvasCallbacks.current = {
+    onFocusCanvasNode,
+    onRevealCanvasNode,
+    onMaterializeCanvasAsset,
+    onOpenProject,
+    onResolveCanvasLink,
+    onFocusLiveCanvasNode,
+  };
+  const localNavigationSequence = useRef(0);
+  const clickSequence = navigationSequence ?? localNavigationSequence;
+  const projectLinks = useMemo(() => {
+    const links = new Map(message.canvasLinks?.map((link) => [link.target, link]));
+    const components: Components = {
+      "canvas-reference": ({ href, children }: Record<string, unknown> & ExtraProps) => {
+        const content = children as ReactNode;
+        const link = links.get(String(href));
+        if (!link) return <span>{content}</span>;
+        return <a href="#" onClick={(event) => {
+          event.preventDefault();
+          const isCurrent = beginCanvasNavigation(clickSequence);
+          setCanvasAction(null);
+          void (async () => {
+            const callbacks = canvasCallbacks.current;
+            const live = callbacks.onResolveCanvasLink
+              ? await callbacks.onResolveCanvasLink(link)
+              : link;
+            if (!isCurrent()) return;
+            const action = canvasLinkAction(live);
+            if (action.kind === "reveal") {
+              setCanvasAction({ kind: "reveal", nodeId: action.nodeId });
+              return;
+            }
+            if (action.kind === "focus") {
+              const state = callbacks.onFocusLiveCanvasNode
+                ? await callbacks.onFocusLiveCanvasNode(action.nodeId, isCurrent)
+                : callbacks.onFocusCanvasNode?.(action.nodeId) ?? "visible";
+              if (!isCurrent()) return;
+              if (state === "hidden")
+                setCanvasAction({ kind: "reveal", nodeId: action.nodeId });
+              else if (state === "missing")
+                setCanvasAction({ kind: "notice", hintKey: "assistant.reply.canvasLink.missing" });
+              return;
+            }
+            setCanvasAction(action);
+          })().catch(() => {
+            if (isCurrent())
+              setCanvasAction({ kind: "notice", hintKey: "assistant.reply.canvasLink.unavailable" });
+          });
+        }}>{content}</a>;
+      },
+    };
+    const targets = Array.from(links.keys());
+    const rehypePlugins: StreamdownProps["rehypePlugins"] = [defaultRehypePlugins.raw,
+      [prepareCanvasReferences, { targets, neutral: message.status === "streaming" }],
+      defaultRehypePlugins.sanitize,
+      defaultRehypePlugins.harden, [renderCanvasReferences, { targets }]];
+    return { components, rehypePlugins };
+  }, [message.canvasLinks, message.status, clickSequence]);
+  const canvasChoice = (candidate: NonNullable<CanvasLinkAction & { kind: "choose" }>["candidates"][number]) => {
+    const isCurrent = beginCanvasNavigation(clickSequence);
+    const choice = canvasCandidateAction(candidate, candidate.hidden ? "hidden" : "visible");
+    if (choice?.kind === "reveal") {
+      setCanvasAction({ kind: "reveal", nodeId: choice.nodeId });
+      return;
+    }
+    if (choice?.kind === "missing") {
+      setCanvasAction({ kind: "notice", hintKey: "assistant.reply.canvasLink.missing" });
+      return;
+    }
+    if (choice?.kind === "materialize") {
+      onMaterializeCanvasAsset?.(choice.assetId);
+      return;
+    }
+    if (choice?.kind !== "focus" || !candidate.nodeId) return;
+    const nodeId = candidate.nodeId;
+    void (async () => {
+      const callbacks = canvasCallbacks.current;
+      const state = callbacks.onFocusLiveCanvasNode
+        ? await callbacks.onFocusLiveCanvasNode(nodeId, isCurrent)
+        : callbacks.onFocusCanvasNode?.(nodeId) ?? "visible";
+      if (!isCurrent()) return;
+      if (state === "hidden")
+        setCanvasAction({ kind: "reveal", nodeId });
+      else if (state === "missing")
+        setCanvasAction({ kind: "notice", hintKey: "assistant.reply.canvasLink.missing" });
+    })().catch(() => {
+      if (isCurrent())
+        setCanvasAction({ kind: "notice", hintKey: "assistant.reply.canvasLink.unavailable" });
+    });
+  };
   const copyLabel =
     copyState === "copied"
       ? t("assistant.reply.copied")
@@ -109,6 +225,8 @@ export const AssistantReply = memo(function AssistantReply({
         mode={message.status === "streaming" ? "streaming" : "static"}
         isAnimating={message.status === "streaming"}
         linkSafety={linkSafety}
+        components={projectLinks.components}
+        rehypePlugins={projectLinks.rehypePlugins}
       >
         {formatText(text)}
       </Streamdown>
@@ -188,6 +306,57 @@ export const AssistantReply = memo(function AssistantReply({
               {node ? targetLabel(node) : t("assistant.reply.unavailable")}
             </button>
           ))}
+        </div>
+      )}
+      {canvasAction && (
+        <div className="cw-chat-canvas-link" role="group" aria-label={t("assistant.reply.canvasLink.actions")}>
+          <p role="status">
+            {t(canvasLinkHintKey(canvasAction)!)}
+            {(canvasAction.kind === "notice" || canvasAction.kind === "open-project") &&
+              canvasAction.projectId
+              ? ` · ${canvasAction.projectId}`
+              : ""}
+          </p>
+          {canvasAction.kind === "reveal" && (
+            <button type="button" onClick={() => {
+              setCanvasAction(null);
+              onRevealCanvasNode?.(canvasAction.nodeId);
+            }}>{t("assistant.reply.canvasLink.reveal")}</button>
+          )}
+          {canvasAction.kind === "open-project" && (
+            <button type="button" onClick={() => {
+              const { projectId, nodeId } = canvasAction;
+              setCanvasAction(null);
+              if (onOpenProject) {
+                onOpenProject(projectId, nodeId);
+                return;
+              }
+              const path = workspaceProjectPath(projectId);
+              window.open(
+                nodeId ? `${path}?focus=${encodeURIComponent(nodeId)}` : path,
+                "_blank",
+                "noopener,noreferrer",
+              );
+            }}>{t("assistant.reply.canvasLink.openProject")}</button>
+          )}
+          {canvasAction.kind === "materialize" && (
+            <button type="button" onClick={() => {
+              setCanvasAction(null);
+              onMaterializeCanvasAsset?.(canvasAction.assetId);
+            }}>{t("assistant.reply.canvasLink.showOnCanvas")}</button>
+          )}
+          {canvasAction.kind === "choose" && (
+            <ul>
+              {canvasAction.candidates.map((candidate, index) => (
+                <li key={`${candidate.nodeId ?? candidate.assetId}`}>
+                  <button type="button" onClick={() => {
+                    setCanvasAction(null);
+                    canvasChoice(candidate);
+                  }}>{canvasLabel(candidate, index, canvasAction.candidates, t("assistant.reply.canvasLink.hiddenCandidate"))}</button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
       {suggestions && suggest && (

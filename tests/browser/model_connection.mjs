@@ -30,6 +30,7 @@ const connectionUrl = `http://127.0.0.1:12345/v1/${suffix}`;
 const ttsUrl = `http://127.0.0.1:12345/tts/${suffix}`;
 const higgsfieldUrl = "https://api.higgsfield.ai";
 const minimaxUrl = "https://api.minimax.cn/v1";
+const openrouterUrl = "https://openrouter.ai/api/v1";
 const optionUrl = `http://127.0.0.1:12345/options/${suffix}`;
 const optionChatModel = `connection-chat-options-${suffix}`;
 const rejectedSpeechModel = `speech-unknown-${suffix}`;
@@ -56,15 +57,19 @@ try {
           ? { kind, protocol, error: null,
               models: protocol === "bigmodel_video"
                 ? [rejectedVideoModel]
-                : url.replace(/\/+$/, "") === higgsfieldUrl
-                  ? [retriedVideoModel, "sand/magi-2"]
-                  : [retriedVideoModel] }
+                : protocol === "openrouter"
+                  ? ["meta/muse-video-2"]
+                  : url.replace(/\/+$/, "") === higgsfieldUrl
+                    ? [retriedVideoModel, "sand/magi-2"]
+                    : [retriedVideoModel] }
           : { kind, protocol, error: null,
               models: kind === "agent"
                 ? chatModels
                 : kind === "audio"
                   ? url === minimaxUrl ? [rejectedSpeechModel] : [ttsModel]
-                  : imageDiscoveryOverride ?? [imageModel] }),
+                  : protocol === "openrouter"
+                    ? ["meta/muse-image-2"]
+                    : imageDiscoveryOverride ?? [imageModel] }),
       },
     });
   });
@@ -125,12 +130,14 @@ try {
     .getByRole("combobox", { name: "Protocol" }).locator("option").allInnerTexts();
   assert.deepEqual(await protocolLabels("Image generation"), [
     "OpenAI-compatible API (including gpt-image and vLLM-Omni Z-Image-Turbo)",
+    "OpenRouter image API",
     "Volcengine Ark / Agent Plan",
     "vLLM-Omni segmentation API (SAM 3)",
     "Local image (ComfyUI)",
   ]);
   const videoLabels = await protocolLabels("Video generation");
   assert.equal(new Set(videoLabels).size, videoLabels.length, "video protocol labels are distinct");
+  assert.ok(videoLabels.includes("OpenRouter video API"));
   assert.ok(videoLabels.includes("vLLM-Omni 3D body API (SAM 3D Body)"));
   await form.getByRole("checkbox", { name: "Audio generation", exact: true }).check();
   await form.getByRole("checkbox", { name: ttsModel, exact: true }).waitFor();
@@ -958,6 +965,44 @@ try {
   assert.equal(soleRows.length, 1, "the corrected model saves under the rejected address");
   createdIds.push(...soleRows.map((item) => item.id));
 
+  const openrouterForm = await openConnectionForm(openrouterUrl, {
+    connectionType: "api",
+    key: "fixture-only",
+  });
+  await openrouterForm.getByRole("checkbox", { name: "Chat agent", exact: true }).uncheck();
+  await openrouterForm.getByRole("checkbox", { name: "Image generation", exact: true }).check();
+  await openrouterForm.getByRole("checkbox", { name: "Video generation", exact: true }).check();
+  assert.equal(
+    await openrouterForm.getByRole("region", { name: "Image generation" })
+      .getByRole("combobox", { name: "Protocol" }).inputValue(),
+    "openrouter",
+    "OpenRouter address preselects the OpenRouter image protocol",
+  );
+  assert.equal(
+    await openrouterForm.getByRole("region", { name: "Video generation" })
+      .getByRole("combobox", { name: "Protocol" }).inputValue(),
+    "openrouter",
+    "OpenRouter address preselects the OpenRouter video protocol",
+  );
+  await openrouterForm.getByRole("checkbox", { name: "meta/muse-image-2", exact: true }).waitFor();
+  await openrouterForm.getByRole("checkbox", { name: "meta/muse-video-2", exact: true }).waitFor();
+  await openrouterForm.getByRole("checkbox", { name: "meta/muse-image-2", exact: true }).check();
+  await openrouterForm.getByRole("checkbox", { name: "meta/muse-video-2", exact: true }).check();
+  await openrouterForm.getByRole("button", { name: "Save connection", exact: true }).click();
+  await openrouterForm.waitFor({ state: "hidden" });
+  const openrouterRows = (await (await fetch(base + "/api/model-configs", { headers })).json())
+    .filter((item) => !beforeIds.has(item.id) && item.url === openrouterUrl);
+  assert.deepEqual(
+    openrouterRows.map((item) => [item.kind, item.protocol, item.modelId]).sort(),
+    [
+      ["image", "openrouter", "meta/muse-image-2"],
+      ["video", "openrouter", "meta/muse-video-2"],
+    ],
+    "OpenRouter image and video save together under protocol openrouter",
+  );
+  assert.equal(new Set(openrouterRows.map((item) => item.providerId)).size, 1);
+  createdIds.push(...openrouterRows.map((item) => item.id));
+
   const ttsForm = await openConnectionForm(ttsUrl, { connectionType: "self_hosted" });
   await ttsForm.getByRole("checkbox", { name: "Chat agent", exact: true }).uncheck();
   await ttsForm.getByRole("checkbox", { name: "Audio generation", exact: true }).check();
@@ -1038,6 +1083,240 @@ try {
   assert.equal(new Set(reusedRows.map((item) => item.providerId)).size, 1,
     "keyless connection reuse keeps the existing provider id");
 
+  const staleParentUrl = `http://127.0.0.1:12345/stale-parent/${suffix}`;
+  const staleModalUrl = `http://127.0.0.1:12346/stale-modal/${suffix}`;
+  const staleParentModel = `stale-parent-chat-${suffix}`;
+  const staleModalModel = `stale-modal-chat-${suffix}`;
+  const staleParentDiscover = "**/api/model-configs/discover";
+  await page.route(staleParentDiscover, (route) => route.fulfill({
+    json: { models: [staleParentModel] },
+  }));
+  const staleParentForm = await openConnectionForm(staleParentUrl, { multi: false });
+  await staleParentForm.getByRole("button", { name: "Fetch models", exact: true }).click();
+  const staleParentCheckbox = staleParentForm.getByRole("checkbox", { name: staleParentModel, exact: true });
+  await staleParentCheckbox.waitFor();
+  assert.equal(await staleParentCheckbox.isChecked(), true,
+    "the parent form selects a model at its own address before opening the modal");
+  await staleParentForm.getByRole("button", { name: "Configure other modalities too", exact: true }).click();
+  const staleModal = dialog.getByRole("form", { name: "Add a connection" });
+  await staleModal.getByLabel("Service URL (Base URL)").fill(staleModalUrl);
+  const staleModalDiscover = "**/api/model-configs/discover-many";
+  await page.route(staleModalDiscover, (route) => {
+    const { kinds, url } = route.request().postDataJSON();
+    if (url !== staleModalUrl) return route.fallback();
+    return route.fulfill({
+      json: {
+        results: kinds.map(({ kind, protocol }) => ({
+          kind, protocol, error: null, models: kind === "agent" ? [staleModalModel] : [],
+        })),
+      },
+    });
+  });
+  await staleModal.getByRole("button", { name: "Fetch models", exact: true }).click();
+  const staleModalCheckbox = staleModal.getByRole("checkbox", { name: staleModalModel, exact: true });
+  await staleModalCheckbox.waitFor();
+  assert.equal(await staleModalCheckbox.isChecked(), true,
+    "the modal selects a model discovered at its edited address");
+  const staleConnections = "**/api/model-configs/connections";
+  await page.route(staleConnections, (route) => route.fulfill({
+    status: 503,
+    json: { detail: "rejected for test" },
+  }));
+  await staleModal.getByRole("button", { name: "Save connection", exact: true }).click();
+  await staleModal.getByRole("button", { name: "Retry failed modalities", exact: true }).waitFor();
+  await page.unroute(staleConnections);
+  await staleModal.getByRole("button", { name: "Back to the service form", exact: true }).click();
+  const staleService = dialog.getByRole("form", { name: "Add service" });
+  await staleService.waitFor();
+  await staleService.locator("details.cw-model-connection-details summary").click();
+  const staleAutoCheck = staleService.getByRole("checkbox", {
+    name: "Automatically check service capabilities",
+  });
+  const staleNextAutoCheck = !(await staleAutoCheck.isChecked());
+  if (staleNextAutoCheck) await staleAutoCheck.check();
+  else await staleAutoCheck.uncheck();
+  await staleService.getByRole("combobox", { name: "Network connection mode" }).selectOption("system");
+  await staleService.getByRole("button", { name: "Fetch models", exact: true }).click();
+  await staleService.getByRole("checkbox", { name: staleParentModel, exact: true }).waitFor();
+  await staleService.getByRole("button", { name: "Configure other modalities too", exact: true }).click();
+  const staleReopened = dialog.getByRole("form", { name: "Add a connection" });
+  await staleReopened.waitFor();
+  assert.equal(await staleReopened.getByLabel("Service URL (Base URL)").inputValue(), staleModalUrl,
+    "the modal keeps the address that owns its rejected attempt");
+  assert.equal(
+    await staleReopened.getByRole("combobox", { name: "Network connection mode" }).inputValue(),
+    "system",
+    "a parent proxy edit still applies when the modal retains its own kinds",
+  );
+  assert.equal(
+    await staleReopened.getByRole("checkbox", { name: "Automatically check service capabilities" }).isChecked(),
+    staleNextAutoCheck,
+    "a parent auto-check edit still applies when the modal retains its own kinds",
+  );
+  assert.equal(
+    await staleReopened.getByRole("checkbox", { name: staleParentModel, exact: true }).count(),
+    0,
+    "models selected at the parent address are not shown under the retained modal address",
+  );
+  const staleReopenedCheckbox = staleReopened.getByRole("checkbox", { name: staleModalModel, exact: true });
+  assert.equal(await staleReopenedCheckbox.isChecked(), true,
+    "the modal keeps its own selected model at the retained modal address");
+  await page.unroute(staleModalDiscover);
+  await page.unroute(staleParentDiscover);
+  const staleRetryRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" &&
+      request.url().endsWith("/api/model-configs/connections"),
+  );
+  await staleReopened.getByRole("button", { name: "Retry failed modalities", exact: true }).click();
+  const staleRetryBody = (await staleRetryRequest).postDataJSON();
+  assert.equal(staleRetryBody.url, staleModalUrl);
+  assert.deepEqual(staleRetryBody.entries.map((entry) => entry.kind), ["agent"]);
+  assert.deepEqual(staleRetryBody.entries[0].modelIds, [staleModalModel],
+    "retrying after parent non-identity edits submits the modal address's own model selection");
+  assert.equal(
+    staleRetryBody.entries.some((entry) => entry.modelIds.includes(staleParentModel)),
+    false,
+    "the parent address's model is never submitted to the retained modal address",
+  );
+  await staleReopened.waitFor({ state: "hidden" });
+  const staleRows = (await (await fetch(base + "/api/model-configs", { headers })).json())
+    .filter((item) => !beforeIds.has(item.id) && item.url === staleModalUrl);
+  assert.equal(staleRows.length, 1, "the retried modal model saves under the modal address");
+  assert.equal(staleRows[0].modelId, staleModalModel);
+  createdIds.push(...staleRows.map((item) => item.id));
+
+  const staleSavedParentUrl = `http://127.0.0.1:12345/stale-saved-parent/${suffix}`;
+  const staleSavedModalUrl = `http://127.0.0.1:12346/stale-saved-modal/${suffix}`;
+  const staleSavedParentModel = `stale-saved-parent-chat-${suffix}`;
+  const staleSavedModalModel = `stale-saved-modal-chat-${suffix}`;
+  const staleSavedParentDiscover = "**/api/model-configs/discover";
+  await page.route(staleSavedParentDiscover, (route) => {
+    const { url } = route.request().postDataJSON();
+    if (url !== staleSavedParentUrl) return route.fallback();
+    return route.fulfill({ json: { models: [staleSavedParentModel] } });
+  });
+  const staleSavedParentForm = await openConnectionForm(staleSavedParentUrl, { multi: false });
+  await staleSavedParentForm.getByRole("button", { name: "Fetch models", exact: true }).click();
+  const staleSavedParentCheckbox = staleSavedParentForm.getByRole("checkbox", { name: staleSavedParentModel, exact: true });
+  await staleSavedParentCheckbox.waitFor();
+  assert.equal(await staleSavedParentCheckbox.isChecked(), true,
+    "the parent form selects a model at its own address before opening the saved-receipt modal");
+  await staleSavedParentForm.getByRole("button", { name: "Configure other modalities too", exact: true }).click();
+  const staleSavedModal = dialog.getByRole("form", { name: "Add a connection" });
+  await staleSavedModal.getByLabel("Service URL (Base URL)").fill(staleSavedModalUrl);
+  const staleSavedModalDiscover = "**/api/model-configs/discover-many";
+  await page.route(staleSavedModalDiscover, (route) => {
+    const { kinds, url } = route.request().postDataJSON();
+    if (url !== staleSavedModalUrl) return route.fallback();
+    return route.fulfill({
+      json: {
+        results: kinds.map(({ kind, protocol }) => ({
+          kind, protocol, error: null,
+          models: kind === "agent"
+            ? [staleSavedModalModel]
+            : kind === "video"
+              ? (protocol === "bigmodel_video" ? [rejectedVideoModel] : [retriedVideoModel])
+              : [],
+        })),
+      },
+    });
+  });
+  await staleSavedModal.getByRole("button", { name: "Fetch models", exact: true }).click();
+  const staleSavedModalCheckbox = staleSavedModal.getByRole("checkbox", { name: staleSavedModalModel, exact: true });
+  await staleSavedModalCheckbox.waitFor();
+  assert.equal(await staleSavedModalCheckbox.isChecked(), true,
+    "the modal selects an agent model discovered at its edited address");
+  await staleSavedModal.getByRole("checkbox", { name: "Video generation", exact: true }).check();
+  const staleSavedVideoRegion = staleSavedModal.getByRole("region", { name: "Video generation" });
+  await staleSavedVideoRegion.getByRole("combobox", { name: "Protocol" })
+    .selectOption({ label: "Zhipu BigModel video API (CogVideoX-3)" });
+  const staleSavedRejectedVideo = staleSavedModal.getByRole("checkbox", { name: rejectedVideoModel, exact: true });
+  await staleSavedRejectedVideo.waitFor();
+  await staleSavedRejectedVideo.check();
+  await staleSavedModal.getByRole("button", { name: "Save connection", exact: true }).click();
+  await staleSavedModal.getByText("Saved 1 modality", { exact: true }).waitFor();
+  await staleSavedModal.getByText("Video generation was not saved", { exact: false }).waitFor();
+  const staleSavedRows = (await (await fetch(base + "/api/model-configs", { headers })).json())
+    .filter((item) => !beforeIds.has(item.id) && item.url === staleSavedModalUrl);
+  createdIds.push(...staleSavedRows.map((item) => item.id));
+  assert.deepEqual(staleSavedRows.map((item) => [item.kind, item.modelId]),
+    [["agent", staleSavedModalModel]],
+    "the partial receipt saved the modal's agent model and rejected its video modality");
+  const staleSavedProviderId = staleSavedRows[0].providerId;
+  await staleSavedModal.getByRole("button", { name: "Back to the service form", exact: true }).click();
+  const staleSavedService = dialog.getByRole("form", { name: "Add service" });
+  await staleSavedService.waitFor();
+  await staleSavedService.locator("details.cw-model-connection-details summary").click();
+  const staleSavedAutoCheck = staleSavedService.getByRole("checkbox", {
+    name: "Automatically check service capabilities",
+  });
+  const staleSavedNextAutoCheck = !(await staleSavedAutoCheck.isChecked());
+  if (staleSavedNextAutoCheck) await staleSavedAutoCheck.check();
+  else await staleSavedAutoCheck.uncheck();
+  await staleSavedService.getByRole("combobox", { name: "Network connection mode" }).selectOption("system");
+  await staleSavedService.getByRole("button", { name: "Fetch models", exact: true }).click();
+  await staleSavedService.getByRole("checkbox", { name: staleSavedParentModel, exact: true }).waitFor();
+  await staleSavedService.getByRole("button", { name: "Configure other modalities too", exact: true }).click();
+  const staleSavedReopened = dialog.getByRole("form", { name: "Add a connection" });
+  await staleSavedReopened.waitFor();
+  await staleSavedReopened.getByText("Saved 1 modality", { exact: true }).waitFor();
+  await staleSavedReopened.getByText("Video generation was not saved", { exact: false }).waitFor();
+  assert.equal(await staleSavedReopened.getByLabel("Service URL (Base URL)").inputValue(), staleSavedModalUrl,
+    "the modal keeps the address that owns its partial saved receipt");
+  assert.equal(
+    await staleSavedReopened.getByRole("combobox", { name: "Network connection mode" }).inputValue(),
+    "system",
+    "a parent proxy edit still applies when the modal retains its saved-receipt kinds",
+  );
+  assert.equal(
+    await staleSavedReopened.getByRole("checkbox", { name: "Automatically check service capabilities" }).isChecked(),
+    staleSavedNextAutoCheck,
+    "a parent auto-check edit still applies when the modal retains its saved-receipt kinds",
+  );
+  assert.equal(
+    await staleSavedReopened.getByRole("checkbox", { name: staleSavedParentModel, exact: true }).count(),
+    0,
+    "models selected at the parent address are not shown under the saved-receipt modal address",
+  );
+  assert.equal(
+    await staleSavedReopened.getByRole("checkbox", { name: staleSavedModalModel, exact: true }).isChecked(),
+    true,
+    "the modal keeps its own saved agent model at the retained modal address",
+  );
+  const staleSavedVideo = staleSavedReopened.getByRole("region", { name: "Video generation" });
+  await staleSavedVideo.getByRole("combobox", { name: "Protocol" })
+    .selectOption({ label: "MiniMax official video V2" });
+  await staleSavedReopened.getByRole("checkbox", { name: retriedVideoModel, exact: true }).waitFor();
+  await staleSavedReopened.getByRole("checkbox", { name: retriedVideoModel, exact: true }).check();
+  await page.unroute(staleSavedModalDiscover);
+  await page.unroute(staleSavedParentDiscover);
+  const staleSavedRetryRequest = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" &&
+      request.url().endsWith("/api/model-configs/connections"),
+  );
+  await staleSavedReopened.getByRole("button", { name: "Retry failed modalities", exact: true }).click();
+  const staleSavedRetryBody = (await staleSavedRetryRequest).postDataJSON();
+  assert.equal(staleSavedRetryBody.url, staleSavedModalUrl);
+  assert.equal(staleSavedRetryBody.providerId, staleSavedProviderId,
+    "a saved-receipt retry joins the connection stored at the modal address");
+  assert.deepEqual(staleSavedRetryBody.entries.map((entry) => entry.kind), ["video"]);
+  assert.deepEqual(staleSavedRetryBody.entries[0].modelIds, [retriedVideoModel],
+    "retrying after parent non-identity edits submits the modal address's own rejected-modality selection");
+  await staleSavedReopened.waitFor({ state: "hidden" });
+  const staleSavedAfter = (await (await fetch(base + "/api/model-configs", { headers })).json())
+    .filter((item) => !beforeIds.has(item.id) && item.url === staleSavedModalUrl);
+  createdIds.push(...staleSavedAfter.map((item) => item.id));
+  assert.deepEqual(staleSavedAfter.map((item) => [item.providerId, item.kind, item.modelId]).sort(),
+    [
+      [staleSavedProviderId, "agent", staleSavedModalModel],
+      [staleSavedProviderId, "video", retriedVideoModel],
+    ],
+    "the saved-receipt retry stores the corrected modality under the retained modal connection");
+  assert.equal(staleSavedAfter.some((item) => item.modelId === staleSavedParentModel), false,
+    "the parent address's model is never stored under the saved-receipt modal address");
+
   assert.deepEqual(errors, []);
 
   await dialog.getByRole("button", { name: "Overview", exact: true }).click();
@@ -1081,7 +1360,7 @@ try {
 } finally {
   await browser.close();
   for (const id of createdIds) await fetch(base + "/api/model-configs/" + id, { method: "DELETE", headers });
-  const urls = [connectionUrl, ttsUrl, higgsfieldUrl, minimaxUrl, "https://api.minimax.cn/v2", optionUrl, `http://127.0.0.1:12345/parent-retry/${suffix}`, `http://127.0.0.1:12345/modal-identity/${suffix}`, `http://127.0.0.1:12346/modal-identity-edited/${suffix}`, `http://127.0.0.1:12345/modal-clear/${suffix}`, `http://127.0.0.1:12346/modal-clear-edited/${suffix}`];
+  const urls = [connectionUrl, ttsUrl, higgsfieldUrl, minimaxUrl, openrouterUrl, "https://api.minimax.cn/v2", optionUrl, `http://127.0.0.1:12345/parent-retry/${suffix}`, `http://127.0.0.1:12345/modal-identity/${suffix}`, `http://127.0.0.1:12346/modal-identity-edited/${suffix}`, `http://127.0.0.1:12345/modal-clear/${suffix}`, `http://127.0.0.1:12346/modal-clear-edited/${suffix}`, `http://127.0.0.1:12345/stale-parent/${suffix}`, `http://127.0.0.1:12346/stale-modal/${suffix}`, `http://127.0.0.1:12345/stale-saved-parent/${suffix}`, `http://127.0.0.1:12346/stale-saved-modal/${suffix}`];
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const after = await (await fetch(base + "/api/model-configs", { headers })).json();
     const ours = after.filter((row) => urls.includes(row.url) && !beforeIds.has(row.id));

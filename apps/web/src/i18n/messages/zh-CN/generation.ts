@@ -383,6 +383,8 @@ export const generation = {
   "generation.picker.count": "{count} 个模型",
   "generation.picker.selectAll": "全选 {count} 个模型",
   "generation.picker.deselectAll": "取消全选",
+  "generation.picker.current": "当前",
+  "generation.picker.currentAria": "将 {id} 设为当前模型",
   "generation.picker.showDetails": "展开 {id} 的服务能力",
   "generation.picker.hideDetails": "收起 {id} 的服务能力",
   "generation.picker.fetching": "正在获取模型列表",

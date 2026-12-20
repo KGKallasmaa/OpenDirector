@@ -21,6 +21,7 @@ const protocolLabels: Record<string, MessageKey> = {
   runninghub: "models.protocolOption.runninghub",
   kling_video: "models.protocolOption.klingVideo",
   higgsfield_open: "models.protocolOption.higgsfieldOpen",
+  openrouter: "models.protocolOption.openrouterVideo",
   opendev_magi: "models.protocolOption.opendevMagi",
   bigmodel_video: "models.protocolOption.bigmodelVideo",
   volcengine: "models.protocolOption.volcengine",
@@ -32,6 +33,7 @@ const protocolLabels: Record<string, MessageKey> = {
 };
 
 export function protocolLabel(kind: ModelKind, protocol: string): MessageKey {
+  if (protocol === "openrouter" && kind === "image") return "models.protocolOption.openrouterImage";
   if (protocol === "comfyui" && kind === "image") return "models.protocolOption.comfyuiImage";
   if (protocol === "openai") {
     return kind === "image"
@@ -155,6 +157,7 @@ export function ConnectionFields(props: InlineFields | EditorFields) {
   const keyRegion = inline ? undefined : bailian ? props.workspaceRegion ?? "cn-beijing"
     : props.beijing ? "cn-beijing" : undefined;
   const runningHub = !inline && props.value.protocol === "runninghub";
+  const openRouter = !inline && props.value.protocol === "openrouter";
   const value = inline ? props.connection : props.value;
   const auth = inline ? undefined : props.value.authMode;
   const savedKey =
@@ -352,7 +355,7 @@ export function ConnectionFields(props: InlineFields | EditorFields) {
       >
         <div className="cw-model-key-heading">
           <label htmlFor={`${fieldId}-key`}>{t("models.connection.key")}</label>
-          {!bailian && !runningHub && (
+          {!bailian && !runningHub && !openRouter && (
             <label className="cw-model-no-auth">
               <input
                 type="checkbox"

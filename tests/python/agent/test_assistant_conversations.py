@@ -56,7 +56,11 @@ def assistant(tmp_path, monkeypatch):
     from opendirector.infrastructure.model_configs import ModelConfigs
     config = {'id': str(uuid4()), 'modelId': 'test-model', 'kind': 'agent', 'url': 'http://models.test/v1',
               'connectionType': 'api', 'protocol': 'openai', 'authMode': 'none', 'apiKey': ''}
-    monkeypatch.setattr(ModelConfigs, 'resolve', lambda *args: dict(config))
+
+    def resolve(self, config_id, kind):
+        return dict(config, id=str(config_id) if config_id not in (None, 'None', '') else config['id'])
+
+    monkeypatch.setattr(ModelConfigs, 'resolve', resolve)
     with TestClient(create_app(LocalProjects(tmp_path)), headers={
         'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4())}) as client:
         pid = str(uuid4())
@@ -938,7 +942,7 @@ time.sleep(6)
         end = frames(pending.result(timeout=3))[-1]
         assert end['type'] == 'end' and 'may still be running' in end['error']
         assert [('/T' in cmd, '/F' in cmd) for cmd in signals] == [(True, False), (True, True)]
-    saved = client.get(path).json()
+    saved = client.get(path, headers={'Accept-Language': 'en-US'}).json()
     assert not saved.get('activeTurnId')
     reply = saved['messages'][-1]
     assert reply['status'] == 'interrupted' and reply['text'] == 'partial'
@@ -993,11 +997,11 @@ def test_sse_disconnect_keeps_the_run_and_a_new_stream_resumes_it(assistant, mon
         yield {'type': 'delta', 'text': '，返回后完成'}
     monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
     follow, calls = agent.RunEvents.follow, []
-    async def counted(self, after=0):
+    async def counted(self, after=0, **kwargs):
         calls.append(self)
         if len(calls) > 1:
             attached.set()
-        async for item in follow(self, after):
+        async for item in follow(self, after, **kwargs):
             yield item
     monkeypatch.setattr(agent.RunEvents, 'follow', counted)
     turn_id = str(uuid4())
@@ -2077,6 +2081,49 @@ def test_context_budget_does_not_resume_native_session_after_trimming(assistant,
     send(client, path, cid, 'c' * 2500)
 
     assert resumed == [None, None, None]
+
+
+@pytest.mark.parametrize('sender,reader', [('zh-CN', 'en-US'), ('en-US', 'zh-CN')])
+@pytest.mark.parametrize('mode', ['auto', 'ask'])
+def test_turn_failure_follows_reader_language(assistant, monkeypatch, sender, reader, mode):
+    client, path, _ = assistant
+    turn_id = str(uuid4())
+    started = threading.Event()
+    attached = threading.Event()
+    follow = agent.RunEvents.follow
+
+    async def observe(self, after=0, *, language=None):
+        if language == reader:
+            attached.set()
+        async for frame in follow(self, after, language=language):
+            yield frame
+
+    async def fail(self, run):
+        yield {'type': 'delta', 'text': 'partial'}
+        started.set()
+        assert await asyncio.to_thread(attached.wait, 5)
+        raise agent.ProjectError('请登录 CLI。', 401, code='agent_cli_login')
+
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', fail)
+    monkeypatch.setattr(agent.RunEvents, 'follow', observe)
+    with ThreadPoolExecutor() as pool:
+        request = pool.submit(client.post, path + '/turns', headers={'Accept-Language': sender},
+                              json={'id': turn_id, 'runtime': 'codex', 'mode': mode, 'text': 'write'})
+        assert started.wait(5)
+        watcher = client.get(path + f'/turns/{turn_id}/events', headers={'Accept-Language': reader})
+        original = request.result()
+    for language, response in ((reader, watcher), (sender, original)):
+        end = frames(response)[-1]
+        assert end['type'] == 'end'
+        conversation = client.get(path, headers={'Accept-Language': language}).json()
+        saved = conversation['messages'][-1]
+        if mode == 'ask':
+            assert conversation['tasks'][0]['error'] == end['conversation']['tasks'][0]['error'] == saved['error']
+        assert saved == end['conversation']['messages'][-1]
+        assert saved['errorCode'] == 'agent_cli_login' and saved['text'] == 'partial'
+        assert saved['error'] == end['error']
+        assert ('请登录 CLI。' if language == 'zh-CN' else 'not signed in') in saved['error']
+        assert '_errorStatus' not in saved and '_failure' not in end
 
 
 def _memory_wait(predicate, timeout=8.0):

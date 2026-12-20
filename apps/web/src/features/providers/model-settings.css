@@ -434,6 +434,32 @@
 .cw-model-option > label span {
   overflow-wrap: anywhere;
 }
+.cw-model-current {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+.cw-model-current label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--settings-muted);
+  font-size: var(--settings-caption-size);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cw-model-current input[type="radio"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--cw-control-accent);
+  cursor: pointer;
+}
+.cw-model-current input[type="radio"]:checked + span {
+  color: var(--cw-control-accent);
+  font-weight: 600;
+}
 .cw-model-editor input[type="checkbox"] {
   width: 14px;
   height: 14px;

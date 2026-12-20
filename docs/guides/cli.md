@@ -148,6 +148,12 @@ Use `--take-over` before a subcommand only when you need the browser's editing r
 
 Agent 的 Shell 通过 PATH 使用同一个 `opendirector`。宿主提供受令牌保护的本轮连接、工程范围、编辑会话和执行目录，文件登记限制在本轮执行目录。每次调用产生业务活动及回执，供聊天与轨迹页展示。
 
+### 对话中的画布链接 / Canvas links in chat replies
+
+`opendirector capabilities` 和 `project show --summary` 的 `canvasLinks` 字段给出回复中可点击链接的格式与示例：同工程画布项使用 `[标题](canvas:ITEM_UUID)`，跨工程画布项使用 `[标题](project:PROJECT_UUID/canvas:ITEM_UUID)`；交付文件的相对链接 `[名称](文件名)` 会按本轮执行上下文和素材来源解析。链接只保存稳定 ID，点击时重新解析对象当前状态。
+
+The `canvasLinks` field of `opendirector capabilities` and `project show --summary` describes the link format for clickable chat references: use `[title](canvas:ITEM_UUID)` for an item in this project and `[title](project:PROJECT_UUID/canvas:ITEM_UUID)` for another project; a delivered file link such as `[name](file.md)` resolves through the originating turn and asset provenance. Links store stable IDs and resolve the current object state when selected.
+
 
 ## 紧凑工程索引与生成前预检
 

@@ -1,16 +1,24 @@
 import asyncio
+import codecs
+import json
+import os
+import subprocess
 import sys
+import time
+from pathlib import Path
 
 import pytest
-
 from capabilities import requires_posix
-
-from opendirector.agent import runtime
-from process_helpers import python_cli
-
+from opendirector import cli
+from opendirector.agent import catalog, runtime, windows_powershell
+from opendirector.domain.projects import ProjectError
+from process_helpers import assert_process_exited, python_cli
+from typer.testing import CliRunner
 
 pytestmark = pytest.mark.cpu
 
+
+# Runtime readiness
 
 @pytest.mark.parametrize(('engine', 'output', 'exit_code', 'expected'), [
     ('codex', '', 0, 'ready'),
@@ -107,9 +115,10 @@ def test_opencode_cli_and_default_use_separate_model_paths(tmp_path, monkeypatch
 
 def test_runtime_catalog_can_skip_probes_and_check_one_harness(tmp_path, monkeypatch):
     from uuid import uuid4
+
     from fastapi.testclient import TestClient
-    from opendirector_api.main import create_app
     from opendirector.infrastructure.local_projects import LocalProjects
+    from opendirector_api.main import create_app
     calls = []
     async def probe(engine):
         calls.append(engine)
@@ -152,9 +161,10 @@ def test_bundled_readiness_runs_binary(tmp_path, monkeypatch, content, expected)
 
 def test_skill_endpoint_reports_incomplete_bundled_install(tmp_path, monkeypatch):
     from uuid import uuid4
+
     from fastapi.testclient import TestClient
-    from opendirector_api.main import create_app
     from opendirector.infrastructure.local_projects import LocalProjects
+    from opendirector_api.main import create_app
 
     binary = tmp_path / 'opencode.exe'
     binary.write_text('echo "postinstall was not run"\nexit 1\n')
@@ -190,3 +200,250 @@ def test_jiuwenswarm_readiness_uses_the_executable_installation_resolved(monkeyp
     monkeypatch.setattr(jiuwenswarm, 'executable', path_lookup)
     assert asyncio.run(runtime.runtime_readiness('jiuwenswarm')) == 'ready'
     assert seen == [('protocol.capabilities', '/resolved/jiuwenswarm'), ('model.list', '/resolved/jiuwenswarm')]
+
+
+# Runtime catalog
+
+@pytest.mark.parametrize('engine', ['codex', 'claude'])
+def test_native_model_catalog(tmp_path, monkeypatch, engine):
+    script = tmp_path / 'cli'
+    script = python_cli(script, f'''#!{sys.executable}
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    if request.get('method') == 'initialize':
+        response = {{'id': request['id'], 'result': {{}}}}
+    elif request.get('method') == 'initialized':
+        continue
+    elif request.get('method') == 'config/read':
+        response = {{'id': request['id'], 'result': {{'config': {{}}}}}}
+    elif request.get('method') == 'model/list':
+        response = {{'id': request['id'], 'result': {{'data': [{{'model':'native-model', 'displayName':'Native Model', 'supportedReasoningEfforts':[{{'reasoningEffort':'high'}}]}}], 'nextCursor':None}}}}
+    else:
+        assert request['request'] == {{'subtype':'initialize'}}
+        response = {{'type':'control_response', 'response':{{'subtype':'success','request_id':request['request_id'],'response':{{'models':[{{'value':'native-model','displayName':'Native Model'}},{{'value':'disabled','disabled':True}}]}}}}}}
+    print(json.dumps(response), flush=True)
+''')
+    script.chmod(0o755)
+    monkeypatch.setattr(catalog, 'executable', lambda _: str(script))
+    result = asyncio.run(catalog.model_choices(engine))
+    assert result == [{'id': 'native-model', 'label': 'Native Model', 'efforts': ['high'] if engine == 'codex' else []}]
+
+
+def test_uninstalled_catalog(monkeypatch):
+    monkeypatch.setattr(catalog, 'executable', lambda _: None)
+    with pytest.raises(ProjectError, match='尚未安装'):
+        asyncio.run(catalog.model_choices('codex'))
+
+
+def test_opencode_native_catalog(tmp_path, monkeypatch):
+    script = tmp_path / 'opencode'
+    script = python_cli(script, f'#!{sys.executable}\nimport sys\nif sys.argv[1:] == ["debug", "config"]: print("{{}}")\nelse: print("local/my-model\\nopencode/free-model")\n')
+    script.chmod(0o755)
+    monkeypatch.setattr(catalog, 'executable', lambda _: str(script))
+    assert asyncio.run(catalog.model_choices('opencode')) == [
+        {'id': 'local/my-model', 'label': 'local/my-model', 'efforts': []},
+        {'id': 'opencode/free-model', 'label': 'opencode/free-model', 'efforts': []}]
+
+
+@pytest.mark.parametrize('engine', ['codex', 'claude'])
+def test_catalog_marks_the_configured_default(tmp_path, monkeypatch, engine):
+    script = tmp_path / 'cli'
+    script = python_cli(script, f'''#!{sys.executable}
+import sys,json
+for line in sys.stdin:
+    request=json.loads(line)
+    if request.get('method') == 'initialize': result={{}}
+    elif request.get('method') == 'initialized': continue
+    elif request.get('method') == 'config/read': result={{'config':{{'model':'configured-model'}}}}
+    elif request.get('method') == 'model/list': result={{'data':[
+      {{'model':'built-in','displayName':'Built in','isDefault':True}},
+      {{'model':'configured-model','displayName':'Configured'}}]}}
+    else:
+        print(json.dumps({{'type':'control_response','response':{{'subtype':'success','request_id':request['request_id'],
+          'response':{{'models':[{{'value':'default','resolvedModel':'configured-model','displayName':'Default'}}]}}}}}}),flush=True)
+        continue
+    print(json.dumps({{'id':request['id'],'result':result}}),flush=True)
+''')
+    script.chmod(0o755)
+    monkeypatch.setattr(catalog, 'executable', lambda _: str(script))
+    rows = asyncio.run(catalog.model_choices(engine))
+    defaults = [item for item in rows if item.get('isDefault')]
+    assert len(defaults) == 1
+    assert defaults[0]['label'] == ('Configured' if engine == 'codex' else 'configured-model')
+
+
+def test_opencode_default_prefers_config_over_recent(tmp_path, monkeypatch):
+    script = tmp_path / 'cli'
+    script = python_cli(script, f'''#!{sys.executable}
+import sys,json
+print(json.dumps({{'model':'local/configured'}}) if sys.argv[1:]==['debug','config'] else 'local/recent\\nlocal/configured')
+''')
+    script.chmod(0o755)
+    monkeypatch.setattr(catalog, 'executable', lambda _: str(script))
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    state = tmp_path / 'opencode'
+    state.mkdir()
+    (state / 'model.json').write_text(json.dumps({'recent':[{'providerID':'local','modelID':'recent'}]}))
+    assert [item['id'] for item in asyncio.run(catalog.model_choices('opencode')) if item.get('isDefault')] == ['local/configured']
+
+
+def test_codex_default_is_forwarded_to_isolated_launch(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    from opendirector.agent.context import RunContext
+    from opendirector.agent.runtime import AgentRuntimes
+    async def models(engine):
+        return [{'id': 'configured-model', 'isDefault': True}]
+    monkeypatch.setattr(catalog, 'model_choices', models)
+    runtimes = AgentRuntimes(None, None, None)
+    seen = []
+    async def stream(run, gateway):
+        seen.append(run.runtime_model)
+        yield {'type': 'delta', 'text': 'ok'}
+    runtimes.adapter.stream = stream
+    run = RunContext(runtime='codex', project_id=uuid4(), turn_id=uuid4(), session=str(uuid4()),
+        directory=tmp_path, config=None, messages=[], selected_skills=[])
+    async def consume():
+        return [event async for event in runtimes.stream(run)]
+    events = asyncio.run(consume())
+    assert seen == ['configured-model']
+    assert events[0] == {'type': 'model', 'model': 'configured-model'}
+    assert run.runtime_model is None
+
+
+@pytest.mark.parametrize('configured_providers, expected', [
+    ([], 'native/ranked-model'), (['local'], 'local/local-default')])
+def test_opencode_fallback_uses_native_provider_defaults(tmp_path, monkeypatch, configured_providers, expected):
+    script = tmp_path / 'cli'
+    script = python_cli(script, f'''#!{sys.executable}
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+if sys.argv[1] == 'models':
+    print('native/alphabetical-first\\nnative/ranked-model\\nlocal/local-default')
+elif sys.argv[1:3] == ['debug', 'config']:
+    print(json.dumps({{'provider':dict.fromkeys({configured_providers!r}, {{}})}}))
+else:
+    assert sys.argv[1:] == ['serve','--pure','--hostname','127.0.0.1','--port','0']
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == '/config/providers'
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({{'providers':[{{'id':'native'}},{{'id':'local'}}],
+                'default':{{'native':'ranked-model','local':'local-default'}}}}).encode())
+        def log_message(self, *args): pass
+    server=HTTPServer(('127.0.0.1',0),Handler)
+    print('opencode server listening on http://127.0.0.1:'+str(server.server_port),flush=True)
+    server.serve_forever()
+''')
+    script.chmod(0o755)
+    monkeypatch.setattr(catalog, 'executable', lambda _: str(script))
+    monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path))
+    state = tmp_path / 'opencode'
+    state.mkdir()
+    (state / 'model.json').write_text(json.dumps({'recent':[
+        {'providerID':'removed','modelID':'stale-model'}]}))
+    rows = asyncio.run(catalog.model_choices('opencode'))
+    assert [row['id'] for row in rows if row.get('isDefault')] == [expected]
+
+
+# Windows powershell
+
+@pytest.mark.parametrize(('source', 'bom'), [
+    ('stdin', b''),
+    ('stdin', codecs.BOM_UTF8),
+    ('file', b''),
+    ('file', codecs.BOM_UTF8),
+    pytest.param('powershell', codecs.BOM_UTF8,
+                 marks=pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell test')),
+])
+def test_json_input_is_utf8_with_optional_bom(tmp_path, monkeypatch, source, bom):
+    title = '窗边的小猫 𠮷🐈?'
+    data = '{"payload":{"text":"%s","name":"story.md"}}' % title
+    received = []
+
+    def execute(client, kind, payload, versions, preview, *, identity=None):
+        received.append(payload)
+        return {'status': 'applied'}
+
+    monkeypatch.setattr(cli.Client, 'execute', execute)
+    if source == 'stdin':
+        result = CliRunner().invoke(cli.app, ['asset', 'write-text', '--file', '-'], input=bom + data.encode())
+    else:
+        path = tmp_path / 'command.json'
+        if source == 'powershell':
+            subprocess.run([str(windows_powershell.system_powershell()), '-NoProfile',
+                            '-ExecutionPolicy', 'Restricted', '-Command',
+                            f"Set-Content -Path command.json -Encoding UTF8 -Value '{data}'"],
+                           cwd=tmp_path, capture_output=True, check=True, timeout=10)
+            assert path.read_bytes().startswith(bom)
+        else:
+            path.write_bytes(bom + data.encode())
+        result = CliRunner().invoke(cli.app, ['asset', 'write-text', '--file', str(path)])
+    assert result.exit_code == 0, result.exception
+    assert received == [{'text': title, 'name': 'story.md'}]
+
+
+@pytest.mark.parametrize('source', ['stdin', 'file'])
+def test_json_input_rejects_invalid_utf8_before_dispatch(tmp_path, monkeypatch, source):
+    def execute(*args):
+        pytest.fail('invalid input reached the project gateway')
+
+    monkeypatch.setattr(cli.Client, 'execute', execute)
+    data = b'{"payload":{"name":"story.md","text":"\xff"}}'
+    if source == 'stdin':
+        result = CliRunner().invoke(cli.app, ['asset', 'write-text', '--file', '-'], input=data)
+    else:
+        path = tmp_path / 'command.json'
+        path.write_bytes(data)
+        result = CliRunner().invoke(cli.app, ['asset', 'write-text', '--file', str(path)])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, UnicodeDecodeError)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows PowerShell test')
+def test_powershell_launcher_preserves_command_semantics(tmp_path):
+    shell = windows_powershell.system_powershell()
+    wrapped = windows_powershell.make_launcher(tmp_path)
+    commands = [
+        ('using namespace System.Text\n[Encoding]::UTF8.WebName', 0, b'utf-8'),
+        ('param([string]$x = "two words")\n$x', 0, b'two words'),
+        ("Write-Output ('猫' * 5000).Length", 0, b'5000'),
+        ('cmd /d /c exit 23', 1, b''),
+        ('exit 23', 23, b''),
+        ("cmd /d /c exit 23\n'He said \"hello\"' # trailing comment", 0, b'He said "hello"'),
+    ]
+    for engine in (shell, wrapped):
+        for script, code, output in commands:
+            result = subprocess.run([str(engine), '-NoProfile', '-ExecutionPolicy', 'Restricted',
+                                     '-Command', script], capture_output=True, timeout=10)
+            assert (result.returncode, result.stdout.strip()) == (code, output), result.stderr
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows process tree test')
+def test_powershell_launcher_cancel_kills_child(tmp_path):
+    wrapped = windows_powershell.make_launcher(tmp_path)
+    marker = tmp_path / 'shell.pid'
+    script = "[IO.File]::WriteAllText('shell.pid', [string]$PID); Start-Sleep 60"
+    proc = subprocess.Popen([str(wrapped), '-NoProfile', '-Command', script], cwd=tmp_path,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 10
+        while not marker.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        pid = int(marker.read_text())
+    finally:
+        if proc.poll() is None:
+            subprocess.run(['taskkill', '/pid', str(proc.pid), '/f', '/t'], check=True, capture_output=True)
+        proc.wait(timeout=10)
+    # taskkill can return before Windows has signaled every descendant handle.
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            assert_process_exited(pid)
+            break
+        except AssertionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)

@@ -10,6 +10,7 @@ from capabilities import requires_posix
 
 from opendirector.agent.context import RunContext
 from opendirector.agent.gateway import ToolGateway, ToolResult, _AsyncRWLock
+from opendirector.agent.canvas_links import canvas_link_guide
 from opendirector.agent.tools import AgentTools
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.projects import ProjectError
@@ -1097,6 +1098,18 @@ async def test_batch_hide_is_atomic_and_replayable(gateway):
     assert (await gateway.call('hide', 'execute_command', arguments)).value == hidden.value
     snapshot = (await gateway.call('hidden', 'read_project', {})).value['project']
     assert all(not item['visible'] and item['revision'] == 2 for item in snapshot['canvasItems'])
+
+
+@pytest.mark.anyio
+async def test_read_project_receipt_exposes_canvas_link_guide(gateway):
+    projects, run = gateway.business.projects, gateway.run
+    project_id = str(run.project_id)
+    projects.execute(parse_command(dict(type='project.create', projectId=project_id,
+        commandId=uuid4(), payload={'name': 'Canvas link receipt'})))
+    projects.open(run.project_id, run.session)
+    result = await gateway.call('guide', 'read_project', {})
+    assert not result.error, result
+    assert result.value['canvasLinks'] == canvas_link_guide()
 
 
 @pytest.mark.anyio

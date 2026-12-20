@@ -112,6 +112,32 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     authMode: "bearer",
   },
   {
+    id: "openrouter",
+    logoOrganization: "OpenRouter",
+    name: "OpenRouter",
+    kinds: ["image", "video"],
+    url: "https://openrouter.ai/api/v1",
+    workspaceUrlPattern: /^https:\/\/(?:us|eu)\.openrouter\.ai\/api\/v1$/,
+    protocol: "openrouter",
+    connectionType: "api",
+    authMode: "bearer",
+    modelsByKind: {
+      image: ["meta/muse-image-2"],
+      video: ["meta/muse-video-2"],
+    },
+  },
+  {
+    id: "openrouter-agent",
+    logoOrganization: "OpenRouter",
+    name: "OpenRouter",
+    kinds: ["agent"],
+    url: "https://openrouter.ai/api/v1",
+    workspaceUrlPattern: /^https:\/\/(?:us|eu)\.openrouter\.ai\/api\/v1$/,
+    protocol: "openai",
+    connectionType: "api",
+    authMode: "bearer",
+  },
+  {
     id: "bigmodel",
     name: "智谱 BigModel",
     logoOrganization: "zai-org",
@@ -543,7 +569,8 @@ export function servicePreset(
   const exact = PROVIDER_PRESETS.find(
     (preset) =>
       preset.kinds.includes(kind) &&
-      normalizedUrl(preset.url) === normalized,
+      (normalizedUrl(preset.url) === normalized ||
+        preset.workspaceUrlPattern?.test(normalized)),
   );
   if (exact) return { protocol: exact.protocol, url };
   const host = urlHost(normalized);
@@ -568,6 +595,18 @@ export function protocolServiceUrl(
   protocol: ModelConfig["protocol"],
   url: string,
 ): string | undefined {
+  const normalized = normalizedUrl(url);
+  if (
+    normalized &&
+    PROVIDER_PRESETS.some(
+      (preset) =>
+        preset.kinds.includes(kind) &&
+        preset.protocol === protocol &&
+        preset.workspaceUrlPattern?.test(normalized),
+    )
+  ) {
+    return url;
+  }
   const host = urlHost(url);
   if (!host) return undefined;
   return PROVIDER_PRESETS.find(
@@ -587,4 +626,16 @@ export function matchingConnections(
   const address = value.url.replace(/\/+$/, "");
   return reusableServices(models, [{ kind, protocol: value.protocol }])
     .filter((model) => model.url.replace(/\/+$/, "") === address);
+}
+
+export function discoveredModelSelection(
+  protocol: ModelConfigInput["protocol"],
+  selectedModels: readonly string[],
+  discovered: readonly string[],
+): string[] {
+  if (protocol === "openrouter") {
+    const matched = selectedModels.filter((id) => discovered.includes(id));
+    if (matched.length > 0) return matched;
+  }
+  return [...discovered];
 }

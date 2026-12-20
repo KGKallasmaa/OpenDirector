@@ -494,6 +494,8 @@ export const tools = {
     "H3 defaults to 4–15 seconds. FastH3 reference services that support long video can declare durations up to 30 seconds. Use 32-pixel alignment. The 480P and 768P tiers can omit dimensions. For other tiers, enter landscape dimensions and swap width and height for portrait.",
   "tools.videoCapabilities.helpDefault":
     "Enter the specs the service actually supports; durations can be written as 4-10,15. Pixel sizes are entered for landscape, swap width and height for portrait, and must follow the pixel alignment step.",
+  "tools.videoCapabilities.helpOpenRouter":
+    "OpenRouter declares resolution tiers (such as 720P, 1080P, 4K) and integer durations. Click Read service declaration to load the model's catalog entry, or edit manually.",
   "tools.videoCapabilities.output.heading": "Output spec {index}",
   "tools.videoCapabilities.output.remove": "Remove spec {index}",
   "tools.videoCapabilities.output.resolution": "Resolution name",

@@ -16,6 +16,7 @@ from opendirector.agent.model_gateway import ModelGateway
 from opendirector.agent import antigravity, cli_transport, deepseek, pi, windows_powershell
 from opendirector.agent.cli_discovery import cli_executable
 from opendirector.agent.context import RunContext
+from opendirector.agent.canvas_links import canvas_link_rule
 from opendirector.agent.citations import search_sources
 from opendirector.agent.gateway import ToolGateway
 from opendirector.agent.process import ProcessCleanupError, terminate
@@ -509,7 +510,8 @@ class NativeRuntime:
                     'Write all intermediate files and outputs into the execution directory. '
                     + CLI_DISCOVERY
                     + mode_guidance
-                    + (SUGGESTED_REPLIES if include_suggestions else ''))
+                    + (SUGGESTED_REPLIES if include_suggestions else '')
+                    + (('\n' + canvas_link_rule()) if session_id else ''))
                 prompt = execution_context + '\n' + json.dumps(context[-1:] if session_id else context, ensure_ascii=False)
                 skill_instruction = ''
                 if selected:

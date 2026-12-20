@@ -730,7 +730,8 @@ export function NodeComposer({
       ? !(value === "continuation" || value === "control" || value === "edit" || value === "extend"
           ? serviceModes.includes(value)
           : value === "first-last"
-            ? serviceModes.includes("first_frame")
+            ? serviceModes.includes("first_frame") &&
+              config?.inputRules.frameRoles?.length !== 0
             : serviceModes.includes("reference") ||
               serviceModes.includes("first_frame"))
       : Boolean(model?.videoModes && !model.videoModes.includes(value)));
@@ -2228,6 +2229,7 @@ export function NodeComposer({
             (!backend ||
               config?.protocol === "volcengine" ||
               (config?.protocol === "higgsfield_open" && config.inputRules.generateAudioOptions?.includes(false)) ||
+              config?.protocol === "openrouter" ||
               config?.protocol === "opendev_magi") && (
               <label className="cw-audio-toggle">
                 <span>

@@ -1,28 +1,30 @@
 import asyncio
-from itertools import combinations
 import json
-from legacy_fixtures import legacy_project
-from project_paths import project_dir
-from uuid import UUID, uuid4
 import shutil
 import subprocess
+from itertools import combinations
+from uuid import UUID, uuid4
 
+import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 from filelock import Timeout
-import pytest
-
+from legacy_fixtures import legacy_project
 from opendirector.domain.creation.commands import parse_command
+from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure import creation_projects
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector.infrastructure.rename import rename_path
 from opendirector_api.creation import creation_routes
 from opendirector_api.event_hub import ProjectEventHub, probe_db_data_version, probe_manifest_stat
 from opendirector_api.main import create_app
-
+from project_paths import project_dir
 
 pytestmark = pytest.mark.cpu
 
+
+# Creation API
 
 @pytest.fixture
 def api(tmp_path):
@@ -133,7 +135,6 @@ def test_navigation_catalog_defers_commit_checks_to_open(api):
     full = client.get('/api/creation/projects').json()
     assert full['projects'] == []
     assert full['unreadable'][0]['id'] == command['projectId']
-
 
 
 def test_lock_timeout_has_a_retryable_code_without_hiding_other_conflicts(api, monkeypatch):
@@ -1050,3 +1051,49 @@ def test_old_pagehide_and_disconnect_cannot_release_reloaded_editor(api):
     assert client.get(path + '/edit-session').json() == {'mode': 'preview'}
     with local.transaction() as db:
         assert not db.execute('SELECT 1 FROM session_streams').fetchone()
+
+
+# Rename
+
+def test_native_rename_never_replaces_even_an_empty_destination(tmp_path):
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.mkdir()
+    target.mkdir()
+    (source / "keep").write_text("original")
+    with pytest.raises((ProjectError, OSError)):
+        rename_path(source, target)
+    assert (source / "keep").read_text() == "original"
+    assert target.is_dir()
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_rename_without_noreplace_support_still_never_replaces(tmp_path, monkeypatch, directory):
+    """NFS rejects RENAME_NOREPLACE with EINVAL; files fall back to link+unlink, directories to a checked rename."""
+    import ctypes
+    import errno
+
+    from opendirector.infrastructure import rename
+
+    class Library:
+        def __init__(self, *args, **kwargs):
+            def unsupported(*arguments):
+                ctypes.set_errno(errno.EINVAL)
+                return -1
+            self.renameat2 = self.renamex_np = unsupported
+
+    monkeypatch.setattr(rename.ctypes, "CDLL", Library)
+    source, target = tmp_path / "source", tmp_path / "target"
+    if directory:
+        source.mkdir()
+        (source / "keep").write_text("original")
+    else:
+        source.write_text("original")
+    rename_path(source, target)
+    assert not source.exists() and ((target / "keep") if directory else target).read_text() == "original"
+    if directory:
+        source.mkdir()
+    else:
+        source.write_text("new")
+    with pytest.raises(ProjectError, match="已存在"):
+        rename_path(source, target)
+    assert source.exists() and ((target / "keep") if directory else target).read_text() == "original"
