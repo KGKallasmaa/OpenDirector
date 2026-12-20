@@ -124,139 +124,142 @@ import {
       );
     });
 
-  test("new generation uses the media replacement boundary and drops obsolete layer and task data", () => {
-    const { document, source, origin, output } = fixture("image");
-    source.data.src = "data:image/png;base64,b2xk";
-    source.data.media = { width: 100, height: 200 };
-    source.data.layers = { schemaVersion: 1 } as never;
-    source.data.taskDraft = { id: "old-tool-task" } as never;
-    const next = applyGenerationResults(
-      document,
-      { ...origin, src: source.data.src },
-      [{ ...output, media: undefined }],
-    );
-    const data = next.document.nodes.at(-1)!.data;
-    assert.equal(data.src, output.src);
-    assert.equal(data.layers, undefined);
-    assert.equal(data.taskDraft, undefined);
-    assert.equal(data.media, undefined);
-  });
-
-  test("additional batch results stay independent whichever request completes first", () => {
-    for (const extraFirst of [false, true]) {
-      const { document, source, origin, output } = fixture();
-      const extra = { ...output, src: "data:video/mp4;base64,Yg==" };
-      const first = applyGenerationResults(
+  test("Canvas Generation Results — fixture", () => {
+    // new generation uses the media replacement boundary and drops obsolete layer and task data
+    {
+      const { document, source, origin, output } = fixture("image");
+      source.data.src = "data:image/png;base64,b2xk";
+      source.data.media = { width: 100, height: 200 };
+      source.data.layers = { schemaVersion: 1 } as never;
+      source.data.taskDraft = { id: "old-tool-task" } as never;
+      const next = applyGenerationResults(
         document,
-        origin,
-        [extraFirst ? extra : output],
-        extraFirst ? "additional" : "replace",
+        { ...origin, src: source.data.src },
+        [{ ...output, media: undefined }],
       );
-      const second = applyGenerationResults(
-        first.document,
-        origin,
-        [extraFirst ? output : extra],
-        extraFirst ? "replace" : "additional",
-      );
-      assert.equal(second.error, undefined);
-      assert.equal(second.document.nodes.length, document.nodes.length + 1);
-      assert.equal(second.document.edges, document.edges);
-      assert.equal(
-        second.document.nodes.find((node) => node.id === source.id)!.data.src,
-        output.src,
-      );
-      assert.equal(second.document.nodes.at(-1)!.data.src, extra.src);
-      assert.deepEqual(
-        second.document.nodes.at(-1)!.data.settings,
-        source.data.settings,
-      );
+      const data = next.document.nodes.at(-1)!.data;
+      assert.equal(data.src, output.src);
+      assert.equal(data.layers, undefined);
+      assert.equal(data.taskDraft, undefined);
+      assert.equal(data.media, undefined);
     }
-  });
-
-  test("late replacements preserve changed, deleted, locked and different-project targets", () => {
-    const { document, source, origin, output } = fixture();
-    for (const changed of [
-      { ...document, id: "different-project" },
-      {
-        ...document,
-        nodes: document.nodes.filter((node) => node.id !== source.id),
-      },
-      {
-        ...document,
-        nodes: document.nodes.map((node) =>
-          node.id === source.id
-            ? { ...node, data: { ...node.data, src: "changed" } }
-            : node,
-        ),
-      },
-      {
-        ...document,
-        nodes: document.nodes.map((node) =>
-          node.id === source.id ? { ...node, locked: true } : node,
-        ),
-      },
-      {
-        ...document,
-        nodes: document.nodes.map((node) =>
-          node.id === source.parentId ? { ...node, locked: true } : node,
-        ),
-      },
-    ]) {
-      const result = applyGenerationResults(changed, origin, [output]);
-      assert.equal(result.document, changed);
-      assert.deepEqual(result.ids, []);
-      assert.ok(result.error);
+    // additional batch results stay independent whichever request completes first
+    {
+      for (const extraFirst of [false, true]) {
+        const { document, source, origin, output } = fixture();
+        const extra = { ...output, src: "data:video/mp4;base64,Yg==" };
+        const first = applyGenerationResults(
+          document,
+          origin,
+          [extraFirst ? extra : output],
+          extraFirst ? "additional" : "replace",
+        );
+        const second = applyGenerationResults(
+          first.document,
+          origin,
+          [extraFirst ? output : extra],
+          extraFirst ? "replace" : "additional",
+        );
+        assert.equal(second.error, undefined);
+        assert.equal(second.document.nodes.length, document.nodes.length + 1);
+        assert.equal(second.document.edges, document.edges);
+        assert.equal(
+          second.document.nodes.find((node) => node.id === source.id)!.data.src,
+          output.src,
+        );
+        assert.equal(second.document.nodes.at(-1)!.data.src, extra.src);
+        assert.deepEqual(
+          second.document.nodes.at(-1)!.data.settings,
+          source.data.settings,
+        );
+      }
     }
-    assert.ok(
-      applyGenerationResults(document, origin, [{ ...output, kind: "audio" }])
-        .error,
-    );
-  });
-
-  test("reopened tasks preserve replacement ownership while assistant and explicit edits still create outputs", () => {
-    const { document, source, origin, output } = fixture();
-    const job: GenerationJob = parseGenerationJob({
-      id: "job",
-      taskId: "owned-task",
-      nodeId: source.id,
-      title: "生成视频",
-      time: "12:00",
-      status: "interrupted",
-      resultSource: origin,
-      resultMode: "replace",
-    });
-    const recovered = applyRecoveredGenerationResults(
-      document,
-      [
-        { taskId: "owned-task", output },
+    // late replacements preserve changed, deleted, locked and different-project targets
+    {
+      const { document, source, origin, output } = fixture();
+      for (const changed of [
+        { ...document, id: "different-project" },
         {
-          taskId: "assistant-task",
-          output: { kind: "text", title: "助手回复", text: "content" },
+          ...document,
+          nodes: document.nodes.filter((node) => node.id !== source.id),
         },
-      ],
-      [job],
-    );
-    assert.equal(recovered.document.nodes.length, document.nodes.length + 1);
-    assert.deepEqual(recovered.placements[0]!.ids, [source.id]);
-    assert.equal(recovered.document.edges, document.edges);
-    const edited = appendLinkedMediaResults(
-      recovered.document,
-      { ...origin, src: output.src },
-      [output],
-    );
-    assert.equal(
-      edited.document.nodes.length,
-      recovered.document.nodes.length + 1,
-    );
-    assert.equal(edited.document.edges.at(-1)!.source, source.id);
-    assert.equal(edited.document.edges.at(-1)!.intent, "post_edit_result");
-    assert.throws(() =>
-      parseGenerationJob({
-        ...job,
-        resultSource: { ...origin, nodeId: "another" },
-      }),
-    );
-    assert.throws(() => parseGenerationJob({ ...job, resultMode: "unknown" }));
+        {
+          ...document,
+          nodes: document.nodes.map((node) =>
+            node.id === source.id
+              ? { ...node, data: { ...node.data, src: "changed" } }
+              : node,
+          ),
+        },
+        {
+          ...document,
+          nodes: document.nodes.map((node) =>
+            node.id === source.id ? { ...node, locked: true } : node,
+          ),
+        },
+        {
+          ...document,
+          nodes: document.nodes.map((node) =>
+            node.id === source.parentId ? { ...node, locked: true } : node,
+          ),
+        },
+      ]) {
+        const result = applyGenerationResults(changed, origin, [output]);
+        assert.equal(result.document, changed);
+        assert.deepEqual(result.ids, []);
+        assert.ok(result.error);
+      }
+      assert.ok(
+        applyGenerationResults(document, origin, [{ ...output, kind: "audio" }])
+          .error,
+      );
+    }
+    // reopened tasks preserve replacement ownership while assistant and explicit edits still create outputs
+    {
+      const { document, source, origin, output } = fixture();
+      const job: GenerationJob = parseGenerationJob({
+        id: "job",
+        taskId: "owned-task",
+        nodeId: source.id,
+        title: "生成视频",
+        time: "12:00",
+        status: "interrupted",
+        resultSource: origin,
+        resultMode: "replace",
+      });
+      const recovered = applyRecoveredGenerationResults(
+        document,
+        [
+          { taskId: "owned-task", output },
+          {
+            taskId: "assistant-task",
+            output: { kind: "text", title: "助手回复", text: "content" },
+          },
+        ],
+        [job],
+      );
+      assert.equal(recovered.document.nodes.length, document.nodes.length + 1);
+      assert.deepEqual(recovered.placements[0]!.ids, [source.id]);
+      assert.equal(recovered.document.edges, document.edges);
+      const edited = appendLinkedMediaResults(
+        recovered.document,
+        { ...origin, src: output.src },
+        [output],
+      );
+      assert.equal(
+        edited.document.nodes.length,
+        recovered.document.nodes.length + 1,
+      );
+      assert.equal(edited.document.edges.at(-1)!.source, source.id);
+      assert.equal(edited.document.edges.at(-1)!.intent, "post_edit_result");
+      assert.throws(() =>
+        parseGenerationJob({
+          ...job,
+          resultSource: { ...origin, nodeId: "another" },
+        }),
+      );
+      assert.throws(() => parseGenerationJob({ ...job, resultMode: "unknown" }));
+    }
   });
 
   test("history hydration preserves placement ownership and newer in-memory updates", () => {
@@ -337,137 +340,140 @@ import {
     },
   ];
 
-  test("recovered tool output identities prevent duplicate and partially repeated placement", () => {
-    const source = createNode("image", { x: 0, y: 0 }, { src: "source" });
-    const document = { ...createDocument(), nodes: [source] };
-    const origin = {
-      documentId: document.id,
-      nodeId: source.id,
-      kind: source.type,
-      src: source.data.src,
-    };
-    const ids = [crypto.randomUUID(), crypto.randomUUID()];
-    const first = appendLinkedMediaResults(
-      document,
-      origin,
-      outputs.slice(0, 1),
-      undefined,
-      ids.slice(0, 1),
-    );
-    const recovered = appendLinkedMediaResults(
-      first.document,
-      origin,
-      outputs,
-      undefined,
-      ids,
-    );
-    assert.deepEqual(recovered.ids, [ids[1]]);
-    const again = appendLinkedMediaResults(
-      recovered.document,
-      origin,
-      outputs,
-      undefined,
-      ids,
-    );
-    assert.deepEqual(again.ids, []);
-    assert.equal(again.document, recovered.document);
-    assert.deepEqual(
-      recovered.document.nodes.map((node) => node.id),
-      [source.id, ...ids],
-    );
-    assert.deepEqual(
-      recovered.document.edges.map((edge) => edge.target),
-      ids,
-    );
-    assert.ok(
-      appendLinkedMediaResults(document, origin, outputs, undefined, [ids[0]!])
-        .error,
-    );
-  });
-
-  test("tool provenance is projected from history without duplicating saved edges or revealing hidden results", () => {
-    const source = createNode("image", { x: 0, y: 0 });
-    const result = createNode("image", { x: 400, y: 0 });
-    const document = { ...createDocument(), nodes: [source, result] };
-    const job: GenerationJob = {
-      id: "tool-task",
-      taskId: "tool-task",
-      nodeId: source.id,
-      title: "outpaint",
-      time: "",
-      status: "succeeded",
-      toolTask: { placement: "placed", outputIds: [result.id] },
-    };
-    const edges = toolProvenanceEdges([job], document);
-    assert.equal(edges.length, 1);
-    assert.equal(edges[0]!.intent, "post_edit_result");
-    assert.deepEqual(toolProvenanceEdges([job], { ...document, edges }), []);
-    assert.deepEqual(
-      toolProvenanceEdges([job], { ...document, nodes: [source] }),
-      [],
-    );
-    for (const status of ["failed", "cancelled", "interrupted"] as const) {
-      const failed = {
-        ...job,
-        status,
-        targetNodeId: result.id,
-        toolTask: { placement: "unplaced" as const, outputIds: [] },
+  test("Canvas Linked Results — createNode / createDocument", () => {
+    // recovered tool output identities prevent duplicate and partially repeated placement
+    {
+      const source = createNode("image", { x: 0, y: 0 }, { src: "source" });
+      const document = { ...createDocument(), nodes: [source] };
+      const origin = {
+        documentId: document.id,
+        nodeId: source.id,
+        kind: source.type,
+        src: source.data.src,
       };
-      assert.deepEqual(toolProvenanceEdges([failed, failed], document), edges);
-      const replaced = { ...result, data: { ...result.data, src: "another-image.png" } };
-      assert.deepEqual(toolProvenanceEdges([failed], { ...document, nodes: [source, replaced] }), []);
+      const ids = [crypto.randomUUID(), crypto.randomUUID()];
+      const first = appendLinkedMediaResults(
+        document,
+        origin,
+        outputs.slice(0, 1),
+        undefined,
+        ids.slice(0, 1),
+      );
+      const recovered = appendLinkedMediaResults(
+        first.document,
+        origin,
+        outputs,
+        undefined,
+        ids,
+      );
+      assert.deepEqual(recovered.ids, [ids[1]]);
+      const again = appendLinkedMediaResults(
+        recovered.document,
+        origin,
+        outputs,
+        undefined,
+        ids,
+      );
+      assert.deepEqual(again.ids, []);
+      assert.equal(again.document, recovered.document);
+      assert.deepEqual(
+        recovered.document.nodes.map((node) => node.id),
+        [source.id, ...ids],
+      );
+      assert.deepEqual(
+        recovered.document.edges.map((edge) => edge.target),
+        ids,
+      );
+      assert.ok(
+        appendLinkedMediaResults(document, origin, outputs, undefined, [ids[0]!])
+          .error,
+      );
     }
-    const submitting: GenerationJob = {
-      ...job,
-      status: "running",
-      toolTask: undefined,
-      targetNodeId: result.id,
-      tool: { version: 1, tool: "outpaint", sourceNodeIds: [source.id], parameters: {} },
-    };
-    assert.deepEqual(toolProvenanceEdges([submitting], document), edges);
-  });
+    // tool provenance is projected from history without duplicating saved edges or revealing hidden results
+    {
+      const source = createNode("image", { x: 0, y: 0 });
+      const result = createNode("image", { x: 400, y: 0 });
+      const document = { ...createDocument(), nodes: [source, result] };
+      const job: GenerationJob = {
+        id: "tool-task",
+        taskId: "tool-task",
+        nodeId: source.id,
+        title: "outpaint",
+        time: "",
+        status: "succeeded",
+        toolTask: { placement: "placed", outputIds: [result.id] },
+      };
+      const edges = toolProvenanceEdges([job], document);
+      assert.equal(edges.length, 1);
+      assert.equal(edges[0]!.intent, "post_edit_result");
+      assert.deepEqual(toolProvenanceEdges([job], { ...document, edges }), []);
+      assert.deepEqual(
+        toolProvenanceEdges([job], { ...document, nodes: [source] }),
+        [],
+      );
+      for (const status of ["failed", "cancelled", "interrupted"] as const) {
+        const failed = {
+          ...job,
+          status,
+          targetNodeId: result.id,
+          toolTask: { placement: "unplaced" as const, outputIds: [] },
+        };
+        assert.deepEqual(toolProvenanceEdges([failed, failed], document), edges);
+        const replaced = { ...result, data: { ...result.data, src: "another-image.png" } };
+        assert.deepEqual(toolProvenanceEdges([failed], { ...document, nodes: [source, replaced] }), []);
+      }
+      const submitting: GenerationJob = {
+        ...job,
+        status: "running",
+        toolTask: undefined,
+        targetNodeId: result.id,
+        tool: { version: 1, tool: "outpaint", sourceNodeIds: [source.id], parameters: {} },
+      };
+      assert.deepEqual(toolProvenanceEdges([submitting], document), edges);
+    }
+    // mask composite history links each input to its pending and published result
+    {
+      const depth = createNode("video");
+      const mask = createNode("video");
+      const result = createNode("video");
+      const document = { ...createDocument(), nodes: [depth, mask, result] };
+      const running: GenerationJob = {
+        id: "composite",
+        nodeId: depth.id,
+        title: "Mask composite",
+        time: "",
+        status: "running",
+        targetNodeId: result.id,
+        tool: {
+          version: 1,
+          tool: "video-mask-composite",
+          sourceNodeIds: [depth.id, mask.id],
+          parameters: { stretch: true },
+        },
+      };
+      const edges = toolProvenanceEdges([running], document);
+      assert.deepEqual(edges.map((edge) => [edge.source, edge.target]), [
+        [depth.id, result.id], [mask.id, result.id],
+      ]);
+      const saved = { ...document, edges: [edges[0]!] };
+      assert.deepEqual(toolProvenanceEdges([running], saved), [edges[1]]);
 
-  test("mask composite history links each input to its pending and published result", () => {
-    const depth = createNode("video");
-    const mask = createNode("video");
-    const result = createNode("video");
-    const document = { ...createDocument(), nodes: [depth, mask, result] };
-    const running: GenerationJob = {
-      id: "composite",
-      nodeId: depth.id,
-      title: "Mask composite",
-      time: "",
-      status: "running",
-      targetNodeId: result.id,
-      tool: {
-        version: 1,
-        tool: "video-mask-composite",
-        sourceNodeIds: [depth.id, mask.id],
-        parameters: { stretch: true },
-      },
-    };
-    const edges = toolProvenanceEdges([running], document);
-    assert.deepEqual(edges.map((edge) => [edge.source, edge.target]), [
-      [depth.id, result.id], [mask.id, result.id],
-    ]);
-    const saved = { ...document, edges: [edges[0]!] };
-    assert.deepEqual(toolProvenanceEdges([running], saved), [edges[1]]);
-
-    const output: LinkedMediaResult = {
-      kind: "video", title: "Composite", src: "blob:composite", mimeType: "video/mp4",
-    };
-    const completed: GenerationJob = {
-      ...running,
-      status: "succeeded",
-      outputs: [output],
-      toolTask: { placement: "placed", outputIds: [result.id] },
-    };
-    const published = { ...result, data: { ...result.data, src: output.src } };
-    assert.deepEqual(
-      toolProvenanceEdges([completed], { ...saved, nodes: [depth, mask, published] }),
-      [edges[1]],
-    );
-    assert.deepEqual(toolProvenanceEdges([completed], saved), []);
+      const output: LinkedMediaResult = {
+        kind: "video", title: "Composite", src: "blob:composite", mimeType: "video/mp4",
+      };
+      const completed: GenerationJob = {
+        ...running,
+        status: "succeeded",
+        outputs: [output],
+        toolTask: { placement: "placed", outputIds: [result.id] },
+      };
+      const published = { ...result, data: { ...result.data, src: output.src } };
+      assert.deepEqual(
+        toolProvenanceEdges([completed], { ...saved, nodes: [depth, mask, published] }),
+        [edges[1]],
+      );
+      assert.deepEqual(toolProvenanceEdges([completed], saved), []);
+    }
   });
 
   for (const kind of ["timeline", "external"] as const) {
@@ -681,167 +687,173 @@ import {
     return { source, document, origin };
   }
 
-  test("a running tool gets an empty result node linked to the right of its source", () => {
-    const { source, document, origin } = fixture();
-    const pending = appendPendingResult(document, origin, "image", "扩图");
-    const [id] = pending.ids;
-    const node = pendingResultNode(pending.document, id!)!;
-    assert.equal(node.type, "image");
-    assert.equal(node.data.title, "扩图");
-    assert.ok(node.position.x >= source.position.x + source.width);
-    assert.deepEqual(
-      pending.document.edges.map(({ source: from, target }) => [from, target]),
-      [[source.id, id]],
-    );
-  });
-
-  test("a placeholder keeps the source video envelope", () => {
-    const source = createNode("video", { x: 0, y: 0 }, {
-      src: "original",
-      media: { width: 1080, height: 1920 },
-    });
-    const document = { ...createDocument(), nodes: [source] };
-    const pending = appendPendingResult(
-      document,
-      {
-        documentId: document.id,
-        nodeId: source.id,
-        kind: source.type,
-        src: source.data.src,
-      },
-      "video",
-      "抠像",
-    );
-    const node = pendingResultNode(pending.document, pending.ids[0]!)!;
-    assert.deepEqual([node.width, node.height], [source.width, source.height]);
-  });
-
-  test("a video placeholder starts in omni-reference mode", () => {
-    const { document, origin } = fixture();
-    const pending = appendPendingResult(document, origin, "video", "视频");
-    const node = pendingResultNode(pending.document, pending.ids[0]!)!;
-    assert.equal(node.data.settings?.videoMode, "reference");
-    assert.equal(node.data.settings?.modelConfigId, undefined);
-  });
-
-  test("a caller-supplied model is kept on the placeholder", () => {
-    const { document, origin } = fixture();
-    const pending = appendPendingResult(
-      document,
-      origin,
-      "video",
-      "视频",
-      undefined,
-      { model: "本地模型", modelConfigId: "cfg-1" },
-    );
-    const node = pendingResultNode(pending.document, pending.ids[0]!)!;
-    assert.equal(node.data.settings?.modelConfigId, "cfg-1");
-    assert.equal(node.data.settings?.model, "本地模型");
-    assert.equal(node.data.settings?.videoMode, "reference");
-  });
-
-  test("the first output fills the pending node and further outputs join the source", () => {  const { source, document, origin } = fixture();
-    const pending = appendPendingResult(document, origin, "image", "图层分解");
-    const id = pending.ids[0]!;
-    const filled = fillPendingResult(pending.document, origin, id, [
-      image("背景"),
-      image("图层 1"),
-    ]);
-    assert.equal(filled.error, undefined);
-    assert.equal(filled.ids[0], id);
-    assert.equal(filled.ids.length, 2);
-    const node = filled.document.nodes.find((item) => item.id === id)!;
-    assert.equal(node.data.title, "背景");
-    assert.equal(node.data.assetState, "ready");
-    assert.equal(pendingResultNode(filled.document, id), undefined);
-    // Both results hang off the source, the filled node keeping its original edge.
-    assert.equal(
-      filled.document.edges.filter((edge) => edge.source === source.id).length,
-      2,
-    );
-  });
-
-  test("a failed run removes its untouched placeholder but never a node that was filled", () => {
-    const { document, origin } = fixture();
-    const pending = appendPendingResult(document, origin, "image", "扩图");
-    const id = pending.ids[0]!;
-    const removed = removePendingResult(pending.document, id);
-    assert.equal(removed.nodes.length, 1);
-    assert.equal(removed.edges.length, 0);
-    const filled = fillPendingResult(pending.document, origin, id, [
-      image("扩图"),
-    ]);
-    assert.equal(removePendingResult(filled.document, id), filled.document);
-  });
-
-  test("progress grows with elapsed time but never completes before the result", () => {
-    assert.equal(estimatedProgress(0, 20_000), 0);
-    const atExpected = estimatedProgress(20_000, 20_000);
-    assert.ok(atExpected > 0.85 && atExpected < 0.92);
-    assert.ok(estimatedProgress(10_000, 20_000) < atExpected);
-    assert.ok(estimatedProgress(600_000, 20_000) <= 0.97);
-    const [activity] = generationActivities(
-      [
+  test("Canvas Pending Results — appendPendingResult / pendingResultNode", () => {
+    // a running tool gets an empty result node linked to the right of its source
+    {
+      const { source, document, origin } = fixture();
+      const pending = appendPendingResult(document, origin, "image", "扩图");
+      const [id] = pending.ids;
+      const node = pendingResultNode(pending.document, id!)!;
+      assert.equal(node.type, "image");
+      assert.equal(node.data.title, "扩图");
+      assert.ok(node.position.x >= source.position.x + source.width);
+      assert.deepEqual(
+        pending.document.edges.map(({ source: from, target }) => [from, target]),
+        [[source.id, id]],
+      );
+    }
+    // a placeholder keeps the source video envelope
+    {
+      const source = createNode("video", { x: 0, y: 0 }, {
+        src: "original",
+        media: { width: 1080, height: 1920 },
+      });
+      const document = { ...createDocument(), nodes: [source] };
+      const pending = appendPendingResult(
+        document,
         {
-          documentId: "d",
-          nodeId: "n",
-          phase: "generating",
-          startedAt: 2000,
-          expectedMs: 10_000,
+          documentId: document.id,
+          nodeId: source.id,
+          kind: source.type,
+          src: source.data.src,
         },
-        {
-          documentId: "d",
-          nodeId: "n",
-          phase: "queued",
-          startedAt: 1000,
-          expectedMs: 30_000,
-        },
-      ],
-      "d",
-    ).values();
-    assert.deepEqual(activity, {
-      count: 2,
-      phase: "generating",
-      startedAt: 1000,
-      expectedMs: 30_000,
-    });
+        "video",
+        "抠像",
+      );
+      const node = pendingResultNode(pending.document, pending.ids[0]!)!;
+      assert.deepEqual([node.width, node.height], [source.width, source.height]);
+    }
+    // a video placeholder starts in omni-reference mode
+    {
+      const { document, origin } = fixture();
+      const pending = appendPendingResult(document, origin, "video", "视频");
+      const node = pendingResultNode(pending.document, pending.ids[0]!)!;
+      assert.equal(node.data.settings?.videoMode, "reference");
+      assert.equal(node.data.settings?.modelConfigId, undefined);
+    }
+    // a caller-supplied model is kept on the placeholder
+    {
+      const { document, origin } = fixture();
+      const pending = appendPendingResult(
+        document,
+        origin,
+        "video",
+        "视频",
+        undefined,
+        { model: "本地模型", modelConfigId: "cfg-1" },
+      );
+      const node = pendingResultNode(pending.document, pending.ids[0]!)!;
+      assert.equal(node.data.settings?.modelConfigId, "cfg-1");
+      assert.equal(node.data.settings?.model, "本地模型");
+      assert.equal(node.data.settings?.videoMode, "reference");
+    }
+    // the first output fills the pending node and further outputs join the source
+    {  const { source, document, origin } = fixture();
+      const pending = appendPendingResult(document, origin, "image", "图层分解");
+      const id = pending.ids[0]!;
+      const filled = fillPendingResult(pending.document, origin, id, [
+        image("背景"),
+        image("图层 1"),
+      ]);
+      assert.equal(filled.error, undefined);
+      assert.equal(filled.ids[0], id);
+      assert.equal(filled.ids.length, 2);
+      const node = filled.document.nodes.find((item) => item.id === id)!;
+      assert.equal(node.data.title, "背景");
+      assert.equal(node.data.assetState, "ready");
+      assert.equal(pendingResultNode(filled.document, id), undefined);
+      // Both results hang off the source, the filled node keeping its original edge.
+      assert.equal(
+        filled.document.edges.filter((edge) => edge.source === source.id).length,
+        2,
+      );
+    }
   });
 
-  test("stable identities make repeated and partially saved placeholder fills idempotent", () => {
-    const { document, origin } = fixture();
-    const pending = appendPendingResult(document, origin, "image", "Layers");
-    const ids = [pending.ids[0]!, crypto.randomUUID()];
-    const outputs = [image("First"), image("Second")];
-    const target = { id: ids[0]!, title: "Layers", kind: "image" };
-    const partial = placeToolResults(
-      pending.document,
-      origin,
-      outputs.slice(0, 1),
-      undefined,
-      ids.slice(0, 1),
-      target,
-    );
-    const completed = placeToolResults(
-      partial.document,
-      origin,
-      outputs,
-      undefined,
-      ids,
-      target,
-    );
-    assert.equal(completed.error, undefined);
-    assert.equal(completed.document.nodes.length, 3);
-    const replay = placeToolResults(
-      completed.document,
-      origin,
-      outputs,
-      undefined,
-      ids,
-      target,
-    );
-    assert.equal(replay.document, completed.document);
-    assert.deepEqual(replay.ids, []);
-    assert.ok(toolResultsPlaced(replay.document, outputs, ids));
+  test("Canvas Pending Results — a failed run removes its untouched placeholder but never a node that was filled", () => {
+    // a failed run removes its untouched placeholder but never a node that was filled
+    {
+      const { document, origin } = fixture();
+      const pending = appendPendingResult(document, origin, "image", "扩图");
+      const id = pending.ids[0]!;
+      const removed = removePendingResult(pending.document, id);
+      assert.equal(removed.nodes.length, 1);
+      assert.equal(removed.edges.length, 0);
+      const filled = fillPendingResult(pending.document, origin, id, [
+        image("扩图"),
+      ]);
+      assert.equal(removePendingResult(filled.document, id), filled.document);
+    }
+    // progress grows with elapsed time but never completes before the result
+    {
+      assert.equal(estimatedProgress(0, 20_000), 0);
+      const atExpected = estimatedProgress(20_000, 20_000);
+      assert.ok(atExpected > 0.85 && atExpected < 0.92);
+      assert.ok(estimatedProgress(10_000, 20_000) < atExpected);
+      assert.ok(estimatedProgress(600_000, 20_000) <= 0.97);
+      const [activity] = generationActivities(
+        [
+          {
+            documentId: "d",
+            nodeId: "n",
+            phase: "generating",
+            startedAt: 2000,
+            expectedMs: 10_000,
+          },
+          {
+            documentId: "d",
+            nodeId: "n",
+            phase: "queued",
+            startedAt: 1000,
+            expectedMs: 30_000,
+          },
+        ],
+        "d",
+      ).values();
+      assert.deepEqual(activity, {
+        count: 2,
+        phase: "generating",
+        startedAt: 1000,
+        expectedMs: 30_000,
+      });
+    }
+    // stable identities make repeated and partially saved placeholder fills idempotent
+    {
+      const { document, origin } = fixture();
+      const pending = appendPendingResult(document, origin, "image", "Layers");
+      const ids = [pending.ids[0]!, crypto.randomUUID()];
+      const outputs = [image("First"), image("Second")];
+      const target = { id: ids[0]!, title: "Layers", kind: "image" };
+      const partial = placeToolResults(
+        pending.document,
+        origin,
+        outputs.slice(0, 1),
+        undefined,
+        ids.slice(0, 1),
+        target,
+      );
+      const completed = placeToolResults(
+        partial.document,
+        origin,
+        outputs,
+        undefined,
+        ids,
+        target,
+      );
+      assert.equal(completed.error, undefined);
+      assert.equal(completed.document.nodes.length, 3);
+      const replay = placeToolResults(
+        completed.document,
+        origin,
+        outputs,
+        undefined,
+        ids,
+        target,
+      );
+      assert.equal(replay.document, completed.document);
+      assert.deepEqual(replay.ids, []);
+      assert.ok(toolResultsPlaced(replay.document, outputs, ids));
+    }
   });
 
   for (const change of [
@@ -916,162 +928,165 @@ import {
     });
   }
 
-  test("hidden completed outputs remain hidden while unfinished hidden placeholders are not resurrected", () => {
-    const { document, origin } = fixture();
-    const pending = appendPendingResult(document, origin, "image", "Pending");
-    const id = pending.ids[0]!;
-    const outputs = [image("Generated")];
-    const hidden = {
-      ...pending.document,
-      nodes: pending.document.nodes.filter((node) => node.id !== id),
-      edges: [],
-    };
-    const unfilled = placeToolResults(hidden, origin, outputs, undefined, [id], {
-      id,
-    });
-    assert.ok(unfilled.error);
-    const placed = placeToolResults(
-      hidden,
-      origin,
-      outputs,
-      undefined,
-      [id],
-      { id },
-      new Set([id]),
-    );
-    assert.equal(placed.document, hidden);
-    assert.deepEqual(placed.ids, []);
-  });
-
-  test("a different output kind removes only an untouched prediction and preserves stable extra IDs", () => {
-    const { document, origin } = fixture();
-    const pending = appendPendingResult(document, origin, "image", "Pending");
-    const output = {
-      ...image("Motion"),
-      kind: "video" as const,
-      mimeType: "video/mp4",
-    };
-    const outputId = crypto.randomUUID();
-    const placed = placeToolResults(
-      pending.document,
-      origin,
-      [output],
-      undefined,
-      [outputId],
-      { id: pending.ids[0]!, title: "Pending", kind: "image" },
-    );
-    assert.equal(placed.error, undefined);
-    assert.equal(
-      placed.document.nodes.some((node) => node.id === pending.ids[0]),
-      false,
-    );
-    assert.equal(
-      placed.document.nodes.find((node) => node.id === outputId)?.type,
-      "video",
-    );
-  });
-
-  test("server task activity belongs to the result, including the final download phase", () => {
-    const base = {
-      id: "job",
-      nodeId: "source",
-      title: "Tool",
-      time: "",
-      targetNodeId: "result",
-      targetKind: "video" as const,
-      createdAt: 1000,
-      durationKey: "tool:test",
-      toolTask: { placement: "pending" as const, outputIds: ["result"] },
-    };
-    const running = jobActivities(
-      [{ ...base, status: "running", taskId: "task" }],
-      "project",
-    );
-    assert.equal(running[0]!.nodeId, "result");
-    assert.equal(running[0]!.startedAt, 1000);
-    assert.equal(running[0]!.expectedMs, 180000);
-    const finishing = jobActivities(
-      [{ ...base, status: "succeeded" }],
-      "project",
-    );
-    assert.equal(finishing[0]!.phase, "finishing");
-    assert.deepEqual(
-      jobActivities(
-        [
-          {
-            ...base,
-            status: "succeeded",
-            toolTask: { placement: "placed", outputIds: ["result"] },
-          },
-        ],
-        "project",
-      ),
-      [],
-    );
-  });
-
-  test("history polling and reloads learn each successful duration sample only once", () => {
-    const storage = new Map<string, string>();
-    const descriptor = Object.getOwnPropertyDescriptor(
-      globalThis,
-      "localStorage",
-    );
-    Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      value: {
-        getItem: (key: string) => storage.get(key) ?? null,
-        setItem: (key: string, value: string) => {
-          storage.set(key, value);
-        },
-      },
-    });
-    try {
-      const key = `tool:${crypto.randomUUID()}`;
-      recordDuration(key, 1000, "first");
-      recordDuration(key, 9000, "first");
-      assert.equal(expectedDuration(key, "image"), 1000);
-      recordDuration(key, 3000, "second");
-      assert.equal(expectedDuration(key, "image"), 1800);
-      storage.set(
-        "opendirector.generation-durations.v1.samples",
-        JSON.stringify([`${key}:reloaded`]),
+  test("Canvas Pending Results — hidden completed outputs remain hidden while unfinished hidden placeholders are not resurrected", () => {
+    // hidden completed outputs remain hidden while unfinished hidden placeholders are not resurrected
+    {
+      const { document, origin } = fixture();
+      const pending = appendPendingResult(document, origin, "image", "Pending");
+      const id = pending.ids[0]!;
+      const outputs = [image("Generated")];
+      const hidden = {
+        ...pending.document,
+        nodes: pending.document.nodes.filter((node) => node.id !== id),
+        edges: [],
+      };
+      const unfilled = placeToolResults(hidden, origin, outputs, undefined, [id], {
+        id,
+      });
+      assert.ok(unfilled.error);
+      const placed = placeToolResults(
+        hidden,
+        origin,
+        outputs,
+        undefined,
+        [id],
+        { id },
+        new Set([id]),
       );
-      recordDuration(key, 20000, "reloaded");
-      assert.equal(expectedDuration(key, "image"), 1800);
-    } finally {
-      if (descriptor)
-        Object.defineProperty(globalThis, "localStorage", descriptor);
-      else Reflect.deleteProperty(globalThis, "localStorage");
+      assert.equal(placed.document, hidden);
+      assert.deepEqual(placed.ids, []);
     }
-  });
-
-  test("a regenerated node stays busy until its delivered result is displayed", () => {
-    const node = createNode("image");
-    node.data.backendAssetId = "old-asset";
-    const job = {
-      id: "job",
-      nodeId: node.id,
-      title: "regenerate",
-      status: "succeeded" as const,
-      time: "",
-      outputKind: "image" as const,
-      deliveredAssetId: "new-asset",
-    };
-    const [activity] = jobActivities([job], "doc", [node]);
-    assert.equal(activity?.phase, "finishing");
-    assert.equal(activity?.nodeId, node.id);
-    // Once the canvas shows the new asset, or the node is gone, nothing is pending.
-    const shown = { ...node, data: { ...node.data, backendAssetId: "new-asset" } };
-    assert.deepEqual(jobActivities([job], "doc", [shown]), []);
-    assert.deepEqual(jobActivities([job], "doc", []), []);
-    // Local text edits clear the backend asset; such a node is not waiting.
-    const edited = { ...node, data: { ...node.data, backendAssetId: undefined, text: "draft" } };
-    assert.deepEqual(jobActivities([job], "doc", [edited]), []);
-    // A first generation into an empty node waits instead of flashing an empty frame.
-    const fresh = { ...node, data: { ...node.data, backendAssetId: undefined, src: undefined, text: undefined } };
-    assert.equal(jobActivities([job], "doc", [fresh])[0]?.phase, "finishing");
-    // A succeeded job whose result is not the node's current content stays idle.
-    assert.deepEqual(jobActivities([{ ...job, deliveredAssetId: undefined }], "doc", [node]), []);
+    // a different output kind removes only an untouched prediction and preserves stable extra IDs
+    {
+      const { document, origin } = fixture();
+      const pending = appendPendingResult(document, origin, "image", "Pending");
+      const output = {
+        ...image("Motion"),
+        kind: "video" as const,
+        mimeType: "video/mp4",
+      };
+      const outputId = crypto.randomUUID();
+      const placed = placeToolResults(
+        pending.document,
+        origin,
+        [output],
+        undefined,
+        [outputId],
+        { id: pending.ids[0]!, title: "Pending", kind: "image" },
+      );
+      assert.equal(placed.error, undefined);
+      assert.equal(
+        placed.document.nodes.some((node) => node.id === pending.ids[0]),
+        false,
+      );
+      assert.equal(
+        placed.document.nodes.find((node) => node.id === outputId)?.type,
+        "video",
+      );
+    }
+    // server task activity belongs to the result, including the final download phase
+    {
+      const base = {
+        id: "job",
+        nodeId: "source",
+        title: "Tool",
+        time: "",
+        targetNodeId: "result",
+        targetKind: "video" as const,
+        createdAt: 1000,
+        durationKey: "tool:test",
+        toolTask: { placement: "pending" as const, outputIds: ["result"] },
+      };
+      const running = jobActivities(
+        [{ ...base, status: "running", taskId: "task" }],
+        "project",
+      );
+      assert.equal(running[0]!.nodeId, "result");
+      assert.equal(running[0]!.startedAt, 1000);
+      assert.equal(running[0]!.expectedMs, 180000);
+      const finishing = jobActivities(
+        [{ ...base, status: "succeeded" }],
+        "project",
+      );
+      assert.equal(finishing[0]!.phase, "finishing");
+      assert.deepEqual(
+        jobActivities(
+          [
+            {
+              ...base,
+              status: "succeeded",
+              toolTask: { placement: "placed", outputIds: ["result"] },
+            },
+          ],
+          "project",
+        ),
+        [],
+      );
+    }
+    // history polling and reloads learn each successful duration sample only once
+    {
+      const storage = new Map<string, string>();
+      const descriptor = Object.getOwnPropertyDescriptor(
+        globalThis,
+        "localStorage",
+      );
+      Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        value: {
+          getItem: (key: string) => storage.get(key) ?? null,
+          setItem: (key: string, value: string) => {
+            storage.set(key, value);
+          },
+        },
+      });
+      try {
+        const key = `tool:${crypto.randomUUID()}`;
+        recordDuration(key, 1000, "first");
+        recordDuration(key, 9000, "first");
+        assert.equal(expectedDuration(key, "image"), 1000);
+        recordDuration(key, 3000, "second");
+        assert.equal(expectedDuration(key, "image"), 1800);
+        storage.set(
+          "opendirector.generation-durations.v1.samples",
+          JSON.stringify([`${key}:reloaded`]),
+        );
+        recordDuration(key, 20000, "reloaded");
+        assert.equal(expectedDuration(key, "image"), 1800);
+      } finally {
+        if (descriptor)
+          Object.defineProperty(globalThis, "localStorage", descriptor);
+        else Reflect.deleteProperty(globalThis, "localStorage");
+      }
+    }
+    // a regenerated node stays busy until its delivered result is displayed
+    {
+      const node = createNode("image");
+      node.data.backendAssetId = "old-asset";
+      const job = {
+        id: "job",
+        nodeId: node.id,
+        title: "regenerate",
+        status: "succeeded" as const,
+        time: "",
+        outputKind: "image" as const,
+        deliveredAssetId: "new-asset",
+      };
+      const [activity] = jobActivities([job], "doc", [node]);
+      assert.equal(activity?.phase, "finishing");
+      assert.equal(activity?.nodeId, node.id);
+      // Once the canvas shows the new asset, or the node is gone, nothing is pending.
+      const shown = { ...node, data: { ...node.data, backendAssetId: "new-asset" } };
+      assert.deepEqual(jobActivities([job], "doc", [shown]), []);
+      assert.deepEqual(jobActivities([job], "doc", []), []);
+      // Local text edits clear the backend asset; such a node is not waiting.
+      const edited = { ...node, data: { ...node.data, backendAssetId: undefined, text: "draft" } };
+      assert.deepEqual(jobActivities([job], "doc", [edited]), []);
+      // A first generation into an empty node waits instead of flashing an empty frame.
+      const fresh = { ...node, data: { ...node.data, backendAssetId: undefined, src: undefined, text: undefined } };
+      assert.equal(jobActivities([job], "doc", [fresh])[0]?.phase, "finishing");
+      // A succeeded job whose result is not the node's current content stays idle.
+      assert.deepEqual(jobActivities([{ ...job, deliveredAssetId: undefined }], "doc", [node]), []);
+    }
   });
 
   test("transcription reserves a text result and displays activity only there", () => {
@@ -1103,45 +1118,48 @@ import {
 
 // Generation Activity
 {
-  test("queued and terminal task statuses take precedence over stale backend phases", () => {
-    assert.equal(generationPhase({ status: "queued", phase: "poll" }), "queued");
-    assert.equal(
-      generationPhase({ status: "running", phase: "poll" }),
-      "generating",
-    );
-    assert.equal(
-      generationPhase({ status: "running", phase: "download" }),
-      "finishing",
-    );
-    for (const status of [
-      "failed",
-      "cancelled",
-      "interrupted",
-      "succeeded",
-    ] as const)
-      assert.equal(generationPhase({ status, phase: "poll" }), null);
-  });
-
-  test("batch activity stays running until its last task finishes and is scoped to its canvas", () => {
-    const runs = [
-      { documentId: "a", nodeId: "n", phase: "queued" as const },
-      { documentId: "a", nodeId: "n", phase: "generating" as const },
-      { documentId: "b", nodeId: "n", phase: "finishing" as const },
-    ];
-    assert.deepEqual(generationActivities(runs, "a").get("n"), {
-      count: 2,
-      phase: "generating",
-    });
-    assert.deepEqual(generationActivities(runs.slice(1), "a").get("n"), {
-      count: 1,
-      phase: "generating",
-    });
-    assert.equal(generationActivities(runs.slice(2), "a").size, 0);
-    assert.deepEqual(generationActivities(runs, "b").get("n"), {
-      count: 1,
-      phase: "finishing",
-    });
-    assert.equal(generationActivities(runs, "other").size, 0);
+  test("Generation Activity — queued and terminal task statuses take precedence over stale backend phases", () => {
+    // queued and terminal task statuses take precedence over stale backend phases
+    {
+      assert.equal(generationPhase({ status: "queued", phase: "poll" }), "queued");
+      assert.equal(
+        generationPhase({ status: "running", phase: "poll" }),
+        "generating",
+      );
+      assert.equal(
+        generationPhase({ status: "running", phase: "download" }),
+        "finishing",
+      );
+      for (const status of [
+        "failed",
+        "cancelled",
+        "interrupted",
+        "succeeded",
+      ] as const)
+        assert.equal(generationPhase({ status, phase: "poll" }), null);
+    }
+    // batch activity stays running until its last task finishes and is scoped to its canvas
+    {
+      const runs = [
+        { documentId: "a", nodeId: "n", phase: "queued" as const },
+        { documentId: "a", nodeId: "n", phase: "generating" as const },
+        { documentId: "b", nodeId: "n", phase: "finishing" as const },
+      ];
+      assert.deepEqual(generationActivities(runs, "a").get("n"), {
+        count: 2,
+        phase: "generating",
+      });
+      assert.deepEqual(generationActivities(runs.slice(1), "a").get("n"), {
+        count: 1,
+        phase: "generating",
+      });
+      assert.equal(generationActivities(runs.slice(2), "a").size, 0);
+      assert.deepEqual(generationActivities(runs, "b").get("n"), {
+        count: 1,
+        phase: "finishing",
+      });
+      assert.equal(generationActivities(runs, "other").size, 0);
+    }
   });
 }
 
@@ -1149,109 +1167,115 @@ import {
 {
   const node = (x = 0, y = 0) => createNode("image", { x, y });
 
-  test("opening a document records its nodes without rippling", () => {
-    const tracker = creationRippleTracker();
-    const nodes = [node(), node(400)];
-    assert.deepEqual(trackCreatedNodes(tracker, "a", nodes), []);
-    assert.deepEqual(trackCreatedNodes(tracker, "a", nodes), []);
-  });
-
-  test("a node new to the document ripples once", () => {
-    const tracker = creationRippleTracker();
-    const first = node();
-    trackCreatedNodes(tracker, "a", [first]);
-    const added = node(400);
-    assert.deepEqual(trackCreatedNodes(tracker, "a", [first, added]).map((n) => n.id), [added.id]);
-    assert.deepEqual(trackCreatedNodes(tracker, "a", [first, added]), []);
-  });
-
-  test("undo and redo bringing a known node back do not ripple", () => {
-    const tracker = creationRippleTracker();
-    const first = node();
-    const added = node(400);
-    trackCreatedNodes(tracker, "a", [first]);
-    trackCreatedNodes(tracker, "a", [first, added]);
-    assert.deepEqual(trackCreatedNodes(tracker, "a", [first]), []);
-    assert.deepEqual(trackCreatedNodes(tracker, "a", [first, added]), []);
-  });
-
-  test("switching documents records the destination without rippling", () => {
-    const tracker = creationRippleTracker();
-    trackCreatedNodes(tracker, "a", [node()]);
-    const destination = [node(), node(300)];
-    assert.deepEqual(trackCreatedNodes(tracker, "b", destination), []);
-    const added = node(600);
-    assert.deepEqual(trackCreatedNodes(tracker, "b", [...destination, added]).map((n) => n.id), [added.id]);
-  });
-
-  test("ripples carry absolute node bounds, include group offsets and are capped", () => {
-    const group = createNode("group", { x: 100, y: 50 });
-    const child = { ...node(10, 20), parentId: group.id };
-    const [ripple] = creationRipples([child], [group, child], 1);
-    assert.deepEqual([ripple.x, ripple.y, ripple.width, ripple.height], [110, 70, child.width, child.height]);
-    const many = Array.from({ length: MAX_CREATION_RIPPLES + 5 }, (_, i) => node(i * 10));
-    assert.equal(creationRipples(many, many, 2).length, MAX_CREATION_RIPPLES);
+  test("Creation Ripples — node", () => {
+    // opening a document records its nodes without rippling
+    {
+      const tracker = creationRippleTracker();
+      const nodes = [node(), node(400)];
+      assert.deepEqual(trackCreatedNodes(tracker, "a", nodes), []);
+      assert.deepEqual(trackCreatedNodes(tracker, "a", nodes), []);
+    }
+    // a node new to the document ripples once
+    {
+      const tracker = creationRippleTracker();
+      const first = node();
+      trackCreatedNodes(tracker, "a", [first]);
+      const added = node(400);
+      assert.deepEqual(trackCreatedNodes(tracker, "a", [first, added]).map((n) => n.id), [added.id]);
+      assert.deepEqual(trackCreatedNodes(tracker, "a", [first, added]), []);
+    }
+    // undo and redo bringing a known node back do not ripple
+    {
+      const tracker = creationRippleTracker();
+      const first = node();
+      const added = node(400);
+      trackCreatedNodes(tracker, "a", [first]);
+      trackCreatedNodes(tracker, "a", [first, added]);
+      assert.deepEqual(trackCreatedNodes(tracker, "a", [first]), []);
+      assert.deepEqual(trackCreatedNodes(tracker, "a", [first, added]), []);
+    }
+    // switching documents records the destination without rippling
+    {
+      const tracker = creationRippleTracker();
+      trackCreatedNodes(tracker, "a", [node()]);
+      const destination = [node(), node(300)];
+      assert.deepEqual(trackCreatedNodes(tracker, "b", destination), []);
+      const added = node(600);
+      assert.deepEqual(trackCreatedNodes(tracker, "b", [...destination, added]).map((n) => n.id), [added.id]);
+    }
+    // ripples carry absolute node bounds, include group offsets and are capped
+    {
+      const group = createNode("group", { x: 100, y: 50 });
+      const child = { ...node(10, 20), parentId: group.id };
+      const [ripple] = creationRipples([child], [group, child], 1);
+      assert.deepEqual([ripple.x, ripple.y, ripple.width, ripple.height], [110, 70, child.width, child.height]);
+      const many = Array.from({ length: MAX_CREATION_RIPPLES + 5 }, (_, i) => node(i * 10));
+      assert.equal(creationRipples(many, many, 2).length, MAX_CREATION_RIPPLES);
+    }
   });
 
   const ripple = { key: "k", x: 37.3, y: -91.6, width: 352, height: 528 };
 
-  test("lit dots are exactly the background dots inside the field at any zoom", () => {
-    for (const zoom of [0.2, 0.5, 1, 1.7, 3]) {
-      const { gap, size } = canvasDotGrid(zoom);
-      const field = rippleField(ripple, zoom);
-      const dots = fieldDots(field);
-      assert.ok(dots.length > 0);
-      for (const [x, y] of dots) {
-        // Background dot centres sit at gap * (k - 1/2) + size / 2.
-        for (const value of [x, y]) {
-          const k = (value - size / 2) / gap + 0.5;
-          assert.ok(Math.abs(k - Math.round(k)) < 1e-9, `off grid at zoom ${zoom}`);
+  test("Creation Ripples — rippleField", () => {
+    // lit dots are exactly the background dots inside the field at any zoom
+    {
+      for (const zoom of [0.2, 0.5, 1, 1.7, 3]) {
+        const { gap, size } = canvasDotGrid(zoom);
+        const field = rippleField(ripple, zoom);
+        const dots = fieldDots(field);
+        assert.ok(dots.length > 0);
+        for (const [x, y] of dots) {
+          // Background dot centres sit at gap * (k - 1/2) + size / 2.
+          for (const value of [x, y]) {
+            const k = (value - size / 2) / gap + 0.5;
+            assert.ok(Math.abs(k - Math.round(k)) < 1e-9, `off grid at zoom ${zoom}`);
+          }
+          assert.ok(x >= field.left && x <= field.left + field.side && y >= field.top && y <= field.top + field.side);
         }
-        assert.ok(x >= field.left && x <= field.left + field.side && y >= field.top && y <= field.top + field.side);
+        // No background dot inside the field is missing.
+        const perAxis = Math.round(Math.sqrt(dots.length));
+        assert.ok(Math.abs(perAxis - field.side / gap) <= 1.5, `coverage at zoom ${zoom}`);
       }
-      // No background dot inside the field is missing.
-      const perAxis = Math.round(Math.sqrt(dots.length));
-      assert.ok(Math.abs(perAxis - field.side / gap) <= 1.5, `coverage at zoom ${zoom}`);
     }
-  });
-
-  test("the wave passes each dot once, starting at the node outline", () => {
-    const field = rippleField(ripple, 1);
-    const distance = field.spread * 0.4;
-    const samples = Array.from({ length: 201 }, (_, i) => waveIntensity(distance, i / 200, field));
-    assert.equal(samples[0], 0);
-    assert.equal(samples[200], 0);
-    // One contiguous lit interval: a single wave, never a second one.
-    const lit = samples.map((value) => value > 0);
-    const rises = lit.filter((value, i) => value && !lit[i - 1]).length;
-    assert.equal(rises, 1);
-    // Early on only dots near the outline are lit.
-    assert.equal(waveIntensity(field.spread * 0.9, 0.05, field), 0);
-    assert.ok(waveIntensity(4, 0.04, field) > 0);
-  });
-
-  test("the wave front is a rounded rectangle around the node outline", () => {
-    const field = rippleField(ripple, 1);
-    const { x, y, width, height } = ripple;
-    const d = field.spread * 0.3;
-    // Beside an edge and diagonally off a corner, at the same distance from the outline.
-    const side = outlineDistance(x + width + d, y + height / 2, ripple);
-    const corner = outlineDistance(x + width + d / Math.SQRT2, y + height + d / Math.SQRT2, ripple);
-    assert.ok(Math.abs(side - d) < 1e-9 && Math.abs(corner - d) < 1e-9);
-    // A point off the corner along the edge lines is further away: the corner is rounded.
-    assert.ok(outlineDistance(x + width + d, y + height + d, ripple) > d);
-    // Intensity depends only on that distance, so every direction lights together.
-    for (const progress of [0.2, 0.45, 0.6])
-      assert.ok(Math.abs(waveIntensity(side, progress, field) - waveIntensity(corner, progress, field)) < 1e-9);
-  });
-
-  test("a frame lights only dots outside the node", () => {
-    const field = rippleField(ripple, 1);
-    const arcs: [number, number][] = [];
-    const context = { fillStyle: "", globalAlpha: 1, beginPath() {}, fill() {}, arc(x: number, y: number) { arcs.push([x, y]); } };
-    const drawn = drawRippleFrame(context, ripple, field, fieldDots(field), 0.3);
-    assert.ok(drawn > 0 && drawn === arcs.length);
-    assert.ok(arcs.every(([x, y]) => outlineDistance(x, y, ripple) > 0));
-    assert.equal(drawRippleFrame(context, ripple, field, fieldDots(field), 1), 0);
+    // the wave passes each dot once, starting at the node outline
+    {
+      const field = rippleField(ripple, 1);
+      const distance = field.spread * 0.4;
+      const samples = Array.from({ length: 201 }, (_, i) => waveIntensity(distance, i / 200, field));
+      assert.equal(samples[0], 0);
+      assert.equal(samples[200], 0);
+      // One contiguous lit interval: a single wave, never a second one.
+      const lit = samples.map((value) => value > 0);
+      const rises = lit.filter((value, i) => value && !lit[i - 1]).length;
+      assert.equal(rises, 1);
+      // Early on only dots near the outline are lit.
+      assert.equal(waveIntensity(field.spread * 0.9, 0.05, field), 0);
+      assert.ok(waveIntensity(4, 0.04, field) > 0);
+    }
+    // the wave front is a rounded rectangle around the node outline
+    {
+      const field = rippleField(ripple, 1);
+      const { x, y, width, height } = ripple;
+      const d = field.spread * 0.3;
+      // Beside an edge and diagonally off a corner, at the same distance from the outline.
+      const side = outlineDistance(x + width + d, y + height / 2, ripple);
+      const corner = outlineDistance(x + width + d / Math.SQRT2, y + height + d / Math.SQRT2, ripple);
+      assert.ok(Math.abs(side - d) < 1e-9 && Math.abs(corner - d) < 1e-9);
+      // A point off the corner along the edge lines is further away: the corner is rounded.
+      assert.ok(outlineDistance(x + width + d, y + height + d, ripple) > d);
+      // Intensity depends only on that distance, so every direction lights together.
+      for (const progress of [0.2, 0.45, 0.6])
+        assert.ok(Math.abs(waveIntensity(side, progress, field) - waveIntensity(corner, progress, field)) < 1e-9);
+    }
+    // a frame lights only dots outside the node
+    {
+      const field = rippleField(ripple, 1);
+      const arcs: [number, number][] = [];
+      const context = { fillStyle: "", globalAlpha: 1, beginPath() {}, fill() {}, arc(x: number, y: number) { arcs.push([x, y]); } };
+      const drawn = drawRippleFrame(context, ripple, field, fieldDots(field), 0.3);
+      assert.ok(drawn > 0 && drawn === arcs.length);
+      assert.ok(arcs.every(([x, y]) => outlineDistance(x, y, ripple) > 0));
+      assert.equal(drawRippleFrame(context, ripple, field, fieldDots(field), 1), 0);
+    }
   });
 }

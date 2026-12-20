@@ -146,38 +146,49 @@ def test_trace_safe_payload_keeps_surrounding_text_and_never_raises():
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('marker', [
-    'DATA:IMAGE/PNG;BASE64,',
-    'Data:image/png;Base64,',
-    'data:IMAGE/PNG;Base64,',
-    'DATA:image/png;base64,',
-])
-def test_trace_safe_payload_matches_data_uri_markers_regardless_of_case(marker):
-    from opendirector.agent.model_gateway import trace_safe_payload
+def test_trace_safe_payload_matches_data_uri_markers_regardless_of_case():
+    for marker in [
+        'DATA:IMAGE/PNG;BASE64,',
+        'Data:image/png;Base64,',
+        'data:IMAGE/PNG;Base64,',
+        'DATA:image/png;base64,',
+    ]:
+        from opendirector.agent.model_gateway import trace_safe_payload
 
-    raw = b'\x89PNG' + b'y' * 300
-    uri = marker + base64.b64encode(raw).decode()
-    expected = _summary(raw, marker[len('data:'):marker.index(';')])
-    assert trace_safe_payload('tool result: ' + uri + ' done') == 'tool result: ' + expected + ' done'
-    assert trace_safe_payload({'image_url': {'url': uri}}) == {'image_url': {'url': expected}}
-    assert trace_safe_payload([uri + '\nnext line', 'plain text']) == [expected + '\nnext line', 'plain text']
-
-
-@pytest.mark.cpu
-@pytest.mark.parametrize('neighbour', ['\u017f', '\u0131', '\u212a'])
-def test_case_insensitive_match_stays_ascii_and_keeps_adjacent_unicode_text(neighbour):
-    from opendirector.agent.model_gateway import trace_safe_payload
-
-    raw = b'\x89PNG' + b'u' * 30
-    encoded = base64.b64encode(raw).decode().rstrip('=')
-    assert trace_safe_payload('DATA:IMAGE/PNG;BASE64,' + encoded + neighbour + ' tail') \
-        == _summary(raw, 'IMAGE/PNG') + neighbour + ' tail'
-    assert trace_safe_payload('data:image/p' + neighbour + 'g;base64,' + encoded) \
-        == 'data:image/p' + neighbour + 'g;base64,' + encoded
+        raw = b'\x89PNG' + b'y' * 300
+        uri = marker + base64.b64encode(raw).decode()
+        expected = _summary(raw, marker[len('data:'):marker.index(';')])
+        assert trace_safe_payload('tool result: ' + uri + ' done') == 'tool result: ' + expected + ' done'
+        assert trace_safe_payload({'image_url': {'url': uri}}) == {'image_url': {'url': expected}}
+        assert trace_safe_payload([uri + '\nnext line', 'plain text']) == [expected + '\nnext line', 'plain text']
 
 
 @pytest.mark.cpu
-def test_trace_summarises_inline_media_but_forwards_it_unchanged(tmp_path):
+def test_case_insensitive_match_stays_ascii_and_keeps_adjacent_unicode_text():
+    for neighbour in ['\u017f', '\u0131', '\u212a']:
+        from opendirector.agent.model_gateway import trace_safe_payload
+
+        raw = b'\x89PNG' + b'u' * 30
+        encoded = base64.b64encode(raw).decode().rstrip('=')
+        assert trace_safe_payload('DATA:IMAGE/PNG;BASE64,' + encoded + neighbour + ' tail') \
+            == _summary(raw, 'IMAGE/PNG') + neighbour + ' tail'
+        assert trace_safe_payload('data:image/p' + neighbour + 'g;base64,' + encoded) \
+            == 'data:image/p' + neighbour + 'g;base64,' + encoded
+
+
+@pytest.mark.cpu
+def test_trace_summarises_inline_media_but_forwards_it_unchanged(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_trace_summarises_inline_media_but_forwards_it_unchanged(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_disabled_trace_never_summarises_the_request(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_trace_failure_never_fails_the_live_request(tmp_path, monkeypatch)
+
+
+def check_trace_summarises_inline_media_but_forwards_it_unchanged(tmp_path):
     image = base64.b64encode(b'PNG-frame' * 1000).decode()
     uri = f'data:image/png;base64,{image}'
     malformed = 'data:image/png;base64,AAAAA'
@@ -217,8 +228,7 @@ def test_trace_summarises_inline_media_but_forwards_it_unchanged(tmp_path):
     assert (tmp_path / 'model.jsonl').stat().st_size < 8000
 
 
-@pytest.mark.cpu
-def test_disabled_trace_never_summarises_the_request(tmp_path, monkeypatch):
+def check_disabled_trace_never_summarises_the_request(tmp_path, monkeypatch):
     import opendirector.agent.model_gateway as module
 
     def called(_):
@@ -239,8 +249,7 @@ def test_disabled_trace_never_summarises_the_request(tmp_path, monkeypatch):
     assert not (tmp_path / 'model.jsonl').exists()
 
 
-@pytest.mark.cpu
-def test_trace_failure_never_fails_the_live_request(tmp_path, monkeypatch):
+def check_trace_failure_never_fails_the_live_request(tmp_path, monkeypatch):
     import opendirector.agent.model_gateway as module
 
     def broken(_):
@@ -264,8 +273,13 @@ def test_trace_failure_never_fails_the_live_request(tmp_path, monkeypatch):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('failure', [httpx.ReadTimeout('private'), httpx.RemoteProtocolError('private')])
-def test_mid_stream_failure_is_not_a_completed_response(tmp_path, failure):
+def test_mid_stream_failure_is_not_a_completed_response(tmp_path_factory):
+    for failure in [httpx.ReadTimeout('private'), httpx.RemoteProtocolError('private')]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_mid_stream_failure_is_not_a_completed_response(tmp_path, failure)
+
+
+def check_mid_stream_failure_is_not_a_completed_response(tmp_path, failure):
     async def run():
         stream = Stream([b'partial'], failure=failure)
         async with gateway_server(tmp_path, lambda _: httpx.Response(
@@ -287,8 +301,13 @@ def test_mid_stream_failure_is_not_a_completed_response(tmp_path, failure):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('broken_cleanup', [False, True])
-def test_cancellation_closes_upstream_without_completing_body(tmp_path, broken_cleanup):
+def test_cancellation_closes_upstream_without_completing_body(tmp_path_factory):
+    for broken_cleanup in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_cancellation_closes_upstream_without_completing_body(tmp_path, broken_cleanup)
+
+
+def check_cancellation_closes_upstream_without_completing_body(tmp_path, broken_cleanup):
     async def run():
         stream = Stream([b'partial', b'never'], gate=asyncio.Event())
         async with gateway_server(tmp_path, lambda _: httpx.Response(
@@ -325,8 +344,14 @@ def test_provider_error_body_has_a_complete_response_boundary(tmp_path):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('kind, expected', [('transport', 502), ('validation', 413)])
-def test_failure_before_response_headers_has_a_bounded_error(tmp_path, monkeypatch, kind, expected):
+def test_failure_before_response_headers_has_a_bounded_error(tmp_path_factory):
+    for kind, expected in [('transport', 502), ('validation', 413)]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_failure_before_response_headers_has_a_bounded_error(tmp_path, monkeypatch, kind, expected)
+
+
+def check_failure_before_response_headers_has_a_bounded_error(tmp_path, monkeypatch, kind, expected):
     async def run():
         def handler(_):
             raise httpx.ConnectError('private-token')
@@ -344,7 +369,18 @@ def test_failure_before_response_headers_has_a_bounded_error(tmp_path, monkeypat
 
 
 @pytest.mark.cpu
-def test_malformed_reasoning_metadata_cannot_break_forwarding(tmp_path):
+def test_malformed_reasoning_metadata_cannot_break_forwarding(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_malformed_reasoning_metadata_cannot_break_forwarding(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_sse_and_json_usage_observability_with_turn_summary(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_malformed_or_oversized_json_usage_never_breaks_forwarding(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_split_sse_chunks_and_cache_read_write_token_dialects(tmp_path)
+
+
+def check_malformed_reasoning_metadata_cannot_break_forwarding(tmp_path):
     async def run():
         values = [{'choices': None}, {'choices': [None, {'delta': None}]}]
         raw = ''.join('data: ' + json.dumps(value) + '\n\n' for value in values).encode()
@@ -371,7 +407,13 @@ def test_empty_upstream_body_is_explicitly_terminated(tmp_path):
 
 
 @pytest.mark.cpu
-def test_openai_gpt5_replaces_incoming_max_tokens_and_deepseek_matches_admission(tmp_path):
+def test_openai_gpt5_replaces_incoming_max_tokens_and_deepseek_matches_admission(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_openai_gpt5_replaces_incoming_max_tokens_and_deepseek_matches_admission(tmp_path)
+    check_motion_max_tokens_preserves_self_hosted_and_openai_ceilings()
+
+
+def check_openai_gpt5_replaces_incoming_max_tokens_and_deepseek_matches_admission(tmp_path):
     from opendirector.integrations.chat_completions import gateway_output_limit
     from opendirector_api.agent import _assistant_request
 
@@ -419,8 +461,7 @@ def test_openai_gpt5_replaces_incoming_max_tokens_and_deepseek_matches_admission
         assert _assistant_request(cfg, thinking).parameters == ((field, limit),)
 
 
-@pytest.mark.cpu
-def test_motion_max_tokens_preserves_self_hosted_and_openai_ceilings():
+def check_motion_max_tokens_preserves_self_hosted_and_openai_ceilings():
     from opendirector.application.motion.motion_generation import _motion_max_tokens
     from opendirector.integrations.chat_completions import CHAT_MAX_TOKENS, gateway_max_tokens
 
@@ -447,8 +488,7 @@ def test_motion_max_tokens_preserves_self_hosted_and_openai_ceilings():
     assert gateway_max_tokens(openai_legacy, 'high') == CHAT_MAX_TOKENS
 
 
-@pytest.mark.cpu
-def test_sse_and_json_usage_observability_with_turn_summary(tmp_path):
+def check_sse_and_json_usage_observability_with_turn_summary(tmp_path):
     async def run():
         responses = iter([
             httpx.Response(
@@ -525,8 +565,7 @@ def test_sse_and_json_usage_observability_with_turn_summary(tmp_path):
     asyncio.run(run())
 
 
-@pytest.mark.cpu
-def test_malformed_or_oversized_json_usage_never_breaks_forwarding(tmp_path):
+def check_malformed_or_oversized_json_usage_never_breaks_forwarding(tmp_path):
     from opendirector.agent.model_gateway import MAX_JSON_USAGE_BYTES, normalize_usage
 
     assert normalize_usage(None) is None
@@ -547,8 +586,7 @@ def test_malformed_or_oversized_json_usage_never_breaks_forwarding(tmp_path):
     asyncio.run(run())
 
 
-@pytest.mark.cpu
-def test_split_sse_chunks_and_cache_read_write_token_dialects(tmp_path):
+def check_split_sse_chunks_and_cache_read_write_token_dialects(tmp_path):
     async def run():
         stream = Stream([
             b'data: {"choices":[{"index":0,"delta":{"content":"hello"}}],"usage":{"input_tokens":800,"cache_read_input_tokens":600,"cache_creation_input_tokens":120}}\n\n',
@@ -582,7 +620,14 @@ def test_split_sse_chunks_and_cache_read_write_token_dialects(tmp_path):
     asyncio.run(run())
 
 @pytest.mark.cpu
-def test_compaction_summary_requests_disable_turn_reasoning(tmp_path):
+def test_compaction_summary_requests_disable_turn_reasoning(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_compaction_summary_requests_disable_turn_reasoning(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_compaction_summary_requests_cap_output_tokens(tmp_path)
+
+
+def check_compaction_summary_requests_disable_turn_reasoning(tmp_path):
     seen = []
 
     def capture_handler(request):
@@ -637,8 +682,7 @@ def test_compaction_summary_requests_disable_turn_reasoning(tmp_path):
     assert deepseek_summary['max_tokens'] == 4096
 
 
-@pytest.mark.cpu
-def test_compaction_summary_requests_cap_output_tokens(tmp_path):
+def check_compaction_summary_requests_cap_output_tokens(tmp_path):
     from opendirector.agent.model_gateway import COMPACTION_MAX_TOKENS
     from opendirector.integrations.chat_completions import gateway_max_tokens
 
@@ -877,10 +921,14 @@ def test_z_image_profile_accepts_one_image_and_routes_to_its_adapter():
         providers.vllm_omni_image.validate('video', ZIMAGE)
 
 
-@pytest.fixture
-def project(tmp_path):
+def make_project_case(tmp_path):
     store, pid, session = new_project(tmp_path, '出图测试')
     return store, {'id': str(pid)}, session, CreationToolAssets(store)
+
+
+@pytest.fixture
+def project(tmp_path):
+    return make_project_case(tmp_path)
 
 
 def server(posts, reply, authorization='Bearer token'):
@@ -922,7 +970,19 @@ def run_image(project, reply, references=(), *, self_hosted=False, prompt='樱�
 
 
 @pytest.mark.cpu
-def test_generates_a_16_9_png_with_text_references_inlined(project):
+def test_generates_a_16_9_png_with_text_references_inlined(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_generates_a_16_9_png_with_text_references_inlined(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_blank_prompt_implicitly_uses_the_connected_text_reference(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_blank_prompt_without_a_text_reference_is_still_rejected(project)
+
+
+def check_generates_a_16_9_png_with_text_references_inlined(project):
     store, value, session, _ = project
     note = CreationToolAssets(store).import_file(value['id'], str(uuid4()), '角色设定.md', '黑色长发，红色领结'.encode(), session)
     reply = httpx.Response(200, json={'created': 0, 'data': [{'b64_json': base64.b64encode(png()).decode()}]})
@@ -942,8 +1002,7 @@ def test_generates_a_16_9_png_with_text_references_inlined(project):
     assert asset['kind'] == 'image' and (asset['width'], asset['height']) == (16, 12)
 
 
-@pytest.mark.cpu
-def test_blank_prompt_implicitly_uses_the_connected_text_reference(project):
+def check_blank_prompt_implicitly_uses_the_connected_text_reference(project):
     store, value, session, _ = project
     note = CreationToolAssets(store).import_file(value['id'], str(uuid4()), '用例.md', '水彩风灯塔，清晨'.encode(), session)
     reply = httpx.Response(200, json={'created': 0, 'data': [{'b64_json': base64.b64encode(png()).decode()}]})
@@ -968,20 +1027,24 @@ def test_only_mentioned_text_references_keep_their_label():
     assert prepared['prompt'] == '按［参考1：风格.md］画\n\n参考1：风格.md\n柔和粉色\n\n水彩风灯塔'
 
 
-@pytest.mark.cpu
-def test_blank_prompt_without_a_text_reference_is_still_rejected(project):
+def check_blank_prompt_without_a_text_reference_is_still_rejected(project):
     reply = httpx.Response(200, json={'created': 0, 'data': [{'b64_json': base64.b64encode(png()).decode()}]})
     with pytest.raises(ProjectError, match='请填写生成提示词'):
         run_image(project, reply, prompt='')
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('parameters', [
-    {'size': '1344x768', 'num_inference_steps': 9, 'guidance_scale': 0.0},
-    {'size': '1344x768', 'num_inference_steps': 4, 'guidance_scale': 0.0},
-    {'size': '1344x768'},
-])
-def test_sends_the_sampling_the_job_was_accepted_with(monkeypatch, parameters):
+def test_sends_the_sampling_the_job_was_accepted_with():
+    for parameters in [
+        {'size': '1344x768', 'num_inference_steps': 9, 'guidance_scale': 0.0},
+        {'size': '1344x768', 'num_inference_steps': 4, 'guidance_scale': 0.0},
+        {'size': '1344x768'},
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_sends_the_sampling_the_job_was_accepted_with(monkeypatch, parameters)
+
+
+def check_sends_the_sampling_the_job_was_accepted_with(monkeypatch, parameters):
     # Execution and recovery both rebuild the request from the job's parameters. A job accepted
     # before sampling was fixed has none and keeps the service defaults instead of today's values.
     monkeypatch.setattr(vllm_omni_image, 'generation_references', lambda store, task, config: {'prompt': '灯塔', 'images': []})
@@ -995,8 +1058,14 @@ def test_sends_the_sampling_the_job_was_accepted_with(monkeypatch, parameters):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('accepted', [{'num_inference_steps': 9, 'guidance_scale': 0.0}, {}])
-def test_queued_job_recovery_sends_the_sampling_fixed_at_acceptance(tmp_path, monkeypatch, accepted):
+def test_queued_job_recovery_sends_the_sampling_fixed_at_acceptance(tmp_path_factory):
+    for accepted in [{'num_inference_steps': 9, 'guidance_scale': 0.0}, {}]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_queued_job_recovery_sends_the_sampling_fixed_at_acceptance(tmp_path, monkeypatch, accepted)
+
+
+def check_queued_job_recovery_sends_the_sampling_fixed_at_acceptance(tmp_path, monkeypatch, accepted):
     project = new_project(tmp_path)
     store, pid, session = project
     configs = ModelConfigs(store.local.repository)
@@ -1024,7 +1093,16 @@ def test_queued_job_recovery_sends_the_sampling_fixed_at_acceptance(tmp_path, mo
 
 
 @pytest.mark.cpu
-def test_one_reference_is_sent_to_the_edit_route_without_losing_its_bytes(project):
+def test_one_reference_is_sent_to_the_edit_route_without_losing_its_bytes(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_one_reference_is_sent_to_the_edit_route_without_losing_its_bytes(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_extra_reference_is_rejected_before_any_request(project)
+
+
+def check_one_reference_is_sent_to_the_edit_route_without_losing_its_bytes(project):
     store, value, session, _ = project
     picture = CreationToolAssets(store).import_file(value['id'], str(uuid4()), '角色.png', png(), session)
     reply = httpx.Response(200, json={'data': [{'b64_json': base64.b64encode(png()).decode()}]})
@@ -1036,8 +1114,7 @@ def test_one_reference_is_sent_to_the_edit_route_without_losing_its_bytes(projec
     assert job.execution.numInferenceSteps is None and job.execution.guidanceScale is None
 
 
-@pytest.mark.cpu
-def test_extra_reference_is_rejected_before_any_request(project):
+def check_extra_reference_is_rejected_before_any_request(project):
     store, value, session, _ = project
     pictures = [CreationToolAssets(store).import_file(value['id'], str(uuid4()), f'{index}.png', png(), session)
                 for index in range(2)]
@@ -1046,14 +1123,16 @@ def test_extra_reference_is_rejected_before_any_request(project):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('reply', [
-    httpx.Response(200, json={'data': [{'b64_json': base64.b64encode(b'GIF89a').decode()}]}),
-    httpx.Response(200, json={'data': []}),
-    httpx.Response(400, json={'error': {'message': 'size must be a multiple of 16'}}),
-])
-def test_bad_responses_fail_the_task(project, reply):
-    task, posts = run_image(project, reply)
-    assert task['status'] == 'failed' and len(posts) == 1 and task['assetId'] is None
+def test_bad_responses_fail_the_task(tmp_path_factory):
+    for reply in [
+        httpx.Response(200, json={'data': [{'b64_json': base64.b64encode(b'GIF89a').decode()}]}),
+        httpx.Response(200, json={'data': []}),
+        httpx.Response(400, json={'error': {'message': 'size must be a multiple of 16'}}),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task, posts = run_image(project, reply)
+        assert task['status'] == 'failed' and len(posts) == 1 and task['assetId'] is None
 
 
 @pytest.mark.cpu
@@ -1064,11 +1143,17 @@ def test_self_hosted_config_without_a_key_sends_no_authorization(project):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('variant, adapter_id, steps, guidance', [
-    ('8step', None, 8, 1.0), ('SFT', 'lvladikov-4step-r64', 4, 1.0), ('SFT', None, 50, 3.0),
-    ('Base', 'lvladikov-base-4step-r64', 4, 1.0), ('Base', None, 50, 3.0),
-])
-def test_moss_sampling_matches_job_and_request(project, variant, adapter_id, steps, guidance):
+def test_moss_sampling_matches_job_and_request(tmp_path_factory):
+    for variant, adapter_id, steps, guidance in [
+        ('8step', None, 8, 1.0), ('SFT', 'lvladikov-4step-r64', 4, 1.0), ('SFT', None, 50, 3.0),
+        ('Base', 'lvladikov-base-4step-r64', 4, 1.0), ('Base', None, 50, 3.0),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_moss_sampling_matches_job_and_request(project, variant, adapter_id, steps, guidance)
+
+
+def check_moss_sampling_matches_job_and_request(project, variant, adapter_id, steps, guidance):
     store, value, session, _ = project
     configs = ModelConfigs(store.local.repository)
     model = 'moss-image-sft-8step' if variant == '8step' else f'OpenMOSS-Team/MOSS-Image-{variant}'
@@ -1105,8 +1190,14 @@ def test_moss_sampling_matches_job_and_request(project, variant, adapter_id, ste
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('variant, replacement', [('SFT', None), ('Base', None), ('SFT', 'Base'), ('Base', 'SFT')])
-def test_queued_moss_stops_if_adapter_changed(project, variant, replacement):
+def test_queued_moss_stops_if_adapter_changed(tmp_path_factory):
+    for variant, replacement in [('SFT', None), ('Base', None), ('SFT', 'Base'), ('Base', 'SFT')]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_queued_moss_stops_if_adapter_changed(project, variant, replacement)
+
+
+def check_queued_moss_stops_if_adapter_changed(project, variant, replacement):
     store, value, session, _ = project
     configs = ModelConfigs(store.local.repository)
     config = configs.save('image', ZIMAGE['url'], f'OpenMOSS-Team/MOSS-Image-{variant}', '', connection_type='self_hosted')
@@ -1131,6 +1222,12 @@ REGION = 'cn-beijing'
 
 
 def test_presigned_url_is_reproducible_for_a_fixed_moment():
+    check_presigned_url_is_reproducible_for_a_fixed_moment()
+    check_presigned_url_covers_the_object_key_the_expiry_and_the_secret()
+    check_object_url_encodes_each_path_segment()
+
+
+def check_presigned_url_is_reproducible_for_a_fixed_moment():
     first = transfer.presign(BUCKET, REGION, 'od/clip.mp4', *CREDS, now=MOMENT)
     second = transfer.presign(BUCKET, REGION, 'od/clip.mp4', *CREDS, now=MOMENT)
     assert first == second
@@ -1142,7 +1239,7 @@ def test_presigned_url_is_reproducible_for_a_fixed_moment():
     assert 'X-Tos-Credential=AKLTtest%2F20261204%2Fcn-beijing%2Ftos%2Frequest' in first
 
 
-def test_presigned_url_covers_the_object_key_the_expiry_and_the_secret():
+def check_presigned_url_covers_the_object_key_the_expiry_and_the_secret():
     base = transfer.presign(BUCKET, REGION, 'od/a.mp4', *CREDS, now=MOMENT)
     other_key = transfer.presign(BUCKET, REGION, 'od/b.mp4', *CREDS, now=MOMENT)
     other_expiry = transfer.presign(BUCKET, REGION, 'od/a.mp4', *CREDS, expires=60, now=MOMENT)
@@ -1152,12 +1249,23 @@ def test_presigned_url_covers_the_object_key_the_expiry_and_the_secret():
     assert len(signatures) == 4
 
 
-def test_object_url_encodes_each_path_segment():
+def check_object_url_encodes_each_path_segment():
     assert transfer.object_url(BUCKET, REGION, 'od/clip 1.mp4') == (
         'https://opendirector.tos-cn-beijing.volces.com/od/clip%201.mp4')
 
 
-def test_put_signs_the_payload_and_reports_the_stored_bytes(tmp_path):
+def test_put_signs_the_payload_and_reports_the_stored_bytes(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_put_signs_the_payload_and_reports_the_stored_bytes(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_put_rejects_a_refused_upload(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_put_reports_a_timeout_with_its_own_code(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_put_reports_an_unreachable_endpoint_with_its_own_code(tmp_path)
+
+
+def check_put_signs_the_payload_and_reports_the_stored_bytes(tmp_path):
     media = tmp_path / 'clip.mp4'
     media.write_bytes(b'video-bytes')
     seen = {}
@@ -1181,7 +1289,7 @@ def test_put_signs_the_payload_and_reports_the_stored_bytes(tmp_path):
     assert 'SignedHeaders=host;x-tos-content-sha256;x-tos-date' in seen['headers']['authorization']
 
 
-def test_put_rejects_a_refused_upload(tmp_path):
+def check_put_rejects_a_refused_upload(tmp_path):
     media = tmp_path / 'clip.mp4'
     media.write_bytes(b'x')
     transport = httpx.MockTransport(lambda request: httpx.Response(403, text='AccessDenied'))
@@ -1192,7 +1300,7 @@ def test_put_rejects_a_refused_upload(tmp_path):
     assert 'AccessDenied' in str(error.value)
 
 
-def test_put_reports_a_timeout_with_its_own_code(tmp_path):
+def check_put_reports_a_timeout_with_its_own_code(tmp_path):
     media = tmp_path / 'clip.mp4'
     media.write_bytes(b'x')
 
@@ -1205,7 +1313,7 @@ def test_put_reports_a_timeout_with_its_own_code(tmp_path):
     assert error.value.code == 'storage_timeout'
 
 
-def test_put_reports_an_unreachable_endpoint_with_its_own_code(tmp_path):
+def check_put_reports_an_unreachable_endpoint_with_its_own_code(tmp_path):
     media = tmp_path / 'clip.mp4'
     media.write_bytes(b'x')
 

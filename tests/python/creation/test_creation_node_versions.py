@@ -1,3 +1,4 @@
+from test_creation_canvas_service import make_project_case
 import asyncio
 from contextlib import AsyncExitStack
 from copy import deepcopy
@@ -67,7 +68,16 @@ async def generated(project):
 
 
 @pytest.mark.anyio
-async def test_stopping_unknown_submission_unblocks_apply_without_discarding_results(project):
+async def test_stopping_unknown_submission_unblocks_apply_without_discarding_results(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_stopping_unknown_submission_unblocks_apply_without_discarding_results(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_terminal_input_failure_does_not_block_apply(project)
+
+
+async def check_stopping_unknown_submission_unblocks_apply_without_discarding_results(project):
     store, pid, session = project
     _, _, target, _, _, output, _ = await generated(project)
 
@@ -110,8 +120,7 @@ async def test_stopping_unknown_submission_unblocks_apply_without_discarding_res
         await runner.close()
 
 
-@pytest.mark.anyio
-async def test_terminal_input_failure_does_not_block_apply(project):
+async def check_terminal_input_failure_does_not_block_apply(project):
     store, pid, session = project
     _, _, target, _, _, output, _ = await generated(project)
 
@@ -171,7 +180,22 @@ def test_blocking_jobs_keep_in_flight_and_unknown_remote_work_only():
 
 
 @pytest.mark.anyio
-async def test_full_apply_uses_actual_inputs_with_hidden_follow_sources_and_atomic_undo_redo(project):
+async def test_full_apply_uses_actual_inputs_with_hidden_follow_sources_and_atomic_undo_redo(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_full_apply_uses_actual_inputs_with_hidden_follow_sources_and_atomic_undo_redo(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_pin_apply_uses_frozen_assets_and_rejects_tampering_without_partial_writes(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_pinned_history_retains_source_edges_and_does_not_rewrite_neighbors(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_follow_history_next_execution_uses_current_source_and_keeps_old_execution(project)
+
+
+async def check_full_apply_uses_actual_inputs_with_hidden_follow_sources_and_atomic_undo_redo(project):
     store, pid, session = project
     source, original, target, spec, ref_id, output, _ = await generated(project)
     assert not CreationHistory(store).node_versions(pid, target.id)['versions'][0]['currentReferencesDiffer']
@@ -201,8 +225,7 @@ async def test_full_apply_uses_actual_inputs_with_hidden_follow_sources_and_atom
     assert store.snapshot(pid).jobs == frozen
 
 
-@pytest.mark.anyio
-async def test_pin_apply_uses_frozen_assets_and_rejects_tampering_without_partial_writes(project):
+async def check_pin_apply_uses_frozen_assets_and_rejects_tampering_without_partial_writes(project):
     store, pid, session = project
     source, original, target, spec, _, output, _ = await generated(project)
     assert send(store, pid, 'asset.writeText', session=session, versions=versions(store.snapshot(pid)), name='v2.md', text='new', previousAsset=asset_ref(original)).status == 'applied'
@@ -221,7 +244,16 @@ async def test_pin_apply_uses_frozen_assets_and_rejects_tampering_without_partia
 
 
 @pytest.mark.anyio
-async def test_missing_model_remains_evidence_and_foreign_stale_locked_versions_are_rejected(project):
+async def test_missing_model_remains_evidence_and_foreign_stale_locked_versions_are_rejected(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_missing_model_remains_evidence_and_foreign_stale_locked_versions_are_rejected(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_restore_changes_outgoing_evidence_without_mutating_downstream(project)
+
+
+async def check_missing_model_remains_evidence_and_foreign_stale_locked_versions_are_rejected(project):
     store, pid, session = project
     _, _, target, _, _, output, config = await generated(project)
     from opendirector.infrastructure.model_configs import ModelConfigs
@@ -360,8 +392,7 @@ async def test_active_job_blocks_version_application_and_pin_subject_expansion_k
     await runner.close()
 
 
-@pytest.mark.anyio
-async def test_pinned_history_retains_source_edges_and_does_not_rewrite_neighbors(project):
+async def check_pinned_history_retains_source_edges_and_does_not_rewrite_neighbors(project):
     from opendirector.application.creation.creation_canvas import CreationCanvas, reference_evidence
     store, pid, session = project
     source, original, target, spec, ref_id, output, _ = await generated(project)
@@ -388,7 +419,22 @@ async def test_pinned_history_retains_source_edges_and_does_not_rewrite_neighbor
     assert state.jobs == before.jobs
 
 
-def test_version_counts_include_manual_history_but_not_layout_or_reapplication(project, monkeypatch):
+def test_version_counts_include_manual_history_but_not_layout_or_reapplication(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_version_counts_include_manual_history_but_not_layout_or_reapplication(project, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_listing_scans_shared_records_without_copying_or_exposing_them(project, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_listing_and_counts_load_history_once_and_recheck_changed_files(project, monkeypatch)
+
+
+def check_version_counts_include_manual_history_but_not_layout_or_reapplication(project, monkeypatch):
     store, pid, session = project
     node, first = text_material(project)
     assert send(store, pid, 'asset.writeText', session=session, versions=versions(store.snapshot(pid)), name='two.md', text='two', previousAsset=asset_ref(first)).status == 'applied'
@@ -404,8 +450,7 @@ def test_version_counts_include_manual_history_but_not_layout_or_reapplication(p
     assert counts['eventCursor'] == store.snapshot(pid).eventCursor
 
 
-@pytest.mark.anyio
-async def test_restore_changes_outgoing_evidence_without_mutating_downstream(project):
+async def check_restore_changes_outgoing_evidence_without_mutating_downstream(project):
     from opendirector.application.creation.creation_canvas import reference_evidence
     store, pid, session = project
     _, _, target, _, _, output, config = await generated(project)
@@ -443,8 +488,7 @@ async def test_restore_changes_outgoing_evidence_without_mutating_downstream(pro
     assert undo.status == 'applied', undo
     assert reference_evidence(store.snapshot(pid), spec, ref) == 'pending'
 
-@pytest.mark.anyio
-async def test_follow_history_next_execution_uses_current_source_and_keeps_old_execution(project):
+async def check_follow_history_next_execution_uses_current_source_and_keeps_old_execution(project):
     from opendirector.application.creation.creation_generation import CreationGeneration
     from opendirector.application.creation.creation_node_versions import current_references_differ
     from opendirector.infrastructure.model_configs import ModelConfigs
@@ -483,7 +527,7 @@ async def test_follow_history_next_execution_uses_current_source_and_keeps_old_e
         await runner.close()
 
 
-def test_listing_scans_shared_records_without_copying_or_exposing_them(project, monkeypatch):
+def check_listing_scans_shared_records_without_copying_or_exposing_them(project, monkeypatch):
     store, pid, session = project
     node, first = text_material(project)
     assert send(store, pid, 'asset.writeText', session=session, versions=versions(store.snapshot(pid)),
@@ -503,7 +547,7 @@ def test_listing_scans_shared_records_without_copying_or_exposing_them(project, 
     assert [record.model_dump_json() for record in store.records(pid)] == before
 
 
-def test_listing_and_counts_load_history_once_and_recheck_changed_files(project, monkeypatch):
+def check_listing_and_counts_load_history_once_and_recheck_changed_files(project, monkeypatch):
     store, pid, session = project
     node, first = text_material(project)
     assert send(store, pid, 'asset.writeText', session=session, versions=versions(store.snapshot(pid)),
@@ -568,7 +612,22 @@ class Images(Provider):
 
 
 @pytest.mark.anyio
-async def test_full_hidden_reference_version_history_timeline_and_restart_loop(project):
+async def test_full_hidden_reference_version_history_timeline_and_restart_loop(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_full_hidden_reference_version_history_timeline_and_restart_loop(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_never_shown_spec_executes_and_replay_does_not_create_a_display_owner(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_unknown_submission_is_never_automatically_repeated_on_recovery_or_restart(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_cancel_intent_is_durable_and_command_replay_cannot_restart_generation(project)
+
+
+async def check_full_hidden_reference_version_history_timeline_and_restart_loop(project):
     store, pid, session = project
     configs = ModelConfigs(store.local.repository)
     config = configs.save('image', 'http://127.0.0.1:12345/v1', 'test-image', '',
@@ -659,7 +718,17 @@ async def test_full_hidden_reference_version_history_timeline_and_restart_loop(p
 
 
 @pytest.mark.anyio
-async def test_result_registration_rechecks_concurrent_edit_without_resubmitting_provider(project, monkeypatch):
+async def test_result_registration_rechecks_concurrent_edit_without_resubmitting_provider(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_result_registration_rechecks_concurrent_edit_without_resubmitting_provider(project, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_complete_bytes_recover_locally_after_registration_failure_without_provider_resubmit(project)
+
+
+async def check_result_registration_rechecks_concurrent_edit_without_resubmitting_provider(project, monkeypatch):
     store, pid, session = project
     provider = Provider(); provider.finish.set()
     runner, config = runtime(project, provider)
@@ -688,8 +757,7 @@ async def test_result_registration_rechecks_concurrent_edit_without_resubmitting
     await runner.close()
 
 
-@pytest.mark.anyio
-async def test_never_shown_spec_executes_and_replay_does_not_create_a_display_owner(project):
+async def check_never_shown_spec_executes_and_replay_does_not_create_a_display_owner(project):
     store, pid, session = project
     provider = Provider(); provider.finish.set()
     runner, config = runtime(project, provider)
@@ -711,8 +779,7 @@ async def test_never_shown_spec_executes_and_replay_does_not_create_a_display_ow
     await runner.close()
 
 
-@pytest.mark.anyio
-async def test_unknown_submission_is_never_automatically_repeated_on_recovery_or_restart(project):
+async def check_unknown_submission_is_never_automatically_repeated_on_recovery_or_restart(project):
     class Unknown(Provider):
         async def generate(self, config, task, submitted):
             self.calls.append(task)
@@ -735,8 +802,7 @@ async def test_unknown_submission_is_never_automatically_repeated_on_recovery_or
     await second.close()
 
 
-@pytest.mark.anyio
-async def test_cancel_intent_is_durable_and_command_replay_cannot_restart_generation(project):
+async def check_cancel_intent_is_durable_and_command_replay_cannot_restart_generation(project):
     store, pid, session = project
     provider = Provider()
     runner, config = runtime(project, provider)
@@ -757,8 +823,7 @@ async def test_cancel_intent_is_durable_and_command_replay_cannot_restart_genera
     await runner.close()
 
 
-@pytest.mark.anyio
-async def test_complete_bytes_recover_locally_after_registration_failure_without_provider_resubmit(project):
+async def check_complete_bytes_recover_locally_after_registration_failure_without_provider_resubmit(project):
     store, pid, session = project
     provider = Provider(); provider.finish.set()
     runner, config = runtime(project, provider)
@@ -829,7 +894,16 @@ async def test_interrupted_remote_video_resumes_original_external_id_after_resta
 
 
 @pytest.mark.anyio
-async def test_real_agent_adapter_uses_frozen_reference_names_and_ignores_presentation_only_changes(project):
+async def test_real_agent_adapter_uses_frozen_reference_names_and_ignores_presentation_only_changes(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_real_agent_adapter_uses_frozen_reference_names_and_ignores_presentation_only_changes(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_text_agent_preserves_manual_versions_and_new_handwriting_requires_explicit_result_selection(project)
+
+
+async def check_real_agent_adapter_uses_frozen_reference_names_and_ignores_presentation_only_changes(project):
     import json
 
     import httpx
@@ -890,8 +964,7 @@ async def test_two_runtime_owners_cannot_submit_the_same_durable_job_twice(proje
     await first.close(); await second.close()
 
 
-@pytest.mark.anyio
-async def test_text_agent_preserves_manual_versions_and_new_handwriting_requires_explicit_result_selection(project):
+async def check_text_agent_preserves_manual_versions_and_new_handwriting_requires_explicit_result_selection(project):
     from opendirector.application.creation.creation_canvas import current_asset
     store, pid, session = project
     provider = Provider()
@@ -931,8 +1004,14 @@ async def test_text_agent_preserves_manual_versions_and_new_handwriting_requires
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('hide_origin', [False, True])
-async def test_batch_results_are_presented_without_execution_nodes_and_hidden_batches_do_not_pop_up(project, hide_origin):
+async def test_batch_results_are_presented_without_execution_nodes_and_hidden_batches_do_not_pop_up(tmp_path_factory):
+    for hide_origin in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_batch_results_are_presented_without_execution_nodes_and_hidden_batches_do_not_pop_up(project, hide_origin)
+
+
+async def check_batch_results_are_presented_without_execution_nodes_and_hidden_batches_do_not_pop_up(project, hide_origin):
     class HeldImages(Images):
         async def generate(self, config, task, submitted):
             self.started.set()

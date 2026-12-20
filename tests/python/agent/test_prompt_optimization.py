@@ -19,8 +19,14 @@ from opendirector.agent import prompt_rewrite
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('runtime', ['codex', 'claude'])
-async def test_harness_mounts_the_original_clip_with_a_local_file_reference(runtime, monkeypatch, tmp_path):
+async def test_harness_mounts_the_original_clip_with_a_local_file_reference(tmp_path_factory):
+    for runtime in ['codex', 'claude']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            await check_harness_mounts_the_original_clip_with_a_local_file_reference(runtime, monkeypatch, tmp_path)
+
+
+async def check_harness_mounts_the_original_clip_with_a_local_file_reference(runtime, monkeypatch, tmp_path):
     clip_bytes = b'fixture bytes handed to the video reader'
     monkeypatch.setenv('OPENDIRECTOR_TEMP_DIR', str(tmp_path))
     monkeypatch.setattr(prompt_rewrite, 'cli_args', lambda _: ['fixture-cli'])
@@ -68,11 +74,15 @@ from opendirector_api.main import create_app
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('events,expected', [
-    ([{'type': 'thinking'}, {'type': 'delta', 'text': 'Hello'}], 'Hello'),
-    ([{'type': 'delta', 'text': 'Hello'}, {'type': 'thinking'}], 'Hello'),
-])
-async def test_configured_reply_ignores_non_delta_stream_events(events, expected):
+async def test_configured_reply_ignores_non_delta_stream_events():
+    for events, expected in [
+        ([{'type': 'thinking'}, {'type': 'delta', 'text': 'Hello'}], 'Hello'),
+        ([{'type': 'delta', 'text': 'Hello'}, {'type': 'thinking'}], 'Hello'),
+    ]:
+        await check_configured_reply_ignores_non_delta_stream_events(events, expected)
+
+
+async def check_configured_reply_ignores_non_delta_stream_events(events, expected):
     from opendirector.application.prompt_optimization import PromptOptimization
 
     class Chat:
@@ -85,8 +95,13 @@ async def test_configured_reply_ignores_non_delta_stream_events(events, expected
         {'url': 'http://127.0.0.1:12345/v1', 'modelId': 'fixture'}, [], 'auto') == expected
 
 
-@pytest.mark.parametrize(('duration', 'expected_frames'), [(15, 3), (60, 6), (7200, 12)])
-def test_video_frame_sampling_adapts_to_duration_with_a_ceiling(duration, expected_frames, monkeypatch):
+def test_video_frame_sampling_adapts_to_duration_with_a_ceiling():
+    for duration, expected_frames in [(15, 3), (60, 6), (7200, 12)]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_video_frame_sampling_adapts_to_duration_with_a_ceiling(duration, expected_frames, monkeypatch)
+
+
+def check_video_frame_sampling_adapts_to_duration_with_a_ceiling(duration, expected_frames, monkeypatch):
     from opendirector.application import prompt_optimization
 
     image = BytesIO()

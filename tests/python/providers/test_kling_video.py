@@ -58,8 +58,7 @@ def task(**changes):
                    videoMode='first_frame', parameters={}), **changes}
 
 
-@pytest.fixture
-def images(tmp_path):
+def make_images_case(tmp_path):
     project = new_project(tmp_path)
     projects, pid, session = project
     assets = CreationToolAssets(projects)
@@ -72,13 +71,25 @@ def images(tmp_path):
     return project, facade, references
 
 
+@pytest.fixture
+def images(tmp_path):
+    return make_images_case(tmp_path)
+
+
 def request_task(images, mode, roles):
     project, store, assets = images
     return task(projectId=str(project[1]), videoMode=mode, referenceIds=[assets[index]['id'] for index in range(len(roles))],
                 referenceRoles=[dict(assetId=assets[index]['id'], role=role, referenceId=f'ref-{index}') for index, role in enumerate(roles)])
 
 
-def test_optional_configuration_persists_native_capabilities_without_reordering_defaults(tmp_path):
+def test_optional_configuration_persists_native_capabilities_without_reordering_defaults(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_optional_configuration_persists_native_capabilities_without_reordering_defaults(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_flash_native_capabilities_and_saved_limits(tmp_path)
+
+
+def check_optional_configuration_persists_native_capabilities_without_reordering_defaults(tmp_path):
     configs = ModelConfigs(tmp_path)
     previous = configs.save('video', 'http://localhost:1234/v1', 'MiniMax-H3', '', connection_type='self_hosted', protocol='vllm_omni', auth_mode='none')
     saved = configs.save('video', config()['url'], 'kling-4.0', config()['apiKey'], protocol='kling_video')
@@ -107,7 +118,7 @@ async def test_catalog_is_a_supported_model_list_not_an_authentication_probe():
     assert [item['id'] for item in models] == ['kling-4.0', 'kling-4.0-flash', 'kling-4.5-preview']
 
 
-def test_flash_native_capabilities_and_saved_limits(tmp_path):
+def check_flash_native_capabilities_and_saved_limits(tmp_path):
     configs = ModelConfigs(tmp_path)
     saved = configs.save('video', config()['url'], 'kling-4.0-flash', config()['apiKey'], protocol='kling_video')
     rules = saved['inputRules']
@@ -124,21 +135,23 @@ def test_flash_native_capabilities_and_saved_limits(tmp_path):
     assert len(configs.list()) == 1
 
 
-@pytest.mark.parametrize(('mode', 'roles', 'route'), [
-    ('first_frame', [], 'text-to-video'), ('first_frame', ['first_frame'], 'image-to-video'),
-    ('reference', ['reference', 'reference'], 'omni-video'),
-])
-def test_flash_routes_use_model_specific_endpoint_and_output(images, mode, roles, route):
-    _, store, _ = images
-    adapter = KlingVideoGeneration(store)
-    value = request_task(images, mode, roles)
-    selected = config('kling-4.0-flash')
-    prepared = adapter.prepare_inputs(value['projectId'], value, selected)
-    path, payload = adapter.payload(selected, value, prepared)
-    assert path == f'/{route}/kling-4.0-flash'
-    assert payload['settings']['resolution'] == '720p'
-    assert payload['settings']['duration'] == 5
-    assert ('aspect_ratio' in payload['settings']) == (route != 'image-to-video')
+def test_flash_routes_use_model_specific_endpoint_and_output(tmp_path_factory):
+    for mode, roles, route in [
+        ('first_frame', [], 'text-to-video'), ('first_frame', ['first_frame'], 'image-to-video'),
+        ('reference', ['reference', 'reference'], 'omni-video'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        images = make_images_case(tmp_path)
+        _, store, _ = images
+        adapter = KlingVideoGeneration(store)
+        value = request_task(images, mode, roles)
+        selected = config('kling-4.0-flash')
+        prepared = adapter.prepare_inputs(value['projectId'], value, selected)
+        path, payload = adapter.payload(selected, value, prepared)
+        assert path == f'/{route}/kling-4.0-flash'
+        assert payload['settings']['resolution'] == '720p'
+        assert payload['settings']['duration'] == 5
+        assert ('aspect_ratio' in payload['settings']) == (route != 'image-to-video')
 
 
 def test_flash_rejects_last_frame_and_unsupported_output_before_job(images):
@@ -168,29 +181,31 @@ def test_narrowed_auto_output_selects_a_real_supported_bucket():
         validate_kling_prompt('a' * 13000 + '中' * 5501)
 
 
-@pytest.mark.parametrize(('mode', 'roles', 'route', 'types'), [
-    ('first_frame', [], 'text-to-video', []),
-    ('first_frame', ['first_frame'], 'image-to-video', ['first_frame']),
-    ('first_frame', ['first_frame', 'last_frame'], 'image-to-video', ['first_frame', 'last_frame']),
-    ('reference', ['reference', 'reference'], 'omni-video', ['refer_image', 'refer_image']),
-])
-def test_all_routes_preserve_actual_png_jpeg_bytes_and_reference_roles(images, mode, roles, route, types):
-    _, store, assets = images
-    adapter = KlingVideoGeneration(store)
-    value = request_task(images, mode, roles)
-    prepared = adapter.prepare_inputs(value['projectId'], value, config())
-    path, payload = adapter.payload(config(), value, prepared)
-    assert path == f'/{route}/kling-4.0'
-    assert payload['settings']['duration'] == 5
-    assert payload['settings']['resolution'] == '1080p'
-    assert payload['options']['external_task_id'] == value['id']
-    assert ('aspect_ratio' in payload['settings']) == (route != 'image-to-video')
-    if route == 'text-to-video':
-        assert payload['prompt'] == value['prompt'] and 'contents' not in payload
-    else:
-        assert [item['type'] for item in payload['contents'][1:]] == types
-        for index, item in enumerate(payload['contents'][1:]):
-            assert base64.b64decode(item['url'], validate=True) == store.asset(value['projectId'], assets[index]['id'])[0]
+def test_all_routes_preserve_actual_png_jpeg_bytes_and_reference_roles(tmp_path_factory):
+    for mode, roles, route, types in [
+        ('first_frame', [], 'text-to-video', []),
+        ('first_frame', ['first_frame'], 'image-to-video', ['first_frame']),
+        ('first_frame', ['first_frame', 'last_frame'], 'image-to-video', ['first_frame', 'last_frame']),
+        ('reference', ['reference', 'reference'], 'omni-video', ['refer_image', 'refer_image']),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        images = make_images_case(tmp_path)
+        _, store, assets = images
+        adapter = KlingVideoGeneration(store)
+        value = request_task(images, mode, roles)
+        prepared = adapter.prepare_inputs(value['projectId'], value, config())
+        path, payload = adapter.payload(config(), value, prepared)
+        assert path == f'/{route}/kling-4.0'
+        assert payload['settings']['duration'] == 5
+        assert payload['settings']['resolution'] == '1080p'
+        assert payload['options']['external_task_id'] == value['id']
+        assert ('aspect_ratio' in payload['settings']) == (route != 'image-to-video')
+        if route == 'text-to-video':
+            assert payload['prompt'] == value['prompt'] and 'contents' not in payload
+        else:
+            assert [item['type'] for item in payload['contents'][1:]] == types
+            for index, item in enumerate(payload['contents'][1:]):
+                assert base64.b64decode(item['url'], validate=True) == store.asset(value['projectId'], assets[index]['id'])[0]
 
 
 def test_inline_reference_identity_is_not_the_asset_identity(images):
@@ -203,35 +218,39 @@ def test_inline_reference_identity_is_not_the_asset_identity(images):
     assert [item['id'] for item in prepared['contents'][1:]] == ['image_1', 'image_2']
 
 
-@pytest.mark.parametrize(('format', 'dimensions'), [('PNG', (100, 100)), ('WEBP', (640, 640))])
-def test_invalid_real_image_is_rejected_before_any_job_is_created(images, format, dimensions):
-    project, _, _ = images
-    projects, pid, session = project
-    output = BytesIO()
-    Image.new('RGB', dimensions, 'blue').save(output, format)
-    asset = CreationToolAssets(projects).import_file(str(pid), str(uuid4()), f'invalid.{format.lower()}', output.getvalue(), session)
-    configs = ModelConfigs(projects.local.repository)
-    model = configs.save('video', config()['url'], 'kling-4.0', config()['apiKey'], protocol='kling_video')
-    runner = CreationGeneration(projects, configs)
-    command = generation_command(project, model, parameters={'videoMode': 'reference'}, references=[asset['id']])
-    receipt = runner.prepare(command, session=session)
-    assert receipt.status == 'rejected' and receipt.issues[0].code == 'kling_image'
-    assert not projects.snapshot(pid).jobs
+def test_invalid_real_image_is_rejected_before_any_job_is_created(tmp_path_factory):
+    for format, dimensions in [('PNG', (100, 100)), ('WEBP', (640, 640))]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        images = make_images_case(tmp_path)
+        project, _, _ = images
+        projects, pid, session = project
+        output = BytesIO()
+        Image.new('RGB', dimensions, 'blue').save(output, format)
+        asset = CreationToolAssets(projects).import_file(str(pid), str(uuid4()), f'invalid.{format.lower()}', output.getvalue(), session)
+        configs = ModelConfigs(projects.local.repository)
+        model = configs.save('video', config()['url'], 'kling-4.0', config()['apiKey'], protocol='kling_video')
+        runner = CreationGeneration(projects, configs)
+        command = generation_command(project, model, parameters={'videoMode': 'reference'}, references=[asset['id']])
+        receipt = runner.prepare(command, session=session)
+        assert receipt.status == 'rejected' and receipt.issues[0].code == 'kling_image'
+        assert not projects.snapshot(pid).jobs
 
 
-@pytest.mark.parametrize(('mode', 'roles', 'code'), [
-    ('first_frame', ['last_frame'], 'kling_frames'),
-    ('first_frame', ['first_frame', 'first_frame'], 'kling_frames'),
-    ('first_frame', ['reference', 'reference'], 'kling_frames'),
-    ('reference', ['first_frame'], 'kling_mode'),
-    ('continuation', [], 'kling_mode'),
-])
-def test_invalid_input_roles_never_reach_submission(images, mode, roles, code):
-    _, store, _ = images
-    value = request_task(images, mode, roles)
-    with pytest.raises(ProjectError) as failure:
-        KlingVideoGeneration(store).prepare_inputs(value['projectId'], value, config())
-    assert failure.value.code == code
+def test_invalid_input_roles_never_reach_submission(tmp_path_factory):
+    for mode, roles, code in [
+        ('first_frame', ['last_frame'], 'kling_frames'),
+        ('first_frame', ['first_frame', 'first_frame'], 'kling_frames'),
+        ('first_frame', ['reference', 'reference'], 'kling_frames'),
+        ('reference', ['first_frame'], 'kling_mode'),
+        ('continuation', [], 'kling_mode'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        images = make_images_case(tmp_path)
+        _, store, _ = images
+        value = request_task(images, mode, roles)
+        with pytest.raises(ProjectError) as failure:
+            KlingVideoGeneration(store).prepare_inputs(value['projectId'], value, config())
+        assert failure.value.code == code
 
 
 @pytest.mark.anyio
@@ -289,8 +308,12 @@ async def test_failed_task_preserves_safe_query_request_id(header_id, body_id, e
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('resume', [False, True])
-async def test_remote_identity_poll_retry_and_download_never_repeat_submission(resume):
+async def test_remote_identity_poll_retry_and_download_never_repeat_submission():
+    for resume in [False, True]:
+        await check_remote_identity_poll_retry_and_download_never_repeat_submission(resume)
+
+
+async def check_remote_identity_poll_retry_and_download_never_repeat_submission(resume):
     requests, accepted, ready = [], [], []
     queries = 0
     def handle(request):
@@ -331,12 +354,16 @@ async def test_unknown_submission_is_not_retried_or_routed_elsewhere():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('remote', [
-    {'id': 'wrong', 'status': 'processing'}, {'id': 'remote-1', 'status': 'mystery'},
-    {'id': 'remote-1', 'status': 'succeeded', 'outputs': []},
-    {'id': 'remote-1', 'status': 'succeeded', 'outputs': [{'type': 'video', 'url': 'http://unsafe.test/video'}]},
-])
-async def test_malformed_task_or_result_never_reports_success(remote):
+async def test_malformed_task_or_result_never_reports_success():
+    for remote in [
+        {'id': 'wrong', 'status': 'processing'}, {'id': 'remote-1', 'status': 'mystery'},
+        {'id': 'remote-1', 'status': 'succeeded', 'outputs': []},
+        {'id': 'remote-1', 'status': 'succeeded', 'outputs': [{'type': 'video', 'url': 'http://unsafe.test/video'}]},
+    ]:
+        await check_malformed_task_or_result_never_reports_success(remote)
+
+
+async def check_malformed_task_or_result_never_reports_success(remote):
     adapter = KlingVideoGeneration(None, httpx.MockTransport(lambda request: httpx.Response(200, json={'code': 0, 'data': [remote]})), retry_delays=())
     async def submitted(identity): pytest.fail('resume must not submit')
     with pytest.raises(GenerationError):
@@ -352,14 +379,20 @@ def video_bytes(tmp_path_factory):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('changed_intent', [False, True])
-@pytest.mark.parametrize('model_id', ['kling-4.0', 'kling-4.0-flash'])
-@pytest.mark.parametrize(('mode', 'roles', 'route'), [
-    ('first_frame', [], 'text-to-video'), ('first_frame', ['first_frame'], 'image-to-video'),
-    ('first_frame', ['first_frame', 'last_frame'], 'image-to-video'),
-    ('reference', ['reference', 'reference'], 'omni-video'),
-])
-async def test_shared_job_acceptance_snapshots_all_modes_and_adopts_real_media(images, video_bytes, mode, roles, route, changed_intent, model_id):
+async def test_shared_job_acceptance_snapshots_all_modes_and_adopts_real_media(tmp_path_factory, video_bytes):
+    for mode, roles, route in [
+        ('first_frame', [], 'text-to-video'), ('first_frame', ['first_frame'], 'image-to-video'),
+        ('first_frame', ['first_frame', 'last_frame'], 'image-to-video'),
+        ('reference', ['reference', 'reference'], 'omni-video'),
+    ]:
+        for model_id in ['kling-4.0', 'kling-4.0-flash']:
+            for changed_intent in [False, True]:
+                tmp_path = tmp_path_factory.mktemp('case')
+                images = make_images_case(tmp_path)
+                await check_shared_job_acceptance_snapshots_all_modes_and_adopts_real_media(images, video_bytes, mode, roles, route, changed_intent, model_id)
+
+
+async def check_shared_job_acceptance_snapshots_all_modes_and_adopts_real_media(images, video_bytes, mode, roles, route, changed_intent, model_id):
     project, _, assets = images
     projects, pid, session = project
     configs = ModelConfigs(projects.local.repository)
@@ -424,8 +457,13 @@ async def test_shared_job_acceptance_snapshots_all_modes_and_adopts_real_media(i
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('failure_stage', ['submit', 'poll', 'download', 'draft_download'])
-async def test_restart_recovers_original_task_or_requires_review_without_reposting(tmp_path, video_bytes, failure_stage):
+async def test_restart_recovers_original_task_or_requires_review_without_reposting(tmp_path_factory, video_bytes):
+    for failure_stage in ['submit', 'poll', 'download', 'draft_download']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_restart_recovers_original_task_or_requires_review_without_reposting(tmp_path, video_bytes, failure_stage)
+
+
+async def check_restart_recovers_original_task_or_requires_review_without_reposting(tmp_path, video_bytes, failure_stage):
     project = new_project(tmp_path)
     projects, pid, session = project
     configs = ModelConfigs(tmp_path)
@@ -557,8 +595,13 @@ def test_preview_text_and_frame_requests(images):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('expired', [True, False])
-async def test_official_preview_finalize_from_persisted_output(tmp_path, video_bytes, expired):
+async def test_official_preview_finalize_from_persisted_output(tmp_path_factory, video_bytes):
+    for expired in [True, False]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_official_preview_finalize_from_persisted_output(tmp_path, video_bytes, expired)
+
+
+async def check_official_preview_finalize_from_persisted_output(tmp_path, video_bytes, expired):
     project = new_project(tmp_path)
     projects, pid, session = project
     configs = ModelConfigs(tmp_path)

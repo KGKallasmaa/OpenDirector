@@ -225,226 +225,232 @@ import projectFixture from "../../fixtures/creation-project.json" with { type: "
       assert.equal(update.payload.spec.modelConfigId, spec.modelConfigId);
     });
 
-  test("image controls and validation derive from declared protocol output choices", () => {
-    const config: ModelConfig = {
-      id: crypto.randomUUID(),
-      kind: "image",
-      url: "http://fixture.invalid/v1",
-      modelId: "fixture",
-      protocol: "openai",
-      connectionType: "self_hosted",
-      authMode: "none",
-      inputRules: {
-        profile: "compatible",
-        allowedKinds: ["text", "image"],
-        maxImages: 8,
-        maxVideos: 0,
-        maxAudios: 0,
-        videoModes: [],
-        imageOutputs: [
-          { aspectRatio: "1:1", size: "1024x1024" },
-          { aspectRatio: "3:2", size: "1536x1024" },
-        ],
-      },
-    };
-    const settings = serviceGenerationSettings(
-      {
-        ...generationDefaults("image"),
-        prompt: "test",
-        modelConfigId: config.id,
-        aspectRatio: "16:9",
-      },
-      config,
-      [],
-      true,
-    );
-    assert.equal(settings.aspectRatio, "auto");
-    assert.equal(settings.resolution, "auto");
-    assert.equal(backendBlocker(settings, [], [config]), null);
-    assert.deepEqual(backendAspectRatios(settings, config), [
-      "auto",
-      "1:1",
-      "3:2",
-    ]);
-    assert.deepEqual(
-      backendResolutions({ ...settings, aspectRatio: "3:2" }, config),
-      ["auto", "1536x1024"],
-    );
-    assert.match(
-      backendBlocker({ ...settings, aspectRatio: "16:9" }, [], [config])!,
-      /不支持/,
-    );
-    const changed = serviceGenerationSettings(
-      { ...settings, aspectRatio: "1:1", resolution: "1536x1024" },
-      config,
-    );
-    assert.equal(changed.resolution, "auto");
-  });
-
-  test("an audio node composes with a music model and reads aloud with a speech model", () => {
-    const audioConfig = (protocol: ModelConfig["protocol"]): ModelConfig => ({
-      id: crypto.randomUUID(),
-      kind: "audio",
-      url: "http://127.0.0.1:8240/v1",
-      modelId: protocol === "vllm_omni_music" ? "m-a-p/YuE2-3B" : "tts",
-      connectionType: "self_hosted",
-      protocol,
-      authMode: "none",
-      inputRules: {
-        profile: protocol === "vllm_omni_music" ? "vllm-omni-music" : "tts",
-        allowedKinds: [],
-        maxImages: 0,
-        maxVideos: 0,
-        maxAudios: 0,
-        videoModes: [],
-      } as unknown as ModelConfig["inputRules"],
-    });
-    const music = audioConfig("vllm_omni_music");
-    const speech = audioConfig("openai");
-    const reading = {
-      ...generationDefaults("audio"),
-      modelConfigId: speech.id,
-      audioMode: "tts" as const,
-      prompt: "温暖的钢琴与弦乐",
-    };
-    const composing = serviceGenerationSettings(
-      { ...reading, modelConfigId: music.id },
-      music,
-      [],
-      true,
-    );
-    // Speech nodes keep their 5 s default, which is no valid music length.
-    assert.equal(composing.audioCreationType, "music");
-    assert.equal(composing.durationSeconds, 30);
-    assert.equal(backendBlocker(composing, [], [music, speech]), null);
-    assert.match(
-      backendBlocker({ ...composing, prompt: " " }, [], [music])!,
-      /音乐风格/,
-    );
-    assert.match(
-      backendBlocker({ ...composing, durationSeconds: 400 }, [], [music])!,
-      /8–360/,
-    );
-    assert.match(
-      backendBlocker({ ...composing, audioCreationType: "audio" }, [], [music])!,
-      /音乐生成/,
-    );
-    const back = serviceGenerationSettings(
-      { ...composing, modelConfigId: speech.id },
-      speech,
-      [],
-      true,
-    );
-    assert.equal(back.audioCreationType, "audio");
-    assert.equal(backendBlocker(back, [], [speech]), null);
-  });
-
-  test("a music node follows a connected recording only through YuE2 and a transcription model", () => {
-    const audioConfig = (
-      protocol: ModelConfig["protocol"],
-      modelId: string,
-      allowedKinds: string[],
-    ): ModelConfig => ({
-      id: crypto.randomUUID(),
-      kind: "audio",
-      url: "http://127.0.0.1:8240/v1",
-      modelId,
-      connectionType: "self_hosted",
-      protocol,
-      authMode: "none",
-      inputRules: {
-        profile:
-          protocol === "vllm_omni_music" ? "vllm-omni-music" : "vllm-omni-score",
-        allowedKinds,
-        maxImages: 0,
-        maxVideos: 0,
-        maxAudios: allowedKinds.length,
-        videoModes: [],
-      } as unknown as ModelConfig["inputRules"],
-    });
-    const yue2 = audioConfig("vllm_omni_music", "m-a-p/YuE2-3B", ["audio"]);
-    const minimax = audioConfig("vllm_omni_music", "MiniMax-Music3", []);
-    const score = audioConfig("vllm_omni_score", "m-a-p/SheetSage2", []);
-    const recording = createNode(
-      "audio",
-      { x: 0, y: 0 },
-      { src: "data:audio/mpeg;base64,AA==", assetState: "ready" },
-    );
-    const settings = serviceGenerationSettings(
-      {
+  test("Creation Parameters — serviceGenerationSettings / generationDefaults", () => {
+    // image controls and validation derive from declared protocol output choices
+    {
+      const config: ModelConfig = {
+        id: crypto.randomUUID(),
+        kind: "image",
+        url: "http://fixture.invalid/v1",
+        modelId: "fixture",
+        protocol: "openai",
+        connectionType: "self_hosted",
+        authMode: "none",
+        inputRules: {
+          profile: "compatible",
+          allowedKinds: ["text", "image"],
+          maxImages: 8,
+          maxVideos: 0,
+          maxAudios: 0,
+          videoModes: [],
+          imageOutputs: [
+            { aspectRatio: "1:1", size: "1024x1024" },
+            { aspectRatio: "3:2", size: "1536x1024" },
+          ],
+        },
+      };
+      const settings = serviceGenerationSettings(
+        {
+          ...generationDefaults("image"),
+          prompt: "test",
+          modelConfigId: config.id,
+          aspectRatio: "16:9",
+        },
+        config,
+        [],
+        true,
+      );
+      assert.equal(settings.aspectRatio, "auto");
+      assert.equal(settings.resolution, "auto");
+      assert.equal(backendBlocker(settings, [], [config]), null);
+      assert.deepEqual(backendAspectRatios(settings, config), [
+        "auto",
+        "1:1",
+        "3:2",
+      ]);
+      assert.deepEqual(
+        backendResolutions({ ...settings, aspectRatio: "3:2" }, config),
+        ["auto", "1536x1024"],
+      );
+      assert.match(
+        backendBlocker({ ...settings, aspectRatio: "16:9" }, [], [config])!,
+        /不支持/,
+      );
+      const changed = serviceGenerationSettings(
+        { ...settings, aspectRatio: "1:1", resolution: "1536x1024" },
+        config,
+      );
+      assert.equal(changed.resolution, "auto");
+    }
+    // an audio node composes with a music model and reads aloud with a speech model
+    {
+      const audioConfig = (protocol: ModelConfig["protocol"]): ModelConfig => ({
+        id: crypto.randomUUID(),
+        kind: "audio",
+        url: "http://127.0.0.1:8240/v1",
+        modelId: protocol === "vllm_omni_music" ? "m-a-p/YuE2-3B" : "tts",
+        connectionType: "self_hosted",
+        protocol,
+        authMode: "none",
+        inputRules: {
+          profile: protocol === "vllm_omni_music" ? "vllm-omni-music" : "tts",
+          allowedKinds: [],
+          maxImages: 0,
+          maxVideos: 0,
+          maxAudios: 0,
+          videoModes: [],
+        } as unknown as ModelConfig["inputRules"],
+      });
+      const music = audioConfig("vllm_omni_music");
+      const speech = audioConfig("openai");
+      const reading = {
         ...generationDefaults("audio"),
-        modelConfigId: yue2.id,
-        prompt: "爵士翻唱",
-      },
-      yue2,
-      [],
-      true,
-    );
-    assert.equal(isGenerationModel(score), false);
-    assert.equal(hasMusicReference(settings, [], yue2), false);
-    assert.equal(hasMusicReference(settings, [recording], yue2), true);
-    // Without a reference the node composes from text alone, as before.
-    assert.equal(backendBlocker(settings, [], [yue2]), null);
-    assert.match(backendBlocker(settings, [recording], [yue2])!, /扒谱模型/);
-    assert.equal(backendBlocker(settings, [recording], [yue2, score]), null);
-    assert.equal(
-      backendBlocker(
-        { ...settings, scoreMode: "full" },
-        [recording],
-        [yue2, score],
-      ),
-      null,
-    );
-    assert.match(
-      backendBlocker(
-        { ...settings, modelConfigId: minimax.id },
-        [recording],
-        [minimax, score],
-      )!,
-      /不支持参照音乐/,
-    );
-    assert.match(
-      backendBlocker({ ...settings, modelConfigId: score.id }, [], [score])!,
-      /扒谱模型仅用于/,
-    );
+        modelConfigId: speech.id,
+        audioMode: "tts" as const,
+        prompt: "温暖的钢琴与弦乐",
+      };
+      const composing = serviceGenerationSettings(
+        { ...reading, modelConfigId: music.id },
+        music,
+        [],
+        true,
+      );
+      // Speech nodes keep their 5 s default, which is no valid music length.
+      assert.equal(composing.audioCreationType, "music");
+      assert.equal(composing.durationSeconds, 30);
+      assert.equal(backendBlocker(composing, [], [music, speech]), null);
+      assert.match(
+        backendBlocker({ ...composing, prompt: " " }, [], [music])!,
+        /音乐风格/,
+      );
+      assert.match(
+        backendBlocker({ ...composing, durationSeconds: 400 }, [], [music])!,
+        /8–360/,
+      );
+      assert.match(
+        backendBlocker({ ...composing, audioCreationType: "audio" }, [], [music])!,
+        /音乐生成/,
+      );
+      const back = serviceGenerationSettings(
+        { ...composing, modelConfigId: speech.id },
+        speech,
+        [],
+        true,
+      );
+      assert.equal(back.audioCreationType, "audio");
+      assert.equal(backendBlocker(back, [], [speech]), null);
+    }
   });
 
-  test("video audio controls and validation consume declared audio choices", () => {
-    const config: ModelConfig = {
-      id: crypto.randomUUID(), kind: "video", url: "https://fixture.invalid/v1",
-      modelId: "fixture", protocol: "volcengine", connectionType: "api", authMode: "none",
-      inputRules: { profile: "compatible", allowedKinds: ["text", "image"],
-        maxImages: 8, maxVideos: 0, maxAudios: 0, videoModes: ["reference"], generateAudioOptions: [true] },
-    };
-    const settings = { ...generationDefaults("video"), modelConfigId: config.id,
-      videoMode: "reference" as const, prompt: "test", audioEnabled: false };
-    assert.equal(backendBlocker(settings, [], [config]), "当前视频适配器不支持关闭生成音频。");
-    assert.equal(serviceGenerationSettings(settings, config, [], true).audioEnabled, true);
-    const optional: ModelConfig = { ...config, inputRules: { ...config.inputRules, generateAudioOptions: [true, false] } };
-    assert.equal(serviceGenerationSettings(settings, optional, [], true).audioEnabled, false);
-    assert.notEqual(backendBlocker(settings, [], [optional]), "当前视频适配器不支持关闭生成音频。");
-  });
-
-  test("official H3 derives frame slots and output ratios from model capabilities", () => {
-    const config: ModelConfig = {
-      id: crypto.randomUUID(), kind: "video", url: "https://api.minimax.cn/v2", modelId: "MiniMax-H3",
-      protocol: "minimax_video_v2", connectionType: "api", authMode: "bearer",
-      inputRules: { profile: "minimax-h3-official", allowedKinds: ["text", "image", "video", "audio"],
-        maxImages: 9, maxVideos: 3, maxAudios: 3, videoModes: ["first_frame", "reference"],
-        frameRoles: ["first_frame", "last_frame"], aspectRatios: ["16:9", "9:16"],
-        generateAudioOptions: [true], outputResolutions: ["768P", "2K"] },
-    };
-    const first = createNode("image", { x: 0, y: 0 });
-    const last = createNode("image", { x: 500, y: 0 });
-    for (const node of [first, last]) node.data.src = "data:image/png;base64,AA==";
-    const settings = { ...generationDefaults("video"), modelConfigId: config.id, videoMode: "first-last" as const,
-      firstFrameNodeId: first.id, lastFrameNodeId: last.id, resolution: "768P", durationSeconds: 5, prompt: "Animate" };
-    assert.equal(backendBlocker(settings, [first, last], [config]), null);
-    assert.deepEqual(backendAspectRatios({ ...settings, videoMode: "reference" }, config), ["auto", "16:9", "9:16"]);
-    assert.deepEqual(backendAspectRatios(settings, config), ["auto"]);
-    assert.match(backendBlocker(settings, [first], [config])!, /尾帧素材/);
-    const local = { ...config, inputRules: { ...config.inputRules, frameRoles: null } };
-    assert.match(backendBlocker(settings, [first, last], [local])!, /只支持首帧/);
+  test("Creation Parameters — generationDefaults / backendBlocker", () => {
+    // a music node follows a connected recording only through YuE2 and a transcription model
+    {
+      const audioConfig = (
+        protocol: ModelConfig["protocol"],
+        modelId: string,
+        allowedKinds: string[],
+      ): ModelConfig => ({
+        id: crypto.randomUUID(),
+        kind: "audio",
+        url: "http://127.0.0.1:8240/v1",
+        modelId,
+        connectionType: "self_hosted",
+        protocol,
+        authMode: "none",
+        inputRules: {
+          profile:
+            protocol === "vllm_omni_music" ? "vllm-omni-music" : "vllm-omni-score",
+          allowedKinds,
+          maxImages: 0,
+          maxVideos: 0,
+          maxAudios: allowedKinds.length,
+          videoModes: [],
+        } as unknown as ModelConfig["inputRules"],
+      });
+      const yue2 = audioConfig("vllm_omni_music", "m-a-p/YuE2-3B", ["audio"]);
+      const minimax = audioConfig("vllm_omni_music", "MiniMax-Music3", []);
+      const score = audioConfig("vllm_omni_score", "m-a-p/SheetSage2", []);
+      const recording = createNode(
+        "audio",
+        { x: 0, y: 0 },
+        { src: "data:audio/mpeg;base64,AA==", assetState: "ready" },
+      );
+      const settings = serviceGenerationSettings(
+        {
+          ...generationDefaults("audio"),
+          modelConfigId: yue2.id,
+          prompt: "爵士翻唱",
+        },
+        yue2,
+        [],
+        true,
+      );
+      assert.equal(isGenerationModel(score), false);
+      assert.equal(hasMusicReference(settings, [], yue2), false);
+      assert.equal(hasMusicReference(settings, [recording], yue2), true);
+      // Without a reference the node composes from text alone, as before.
+      assert.equal(backendBlocker(settings, [], [yue2]), null);
+      assert.match(backendBlocker(settings, [recording], [yue2])!, /扒谱模型/);
+      assert.equal(backendBlocker(settings, [recording], [yue2, score]), null);
+      assert.equal(
+        backendBlocker(
+          { ...settings, scoreMode: "full" },
+          [recording],
+          [yue2, score],
+        ),
+        null,
+      );
+      assert.match(
+        backendBlocker(
+          { ...settings, modelConfigId: minimax.id },
+          [recording],
+          [minimax, score],
+        )!,
+        /不支持参照音乐/,
+      );
+      assert.match(
+        backendBlocker({ ...settings, modelConfigId: score.id }, [], [score])!,
+        /扒谱模型仅用于/,
+      );
+    }
+    // video audio controls and validation consume declared audio choices
+    {
+      const config: ModelConfig = {
+        id: crypto.randomUUID(), kind: "video", url: "https://fixture.invalid/v1",
+        modelId: "fixture", protocol: "volcengine", connectionType: "api", authMode: "none",
+        inputRules: { profile: "compatible", allowedKinds: ["text", "image"],
+          maxImages: 8, maxVideos: 0, maxAudios: 0, videoModes: ["reference"], generateAudioOptions: [true] },
+      };
+      const settings = { ...generationDefaults("video"), modelConfigId: config.id,
+        videoMode: "reference" as const, prompt: "test", audioEnabled: false };
+      assert.equal(backendBlocker(settings, [], [config]), "当前视频适配器不支持关闭生成音频。");
+      assert.equal(serviceGenerationSettings(settings, config, [], true).audioEnabled, true);
+      const optional: ModelConfig = { ...config, inputRules: { ...config.inputRules, generateAudioOptions: [true, false] } };
+      assert.equal(serviceGenerationSettings(settings, optional, [], true).audioEnabled, false);
+      assert.notEqual(backendBlocker(settings, [], [optional]), "当前视频适配器不支持关闭生成音频。");
+    }
+    // official H3 derives frame slots and output ratios from model capabilities
+    {
+      const config: ModelConfig = {
+        id: crypto.randomUUID(), kind: "video", url: "https://api.minimax.cn/v2", modelId: "MiniMax-H3",
+        protocol: "minimax_video_v2", connectionType: "api", authMode: "bearer",
+        inputRules: { profile: "minimax-h3-official", allowedKinds: ["text", "image", "video", "audio"],
+          maxImages: 9, maxVideos: 3, maxAudios: 3, videoModes: ["first_frame", "reference"],
+          frameRoles: ["first_frame", "last_frame"], aspectRatios: ["16:9", "9:16"],
+          generateAudioOptions: [true], outputResolutions: ["768P", "2K"] },
+      };
+      const first = createNode("image", { x: 0, y: 0 });
+      const last = createNode("image", { x: 500, y: 0 });
+      for (const node of [first, last]) node.data.src = "data:image/png;base64,AA==";
+      const settings = { ...generationDefaults("video"), modelConfigId: config.id, videoMode: "first-last" as const,
+        firstFrameNodeId: first.id, lastFrameNodeId: last.id, resolution: "768P", durationSeconds: 5, prompt: "Animate" };
+      assert.equal(backendBlocker(settings, [first, last], [config]), null);
+      assert.deepEqual(backendAspectRatios({ ...settings, videoMode: "reference" }, config), ["auto", "16:9", "9:16"]);
+      assert.deepEqual(backendAspectRatios(settings, config), ["auto"]);
+      assert.match(backendBlocker(settings, [first], [config])!, /尾帧素材/);
+      const local = { ...config, inputRules: { ...config.inputRules, frameRoles: null } };
+      assert.match(backendBlocker(settings, [first, last], [local])!, /只支持首帧/);
+    }
   });
 }
 
@@ -482,104 +488,107 @@ import projectFixture from "../../fixtures/creation-project.json" with { type: "
     return { client, projection, document, item, snapshot };
   }
 
-  test("an open editor retains its version basis after another writer changes the document", async () => {
-    const { client, document, item, snapshot } = await fixture();
-    const session = new CreationEditorSession(client, document, item.id);
-    const timeline = structuredClone(
-      document.nodes.find((n) => n.id === item.id)!.data.timeline!,
-    );
-    timeline.fps = timeline.fps === 24 ? 30 : 24;
-    const editorId =
-      item.binding.role === "editor" ? item.binding.objectRef.id : "";
-    const original = snapshot.editorDocuments.find((d) => d.id === editorId)!;
-    client.install({
-      ...snapshot,
-      eventCursor: snapshot.eventCursor + 1,
-      editorDocuments: snapshot.editorDocuments.map((d) =>
-        d.id === editorId ? { ...d, revision: d.revision + 1 } : d,
-      ),
-    });
-    client.command = async (_type, _payload, versions) => {
-      assert.equal(versions?.some((v) => v.objectType === "canvas_item"), false);
+  test("Creation Editor Session — fixture", async () => {
+    // an open editor retains its version basis after another writer changes the document
+    {
+      const { client, document, item, snapshot } = await fixture();
+      const session = new CreationEditorSession(client, document, item.id);
+      const timeline = structuredClone(
+        document.nodes.find((n) => n.id === item.id)!.data.timeline!,
+      );
+      timeline.fps = timeline.fps === 24 ? 30 : 24;
+      const editorId =
+        item.binding.role === "editor" ? item.binding.objectRef.id : "";
+      const original = snapshot.editorDocuments.find((d) => d.id === editorId)!;
+      client.install({
+        ...snapshot,
+        eventCursor: snapshot.eventCursor + 1,
+        editorDocuments: snapshot.editorDocuments.map((d) =>
+          d.id === editorId ? { ...d, revision: d.revision + 1 } : d,
+        ),
+      });
+      client.command = async (_type, _payload, versions) => {
+        assert.equal(versions?.some((v) => v.objectType === "canvas_item"), false);
+        assert.equal(
+          versions!.find((v) => v.id === editorId)!.revision,
+          original.revision,
+        );
+        throw new CreationCommandError({
+          issues: [{ code: "revision_conflict", message: "stale" }],
+        } as unknown as CommandReceipt);
+      };
+      await assert.rejects(session.apply({ timeline }), /stale/);
+      await assert.rejects(session.apply({ timeline }), /stale/);
       assert.equal(
-        versions!.find((v) => v.id === editorId)!.revision,
+        session.projection.basis.editorDocuments.find((d) => d.id === editorId)!
+          .revision,
         original.revision,
       );
-      throw new CreationCommandError({
-        issues: [{ code: "revision_conflict", message: "stale" }],
-      } as unknown as CommandReceipt);
-    };
-    await assert.rejects(session.apply({ timeline }), /stale/);
-    await assert.rejects(session.apply({ timeline }), /stale/);
-    assert.equal(
-      session.projection.basis.editorDocuments.find((d) => d.id === editorId)!
-        .revision,
-      original.revision,
-    );
-  });
-
-  test("unknown editor delivery reuses exact command, new IDs and inputs across retries", async () => {
-    const { client, document, item } = await fixture();
-    const session = new CreationEditorSession(client, document, item.id);
-    const timeline = structuredClone(
-      document.nodes.find((n) => n.id === item.id)!.data.timeline!,
-    );
-    timeline.width += 2;
-    const calls: unknown[] = [];
-    client.command = async (...args) => {
-      calls.push(structuredClone(args));
-      if (calls.length === 1) throw new TypeError("offline");
-      return { status: "applied" } as CommandReceipt;
-    };
-    await assert.rejects(session.apply({ timeline }), /offline/);
-    assert.throws(() => session.rebaseBasis(document));
-    await session.apply({ timeline });
-    assert.deepEqual(calls[0], calls[1]);
-    assert.equal(
-      session.projection.baseline.nodes.find((n) => n.id === item.id)!.data
-        .timeline!.width,
-      timeline.width,
-    );
-  });
-
-  test("failed view saving cannot roll back an acknowledged business save or cause resubmission", async () => {
-    const { client, projection, document } = await fixture();
-    const edited = structuredClone(document);
-    edited.nodes[0]!.position.x += 40;
-    let batches = 0;
-    client.batch = async (operations) => {
-      if (operations.length) batches++;
-      return undefined;
-    };
-    client.view = async () => {
-      throw new Error("view unavailable");
-    };
-    assert.equal(await projection.save(edited), true);
-    assert.equal(projection.baseline, edited);
-    assert.match(projection.viewError, /view unavailable/);
-    await projection.save(edited);
-    assert.equal(batches, 1);
-  });
-
-  test("unchanged editor inputs still validate their original versions before rendering", async () => {
-    const { client, document, item } = await fixture();
-    const session = new CreationEditorSession(client, document, item.id);
-    client.command = async (_type, payload, versions) => {
-      assert.ok(
-        "operations" in payload &&
-          payload.operations.some((op) => op.type === "canvas.update"),
+    }
+    // unknown editor delivery reuses exact command, new IDs and inputs across retries
+    {
+      const { client, document, item } = await fixture();
+      const session = new CreationEditorSession(client, document, item.id);
+      const timeline = structuredClone(
+        document.nodes.find((n) => n.id === item.id)!.data.timeline!,
       );
-      assert.ok(versions!.some((v) => v.objectType === "editor_document"));
-      throw new CreationCommandError({
-        issues: [{ code: "revision_conflict", message: "changed while open" }],
-      } as unknown as CommandReceipt);
-    };
-    await assert.rejects(
-      session.apply({
-        timeline: document.nodes.find((n) => n.id === item.id)!.data.timeline,
-      }),
-      /changed while open/,
-    );
+      timeline.width += 2;
+      const calls: unknown[] = [];
+      client.command = async (...args) => {
+        calls.push(structuredClone(args));
+        if (calls.length === 1) throw new TypeError("offline");
+        return { status: "applied" } as CommandReceipt;
+      };
+      await assert.rejects(session.apply({ timeline }), /offline/);
+      assert.throws(() => session.rebaseBasis(document));
+      await session.apply({ timeline });
+      assert.deepEqual(calls[0], calls[1]);
+      assert.equal(
+        session.projection.baseline.nodes.find((n) => n.id === item.id)!.data
+          .timeline!.width,
+        timeline.width,
+      );
+    }
+    // failed view saving cannot roll back an acknowledged business save or cause resubmission
+    {
+      const { client, projection, document } = await fixture();
+      const edited = structuredClone(document);
+      edited.nodes[0]!.position.x += 40;
+      let batches = 0;
+      client.batch = async (operations) => {
+        if (operations.length) batches++;
+        return undefined;
+      };
+      client.view = async () => {
+        throw new Error("view unavailable");
+      };
+      assert.equal(await projection.save(edited), true);
+      assert.equal(projection.baseline, edited);
+      assert.match(projection.viewError, /view unavailable/);
+      await projection.save(edited);
+      assert.equal(batches, 1);
+    }
+    // unchanged editor inputs still validate their original versions before rendering
+    {
+      const { client, document, item } = await fixture();
+      const session = new CreationEditorSession(client, document, item.id);
+      client.command = async (_type, payload, versions) => {
+        assert.ok(
+          "operations" in payload &&
+            payload.operations.some((op) => op.type === "canvas.update"),
+        );
+        assert.ok(versions!.some((v) => v.objectType === "editor_document"));
+        throw new CreationCommandError({
+          issues: [{ code: "revision_conflict", message: "changed while open" }],
+        } as unknown as CommandReceipt);
+      };
+      await assert.rejects(
+        session.apply({
+          timeline: document.nodes.find((n) => n.id === item.id)!.data.timeline,
+        }),
+        /changed while open/,
+      );
+    }
   });
 
   function sessionStore(t: TestContext) {
@@ -629,121 +638,124 @@ import projectFixture from "../../fixtures/creation-project.json" with { type: "
     assert.equal(saved.size, 0);
   });
 
-  test("dissolving a stack prepares one atomic edit and keeps its draft after rejection", async () => {
-    const { client, document, snapshot } = await fixture();
-    const item = snapshot.canvasItems.find((i) => i.kind === "stack")!;
-    const session = new CreationEditorSession(client, document, item.id);
-    const original = structuredClone(document);
-    const deliveries: unknown[] = [];
-    client.command = async (_type, payload, versions) => {
-      assert.ok("operations" in payload);
-      assert.ok(
-        payload.operations.some(
-          (op) => op.type === "canvas.hide" && op.payload.itemId === item.id,
-        ),
-      );
-      assert.ok(
-        versions!.some(
-          (v) =>
-            v.objectType === "canvas_item" &&
-            v.id === item.id &&
-            v.revision === item.revision,
-        ),
-      );
-      deliveries.push(structuredClone(payload));
-      throw new CreationCommandError({
-        issues: [{ code: "locked", message: "stack locked" }],
-      } as unknown as CommandReceipt);
-    };
-    await assert.rejects(
-      session.apply({ stack: { nodeIds: [], activeIndex: 0 } }),
-      /stack locked/,
-    );
-    await assert.rejects(
-      session.apply({ stack: { nodeIds: [], activeIndex: 0 } }),
-      /stack locked/,
-    );
-    assert.deepEqual(deliveries[0], deliveries[1]);
-    assert.deepEqual(document, original);
-    assert.deepEqual(session.projection.baseline, original);
-  });
-
-  test("timeline text fonts and immutable sources project both ways through the shared editor.save command", async () => {
-    const { client, projection, document, item, snapshot } = await fixture();
-    const font = snapshot.assets.find((a) => a.kind === "file")!,
-      source = snapshot.assets.find((a) => a.kind === "text")!;
-    const ref = (a: typeof font) => ({
-      assetId: a.id,
-      revision: a.revision,
-      fingerprint: a.fingerprint,
-      kind: a.kind,
-    });
-    const saved = snapshot.editorDocuments.find((d) => d.kind === "timeline")!;
-    const enriched = {
-      ...saved,
-      data: {
-        ...saved.data,
-        fonts: [{ id: "font", title: "Fixture font", asset: ref(font) }],
-        overlays: [
-          {
-            id: "a",
-            start: 1,
-            end: 3,
-            text: "中文\nMixed",
-            x: 0.1,
-            y: 0.8,
-            maxWidth: 0.8,
-            fontId: "font",
-            style: {
-              fontSize: 18,
-              color: "#FFFFFF",
-              align: "center",
-              lineHeight: 1.2,
-              background: null,
-              stroke: null,
-            },
-            sourceAsset: ref(source),
-          },
-        ],
-      },
-    };
-    const view = await projection.editorData(enriched as never);
-    assert.equal(view.timeline!.fonts![0]!.src, assetSource(client.id, font.id));
-    assert.deepEqual(view.timeline!.overlays![0]!.source!.asset, ref(source));
-    const node = document.nodes.find((n) => n.id === item.id)!;
-    Object.assign(node.data, view);
-    projection.baseline = structuredClone(document);
-    const session = new CreationEditorSession(client, document, item.id);
-    const edited = structuredClone(view.timeline!);
-    edited.overlays![0]!.text = "Agent 与 UI 继续编辑";
-    const operations: unknown[] = [];
-    client.command = async (type, payload) => {
-      operations.push({ type, payload });
-      return { status: "applied" } as CommandReceipt;
-    };
-    await session.apply({ timeline: edited });
-    const batch = operations[0] as {
-      type: string;
-      payload: {
-        operations: {
-          type: string;
-          payload: { document: { data: Record<string, unknown> } };
-        }[];
+  test("Creation Editor Session — dissolving a stack prepares one atomic edit and keeps its draft after rejection", async () => {
+    // dissolving a stack prepares one atomic edit and keeps its draft after rejection
+    {
+      const { client, document, snapshot } = await fixture();
+      const item = snapshot.canvasItems.find((i) => i.kind === "stack")!;
+      const session = new CreationEditorSession(client, document, item.id);
+      const original = structuredClone(document);
+      const deliveries: unknown[] = [];
+      client.command = async (_type, payload, versions) => {
+        assert.ok("operations" in payload);
+        assert.ok(
+          payload.operations.some(
+            (op) => op.type === "canvas.hide" && op.payload.itemId === item.id,
+          ),
+        );
+        assert.ok(
+          versions!.some(
+            (v) =>
+              v.objectType === "canvas_item" &&
+              v.id === item.id &&
+              v.revision === item.revision,
+          ),
+        );
+        deliveries.push(structuredClone(payload));
+        throw new CreationCommandError({
+          issues: [{ code: "locked", message: "stack locked" }],
+        } as unknown as CommandReceipt);
       };
-    };
-    const command =
-      batch.type === "creation.batch"
-        ? batch.payload.operations.find((o) => o.type === "editor.save")!
-        : (operations[0] as (typeof batch.payload.operations)[number]);
-    assert.equal(command.type, "editor.save");
-    const data = command.payload.document.data as {
-      fonts: { asset: unknown }[];
-      overlays: { text: string; sourceAsset: unknown }[];
-    };
-    assert.equal(data.overlays[0]!.text, "Agent 与 UI 继续编辑");
-    assert.deepEqual(data.fonts[0]!.asset, ref(font));
-    assert.deepEqual(data.overlays[0]!.sourceAsset, ref(source));
-    assert.ok(!JSON.stringify(data).includes("blob:"));
+      await assert.rejects(
+        session.apply({ stack: { nodeIds: [], activeIndex: 0 } }),
+        /stack locked/,
+      );
+      await assert.rejects(
+        session.apply({ stack: { nodeIds: [], activeIndex: 0 } }),
+        /stack locked/,
+      );
+      assert.deepEqual(deliveries[0], deliveries[1]);
+      assert.deepEqual(document, original);
+      assert.deepEqual(session.projection.baseline, original);
+    }
+    // timeline text fonts and immutable sources project both ways through the shared editor.save command
+    {
+      const { client, projection, document, item, snapshot } = await fixture();
+      const font = snapshot.assets.find((a) => a.kind === "file")!,
+        source = snapshot.assets.find((a) => a.kind === "text")!;
+      const ref = (a: typeof font) => ({
+        assetId: a.id,
+        revision: a.revision,
+        fingerprint: a.fingerprint,
+        kind: a.kind,
+      });
+      const saved = snapshot.editorDocuments.find((d) => d.kind === "timeline")!;
+      const enriched = {
+        ...saved,
+        data: {
+          ...saved.data,
+          fonts: [{ id: "font", title: "Fixture font", asset: ref(font) }],
+          overlays: [
+            {
+              id: "a",
+              start: 1,
+              end: 3,
+              text: "中文\nMixed",
+              x: 0.1,
+              y: 0.8,
+              maxWidth: 0.8,
+              fontId: "font",
+              style: {
+                fontSize: 18,
+                color: "#FFFFFF",
+                align: "center",
+                lineHeight: 1.2,
+                background: null,
+                stroke: null,
+              },
+              sourceAsset: ref(source),
+            },
+          ],
+        },
+      };
+      const view = await projection.editorData(enriched as never);
+      assert.equal(view.timeline!.fonts![0]!.src, assetSource(client.id, font.id));
+      assert.deepEqual(view.timeline!.overlays![0]!.source!.asset, ref(source));
+      const node = document.nodes.find((n) => n.id === item.id)!;
+      Object.assign(node.data, view);
+      projection.baseline = structuredClone(document);
+      const session = new CreationEditorSession(client, document, item.id);
+      const edited = structuredClone(view.timeline!);
+      edited.overlays![0]!.text = "Agent 与 UI 继续编辑";
+      const operations: unknown[] = [];
+      client.command = async (type, payload) => {
+        operations.push({ type, payload });
+        return { status: "applied" } as CommandReceipt;
+      };
+      await session.apply({ timeline: edited });
+      const batch = operations[0] as {
+        type: string;
+        payload: {
+          operations: {
+            type: string;
+            payload: { document: { data: Record<string, unknown> } };
+          }[];
+        };
+      };
+      const command =
+        batch.type === "creation.batch"
+          ? batch.payload.operations.find((o) => o.type === "editor.save")!
+          : (operations[0] as (typeof batch.payload.operations)[number]);
+      assert.equal(command.type, "editor.save");
+      const data = command.payload.document.data as {
+        fonts: { asset: unknown }[];
+        overlays: { text: string; sourceAsset: unknown }[];
+      };
+      assert.equal(data.overlays[0]!.text, "Agent 与 UI 继续编辑");
+      assert.deepEqual(data.fonts[0]!.asset, ref(font));
+      assert.deepEqual(data.overlays[0]!.sourceAsset, ref(source));
+      assert.ok(!JSON.stringify(data).includes("blob:"));
+    }
   });
 
   test("unavailable text source keeps its immutable identity and fails saving rather than rewriting empty text", async () => {

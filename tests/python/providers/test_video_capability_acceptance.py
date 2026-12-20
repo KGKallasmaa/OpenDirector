@@ -1,3 +1,6 @@
+from contextlib import contextmanager
+from test_model_availability import make_service_case
+from test_tool_tasks import make_project_case
 import asyncio
 import json
 import time
@@ -177,8 +180,14 @@ def test_generation_frame_limit_matches_http_and_saved_execution(generation_proj
             probe.close()
 
 
-@pytest.mark.parametrize('maximum', [10, 124])
-def test_dynamic_poster_checks_124_frames_before_acceptance_and_preserves_execution(project, clip, maximum):
+def test_dynamic_poster_checks_124_frames_before_acceptance_and_preserves_execution(clip, tmp_path_factory):
+    for maximum in [10, 124]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_dynamic_poster_checks_124_frames_before_acceptance_and_preserves_execution(project, clip, maximum)
+
+
+def check_dynamic_poster_checks_124_frames_before_acceptance_and_preserves_execution(project, clip, maximum):
     store, pid, session = project
     with video_service(clip, f'poster_{maximum}') as (url, state):
         configs = ModelConfigs(store.local.repository)
@@ -237,11 +246,17 @@ def test_dynamic_poster_checks_124_frames_before_acceptance_and_preserves_execut
             probe.close()
 
 
-@pytest.mark.parametrize('locale,expected', [
-    ('zh-CN', '首帧图片输入数量不足：至少需要 2，当前请求提供 1。'),
-    ('en-US', 'Not enough inputs (a first-frame image): at least 2 required; this request provides 1.'),
-], ids=['zh-CN', 'en-US'])
-def test_first_frame_minimum_rejects_before_task_or_http_generation(project, clip, locale, expected):
+def test_first_frame_minimum_rejects_before_task_or_http_generation(clip, tmp_path_factory):
+    for locale, expected in [
+        ('zh-CN', '首帧图片输入数量不足：至少需要 2，当前请求提供 1。'),
+        ('en-US', 'Not enough inputs (a first-frame image): at least 2 required; this request provides 1.'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_first_frame_minimum_rejects_before_task_or_http_generation(project, clip, locale, expected)
+
+
+def check_first_frame_minimum_rejects_before_task_or_http_generation(project, clip, locale, expected):
     store, pid, session = project
     with video_service(clip, 'poster_minimum') as (url, state):
         configs = ModelConfigs(store.local.repository)
@@ -269,12 +284,19 @@ def test_first_frame_minimum_rejects_before_task_or_http_generation(project, cli
             assert after.jobs == before.jobs and after.assets == before.assets
 
 
-@pytest.mark.parametrize('entry', ['service', 'http'])
-@pytest.mark.parametrize('mode,accepted', [
-    ('complete', True), ('reference_only', True), ('h3_unknown', True),
-    ('mask_denied', False), ('h3_old', False), ('task_denied', False), ('frames_denied', False),
-])
-def test_video_edits_check_actual_uploads_before_acceptance(project, clip, entry, mode, accepted, monkeypatch):
+def test_video_edits_check_actual_uploads_before_acceptance(clip, tmp_path_factory):
+    for mode, accepted in [
+        ('complete', True), ('reference_only', True), ('h3_unknown', True),
+        ('mask_denied', False), ('h3_old', False), ('task_denied', False), ('frames_denied', False),
+    ]:
+        for entry in ['service', 'http']:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                tmp_path = tmp_path_factory.mktemp('case')
+                project = make_project_case(tmp_path)
+                check_video_edits_check_actual_uploads_before_acceptance(project, clip, entry, mode, accepted, monkeypatch)
+
+
+def check_video_edits_check_actual_uploads_before_acceptance(project, clip, entry, mode, accepted, monkeypatch):
     store, pid, session = project
     with video_service(clip, mode) as (url, state):
         configs = ModelConfigs(store.local.repository)
@@ -470,18 +492,20 @@ def configure_declaration(service, profile='video_to_video', *, inputs=None, sup
     return config, entry, availability
 
 
-@pytest.mark.parametrize('actual', [False, True])
-@pytest.mark.parametrize('roles,expected', [
-    ({}, 'unknown'),
-    ({'source_video': {'support': 'supported'}}, 'unknown'),
-    ({key: {'support': 'supported'} for key in ('source_video', 'video_noise_mask', 'audio_noise_mask')}, 'available'),
-    ({'audio_noise_mask': {'support': 'unsupported'}}, 'unavailable'),
-])
-def test_catalogue_and_submission_require_the_same_editing_evidence(service, actual, roles, expected):
-    config, _, availability = configure_declaration(service, inputs=roles)
-    availability.prepare(config)
-    result = availability.decision(config, tool_request(config, 'video.edit', actual=actual))
-    assert result['status'] == expected
+def test_catalogue_and_submission_require_the_same_editing_evidence(tmp_path_factory):
+    for roles, expected in [
+        ({}, 'unknown'),
+        ({'source_video': {'support': 'supported'}}, 'unknown'),
+        ({key: {'support': 'supported'} for key in ('source_video', 'video_noise_mask', 'audio_noise_mask')}, 'available'),
+        ({'audio_noise_mask': {'support': 'unsupported'}}, 'unavailable'),
+    ]:
+        for actual in [False, True]:
+            tmp_path = tmp_path_factory.mktemp('case')
+            with make_service_case(tmp_path) as service:
+                config, _, availability = configure_declaration(service, inputs=roles)
+                availability.prepare(config)
+                result = availability.decision(config, tool_request(config, 'video.edit', actual=actual))
+                assert result['status'] == expected
 
 
 def test_roles_on_another_route_do_not_complete_the_selected_request(service):
@@ -501,19 +525,20 @@ def test_reference_image_support_does_not_grant_first_frame(service):
     assert availability.decision(config, request)['status'] == 'available'
 
 
-@pytest.mark.parametrize('reference_support,source_support,reference_status,edit_status', [
-    ('supported', 'unsupported', 'available', 'unavailable'),
-    ('unsupported', 'supported', 'unavailable', 'available'),
-])
-def test_reference_and_edit_source_video_have_independent_support(
-        service, reference_support, source_support, reference_status, edit_status):
-    config, _, availability = configure_declaration(service, inputs={
-        'reference_video': {'support': reference_support}, 'source_video': {'support': source_support},
-        'video_noise_mask': {'support': 'supported'}, 'audio_noise_mask': {'support': 'supported'}})
-    availability.prepare(config)
-    request = generation_request(config, spec('reference'), [reference('video')])
-    assert availability.decision(config, request)['status'] == reference_status
-    assert availability.decision(config, tool_request(config, 'video.edit'))['status'] == edit_status
+def test_reference_and_edit_source_video_have_independent_support(tmp_path_factory):
+    for reference_support, source_support, reference_status, edit_status in [
+        ('supported', 'unsupported', 'available', 'unavailable'),
+        ('unsupported', 'supported', 'unavailable', 'available'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            config, _, availability = configure_declaration(service, inputs={
+                'reference_video': {'support': reference_support}, 'source_video': {'support': source_support},
+                'video_noise_mask': {'support': 'supported'}, 'audio_noise_mask': {'support': 'supported'}})
+            availability.prepare(config)
+            request = generation_request(config, spec('reference'), [reference('video')])
+            assert availability.decision(config, request)['status'] == reference_status
+            assert availability.decision(config, tool_request(config, 'video.edit'))['status'] == edit_status
 
 
 def test_explicit_h3_profile_refusal_keeps_its_existing_meaning(service):
@@ -524,25 +549,29 @@ def test_explicit_h3_profile_refusal_keeps_its_existing_meaning(service):
     assert result['status'] == 'unavailable' and result['reasonCode'] == 'profile_unsupported'
 
 
-@pytest.mark.parametrize('missing', ['source_video', 'video_noise_mask', 'audio_noise_mask'])
-def test_reference_video_cannot_supply_editing_roles(service, missing):
-    roles = {key: {'support': 'supported'} for key in
-             ('reference_video', 'source_video', 'video_noise_mask', 'audio_noise_mask') if key != missing}
-    config, _, availability = configure_declaration(service, inputs=roles)
-    availability.prepare(config)
-    assert availability.decision(config, tool_request(config, 'video.edit'))['status'] == 'unknown'
+def test_reference_video_cannot_supply_editing_roles(tmp_path_factory):
+    for missing in ['source_video', 'video_noise_mask', 'audio_noise_mask']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            roles = {key: {'support': 'supported'} for key in
+                     ('reference_video', 'source_video', 'video_noise_mask', 'audio_noise_mask') if key != missing}
+            config, _, availability = configure_declaration(service, inputs=roles)
+            availability.prepare(config)
+            assert availability.decision(config, tool_request(config, 'video.edit'))['status'] == 'unknown'
 
 
-@pytest.mark.parametrize('extra', [
-    {'source_video': {'support': 'supported', 'min_count': 2}},
-    {'audio_noise_mask': {'support': 'supported', 'max_count': 0}},
-    {'reference_audio': {'support': 'supported', 'min_count': 1}},
-])
-def test_catalogue_checks_the_known_tool_input_counts(service, extra):
-    roles = {key: {'support': 'supported'} for key in ('source_video', 'video_noise_mask', 'audio_noise_mask')}
-    config, _, availability = configure_declaration(service, inputs={**roles, **extra})
-    availability.prepare(config)
-    assert availability.decision(config, tool_request(config, 'video.edit'))['status'] == 'unavailable'
+def test_catalogue_checks_the_known_tool_input_counts(tmp_path_factory):
+    for extra in [
+        {'source_video': {'support': 'supported', 'min_count': 2}},
+        {'audio_noise_mask': {'support': 'supported', 'max_count': 0}},
+        {'reference_audio': {'support': 'supported', 'min_count': 1}},
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            roles = {key: {'support': 'supported'} for key in ('source_video', 'video_noise_mask', 'audio_noise_mask')}
+            config, _, availability = configure_declaration(service, inputs={**roles, **extra})
+            availability.prepare(config)
+            assert availability.decision(config, tool_request(config, 'video.edit'))['status'] == 'unavailable'
 
 
 def test_unknown_profile_still_enforces_known_input_limits(service):
@@ -567,11 +596,17 @@ def model_payload(**changes):
             'apiKey': 'test-secret', 'videoAdapter': 'standard', 'videoCapabilities': CAPS, **changes}
 
 
-@pytest.fixture
-def api(tmp_path):
+@contextmanager
+def make_api_case(tmp_path):
     store = LocalProjects(tmp_path)
     with TestClient(create_app(store), headers={'X-OpenDirector-Request': '1'}) as client:
         yield client, store
+
+
+@pytest.fixture
+def api(tmp_path):
+    with make_api_case(tmp_path) as value:
+        yield value
 
 
 def test_capabilities_survive_restart_and_blank_secret_update_and_omission(api):
@@ -591,26 +626,28 @@ def test_capabilities_survive_restart_and_blank_secret_update_and_omission(api):
     assert reset['inputRules']['outputResolutions'] == []
 
 
-@pytest.mark.parametrize('changes', [
-    {'videoCapabilities': {**CAPS, 'defaultDuration': 6}},
-    {'videoCapabilities': {**CAPS, 'outputs': [*CAPS['outputs'], CAPS['outputs'][0]]}},
-    {'videoCapabilities': {**CAPS, 'outputs': [{'resolution': 'AUTO', 'durations': [5]}]}},
-    {'videoCapabilities': {**CAPS, 'outputs': [{'resolution': '720P', 'durations': [7], 'width': 1280}]}},
-    {'videoCapabilities': {**CAPS, 'outputs': [{'resolution': '720P', 'durations': [True]}]}},
-    {'videoCapabilities': {**CAPS, 'outputs': [{'resolution': '720P', 'durations': [61]}]}},
-    {'videoAdapter': 'fasth3', 'videoCapabilities': {**CAPS, 'dimensionStep': 32}},
-    {'videoAdapter': 'fasth3', 'videoCapabilities': {**CAPS, 'outputs': [{'resolution': '480P', 'durations': [31]}], 'defaultResolution': 'auto', 'defaultDuration': 31, 'dimensionStep': 32}},
-    {'videoAdapter': 'fasth3_dual', 'videoCapabilities': {**CAPS, 'outputs': [{'resolution': '480P', 'durations': [20]}], 'defaultResolution': 'auto', 'defaultDuration': 20, 'dimensionStep': 32}},
-    {'kind': 'image'}, {'protocol': 'volcengine'},
-])
-def test_invalid_contracts_preserve_saved_configuration_and_hide_secrets(api, changes):
-    client, store = api
-    assert client.post('/api/model-configs', json=model_payload()).status_code == 200
-    before = (store.state_dir / 'models.json').read_bytes()
-    response = client.post('/api/model-configs', json=model_payload(**changes))
-    assert response.status_code in {400, 422}
-    assert 'test-secret' not in response.text
-    assert (store.state_dir / 'models.json').read_bytes() == before
+def test_invalid_contracts_preserve_saved_configuration_and_hide_secrets(tmp_path_factory):
+    for changes in [
+        {'videoCapabilities': {**CAPS, 'defaultDuration': 6}},
+        {'videoCapabilities': {**CAPS, 'outputs': [*CAPS['outputs'], CAPS['outputs'][0]]}},
+        {'videoCapabilities': {**CAPS, 'outputs': [{'resolution': 'AUTO', 'durations': [5]}]}},
+        {'videoCapabilities': {**CAPS, 'outputs': [{'resolution': '720P', 'durations': [7], 'width': 1280}]}},
+        {'videoCapabilities': {**CAPS, 'outputs': [{'resolution': '720P', 'durations': [True]}]}},
+        {'videoCapabilities': {**CAPS, 'outputs': [{'resolution': '720P', 'durations': [61]}]}},
+        {'videoAdapter': 'fasth3', 'videoCapabilities': {**CAPS, 'dimensionStep': 32}},
+        {'videoAdapter': 'fasth3', 'videoCapabilities': {**CAPS, 'outputs': [{'resolution': '480P', 'durations': [31]}], 'defaultResolution': 'auto', 'defaultDuration': 31, 'dimensionStep': 32}},
+        {'videoAdapter': 'fasth3_dual', 'videoCapabilities': {**CAPS, 'outputs': [{'resolution': '480P', 'durations': [20]}], 'defaultResolution': 'auto', 'defaultDuration': 20, 'dimensionStep': 32}},
+        {'kind': 'image'}, {'protocol': 'volcengine'},
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_api_case(tmp_path) as api:
+            client, store = api
+            assert client.post('/api/model-configs', json=model_payload()).status_code == 200
+            before = (store.state_dir / 'models.json').read_bytes()
+            response = client.post('/api/model-configs', json=model_payload(**changes))
+            assert response.status_code in {400, 422}
+            assert 'test-secret' not in response.text
+            assert (store.state_dir / 'models.json').read_bytes() == before
 
 
 def test_legacy_alias_is_pinned_while_new_unknown_model_does_not_become_fasth3(tmp_path):
@@ -640,8 +677,13 @@ def prepare(tmp_path, resolution='720P', seconds=7, *, explicit=True):
     return runner.store, task, config
 
 
-@pytest.mark.parametrize('explicit', [True, False])
-def test_custom_contract_reaches_generic_wire_without_fasth3_sampling_fields(tmp_path, explicit):
+def test_custom_contract_reaches_generic_wire_without_fasth3_sampling_fields(tmp_path_factory):
+    for explicit in [True, False]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_custom_contract_reaches_generic_wire_without_fasth3_sampling_fields(tmp_path, explicit)
+
+
+def check_custom_contract_reaches_generic_wire_without_fasth3_sampling_fields(tmp_path, explicit):
     store, task, config = prepare(tmp_path, explicit=explicit)
     assert task['parameters']['size'] == '1280x720'
     assert task['parameters']['duration'] == 7
@@ -678,13 +720,17 @@ def test_explicit_automatic_resolution_does_not_apply_custom_default_size(tmp_pa
     assert 'resolution' not in task['parameters']
 
 
-@pytest.mark.parametrize('declaration, accepted', [
-    ({'id': 'custom-video', 'videoCapabilities': CAPS}, True),
-    ({'id': 'custom-video'}, False),
-    ({'id': 'other-video', 'videoCapabilities': CAPS}, False),
-    ({'id': 'custom-video', 'videoCapabilities': {**CAPS, 'defaultDuration': 60}}, False),
-])
-def test_read_service_declaration_requires_exact_model_and_explicit_valid_schema(declaration, accepted):
+def test_read_service_declaration_requires_exact_model_and_explicit_valid_schema():
+    for declaration, accepted in [
+        ({'id': 'custom-video', 'videoCapabilities': CAPS}, True),
+        ({'id': 'custom-video'}, False),
+        ({'id': 'other-video', 'videoCapabilities': CAPS}, False),
+        ({'id': 'custom-video', 'videoCapabilities': {**CAPS, 'defaultDuration': 60}}, False),
+    ]:
+        check_read_service_declaration_requires_exact_model_and_explicit_valid_schema(declaration, accepted)
+
+
+def check_read_service_declaration_requires_exact_model_and_explicit_valid_schema(declaration, accepted):
     calls = []
     def handle(request):
         assert request.headers['authorization'] == 'Bearer test-secret'

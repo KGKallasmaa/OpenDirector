@@ -1,4 +1,8 @@
 """Task reads, cancellation evidence and recovery through real project storage."""
+from test_creation_canvas_service import make_project_case
+from test_creation_tool_drafts import make_prepared_case
+from test_tool_task_history import make_tool_project_case
+from test_tool_tasks import make_project_case
 import asyncio
 from dataclasses import replace
 import threading
@@ -40,19 +44,23 @@ def test_reads_never_create_a_ledger_or_change_a_project(tool_project):
     assert projects.snapshot(pid) == before
 
 
-@pytest.mark.parametrize('status', ['queued', 'running', 'cancelled', 'interrupted', 'failed'])
-def test_repeated_reads_preserve_task_bytes_and_placeholder(prepared, status):
-    store, pid, session, service, value, *_ = prepared
-    task, directory, _ = service._prepare(str(pid), value, session)
-    task['status'] = status
-    service._write(directory, task)
-    path = directory / 'tool-tasks' / (task['id'] + '.json')
-    before, contents, stat = store.snapshot(pid), path.read_bytes(), path.stat()
-    for _ in range(3):
-        assert service.get(str(pid), task['id'])['status'] == status
-        assert service.list(str(pid))[0]['placement'] == 'pending'
-    assert path.read_bytes() == contents and path.stat().st_mtime_ns == stat.st_mtime_ns
-    assert store.snapshot(pid) == before
+def test_repeated_reads_preserve_task_bytes_and_placeholder(tmp_path_factory):
+    for status in ['queued', 'running', 'cancelled', 'interrupted', 'failed']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            prepared = make_prepared_case(project, monkeypatch)
+            store, pid, session, service, value, *_ = prepared
+            task, directory, _ = service._prepare(str(pid), value, session)
+            task['status'] = status
+            service._write(directory, task)
+            path = directory / 'tool-tasks' / (task['id'] + '.json')
+            before, contents, stat = store.snapshot(pid), path.read_bytes(), path.stat()
+            for _ in range(3):
+                assert service.get(str(pid), task['id'])['status'] == status
+                assert service.list(str(pid))[0]['placement'] == 'pending'
+            assert path.read_bytes() == contents and path.stat().st_mtime_ns == stat.st_mtime_ns
+            assert store.snapshot(pid) == before
 
 
 def test_startup_recovers_without_hiding_the_interrupted_target(prepared):
@@ -111,7 +119,21 @@ def test_queued_cancellation_is_durable_idempotent_and_never_submits(tool_projec
     asyncio.run(run())
 
 
-def test_cancel_waits_for_blocking_work_to_stop(tool_project, monkeypatch):
+def test_cancel_waits_for_blocking_work_to_stop(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        tool_project = make_tool_project_case(tmp_path)
+        check_cancel_waits_for_blocking_work_to_stop(tool_project, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        tool_project = make_tool_project_case(tmp_path)
+        check_cancel_during_asset_registration_preserves_output_without_adoption(tool_project, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    tool_project = make_tool_project_case(tmp_path)
+    check_completed_task_wins_a_later_cancel_request(tool_project)
+
+
+def check_cancel_waits_for_blocking_work_to_stop(tool_project, monkeypatch):
     _, _, _, pid, session, _, value, factory = tool_project
     entered, release, exited = threading.Event(), threading.Event(), threading.Event()
     def local_work():
@@ -140,7 +162,7 @@ def test_cancel_waits_for_blocking_work_to_stop(tool_project, monkeypatch):
     asyncio.run(run())
 
 
-def test_cancel_during_asset_registration_preserves_output_without_adoption(tool_project, monkeypatch):
+def check_cancel_during_asset_registration_preserves_output_without_adoption(tool_project, monkeypatch):
     _, projects, assets, pid, session, _, value, factory = tool_project
     entered, release = threading.Event(), threading.Event()
     async def recipe(ctx):
@@ -176,7 +198,7 @@ def test_cancel_during_asset_registration_preserves_output_without_adoption(tool
     asyncio.run(run())
 
 
-def test_completed_task_wins_a_later_cancel_request(tool_project):
+def check_completed_task_wins_a_later_cancel_request(tool_project):
     _, _, _, pid, session, _, value, factory = tool_project
     async def run():
         service = factory()
@@ -201,11 +223,18 @@ def video_service(project, handler):
     return pid, session, value, factory
 
 
-@pytest.mark.parametrize('outcome,expected', [
-    ('confirmed', 'confirmed'), ('accepted', 'requested'), ('timeout', 'unknown'),
-    ('unsupported', 'unsupported'), ('failed', 'not_required'), ('completed', 'not_required'), ('wrong_id', 'requested'),
-])
-def test_remote_cancel_requires_actual_confirmation(project, monkeypatch, outcome, expected):
+def test_remote_cancel_requires_actual_confirmation(tmp_path_factory):
+    for outcome, expected in [
+        ('confirmed', 'confirmed'), ('accepted', 'requested'), ('timeout', 'unknown'),
+        ('unsupported', 'unsupported'), ('failed', 'not_required'), ('completed', 'not_required'), ('wrong_id', 'requested'),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_remote_cancel_requires_actual_confirmation(project, monkeypatch, outcome, expected)
+
+
+def check_remote_cancel_requires_actual_confirmation(project, monkeypatch, outcome, expected):
     requests = []
     def server(request):
         requests.append((request.method, request.url.path))
@@ -245,7 +274,24 @@ def test_remote_cancel_requires_actual_confirmation(project, monkeypatch, outcom
     asyncio.run(run())
 
 
-def test_shutdown_keeps_remote_identity_and_recovery_only_observes(project):
+def test_shutdown_keeps_remote_identity_and_recovery_only_observes(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_shutdown_keeps_remote_identity_and_recovery_only_observes(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_lost_cancel_reply_is_queried_after_restart_without_a_second_delete(project)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_multistep_recipe_keeps_each_remote_call_and_only_cancels_the_outstanding_one(project, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_two_pass_edit_records_each_remote_job_and_leaves_a_lost_second_submission_unknown(project, monkeypatch)
+
+
+def check_shutdown_keeps_remote_identity_and_recovery_only_observes(project):
     requests = []
     remote_status = 'in_progress'
     def server(request):
@@ -273,7 +319,7 @@ def test_shutdown_keeps_remote_identity_and_recovery_only_observes(project):
     asyncio.run(run())
 
 
-def test_lost_cancel_reply_is_queried_after_restart_without_a_second_delete(project):
+def check_lost_cancel_reply_is_queried_after_restart_without_a_second_delete(project):
     requests = []
     remote_status = 'in_progress'
     def server(request):
@@ -318,7 +364,22 @@ def test_recovery_finds_asset_committed_before_ledger_ack(tool_project):
     asyncio.run(run())
 
 
-def test_disconnected_submission_still_starts_its_accepted_execution(tool_project, monkeypatch):
+def test_disconnected_submission_still_starts_its_accepted_execution(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        tool_project = make_tool_project_case(tmp_path)
+        check_disconnected_submission_still_starts_its_accepted_execution(tool_project, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        tool_project = make_tool_project_case(tmp_path)
+        check_disconnected_cancel_keeps_the_durable_stop_request(tool_project, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        tool_project = make_tool_project_case(tmp_path)
+        check_cancel_api_returns_accepted_intent_while_local_work_is_still_stopping(tool_project, monkeypatch)
+
+
+def check_disconnected_submission_still_starts_its_accepted_execution(tool_project, monkeypatch):
     _, _, _, pid, session, _, value, factory = tool_project
     service = factory()
     entered, release = threading.Event(), threading.Event()
@@ -347,7 +408,7 @@ def test_disconnected_submission_still_starts_its_accepted_execution(tool_projec
     asyncio.run(run())
 
 
-def test_disconnected_cancel_keeps_the_durable_stop_request(tool_project, monkeypatch):
+def check_disconnected_cancel_keeps_the_durable_stop_request(tool_project, monkeypatch):
     _, _, _, pid, session, _, value, factory = tool_project
     service = factory()
     service.media = asyncio.Semaphore(1)
@@ -403,7 +464,7 @@ def test_unknown_submission_is_preserved_across_recovery_and_replay(project):
     asyncio.run(run())
 
 
-def test_multistep_recipe_keeps_each_remote_call_and_only_cancels_the_outstanding_one(project, monkeypatch):
+def check_multistep_recipe_keeps_each_remote_call_and_only_cancels_the_outstanding_one(project, monkeypatch):
     from opendirector.domain.providers.capabilities import VideoRequest
     requests = []
     submitted = 0
@@ -439,7 +500,7 @@ def test_multistep_recipe_keeps_each_remote_call_and_only_cancels_the_outstandin
     asyncio.run(run())
 
 
-def test_two_pass_edit_records_each_remote_job_and_leaves_a_lost_second_submission_unknown(project, monkeypatch):
+def check_two_pass_edit_records_each_remote_job_and_leaves_a_lost_second_submission_unknown(project, monkeypatch):
     from opendirector.domain.providers.capabilities import EditMask, VideoEditRequest
     from opendirector.integrations.model_adapters import FastH3VideoEdit
     posts = 0
@@ -477,7 +538,7 @@ def test_two_pass_edit_records_each_remote_job_and_leaves_a_lost_second_submissi
     asyncio.run(run())
 
 
-def test_cancel_api_returns_accepted_intent_while_local_work_is_still_stopping(tool_project, monkeypatch):
+def check_cancel_api_returns_accepted_intent_while_local_work_is_still_stopping(tool_project, monkeypatch):
     from fastapi.testclient import TestClient
     from opendirector_api.main import create_app
     store, _, _, pid, session, _, value, _ = tool_project

@@ -895,6 +895,11 @@ def guidance(arguments):
 
 @pytest.mark.cpu
 def test_the_tool_description_lists_every_legal_type():
+    check_the_tool_description_lists_every_legal_type()
+    check_query_tool_keeps_nested_pipeline_scopes_and_hides_host_fields()
+
+
+def check_the_tool_description_lists_every_legal_type():
     tool = next(item['function'] for item in tools() if item['function']['name'] == 'query')
     for name in QUERY_TYPES:
         assert name in tool['description'], name
@@ -902,8 +907,7 @@ def test_the_tool_description_lists_every_legal_type():
     assert 'canvas_items' not in QUERY_TYPES
 
 
-@pytest.mark.cpu
-def test_query_tool_keeps_nested_pipeline_scopes_and_hides_host_fields():
+def check_query_tool_keeps_nested_pipeline_scopes_and_hides_host_fields():
     schema = next(item['function']['parameters'] for item in tools()
                   if item['function']['name'] == 'query')
     definitions = schema['$defs']
@@ -932,11 +936,15 @@ def test_an_unknown_type_is_answered_with_the_closest_legal_one():
 
 @pytest.mark.cpu
 def test_a_missing_field_is_named():
+    check_a_missing_field_is_named()
+    check_an_unexpected_field_keeps_its_name()
+
+
+def check_a_missing_field_is_named():
     message = guidance({'type': 'canvas.status'})
     assert 'objectId' in message
 
-@pytest.mark.cpu
-def test_an_unexpected_field_keeps_its_name():
+def check_an_unexpected_field_keeps_its_name():
     """Field-level detail must survive: test_agent_artifacts relies on it."""
     message = guidance({'type': 'object.get', 'objectId': str(uuid4()), 'waitSeconds': 1})
     assert 'waitSeconds' in message
@@ -1005,9 +1013,13 @@ EXAMPLE = ROOT / 'examples' / 'case03-frame-plan.json'
 validate_plan = runpy.run_path(str(SCRIPT))['validate_plan']
 
 
+def make_plan_case():
+    return json.loads(EXAMPLE.read_text(encoding='utf-8'))
+
+
 @pytest.fixture
 def plan():
-    return json.loads(EXAMPLE.read_text(encoding='utf-8'))
+    return make_plan_case()
 
 
 def test_reverse_and_forward_guides_from_later_anchor(tmp_path):
@@ -1016,31 +1028,33 @@ def test_reverse_and_forward_guides_from_later_anchor(tmp_path):
     assert json.loads(result.stdout) == {'totalFrames': 648, 'intervals': 5}
 
 
-@pytest.mark.parametrize('change,match', [
-    (dict(source=[81, 180]), 'expected 80'),
-    (dict(source=[79, 180]), 'expected 80'),
-    (dict(keep=[17, 117]), 'keep'),
-    (dict(keep=[True, 118]), 'integer'),
-    (dict(segment='missing'), 'known generated'),
-])
-def test_reject_bad_delivery(plan, change, match):
-    plan['timeline'][1].update(change)
-    with pytest.raises(ValueError, match=match):
-        validate_plan(plan)
+def test_reject_bad_delivery():
+    for change, match in [
+        (dict(source=[81, 180]), 'expected 80'),
+        (dict(source=[79, 180]), 'expected 80'),
+        (dict(keep=[17, 117]), 'keep'),
+        (dict(keep=[True, 118]), 'integer'),
+        (dict(segment='missing'), 'known generated'),
+    ]:
+        plan = make_plan_case()
+        plan['timeline'][1].update(change)
+        with pytest.raises(ValueError, match=match):
+            validate_plan(plan)
 
 
-@pytest.mark.parametrize('change,match', [
-    (dict(id='B'), 'Duplicate'),
-    (dict(rawFrames=83), 'rawFrames'),
-    (dict(reverseLimit=124), 'reverseLimit'),
-    (dict(guide=dict(segment='Z', frames=[0, 1])), 'existing guide'),
-    (dict(guide=dict(segment='B', frames=[0, 124])), 'distinct guide'),
-    (dict(guide=dict(segment='B', frames=[0, 0])), 'distinct guide'),
-])
-def test_reject_bad_windows(plan, change, match):
-    plan['segments'][0].update(change)
-    with pytest.raises(ValueError, match=match):
-        validate_plan(plan)
+def test_reject_bad_windows():
+    for change, match in [
+        (dict(id='B'), 'Duplicate'),
+        (dict(rawFrames=83), 'rawFrames'),
+        (dict(reverseLimit=124), 'reverseLimit'),
+        (dict(guide=dict(segment='Z', frames=[0, 1])), 'existing guide'),
+        (dict(guide=dict(segment='B', frames=[0, 124])), 'distinct guide'),
+        (dict(guide=dict(segment='B', frames=[0, 0])), 'distinct guide'),
+    ]:
+        plan = make_plan_case()
+        plan['segments'][0].update(change)
+        with pytest.raises(ValueError, match=match):
+            validate_plan(plan)
 
 
 def test_dependency_cycle(plan):
@@ -1095,11 +1109,12 @@ def test_case03_builds_commands_without_rewriting_the_inspected_plan(plan):
         build(snapshot, plan, prompts, inputs, inspection=inspection)
 
 
-@pytest.mark.parametrize('field', ['delivery', 'shot', 'portraits'])
-def test_canvas_requires_complete_windows(plan, field):
-    (plan if field == 'delivery' else plan['segments'][0]).pop(field)
-    with pytest.raises(ValueError, match=field):
-        validate_plan(plan, canvas=True)
+def test_canvas_requires_complete_windows():
+    for field in ['delivery', 'shot', 'portraits']:
+        plan = make_plan_case()
+        (plan if field == 'delivery' else plan['segments'][0]).pop(field)
+        with pytest.raises(ValueError, match=field):
+            validate_plan(plan, canvas=True)
 
 
 def test_inspection_preserves_cut_and_untouched_ranges(plan):
@@ -1112,13 +1127,20 @@ def test_inspection_preserves_cut_and_untouched_ranges(plan):
             dict(source=[81, 648], selectedTracks=['left'], requiredTimelineCut=True)]))
 
 
-def test_canvas_rejects_cross_shot_donor(plan):
+def test_canvas_rejects_cross_shot_donor():
+    plan = make_plan_case()
+    check_canvas_rejects_cross_shot_donor(plan)
+    plan = make_plan_case()
+    check_canvas_rejects_fractional_fps_type(plan)
+
+
+def check_canvas_rejects_cross_shot_donor(plan):
     plan['segments'][0]['shot'] = 'other'
     with pytest.raises(ValueError, match='same shot'):
         validate_plan(plan, canvas=True)
 
 
-def test_canvas_rejects_fractional_fps_type(plan):
+def check_canvas_rejects_fractional_fps_type(plan):
     plan['delivery']['fps'] = 24.0
     with pytest.raises(ValueError, match='fps'):
         validate_plan(plan, canvas=True)

@@ -16,7 +16,14 @@ pytestmark = pytest.mark.cpu
 # Exercise real files/handles, including Windows reparse and replacement boundaries.
 
 
-def test_execution_file_rejects_a_hardlink_to_an_outside_file(tmp_path):
+def test_execution_file_rejects_a_hardlink_to_an_outside_file(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_execution_file_rejects_a_hardlink_to_an_outside_file(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_nested_unicode_file_roundtrip_and_exclusive_creation(tmp_path)
+
+
+def check_execution_file_rejects_a_hardlink_to_an_outside_file(tmp_path):
     work = tmp_path / 'work'
     work.mkdir()
     outside = tmp_path / 'private'
@@ -29,7 +36,7 @@ def test_execution_file_rejects_a_hardlink_to_an_outside_file(tmp_path):
     assert outside.read_bytes() == b'outside bytes'
 
 
-def test_nested_unicode_file_roundtrip_and_exclusive_creation(tmp_path):
+def check_nested_unicode_file_roundtrip_and_exclusive_creation(tmp_path):
     work = tmp_path / 'work'; work.mkdir()
     (work / 'nested').mkdir()
     name = 'nested/中文 🎬 包.zip'
@@ -47,15 +54,16 @@ def test_nested_unicode_file_roundtrip_and_exclusive_creation(tmp_path):
     assert (work / name).read_bytes() == content
 
 
-@pytest.mark.parametrize('create', [False, True])
-def test_lexical_escape_and_root_are_rejected(tmp_path, create):
-    work = tmp_path / 'work'; work.mkdir()
-    outside = tmp_path / 'outside.zip'; outside.write_bytes(b'outside')
-    for name in ['../outside.zip', str(outside), str(work), '.']:
-        with pytest.raises(ProjectError, match='本轮执行目录'):
-            with execution_file(work, name, create=create):
-                pytest.fail('Outside path was opened')
-    assert outside.read_bytes() == b'outside'
+def test_lexical_escape_and_root_are_rejected(tmp_path_factory):
+    for create in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        work = tmp_path / 'work'; work.mkdir()
+        outside = tmp_path / 'outside.zip'; outside.write_bytes(b'outside')
+        for name in ['../outside.zip', str(outside), str(work), '.']:
+            with pytest.raises(ProjectError, match='本轮执行目录'):
+                with execution_file(work, name, create=create):
+                    pytest.fail('Outside path was opened')
+        assert outside.read_bytes() == b'outside'
 
 
 def test_failed_create_and_flush_preserve_platform_output_ownership(tmp_path, monkeypatch):
@@ -182,34 +190,41 @@ def test_windows_input_cannot_be_rewritten_or_deleted_until_closed(tmp_path):
     assert target.read_bytes() == b'after close'
 
 
-@pytest.mark.parametrize('component', ['work', 'turn', 'agent-runs'])
-@pytest.mark.parametrize('create', [False, True])
-@pytest.mark.parametrize('absolute', [False, True])
-def test_execution_root_and_ancestors_cannot_redirect_file_access(tmp_path, component, create, absolute):
-    from process_helpers import directory_link
-    work = tmp_path / 'project/agent-runs/turn/work'
-    work.mkdir(parents=True)
-    anchor = {'work': work, 'turn': work.parent, 'agent-runs': work.parent.parent}[component]
-    outside = tmp_path / 'outside'
-    outside_work = outside / work.relative_to(anchor)
-    outside_work.mkdir(parents=True)
-    sentinel = outside_work / 'input'
-    sentinel.write_bytes(b'outside must stay private')
-    anchor.rename(anchor.with_name(anchor.name + '-original'))
-    directory_link(anchor, outside)
-    name = 'output' if create else 'input'
-    try:
-        with pytest.raises(OSError):
-            with execution_file(work, str(work / name) if absolute else name, create=create):
-                pytest.fail('Redirected root was accepted')
-        assert sentinel.read_bytes() == b'outside must stay private'
-        assert not (outside_work / 'output').exists()
-    finally:
-        anchor.rmdir() if os.name == 'nt' else anchor.unlink()
+def test_execution_root_and_ancestors_cannot_redirect_file_access(tmp_path_factory):
+    for absolute in [False, True]:
+        for create in [False, True]:
+            for component in ['work', 'turn', 'agent-runs']:
+                tmp_path = tmp_path_factory.mktemp('case')
+                from process_helpers import directory_link
+                work = tmp_path / 'project/agent-runs/turn/work'
+                work.mkdir(parents=True)
+                anchor = {'work': work, 'turn': work.parent, 'agent-runs': work.parent.parent}[component]
+                outside = tmp_path / 'outside'
+                outside_work = outside / work.relative_to(anchor)
+                outside_work.mkdir(parents=True)
+                sentinel = outside_work / 'input'
+                sentinel.write_bytes(b'outside must stay private')
+                anchor.rename(anchor.with_name(anchor.name + '-original'))
+                directory_link(anchor, outside)
+                name = 'output' if create else 'input'
+                try:
+                    with pytest.raises(OSError):
+                        with execution_file(work, str(work / name) if absolute else name, create=create):
+                            pytest.fail('Redirected root was accepted')
+                    assert sentinel.read_bytes() == b'outside must stay private'
+                    assert not (outside_work / 'output').exists()
+                finally:
+                    anchor.rmdir() if os.name == 'nt' else anchor.unlink()
 
 
-@pytest.mark.parametrize('create', [False, True])
-def test_root_replacement_during_component_lookup_never_reaches_outside(tmp_path, monkeypatch, create):
+def test_root_replacement_during_component_lookup_never_reaches_outside(tmp_path_factory):
+    for create in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_root_replacement_during_component_lookup_never_reaches_outside(tmp_path, monkeypatch, create)
+
+
+def check_root_replacement_during_component_lookup_never_reaches_outside(tmp_path, monkeypatch, create):
     from opendirector.infrastructure import execution_files as files
     from process_helpers import directory_link
     work = tmp_path / 'work'; work.mkdir()
@@ -256,8 +271,14 @@ def test_root_replacement_during_component_lookup_never_reaches_outside(tmp_path
             work.rmdir() if os.name == 'nt' else work.unlink()
 
 
-@pytest.mark.parametrize('create', [False, True])
-def test_bound_root_survives_ancestor_replacement_before_file_open(tmp_path, monkeypatch, create):
+def test_bound_root_survives_ancestor_replacement_before_file_open(tmp_path_factory):
+    for create in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_bound_root_survives_ancestor_replacement_before_file_open(tmp_path, monkeypatch, create)
+
+
+def check_bound_root_survives_ancestor_replacement_before_file_open(tmp_path, monkeypatch, create):
     from opendirector.infrastructure import execution_files as files
     from process_helpers import directory_link
     turn = tmp_path / 'turn'
@@ -315,8 +336,7 @@ def test_bound_root_survives_ancestor_replacement_before_file_open(tmp_path, mon
 # is explicitly not evidence that Linux/macOS syscalls have been tested.
 
 
-@pytest.fixture
-def posix_files(monkeypatch):
+def make_posix_files_case(monkeypatch):
     actual = os
     proxy = SimpleNamespace(**{name: getattr(actual, name) for name in dir(actual) if not name.startswith('__')})
     opened, duplicated, closed, paths = [], [], [], {}
@@ -361,22 +381,37 @@ def posix_files(monkeypatch):
     return proxy, opened, duplicated, closed
 
 
-@pytest.mark.parametrize('kind', ['directory', 'empty'])
-def test_posix_rejects_non_regular_or_empty_inputs_before_dup(tmp_path, posix_files, kind):
-    proxy, opened, duplicated, closed = posix_files
-    target = tmp_path / 'input'
-    target.mkdir() if kind == 'directory' else target.touch()
-    for _ in range(100):
-        with pytest.raises(ProjectError, match='非空普通文件'):
-            with files.execution_file(tmp_path, 'input'):
-                pytest.fail('Invalid input was yielded')
-    assert duplicated == []
-    assert len(opened) == len(closed)
+@pytest.fixture
+def posix_files(monkeypatch):
+    return make_posix_files_case(monkeypatch)
 
 
-@pytest.mark.parametrize('create', [False, True])
-@pytest.mark.parametrize('failure', [OSError, RuntimeError])
-def test_posix_fdopen_failures_close_original_and_duplicate(tmp_path, posix_files, create, failure):
+def test_posix_rejects_non_regular_or_empty_inputs_before_dup(tmp_path_factory):
+    for kind in ['directory', 'empty']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            posix_files = make_posix_files_case(monkeypatch)
+            tmp_path = tmp_path_factory.mktemp('case')
+            proxy, opened, duplicated, closed = posix_files
+            target = tmp_path / 'input'
+            target.mkdir() if kind == 'directory' else target.touch()
+            for _ in range(100):
+                with pytest.raises(ProjectError, match='非空普通文件'):
+                    with files.execution_file(tmp_path, 'input'):
+                        pytest.fail('Invalid input was yielded')
+            assert duplicated == []
+            assert len(opened) == len(closed)
+
+
+def test_posix_fdopen_failures_close_original_and_duplicate(tmp_path_factory):
+    for failure in [OSError, RuntimeError]:
+        for create in [False, True]:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                posix_files = make_posix_files_case(monkeypatch)
+                tmp_path = tmp_path_factory.mktemp('case')
+                check_posix_fdopen_failures_close_original_and_duplicate(tmp_path, posix_files, create, failure)
+
+
+def check_posix_fdopen_failures_close_original_and_duplicate(tmp_path, posix_files, create, failure):
     proxy, opened, duplicated, closed = posix_files
     if not create:
         (tmp_path / 'input').write_bytes(b'owned')
@@ -400,8 +435,15 @@ def test_posix_fdopen_failures_close_original_and_duplicate(tmp_path, posix_file
     assert sentinel.read_bytes() == b'keep'
 
 
-@pytest.mark.parametrize('create', [False, True])
-def test_posix_dup_failure_releases_directories_and_file(tmp_path, posix_files, create):
+def test_posix_dup_failure_releases_directories_and_file(tmp_path_factory):
+    for create in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            posix_files = make_posix_files_case(monkeypatch)
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_posix_dup_failure_releases_directories_and_file(tmp_path, posix_files, create)
+
+
+def check_posix_dup_failure_releases_directories_and_file(tmp_path, posix_files, create):
     proxy, opened, duplicated, closed = posix_files
     (tmp_path / 'input').write_bytes(b'keep')
     def failed_dup(fd):

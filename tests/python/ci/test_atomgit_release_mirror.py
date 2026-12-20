@@ -93,7 +93,18 @@ def fake_put(client):
     return put
 
 
-def test_creates_release_and_uploads_packages_before_checksums(tmp_path):
+def test_creates_release_and_uploads_packages_before_checksums(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_creates_release_and_uploads_packages_before_checksums(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_updates_existing_release_skips_matching_assets_and_omits_old_latest_status(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_conflicting_existing_asset_fails_before_any_write(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_upload_asset_retries_a_transient_failure(tmp_path)
+
+
+def check_creates_release_and_uploads_packages_before_checksums(tmp_path):
     release = make_release(tmp_path)
     client = FakeClient(tag_delay=1)
 
@@ -127,7 +138,7 @@ def test_creates_release_and_uploads_packages_before_checksums(tmp_path):
     }
 
 
-def test_updates_existing_release_skips_matching_assets_and_omits_old_latest_status(tmp_path):
+def check_updates_existing_release_skips_matching_assets_and_omits_old_latest_status(tmp_path):
     release = make_release(tmp_path)
     existing_asset = release.assets[0]
     client = FakeClient(
@@ -164,7 +175,7 @@ def test_updates_existing_release_skips_matching_assets_and_omits_old_latest_sta
     }
 
 
-def test_conflicting_existing_asset_fails_before_any_write(tmp_path):
+def check_conflicting_existing_asset_fails_before_any_write(tmp_path):
     release = make_release(tmp_path)
     existing_asset = release.assets[0]
     client = FakeClient(
@@ -198,7 +209,7 @@ def test_conflicting_existing_asset_fails_before_any_write(tmp_path):
     assert client.upload_requests == []
 
 
-def test_upload_asset_retries_a_transient_failure(tmp_path):
+def check_upload_asset_retries_a_transient_failure(tmp_path):
     release = make_release(tmp_path)
     client = FakeClient({"tag_name": TAG, "name": "", "body": "", "assets": []})
     calls = []
@@ -225,6 +236,11 @@ def test_upload_asset_retries_a_transient_failure(tmp_path):
 
 
 def test_wait_for_tag_retries_and_rejects_a_mismatched_commit():
+    check_wait_for_tag_retries_and_rejects_a_mismatched_commit()
+    check_wait_for_tag_reports_mirror_status_on_timeout()
+
+
+def check_wait_for_tag_retries_and_rejects_a_mismatched_commit():
     client = FakeClient(tag_delay=1)
     assert (
         mirror.wait_for_tag(client, TAG, TAG_SHA, attempts=2, interval=0, sleep=no_sleep)
@@ -243,14 +259,21 @@ def test_wait_for_tag_retries_and_rejects_a_mismatched_commit():
         )
 
 
-def test_wait_for_tag_reports_mirror_status_on_timeout():
+def check_wait_for_tag_reports_mirror_status_on_timeout():
     client = FakeClient(tag_delay=10)
     with pytest.raises(mirror.MirrorError, match="update_status"):
         mirror.wait_for_tag(client, TAG, TAG_SHA, attempts=2, interval=0, sleep=no_sleep)
     assert client.tag_checks == 2
 
 
-def test_load_release_verifies_files_and_uses_their_digests(tmp_path):
+def test_load_release_verifies_files_and_uses_their_digests(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_load_release_verifies_files_and_uses_their_digests(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_load_release_rejects_a_downloaded_asset_checksum_mismatch(tmp_path)
+
+
+def check_load_release_verifies_files_and_uses_their_digests(tmp_path):
     contents = b"downloaded release asset"
     (tmp_path / "app.dmg").write_bytes(contents)
     metadata = tmp_path / "release.json"
@@ -280,7 +303,7 @@ def test_load_release_verifies_files_and_uses_their_digests(tmp_path):
     assert release.assets[0].path == tmp_path / "app.dmg"
 
 
-def test_load_release_rejects_a_downloaded_asset_checksum_mismatch(tmp_path):
+def check_load_release_rejects_a_downloaded_asset_checksum_mismatch(tmp_path):
     contents = b"downloaded release asset"
     (tmp_path / "app.dmg").write_bytes(contents)
     metadata = tmp_path / "release.json"
@@ -390,6 +413,11 @@ def test_put_file_streams_the_body_and_upload_headers(tmp_path):
 
 
 def test_mirror_workflow_uses_the_atomgit_token_and_release_trigger():
+    check_mirror_workflow_uses_the_atomgit_token_and_release_trigger()
+    check_website_workflow_defers_release_refresh_to_the_mirror_when_enabled()
+
+
+def check_mirror_workflow_uses_the_atomgit_token_and_release_trigger():
     workflow = yaml.safe_load(
         (ROOT / ".github/workflows/mirror-release.yml").read_text(encoding="utf-8")
     )
@@ -420,7 +448,7 @@ def test_mirror_workflow_uses_the_atomgit_token_and_release_trigger():
     assert "mirror_to_atomgit.py" in mirror_step["run"]
 
 
-def test_website_workflow_defers_release_refresh_to_the_mirror_when_enabled():
+def check_website_workflow_defers_release_refresh_to_the_mirror_when_enabled():
     workflow = yaml.safe_load(
         (ROOT / ".github/workflows/website.yml").read_text(encoding="utf-8")
     )

@@ -168,8 +168,7 @@ emit({'type': 'agent_settled'})
 '''
 
 
-@pytest.fixture
-def cli(tmp_path, monkeypatch):
+def make_cli_case(tmp_path, monkeypatch):
     binary = python_cli(tmp_path / 'pi', FAKE)
     monkeypatch.setattr('opendirector.agent.native.executable', lambda _: str(binary))
     monkeypatch.setattr('opendirector.agent.catalog.executable', lambda _: str(binary))
@@ -177,6 +176,11 @@ def cli(tmp_path, monkeypatch):
     monkeypatch.setenv('PI_RECORD', str(record))
     monkeypatch.setenv('PI_TABLE', TABLE)
     return record
+
+
+@pytest.fixture
+def cli(tmp_path, monkeypatch):
+    return make_cli_case(tmp_path, monkeypatch)
 
 
 def run(tmp_path, *, messages=None, thinking='auto', selected=(), conversation=None):
@@ -206,36 +210,45 @@ def test_parse_models_reads_thinking_and_images():
         pi.parse_models('command not found\n')
 
 
-@pytest.mark.parametrize(('mode', 'expected'), [
-    ('success', ['acme/think-fast', 'acme/plain', 'other/other-model']),
-    ('no_models', []),
-])
-def test_catalog_lists_models(cli, monkeypatch, mode, expected):
-    monkeypatch.setenv('PI_TEST', mode)
-    assert [row['id'] for row in asyncio.run(model_choices('pi'))] == expected
+def test_catalog_lists_models(tmp_path_factory):
+    for mode, expected in [
+        ('success', ['acme/think-fast', 'acme/plain', 'other/other-model']),
+        ('no_models', []),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            cli = make_cli_case(tmp_path, monkeypatch)
+            monkeypatch.setenv('PI_TEST', mode)
+            assert [row['id'] for row in asyncio.run(model_choices('pi'))] == expected
 
 
-@pytest.mark.parametrize('mode', ['no_catalog', 'bad_catalog'])
-def test_catalog_failure_is_reported(cli, monkeypatch, mode):
-    monkeypatch.setenv('PI_TEST', mode)
-    with pytest.raises(ProjectError) as error:
-        asyncio.run(model_choices('pi'))
-    assert error.value.status == 503
+def test_catalog_failure_is_reported(tmp_path_factory):
+    for mode in ['no_catalog', 'bad_catalog']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            cli = make_cli_case(tmp_path, monkeypatch)
+            monkeypatch.setenv('PI_TEST', mode)
+            with pytest.raises(ProjectError) as error:
+                asyncio.run(model_choices('pi'))
+            assert error.value.status == 503
 
 
-@pytest.mark.parametrize(('mode', 'ready_provider', 'expected'), [
-    ('success', 'acme', 'ready'),
-    ('success', 'other', 'ready'),
-    ('logged_out', '', 'needs_login'),
-    ('no_models', '', 'needs_configuration'),
-    ('bad_catalog', '', 'unknown'),
-    ('no_catalog', '', 'unknown'),
-    ('broken', '', 'unknown'),
-])
-def test_readiness_probes_version_catalog_and_login(cli, monkeypatch, mode, ready_provider, expected):
-    monkeypatch.setenv('PI_TEST', mode)
-    monkeypatch.setenv('PI_READY_PROVIDER', ready_provider)
-    assert asyncio.run(runtime_readiness('pi')) == expected
+def test_readiness_probes_version_catalog_and_login(tmp_path_factory):
+    for mode, ready_provider, expected in [
+        ('success', 'acme', 'ready'),
+        ('success', 'other', 'ready'),
+        ('logged_out', '', 'needs_login'),
+        ('no_models', '', 'needs_configuration'),
+        ('bad_catalog', '', 'unknown'),
+        ('no_catalog', '', 'unknown'),
+        ('broken', '', 'unknown'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            cli = make_cli_case(tmp_path, monkeypatch)
+            monkeypatch.setenv('PI_TEST', mode)
+            monkeypatch.setenv('PI_READY_PROVIDER', ready_provider)
+            assert asyncio.run(runtime_readiness('pi')) == expected
 
 
 def test_missing_install(monkeypatch):
@@ -299,51 +312,71 @@ def test_resume_keeps_the_workspace_and_skips_history(cli, tmp_path):
     assert 'Make a video' not in record['prompt'] and 'And a title' in record['prompt']
 
 
-@pytest.mark.parametrize(('mode', 'text', 'error'), [
-    ('error', 'Partial', '429'),
-    ('retry', 'Hello. More', None),
-])
-def test_only_a_settled_error_fails_the_turn(cli, tmp_path, monkeypatch, mode, text, error):
-    monkeypatch.setenv('PI_TEST', mode)
-    if error:
-        with pytest.raises(ProjectError, match=error):
-            collect(run(tmp_path))
-    else:
-        events = collect(run(tmp_path))
-        body = ''.join(event['text'] for event in events if event['type'] == 'delta')
-        assert body == text and body.count('Hello. More') == 1
-    trace = next(tmp_path.rglob('*.pi.jsonl')).read_text()
-    assert 'auto_retry_start' in trace if mode == 'retry' else 'quota exceeded' in trace
+def test_only_a_settled_error_fails_the_turn(tmp_path_factory):
+    for mode, text, error in [
+        ('error', 'Partial', '429'),
+        ('retry', 'Hello. More', None),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            cli = make_cli_case(tmp_path, monkeypatch)
+            monkeypatch.setenv('PI_TEST', mode)
+            if error:
+                with pytest.raises(ProjectError, match=error):
+                    collect(run(tmp_path))
+            else:
+                events = collect(run(tmp_path))
+                body = ''.join(event['text'] for event in events if event['type'] == 'delta')
+                assert body == text and body.count('Hello. More') == 1
+            trace = next(tmp_path.rglob('*.pi.jsonl')).read_text()
+            assert 'auto_retry_start' in trace if mode == 'retry' else 'quota exceeded' in trace
 
 
-@pytest.mark.parametrize(('mode', 'expected_text', 'expected_error', 'expected_code'), [
-    ('overflow_compaction_failed', None, 'Context overflow recovery failed', None),
-    ('overflow_compaction_recovered', 'Recovered after compaction.', None, None),
-    ('threshold_compaction_failed', 'Still working.', None, None),
-    ('empty_length', None, '上下文或长度上限', 'pi_context_limit'),
-    ('truncated_with_text', 'Partial answer', None, None),
-    ('error_no_settled', None, 'HTTP 503: upstream down', None),
-])
-def test_compaction_and_length_truncation_outcomes(
-    cli, tmp_path, monkeypatch, mode, expected_text, expected_error, expected_code,
-):
-    monkeypatch.setenv('PI_TEST', mode)
-    if expected_error:
-        with pytest.raises(ProjectError, match=expected_error) as exc:
-            collect(run(tmp_path))
-        assert exc.value.status == 502
-        if expected_code is not None:
-            assert exc.value.code == expected_code
-    else:
-        events = collect(run(tmp_path))
-        body = ''.join(event['text'] for event in events if event['type'] == 'delta')
-        assert body == expected_text
-    trace = next(tmp_path.rglob('*.pi.jsonl')).read_text()
-    if mode == 'overflow_compaction_failed':
-        assert 'compaction_end' in trace and 'agent_settled' in trace
+def test_compaction_and_length_truncation_outcomes(tmp_path_factory):
+    for mode, expected_text, expected_error, expected_code in [
+        ('overflow_compaction_failed', None, 'Context overflow recovery failed', None),
+        ('overflow_compaction_recovered', 'Recovered after compaction.', None, None),
+        ('threshold_compaction_failed', 'Still working.', None, None),
+        ('empty_length', None, '上下文或长度上限', 'pi_context_limit'),
+        ('truncated_with_text', 'Partial answer', None, None),
+        ('error_no_settled', None, 'HTTP 503: upstream down', None),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            cli = make_cli_case(tmp_path, monkeypatch)
+            monkeypatch.setenv('PI_TEST', mode)
+            if expected_error:
+                with pytest.raises(ProjectError, match=expected_error) as exc:
+                    collect(run(tmp_path))
+                assert exc.value.status == 502
+                if expected_code is not None:
+                    assert exc.value.code == expected_code
+            else:
+                events = collect(run(tmp_path))
+                body = ''.join(event['text'] for event in events if event['type'] == 'delta')
+                assert body == expected_text
+            trace = next(tmp_path.rglob('*.pi.jsonl')).read_text()
+            if mode == 'overflow_compaction_failed':
+                assert 'compaction_end' in trace and 'agent_settled' in trace
 
 
-def test_compaction_progress_events_are_streamed(cli, tmp_path, monkeypatch):
+def test_compaction_progress_events_are_streamed(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        cli = make_cli_case(tmp_path, monkeypatch)
+        check_compaction_progress_events_are_streamed(cli, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        cli = make_cli_case(tmp_path, monkeypatch)
+        check_repeated_threshold_compaction_failures_stop_the_turn(cli, tmp_path, monkeypatch)
+    check_threshold_compaction_break_resets_on_abort_and_counts_changing_errors()
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        cli = make_cli_case(tmp_path, monkeypatch)
+        check_successful_compaction_resets_threshold_failure_count(cli, tmp_path, monkeypatch)
+
+
+def check_compaction_progress_events_are_streamed(cli, tmp_path, monkeypatch):
     monkeypatch.setenv('PI_TEST', 'compaction_progress')
     events = collect(run(tmp_path))
     assert [event for event in events if event['type'] == 'compaction'] == [
@@ -352,7 +385,7 @@ def test_compaction_progress_events_are_streamed(cli, tmp_path, monkeypatch):
     ]
 
 
-def test_repeated_threshold_compaction_failures_stop_the_turn(cli, tmp_path, monkeypatch):
+def check_repeated_threshold_compaction_failures_stop_the_turn(cli, tmp_path, monkeypatch):
     monkeypatch.setenv('PI_TEST', 'threshold_compaction_repeated_failed')
     with pytest.raises(ProjectError, match='压缩上下文连续失败') as exc:
         collect(run(tmp_path))
@@ -363,7 +396,7 @@ def test_repeated_threshold_compaction_failures_stop_the_turn(cli, tmp_path, mon
     assert 'generation hit the token cap' in trace and 'upstream reset' in trace
 
 
-def test_threshold_compaction_break_resets_on_abort_and_counts_changing_errors():
+def check_threshold_compaction_break_resets_on_abort_and_counts_changing_errors():
     state = {}
     failure = lambda message: {
         'type': 'compaction_end', 'reason': 'threshold', 'aborted': False, 'errorMessage': message,
@@ -378,7 +411,7 @@ def test_threshold_compaction_break_resets_on_abort_and_counts_changing_errors()
     assert exc.value.code == 'pi_compaction_failed'
 
 
-def test_successful_compaction_resets_threshold_failure_count(cli, tmp_path, monkeypatch):
+def check_successful_compaction_resets_threshold_failure_count(cli, tmp_path, monkeypatch):
     monkeypatch.setenv('PI_TEST', 'threshold_compaction_recovered')
     events = collect(run(tmp_path))
     assert ''.join(event['text'] for event in events if event['type'] == 'delta') == 'Recovered.'

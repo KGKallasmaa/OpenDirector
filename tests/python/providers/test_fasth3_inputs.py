@@ -104,20 +104,20 @@ def test_wide_and_tall_reference_sheets_are_letterboxed_on_the_wire():
     assert asyncio.run(provider.generate(config, task, submitted)) == ('mp4', b'generated')
 
 
-@pytest.mark.parametrize('text,duration,seconds,frames', [
-    ('替换视频人物，保持镜头不变', 15000, '15', 362),
-    ('替换视频人物', 3000, '4', 107),
-    ('替换视频人物，输出 5 秒', 15000, '5', 124),
-    ('Replace the person; generate a 6-second clip', 15000, '6', 158),
-    ('参考这个视频制作全新短片', 15000, '5', 124),
-])
-def test_video_edit_duration_is_not_silently_five_seconds(text, duration, seconds, frames):
-    video = source('video', '原片.mp4', durationMs=duration, width=480, height=832)
-    node = {'referenceIds': [video['id']], 'prompt': text}
-    params = video_parameters(node, {video['id']: video})
-    assert params['seconds'] == seconds and params['num_frames'] == frames
-    assert params['size'] == '480x832'
-    assert 'videoEdit' not in params
+def test_video_edit_duration_is_not_silently_five_seconds():
+    for text, duration, seconds, frames in [
+        ('替换视频人物，保持镜头不变', 15000, '15', 362),
+        ('替换视频人物', 3000, '4', 107),
+        ('替换视频人物，输出 5 秒', 15000, '5', 124),
+        ('Replace the person; generate a 6-second clip', 15000, '6', 158),
+        ('参考这个视频制作全新短片', 15000, '5', 124),
+    ]:
+        video = source('video', '原片.mp4', durationMs=duration, width=480, height=832)
+        node = {'referenceIds': [video['id']], 'prompt': text}
+        params = video_parameters(node, {video['id']: video})
+        assert params['seconds'] == seconds and params['num_frames'] == frames
+        assert params['size'] == '480x832'
+        assert 'videoEdit' not in params
 
 
 def test_explicit_audio_edit_is_not_overwritten_and_invalid_duration_is_rejected():
@@ -128,13 +128,13 @@ def test_explicit_audio_edit_is_not_overwritten_and_invalid_duration_is_rejected
         video_parameters({**node, 'prompt': '替换人物，输出 20 秒'}, {video['id']: video})
 
 
-@pytest.mark.parametrize('seconds, frames', [(4, 107), (7, 175), (10, 243), (15, 362)])
-def test_panel_duration_overrides_default_and_conflicting_prompt(seconds, frames):
-    for prompt in ('按参考图生成人物动作', '输出 5 秒的人物动作'):
-        parameters = video_parameters({'referenceIds': [], 'prompt': prompt}, {}, duration_seconds=seconds)
-        assert parameters['duration'] == seconds
-        assert parameters['seconds'] == str(seconds)
-        assert parameters['num_frames'] == frames
+def test_panel_duration_overrides_default_and_conflicting_prompt():
+    for seconds, frames in [(4, 107), (7, 175), (10, 243), (15, 362)]:
+        for prompt in ('按参考图生成人物动作', '输出 5 秒的人物动作'):
+            parameters = video_parameters({'referenceIds': [], 'prompt': prompt}, {}, duration_seconds=seconds)
+            assert parameters['duration'] == seconds
+            assert parameters['seconds'] == str(seconds)
+            assert parameters['num_frames'] == frames
 
 
 def test_panel_duration_overrides_source_edit_length_without_postprocessing():
@@ -145,15 +145,20 @@ def test_panel_duration_overrides_source_edit_length_without_postprocessing():
     assert 'videoEdit' not in parameters
 
 
-@pytest.mark.parametrize('seconds', [3, 16, float('nan'), float('inf')])
-def test_panel_duration_outside_supported_range_is_rejected(seconds):
-    with pytest.raises(ProjectError, match='4—15 秒'):
-        video_parameters({'referenceIds': [], 'prompt': '人物动作'}, {}, duration_seconds=seconds)
+def test_panel_duration_outside_supported_range_is_rejected():
+    for seconds in [3, 16, float('nan'), float('inf')]:
+        with pytest.raises(ProjectError, match='4—15 秒'):
+            video_parameters({'referenceIds': [], 'prompt': '人物动作'}, {}, duration_seconds=seconds)
 
 
-@pytest.mark.parametrize(('first_failure', 'expected_posts'), [(None, 1), ('ConnectTimeout', 2),
-                                                              ('ReadError', 1), ('ReadTimeout', 1), ('WriteTimeout', 1)])
-def test_native_prompt_and_full_duration_reach_actual_video_multipart(tmp_path, first_failure, expected_posts):
+def test_native_prompt_and_full_duration_reach_actual_video_multipart(tmp_path_factory):
+    for first_failure, expected_posts in [(None, 1), ('ConnectTimeout', 2),
+                                                                  ('ReadError', 1), ('ReadTimeout', 1), ('WriteTimeout', 1)]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_native_prompt_and_full_duration_reach_actual_video_multipart(tmp_path, first_failure, expected_posts)
+
+
+def check_native_prompt_and_full_duration_reach_actual_video_multipart(tmp_path, first_failure, expected_posts):
     import asyncio
     from email.parser import BytesParser
     from email.policy import default
@@ -216,12 +221,16 @@ def test_native_prompt_and_full_duration_reach_actual_video_multipart(tmp_path, 
     assert all(fields == posts[0] for fields in posts)
 
 
-@pytest.mark.parametrize('slots,indices', [
-    (('first_frame',), [0]),
-    (('last_frame',), [-1]),
-    (('last_frame', 'first_frame'), [0, -1]),
-])
-def test_dual_h3_frame_slots_bind_actual_multipart(slots, indices):
+def test_dual_h3_frame_slots_bind_actual_multipart():
+    for slots, indices in [
+        (('first_frame',), [0]),
+        (('last_frame',), [-1]),
+        (('last_frame', 'first_frame'), [0, -1]),
+    ]:
+        check_dual_h3_frame_slots_bind_actual_multipart(slots, indices)
+
+
+def check_dual_h3_frame_slots_bind_actual_multipart(slots, indices):
     import asyncio
     from email.parser import BytesParser
     from email.policy import default
@@ -336,6 +345,11 @@ def frame_reference(role, kind='image', duration=None):
 
 
 def test_dual_h3_requires_both_anchors_at_submission():
+    check_dual_h3_requires_both_anchors_at_submission()
+    check_dual_h3_rejects_auxiliary_media_at_submission()
+
+
+def check_dual_h3_requires_both_anchors_at_submission():
     model = dual_model()
     spec = dual_spec(model)
     anchors = (frame_reference('first_frame'), frame_reference('last_frame'))
@@ -347,7 +361,7 @@ def test_dual_h3_requires_both_anchors_at_submission():
     validate_generation(spec, model, (), submitting=False)
 
 
-def test_dual_h3_rejects_auxiliary_media_at_submission():
+def check_dual_h3_rejects_auxiliary_media_at_submission():
     model = dual_model()
     spec = dual_spec(model)
     references = (frame_reference('first_frame'), frame_reference('last_frame'),
@@ -361,6 +375,11 @@ def test_dual_h3_rejects_auxiliary_media_at_submission():
 
 
 def test_structure_control_follows_the_control_video():
+    check_structure_control_follows_the_control_video()
+    check_structure_control_reaches_the_multipart_as_control_reference()
+
+
+def check_structure_control_follows_the_control_video():
     from opendirector.integrations.fasth3 import control_parameters
     control = source('video', '人物深度.mp4', durationMs=25541, width=1080, height=1920)
     node = {'referenceIds': [control['id']], 'videoMode': 'control'}
@@ -374,7 +393,7 @@ def test_structure_control_follows_the_control_video():
     assert (params['num_frames'], params['size']) == (226, '1344x768')
 
 
-def test_structure_control_reaches_the_multipart_as_control_reference():
+def check_structure_control_reaches_the_multipart_as_control_reference():
     import asyncio
     from email.parser import BytesParser
     from email.policy import default
@@ -448,9 +467,9 @@ CONFIG = {'kind': 'video', 'protocol': 'vllm_omni', 'url': 'http://localhost:180
           'videoAdapter': 'fasth3', 'apiKey': '', 'authMode': 'none'}
 
 
-@pytest.mark.parametrize('adapter', ['fasth3', 'fasth3_dual'])
-def test_every_fasth3_shaped_model_offers_continuation(adapter):
-    assert 'continuation' in input_rules({**CONFIG, 'videoAdapter': adapter})['videoModes']
+def test_every_fasth3_shaped_model_offers_continuation():
+    for adapter in ['fasth3', 'fasth3_dual']:
+        assert 'continuation' in input_rules({**CONFIG, 'videoAdapter': adapter})['videoModes']
 
 
 def test_fields_name_the_source_job_and_keep_its_canvas():
@@ -522,11 +541,15 @@ def test_an_uploaded_or_foreign_clip_cannot_be_continued():
         run(store, task, lambda request: pytest.fail('nothing may be sent'))
 
 
-@pytest.mark.parametrize('answer', [
-    httpx.Response(400, json={'error': {'message': 'continue_from job video_gen_1 has no cached latents'}}),
-    None,
-])
-def test_a_clip_the_service_no_longer_holds_is_explained(answer):
+def test_a_clip_the_service_no_longer_holds_is_explained():
+    for answer in [
+        httpx.Response(400, json={'error': {'message': 'continue_from job video_gen_1 has no cached latents'}}),
+        None,
+    ]:
+        check_a_clip_the_service_no_longer_holds_is_explained(answer)
+
+
+def check_a_clip_the_service_no_longer_holds_is_explained(answer):
     store, task = fixture(SOURCE_JOB)
 
     def handle(request):
@@ -540,12 +563,12 @@ def test_a_clip_the_service_no_longer_holds_is_explained(answer):
 
 # Fasth3 video edit
 
-@pytest.mark.parametrize('adapter', ['fasth3', 'fasth3_dual'])
-def test_fasth3_shaped_models_provide_local_redraw_only(adapter):
-    config = {**CONFIG, 'videoAdapter': adapter}
-    assert isinstance(adapter_for(config), FastH3VideoEdit)
-    assert capabilities_of(config) == {'video.edit'}
-    assert capabilities_of({**CONFIG, 'videoAdapter': 'minimax_h3'}) == VllmOmniVideo.capabilities
+def test_fasth3_shaped_models_provide_local_redraw_only():
+    for adapter in ['fasth3', 'fasth3_dual']:
+        config = {**CONFIG, 'videoAdapter': adapter}
+        assert isinstance(adapter_for(config), FastH3VideoEdit)
+        assert capabilities_of(config) == {'video.edit'}
+        assert capabilities_of({**CONFIG, 'videoAdapter': 'minimax_h3'}) == VllmOmniVideo.capabilities
 
 
 def test_edit_admission_declares_the_reference_picture_the_request_uploads():
@@ -586,7 +609,16 @@ def recorded(monkeypatch, adapter):
     return calls, reported, remote_job
 
 
-def test_edit_request_is_ref2va_on_the_fixed_schedule_with_a_source_frame_as_reference(monkeypatch):
+def test_edit_request_is_ref2va_on_the_fixed_schedule_with_a_source_frame_as_reference():
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_edit_request_is_ref2va_on_the_fixed_schedule_with_a_source_frame_as_reference(monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_a_boxed_redraw_runs_again_with_its_own_last_edited_frame_as_reference(monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_a_boxed_redraw_that_stops_early_takes_the_last_frame_it_covers(monkeypatch)
+
+
+def check_edit_request_is_ref2va_on_the_fixed_schedule_with_a_source_frame_as_reference(monkeypatch):
     adapter = FastH3VideoEdit()
     calls, _, remote_job = recorded(monkeypatch, adapter)
     checked = capability_parameters(*adapter.edit_parameters(5, 768, 1344))
@@ -604,7 +636,7 @@ def test_edit_request_is_ref2va_on_the_fixed_schedule_with_a_source_frame_as_ref
     assert json.loads(files[2][1][1]) == [[0.0, 1.0]] and json.loads(files[3][1][1]) == 0.0
 
 
-def test_a_boxed_redraw_runs_again_with_its_own_last_edited_frame_as_reference(monkeypatch):
+def check_a_boxed_redraw_runs_again_with_its_own_last_edited_frame_as_reference(monkeypatch):
     adapter = FastH3VideoEdit()
     calls, reported, remote_job = recorded(monkeypatch, adapter)
     result = asyncio.run(adapter.edit_video(CONFIG, VideoEditRequest(prompt='moon', source=b'video', seconds=5, width=768, height=1344,
@@ -615,7 +647,7 @@ def test_a_boxed_redraw_runs_again_with_its_own_last_edited_frame_as_reference(m
     assert reported == [['job-1'], ['job-2']]
 
 
-def test_a_boxed_redraw_that_stops_early_takes_the_last_frame_it_covers(monkeypatch):
+def check_a_boxed_redraw_that_stops_early_takes_the_last_frame_it_covers(monkeypatch):
     adapter = FastH3VideoEdit()
     calls, _, remote_job = recorded(monkeypatch, adapter)
     asyncio.run(adapter.edit_video(CONFIG, VideoEditRequest(prompt='moon', source=b'video', seconds=5, width=768, height=1344,
@@ -623,15 +655,15 @@ def test_a_boxed_redraw_that_stops_early_takes_the_last_frame_it_covers(monkeypa
     assert calls[1][1][0][1][1] == b'last-frame-before-3.0-of-draft-1'
 
 
-@pytest.mark.parametrize('mask', [EditMask(1.0, None, 1.0, 3.0), EditMask(1.0, None, 0.0, 2.5), EditMask(1.0, None), None],
-                         ids=['span-inside', 'span-opens-clip', 'whole-clip', 'sound-only'])
-def test_a_whole_frame_redraw_runs_once(monkeypatch, mask):
-    adapter = FastH3VideoEdit()
-    calls, _, remote_job = recorded(monkeypatch, adapter)
-    result = asyncio.run(adapter.edit_video(CONFIG, VideoEditRequest(prompt='green dress', source=b'video', seconds=5, width=768, height=1344,
-                                                                    picture=mask, sound=EditMask(1.0)), remote_job=remote_job))
-    assert len(calls) == 1 and result.data == b'draft-1'
-    assert calls[0][1][0][1][1] == b'source-still-of-video'
+def test_a_whole_frame_redraw_runs_once():
+    for mask in [EditMask(1.0, None, 1.0, 3.0), EditMask(1.0, None, 0.0, 2.5), EditMask(1.0, None), None]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            adapter = FastH3VideoEdit()
+            calls, _, remote_job = recorded(monkeypatch, adapter)
+            result = asyncio.run(adapter.edit_video(CONFIG, VideoEditRequest(prompt='green dress', source=b'video', seconds=5, width=768, height=1344,
+                                                                            picture=mask, sound=EditMask(1.0)), remote_job=remote_job))
+            assert len(calls) == 1 and result.data == b'draft-1'
+            assert calls[0][1][0][1][1] == b'source-still-of-video'
 
 
 @pytest.fixture(scope='module')
@@ -655,18 +687,18 @@ def colour(still):
     return 'red' if red > 200 and blue < 60 else 'blue' if blue > 200 and red < 60 else (red, blue)
 
 
-@pytest.mark.parametrize('mask, expected', [
-    (None, 'red'),
-    (EditMask(1.0, ((1.0, 0.0),)), 'red'),
-    (EditMask(1.0, None, 1.0, 1.5), 'red'),
-    (EditMask(1.0, None, 0.0, 1.0), 'blue'),
-    (EditMask(1.0, None, None, 0.5), 'red'),
-    (EditMask(1.0, None, 0.0, 2.0), 'red'),
-    (EditMask(1.0, None, 0.0, 2.9), 'red'),
-    (EditMask(1.0, None, 0.0, 47 / 24), 'blue'),
-], ids=['no-picture-mask', 'boxed', 'span-inside', 'span-opens-clip', 'short-opening-span', 'span-to-the-end', 'span-past-the-picture', 'last-frame-kept'])
-def test_the_source_still_is_a_frame_the_edit_keeps(two_tone, mask, expected):
-    assert colour(FastH3VideoEdit._source_still(two_tone, mask)) == expected
+def test_the_source_still_is_a_frame_the_edit_keeps(two_tone):
+    for mask, expected in [
+        (None, 'red'),
+        (EditMask(1.0, ((1.0, 0.0),)), 'red'),
+        (EditMask(1.0, None, 1.0, 1.5), 'red'),
+        (EditMask(1.0, None, 0.0, 1.0), 'blue'),
+        (EditMask(1.0, None, None, 0.5), 'red'),
+        (EditMask(1.0, None, 0.0, 2.0), 'red'),
+        (EditMask(1.0, None, 0.0, 2.9), 'red'),
+        (EditMask(1.0, None, 0.0, 47 / 24), 'blue'),
+    ]:
+        assert colour(FastH3VideoEdit._source_still(two_tone, mask)) == expected
 
 
 def test_the_final_picture_is_found_when_the_sound_runs_longer(tmp_path):

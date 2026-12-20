@@ -42,8 +42,7 @@ def anyio_backend():
     return 'asyncio'
 
 
-@pytest.fixture
-def files(tmp_path):
+def make_files_case(tmp_path):
     png, jpeg = BytesIO(), BytesIO()
     image = Image.new('RGB', (320, 240), 'navy')
     image.save(png, 'PNG')
@@ -57,9 +56,18 @@ def files(tmp_path):
 
 
 @pytest.fixture
-def config():
+def files(tmp_path):
+    return make_files_case(tmp_path)
+
+
+def make_config_case():
     return dict(kind='video', modelId='happywan-prime', protocol='happywan_video', url=WORKSPACE,
                 authMode='bearer', connectionType='api', apiKey=KEY)
+
+
+@pytest.fixture
+def config():
+    return make_config_case()
 
 
 class FixtureStore:
@@ -230,8 +238,15 @@ async def test_video_and_requested_tail_are_persisted_as_separate_assets(tmp_pat
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('restart, suffix', [(True, 'mp4'), (False, 'mov')], ids=['restart', 'explicit'])
-async def test_expired_tail_refreshes_original_task_without_partial_publication(tmp_path, config, files, restart, suffix):
+async def test_expired_tail_refreshes_original_task_without_partial_publication(tmp_path_factory):
+    for restart, suffix in [(True, 'mp4'), (False, 'mov')]:
+        config = make_config_case()
+        tmp_path = tmp_path_factory.mktemp('case')
+        files = make_files_case(tmp_path)
+        await check_expired_tail_refreshes_original_task_without_partial_publication(tmp_path, config, files, restart, suffix)
+
+
+async def check_expired_tail_refreshes_original_task_without_partial_publication(tmp_path, config, files, restart, suffix):
     project = new_project(tmp_path)
     projects, pid, session = project
     configs = ModelConfigs(tmp_path)
@@ -302,8 +317,15 @@ def test_project_validation_uses_happywan_duration_and_allows_silent_video(confi
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("mixed", [False, True])
-async def test_automatic_edit_duration_is_preserved_in_request_not_seconds_contract(tmp_path, config, files, mixed):
+async def test_automatic_edit_duration_is_preserved_in_request_not_seconds_contract(tmp_path_factory):
+    for mixed in [False, True]:
+        config = make_config_case()
+        tmp_path = tmp_path_factory.mktemp('case')
+        files = make_files_case(tmp_path)
+        await check_automatic_edit_duration_is_preserved_in_request_not_seconds_contract(tmp_path, config, files, mixed)
+
+
+async def check_automatic_edit_duration_is_preserved_in_request_not_seconds_contract(tmp_path, config, files, mixed):
     project = new_project(tmp_path)
     projects, project_id, session = project
     configs = ModelConfigs(tmp_path)
@@ -372,14 +394,14 @@ async def test_prime_4k_hdr_request_and_rejections(tmp_path, config, files):
     assert sent['parameters']['output_format'] == 'mp4'
 
 
-@pytest.mark.parametrize('mode,kinds', [
-    ('edit', ['image', 'audio']), ('edit', ['video', 'video']),
-    ('extend', ['video', 'image']), ('extend', ['video', 'audio']),
-])
-def test_edit_source_and_extension_limits(mode, kinds):
-    with pytest.raises(ProjectError) as error:
-        validate_intent({'videoMode': mode}, kinds, submitting=True)
-    assert error.value.code == 'happywan_source'
+def test_edit_source_and_extension_limits():
+    for mode, kinds in [
+        ('edit', ['image', 'audio']), ('edit', ['video', 'video']),
+        ('extend', ['video', 'image']), ('extend', ['video', 'audio']),
+    ]:
+        with pytest.raises(ProjectError) as error:
+            validate_intent({'videoMode': mode}, kinds, submitting=True)
+        assert error.value.code == 'happywan_source'
 
 @pytest.mark.anyio
 async def test_remote_video_polls_past_local_timeout_until_success(tmp_path, config, files, monkeypatch):

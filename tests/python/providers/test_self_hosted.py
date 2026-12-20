@@ -161,18 +161,19 @@ def test_self_hosted_image_and_audio_use_compatible_routes_without_auth(tmp_path
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('dimensions,expected', [((320,640),'480x832'),((640,320),'832x480')])
-def test_fasth3_480p_follows_reference_orientation(tmp_path, dimensions, expected):
-    project = new_project(tmp_path)
-    store, owner, session = project
-    configs = ModelConfigs(tmp_path)
-    config = configs.save('video', 'http://localhost:18091/v1', 'FastH3-Omni', '', connection_type='self_hosted')
-    data = io.BytesIO(); Image.new('RGB', dimensions, 'red').save(data, 'PNG')
-    asset = CreationToolAssets(store).import_file(owner, uuid4(), '角色.png', data.getvalue(), session)
-    task, _, _ = prepared(CreationGeneration(store, configs), project, config,
-        parameters=dict(videoMode='reference'), references=[asset['id']])
-    assert task['parameters']['size'] == expected
-    assert task['parameters']['num_inference_steps'] == 8
+def test_fasth3_480p_follows_reference_orientation(tmp_path_factory):
+    for dimensions, expected in [((320,640),'480x832'),((640,320),'832x480')]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = new_project(tmp_path)
+        store, owner, session = project
+        configs = ModelConfigs(tmp_path)
+        config = configs.save('video', 'http://localhost:18091/v1', 'FastH3-Omni', '', connection_type='self_hosted')
+        data = io.BytesIO(); Image.new('RGB', dimensions, 'red').save(data, 'PNG')
+        asset = CreationToolAssets(store).import_file(owner, uuid4(), '角色.png', data.getvalue(), session)
+        task, _, _ = prepared(CreationGeneration(store, configs), project, config,
+            parameters=dict(videoMode='reference'), references=[asset['id']])
+        assert task['parameters']['size'] == expected
+        assert task['parameters']['num_inference_steps'] == 8
 
 
 @pytest.mark.parametrize('origin,expected_auth', [('http://localhost:9999','Bearer private-token'),('https://cdn.example',None)])
@@ -262,24 +263,29 @@ def test_self_hosted_speech_uses_the_server_default_or_chosen_voice(tmp_path):
 
 # Self hosted proxy
 
-@pytest.mark.parametrize('base, equivalent', [
-    ('http://8.92.9.154:8094/v1', 'http://8.92.9.154:8094/videos/id/content'),
-    ('http://192.168.1.20:8093/v1', 'http://192.168.1.20:8093/videos/id/content'),
-    ('https://model.example/v1', 'https://MODEL.example:443/videos/id/content'),
-    ('http://model.example:80/v1', 'http://model.example/videos/id/content'),
-])
-def test_self_hosted_origin_is_direct_for_vpn_lan_and_public_services(base, equivalent):
-    config = {'connectionType': 'self_hosted', 'url': base}
-    assert trust_environment(base, config=config) is False
-    assert trust_environment(equivalent, config=config) is False
-    assert trust_environment('https://cdn.example/content', config=config) is True
-    assert trust_environment(base, config={**config, 'connectionType': 'api'}) is True
-    assert trust_environment('http://127.0.0.1:9000/v1') is False
-    assert trust_environment('http://8.92.9.154:9000/v1', config={**config, 'url': 'http://8.92.9.154:8094/v1'}) is True
+def test_self_hosted_origin_is_direct_for_vpn_lan_and_public_services():
+    for base, equivalent in [
+        ('http://8.92.9.154:8094/v1', 'http://8.92.9.154:8094/videos/id/content'),
+        ('http://192.168.1.20:8093/v1', 'http://192.168.1.20:8093/videos/id/content'),
+        ('https://model.example/v1', 'https://MODEL.example:443/videos/id/content'),
+        ('http://model.example:80/v1', 'http://model.example/videos/id/content'),
+    ]:
+        config = {'connectionType': 'self_hosted', 'url': base}
+        assert trust_environment(base, config=config) is False
+        assert trust_environment(equivalent, config=config) is False
+        assert trust_environment('https://cdn.example/content', config=config) is True
+        assert trust_environment(base, config={**config, 'connectionType': 'api'}) is True
+        assert trust_environment('http://127.0.0.1:9000/v1') is False
+        assert trust_environment('http://8.92.9.154:9000/v1', config={**config, 'url': 'http://8.92.9.154:8094/v1'}) is True
 
 
-@pytest.mark.parametrize('connection_type,proxy_mode', [('self_hosted', 'system'), ('api', 'direct')])
-def test_non_loopback_service_works_with_broken_system_proxy(monkeypatch, connection_type, proxy_mode):
+def test_non_loopback_service_works_with_broken_system_proxy():
+    for connection_type, proxy_mode in [('self_hosted', 'system'), ('api', 'direct')]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_non_loopback_service_works_with_broken_system_proxy(monkeypatch, connection_type, proxy_mode)
+
+
+def check_non_loopback_service_works_with_broken_system_proxy(monkeypatch, connection_type, proxy_mode):
     """Use a local DNS alias to exercise real HTTPX proxy selection, without VPN."""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args): pass
@@ -385,12 +391,16 @@ def test_external_result_cdn_keeps_proxy_and_never_receives_service_token(monkey
 
 # Self hosted queue
 
-@pytest.fixture
-def context(tmp_path):
+def make_context_case(tmp_path):
     store, pid, session = new_project(tmp_path, '自部署排队')
     configs = ModelConfigs(tmp_path)
     config = configs.save('video', 'http://127.0.0.1:18092/v1', 'FastH3-Omni', '', connection_type='self_hosted')
     return store, session, {'id': str(pid)}, configs, config
+
+
+@pytest.fixture
+def context(tmp_path):
+    return make_context_case(tmp_path)
 
 
 def prepare(manager, context):
@@ -398,7 +408,23 @@ def prepare(manager, context):
     return prepared(manager, (store, project['id'], session), config, parameters={'videoMode': 'reference'})
 
 
-def test_peer_cancellation_while_waiting_for_video_capacity_survives_release(context):
+def test_peer_cancellation_while_waiting_for_video_capacity_survives_release(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    context = make_context_case(tmp_path)
+    check_peer_cancellation_while_waiting_for_video_capacity_survives_release(context)
+    tmp_path = tmp_path_factory.mktemp('case')
+    context = make_context_case(tmp_path)
+    check_same_video_service_remains_queued_until_previous_task_finishes(context)
+    tmp_path = tmp_path_factory.mktemp('case')
+    context = make_context_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_timeout_keeps_remote_id_and_explains_cloud_execution_continues(context, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    context = make_context_case(tmp_path)
+    check_failed_video_download_keeps_remote_task_for_recovery_without_resubmission(context)
+
+
+def check_peer_cancellation_while_waiting_for_video_capacity_survives_release(context):
     store, session, project, configs, config = context
     calls = []
 
@@ -434,7 +460,7 @@ def test_peer_cancellation_while_waiting_for_video_capacity_survives_release(con
     asyncio.run(run())
 
 
-def test_same_video_service_remains_queued_until_previous_task_finishes(context):
+def check_same_video_service_remains_queued_until_previous_task_finishes(context):
     store, _, project, configs, _ = context
 
     async def run():
@@ -475,7 +501,7 @@ def test_same_video_service_remains_queued_until_previous_task_finishes(context)
     asyncio.run(run())
 
 
-def test_timeout_keeps_remote_id_and_explains_cloud_execution_continues(context, monkeypatch):
+def check_timeout_keeps_remote_id_and_explains_cloud_execution_continues(context, monkeypatch):
     store, _, project, configs, _ = context
     assert _execution_timeout({'kind': 'video', 'protocol': 'vllm_omni'}) == 14400
     assert _execution_timeout({'kind': 'video', 'protocol': 'happywan_video'}) == 1800
@@ -506,7 +532,7 @@ def test_timeout_keeps_remote_id_and_explains_cloud_execution_continues(context,
     asyncio.run(run())
 
 
-def test_failed_video_download_keeps_remote_task_for_recovery_without_resubmission(context):
+def check_failed_video_download_keeps_remote_task_for_recovery_without_resubmission(context):
     store, _, project, configs, _ = context
 
     class Provider:
@@ -531,9 +557,15 @@ def test_failed_video_download_keeps_remote_task_for_recovery_without_resubmissi
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('fail_first', [False, True])
-@pytest.mark.parametrize('model', ['FastH3-Omni', 'MiniMaxAI/MiniMax-H3'])
-def test_video_download_preserves_original_bytes_and_recovers_without_resubmission(context, fail_first, model):
+def test_video_download_preserves_original_bytes_and_recovers_without_resubmission(tmp_path_factory):
+    for model in ['FastH3-Omni', 'MiniMaxAI/MiniMax-H3']:
+        for fail_first in [False, True]:
+            tmp_path = tmp_path_factory.mktemp('case')
+            context = make_context_case(tmp_path)
+            check_video_download_preserves_original_bytes_and_recovers_without_resubmission(context, fail_first, model)
+
+
+def check_video_download_preserves_original_bytes_and_recovers_without_resubmission(context, fail_first, model):
     store, session, project, configs, saved = context
     config = configs.save('video', saved['url'], model, '', saved['id'], connection_type='self_hosted', protocol='vllm_omni')
     requests = []
@@ -578,8 +610,14 @@ def test_video_download_preserves_original_bytes_and_recovers_without_resubmissi
     assert sum(path.endswith('/content') for _, path in requests) == (2 if fail_first else 1)
 
 
-@pytest.mark.parametrize('state', ['interrupted', 'failed'])
-def test_interrupted_remote_video_can_be_cancelled_without_resubmission(context, state):
+def test_interrupted_remote_video_can_be_cancelled_without_resubmission(tmp_path_factory):
+    for state in ['interrupted', 'failed']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        context = make_context_case(tmp_path)
+        check_interrupted_remote_video_can_be_cancelled_without_resubmission(context, state)
+
+
+def check_interrupted_remote_video_can_be_cancelled_without_resubmission(context, state):
     store, session, project, configs, _ = context
 
     class Provider:
@@ -604,7 +642,19 @@ def test_interrupted_remote_video_can_be_cancelled_without_resubmission(context,
     asyncio.run(run())
 
 
-def test_waiting_for_one_service_does_not_block_other_services_and_can_be_cancelled(context):
+def test_waiting_for_one_service_does_not_block_other_services_and_can_be_cancelled(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    context = make_context_case(tmp_path)
+    check_waiting_for_one_service_does_not_block_other_services_and_can_be_cancelled(context)
+    tmp_path = tmp_path_factory.mktemp('case')
+    context = make_context_case(tmp_path)
+    check_interrupted_task_resumes_same_id_with_no_new_submission(context)
+    tmp_path = tmp_path_factory.mktemp('case')
+    context = make_context_case(tmp_path)
+    check_cancel_interrupted_task_rejects_changed_service(context)
+
+
+def check_waiting_for_one_service_does_not_block_other_services_and_can_be_cancelled(context):
     store, session, project, configs, _ = context
     other_config = configs.save('video', 'http://127.0.0.1:18093/v1', 'FastH3-Omni', '', connection_type='self_hosted')
 
@@ -677,7 +727,7 @@ def test_queue_wait_is_not_part_of_execution_timeout(context, monkeypatch):
     asyncio.run(run())
 
 
-def test_interrupted_task_resumes_same_id_with_no_new_submission(context):
+def check_interrupted_task_resumes_same_id_with_no_new_submission(context):
     store, session, project, configs, _ = context
     class Provider:
         recovered = []
@@ -702,7 +752,7 @@ def test_interrupted_task_resumes_same_id_with_no_new_submission(context):
     asyncio.run(run())
 
 
-def test_cancel_interrupted_task_rejects_changed_service(context):
+def check_cancel_interrupted_task_rejects_changed_service(context):
     store, session, project, configs, config = context
     class Provider:
         def validate(self, *args): pass
@@ -724,16 +774,20 @@ def test_cancel_interrupted_task_rejects_changed_service(context):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('status, object_type, returned_id, terminal', [
-    (200, 'video', 'original-remote', True),
-    (400, 'video', 'original-remote', True),
-    (400, 'video', 'another-job', False),
-    (500, 'video', 'original-remote', True),
-    (500, 'video', 'another-job', False),
-    (500, 'error', 'original-remote', False),
-    (503, 'video', 'original-remote', False),
-])
-def test_terminal_video_failure_requires_evidence_for_the_same_task(status, object_type, returned_id, terminal):
+def test_terminal_video_failure_requires_evidence_for_the_same_task():
+    for status, object_type, returned_id, terminal in [
+        (200, 'video', 'original-remote', True),
+        (400, 'video', 'original-remote', True),
+        (400, 'video', 'another-job', False),
+        (500, 'video', 'original-remote', True),
+        (500, 'video', 'another-job', False),
+        (500, 'error', 'original-remote', False),
+        (503, 'video', 'original-remote', False),
+    ]:
+        check_terminal_video_failure_requires_evidence_for_the_same_task(status, object_type, returned_id, terminal)
+
+
+def check_terminal_video_failure_requires_evidence_for_the_same_task(status, object_type, returned_id, terminal):
     calls = []
     def handle(request):
         calls.append(request.method)
@@ -779,9 +833,13 @@ def test_confirmed_failed_video_does_not_recover_or_generate_again(context):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('model', ['FastH3-Omni', 'MiniMaxAI/MiniMax-H3'])
-@pytest.mark.parametrize('state', ['failed', 'cancelled', 'expired'])
-def test_both_video_adapters_recognize_terminal_status_without_new_submission(model, state):
+def test_both_video_adapters_recognize_terminal_status_without_new_submission():
+    for state in ['failed', 'cancelled', 'expired']:
+        for model in ['FastH3-Omni', 'MiniMaxAI/MiniMax-H3']:
+            check_both_video_adapters_recognize_terminal_status_without_new_submission(model, state)
+
+
+def check_both_video_adapters_recognize_terminal_status_without_new_submission(model, state):
     calls = []
     def handle(request):
         calls.append(request.method)
@@ -797,8 +855,12 @@ def test_both_video_adapters_recognize_terminal_status_without_new_submission(mo
     assert calls == ['GET']
 
 
-@pytest.mark.parametrize('model', ['FastH3-Omni', 'MiniMaxAI/MiniMax-H3'])
-def test_vllm_poll_retries_transient_500_without_resubmitting_and_keeps_terminal_500_immediate(model):
+def test_vllm_poll_retries_transient_500_without_resubmitting_and_keeps_terminal_500_immediate():
+    for model in ['FastH3-Omni', 'MiniMaxAI/MiniMax-H3']:
+        check_vllm_poll_retries_transient_500_without_resubmitting_and_keeps_terminal_500_immediate(model)
+
+
+def check_vllm_poll_retries_transient_500_without_resubmitting_and_keeps_terminal_500_immediate(model):
     calls, submitted = [], []
     def transient_then_done(request):
         calls.append((request.method, request.url.path))
@@ -1074,21 +1136,21 @@ def test_remote_video_stalled_result_handoff_stays_bounded(context, monkeypatch)
 
 # Local inference transport
 
-@pytest.mark.parametrize('exit_code', [0, 3])
-def test_command_supervisor_preserves_output_and_exit_status_without_parent_eof(exit_code):
-    process = subprocess.Popen([sys.executable, '-I', str(WORKER), 'run', sys.executable,
-                                '-c', f'print("command-output", flush=True); raise SystemExit({exit_code})'],
-                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    try:
-        assert 'childPid' in json.loads(process.stdout.readline())
-        assert process.wait(timeout=5) == exit_code
-        assert process.stdout.read() == b'command-output\n'
-        assert process.stderr.read() == b''
-    finally:
-        process.stdin.close()
-        if process.poll() is None:
-            process.kill()
-        process.wait()
+def test_command_supervisor_preserves_output_and_exit_status_without_parent_eof():
+    for exit_code in [0, 3]:
+        process = subprocess.Popen([sys.executable, '-I', str(WORKER), 'run', sys.executable,
+                                    '-c', f'print("command-output", flush=True); raise SystemExit({exit_code})'],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            assert 'childPid' in json.loads(process.stdout.readline())
+            assert process.wait(timeout=5) == exit_code
+            assert process.stdout.read() == b'command-output\n'
+            assert process.stderr.read() == b''
+        finally:
+            process.stdin.close()
+            if process.poll() is None:
+                process.kill()
+            process.wait()
 
 
 def test_gateway_authenticates_streams_and_releases_requests_on_disconnect(tmp_path):

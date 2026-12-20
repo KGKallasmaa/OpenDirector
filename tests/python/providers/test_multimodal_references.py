@@ -1,3 +1,4 @@
+from test_creation_canvas_service import make_project_case
 import asyncio
 import base64
 import io
@@ -47,8 +48,7 @@ def config(kind='video'):
             'url': 'https://api.deepseek.com' if kind == 'agent' else BASE, 'apiKey': 'private'}
 
 
-@pytest.fixture
-def media(tmp_path):
+def make_media_case(tmp_path):
     projects, pid, session = new_project(tmp_path, '四类参考')
     store = CreationGeneration(projects, ModelConfigs(tmp_path)).store
     canvas = CreationToolAssets(projects); owner = str(pid)
@@ -62,6 +62,11 @@ def media(tmp_path):
     audio = add('节奏.wav', buf.getvalue())
     text = add('说明.md', '保留几何构图'.encode())
     return store, owner, session, canvas, image, audio, text
+
+
+@pytest.fixture
+def media(tmp_path):
+    return make_media_case(tmp_path)
 
 
 def task(owner, refs=(), **changes):
@@ -121,7 +126,18 @@ def test_generation_limits_modes_and_audio_combinations_preserve_inputs(media):
     assert original == saved
 
 
-def test_real_adapter_encodes_reference_roles_and_resume_never_reads_sources(media, monkeypatch):
+def test_real_adapter_encodes_reference_roles_and_resume_never_reads_sources(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    media = make_media_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_real_adapter_encodes_reference_roles_and_resume_never_reads_sources(media, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    media = make_media_case(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_ark_reference_video_and_authorized_image_reach_wire(media, monkeypatch)
+
+
+def check_real_adapter_encodes_reference_roles_and_resume_never_reads_sources(media, monkeypatch):
     store, owner, _, _, image, audio, _ = media
     calls = []
     def handler(request):
@@ -142,7 +158,7 @@ def test_real_adapter_encodes_reference_roles_and_resume_never_reads_sources(med
     assert len(calls) == 1
 
 
-def test_ark_reference_video_and_authorized_image_reach_wire(media, monkeypatch):
+def check_ark_reference_video_and_authorized_image_reach_wire(media, monkeypatch):
     store, owner, _, _, image, _, _ = media
     video_id = str(uuid4())
     video = {'id': video_id, 'name': 'reference.mp4', 'type': 'video/mp4',
@@ -194,15 +210,17 @@ def small_video(tmp_path_factory):
     return path.read_bytes()
 
 
-@pytest.mark.parametrize(('count', 'seconds'), [(4, 3), (2, 8)])
-def test_audio_count_and_total_duration_are_checked_together(media, count, seconds):
-    store, owner, session, canvas, image, _, _ = media
-    buf = io.BytesIO()
-    with wave.open(buf, 'wb') as wav:
-        wav.setparams((1, 2, 24000, 0, 'NONE', 'not compressed')); wav.writeframes(b'\0\0' * 24000 * seconds)
-    audios = [canvas.import_file(owner, str(uuid4()), f'音频{i}.wav', buf.getvalue(), session) for i in range(count)]
-    with pytest.raises(ProjectError, match='最多 3 段，总时长不超过 15 秒'):
-        generation_references(store, task(owner, [image, *audios]), config())
+def test_audio_count_and_total_duration_are_checked_together(tmp_path_factory):
+    for count, seconds in [(4, 3), (2, 8)]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        media = make_media_case(tmp_path)
+        store, owner, session, canvas, image, _, _ = media
+        buf = io.BytesIO()
+        with wave.open(buf, 'wb') as wav:
+            wav.setparams((1, 2, 24000, 0, 'NONE', 'not compressed')); wav.writeframes(b'\0\0' * 24000 * seconds)
+        audios = [canvas.import_file(owner, str(uuid4()), f'音频{i}.wav', buf.getvalue(), session) for i in range(count)]
+        with pytest.raises(ProjectError, match='最多 3 段，总时长不超过 15 秒'):
+            generation_references(store, task(owner, [image, *audios]), config())
 
 
 # Minimax video
@@ -236,17 +254,19 @@ def test_official_profile_and_shared_connection_are_distinct_from_self_hosted(tm
         configs.save('video', minimax_config()['url'], 'MiniMax-H3', 'private', protocol='minimax_video_v2', video_capabilities={})
 
 
-@pytest.mark.parametrize('roles', [['first_frame'], ['last_frame'], ['first_frame', 'last_frame']])
-def test_explicit_frame_slots_preserve_asset_bytes_and_allow_one_asset_in_both_slots(media, roles):
-    store, owner, _, _, image, _, _ = media
-    adapter = MinimaxVideoGeneration(store)
-    value = task(owner, [image], videoMode='first_frame',
-        referenceRoles=[dict(assetId=image['id'], role=role) for role in roles])
-    prepared = adapter.prepare_inputs(owner, value, minimax_config())
-    payload = adapter.payload(minimax_config(), value, prepared)
-    assert [item['role'] for item in payload['content'][1:]] == roles
-    assert payload['ratio'] == 'adaptive'
-    assert all(item['image_url']['url'].startswith('data:image/png;base64,') for item in payload['content'][1:])
+def test_explicit_frame_slots_preserve_asset_bytes_and_allow_one_asset_in_both_slots(tmp_path_factory):
+    for roles in [['first_frame'], ['last_frame'], ['first_frame', 'last_frame']]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        media = make_media_case(tmp_path)
+        store, owner, _, _, image, _, _ = media
+        adapter = MinimaxVideoGeneration(store)
+        value = task(owner, [image], videoMode='first_frame',
+            referenceRoles=[dict(assetId=image['id'], role=role) for role in roles])
+        prepared = adapter.prepare_inputs(owner, value, minimax_config())
+        payload = adapter.payload(minimax_config(), value, prepared)
+        assert [item['role'] for item in payload['content'][1:]] == roles
+        assert payload['ratio'] == 'adaptive'
+        assert all(item['image_url']['url'].startswith('data:image/png;base64,') for item in payload['content'][1:])
 
 
 def test_reference_audio_alone_and_pre_submission_rejections(media):
@@ -265,8 +285,12 @@ def test_reference_audio_alone_and_pre_submission_rejections(media):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('resume', [False, True])
-async def test_protocol_poll_resume_and_cdn_download_never_forward_key(resume):
+async def test_protocol_poll_resume_and_cdn_download_never_forward_key():
+    for resume in [False, True]:
+        await check_protocol_poll_resume_and_cdn_download_never_forward_key(resume)
+
+
+async def check_protocol_poll_resume_and_cdn_download_never_forward_key(resume):
     requests, accepted, ready = [], [], []
     async def submitted(identity):
         accepted.append(identity)
@@ -338,9 +362,15 @@ async def test_poll_retries_transient_500_and_429_without_resubmitting():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('slot', ['first_frame', 'last_frame'])
-@pytest.mark.parametrize('subject_role', [None, 'main'])
-async def test_real_generation_acceptance_freezes_frame_roles_and_output_parameters(project, slot, subject_role, tmp_path):
+async def test_real_generation_acceptance_freezes_frame_roles_and_output_parameters(tmp_path_factory):
+    for subject_role in [None, 'main']:
+        for slot in ['first_frame', 'last_frame']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_real_generation_acceptance_freezes_frame_roles_and_output_parameters(project, slot, subject_role, tmp_path)
+
+
+async def check_real_generation_acceptance_freezes_frame_roles_and_output_parameters(project, slot, subject_role, tmp_path):
     store, pid, session = project
     configs = ModelConfigs(store.local.repository)
     model = configs.save('video', minimax_config()['url'], 'MiniMax-H3', 'private', protocol='minimax_video_v2')
@@ -460,33 +490,37 @@ def test_encoded_budget_is_checked_before_acceptance(media, monkeypatch):
         MinimaxVideoGeneration(store).prepare_inputs(owner, task(owner, [image]), minimax_config())
 
 
-@pytest.mark.parametrize('model,resolutions,minimum', [
-    ('MiniMax-H3', ['768P', '2K'], 4),
-    ('MiniMax-H3-Highspeed', ['480P', '768P'], 4),
-    ('MiniMax-H3-Lite', ['480P', '768P'], 4),
-    ('MiniMax-H3-Max', ['480P', '768P'], 5),
-])
-def test_official_variants_enforce_native_outputs(model, resolutions, minimum):
-    configured = {**minimax_config(), 'modelId': model}
-    adapter = MinimaxVideoGeneration(None)
-    adapter.validate('video', configured)
-    rules = input_rules(configured)
-    assert rules['outputResolutions'] == resolutions
-    assert rules['videoCapabilities']['outputs'][0]['durations'] == list(range(minimum, 16))
-    prepared = {'content': [{'type': 'text', 'text': 'test'}]}
-    for resolution in resolutions:
-        result = adapter.payload(configured, {'parameters': {'resolution': resolution, 'duration': minimum}}, prepared)
-        assert result['model'] == model
-    invalid = '480P' if model == 'MiniMax-H3' else '2K'
-    with pytest.raises(ProjectError, match='输出规格无效'):
-        adapter.payload(configured, {'parameters': {'resolution': invalid}}, prepared)
-    with pytest.raises(ProjectError, match='输出规格无效'):
-        adapter.payload(configured, {'parameters': {'duration': minimum - 1}}, prepared)
+def test_official_variants_enforce_native_outputs():
+    for model, resolutions, minimum in [
+        ('MiniMax-H3', ['768P', '2K'], 4),
+        ('MiniMax-H3-Highspeed', ['480P', '768P'], 4),
+        ('MiniMax-H3-Lite', ['480P', '768P'], 4),
+        ('MiniMax-H3-Max', ['480P', '768P'], 5),
+    ]:
+        configured = {**minimax_config(), 'modelId': model}
+        adapter = MinimaxVideoGeneration(None)
+        adapter.validate('video', configured)
+        rules = input_rules(configured)
+        assert rules['outputResolutions'] == resolutions
+        assert rules['videoCapabilities']['outputs'][0]['durations'] == list(range(minimum, 16))
+        prepared = {'content': [{'type': 'text', 'text': 'test'}]}
+        for resolution in resolutions:
+            result = adapter.payload(configured, {'parameters': {'resolution': resolution, 'duration': minimum}}, prepared)
+            assert result['model'] == model
+        invalid = '480P' if model == 'MiniMax-H3' else '2K'
+        with pytest.raises(ProjectError, match='输出规格无效'):
+            adapter.payload(configured, {'parameters': {'resolution': invalid}}, prepared)
+        with pytest.raises(ProjectError, match='输出规格无效'):
+            adapter.payload(configured, {'parameters': {'duration': minimum - 1}}, prepared)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('code', 'message'), [(1026, '输入内容涉及敏感信息'), (1027, '生成内容涉及敏感信息')])
-async def test_moderation_failures_say_the_content_was_rejected_instead_of_a_generic_provider_error(code, message):
+async def test_moderation_failures_say_the_content_was_rejected_instead_of_a_generic_provider_error():
+    for code, message in [(1026, '输入内容涉及敏感信息'), (1027, '生成内容涉及敏感信息')]:
+        await check_moderation_failures_say_the_content_was_rejected_instead_of_a_generic_provider_error(code, message)
+
+
+async def check_moderation_failures_say_the_content_was_rejected_instead_of_a_generic_provider_error(code, message):
     def handle(request):
         if request.method == 'POST':
             return httpx.Response(200, json={'task_id': 'task-1'})

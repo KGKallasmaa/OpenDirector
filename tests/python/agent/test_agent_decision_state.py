@@ -41,8 +41,7 @@ CUSTOM_SUBMISSION = DecisionAnswerSubmit(answers=[
 ])
 
 
-@pytest.fixture
-def project(tmp_path):
+def make_project_case(tmp_path):
     projects = CreationProjects(LocalProjects(tmp_path))
     pid, session = uuid4(), str(uuid4())
     receipt = projects.execute(parse_command({
@@ -55,12 +54,21 @@ def project(tmp_path):
 
 
 @pytest.fixture
-def task(project):
+def project(tmp_path):
+    return make_project_case(tmp_path)
+
+
+def make_task_case(project):
     projects, pid, _ = project
     store = DecisionStore(projects)
     tid = uuid4()
     store.begin_task(pid, uuid5(pid, 'assistant'), tid, mode='ask', runtime='default', referenced_asset_ids=[])
     return store, tid
+
+
+@pytest.fixture
+def task(project):
+    return make_task_case(project)
 
 
 def test_command_id_for_write_preserves_stored_cli_identity_and_uses_operation_uuid(project, task):
@@ -134,8 +142,15 @@ def _record_completed_plan_write(project, store, task_id, turn_id, *, stage):
     return operation_id, command_id, receipt
 
 
-@pytest.mark.parametrize('decision_status', ['answer_saved', 'resume_failed', 'resuming'])
-def test_answered_plan_accepts_current_explicit_step_selection(project, task, tmp_path, decision_status):
+def test_answered_plan_accepts_current_explicit_step_selection(tmp_path_factory):
+    for decision_status in ['answer_saved', 'resume_failed', 'resuming']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task = make_task_case(project)
+        check_answered_plan_accepts_current_explicit_step_selection(project, task, tmp_path, decision_status)
+
+
+def check_answered_plan_accepts_current_explicit_step_selection(project, task, tmp_path, decision_status):
     _, pid, session = project
     store, tid = task
     store.save_plan(pid, tid, UpdatePlanInput(summary='Video plan', steps=['Write storyboard', 'Edit video']))
@@ -189,7 +204,17 @@ def test_answered_plan_accepts_current_explicit_step_selection(project, task, tm
         assert stale.value.code == 'plan_revision_stale'
 
 
-def test_answered_plan_selection_rejects_stale_asset_dependency(project):
+def test_answered_plan_selection_rejects_stale_asset_dependency(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_answered_plan_selection_rejects_stale_asset_dependency(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    task = make_task_case(project)
+    check_adjustment_cannot_resolve_a_later_answer_on_the_same_plan_revision(project, task)
+
+
+def check_answered_plan_selection_rejects_stale_asset_dependency(project):
     projects, pid, session = project
     asset = _write_text_asset(projects, pid, session, 'brief.md')
     store, tid = DecisionStore(projects), uuid4()
@@ -207,7 +232,7 @@ def test_answered_plan_selection_rejects_stale_asset_dependency(project):
     assert store.get_task(pid, tid) == answer['task']
 
 
-def test_adjustment_cannot_resolve_a_later_answer_on_the_same_plan_revision(project, task):
+def check_adjustment_cannot_resolve_a_later_answer_on_the_same_plan_revision(project, task):
     _, pid, session = project
     store, tid = task
     store.save_plan(pid, tid, UpdatePlanInput(summary='Original plan'))
@@ -272,34 +297,34 @@ def test_running_auto_appends_with_original_write_and_resolves_ambiguous_edits(p
     assert continued['plan']['steps'][1]['operationId'] == op_id
 
 
-@pytest.mark.parametrize('suffix', ['(Recommended)', '(recommended)', '（推荐）', '(推荐)', '[Recommended]', '【推荐】'])
-def test_option_labels_strip_recommendation_badges(suffix):
-    question = deepcopy(SAMPLE_QUESTION)
-    question['options'][0]['label'] = f'8 秒 {suffix} {suffix}'
-    parsed = AskUserInput(questions=[question])
-    assert parsed.questions[0].options[0].label == '8 秒'
-    assert strip_recommended_marker('  First option  ') == 'First option'
-    assert strip_recommended_marker('Keep (Recommended) in the middle') == 'Keep (Recommended) in the middle'
+def test_option_labels_strip_recommendation_badges():
+    for suffix in ['(Recommended)', '(recommended)', '（推荐）', '(推荐)', '[Recommended]', '【推荐】']:
+        question = deepcopy(SAMPLE_QUESTION)
+        question['options'][0]['label'] = f'8 秒 {suffix} {suffix}'
+        parsed = AskUserInput(questions=[question])
+        assert parsed.questions[0].options[0].label == '8 秒'
+        assert strip_recommended_marker('  First option  ') == 'First option'
+        assert strip_recommended_marker('Keep (Recommended) in the middle') == 'Keep (Recommended) in the middle'
 
 
-@pytest.mark.parametrize('change', [
-    {'options': []},
-    {'options': [SAMPLE_QUESTION['options'][0]] * 2},
-    {'options': [{'id': 'a', 'label': ' ', 'impact': 'Impact'}]},
-    {'options': [{'id': 'a', 'label': '(Recommended)', 'impact': 'Impact'}]},
-    {'options': [{'id': ' ', 'label': 'Label', 'impact': 'Impact'}]},
-    {'options': [{'id': 'a', 'label': 'Label', 'impact': ' '}]},
-    {'id': ' '}, {'question': ' '}, {'unexpected': True},
-    {'defaultOptionIds': ['8s']}, {'defaultText': 'default'},
-    {'required': False, 'defaultOptionIds': ['missing']},
-    {'required': False, 'defaultOptionIds': ['8s', '5s']},
-    {'required': False, 'defaultText': ' '},
-    {'required': False, 'defaultOptionIds': ['8s'], 'defaultText': 'conflict'},
-    {'required': False, 'multiSelect': True, 'defaultOptionIds': ['8s', '8s']},
-])
-def test_question_option_and_default_validation(change):
-    with pytest.raises(ValidationError):
-        QuestionItemModel.model_validate({**deepcopy(SAMPLE_QUESTION), **change})
+def test_question_option_and_default_validation():
+    for change in [
+        {'options': []},
+        {'options': [SAMPLE_QUESTION['options'][0]] * 2},
+        {'options': [{'id': 'a', 'label': ' ', 'impact': 'Impact'}]},
+        {'options': [{'id': 'a', 'label': '(Recommended)', 'impact': 'Impact'}]},
+        {'options': [{'id': ' ', 'label': 'Label', 'impact': 'Impact'}]},
+        {'options': [{'id': 'a', 'label': 'Label', 'impact': ' '}]},
+        {'id': ' '}, {'question': ' '}, {'unexpected': True},
+        {'defaultOptionIds': ['8s']}, {'defaultText': 'default'},
+        {'required': False, 'defaultOptionIds': ['missing']},
+        {'required': False, 'defaultOptionIds': ['8s', '5s']},
+        {'required': False, 'defaultText': ' '},
+        {'required': False, 'defaultOptionIds': ['8s'], 'defaultText': 'conflict'},
+        {'required': False, 'multiSelect': True, 'defaultOptionIds': ['8s', '8s']},
+    ]:
+        with pytest.raises(ValidationError):
+            QuestionItemModel.model_validate({**deepcopy(SAMPLE_QUESTION), **change})
 
 
 def test_question_group_requires_unique_ids_and_bounded_count():
@@ -308,61 +333,61 @@ def test_question_group_requires_unique_ids_and_bounded_count():
             AskUserInput(questions=questions)
 
 
-@pytest.mark.parametrize(('multi_select', 'source', 'fields', 'selected', 'text'), [
-    (False, 'options', {'selectedOptionIds': ['8s']}, ['8s'], '8 秒'),
-    (True, 'options', {'selectedOptionIds': ['15s', '5s', '15s']}, ['15s', '5s'], '15 秒、5 秒'),
-    (False, 'custom', {'customText': '  12 秒，最后留 3 秒空镜  '}, [], '12 秒，最后留 3 秒空镜'),
-])
-def test_answers_normalize_single_multi_and_custom(multi_select, source, fields, selected, text):
-    question = QuestionItemModel(**dict(SAMPLE_QUESTION, multiSelect=multi_select)).model_dump()
-    answer = AnswerItemInput(questionId='duration', source=source, **fields)
-    normalized, fingerprint = normalize_answers([question], [answer])
-    assert normalized[0]['source'] == source
-    assert normalized[0]['selectedOptionIds'] == selected
-    assert normalized[0]['displayText'] == text
-    assert fingerprint.startswith('sha256:')
-    assert normalize_answers([question], [answer]) == (normalized, fingerprint)
+def test_answers_normalize_single_multi_and_custom():
+    for multi_select, source, fields, selected, text in [
+        (False, 'options', {'selectedOptionIds': ['8s']}, ['8s'], '8 秒'),
+        (True, 'options', {'selectedOptionIds': ['15s', '5s', '15s']}, ['15s', '5s'], '15 秒、5 秒'),
+        (False, 'custom', {'customText': '  12 秒，最后留 3 秒空镜  '}, [], '12 秒，最后留 3 秒空镜'),
+    ]:
+        question = QuestionItemModel(**dict(SAMPLE_QUESTION, multiSelect=multi_select)).model_dump()
+        answer = AnswerItemInput(questionId='duration', source=source, **fields)
+        normalized, fingerprint = normalize_answers([question], [answer])
+        assert normalized[0]['source'] == source
+        assert normalized[0]['selectedOptionIds'] == selected
+        assert normalized[0]['displayText'] == text
+        assert fingerprint.startswith('sha256:')
+        assert normalize_answers([question], [answer]) == (normalized, fingerprint)
 
 
-@pytest.mark.parametrize('answer', [
-    {'questionId': 'missing', 'source': 'custom', 'customText': 'answer'},
-    {'questionId': 'duration', 'source': 'custom', 'customText': ' '},
-    {'questionId': 'duration', 'source': 'custom', 'customText': '12s', 'selectedOptionIds': ['8s']},
-    {'questionId': 'duration', 'source': 'options', 'selectedOptionIds': ['8s'], 'customText': '12s'},
-    {'questionId': 'duration', 'source': 'options'},
-    {'questionId': 'duration', 'source': 'options', 'selectedOptionIds': ['8s', '5s']},
-    {'questionId': 'duration', 'source': 'options', 'selectedOptionIds': ['missing']},
-    {'questionId': 'duration', 'source': 'default'},
-])
-def test_invalid_answer_is_rejected(answer):
-    question = QuestionItemModel(**SAMPLE_QUESTION).model_dump()
-    with pytest.raises(ProjectError) as caught:
-        normalize_answers([question], [AnswerItemInput(**answer)])
-    assert (caught.value.status, caught.value.code) == (422, 'decision_answer_invalid')
+def test_invalid_answer_is_rejected():
+    for answer in [
+        {'questionId': 'missing', 'source': 'custom', 'customText': 'answer'},
+        {'questionId': 'duration', 'source': 'custom', 'customText': ' '},
+        {'questionId': 'duration', 'source': 'custom', 'customText': '12s', 'selectedOptionIds': ['8s']},
+        {'questionId': 'duration', 'source': 'options', 'selectedOptionIds': ['8s'], 'customText': '12s'},
+        {'questionId': 'duration', 'source': 'options'},
+        {'questionId': 'duration', 'source': 'options', 'selectedOptionIds': ['8s', '5s']},
+        {'questionId': 'duration', 'source': 'options', 'selectedOptionIds': ['missing']},
+        {'questionId': 'duration', 'source': 'default'},
+    ]:
+        question = QuestionItemModel(**SAMPLE_QUESTION).model_dump()
+        with pytest.raises(ProjectError) as caught:
+            normalize_answers([question], [AnswerItemInput(**answer)])
+        assert (caught.value.status, caught.value.code) == (422, 'decision_answer_invalid')
 
 
-@pytest.mark.parametrize('defaults', [
-    {'defaultOptionIds': ['8s']}, {'defaultText': 'Use 12 seconds'},
-    {'multiSelect': True, 'defaultOptionIds': ['8s', '5s']},
-])
-def test_optional_answers_use_explicit_defaults_and_question_order(defaults):
-    required = QuestionItemModel(**SAMPLE_QUESTION).model_dump()
-    optional = QuestionItemModel(**dict(SAMPLE_QUESTION, id='optional', required=False, **defaults)).model_dump()
-    answer = CUSTOM_SUBMISSION.answers[0]
-    omitted = normalize_answers([optional, required], [answer])
-    explicit = normalize_answers([optional, required], [answer, AnswerItemInput(questionId='optional', source='default')])
-    assert omitted == explicit
-    assert [a['questionId'] for a in omitted[0]] == ['optional', 'duration']
-    assert omitted[0][0]['source'] == 'default'
-    assert omitted[0][0]['selectedOptionIds'] == defaults.get('defaultOptionIds', [])
-    assert omitted[0][0]['customText'] == defaults.get('defaultText')
+def test_optional_answers_use_explicit_defaults_and_question_order():
+    for defaults in [
+        {'defaultOptionIds': ['8s']}, {'defaultText': 'Use 12 seconds'},
+        {'multiSelect': True, 'defaultOptionIds': ['8s', '5s']},
+    ]:
+        required = QuestionItemModel(**SAMPLE_QUESTION).model_dump()
+        optional = QuestionItemModel(**dict(SAMPLE_QUESTION, id='optional', required=False, **defaults)).model_dump()
+        answer = CUSTOM_SUBMISSION.answers[0]
+        omitted = normalize_answers([optional, required], [answer])
+        explicit = normalize_answers([optional, required], [answer, AnswerItemInput(questionId='optional', source='default')])
+        assert omitted == explicit
+        assert [a['questionId'] for a in omitted[0]] == ['optional', 'duration']
+        assert omitted[0][0]['source'] == 'default'
+        assert omitted[0][0]['selectedOptionIds'] == defaults.get('defaultOptionIds', [])
+        assert omitted[0][0]['customText'] == defaults.get('defaultText')
 
 
-@pytest.mark.parametrize('fields', [{'selectedOptionIds': ['5s']}, {'customText': '12s'}])
-def test_default_source_cannot_silently_discard_an_explicit_answer(fields):
-    question = QuestionItemModel(**dict(SAMPLE_QUESTION, required=False, defaultOptionIds=['8s'])).model_dump()
-    with pytest.raises(ProjectError, match='默认值'):
-        normalize_answers([question], [AnswerItemInput(questionId='duration', source='default', **fields)])
+def test_default_source_cannot_silently_discard_an_explicit_answer():
+    for fields in [{'selectedOptionIds': ['5s']}, {'customText': '12s'}]:
+        question = QuestionItemModel(**dict(SAMPLE_QUESTION, required=False, defaultOptionIds=['8s'])).model_dump()
+        with pytest.raises(ProjectError, match='默认值'):
+            normalize_answers([question], [AnswerItemInput(questionId='duration', source='default', **fields)])
 
 
 def test_missing_required_duplicate_and_missing_default_answers_are_rejected():
@@ -388,18 +413,18 @@ def test_plan_models_and_step_extraction():
             model.model_validate(payload)
 
 
-@pytest.mark.parametrize(('model', 'payload'), [
-    (UpdatePlanInput, {'summary': 'Plan', 'steps': ['   ']}),
-    (PlanDraftInput, {'summary': 'Plan', 'steps': ['   ']}),
-    (AskUserInput, {'questions': [SAMPLE_QUESTION], 'plan': '   '}),
-    (AskUserInput, {'questions': [SAMPLE_QUESTION], 'stage': '   '}),
-    (AskUserInput, {'questions': [SAMPLE_QUESTION], 'plan': {'summary': 'Plan', 'steps': ['   ']}}),
-    (CompleteStepInput, {'stepId': '  ', 'summary': 'ok'}),
-    (CompleteStepInput, {'stepId': 'step-1', 'summary': '  '}),
-])
-def test_plan_and_question_string_branches_reject_blank_values(model, payload):
-    with pytest.raises(ValidationError, match='Field must not be blank'):
-        model.model_validate(payload)
+def test_plan_and_question_string_branches_reject_blank_values():
+    for model, payload in [
+        (UpdatePlanInput, {'summary': 'Plan', 'steps': ['   ']}),
+        (PlanDraftInput, {'summary': 'Plan', 'steps': ['   ']}),
+        (AskUserInput, {'questions': [SAMPLE_QUESTION], 'plan': '   '}),
+        (AskUserInput, {'questions': [SAMPLE_QUESTION], 'stage': '   '}),
+        (AskUserInput, {'questions': [SAMPLE_QUESTION], 'plan': {'summary': 'Plan', 'steps': ['   ']}}),
+        (CompleteStepInput, {'stepId': '  ', 'summary': 'ok'}),
+        (CompleteStepInput, {'stepId': 'step-1', 'summary': '  '}),
+    ]:
+        with pytest.raises(ValidationError, match='Field must not be blank'):
+            model.model_validate(payload)
 
 
 def test_plan_and_question_string_branches_trim_valid_values():
@@ -412,13 +437,15 @@ def test_plan_and_question_string_branches_trim_valid_values():
     }
 
 
-@pytest.mark.parametrize('runtime', sorted(ASK_SUPPORTED_RUNTIMES))
-def test_supported_runtimes_including_pi_accept_ask(project, runtime):
-    projects, pid, _ = project
-    task = DecisionStore(projects).begin_task(
-        pid, uuid5(pid, 'assistant'), uuid4(), mode='ask', runtime=runtime, referenced_asset_ids=[],
-    )
-    assert (task['mode'], task['stage'], task['runtime']) == ('ask', 'planning', runtime)
+def test_supported_runtimes_including_pi_accept_ask(tmp_path_factory):
+    for runtime in sorted(ASK_SUPPORTED_RUNTIMES):
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        projects, pid, _ = project
+        task = DecisionStore(projects).begin_task(
+            pid, uuid5(pid, 'assistant'), uuid4(), mode='ask', runtime=runtime, referenced_asset_ids=[],
+        )
+        assert (task['mode'], task['stage'], task['runtime']) == ('ask', 'planning', runtime)
 
 
 def test_unsupported_runtime_cannot_create_an_ask_task(project):
@@ -432,31 +459,48 @@ def test_unsupported_runtime_cannot_create_an_ask_task(project):
     assert auto['stage'] == 'running'
 
 
-@pytest.mark.parametrize('runtime', ['pi', 'jiuwenswarm'])
-def test_lazy_task_uses_only_a_matching_current_user_turn_and_checks_runtime(project, runtime):
-    projects, pid, _ = project
-    store, tid = DecisionStore(projects), uuid4()
-    with store._open_store(pid) as (_, directory, _, _):
-        (directory / 'agent-runs').mkdir(exist_ok=True)
-        durable_json(directory / 'agent-runs' / 'conversation.json', {
-            'conversationId': str(uuid5(pid, 'assistant')), 'runtime': runtime,
-            'messages': [{'role': 'user', 'id': str(tid), 'mode': 'ask'}],
-        })
-    with pytest.raises(ProjectError) as caught:
-        store.save_plan(pid, uuid4(), UpdatePlanInput(summary='Unknown turn'))
-    assert caught.value.code == 'missing_object'
-    if runtime == 'jiuwenswarm':
+def test_lazy_task_uses_only_a_matching_current_user_turn_and_checks_runtime(tmp_path_factory):
+    for runtime in ['pi', 'jiuwenswarm']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        projects, pid, _ = project
+        store, tid = DecisionStore(projects), uuid4()
+        with store._open_store(pid) as (_, directory, _, _):
+            (directory / 'agent-runs').mkdir(exist_ok=True)
+            durable_json(directory / 'agent-runs' / 'conversation.json', {
+                'conversationId': str(uuid5(pid, 'assistant')), 'runtime': runtime,
+                'messages': [{'role': 'user', 'id': str(tid), 'mode': 'ask'}],
+            })
         with pytest.raises(ProjectError) as caught:
-            store.save_plan(pid, tid, UpdatePlanInput(summary='Plan'))
-        assert caught.value.code == 'ask_mode_runtime_unsupported'
-        assert store.get_task(pid, tid) is None
-    else:
-        saved = store.save_plan(pid, tid, UpdatePlanInput(summary='Plan'))
-        assert saved['task']['taskId'] == str(tid)
-        assert saved['task']['runtime'] == runtime
+            store.save_plan(pid, uuid4(), UpdatePlanInput(summary='Unknown turn'))
+        assert caught.value.code == 'missing_object'
+        if runtime == 'jiuwenswarm':
+            with pytest.raises(ProjectError) as caught:
+                store.save_plan(pid, tid, UpdatePlanInput(summary='Plan'))
+            assert caught.value.code == 'ask_mode_runtime_unsupported'
+            assert store.get_task(pid, tid) is None
+        else:
+            saved = store.save_plan(pid, tid, UpdatePlanInput(summary='Plan'))
+            assert saved['task']['taskId'] == str(tid)
+            assert saved['task']['runtime'] == runtime
 
 
-def test_answer_replay_conflict_and_reopen_preserve_draft(project, task, tmp_path):
+def test_answer_replay_conflict_and_reopen_preserve_draft(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    task = make_task_case(project)
+    check_answer_replay_conflict_and_reopen_preserve_draft(project, task, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    task = make_task_case(project)
+    check_project_task_question_identity_isolation(project, task)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    task = make_task_case(project)
+    check_question_request_replay_checks_original_input_after_reopen(project, task, tmp_path)
+
+
+def check_answer_replay_conflict_and_reopen_preserve_draft(project, task, tmp_path):
     projects, pid, session = project
     store, tid = task
     with store._open_store(pid) as (_, directory, _, _):
@@ -485,7 +529,7 @@ def test_answer_replay_conflict_and_reopen_preserve_draft(project, task, tmp_pat
     assert reopened.public_state(pid, uuid5(pid, 'assistant'))['decisions'][0]['answers'] == saved['decision']['answers']
 
 
-def test_project_task_question_identity_isolation(project, task):
+def check_project_task_question_identity_isolation(project, task):
     projects, pid, session = project
     store, tid = task
     decision = store.record_question(pid, tid, 'question', AskUserInput(questions=[SAMPLE_QUESTION]))['decision']
@@ -511,7 +555,7 @@ def test_project_task_question_identity_isolation(project, task):
     assert store.get_task(pid, tid)['activeDecisionId'] == decision['requestId']
 
 
-def test_question_request_replay_checks_original_input_after_reopen(project, task, tmp_path):
+def check_question_request_replay_checks_original_input_after_reopen(project, task, tmp_path):
     _, pid, _ = project
     store, tid = task
     request = AskUserInput(questions=[SAMPLE_QUESTION], plan='Original draft')
@@ -534,31 +578,45 @@ def test_task_for_turn_returns_none_for_missing_project_or_store(project):
     assert store.task_for_turn(pid, uuid4()) is None
 
 
-@pytest.mark.parametrize('failure', ['blocked', 'symlink'])
-def test_task_for_turn_rejects_storage_integrity_errors(project, task, tmp_path, failure):
-    projects, pid, _ = project
-    store, tid = task
-    if failure == 'blocked':
-        projects._journal(pid).write_text('{}')
-        with projects.local.transaction():
-            projects._recover()
-        assert projects._blocked[str(pid)]
-    else:
-        with store._open_store(pid) as (_, directory, _, _):
-            file = store._file(directory)
-        target = tmp_path / 'external-decisions.json'
-        file.rename(target)
-        file.symlink_to(target)
-    with pytest.raises(ProjectError) as caught:
-        store.task_for_turn(pid, tid)
-    assert caught.value.status == 409
-    if failure == 'blocked':
-        assert caught.value.code == 'storage_unavailable'
-    else:
-        assert file.is_symlink() and target.is_file()
+def test_task_for_turn_rejects_storage_integrity_errors(tmp_path_factory):
+    for failure in ['blocked', 'symlink']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task = make_task_case(project)
+        projects, pid, _ = project
+        store, tid = task
+        if failure == 'blocked':
+            projects._journal(pid).write_text('{}')
+            with projects.local.transaction():
+                projects._recover()
+            assert projects._blocked[str(pid)]
+        else:
+            with store._open_store(pid) as (_, directory, _, _):
+                file = store._file(directory)
+            target = tmp_path / 'external-decisions.json'
+            file.rename(target)
+            file.symlink_to(target)
+        with pytest.raises(ProjectError) as caught:
+            store.task_for_turn(pid, tid)
+        assert caught.value.status == 409
+        if failure == 'blocked':
+            assert caught.value.code == 'storage_unavailable'
+        else:
+            assert file.is_symlink() and target.is_file()
 
 
-def test_task_for_turn_propagates_other_project_errors(project, monkeypatch):
+def test_task_for_turn_propagates_other_project_errors(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_task_for_turn_propagates_other_project_errors(project, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_store_uses_head_only_snapshots_only_when_needed(project, monkeypatch)
+
+
+def check_task_for_turn_propagates_other_project_errors(project, monkeypatch):
     projects, pid, _ = project
     error = ProjectError('Injected storage failure', 500)
 
@@ -571,7 +629,7 @@ def test_task_for_turn_propagates_other_project_errors(project, monkeypatch):
     assert caught.value is error
 
 
-def test_store_uses_head_only_snapshots_only_when_needed(project, monkeypatch):
+def check_store_uses_head_only_snapshots_only_when_needed(project, monkeypatch):
     projects, pid, session = project
     store, tid, cid = DecisionStore(projects), uuid4(), uuid5(pid, 'assistant')
 
@@ -605,8 +663,16 @@ def test_store_uses_head_only_snapshots_only_when_needed(project, monkeypatch):
     assert store.public_state(pid, cid)['decisions'] == [saved['decision']]
 
 
-@pytest.mark.parametrize('status', ['completed', 'invalidated', 'resuming', 'status_unknown'])
-def test_public_state_skips_snapshot_for_inactive_decisions(project, task, monkeypatch, status):
+def test_public_state_skips_snapshot_for_inactive_decisions(tmp_path_factory):
+    for status in ['completed', 'invalidated', 'resuming', 'status_unknown']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            task = make_task_case(project)
+            check_public_state_skips_snapshot_for_inactive_decisions(project, task, monkeypatch, status)
+
+
+def check_public_state_skips_snapshot_for_inactive_decisions(project, task, monkeypatch, status):
     projects, pid, _ = project
     store, tid = task
     decision = store.record_question(pid, tid, 'question', AskUserInput(questions=[SAMPLE_QUESTION]))['decision']
@@ -621,8 +687,16 @@ def test_public_state_skips_snapshot_for_inactive_decisions(project, task, monke
     assert store.public_state(pid, uuid5(pid, 'assistant'))['decisions'][0]['status'] == status
 
 
-@pytest.mark.parametrize('answer_saved', [False, True])
-def test_reopen_repairs_task_links_for_already_invalidated_question(project, task, tmp_path, monkeypatch, answer_saved):
+def test_reopen_repairs_task_links_for_already_invalidated_question(tmp_path_factory):
+    for answer_saved in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            task = make_task_case(project)
+            check_reopen_repairs_task_links_for_already_invalidated_question(project, task, tmp_path, monkeypatch, answer_saved)
+
+
+def check_reopen_repairs_task_links_for_already_invalidated_question(project, task, tmp_path, monkeypatch, answer_saved):
     _, pid, session = project
     store, tid = task
     decision = store.record_question(pid, tid, 'question', AskUserInput(questions=[SAMPLE_QUESTION]))['decision']
@@ -648,11 +722,18 @@ def test_reopen_repairs_task_links_for_already_invalidated_question(project, tas
     assert reopened.get_task(pid, tid) == current_task
 
 
-@pytest.mark.parametrize(('status', 'asset_changed'), [
-    ('absent', False), ('task', False), ('waiting_input', False),
-    ('waiting_input', True), ('answer_saved', True), ('resume_failed', True),
-])
-def test_decision_reads_remain_available_during_canvas_publication(project, monkeypatch, status, asset_changed):
+def test_decision_reads_remain_available_during_canvas_publication(tmp_path_factory):
+    for status, asset_changed in [
+        ('absent', False), ('task', False), ('waiting_input', False),
+        ('waiting_input', True), ('answer_saved', True), ('resume_failed', True),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_decision_reads_remain_available_during_canvas_publication(project, monkeypatch, status, asset_changed)
+
+
+def check_decision_reads_remain_available_during_canvas_publication(project, monkeypatch, status, asset_changed):
     projects, pid, session = project
     store, tid, cid = DecisionStore(projects), uuid4(), uuid5(pid, 'assistant')
     assert projects.execute(parse_command({
@@ -807,19 +888,25 @@ def test_switched_conversation_rejects_mutations_and_filters_public_state(projec
     assert fresh['plan'] is None
 
 
-@pytest.mark.parametrize('lazy', [False, True], ids=['begun-task', 'lazy-task'])
-@pytest.mark.parametrize(('mode', 'runtime', 'plan_only', 'save_plan_only', 'expected_stage'), [
-    ('auto', 'default', False, None, 'running'),
-    ('auto', 'antigravity', False, None, 'running'),
-    ('auto', 'jiuwenswarm', False, None, 'running'),
-    ('auto', 'default', False, False, 'running'),
-    ('ask', 'default', False, None, 'waiting_confirmation'),
-    ('auto', 'default', True, None, 'waiting_confirmation'),
-    ('auto', 'default', True, False, 'waiting_confirmation'),
-    ('auto', 'default', False, True, 'waiting_confirmation'),
-    ('auto', 'antigravity', False, True, 'waiting_confirmation'),
-])
-def test_save_plan_requires_confirmation_only_for_explicit_planning(
+def test_save_plan_requires_confirmation_only_for_explicit_planning(tmp_path_factory):
+    for mode, runtime, plan_only, save_plan_only, expected_stage in [
+        ('auto', 'default', False, None, 'running'),
+        ('auto', 'antigravity', False, None, 'running'),
+        ('auto', 'jiuwenswarm', False, None, 'running'),
+        ('auto', 'default', False, False, 'running'),
+        ('ask', 'default', False, None, 'waiting_confirmation'),
+        ('auto', 'default', True, None, 'waiting_confirmation'),
+        ('auto', 'default', True, False, 'waiting_confirmation'),
+        ('auto', 'default', False, True, 'waiting_confirmation'),
+        ('auto', 'antigravity', False, True, 'waiting_confirmation'),
+    ]:
+        for lazy in [False, True]:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_save_plan_requires_confirmation_only_for_explicit_planning(project, lazy, mode, runtime, plan_only, save_plan_only, expected_stage)
+
+
+def check_save_plan_requires_confirmation_only_for_explicit_planning(
     project, lazy, mode, runtime, plan_only, save_plan_only, expected_stage,
 ):
     projects, pid, _ = project
@@ -854,7 +941,18 @@ def test_save_plan_requires_confirmation_only_for_explicit_planning(
         assert persisted['confirmedPlanRevision'] is None
 
 
-def test_plan_saving_revisions_adjustment_and_stale_adjustment(project, task):
+def test_plan_saving_revisions_adjustment_and_stale_adjustment(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    task = make_task_case(project)
+    check_plan_saving_revisions_adjustment_and_stale_adjustment(project, task)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    task = make_task_case(project)
+    check_identical_refinement_forces_revision_and_repeated_begin_preserves_plan(project, task)
+
+
+def check_plan_saving_revisions_adjustment_and_stale_adjustment(project, task):
     _, pid, session = project
     store, tid = task
     draft = UpdatePlanInput(summary='Inspect and write', steps=[{'content': 'Inspect', 'kind': 'read'}, 'Write'])
@@ -895,7 +993,7 @@ def test_plan_saving_revisions_adjustment_and_stale_adjustment(project, task):
     assert changed['planRevision'] == 3 and changed['confirmedPlanRevision'] is None
 
 
-def test_identical_refinement_forces_revision_and_repeated_begin_preserves_plan(project, task):
+def check_identical_refinement_forces_revision_and_repeated_begin_preserves_plan(project, task):
     _, pid, _ = project
     store, tid = task
     draft = UpdatePlanInput(summary='Plan', steps=['Write'])
@@ -912,9 +1010,16 @@ def test_identical_refinement_forces_revision_and_repeated_begin_preserves_plan(
     assert store.save_plan(pid, new_turn, draft) == updated
 
 
-@pytest.mark.parametrize('writer', ['first-turn', 'answer-continuation', 'execution-continuation'])
-@pytest.mark.parametrize('changed_draft', [False, True])
-def test_refinement_rejects_delayed_plan_writes_from_historical_turns(project, task, tmp_path, writer, changed_draft):
+def test_refinement_rejects_delayed_plan_writes_from_historical_turns(tmp_path_factory):
+    for changed_draft in [False, True]:
+        for writer in ['first-turn', 'answer-continuation', 'execution-continuation']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            task = make_task_case(project)
+            check_refinement_rejects_delayed_plan_writes_from_historical_turns(project, task, tmp_path, writer, changed_draft)
+
+
+def check_refinement_rejects_delayed_plan_writes_from_historical_turns(project, task, tmp_path, writer, changed_draft):
     _, pid, _ = project
     store, tid = task
     draft = UpdatePlanInput(summary='Plan', steps=['Write'])
@@ -947,13 +1052,20 @@ def test_refinement_rejects_delayed_plan_writes_from_historical_turns(project, t
     assert reopened.get_task(pid, tid) == revised
 
 
-@pytest.mark.parametrize(('summary', 'new_question'), [
-    pytest.param('Original plan', False, id='identical-plan'),
-    pytest.param('Revised plan', False, id='changed-plan'),
-    pytest.param('Revised plan', True, id='new-question-with-plan'),
-    pytest.param(None, True, id='new-question-without-plan'),
-])
-def test_saved_answer_waits_for_continuation_before_new_mutations(project, task, tmp_path, summary, new_question):
+def test_saved_answer_waits_for_continuation_before_new_mutations(tmp_path_factory):
+    for summary, new_question in [
+        ('Original plan', False),  # 'identical-plan'
+        ('Revised plan', False),  # 'changed-plan'
+        ('Revised plan', True),  # 'new-question-with-plan'
+        (None, True),  # 'new-question-without-plan'
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task = make_task_case(project)
+        check_saved_answer_waits_for_continuation_before_new_mutations(project, task, tmp_path, summary, new_question)
+
+
+def check_saved_answer_waits_for_continuation_before_new_mutations(project, task, tmp_path, summary, new_question):
     _, pid, session = project
     store, tid = task
     original = AskUserInput(questions=[SAMPLE_QUESTION], plan='Original plan')
@@ -978,8 +1090,15 @@ def test_saved_answer_waits_for_continuation_before_new_mutations(project, task,
     }
 
 
-@pytest.mark.parametrize('segment', ['answer', 'execution'])
-def test_only_active_continuation_can_save_while_it_has_plan_authority(project, task, segment):
+def test_only_active_continuation_can_save_while_it_has_plan_authority(tmp_path_factory):
+    for segment in ['answer', 'execution']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task = make_task_case(project)
+        check_only_active_continuation_can_save_while_it_has_plan_authority(project, task, segment)
+
+
+def check_only_active_continuation_can_save_while_it_has_plan_authority(project, task, segment):
     _, pid, session = project
     store, tid = task
     original = UpdatePlanInput(summary='Original plan')
@@ -1025,12 +1144,19 @@ def test_only_active_continuation_can_save_while_it_has_plan_authority(project, 
     assert store.get_task(pid, tid) == revised
 
 
-@pytest.mark.parametrize(('plan_only', 'legacy_plan_only'), [
-    pytest.param(None, False, id='implicit-steps'),
-    pytest.param(True, False, id='plan-only-activation'),
-    pytest.param(True, True, id='legacy-plan-only-execution'),
-])
-def test_execution_continuation_replays_only_its_pending_plan(project, task, tmp_path, plan_only, legacy_plan_only):
+def test_execution_continuation_replays_only_its_pending_plan(tmp_path_factory):
+    for plan_only, legacy_plan_only in [
+        (None, False),  # 'implicit-steps'
+        (True, False),  # 'plan-only-activation'
+        (True, True),  # 'legacy-plan-only-execution'
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task = make_task_case(project)
+        check_execution_continuation_replays_only_its_pending_plan(project, task, tmp_path, plan_only, legacy_plan_only)
+
+
+def check_execution_continuation_replays_only_its_pending_plan(project, task, tmp_path, plan_only, legacy_plan_only):
     _, pid, _ = project
     store, tid = task
     summary = 'Revised plan\n- Review\n- Render'
@@ -1140,8 +1266,15 @@ def test_late_question_with_plan_cannot_overwrite_refinement_but_can_replay_orig
     assert new_question['task']['planRevision'] == 2
 
 
-@pytest.mark.parametrize('writer', ['first-turn', 'answer-continuation', 'execution-continuation'])
-def test_user_adjustment_revokes_original_draft_turn_without_reassigning_it(project, task, tmp_path, writer):
+def test_user_adjustment_revokes_original_draft_turn_without_reassigning_it(tmp_path_factory):
+    for writer in ['first-turn', 'answer-continuation', 'execution-continuation']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task = make_task_case(project)
+        check_user_adjustment_revokes_original_draft_turn_without_reassigning_it(project, task, tmp_path, writer)
+
+
+def check_user_adjustment_revokes_original_draft_turn_without_reassigning_it(project, task, tmp_path, writer):
     _, pid, session = project
     store, tid = task
     author = tid
@@ -1188,31 +1321,45 @@ def test_user_adjustment_revokes_original_draft_turn_without_reassigning_it(proj
     assert reopened.save_plan(pid, new_turn, draft)['task'] == revised
 
 
-@pytest.mark.parametrize('user_adjusted', [False, True])
-def test_reopen_legacy_plan_requires_proof_of_draft_turn_authority(project, task, tmp_path, user_adjusted):
-    _, pid, session = project
-    store, tid = task
-    original = UpdatePlanInput(summary='Plan A')
-    store.save_plan(pid, tid, original)
-    if user_adjusted:
-        store.adjust_plan(pid, session, tid, PlanAdjustInput(planRevision=1, prompt='Plan B'))
-    with store._open_store(pid) as (_, directory, _, data):
-        existing = data['tasks'][str(tid)]
-        existing['plan'].pop('modelAuthored')
-        store._write_raw(directory, data)
+def test_reopen_legacy_plan_requires_proof_of_draft_turn_authority(tmp_path_factory):
+    for user_adjusted in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task = make_task_case(project)
+        _, pid, session = project
+        store, tid = task
+        original = UpdatePlanInput(summary='Plan A')
+        store.save_plan(pid, tid, original)
+        if user_adjusted:
+            store.adjust_plan(pid, session, tid, PlanAdjustInput(planRevision=1, prompt='Plan B'))
+        with store._open_store(pid) as (_, directory, _, data):
+            existing = data['tasks'][str(tid)]
+            existing['plan'].pop('modelAuthored')
+            store._write_raw(directory, data)
 
-    reopened = DecisionStore(CreationProjects(LocalProjects(tmp_path)))
-    if user_adjusted:
-        with pytest.raises(ProjectError) as caught:
-            reopened.save_plan(pid, tid, original)
-        assert caught.value.code == 'plan_revision_stale'
-        assert reopened.get_task(pid, tid) == existing
-    else:
-        assert reopened.save_plan(pid, tid, original)['task'] == existing
-        assert reopened.save_plan(pid, tid, UpdatePlanInput(summary='New draft'))['plan']['revision'] == 2
+        reopened = DecisionStore(CreationProjects(LocalProjects(tmp_path)))
+        if user_adjusted:
+            with pytest.raises(ProjectError) as caught:
+                reopened.save_plan(pid, tid, original)
+            assert caught.value.code == 'plan_revision_stale'
+            assert reopened.get_task(pid, tid) == existing
+        else:
+            assert reopened.save_plan(pid, tid, original)['task'] == existing
+            assert reopened.save_plan(pid, tid, UpdatePlanInput(summary='New draft'))['plan']['revision'] == 2
 
 
-def test_plan_revision_preserves_only_unchanged_step_evidence(project, task):
+def test_plan_revision_preserves_only_unchanged_step_evidence(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    task = make_task_case(project)
+    check_plan_revision_preserves_only_unchanged_step_evidence(project, task)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    task = make_task_case(project)
+    check_user_can_keep_completed_write_while_revising_existing_plan(project, task, tmp_path)
+
+
+def check_plan_revision_preserves_only_unchanged_step_evidence(project, task):
     _, pid, session = project
     store, tid = task
     store.save_plan(pid, tid, UpdatePlanInput(summary='Plan', steps=['Completed', 'Failed']))
@@ -1233,7 +1380,7 @@ def test_plan_revision_preserves_only_unchanged_step_evidence(project, task):
     assert all(step['status'] == 'pending' and 'operationId' not in step for step in changed['plan']['steps'])
 
 
-def test_user_can_keep_completed_write_while_revising_existing_plan(project, task, tmp_path):
+def check_user_can_keep_completed_write_while_revising_existing_plan(project, task, tmp_path):
     _, pid, session = project
     store, tid = task
     store.save_plan(pid, tid, UpdatePlanInput(summary='- Write storyboard\n- Render'))
@@ -1278,251 +1425,82 @@ def test_user_can_keep_completed_write_while_revising_existing_plan(project, tas
     assert reopened.get_task(pid, tid) == adjusted
 
 
-@pytest.mark.parametrize(('step_status', 'explicit_operation_id'), [
-    pytest.param('completed', True, id='completed-step'),
-    pytest.param('pending', True, id='recorded-receipt'),
-    pytest.param('pending', False, id='legacy-step-with-receipt'),
-])
-@pytest.mark.parametrize(('original', 'revised', 'retained_index'), [
-    pytest.param(
-        {'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render']},
-        {'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render', 'Review']},
-        'confirm', id='explicit-append',
-    ),
-    pytest.param(
-        {'summary': 'Deliverables', 'steps': ['Write storyboard', 'Render']},
-        {'summary': 'Deliverables', 'steps': [
+def test_revised_plan_keeps_unambiguous_step_receipt(tmp_path_factory):
+    for original, revised, retained_index in [
+        ({'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render']}, {'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render', 'Review']}, 'confirm'),  # 'explicit-append'
+        ({'summary': 'Deliverables', 'steps': ['Write storyboard', 'Render']}, {'summary': 'Deliverables', 'steps': [
             'Write storyboard', 'Render', {'content': 'Limit all deliverables to 12 seconds', 'kind': 'write'},
-        ]},
-        'confirm', id='explicit-append-shared-requirement',
-    ),
-    pytest.param(
-        {'summary': 'Deliverables', 'steps': [
+        ]}, 'confirm'),  # 'explicit-append-shared-requirement'
+        ({'summary': 'Deliverables', 'steps': [
             'Write storyboard', {'content': 'Read brief', 'kind': 'read'},
             {'content': 'Inspect renders', 'kind': 'inspection'},
-        ]},
-        PlanAdjustInput(planRevision=1, retainStepIds=['step-1'], steps=[
+        ]}, PlanAdjustInput(planRevision=1, retainStepIds=['step-1'], steps=[
             {'content': 'Read updated brief', 'kind': 'read'},
             {'content': 'Write storyboard', 'kind': 'write'},
             {'content': 'Inspect renders', 'kind': 'inspection'},
-        ]),
-        1, id='explicit-user-adjust-mixed-kinds',
-    ),
-    pytest.param(
-        {'summary': 'Storyboard deliverables', 'steps': ['Write storyboard', 'Set storyboard duration to 12 seconds']},
-        {'summary': 'Storyboard deliverables', 'steps': ['Set storyboard duration to 12 seconds', 'Write storyboard']},
-        'confirm', id='explicit-dependent-reorder',
-    ),
-    pytest.param(
-        {'summary': 'Storyboard deliverables', 'steps': ['Write storyboard', 'Set storyboard duration to 12 seconds']},
-        PlanAdjustInput(planRevision=1, steps=[
+        ]), 1),  # 'explicit-user-adjust-mixed-kinds'
+        ({'summary': 'Storyboard deliverables', 'steps': ['Write storyboard', 'Set storyboard duration to 12 seconds']}, {'summary': 'Storyboard deliverables', 'steps': ['Set storyboard duration to 12 seconds', 'Write storyboard']}, 'confirm'),  # 'explicit-dependent-reorder'
+        ({'summary': 'Storyboard deliverables', 'steps': ['Write storyboard', 'Set storyboard duration to 12 seconds']}, PlanAdjustInput(planRevision=1, steps=[
             {'content': 'Set storyboard duration to 12 seconds', 'kind': 'write'},
             {'content': 'Write storyboard', 'kind': 'write'},
-        ], retainStepIds=[]),
-        None, id='explicit-user-adjust-redoes-dependent-write',
-    ),
-    pytest.param(
-        {'summary': 'Deliverables', 'steps': ['Write storyboard', {'content': 'Inspect renders', 'kind': 'inspection'}]},
-        PlanAdjustInput(planRevision=1, steps=[
+        ], retainStepIds=[]), None),  # 'explicit-user-adjust-redoes-dependent-write'
+        ({'summary': 'Deliverables', 'steps': ['Write storyboard', {'content': 'Inspect renders', 'kind': 'inspection'}]}, PlanAdjustInput(planRevision=1, steps=[
             {'content': 'Inspect renders', 'kind': 'inspection'},
             {'content': 'Write storyboard', 'kind': 'write'},
-        ], retainStepIds=['step-1']),
-        1, id='explicit-user-adjust-keeps-independent-write',
-    ),
-    pytest.param(
-        {'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render', 'Review']},
-        {'summary': 'Duration: 8 seconds', 'steps': ['Review', 'Write storyboard']},
-        'confirm', id='explicit-remove-and-reorder',
-    ),
-    pytest.param(
-        {'summary': '1. Write storyboard\n2. Render'},
-        {'summary': '1. Write storyboard\n2. Render\n3. Review'},
-        'confirm', id='markdown-append',
-    ),
-    pytest.param(
-        {'summary': '- Write storyboard\n- Render preview\n- Review'},
-        {'summary': '- Write storyboard\n- Render preview\n- Review\n- Limit all deliverables to 12 seconds'},
-        'confirm', id='markdown-append-shared-requirement',
-    ),
-    pytest.param(
-        {'summary': 'Duration: 8 seconds\n\n- Write storyboard\n- Render\n\nUse the project brief.'},
-        {'summary': 'Duration: 8 seconds\n\n- Write storyboard\n- Render\n- Review\n\nUse the project brief.'},
-        'confirm', id='markdown-append-with-unchanged-prose',
-    ),
-    pytest.param(
-        {'summary': 'Duration: 8 seconds\n\n- Write storyboard\n- Render'},
-        {'summary': 'Duration: 12 seconds\n\n- Write storyboard\n- Render\n- Review'},
-        'confirm', id='markdown-append-with-changed-prose',
-    ),
-    pytest.param(
-        {'summary': '- Write storyboard\n- Render'},
-        {'summary': '- Write storyboard\n- Render\n- Write storyboard'},
-        'confirm', id='markdown-append-duplicate-step',
-    ),
-    pytest.param(
-        {'summary': '- Write storyboard\n- Render'},
-        {'summary': '- Write storyboard\n- Render\n  - Review'},
-        'confirm', id='markdown-append-nested-step',
-    ),
-    pytest.param(
-        {'summary': 'Duration: 8 seconds\n- Write storyboard\n- Render\n\nUse the project brief.'},
-        {'summary': 'Duration: 8 seconds\n1. Render\n2. Write storyboard\n\nUse the project brief.'},
-        'confirm', id='markdown-reorder',
-    ),
-    pytest.param(
-        {'summary': 'Deliverables\n  - Write storyboard\n  - Render'},
-        {'summary': 'Deliverables\n  - Render\n  - Write storyboard\n  - Review'},
-        'confirm', id='markdown-indented-bullet-append-and-reorder',
-    ),
-    pytest.param(
-        {'summary': '- Write storyboard\n- Render'},
-        PlanAdjustInput(planRevision=1, prompt='- Render\n- Write storyboard\n- Review'),
-        'confirm', id='markdown-adjust-append-and-reorder',
-    ),
-    pytest.param(
-        {'summary': '- Write storyboard\n- Render'},
-        {'summary': '- Render\n- Review\n- Write storyboard'},
-        'confirm', id='markdown-reorder-and-insert-middle',
-    ),
-    pytest.param(
-        {'summary': 'Duration: 8 seconds\n\n- Write storyboard\n- Render'},
-        {'summary': 'Duration: 12 seconds\n\n- Render\n- Write storyboard\n- Review'},
-        'confirm', id='markdown-reorder-and-append-with-changed-prose',
-    ),
-    pytest.param(
-        {'summary': '- Write storyboard\n- Set duration to 8 seconds'},
-        {'summary': '- Set duration to 12 seconds\n- Write storyboard\n- Review'},
-        'confirm', id='markdown-reorder-and-append-with-changed-requirement-step',
-    ),
-    pytest.param(
-        {'summary': 'Deliverables\n   1) Write storyboard\n   2) Render'},
-        {'summary': 'Deliverables\n   1) Render\n   2) Write storyboard'},
-        'confirm', id='markdown-indented-numbered-reorder',
-    ),
-    pytest.param(
-        {'summary': '  1. Write storyboard\n  2. Render'},
-        {'summary': '  1. Render\n  2. Write storyboard\n  3. Review'},
-        'confirm', id='markdown-legacy-indented-numbered-append-and-reorder',
-    ),
-    pytest.param(
-        {'summary': '1. Write storyboard\n2. Render\n3. Review'},
-        {'summary': '1. Write storyboard\n2. Review'},
-        'confirm', id='markdown-remove',
-    ),
-    pytest.param(
-        {'summary': '- Write storyboard\n- Render preview\n- Review'},
-        {'summary': '- Render preview\n- Review'},
-        'confirm', id='markdown-remove-executed-write',
-    ),
-    pytest.param(
-        {'summary': '- Write storyboard\n- Render preview\n- Review'},
-        {'summary': '- Create the storyboard\n- Render preview\n- Review'},
-        'confirm', id='markdown-reword-executed-write',
-    ),
-    pytest.param(
-        {'summary': '1. Write storyboard\n2. Render\n3. Review'},
-        PlanAdjustInput(planRevision=1, prompt='1. Write storyboard\n2. Review'),
-        'confirm', id='markdown-remove-user-without-selection',
-    ),
-    pytest.param(
-        {'summary': '1. Write storyboard\n2. Render\n3. Review'},
-        PlanAdjustInput(planRevision=1, prompt='1. Write storyboard\n2. Review', retainStepIds=['step-1']),
-        0, id='markdown-remove-user-retains-write',
-    ),
-    pytest.param(
-        {'summary': '- Write storyboard\n- Render preview\n- Review'},
-        PlanAdjustInput(
+        ], retainStepIds=['step-1']), 1),  # 'explicit-user-adjust-keeps-independent-write'
+        ({'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render', 'Review']}, {'summary': 'Duration: 8 seconds', 'steps': ['Review', 'Write storyboard']}, 'confirm'),  # 'explicit-remove-and-reorder'
+        ({'summary': '1. Write storyboard\n2. Render'}, {'summary': '1. Write storyboard\n2. Render\n3. Review'}, 'confirm'),  # 'markdown-append'
+        ({'summary': '- Write storyboard\n- Render preview\n- Review'}, {'summary': '- Write storyboard\n- Render preview\n- Review\n- Limit all deliverables to 12 seconds'}, 'confirm'),  # 'markdown-append-shared-requirement'
+        ({'summary': 'Duration: 8 seconds\n\n- Write storyboard\n- Render\n\nUse the project brief.'}, {'summary': 'Duration: 8 seconds\n\n- Write storyboard\n- Render\n- Review\n\nUse the project brief.'}, 'confirm'),  # 'markdown-append-with-unchanged-prose'
+        ({'summary': 'Duration: 8 seconds\n\n- Write storyboard\n- Render'}, {'summary': 'Duration: 12 seconds\n\n- Write storyboard\n- Render\n- Review'}, 'confirm'),  # 'markdown-append-with-changed-prose'
+        ({'summary': '- Write storyboard\n- Render'}, {'summary': '- Write storyboard\n- Render\n- Write storyboard'}, 'confirm'),  # 'markdown-append-duplicate-step'
+        ({'summary': '- Write storyboard\n- Render'}, {'summary': '- Write storyboard\n- Render\n  - Review'}, 'confirm'),  # 'markdown-append-nested-step'
+        ({'summary': 'Duration: 8 seconds\n- Write storyboard\n- Render\n\nUse the project brief.'}, {'summary': 'Duration: 8 seconds\n1. Render\n2. Write storyboard\n\nUse the project brief.'}, 'confirm'),  # 'markdown-reorder'
+        ({'summary': 'Deliverables\n  - Write storyboard\n  - Render'}, {'summary': 'Deliverables\n  - Render\n  - Write storyboard\n  - Review'}, 'confirm'),  # 'markdown-indented-bullet-append-and-reorder'
+        ({'summary': '- Write storyboard\n- Render'}, PlanAdjustInput(planRevision=1, prompt='- Render\n- Write storyboard\n- Review'), 'confirm'),  # 'markdown-adjust-append-and-reorder'
+        ({'summary': '- Write storyboard\n- Render'}, {'summary': '- Render\n- Review\n- Write storyboard'}, 'confirm'),  # 'markdown-reorder-and-insert-middle'
+        ({'summary': 'Duration: 8 seconds\n\n- Write storyboard\n- Render'}, {'summary': 'Duration: 12 seconds\n\n- Render\n- Write storyboard\n- Review'}, 'confirm'),  # 'markdown-reorder-and-append-with-changed-prose'
+        ({'summary': '- Write storyboard\n- Set duration to 8 seconds'}, {'summary': '- Set duration to 12 seconds\n- Write storyboard\n- Review'}, 'confirm'),  # 'markdown-reorder-and-append-with-changed-requirement-step'
+        ({'summary': 'Deliverables\n   1) Write storyboard\n   2) Render'}, {'summary': 'Deliverables\n   1) Render\n   2) Write storyboard'}, 'confirm'),  # 'markdown-indented-numbered-reorder'
+        ({'summary': '  1. Write storyboard\n  2. Render'}, {'summary': '  1. Render\n  2. Write storyboard\n  3. Review'}, 'confirm'),  # 'markdown-legacy-indented-numbered-append-and-reorder'
+        ({'summary': '1. Write storyboard\n2. Render\n3. Review'}, {'summary': '1. Write storyboard\n2. Review'}, 'confirm'),  # 'markdown-remove'
+        ({'summary': '- Write storyboard\n- Render preview\n- Review'}, {'summary': '- Render preview\n- Review'}, 'confirm'),  # 'markdown-remove-executed-write'
+        ({'summary': '- Write storyboard\n- Render preview\n- Review'}, {'summary': '- Create the storyboard\n- Render preview\n- Review'}, 'confirm'),  # 'markdown-reword-executed-write'
+        ({'summary': '1. Write storyboard\n2. Render\n3. Review'}, PlanAdjustInput(planRevision=1, prompt='1. Write storyboard\n2. Review'), 'confirm'),  # 'markdown-remove-user-without-selection'
+        ({'summary': '1. Write storyboard\n2. Render\n3. Review'}, PlanAdjustInput(planRevision=1, prompt='1. Write storyboard\n2. Review', retainStepIds=['step-1']), 0),  # 'markdown-remove-user-retains-write'
+        ({'summary': '- Write storyboard\n- Render preview\n- Review'}, PlanAdjustInput(
             planRevision=1, prompt='- Create the storyboard\n- Render preview\n- Review', retainStepIds=[],
-        ),
-        None, id='markdown-reword-user-redoes-write',
-    ),
-    pytest.param(
-        {'summary': '1. Write storyboard\n2. Render\n3. Review'},
-        AskUserInput(questions=[SAMPLE_QUESTION], plan='1. Write storyboard\n2. Review'),
-        'confirm', id='markdown-remove-through-question',
-    ),
-    pytest.param(
-        {'summary': 'Duration: 8 seconds\n- Write storyboard\n- Render\n- Review\n\nUse the project brief.'},
-        {'summary': 'Duration: 8 seconds\n1. Review\n2. Write storyboard\n\nUse the project brief.'},
-        'confirm', id='markdown-remove-and-reorder',
-    ),
-    pytest.param(
-        {'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render']},
-        {'summary': 'Duration: 12 seconds', 'steps': ['Write storyboard', 'Render']},
-        'confirm', id='changed-explicit-requirements',
-    ),
-    pytest.param(
-        {'summary': 'Duration: 8 seconds\n- Write storyboard\n- Render'},
-        {'summary': 'Duration: 12 seconds\n- Write storyboard\n- Render'},
-        'confirm', id='changed-markdown-prose',
-    ),
-    pytest.param(
-        {'summary': '- Write storyboard\n- Set duration to 8 seconds'},
-        {'summary': '- Write storyboard\n- Set duration to 12 seconds'},
-        'confirm', id='changed-markdown-list-requirement',
-    ),
-    pytest.param(
-        {'summary': '- Write storyboard\n- Set duration to 8 seconds'},
-        {'summary': '- Write storyboard'},
-        'confirm', id='removed-markdown-list-requirement',
-    ),
-    pytest.param(
-        {'summary': '- Write storyboard\n  Use the project brief.\n- Render'},
-        {'summary': '- Render\n  Use the project brief.\n- Write storyboard'},
-        'confirm', id='moved-markdown-step-detail',
-    ),
-    pytest.param(
-        {'summary': 'Deliverables\n- Write storyboard\n  - Render'},
-        {'summary': 'Deliverables\n- Render\n  - Write storyboard\n- Review'},
-        'confirm', id='markdown-nested-bullets',
-    ),
-    pytest.param(
-        {'summary': '  - Write storyboard\n  - Render'},
-        {'summary': '  - Render\n  - Write storyboard'},
-        'confirm', id='markdown-legacy-ambiguous-first-bullet',
-    ),
-    pytest.param(
-        {'summary': 'Deliverables\n```text\n  - Write storyboard\n  - Render\n```'},
-        {'summary': 'Deliverables\n```text\n  - Render\n  - Write storyboard\n```'},
-        'confirm', id='markdown-fenced-code',
-    ),
-    pytest.param(
-        {'summary': 'Deliverables\n\n    - Write storyboard\n    - Render'},
-        {'summary': 'Deliverables\n\n    - Render\n    - Write storyboard'},
-        'confirm', id='markdown-indented-code',
-    ),
-    pytest.param(
-        {'summary': 'Deliverables\n  - Write storyboard\n  - Render\n\n    Use the project brief.'},
-        {'summary': 'Deliverables\n  - Render\n  - Write storyboard\n\n    Use the project brief.'},
-        'confirm', id='markdown-indented-list-with-attached-note',
-    ),
-    pytest.param(
-        {'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render']},
-        {'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render', 'Write storyboard']},
-        'confirm', id='duplicate-added',
-    ),
-    pytest.param(
-        {'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Write storyboard', 'Render']},
-        {'summary': 'Duration: 8 seconds', 'steps': ['Render', 'Write storyboard']},
-        'confirm', id='duplicate-removed',
-    ),
-    pytest.param(
-        {'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render', 'Render']},
-        {'summary': 'Duration: 8 seconds', 'steps': ['Render', 'Write storyboard', 'Render']},
-        'confirm', id='reorder-with-unrelated-duplicates',
-    ),
-    pytest.param(
-        {'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render']},
-        {'summary': 'Duration: 8 seconds', 'steps': [{'content': 'Write storyboard', 'kind': 'inspection'}, 'Render']},
-        'confirm', id='changed-step-kind',
-    ),
-    pytest.param(
-        {'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render']},
-        {'summary': 'Duration: 8 seconds', 'steps': ['Write final script', 'Render']},
-        'confirm', id='changed-step-content',
-    ),
-])
-def test_revised_plan_keeps_unambiguous_step_receipt(
+        ), None),  # 'markdown-reword-user-redoes-write'
+        ({'summary': '1. Write storyboard\n2. Render\n3. Review'}, AskUserInput(questions=[SAMPLE_QUESTION], plan='1. Write storyboard\n2. Review'), 'confirm'),  # 'markdown-remove-through-question'
+        ({'summary': 'Duration: 8 seconds\n- Write storyboard\n- Render\n- Review\n\nUse the project brief.'}, {'summary': 'Duration: 8 seconds\n1. Review\n2. Write storyboard\n\nUse the project brief.'}, 'confirm'),  # 'markdown-remove-and-reorder'
+        ({'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render']}, {'summary': 'Duration: 12 seconds', 'steps': ['Write storyboard', 'Render']}, 'confirm'),  # 'changed-explicit-requirements'
+        ({'summary': 'Duration: 8 seconds\n- Write storyboard\n- Render'}, {'summary': 'Duration: 12 seconds\n- Write storyboard\n- Render'}, 'confirm'),  # 'changed-markdown-prose'
+        ({'summary': '- Write storyboard\n- Set duration to 8 seconds'}, {'summary': '- Write storyboard\n- Set duration to 12 seconds'}, 'confirm'),  # 'changed-markdown-list-requirement'
+        ({'summary': '- Write storyboard\n- Set duration to 8 seconds'}, {'summary': '- Write storyboard'}, 'confirm'),  # 'removed-markdown-list-requirement'
+        ({'summary': '- Write storyboard\n  Use the project brief.\n- Render'}, {'summary': '- Render\n  Use the project brief.\n- Write storyboard'}, 'confirm'),  # 'moved-markdown-step-detail'
+        ({'summary': 'Deliverables\n- Write storyboard\n  - Render'}, {'summary': 'Deliverables\n- Render\n  - Write storyboard\n- Review'}, 'confirm'),  # 'markdown-nested-bullets'
+        ({'summary': '  - Write storyboard\n  - Render'}, {'summary': '  - Render\n  - Write storyboard'}, 'confirm'),  # 'markdown-legacy-ambiguous-first-bullet'
+        ({'summary': 'Deliverables\n```text\n  - Write storyboard\n  - Render\n```'}, {'summary': 'Deliverables\n```text\n  - Render\n  - Write storyboard\n```'}, 'confirm'),  # 'markdown-fenced-code'
+        ({'summary': 'Deliverables\n\n    - Write storyboard\n    - Render'}, {'summary': 'Deliverables\n\n    - Render\n    - Write storyboard'}, 'confirm'),  # 'markdown-indented-code'
+        ({'summary': 'Deliverables\n  - Write storyboard\n  - Render\n\n    Use the project brief.'}, {'summary': 'Deliverables\n  - Render\n  - Write storyboard\n\n    Use the project brief.'}, 'confirm'),  # 'markdown-indented-list-with-attached-note'
+        ({'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render']}, {'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render', 'Write storyboard']}, 'confirm'),  # 'duplicate-added'
+        ({'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Write storyboard', 'Render']}, {'summary': 'Duration: 8 seconds', 'steps': ['Render', 'Write storyboard']}, 'confirm'),  # 'duplicate-removed'
+        ({'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render', 'Render']}, {'summary': 'Duration: 8 seconds', 'steps': ['Render', 'Write storyboard', 'Render']}, 'confirm'),  # 'reorder-with-unrelated-duplicates'
+        ({'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render']}, {'summary': 'Duration: 8 seconds', 'steps': [{'content': 'Write storyboard', 'kind': 'inspection'}, 'Render']}, 'confirm'),  # 'changed-step-kind'
+        ({'summary': 'Duration: 8 seconds', 'steps': ['Write storyboard', 'Render']}, {'summary': 'Duration: 8 seconds', 'steps': ['Write final script', 'Render']}, 'confirm'),  # 'changed-step-content'
+    ]:
+        for step_status, explicit_operation_id in [
+        ('completed', True),  # 'completed-step'
+        ('pending', True),  # 'recorded-receipt'
+        ('pending', False),  # 'legacy-step-with-receipt'
+    ]:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            task = make_task_case(project)
+            check_revised_plan_keeps_unambiguous_step_receipt(project, task, tmp_path, original, revised, retained_index, step_status, explicit_operation_id)
+
+
+def check_revised_plan_keeps_unambiguous_step_receipt(
     project, task, tmp_path, original, revised, retained_index, step_status, explicit_operation_id,
 ):
     projects, pid, session = project
@@ -1601,7 +1579,18 @@ def test_revised_plan_keeps_unambiguous_step_receipt(
             assert 'operationId' not in step
 
 
-def test_reintroducing_removed_write_requires_a_choice_for_the_current_revision(project, task, tmp_path):
+def test_reintroducing_removed_write_requires_a_choice_for_the_current_revision(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    task = make_task_case(project)
+    check_reintroducing_removed_write_requires_a_choice_for_the_current_revision(project, task, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    task = make_task_case(project)
+    check_forced_plan_revision_requires_choice_with_unmatched_write_receipt(project, task)
+
+
+def check_reintroducing_removed_write_requires_a_choice_for_the_current_revision(project, task, tmp_path):
     projects, pid, session = project
     store, tid = task
     storyboard = {'content': 'Write storyboard', 'kind': 'write'}
@@ -1670,7 +1659,7 @@ def test_reintroducing_removed_write_requires_a_choice_for_the_current_revision(
     assert DecisionStore(CreationProjects(LocalProjects(tmp_path))).get_task(pid, tid) == restored
 
 
-def test_forced_plan_revision_requires_choice_with_unmatched_write_receipt(project, task):
+def check_forced_plan_revision_requires_choice_with_unmatched_write_receipt(project, task):
     projects, pid, session = project
     store, tid = task
     draft = UpdatePlanInput(summary='- Write storyboard')
@@ -1703,19 +1692,26 @@ def test_forced_plan_revision_requires_choice_with_unmatched_write_receipt(proje
     assert projects.receipt(pid, command_id) == receipt
 
 
-@pytest.mark.parametrize(('journal', 'entry'), [
-    pytest.param('pendingWrites', {'type': 'asset.writeText', 'dispatchState': 'dispatched'}, id='unresolved-write'),
-    pytest.param('acceptedReceipts', {
+def test_revised_write_draft_distinguishes_unmatched_pending_writes_from_other_evidence(tmp_path_factory):
+    for journal, entry in [
+        ('pendingWrites', {'type': 'asset.writeText', 'dispatchState': 'dispatched'}),  # 'unresolved-write'
+        ('acceptedReceipts', {
         'type': 'query', 'status': 'verified', 'receipt': {'status': 'verified', 'stepId': 'step-1'},
-    }, id='verified-read'),
-    pytest.param('acceptedReceipts', {
+    }),  # 'verified-read'
+        ('acceptedReceipts', {
         'type': 'complete_step', 'status': 'verified', 'receipt': {'status': 'verified', 'stepId': 'step-1'},
-    }, id='verified-inspection'),
-    pytest.param('acceptedReceipts', {
+    }),  # 'verified-inspection'
+        ('acceptedReceipts', {
         'type': 'asset.writeText', 'status': 'rejected', 'retryable': True,
-    }, id='retryable-rejection'),
-])
-def test_revised_write_draft_distinguishes_unmatched_pending_writes_from_other_evidence(project, task, journal, entry):
+    }),  # 'retryable-rejection'
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task = make_task_case(project)
+        check_revised_write_draft_distinguishes_unmatched_pending_writes_from_other_evidence(project, task, journal, entry)
+
+
+def check_revised_write_draft_distinguishes_unmatched_pending_writes_from_other_evidence(project, task, journal, entry):
     _, pid, session = project
     store, tid = task
     review = {'content': 'Review project brief', 'kind': 'read'}
@@ -1744,15 +1740,22 @@ def test_revised_write_draft_distinguishes_unmatched_pending_writes_from_other_e
         assert revised[journal][0]['callId'] == call_id
 
 
-@pytest.mark.parametrize(('write_state', 'retained', 'expected_error'), [
-    ('dispatched', ['step-1'], None),
-    ('dispatched', [], 'continuation_status_unknown'),
-    ('applied', ['step-1'], None),
-    ('applied', [], None),
-    ('applied', None, 'plan_step_reexecution_required'),
-    ('retryable_rejection', None, None),
-])
-def test_adjusted_plan_retains_only_selected_executed_steps(project, task, tmp_path, write_state, retained, expected_error):
+def test_adjusted_plan_retains_only_selected_executed_steps(tmp_path_factory):
+    for write_state, retained, expected_error in [
+        ('dispatched', ['step-1'], None),
+        ('dispatched', [], 'continuation_status_unknown'),
+        ('applied', ['step-1'], None),
+        ('applied', [], None),
+        ('applied', None, 'plan_step_reexecution_required'),
+        ('retryable_rejection', None, None),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task = make_task_case(project)
+        check_adjusted_plan_retains_only_selected_executed_steps(project, task, tmp_path, write_state, retained, expected_error)
+
+
+def check_adjusted_plan_retains_only_selected_executed_steps(project, task, tmp_path, write_state, retained, expected_error):
     projects, pid, session = project
     store, tid = task
     store.save_plan(pid, tid, UpdatePlanInput(summary='- Write storyboard\n- Render'))
@@ -1824,55 +1827,61 @@ def test_adjusted_plan_retains_only_selected_executed_steps(project, task, tmp_p
             assert reopened_projects.receipt(pid, command_id) == receipt
 
 
-@pytest.mark.parametrize(('plan_revision', 'retained', 'prompt'), [
-    pytest.param(2, ['step-1'], '- Write storyboard\n- Review', id='stale-revision'),
-    pytest.param(1, ['step-3'], '- Write storyboard\n- Review', id='unknown-id'),
-    pytest.param(1, ['step-1'], '- Write a different storyboard\n- Review', id='changed-step'),
-    pytest.param(1, ['step-1'], '- Write storyboard\n- Write storyboard', id='ambiguous-match'),
-    pytest.param(1, ['step-1', 'step-1'], '- Write storyboard\n- Review', id='duplicate-id'),
-    pytest.param(1, ['step-2'], '- Write storyboard\n- Render', id='missing-evidence'),
-])
-def test_adjusted_plan_rejects_invalid_retained_steps_atomically(project, task, plan_revision, retained, prompt):
-    _, pid, session = project
-    store, tid = task
-    store.save_plan(pid, tid, UpdatePlanInput(summary='- Write storyboard\n- Render'))
-    with store._open_store(pid) as (_, directory, _, data):
-        current = data['tasks'][str(tid)]
-        current.update(stage='executing', confirmedPlanRevision=1)
-        current['plan']['steps'][0].update(status='completed', operationId=str(uuid5(tid, 'plan:1:step-1')))
-        store._write_raw(directory, data)
-    before = store.get_task(pid, tid)
-
-    with pytest.raises(ProjectError) as caught:
-        store.adjust_plan(pid, session, tid, PlanAdjustInput(
-            planRevision=plan_revision, prompt=prompt, retainStepIds=retained,
-        ))
-    assert (caught.value.status, caught.value.code) == (409, 'plan_revision_stale')
-    assert store.get_task(pid, tid) == before
-
-
-@pytest.mark.parametrize('newer_stage', ['completed', 'abandoned', 'waiting_input'])
-def test_begin_task_never_resurrects_an_older_plan(project, task, newer_stage):
-    _, pid, _ = project
-    store, old_tid = task
-    store.save_plan(pid, old_tid, UpdatePlanInput(summary='Old plan', steps=['Old step']))
-    with store._open_store(pid) as (_, directory, _, data):
-        data['tasks'][str(old_tid)]['stage'] = 'interrupted'
-        store._write_raw(directory, data)
-    newer_tid = uuid4()
-    store.begin_task(pid, uuid5(pid, 'assistant'), newer_tid, mode='ask', runtime='default', referenced_asset_ids=[])
-    if newer_stage == 'waiting_input':
-        store.record_question(pid, newer_tid, 'question', AskUserInput(questions=[SAMPLE_QUESTION]))
-    else:
+def test_adjusted_plan_rejects_invalid_retained_steps_atomically(tmp_path_factory):
+    for plan_revision, retained, prompt in [
+        (2, ['step-1'], '- Write storyboard\n- Review'),  # 'stale-revision'
+        (1, ['step-3'], '- Write storyboard\n- Review'),  # 'unknown-id'
+        (1, ['step-1'], '- Write a different storyboard\n- Review'),  # 'changed-step'
+        (1, ['step-1'], '- Write storyboard\n- Write storyboard'),  # 'ambiguous-match'
+        (1, ['step-1', 'step-1'], '- Write storyboard\n- Review'),  # 'duplicate-id'
+        (1, ['step-2'], '- Write storyboard\n- Render'),  # 'missing-evidence'
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task = make_task_case(project)
+        _, pid, session = project
+        store, tid = task
+        store.save_plan(pid, tid, UpdatePlanInput(summary='- Write storyboard\n- Render'))
         with store._open_store(pid) as (_, directory, _, data):
-            data['tasks'][str(newer_tid)]['stage'] = newer_stage
+            current = data['tasks'][str(tid)]
+            current.update(stage='executing', confirmedPlanRevision=1)
+            current['plan']['steps'][0].update(status='completed', operationId=str(uuid5(tid, 'plan:1:step-1')))
             store._write_raw(directory, data)
-    fresh_tid = uuid4()
-    fresh = store.begin_task(pid, uuid5(pid, 'assistant'), fresh_tid, mode='ask', runtime='default', referenced_asset_ids=[], continue_existing=True)
-    assert fresh['taskId'] == str(fresh_tid) and fresh['plan'] is None
-    if newer_stage == 'waiting_input':
-        assert store.get_task(pid, newer_tid)['stage'] == 'interrupted'
-        assert store.public_state(pid, uuid5(pid, 'assistant'))['decisions'][0]['status'] == 'invalidated'
+        before = store.get_task(pid, tid)
+
+        with pytest.raises(ProjectError) as caught:
+            store.adjust_plan(pid, session, tid, PlanAdjustInput(
+                planRevision=plan_revision, prompt=prompt, retainStepIds=retained,
+            ))
+        assert (caught.value.status, caught.value.code) == (409, 'plan_revision_stale')
+        assert store.get_task(pid, tid) == before
+
+
+def test_begin_task_never_resurrects_an_older_plan(tmp_path_factory):
+    for newer_stage in ['completed', 'abandoned', 'waiting_input']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task = make_task_case(project)
+        _, pid, _ = project
+        store, old_tid = task
+        store.save_plan(pid, old_tid, UpdatePlanInput(summary='Old plan', steps=['Old step']))
+        with store._open_store(pid) as (_, directory, _, data):
+            data['tasks'][str(old_tid)]['stage'] = 'interrupted'
+            store._write_raw(directory, data)
+        newer_tid = uuid4()
+        store.begin_task(pid, uuid5(pid, 'assistant'), newer_tid, mode='ask', runtime='default', referenced_asset_ids=[])
+        if newer_stage == 'waiting_input':
+            store.record_question(pid, newer_tid, 'question', AskUserInput(questions=[SAMPLE_QUESTION]))
+        else:
+            with store._open_store(pid) as (_, directory, _, data):
+                data['tasks'][str(newer_tid)]['stage'] = newer_stage
+                store._write_raw(directory, data)
+        fresh_tid = uuid4()
+        fresh = store.begin_task(pid, uuid5(pid, 'assistant'), fresh_tid, mode='ask', runtime='default', referenced_asset_ids=[], continue_existing=True)
+        assert fresh['taskId'] == str(fresh_tid) and fresh['plan'] is None
+        if newer_stage == 'waiting_input':
+            assert store.get_task(pid, newer_tid)['stage'] == 'interrupted'
+            assert store.public_state(pid, uuid5(pid, 'assistant'))['decisions'][0]['status'] == 'invalidated'
 
 
 def test_related_versions_track_plan_and_assets_but_ignore_canvas_layout():
@@ -1913,8 +1922,15 @@ def test_persisted_question_invalidates_after_plan_change(project, task, tmp_pat
     assert state['tasks'] == [persisted]
 
 
-@pytest.mark.parametrize('read_before_submit', [False, True])
-def test_legacy_stale_saved_answer_cannot_be_replayed_after_reopen(project, task, tmp_path, read_before_submit):
+def test_legacy_stale_saved_answer_cannot_be_replayed_after_reopen(tmp_path_factory):
+    for read_before_submit in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task = make_task_case(project)
+        check_legacy_stale_saved_answer_cannot_be_replayed_after_reopen(project, task, tmp_path, read_before_submit)
+
+
+def check_legacy_stale_saved_answer_cannot_be_replayed_after_reopen(project, task, tmp_path, read_before_submit):
     _, pid, session = project
     store, tid = task
     decision = store.record_question(
@@ -1945,8 +1961,15 @@ def test_legacy_stale_saved_answer_cannot_be_replayed_after_reopen(project, task
     assert reopened.public_state(pid, uuid5(pid, 'assistant')) == expected_state
 
 
-@pytest.mark.parametrize('new_answer_saved', [False, True])
-def test_legacy_superseded_question_cannot_change_new_question_state(project, task, new_answer_saved):
+def test_legacy_superseded_question_cannot_change_new_question_state(tmp_path_factory):
+    for new_answer_saved in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task = make_task_case(project)
+        check_legacy_superseded_question_cannot_change_new_question_state(project, task, new_answer_saved)
+
+
+def check_legacy_superseded_question_cannot_change_new_question_state(project, task, new_answer_saved):
     _, pid, session = project
     store, tid = task
     question = AskUserInput(questions=[SAMPLE_QUESTION])
@@ -2001,8 +2024,15 @@ def test_invalidating_current_question_keeps_other_continuation_evidence(project
     assert current_task['pendingContinuationId'] == saved['continuationId']
 
 
-@pytest.mark.parametrize('status', ['completed', 'resuming', 'status_unknown'])
-def test_started_continuation_answer_replay_preserves_receipt_after_plan_change(project, task, status):
+def test_started_continuation_answer_replay_preserves_receipt_after_plan_change(tmp_path_factory):
+    for status in ['completed', 'resuming', 'status_unknown']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        task = make_task_case(project)
+        check_started_continuation_answer_replay_preserves_receipt_after_plan_change(project, task, status)
+
+
+def check_started_continuation_answer_replay_preserves_receipt_after_plan_change(project, task, status):
     _, pid, session = project
     store, tid = task
     decision = store.record_question(
@@ -2051,9 +2081,15 @@ def test_referenced_asset_deleted_before_question_prevents_continuation(project,
     assert reopened.public_state(pid, cid) == {'tasks': [original], 'decisions': []}
 
 
-@pytest.mark.parametrize('answer_saved', [False, True])
-@pytest.mark.parametrize('entry_point', ['submit', 'public_state', 'question_replay'])
-def test_pending_decision_with_omitted_asset_version_is_invalidated(project, tmp_path, answer_saved, entry_point):
+def test_pending_decision_with_omitted_asset_version_is_invalidated(tmp_path_factory):
+    for entry_point in ['submit', 'public_state', 'question_replay']:
+        for answer_saved in [False, True]:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_pending_decision_with_omitted_asset_version_is_invalidated(project, tmp_path, answer_saved, entry_point)
+
+
+def check_pending_decision_with_omitted_asset_version_is_invalidated(project, tmp_path, answer_saved, entry_point):
     projects, pid, session = project
     store, tid, cid = DecisionStore(projects), uuid4(), uuid5(pid, 'assistant')
     asset = _write_text_asset(projects, pid, session, 'brief.md')
@@ -2097,8 +2133,14 @@ def test_pending_decision_with_omitted_asset_version_is_invalidated(project, tmp
     }
 
 
-@pytest.mark.parametrize('answer_saved', [False, True])
-def test_public_state_invalidates_deleted_asset_without_execution_recovery(project, tmp_path, answer_saved):
+def test_public_state_invalidates_deleted_asset_without_execution_recovery(tmp_path_factory):
+    for answer_saved in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_public_state_invalidates_deleted_asset_without_execution_recovery(project, tmp_path, answer_saved)
+
+
+def check_public_state_invalidates_deleted_asset_without_execution_recovery(project, tmp_path, answer_saved):
     projects, pid, session = project
     store, tid, cid = DecisionStore(projects), uuid4(), uuid5(pid, 'assistant')
     asset = _write_text_asset(projects, pid, session, 'brief.md')

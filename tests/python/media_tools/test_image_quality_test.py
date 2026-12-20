@@ -56,28 +56,38 @@ def fields(request):
     return values, files
 
 
-@pytest.fixture
-def context(tmp_path):
+def make_context_case(tmp_path):
     project = new_project(tmp_path, 'Image quality')
     configs = ModelConfigs(tmp_path)
     return project, configs
+
+
+@pytest.fixture
+def context(tmp_path):
+    return make_context_case(tmp_path)
 
 
 def model(configs, name='gpt-image-2'):
     return configs.save('image', 'https://images.test/v1', name, 'fixture-image-key', protocol='openai')
 
 
-@pytest.mark.parametrize('name', ['gpt-image-2', 'chatgpt-image-latest'])
-def test_only_gpt_image_profiles_publish_quality_choices(name):
-    config = dict(kind='image', protocol='openai', url='https://images.test/v1', modelId=name)
-    assert input_rules(config)['imageQualities'] == ['auto', 'low', 'medium', 'high']
-    assert 'imageQualities' not in input_rules({**config, 'modelId': 'compatible-image'})
-    assert 'imageQualities' not in input_rules({**config, 'protocol': 'volcengine'})
+def test_only_gpt_image_profiles_publish_quality_choices():
+    for name in ['gpt-image-2', 'chatgpt-image-latest']:
+        config = dict(kind='image', protocol='openai', url='https://images.test/v1', modelId=name)
+        assert input_rules(config)['imageQualities'] == ['auto', 'low', 'medium', 'high']
+        assert 'imageQualities' not in input_rules({**config, 'modelId': 'compatible-image'})
+        assert 'imageQualities' not in input_rules({**config, 'protocol': 'volcengine'})
 
 
-@pytest.mark.parametrize('quality', [None, 'auto', 'low', 'medium', 'high'])
-@pytest.mark.parametrize('reference_count', [0, 2])
-def test_quality_reaches_json_and_reference_requests_and_persisted_execution(context, quality, reference_count):
+def test_quality_reaches_json_and_reference_requests_and_persisted_execution(tmp_path_factory):
+    for reference_count in [0, 2]:
+        for quality in [None, 'auto', 'low', 'medium', 'high']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            context = make_context_case(tmp_path)
+            check_quality_reaches_json_and_reference_requests_and_persisted_execution(context, quality, reference_count)
+
+
+def check_quality_reaches_json_and_reference_requests_and_persisted_execution(context, quality, reference_count):
     project, configs = context
     store, pid, session = project
     config = model(configs)
@@ -124,8 +134,14 @@ def test_quality_reaches_json_and_reference_requests_and_persisted_execution(con
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('quality', [None, 'auto'])
-def test_compatible_models_never_send_quality(context, quality):
+def test_compatible_models_never_send_quality(tmp_path_factory):
+    for quality in [None, 'auto']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        context = make_context_case(tmp_path)
+        check_compatible_models_never_send_quality(context, quality)
+
+
+def check_compatible_models_never_send_quality(context, quality):
     project, configs = context
     store, pid, _ = project
     config = model(configs, 'compatible-image')
@@ -149,26 +165,28 @@ def test_compatible_models_never_send_quality(context, quality):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('quality', ['low', 'medium', 'high'])
-def test_unsupported_quality_is_rejected_before_job_creation(context, quality):
-    project, configs = context
-    store, pid, session = project
-    config = model(configs, 'compatible-image')
-    runner = CreationGeneration(store, configs)
-    request = command(project, config, parameters={'quality': quality})
-    before = store.snapshot(pid)
-    receipt = runner.prepare(request, session=session)
-    assert receipt.status == 'rejected'
-    assert receipt.issues[0].code == 'image_quality_unsupported'
-    assert store.snapshot(pid) == before
-    english = localized_error_for_language('en-US', chinese=receipt.issues[0].message, status=422, code=receipt.issues[0].code)
-    assert english == 'This model does not support the selected image quality. Choose Auto or select another model.'
+def test_unsupported_quality_is_rejected_before_job_creation(tmp_path_factory):
+    for quality in ['low', 'medium', 'high']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        context = make_context_case(tmp_path)
+        project, configs = context
+        store, pid, session = project
+        config = model(configs, 'compatible-image')
+        runner = CreationGeneration(store, configs)
+        request = command(project, config, parameters={'quality': quality})
+        before = store.snapshot(pid)
+        receipt = runner.prepare(request, session=session)
+        assert receipt.status == 'rejected'
+        assert receipt.issues[0].code == 'image_quality_unsupported'
+        assert store.snapshot(pid) == before
+        english = localized_error_for_language('en-US', chinese=receipt.issues[0].message, status=422, code=receipt.issues[0].code)
+        assert english == 'This model does not support the selected image quality. Choose Auto or select another model.'
 
 
-@pytest.mark.parametrize('quality', ['ultra', '', 1, None])
-def test_invalid_quality_is_rejected_by_the_parameter_contract(quality):
-    with pytest.raises(ValidationError):
-        ImageParameters.model_validate({'quality': quality})
+def test_invalid_quality_is_rejected_by_the_parameter_contract():
+    for quality in ['ultra', '', 1, None]:
+        with pytest.raises(ValidationError):
+            ImageParameters.model_validate({'quality': quality})
 
 
 def test_auto_keeps_historical_snapshot_fingerprints_and_wire_parameters_unchanged():
@@ -188,7 +206,16 @@ def test_auto_keeps_historical_snapshot_fingerprints_and_wire_parameters_unchang
         'kind': 'image', 'size': '1024x1024', 'responseFormat': None, 'outputFormat': 'png', 'watermark': None}
 
 
-def test_download_recovery_preserves_quality_after_current_settings_change(context):
+def test_download_recovery_preserves_quality_after_current_settings_change(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    context = make_context_case(tmp_path)
+    check_download_recovery_preserves_quality_after_current_settings_change(context)
+    tmp_path = tmp_path_factory.mktemp('case')
+    context = make_context_case(tmp_path)
+    check_queued_job_restarts_with_its_original_quality_after_settings_change(context)
+
+
+def check_download_recovery_preserves_quality_after_current_settings_change(context):
     project, configs = context
     store, pid, session = project
     config = model(configs)
@@ -242,7 +269,7 @@ def test_download_recovery_preserves_quality_after_current_settings_change(conte
     asyncio.run(run())
 
 
-def test_queued_job_restarts_with_its_original_quality_after_settings_change(context):
+def check_queued_job_restarts_with_its_original_quality_after_settings_change(context):
     project, configs = context
     store, pid, session = project
     config = model(configs)
@@ -279,8 +306,14 @@ def test_queued_job_restarts_with_its_original_quality_after_settings_change(con
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('name,choices', [('gpt-image-2', ['auto', 'low', 'medium', 'high']), ('compatible-image', ['auto'])])
-def test_agent_schema_uses_the_selected_models_quality_choices(context, name, choices):
+def test_agent_schema_uses_the_selected_models_quality_choices(tmp_path_factory):
+    for name, choices in [('gpt-image-2', ['auto', 'low', 'medium', 'high']), ('compatible-image', ['auto'])]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        context = make_context_case(tmp_path)
+        check_agent_schema_uses_the_selected_models_quality_choices(context, name, choices)
+
+
+def check_agent_schema_uses_the_selected_models_quality_choices(context, name, choices):
     project, configs = context
     config = model(configs, name)
     business = AgentTools(project[0], None, configs)

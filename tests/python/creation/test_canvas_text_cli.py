@@ -1,3 +1,7 @@
+from test_creation_canvas_service import make_project_case
+from test_library import make_app_case
+from test_library import make_client_case
+from test_library import make_store_case
 import asyncio
 import base64
 import json
@@ -506,31 +510,46 @@ def test_canvas_sources_preserve_identity_and_never_open_a_session(store):
     projects.heartbeat(session, owner)
 
 
-@pytest.mark.parametrize('seconds,allowed',[(15,True),(16,False)])
-def test_canvas_audio_limit_is_actual_not_declared_metadata(store,seconds,allowed):
-    owner,_,node_id,_,_=canvas_source(store,'audio',audio(seconds))
-    service=CanvasSources(CreationProjects(store));row=service.list(owner)[0]
-    if allowed:
-        result=service.prepare(owner,node_id,row['revision'],'voice')
-        assert result['media'][0]['metadata']['durationSeconds']==15
-    else:
-        with pytest.raises(ProjectError,match='15 秒'):
-            service.prepare(owner,node_id,row['revision'],'voice')
-    with pytest.raises(ProjectError):service.prepare(owner,node_id,row['revision'],'main')
+def test_canvas_audio_limit_is_actual_not_declared_metadata(tmp_path_factory):
+    for seconds, allowed in [(15,True),(16,False)]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        store = make_store_case(tmp_path)
+        owner,_,node_id,_,_=canvas_source(store,'audio',audio(seconds))
+        service=CanvasSources(CreationProjects(store));row=service.list(owner)[0]
+        if allowed:
+            result=service.prepare(owner,node_id,row['revision'],'voice')
+            assert result['media'][0]['metadata']['durationSeconds']==15
+        else:
+            with pytest.raises(ProjectError,match='15 秒'):
+                service.prepare(owner,node_id,row['revision'],'voice')
+        with pytest.raises(ProjectError):service.prepare(owner,node_id,row['revision'],'main')
 
 
-@pytest.mark.parametrize('seconds,allowed',[(15,True),(16,False)])
-def test_library_video_limit_uses_actual_bytes(client,seconds,allowed):
-    payload=subprocess.check_output(['ffmpeg','-v','error','-f','lavfi','-i','color=c=blue:s=32x32:r=1','-t',str(seconds),'-c:v','libx264','-threads','1','-pix_fmt','yuv420p','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'])
-    item=client.post('/api/library/items/upload',params={'name':'clip.mp4'},content=payload,headers={'Content-Type':'video/mp4'}).json()
-    response=client.post(f"/api/library/items/{item['id']}/prepare-subject-media",json={'revision':item['revision'],'slot':'main'})
-    assert response.status_code==(200 if allowed else 422),response.text
-    choices=client.get('/api/library/subject-media?slot=main').json()
-    assert next(row for row in choices if row['id']==item['id'])['available'] is allowed
-    assert client.post(f"/api/library/items/{item['id']}/prepare-subject-media",json={'revision':item['revision'],'slot':'auxiliary'}).status_code in {400,422}
+def test_library_video_limit_uses_actual_bytes(tmp_path_factory):
+    for seconds, allowed in [(15,True),(16,False)]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        store = make_store_case(tmp_path)
+        app = make_app_case(tmp_path, store)
+        client = make_client_case(app)
+        payload=subprocess.check_output(['ffmpeg','-v','error','-f','lavfi','-i','color=c=blue:s=32x32:r=1','-t',str(seconds),'-c:v','libx264','-threads','1','-pix_fmt','yuv420p','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'])
+        item=client.post('/api/library/items/upload',params={'name':'clip.mp4'},content=payload,headers={'Content-Type':'video/mp4'}).json()
+        response=client.post(f"/api/library/items/{item['id']}/prepare-subject-media",json={'revision':item['revision'],'slot':'main'})
+        assert response.status_code==(200 if allowed else 422),response.text
+        choices=client.get('/api/library/subject-media?slot=main').json()
+        assert next(row for row in choices if row['id']==item['id'])['available'] is allowed
+        assert client.post(f"/api/library/items/{item['id']}/prepare-subject-media",json={'revision':item['revision'],'slot':'auxiliary'}).status_code in {400,422}
 
 
-def test_canvas_full_subject_retains_every_slot_and_rejects_non_media(project):
+def test_canvas_full_subject_retains_every_slot_and_rejects_non_media(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_canvas_full_subject_retains_every_slot_and_rejects_non_media(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    store = make_store_case(tmp_path)
+    check_global_canvas_copy_probes_media_without_subject_duration_limit(store)
+
+
+def check_canvas_full_subject_retains_every_slot_and_rejects_non_media(project):
     projects, owner, session = project
     assets = CreationToolAssets(projects)
     refs = []
@@ -557,7 +576,18 @@ def test_canvas_full_subject_retains_every_slot_and_rejects_non_media(project):
     assert projects.snapshot(owner) == before
 
 
-def test_unified_queries_do_not_take_lease_and_read_editor_data(project):
+def test_unified_queries_do_not_take_lease_and_read_editor_data(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_unified_queries_do_not_take_lease_and_read_editor_data(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    store = make_store_case(tmp_path)
+    app = make_app_case(tmp_path, store)
+    client = make_client_case(app)
+    check_read_only_source_endpoints_preserve_source_lease(client, store)
+
+
+def check_unified_queries_do_not_take_lease_and_read_editor_data(project):
     store,pid,session=project
     asset=register_image(project)
     editor_id,node_id=uuid4(),uuid4()
@@ -571,7 +601,7 @@ def test_unified_queries_do_not_take_lease_and_read_editor_data(project):
     store.heartbeat(str(session), str(pid))
 
 
-def test_read_only_source_endpoints_preserve_source_lease(client, store):
+def check_read_only_source_endpoints_preserve_source_lease(client, store):
     owner, session, node_id, projects, _ = canvas_source(store)
     rows = client.get(f'/api/library/canvases/{owner}/sources').json()
     assert rows[0]['nodeId'] == node_id
@@ -582,7 +612,7 @@ def test_read_only_source_endpoints_preserve_source_lease(client, store):
     projects.heartbeat(session, owner)
 
 
-def test_global_canvas_copy_probes_media_without_subject_duration_limit(store):
+def check_global_canvas_copy_probes_media_without_subject_duration_limit(store):
     owner,_,node_id,_,_=canvas_source(store,'audio',audio(16))
     sources=CanvasSources(CreationProjects(store))
     row=sources.list(owner)[0]

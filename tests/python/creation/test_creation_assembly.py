@@ -1,3 +1,4 @@
+from test_creation_canvas_service import make_project_case
 import importlib.util
 import shutil
 import subprocess
@@ -93,8 +94,14 @@ def editor(project, kind, asset, source, **changes):
 
 @pytest.mark.cpu
 @pytest.mark.anyio
-@pytest.mark.parametrize('with_clip', [False, True], ids=['empty', 'image-clip'])
-async def test_agent_creates_visible_timeline_and_replays_after_reopen(project, tmp_path, with_clip):
+async def test_agent_creates_visible_timeline_and_replays_after_reopen(tmp_path_factory):
+    for with_clip in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_agent_creates_visible_timeline_and_replays_after_reopen(project, tmp_path, with_clip)
+
+
+async def check_agent_creates_visible_timeline_and_replays_after_reopen(project, tmp_path, with_clip):
     store, pid, session = project
     document = dict(id=uuid4(), projectId=pid, kind='timeline', data=dict(fps=30, width=1920, height=1080,
         tracks=[dict(id='visual', kind='visual', title='Visual', clips=[])]))
@@ -153,30 +160,32 @@ def test_timeline_create_rolls_back_when_the_canvas_identity_is_already_used(pro
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize(('source_kind', 'target_kind'), [
-    ('image', 'subject'), ('video', 'subject'),
-    ('image', 'timeline'), ('video', 'timeline'), ('audio', 'timeline'),
-])
-def test_assembly_persists_real_content_and_relation_without_generation(project, tmp_path, source_kind, target_kind):
-    store, pid, session = project
-    source, asset = upload_source(project, tmp_path, source_kind)
-    document = editor(project, target_kind, asset, source)
-    item_id = uuid4()
-    receipt = send(store, pid, 'creation.batch', session=session, versions=[ver('canvas_item', source)], operations=[
-        dict(type='editor.create', payload=dict(document=document)),
-        dict(type='canvas.show', payload=dict(item=dict(id=item_id, projectId=pid, kind=target_kind,
-            binding=dict(role='editor', objectRef=dict(id=document['id'], kind=target_kind))))),
-    ])
-    assert receipt.status == 'applied', receipt
-    current = CreationProjects(LocalProjects(store.local.repository)).snapshot(pid)
-    assert not current.references and not current.generationSpecs and not current.jobs
-    connection = current.editorDocuments[-1].inputConnections[0]
-    assert connection.id == document['inputConnections'][0]['id']
-    assert connection.sourceId == source.id and connection.asset.assetId == asset.id
-    assert current.canvasItems[-1].binding.role == 'editor'
-    # Layout edits do not re-read, import, or reapply the source.
-    assert send(store, pid, 'canvas.move', session=session, versions=[ver('canvas_item', source)],
-        items=[dict(itemId=source.id, position=dict(x=4, y=9))]).status == 'applied'
+def test_assembly_persists_real_content_and_relation_without_generation(tmp_path_factory):
+    for source_kind, target_kind in [
+        ('image', 'subject'), ('video', 'subject'),
+        ('image', 'timeline'), ('video', 'timeline'), ('audio', 'timeline'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        store, pid, session = project
+        source, asset = upload_source(project, tmp_path, source_kind)
+        document = editor(project, target_kind, asset, source)
+        item_id = uuid4()
+        receipt = send(store, pid, 'creation.batch', session=session, versions=[ver('canvas_item', source)], operations=[
+            dict(type='editor.create', payload=dict(document=document)),
+            dict(type='canvas.show', payload=dict(item=dict(id=item_id, projectId=pid, kind=target_kind,
+                binding=dict(role='editor', objectRef=dict(id=document['id'], kind=target_kind))))),
+        ])
+        assert receipt.status == 'applied', receipt
+        current = CreationProjects(LocalProjects(store.local.repository)).snapshot(pid)
+        assert not current.references and not current.generationSpecs and not current.jobs
+        connection = current.editorDocuments[-1].inputConnections[0]
+        assert connection.id == document['inputConnections'][0]['id']
+        assert connection.sourceId == source.id and connection.asset.assetId == asset.id
+        assert current.canvasItems[-1].binding.role == 'editor'
+        # Layout edits do not re-read, import, or reapply the source.
+        assert send(store, pid, 'canvas.move', session=session, versions=[ver('canvas_item', source)],
+            items=[dict(itemId=source.id, position=dict(x=4, y=9))]).status == 'applied'
 
 
 @pytest.mark.cpu
@@ -194,29 +203,31 @@ def test_audio_cannot_assemble_into_subject_and_rejection_keeps_project_unchange
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('main_kind', ['image', 'video'])
-@pytest.mark.parametrize('target_kind', ['image', 'video', 'audio'])
-def test_subject_downstream_depends_on_main_media_on_backend(project, tmp_path, main_kind, target_kind):
-    store, pid, session = project
-    source, asset = upload_source(project, tmp_path, main_kind)
-    document = editor(project, 'subject', asset, source)
-    item_id = uuid4()
-    assert send(store, pid, 'creation.batch', session=session, operations=[
-        dict(type='editor.create', payload=dict(document=document)),
-        dict(type='canvas.show', payload=dict(item=dict(id=item_id, projectId=pid, kind='subject',
-            binding=dict(role='editor', objectRef=dict(id=document['id'], kind='subject'))))),
-    ]).status == 'applied'
-    target, spec = media(project, target_kind)
-    before = store.snapshot(pid)
-    receipt = send(store, pid, 'reference.add', session=session,
-        versions=[ver('canvas_item', target), ver('generation_spec', spec)],
-        reference=dict(id=uuid4(), projectId=pid, targetSpecId=spec.id, binding='follow_current', source=dict(id=item_id)))
-    if main_kind == 'video' and target_kind != 'video':
-        assert receipt.status == 'rejected'
-        assert store.snapshot(pid) == before
-    else:
-        assert receipt.status == 'applied', receipt
-        assert resolved_inputs(store.snapshot(pid), spec.id)[0].asset.assetId == asset.id
+def test_subject_downstream_depends_on_main_media_on_backend(tmp_path_factory):
+    for target_kind in ['image', 'video', 'audio']:
+        for main_kind in ['image', 'video']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            store, pid, session = project
+            source, asset = upload_source(project, tmp_path, main_kind)
+            document = editor(project, 'subject', asset, source)
+            item_id = uuid4()
+            assert send(store, pid, 'creation.batch', session=session, operations=[
+                dict(type='editor.create', payload=dict(document=document)),
+                dict(type='canvas.show', payload=dict(item=dict(id=item_id, projectId=pid, kind='subject',
+                    binding=dict(role='editor', objectRef=dict(id=document['id'], kind='subject'))))),
+            ]).status == 'applied'
+            target, spec = media(project, target_kind)
+            before = store.snapshot(pid)
+            receipt = send(store, pid, 'reference.add', session=session,
+                versions=[ver('canvas_item', target), ver('generation_spec', spec)],
+                reference=dict(id=uuid4(), projectId=pid, targetSpecId=spec.id, binding='follow_current', source=dict(id=item_id)))
+            if main_kind == 'video' and target_kind != 'video':
+                assert receipt.status == 'rejected'
+                assert store.snapshot(pid) == before
+            else:
+                assert receipt.status == 'applied', receipt
+                assert resolved_inputs(store.snapshot(pid), spec.id)[0].asset.assetId == asset.id
 
 
 @pytest.mark.cpu
@@ -329,10 +340,16 @@ def test_assembly_rejects_missing_frames_and_short_soundtrack(tmp_path):
     assert not output.exists()
 
 
-@pytest.mark.parametrize(('title', 'recipe_matches'), [
-    ('Segment B', 1), ('', 1), ('Segment B', 0), ('Segment B', 2),
-], ids=['named', 'untitled', 'outside-recipe', 'ambiguous'])
-def test_assembly_reports_where_legacy_job_lacks_an_origin(project, title, recipe_matches):
+def test_assembly_reports_where_legacy_job_lacks_an_origin(tmp_path_factory):
+    for title, recipe_matches in [
+        ('Segment B', 1), ('', 1), ('Segment B', 0), ('Segment B', 2),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_assembly_reports_where_legacy_job_lacks_an_origin(project, title, recipe_matches)
+
+
+def check_assembly_reports_where_legacy_job_lacks_an_origin(project, title, recipe_matches):
     store, pid, session = project
     config = model('video')
     spec = VideoGenerationSpec(id=uuid4(), projectId=pid, kind='video',
@@ -401,10 +418,16 @@ def test_assembly_reports_where_legacy_job_lacks_an_origin(project, title, recip
                 'reference_invalid', str(segment_id), message)
 
 
-@pytest.mark.parametrize('guide_state', [
-    'legacy', 'unguided', 'unresolved', 'context-only', 'pinned', 'exempt', 'exempt-unresolved',
-])
-def test_workflow_assembly_checks_guide_in_the_adopted_job_not_the_current_spec(project, guide_state):
+def test_workflow_assembly_checks_guide_in_the_adopted_job_not_the_current_spec(tmp_path_factory):
+    for guide_state in [
+        'legacy', 'unguided', 'unresolved', 'context-only', 'pinned', 'exempt', 'exempt-unresolved',
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_workflow_assembly_checks_guide_in_the_adopted_job_not_the_current_spec(project, guide_state)
+
+
+def check_workflow_assembly_checks_guide_in_the_adopted_job_not_the_current_spec(project, guide_state):
     store, pid, session = project
     config = model('video', modelId='MiniMaxAI/MiniMax-H3', connectionType='self_hosted', videoAdapter='minimax_h3')
     group_id, timeline_id, document_id, item_id, guide_id = (uuid4() for _ in range(5))

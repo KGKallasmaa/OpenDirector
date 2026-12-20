@@ -1,4 +1,5 @@
 """Editable bundles preserve real resources and recover logical imports."""
+from test_creation_canvas_service import make_project_case
 from uuid import uuid4
 import json
 import zipfile
@@ -31,8 +32,14 @@ def stage(store, pid, session, path):
     return dict(operationId=uuid4(), uploadHandle=handle, archiveFingerprint=info.fingerprint)
 
 
-@pytest.mark.parametrize('suffix', ['heic', 'heif'])
-def test_package_keeps_heif_extensions_and_original_bytes(project, suffix):
+def test_package_keeps_heif_extensions_and_original_bytes(tmp_path_factory):
+    for suffix in ['heic', 'heif']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_package_keeps_heif_extensions_and_original_bytes(project, suffix)
+
+
+def check_package_keeps_heif_extensions_and_original_bytes(project, suffix):
     from opendirector.application.library.creation_assets import CreationAssets
     from opendirector.application.creation.creation_canvas import asset_ref
     store, pid, session = project
@@ -153,8 +160,14 @@ def test_package_exports_exact_revision_readonly_and_imports_real_resources(proj
     assert exported_again.is_file()
 
 
-@pytest.mark.parametrize('damage', ['traversal', 'duplicate', 'capability', 'hash', 'missing', 'unmapped'])
-def test_package_rejects_entire_invalid_archive_before_registration(project, tmp_path, damage):
+def test_package_rejects_entire_invalid_archive_before_registration(tmp_path_factory):
+    for damage in ['traversal', 'duplicate', 'capability', 'hash', 'missing', 'unmapped']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_package_rejects_entire_invalid_archive_before_registration(project, tmp_path, damage)
+
+
+def check_package_rejects_entire_invalid_archive_before_registration(project, tmp_path, damage):
     store, pid, session = project
     document, _, _ = timeline_document(project, tmp_path)
     assert send(store, pid, 'editor.create', session=session, document=document).status == 'applied'
@@ -182,7 +195,21 @@ def test_package_rejects_entire_invalid_archive_before_registration(project, tmp
     assert store.snapshot(pid) == before
 
 
-def test_package_logical_identity_dedup_and_recovery_after_registration(project, tmp_path, monkeypatch):
+def test_package_logical_identity_dedup_and_recovery_after_registration(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_package_logical_identity_dedup_and_recovery_after_registration(project, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_package_replacement_rejects_stale_revision_without_overwriting(project, tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_api_cli_package_roundtrip(project, tmp_path, monkeypatch)
+
+
+def check_package_logical_identity_dedup_and_recovery_after_registration(project, tmp_path, monkeypatch):
     from opendirector.application.library.creation_assets import CreationAssets
     from opendirector.application.creation.creation_canvas import asset_ref
     store, pid, session = project
@@ -220,7 +247,7 @@ def test_package_logical_identity_dedup_and_recovery_after_registration(project,
         service(store).import_package(pid, {**request, 'archiveFingerprint': 'sha256:' + '0' * 64}, session=session)
 
 
-def test_package_replacement_rejects_stale_revision_without_overwriting(project, tmp_path):
+def check_package_replacement_rejects_stale_revision_without_overwriting(project, tmp_path):
     store, pid, session = project
     document, _, _ = timeline_document(project, tmp_path)
     assert send(store, pid, 'editor.create', session=session, document=document).status == 'applied'
@@ -235,7 +262,7 @@ def test_package_replacement_rejects_stale_revision_without_overwriting(project,
     assert service(store).import_package(pid, request, session=session) == result
 
 
-def test_api_cli_package_roundtrip(project, tmp_path, monkeypatch):
+def check_api_cli_package_roundtrip(project, tmp_path, monkeypatch):
     monkeypatch.setenv("OPENDIRECTOR_API_URL", "http://testserver")
     from fastapi.testclient import TestClient
     import httpx
@@ -388,21 +415,29 @@ def test_package_retry_after_process_restart_and_new_session_recovers_staged_res
     assert len(reloaded.snapshot(pid).assets) == 4
 
 
-@pytest.mark.parametrize('language,expected', [('zh-CN', '可编辑时间线包无效或格式不受支持。'), ('en-US', 'Invalid or unsupported editable timeline package.')])
-def test_package_errors_are_localized(project, tmp_path, language, expected):
-    from fastapi.testclient import TestClient
-    from opendirector_api.main import create_app
-    store, pid, session = project
-    invalid_zip = tmp_path / 'invalid.zip'; invalid_zip.write_bytes(b'not a zip')
-    request = stage(store, pid, session, invalid_zip)
-    api = TestClient(create_app(store.local), headers={'X-OpenDirector-Request':'1', 'X-OpenDirector-Session':session, 'Accept-Language':language})
-    response = api.post(f'/api/creation/projects/{pid}/timeline-package-imports', json={k:str(v) for k,v in request.items()})
-    assert response.status_code == 400
-    assert response.json()['detail'] == expected
+def test_package_errors_are_localized(tmp_path_factory):
+    for language, expected in [('zh-CN', '可编辑时间线包无效或格式不受支持。'), ('en-US', 'Invalid or unsupported editable timeline package.')]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        from fastapi.testclient import TestClient
+        from opendirector_api.main import create_app
+        store, pid, session = project
+        invalid_zip = tmp_path / 'invalid.zip'; invalid_zip.write_bytes(b'not a zip')
+        request = stage(store, pid, session, invalid_zip)
+        api = TestClient(create_app(store.local), headers={'X-OpenDirector-Request':'1', 'X-OpenDirector-Session':session, 'Accept-Language':language})
+        response = api.post(f'/api/creation/projects/{pid}/timeline-package-imports', json={k:str(v) for k,v in request.items()})
+        assert response.status_code == 400
+        assert response.json()['detail'] == expected
 
 
-@pytest.mark.parametrize('damage', ['blank_source', 'duplicate_json', 'symlink', 'crc'])
-def test_package_malformed_content_is_rejected_before_asset_writes(project, tmp_path, damage):
+def test_package_malformed_content_is_rejected_before_asset_writes(tmp_path_factory):
+    for damage in ['blank_source', 'duplicate_json', 'symlink', 'crc']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_package_malformed_content_is_rejected_before_asset_writes(project, tmp_path, damage)
+
+
+def check_package_malformed_content_is_rejected_before_asset_writes(project, tmp_path, damage):
     from hashlib import sha256
     import struct
     store, pid, session = project
@@ -457,7 +492,16 @@ async def test_export_response_removes_temporary_package_when_client_disconnects
     assert not path.exists()
 
 
-def test_package_rejects_excessive_declared_entry_count_before_directory_parsing(project, tmp_path):
+def test_package_rejects_excessive_declared_entry_count_before_directory_parsing(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_package_rejects_excessive_declared_entry_count_before_directory_parsing(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_package_keeps_unused_library_media_and_validates_real_audio_before_registering(project, tmp_path)
+
+
+def check_package_rejects_excessive_declared_entry_count_before_directory_parsing(project, tmp_path):
     import struct
     store, pid, session = project
     document, _, _ = timeline_document(project, tmp_path)
@@ -473,7 +517,7 @@ def test_package_rejects_excessive_declared_entry_count_before_directory_parsing
     assert store.snapshot(pid) == before
 
 
-def test_package_keeps_unused_library_media_and_validates_real_audio_before_registering(project, tmp_path):
+def check_package_keeps_unused_library_media_and_validates_real_audio_before_registering(project, tmp_path):
     from io import BytesIO
     import wave
     from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
@@ -511,8 +555,15 @@ def test_package_keeps_unused_library_media_and_validates_real_audio_before_regi
     assert store.snapshot(pid) == before
 
 
-@pytest.mark.parametrize('override', ['zip64', 'adjusted_offset'])
-def test_package_rejects_effective_directory_override_before_constructing_zipfile(project, tmp_path, monkeypatch, override):
+def test_package_rejects_effective_directory_override_before_constructing_zipfile(tmp_path_factory):
+    for override in ['zip64', 'adjusted_offset']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_package_rejects_effective_directory_override_before_constructing_zipfile(project, tmp_path, monkeypatch, override)
+
+
+def check_package_rejects_effective_directory_override_before_constructing_zipfile(project, tmp_path, monkeypatch, override):
     """The directory zipfile would allocate must be the directory we bounded."""
     from io import BytesIO
     import struct

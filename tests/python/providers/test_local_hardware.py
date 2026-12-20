@@ -42,19 +42,25 @@ def test_discrete_gpus_keep_their_own_identity_and_memory(monkeypatch: pytest.Mo
     assert supervisor.low_vram_args() == []
 
 
-@pytest.mark.parametrize('output,expected', [('', ()), ('GPU-A, GPU, N/A, 590', None), ('invalid', None)])
-def test_distinguish_empty_inventory_from_invalid_output(
+def test_distinguish_empty_inventory_from_invalid_output():
+    for output, expected in [('', ()), ('GPU-A, GPU, N/A, 590', None), ('invalid', None)]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_distinguish_empty_inventory_from_invalid_output(monkeypatch, output, expected)
+
+
+def check_distinguish_empty_inventory_from_invalid_output(
     monkeypatch: pytest.MonkeyPatch, output: str, expected: tuple[local_hardware.NvidiaGpu, ...] | None,
 ) -> None:
     monkeypatch.setattr(subprocess, 'run', lambda args, **kwargs: subprocess.CompletedProcess(args, 0, output))
     assert local_hardware.nvidia_gpus() == expected
 
 
-@pytest.mark.parametrize('failure', [FileNotFoundError(), subprocess.TimeoutExpired('probe', 10),
-                                     subprocess.CalledProcessError(1, 'probe')])
-def test_probe_failures_are_unknown(monkeypatch: pytest.MonkeyPatch, failure: Exception) -> None:
-    monkeypatch.setattr(subprocess, 'run', Mock(side_effect=failure))
-    assert local_hardware.nvidia_gpus() is None
+def test_probe_failures_are_unknown():
+    for failure in [FileNotFoundError(), subprocess.TimeoutExpired('probe', 10),
+                                         subprocess.CalledProcessError(1, 'probe')]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setattr(subprocess, 'run', Mock(side_effect=failure))
+            assert local_hardware.nvidia_gpus() is None
 
 
 def test_apple_unified_memory_reaches_device_response(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -68,8 +74,14 @@ def test_apple_unified_memory_reaches_device_response(monkeypatch: pytest.Monkey
     assert device['platform'] == 'Darwin'
 
 
-@pytest.mark.parametrize('has_install_dir', [True, False])
-def test_h3_checks_the_install_volume(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, has_install_dir: bool) -> None:
+def test_h3_checks_the_install_volume(tmp_path_factory):
+    for has_install_dir in [True, False]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_h3_checks_the_install_volume(monkeypatch, tmp_path, has_install_dir)
+
+
+def check_h3_checks_the_install_volume(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, has_install_dir: bool) -> None:
     volume = tmp_path / 'volume'
     volume.mkdir()
     target = volume / 'new' / 'models'
@@ -94,8 +106,14 @@ def test_windows_arm_does_not_pass_x64_check(monkeypatch: pytest.MonkeyPatch, tm
     assert os_check['detected'] == 'Windows ARM64'
 
 
-@pytest.mark.parametrize('arch, supported', [('AMD64', True), ('x86_64', True), ('ARM64', False)])
-def test_h3_install_and_start_require_windows_x64(
+def test_h3_install_and_start_require_windows_x64(tmp_path_factory):
+    for arch, supported in [('AMD64', True), ('x86_64', True), ('ARM64', False)]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_h3_install_and_start_require_windows_x64(monkeypatch, tmp_path, arch, supported)
+
+
+def check_h3_install_and_start_require_windows_x64(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, arch: str, supported: bool,
 ) -> None:
     monkeypatch.setattr(platform, 'system', lambda: 'Windows')
@@ -112,15 +130,29 @@ def test_h3_install_and_start_require_windows_x64(
     assert not root.exists()
 
 
-@pytest.mark.parametrize('pages, expected', [(16435131, 67318296576), (-1, None)])
-def test_linux_memory_uses_physical_pages(monkeypatch, pages, expected):
+def test_linux_memory_uses_physical_pages():
+    for pages, expected in [(16435131, 67318296576), (-1, None)]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_linux_memory_uses_physical_pages(monkeypatch, pages, expected)
+
+
+def check_linux_memory_uses_physical_pages(monkeypatch, pages, expected):
     monkeypatch.setattr(platform, 'system', lambda: 'Linux')
     monkeypatch.setattr(local_hardware.os, 'sysconf',
                         {'SC_PHYS_PAGES': pages, 'SC_PAGE_SIZE': 4096}.__getitem__, raising=False)
     assert local_hardware.host().memory_bytes == expected
 
 
-def test_linux_cuda_uses_selected_gpu_and_managed_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_linux_cuda_uses_selected_gpu_and_managed_runtime(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_linux_cuda_uses_selected_gpu_and_managed_runtime(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_cuda_launch_is_authenticated_loopback_and_rejects_other_snapshots(tmp_path, monkeypatch)
+
+
+def check_linux_cuda_uses_selected_gpu_and_managed_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
     monkeypatch.setattr(platform, 'system', lambda: 'Linux')
     monkeypatch.setattr(local_hardware, 'host', lambda: local_hardware.Host(
@@ -146,7 +178,7 @@ def test_linux_cuda_uses_selected_gpu_and_managed_runtime(tmp_path: Path, monkey
     backend.check_gpu_memory()
 
 
-def test_cuda_launch_is_authenticated_loopback_and_rejects_other_snapshots(tmp_path, monkeypatch):
+def check_cuda_launch_is_authenticated_loopback_and_rejects_other_snapshots(tmp_path, monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -176,8 +208,14 @@ def test_cuda_launch_is_authenticated_loopback_and_rejects_other_snapshots(tmp_p
         'id': 'lvladikov-4step-r64', 'sampling': {'num_inference_steps': 4, 'guidance_scale': 1.0, 'flow_shift': 5.0}}
 
 
-@pytest.mark.parametrize('source', load_catalog()['models'], ids=lambda item: item['id'])
-def test_cuda_uses_model_specific_weights_and_entrypoint(tmp_path, monkeypatch, source):
+def test_cuda_uses_model_specific_weights_and_entrypoint(tmp_path_factory):
+    for source in load_catalog()['models']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_cuda_uses_model_specific_weights_and_entrypoint(tmp_path, monkeypatch, source)
+
+
+def check_cuda_uses_model_specific_weights_and_entrypoint(tmp_path, monkeypatch, source):
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -252,21 +290,35 @@ def test_cuda_music_requires_both_pinned_snapshots(tmp_path, monkeypatch):
         file.write_bytes(b'fixture')
 
 
-@pytest.mark.parametrize('used,expected', [('0', 0), ('7309', 7309 << 20), ('N/A', None), ('24577', None)])
-def test_memory_usage_follows_bound_uuid_even_if_order_changes(monkeypatch, tmp_path, used, expected):
-    backend = LocalInferenceBackend(tmp_path)
-    backend.gpu = local_hardware.NvidiaGpu(uuid='B', name='3090', vram_mb=24576, driver='610')
-    query = Mock(return_value=subprocess.CompletedProcess(
-        [], 0, f'B, 3090, 24576, 610, {used}\nA, Other, 49152, 610, 140\n'))
-    monkeypatch.setattr(subprocess, 'run', query)
-    assert backend.memory_usage({'platform': 'Linux'}) == {
-        'gpuName': '3090', 'totalBytes': 24 << 30, 'usedBytes': expected}
-    assert 'memory.used' in query.call_args.args[0][1]
-    query.return_value.stdout = 'A, Other, 49152, 610, 140\n'
-    assert backend.memory_usage({'platform': 'Linux'}) is None
+def test_memory_usage_follows_bound_uuid_even_if_order_changes(tmp_path_factory):
+    for used, expected in [('0', 0), ('7309', 7309 << 20), ('N/A', None), ('24577', None)]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            backend = LocalInferenceBackend(tmp_path)
+            backend.gpu = local_hardware.NvidiaGpu(uuid='B', name='3090', vram_mb=24576, driver='610')
+            query = Mock(return_value=subprocess.CompletedProcess(
+                [], 0, f'B, 3090, 24576, 610, {used}\nA, Other, 49152, 610, 140\n'))
+            monkeypatch.setattr(subprocess, 'run', query)
+            assert backend.memory_usage({'platform': 'Linux'}) == {
+                'gpuName': '3090', 'totalBytes': 24 << 30, 'usedBytes': expected}
+            assert 'memory.used' in query.call_args.args[0][1]
+            query.return_value.stdout = 'A, Other, 49152, 610, 140\n'
+            assert backend.memory_usage({'platform': 'Linux'}) is None
 
 
-def test_windows_usage_respects_cuda_visibility_and_probe_failure(monkeypatch, tmp_path):
+def test_windows_usage_respects_cuda_visibility_and_probe_failure(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_windows_usage_respects_cuda_visibility_and_probe_failure(monkeypatch, tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_cuda_deploy_and_meter_respect_device_visibility(monkeypatch, tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_cuda_mirror_does_not_inherit_hub_login(tmp_path, monkeypatch)
+
+
+def check_windows_usage_respects_cuda_visibility_and_probe_failure(monkeypatch, tmp_path):
     backend = LocalInferenceBackend(tmp_path)
     monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '1')
     query = Mock(return_value=subprocess.CompletedProcess(
@@ -291,7 +343,7 @@ def test_unified_memory_uses_physical_compressor_pages_and_host_page_size(monkey
     assert backend.memory_usage(device)['usedBytes'] is None
 
 
-def test_cuda_deploy_and_meter_respect_device_visibility(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def check_cuda_deploy_and_meter_respect_device_visibility(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     devices = (local_hardware.NvidiaGpu(uuid='A', name='Hidden', vram_mb=49152, driver='610'),
                local_hardware.NvidiaGpu(uuid='B', name='Visible', vram_mb=24576, driver='610', used_mb=7))
     monkeypatch.setattr(local_hardware, 'nvidia_gpus', lambda **kwargs: devices)
@@ -303,7 +355,7 @@ def test_cuda_deploy_and_meter_respect_device_visibility(monkeypatch: pytest.Mon
     assert CudaInferenceBackend(tmp_path).gpu is None
 
 
-def test_cuda_mirror_does_not_inherit_hub_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def check_cuda_mirror_does_not_inherit_hub_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(local_hardware, 'nvidia_gpus', lambda: ())
     monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
     monkeypatch.setenv('HF_ENDPOINT', 'https://mirror.example')
@@ -318,8 +370,14 @@ def test_cuda_mirror_does_not_inherit_hub_login(tmp_path: Path, monkeypatch: pyt
     assert backend.environment()['HF_HUB_DISABLE_IMPLICIT_TOKEN'] == '0'
 
 
-@pytest.mark.parametrize('recipe', load_catalog()['models'], ids=lambda item: item['id'])
-def test_metal_uses_managed_interpreter_for_every_recipe(tmp_path, monkeypatch, recipe):
+def test_metal_uses_managed_interpreter_for_every_recipe(tmp_path_factory):
+    for recipe in load_catalog()['models']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_metal_uses_managed_interpreter_for_every_recipe(tmp_path, monkeypatch, recipe)
+
+
+def check_metal_uses_managed_interpreter_for_every_recipe(tmp_path, monkeypatch, recipe):
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -381,9 +439,15 @@ def test_parallel_reconstruction_cannot_exceed_the_artifact_size():
 GIB = local_inference.GIB
 
 
-@pytest.mark.parametrize('runtime_gib,weights_gib', [(80, 2), (2, 80)])
-@pytest.mark.parametrize('symlink', [False, True])
-def test_device_reports_each_destination_filesystem_before_directories_exist(
+def test_device_reports_each_destination_filesystem_before_directories_exist(tmp_path_factory):
+    for symlink in [False, True]:
+        for runtime_gib, weights_gib in [(80, 2), (2, 80)]:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                tmp_path = tmp_path_factory.mktemp('case')
+                check_device_reports_each_destination_filesystem_before_directories_exist(tmp_path, monkeypatch, runtime_gib, weights_gib, symlink)
+
+
+def check_device_reports_each_destination_filesystem_before_directories_exist(
         tmp_path, monkeypatch, runtime_gib, weights_gib, symlink):
     runtime_mount, weights_mount = tmp_path / 'runtime-volume', tmp_path / 'weights-volume'
     runtime_mount.mkdir()

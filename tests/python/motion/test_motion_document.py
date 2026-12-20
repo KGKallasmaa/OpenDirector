@@ -20,6 +20,13 @@ from opendirector.domain.creation.editors import (
 
 
 def test_motion_document_and_canvas_item_validate():
+    check_motion_document_and_canvas_item_validate()
+    check_motion_web_doc_theme_and_clip_overrides_validate()
+    check_motion_chat_history_persists_and_omits_when_empty()
+    check_motion_web_clip_override_lane_persists_and_validates()
+
+
+def check_motion_document_and_canvas_item_validate():
     project_id = uuid4()
     doc_id = uuid4()
     item_id = uuid4()
@@ -52,6 +59,12 @@ def test_motion_document_and_canvas_item_validate():
 
 
 def test_motion_rejects_odd_dimensions_and_duplicate_input_ids():
+    check_motion_rejects_odd_dimensions_and_duplicate_input_ids()
+    check_motion_accepts_text_image_video_audio_assembly_connections_and_rejects_file()
+    check_motion_audio_mix_volume_bounds()
+
+
+def check_motion_rejects_odd_dimensions_and_duplicate_input_ids():
     with pytest.raises(ValueError, match='even'):
         MotionData(width=1281, height=720)
     img_ref = AssetRef(
@@ -69,7 +82,7 @@ def test_motion_rejects_odd_dimensions_and_duplicate_input_ids():
         )
 
 
-def test_motion_accepts_text_image_video_audio_assembly_connections_and_rejects_file():
+def check_motion_accepts_text_image_video_audio_assembly_connections_and_rejects_file():
     project_id = uuid4()
     doc_id = uuid4()
     img_ref = AssetRef(
@@ -119,7 +132,7 @@ def test_motion_accepts_text_image_video_audio_assembly_connections_and_rejects_
         MotionInputRef(id='slot-file', title='Font', asset=file_ref)
 
 
-def test_motion_audio_mix_volume_bounds():
+def check_motion_audio_mix_volume_bounds():
     default_dump = MotionData().model_dump(mode='json')
     assert 'audioVolume' not in default_dump
     assert 'videoAudioVolume' not in default_dump
@@ -144,7 +157,7 @@ def test_motion_local_system_fonts_discovery():
     assert all('family' in f and 'category' in f for f in fonts)
 
 
-def test_motion_web_doc_theme_and_clip_overrides_validate():
+def check_motion_web_doc_theme_and_clip_overrides_validate():
     web = MotionWebDoc(
         version=1,
         baseWidth=1920,
@@ -192,7 +205,7 @@ def test_motion_web_doc_theme_and_clip_overrides_validate():
         MotionWebClipOverride(enterEffect='invalid-fx')
 
 
-def test_motion_chat_history_persists_and_omits_when_empty():
+def check_motion_chat_history_persists_and_omits_when_empty():
     empty_dump = MotionData().model_dump(mode='json')
     assert 'chatHistory' not in empty_dump
 
@@ -236,7 +249,7 @@ def test_motion_chat_history_persists_and_omits_when_empty():
     assert MotionData.model_validate(dumped) == data
 
 
-def test_motion_web_clip_override_lane_persists_and_validates():
+def check_motion_web_clip_override_lane_persists_and_validates():
     from opendirector.application.motion.motion_web_edit import _sanitize_override
 
     data = MotionData(

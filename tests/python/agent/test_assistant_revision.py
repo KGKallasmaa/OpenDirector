@@ -127,7 +127,26 @@ def conversation(client, path):
     return response.json()
 
 
-def test_revised_attempt_replaces_the_stopped_turn_on_the_active_path(assistant):
+def test_revised_attempt_replaces_the_stopped_turn_on_the_active_path(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with new_assistant(tmp_path, monkeypatch, threading.Event()) as assistant:
+            check_revised_attempt_replaces_the_stopped_turn_on_the_active_path(assistant)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with new_assistant(tmp_path, monkeypatch, threading.Event()) as assistant:
+            check_a_turn_that_is_not_the_newest_cannot_be_revised(assistant)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with new_assistant(tmp_path, monkeypatch, threading.Event()) as assistant:
+            check_a_turn_cannot_be_revised_twice(assistant)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with new_assistant(tmp_path, monkeypatch, threading.Event()) as assistant:
+            check_the_revised_attempt_keeps_attachments_of_the_edited_message(assistant)
+
+
+def check_revised_attempt_replaces_the_stopped_turn_on_the_active_path(assistant):
     client, path, contexts, release = assistant
     active = conversation(client, path)['conversationId']
     thread, original, captured = open_turn(client, path, active, 'OLD-标记')
@@ -156,7 +175,27 @@ def test_revised_attempt_replaces_the_stopped_turn_on_the_active_path(assistant)
     assert 'OLD-标记' not in later
 
 
-def test_revision_of_an_unrelated_turn_is_rejected(assistant):
+def test_revision_of_an_unrelated_turn_is_rejected(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with new_assistant(tmp_path, monkeypatch, threading.Event()) as assistant:
+            check_revision_of_an_unrelated_turn_is_rejected(assistant)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with new_assistant(tmp_path, monkeypatch, threading.Event()) as assistant:
+            check_expected_revision_blocks_a_concurrent_write(assistant)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tool_emitted = threading.Event()
+        with new_assistant(tmp_path, monkeypatch, tool_emitted) as assistant:
+            check_revision_snapshots_the_stopped_turns_tool_records(assistant, tool_emitted)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with new_assistant(tmp_path, monkeypatch, threading.Event()) as assistant:
+            check_the_revision_survives_reloading_the_conversation(assistant)
+
+
+def check_revision_of_an_unrelated_turn_is_rejected(assistant):
     client, path, contexts, release = assistant
     release.set()
     active = conversation(client, path)['conversationId']
@@ -168,7 +207,7 @@ def test_revision_of_an_unrelated_turn_is_rejected(assistant):
     assert error_of(response), 'an unknown turn cannot be revised'
 
 
-def test_a_turn_that_is_not_the_newest_cannot_be_revised(assistant):
+def check_a_turn_that_is_not_the_newest_cannot_be_revised(assistant):
     client, path, contexts, release = assistant
     release.set()
     active = conversation(client, path)['conversationId']
@@ -182,7 +221,7 @@ def test_a_turn_that_is_not_the_newest_cannot_be_revised(assistant):
     assert error_of(response), 'only the newest turn can be revised'
 
 
-def test_a_turn_cannot_be_revised_twice(assistant):
+def check_a_turn_cannot_be_revised_twice(assistant):
     client, path, contexts, release = assistant
     active = conversation(client, path)['conversationId']
     thread, original, captured = open_turn(client, path, active, 'OLD-标记')
@@ -198,7 +237,7 @@ def test_a_turn_cannot_be_revised_twice(assistant):
     assert error_of(again), 'a turn can only be revised once'
 
 
-def test_expected_revision_blocks_a_concurrent_write(assistant):
+def check_expected_revision_blocks_a_concurrent_write(assistant):
     client, path, contexts, release = assistant
     release.set()
     active = conversation(client, path)['conversationId']
@@ -215,7 +254,7 @@ def test_expected_revision_blocks_a_concurrent_write(assistant):
     assert error_of(stale), 'a stale expectedRevision must not overwrite'
 
 
-def test_revision_snapshots_the_stopped_turns_tool_records(assistant, tool_emitted):
+def check_revision_snapshots_the_stopped_turns_tool_records(assistant, tool_emitted):
     client, path, contexts, release = assistant
     active = conversation(client, path)['conversationId']
     thread, original, captured = open_turn(client, path, active, 'OLD-标记')
@@ -235,7 +274,18 @@ def test_revision_snapshots_the_stopped_turns_tool_records(assistant, tool_emitt
     assert [job['commandId'] for job in new_turn['inheritedJobs']] == [expected]
 
 
-def test_revision_resolves_legacy_non_job_cli_receipt_for_inherited_jobs(assistant, monkeypatch, tool_emitted):
+def test_revision_resolves_legacy_non_job_cli_receipt_for_inherited_jobs(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tool_emitted = threading.Event()
+        with new_assistant(tmp_path, monkeypatch, tool_emitted) as assistant:
+            check_revision_resolves_legacy_non_job_cli_receipt_for_inherited_jobs(assistant, monkeypatch, tool_emitted)
+    check_inherited_jobs_cli_operation_id_uses_the_operation_uuid()
+    check_inherited_jobs_resolves_legacy_non_job_cli_command_id_from_receipts()
+    check_inherited_jobs_resolves_the_job_receipt_by_call_id()
+
+
+def check_revision_resolves_legacy_non_job_cli_receipt_for_inherited_jobs(assistant, monkeypatch, tool_emitted):
     import asyncio
     from uuid import UUID
 
@@ -274,7 +324,7 @@ def test_revision_resolves_legacy_non_job_cli_receipt_for_inherited_jobs(assista
     }]
 
 
-def test_inherited_jobs_cli_operation_id_uses_the_operation_uuid():
+def check_inherited_jobs_cli_operation_id_uses_the_operation_uuid():
     from types import SimpleNamespace
     from uuid import UUID
 
@@ -295,7 +345,7 @@ def test_inherited_jobs_cli_operation_id_uses_the_operation_uuid():
     assert item['jobId'] == str(job.id)
 
 
-def test_inherited_jobs_resolves_legacy_non_job_cli_command_id_from_receipts():
+def check_inherited_jobs_resolves_legacy_non_job_cli_command_id_from_receipts():
     from uuid import UUID
 
     turn = str(uuid4())
@@ -315,7 +365,7 @@ def test_inherited_jobs_resolves_legacy_non_job_cli_command_id_from_receipts():
     assert current['commandId'] == str(operation_id) and current['jobId'] is None
 
 
-def test_inherited_jobs_resolves_the_job_receipt_by_call_id():
+def check_inherited_jobs_resolves_the_job_receipt_by_call_id():
     """The snapshot carries the idempotency key and, when one exists, the job."""
     from types import SimpleNamespace
     from uuid import UUID
@@ -387,7 +437,7 @@ def test_a_running_turn_rejects_a_concurrent_submission(assistant, endpoint):
     assert 'concurrent' not in texts
 
 
-def test_the_revision_survives_reloading_the_conversation(assistant):
+def check_the_revision_survives_reloading_the_conversation(assistant):
     """Both attempts stay inspectable; the active path still excludes the old one."""
     client, path, contexts, release = assistant
     active = conversation(client, path)['conversationId']
@@ -406,7 +456,7 @@ def test_the_revision_survives_reloading_the_conversation(assistant):
     assert reloaded['revision'] == conversation(client, path)['revision']
 
 
-def test_the_revised_attempt_keeps_attachments_of_the_edited_message(assistant):
+def check_the_revised_attempt_keeps_attachments_of_the_edited_message(assistant):
     client, path, contexts, release = assistant
     active = conversation(client, path)['conversationId']
     base = path.removesuffix('/assistant')
@@ -447,6 +497,11 @@ def test_the_revised_attempt_keeps_attachments_of_the_edited_message(assistant):
 
 
 def test_job_wait_outcome_distinguishes_all_timeout_any_satisfied_and_zero_duration():
+    check_job_wait_outcome_distinguishes_all_timeout_any_satisfied_and_zero_duration()
+    check_canvas_wait_outcome_and_non_waits()
+
+
+def check_job_wait_outcome_distinguishes_all_timeout_any_satisfied_and_zero_duration():
     mixed = {'jobs': [{'status': 'succeeded'}, {'status': 'running'}], 'terminal': False}
     all_expired = wait_outcome('query', {'type': 'job.status', 'waitSeconds': 60, 'until': 'all'}, mixed)
     assert all_expired == {
@@ -519,7 +574,7 @@ def test_job_wait_outcome_distinguishes_all_timeout_any_satisfied_and_zero_durat
     }
 
 
-def test_canvas_wait_outcome_and_non_waits():
+def check_canvas_wait_outcome_and_non_waits():
     assert wait_outcome('query', {'type': 'canvas.status', 'waitSeconds': 30}, {'status': 'running'}) == {
         'kind': 'canvas.status',
         'settled': False,

@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import json
 import shutil
 import time
@@ -63,8 +64,8 @@ def build_record(project_id, seq, *, kind='fact', status='active', text='note', 
     )
 
 
-@pytest.fixture
-def api(tmp_path, monkeypatch):
+@contextmanager
+def make_api_case(tmp_path, monkeypatch):
     session = str(uuid4())
     app = create_app(LocalProjects(tmp_path))
     monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
@@ -80,7 +81,24 @@ def api(tmp_path, monkeypatch):
         yield client, app, project, UUID(pid), project_dir, session
 
 
-def test_default_off_and_missing_memory_return_empty_without_creating_directory(api, monkeypatch, tmp_path):
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    with make_api_case(tmp_path, monkeypatch) as value:
+        yield value
+
+
+def test_default_off_and_missing_memory_return_empty_without_creating_directory(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            check_default_off_and_missing_memory_return_empty_without_creating_directory(api, monkeypatch, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            check_get_degrades_to_empty_for_symlinked_memory_directory(api, tmp_path)
+
+
+def check_default_off_and_missing_memory_return_empty_without_creating_directory(api, monkeypatch, tmp_path):
     client, _, project, pid, project_dir, _ = api
     monkeypatch.delenv('OPENDIRECTOR_MEMORY', raising=False)
     response = client.get(project + '/memory')
@@ -95,7 +113,18 @@ def test_default_off_and_missing_memory_return_empty_without_creating_directory(
     assert client.get(f'/api/creation/projects/{uuid4()}/memory').status_code == 404
 
 
-def test_get_returns_version_records_stats_filters_and_computed_validity(api, monkeypatch):
+def test_get_returns_version_records_stats_filters_and_computed_validity(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            check_get_returns_version_records_stats_filters_and_computed_validity(api, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            check_get_degraded_read_for_corrupt_tail_unknown_schema_and_damaged_state(api)
+
+
+def check_get_returns_version_records_stats_filters_and_computed_validity(api, monkeypatch):
     client, _, project, pid, project_dir, _ = api
     asset_command = {'type': 'asset.writeText', 'commandId': str(uuid4()), 'projectId': str(pid),
                      'payload': {'name': 'shot.md', 'text': 'wide'}}
@@ -157,7 +186,7 @@ def test_get_returns_version_records_stats_filters_and_computed_validity(api, mo
     assert not list(store.directory.glob('*.tmp')) and not list(store.directory.glob('.opendirector-*.tmp'))
 
 
-def test_get_degraded_read_for_corrupt_tail_unknown_schema_and_damaged_state(api):
+def check_get_degraded_read_for_corrupt_tail_unknown_schema_and_damaged_state(api):
     client, _, project, pid, project_dir, _ = api
     store = MemoryStore(project_dir)
     store.append_record(build_record(pid, 1, kind='preference', text='active rule'))
@@ -186,7 +215,7 @@ def test_get_degraded_read_for_corrupt_tail_unknown_schema_and_damaged_state(api
     assert tail.status_code == 200 and corrupt_bytes != unknown_bytes
 
 
-def test_get_degrades_to_empty_for_symlinked_memory_directory(api, tmp_path):
+def check_get_degrades_to_empty_for_symlinked_memory_directory(api, tmp_path):
     client, _, project, _, project_dir, _ = api
     target = tmp_path / 'memory-outside'
     target.mkdir()
@@ -197,7 +226,26 @@ def test_get_degrades_to_empty_for_symlinked_memory_directory(api, tmp_path):
     assert list(target.iterdir()) == []
 
 
-def test_get_read_retries_once_on_transient_resolution_failure(api, monkeypatch):
+def test_get_read_retries_once_on_transient_resolution_failure(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            check_get_read_retries_once_on_transient_resolution_failure(api, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            check_memory_get_reads_stale_publication_journal_without_recovery(api, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            check_memory_get_rejects_ambiguous_publication_journal(api, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            check_memory_get_remains_readable_during_publication_rename(api, monkeypatch)
+
+
+def check_get_read_retries_once_on_transient_resolution_failure(api, monkeypatch):
     client, _, project, _, _, _ = api
     original = CreationProjects._navigation_basis
     calls = {'count': 0}
@@ -218,7 +266,7 @@ def test_get_read_retries_once_on_transient_resolution_failure(api, monkeypatch)
     assert missing.status_code == 404
 
 
-def test_memory_get_reads_stale_publication_journal_without_recovery(api, monkeypatch):
+def check_memory_get_reads_stale_publication_journal_without_recovery(api, monkeypatch):
     client, _, project, pid, project_dir, _ = api
     store = MemoryStore(project_dir)
     store.append_record(build_record(pid, 1, kind='preference', text='active rule'))
@@ -259,7 +307,7 @@ def test_memory_get_reads_stale_publication_journal_without_recovery(api, monkey
     assert files_after == files_before
 
 
-def test_memory_get_rejects_ambiguous_publication_journal(api, monkeypatch):
+def check_memory_get_rejects_ambiguous_publication_journal(api, monkeypatch):
     client, _, project, pid, project_dir, _ = api
     store = MemoryStore(project_dir)
     store.append_record(build_record(pid, 1, kind='preference', text='active rule'))
@@ -284,7 +332,7 @@ def test_memory_get_rejects_ambiguous_publication_journal(api, monkeypatch):
     assert response.json()['code'] == 'storage_unavailable'
 
 
-def test_memory_get_remains_readable_during_publication_rename(api, monkeypatch):
+def check_memory_get_remains_readable_during_publication_rename(api, monkeypatch):
     client, _, project, pid, project_dir, _ = api
     store = MemoryStore(project_dir)
     store.append_record(build_record(pid, 1, kind='preference', text='active rule'))
@@ -385,7 +433,18 @@ def test_transition_rejects_symlinked_memory_directory(api, tmp_path):
     assert list(target.iterdir()) == []
 
 
-def test_transition_waits_for_memory_lock_without_holding_catalog_lock(api):
+def test_transition_waits_for_memory_lock_without_holding_catalog_lock(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            check_transition_waits_for_memory_lock_without_holding_catalog_lock(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            check_transition_does_not_recreate_a_trashed_project(api, monkeypatch)
+
+
+def check_transition_waits_for_memory_lock_without_holding_catalog_lock(api):
     client, _, project, pid, project_dir, _ = api
     store = MemoryStore(project_dir)
     record = build_record(pid, 1, kind='fact', text='pending delete')
@@ -409,7 +468,7 @@ def test_transition_waits_for_memory_lock_without_holding_catalog_lock(api):
     assert result.json()['status'] == 'tombstone'
 
 
-def test_transition_does_not_recreate_a_trashed_project(api, monkeypatch):
+def check_transition_does_not_recreate_a_trashed_project(api, monkeypatch):
     client, _, project, pid, project_dir, session = api
     store = MemoryStore(project_dir)
     record = build_record(pid, 1, kind='fact', text='pending delete')
@@ -458,7 +517,18 @@ def test_records_do_not_leak_between_projects(api):
     assert [row['text'] for row in client.get(project + '/memory').json()['records']] == ['project one rule']
 
 
-def test_off_mode_delete_and_suppress_do_not_touch_sidecar(api, monkeypatch):
+def test_off_mode_delete_and_suppress_do_not_touch_sidecar(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            check_off_mode_delete_and_suppress_do_not_touch_sidecar(api, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_api_case(tmp_path, monkeypatch) as api:
+            check_off_mode_hides_existing_memory_without_reading_or_writing(api, monkeypatch)
+
+
+def check_off_mode_delete_and_suppress_do_not_touch_sidecar(api, monkeypatch):
     client, _, project, pid, project_dir, _ = api
     store = MemoryStore(project_dir)
     first = build_record(pid, 1, kind='preference', text='first')
@@ -489,7 +559,7 @@ def test_off_mode_delete_and_suppress_do_not_touch_sidecar(api, monkeypatch):
     assert not (store.directory / '.lock').exists()
 
 
-def test_off_mode_hides_existing_memory_without_reading_or_writing(api, monkeypatch):
+def check_off_mode_hides_existing_memory_without_reading_or_writing(api, monkeypatch):
     client, _, project, pid, project_dir, _ = api
     store = MemoryStore(project_dir)
     store.append_record(build_record(pid, 1, kind='preference', text='kept'))
@@ -548,7 +618,18 @@ def test_reads_never_create_memory_directory(tmp_path):
     assert not (root / 'memory').exists()
 
 
-def test_append_record_versions_fold_and_reject_corrupt_lines(tmp_path):
+def test_append_record_versions_fold_and_reject_corrupt_lines(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_append_record_versions_fold_and_reject_corrupt_lines(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_unknown_record_schema_and_mid_file_corruption_raise(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_corrupt_record_fields_mid_file_raise_and_corrupt_tail_is_ignored(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_text_parser_differential_preserves_corrupt_tail_and_valid_prefix(tmp_path)
+
+
+def check_append_record_versions_fold_and_reject_corrupt_lines(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -575,7 +656,7 @@ def test_append_record_versions_fold_and_reject_corrupt_lines(tmp_path):
         store.read_versions()
 
 
-def test_unknown_record_schema_and_mid_file_corruption_raise(tmp_path):
+def check_unknown_record_schema_and_mid_file_corruption_raise(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -588,7 +669,7 @@ def test_unknown_record_schema_and_mid_file_corruption_raise(tmp_path):
         store.read_versions()
 
 
-def test_corrupt_record_fields_mid_file_raise_and_corrupt_tail_is_ignored(tmp_path):
+def check_corrupt_record_fields_mid_file_raise_and_corrupt_tail_is_ignored(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -627,7 +708,7 @@ def test_invalid_utf8_tail_is_rejected_fail_closed(tmp_path):
         MemoryStore(root).read_versions()
 
 
-def test_text_parser_differential_preserves_corrupt_tail_and_valid_prefix(tmp_path):
+def check_text_parser_differential_preserves_corrupt_tail_and_valid_prefix(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -725,7 +806,20 @@ def test_store_rejects_symlinked_memory_files_and_directory(tmp_path):
         MemoryStore(linked_root)
 
 
-def test_append_journal_entry_compacts_by_count_and_bytes(tmp_path, monkeypatch):
+def test_append_journal_entry_compacts_by_count_and_bytes(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_append_journal_entry_compacts_by_count_and_bytes(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_jsonl_records_preserve_unicode_line_separators_across_reopen(tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_append_journal_entry_rewrites_a_corrupt_tail(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_append_jsonl_family_preserves_a_line_without_trailing_newline(tmp_path)
+
+
+def check_append_journal_entry_compacts_by_count_and_bytes(tmp_path, monkeypatch):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -778,7 +872,7 @@ def test_events_trim_to_bounded_tail(tmp_path, monkeypatch):
     assert store.events_path.stat().st_size <= 200
 
 
-def test_jsonl_records_preserve_unicode_line_separators_across_reopen(tmp_path, monkeypatch):
+def check_jsonl_records_preserve_unicode_line_separators_across_reopen(tmp_path, monkeypatch):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -805,7 +899,7 @@ def test_jsonl_records_preserve_unicode_line_separators_across_reopen(tmp_path, 
     assert len(events) <= 2
 
 
-def test_append_journal_entry_rewrites_a_corrupt_tail(tmp_path):
+def check_append_journal_entry_rewrites_a_corrupt_tail(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
@@ -824,7 +918,7 @@ def test_append_journal_entry_rewrites_a_corrupt_tail(tmp_path):
     assert all(json.loads(line) for line in raw_lines if line.strip())
 
 
-def test_append_jsonl_family_preserves_a_line_without_trailing_newline(tmp_path):
+def check_append_jsonl_family_preserves_a_line_without_trailing_newline(tmp_path):
     root = tmp_path / 'project'
     root.mkdir()
     store = MemoryStore(root)
