@@ -1,32 +1,42 @@
-"""A job accepted for an Agent tool call keeps that call's identity in its own committed record.
-
-The Agent trace is a debugging artifact. These tests never read it: the originating turn, call
-and command are recovered from the project's committed state alone, including after a crash and
-a restart. Provider doubles only; nothing leaves the process.
-"""
 import asyncio
 import json
+import threading
 from uuid import UUID, uuid4, uuid5
 
-from fastapi.testclient import TestClient
+import httpx
 import pytest
-
+from fastapi.testclient import TestClient
 from opendirector.agent.decisions import DecisionStore, PlanConfirmInput, UpdatePlanInput, step_operation_id
+from opendirector.agent.model_gateway import ModelGateway
 from opendirector.agent.tools import AgentTools
 from opendirector.application.creation.creation_generation import CreationGeneration
+from opendirector.application.providers.model_availability import ModelAvailability
 from opendirector.domain.creation.base import agent_command_id
-from opendirector.domain.creation.generation import Job
 from opendirector.domain.creation.commands import parse_command
+from opendirector.domain.creation.generation import Job
+from opendirector.domain.generation import GenerationError, GenerationFailure
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
+from opendirector.integrations.capability_probe import CapabilityProbe
+from opendirector_api import agent
+from opendirector_api import agent as agent_api
 from opendirector_api.agent import Conversations
 from opendirector_api.main import create_app
 from test_creation_canvas_service import media, project, send, ver  # noqa: F401  (project is a fixture)
-
+from test_model_availability import NOW, document
 
 pytestmark = pytest.mark.cpu
+
+
+# Agent job lineage
+
+# A job accepted for an Agent tool call keeps that call's identity in its own committed record.
+#
+# The Agent trace is a debugging artifact. These tests never read it: the originating turn, call
+# and command are recovered from the project's committed state alone, including after a crash and
+# a restart. Provider doubles only; nothing leaves the process.
 
 
 @pytest.fixture
@@ -49,6 +59,11 @@ class Provider:
             await self.release.wait()
         if self.mode == 'fail':
             raise ProjectError('provider exploded', 400)
+        if self.mode == 'submit-not-sent':
+            raise GenerationError(GenerationFailure(
+                category='temporary', stage='submit', providerCode='submission_not_sent',
+                message='rate limited', suggestion='retry later',
+            ))
         return 'md', b'generated'
 
 
@@ -75,6 +90,21 @@ async def submit(tools, project, config, turn, call, before=None):
     if before:
         before()
     return await tools.execute(pid, turn, session, call, 'execute_command', arguments, [], None)
+
+
+def stable_submission(project, config, prompt='cross-turn generation'):
+    store, pid, session = project
+    item, spec = media(project, 'text')
+    changed = spec.model_copy(update={'prompt': prompt, 'modelConfigId': UUID(config['id'])})
+    assert send(store, pid, 'generationSpec.update', session=session,
+                versions=[ver('generation_spec', spec)], spec=changed).status == 'applied'
+    snapshot = store.snapshot(pid)
+    spec = next(s for s in snapshot.generationSpecs if s.id == spec.id)
+    item = next(i for i in snapshot.canvasItems if i.id == item.id)
+    return dict(type='generation.submit',
+                payload=dict(specId=str(spec.id), expectedSpecRevision=spec.revision, originItemId=str(item.id)),
+                expectedVersions=json.loads(json.dumps([
+                    ver('generation_spec', spec), ver('canvas_item', item)], default=str)))
 
 
 def lineage_client(store):
@@ -209,7 +239,7 @@ async def test_auto_recovers_committed_write_on_first_read_after_lost_receipt(pr
         assert current['stage'] == 'interrupted' and not current['pendingWrites']
         assert current['plan']['steps'][0]['status'] == 'completed'
         receipt, = current['acceptedReceipts']
-        assert receipt['receipt'] == restored.receipt(pid, agent_command_id(turn, call)).model_dump(mode='json')
+        assert receipt['receipt'] == restored.receipt(pid, UUID(call.removeprefix('cli:'))).model_dump(mode='json')
         assert reopened.public_state(pid, conversation)['tasks'] == [current]
         assert len(provider.calls) == len(restored.snapshot(pid).jobs) == (1 if kind == 'generation.submit' else 0)
     finally:
@@ -226,7 +256,7 @@ async def test_agent_job_origin_matches_the_committed_receipt(project):
     await settled(runner)
     await runner.close()
     assert receipt['status'] == 'accepted'
-    command_id = agent_command_id(turn, call)
+    command_id = UUID(call.removeprefix('cli:'))
     assert UUID(receipt['commandId']) == command_id
     job = store.snapshot(pid).jobs[0]
     # Job -> Turn: stored on the job itself.
@@ -235,6 +265,210 @@ async def test_agent_job_origin_matches_the_committed_receipt(project):
     assert receipt['jobIds'] == [str(job.id)] == [str(j) for j in store.receipt(pid, command_id).jobIds]
     assert job.id == uuid5(command_id, 'job')
     assert job.status == 'succeeded'
+
+
+@pytest.mark.anyio
+async def test_cli_generation_submit_replays_across_turns_without_another_job_or_provider_call(project):
+    store, pid, session = project
+    provider = Provider()
+    runner, tools, config = stack(project, provider)
+    arguments = stable_submission(project, config)
+    operation_id = uuid4()
+    call = f'cli:{operation_id}'
+    first = await tools.execute(pid, uuid4(), session, call, 'execute_command', arguments, [], None)
+    await settled(runner)
+    assert first['status'] == 'accepted' and first['commandId'] == str(operation_id)
+    replay = await tools.execute(pid, uuid4(), session, call, 'execute_command', arguments, [], None)
+    await settled(runner)
+    await runner.close()
+    assert replay == first
+    assert len(store.snapshot(pid).jobs) == 1
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(('mode', 'recovery', 'resume_allowed'), [
+    ('fail', 'review', False),
+    ('submit-not-sent', 'submit', True),
+])
+async def test_cli_generation_submit_replay_leaves_failed_jobs_unchanged(
+    project, mode, recovery, resume_allowed,
+):
+    store, pid, session = project
+    provider = Provider(mode)
+    runner, tools, config = stack(project, provider)
+    arguments = stable_submission(project, config)
+    operation_id = uuid4()
+    call = f'cli:{operation_id}'
+    first = await tools.execute(pid, uuid4(), session, call, 'execute_command', arguments, [], None)
+    await settled(runner)
+    [job] = store.snapshot(pid).jobs
+    assert (job.status, job.recovery, job.resumeAllowed) == ('failed', recovery, resume_allowed)
+    assert len(provider.calls) == 1
+    before_job = job.model_dump(mode='json')
+    before_files = commit_files(store)
+
+    replay = await tools.execute(pid, uuid4(), session, call, 'execute_command', arguments, [], None)
+    await settled(runner)
+    await runner.close()
+    assert replay == first
+    [after] = store.snapshot(pid).jobs
+    assert after.model_dump(mode='json') == before_job
+    assert len(provider.calls) == 1
+    assert commit_files(store) == before_files
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(('mode', 'recovery', 'resume_allowed'), [
+    ('fail', 'review', False),
+    ('submit-not-sent', 'submit', True),
+])
+async def test_concurrent_cli_generation_submit_keeps_one_failed_job(
+    project, mode, recovery, resume_allowed,
+):
+    store, pid, session = project
+    provider = Provider(mode)
+    runner, tools, config = stack(project, provider)
+    arguments = stable_submission(project, config)
+    operation_id = uuid4()
+    call = f'cli:{operation_id}'
+    commands = [parse_command({**arguments, 'projectId': pid, 'commandId': str(operation_id)}) for _ in range(2)]
+    first, second = await asyncio.gather(*(
+        runner.execute(command, session=session, source='agent', agent_origin=(uuid4(), call))
+        for command in commands
+    ))
+    await settled(runner)
+    assert first == second
+    [job] = store.snapshot(pid).jobs
+    assert (job.status, job.recovery, job.resumeAllowed) == ('failed', recovery, resume_allowed)
+    assert len(provider.calls) == 1
+    before_job = job.model_dump(mode='json')
+    before_files = commit_files(store)
+    replay = await runner.execute(commands[0], session=session, source='agent', agent_origin=(uuid4(), call))
+    await settled(runner)
+    await runner.close()
+    assert replay == first
+    [after] = store.snapshot(pid).jobs
+    assert after.model_dump(mode='json') == before_job
+    assert len(provider.calls) == 1
+    assert commit_files(store) == before_files
+
+
+@pytest.mark.anyio
+async def test_concurrent_cli_generation_submit_different_input_conflicts(project):
+    store, pid, session = project
+    validated, release = threading.Event(), threading.Event()
+
+    class BlockingProvider(Provider):
+        def validate(self, kind, config):
+            validated.set()
+            if not release.wait(5):
+                raise TimeoutError('validation release timed out')
+
+    provider = BlockingProvider()
+    runner, tools, config = stack(project, provider)
+    arguments = stable_submission(project, config, prompt='concurrent conflict')
+    operation_id = uuid4()
+    call = f'cli:{operation_id}'
+    first_arguments = {**arguments, 'payload': {**arguments['payload'], 'adoptionPolicy': 'if_current'}}
+    second_arguments = {**arguments, 'payload': {**arguments['payload'], 'adoptionPolicy': 'candidate_only'}}
+    first_command = parse_command({**first_arguments, 'projectId': pid, 'commandId': str(operation_id)})
+    second_command = parse_command({**second_arguments, 'projectId': pid, 'commandId': str(operation_id)})
+    first_task = asyncio.create_task(
+        runner.execute(first_command, session=session, source='agent', agent_origin=(uuid4(), call)))
+    try:
+        assert await asyncio.to_thread(validated.wait, 5)
+        with pytest.raises(ProjectError) as conflict:
+            await runner.execute(second_command, session=session, source='agent', agent_origin=(uuid4(), call))
+        assert (conflict.value.status, conflict.value.code) == (409, 'command_conflict')
+    finally:
+        release.set()
+    first = await first_task
+    await settled(runner)
+    await runner.close()
+    assert first.status == 'accepted' and first.commandId == operation_id
+    [job] = store.snapshot(pid).jobs
+    assert job.adoptionPolicy == 'if_current'
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.anyio
+async def test_concurrent_cli_generation_submit_replay_returns_the_same_receipt(project):
+    store, pid, session = project
+    provider = Provider()
+    runner, tools, config = stack(project, provider)
+    arguments = stable_submission(project, config, prompt='concurrent success')
+    operation_id = uuid4()
+    call = f'cli:{operation_id}'
+    commands = [parse_command({**arguments, 'projectId': pid, 'commandId': str(operation_id)}) for _ in range(2)]
+    first, second = await asyncio.gather(*(
+        runner.execute(command, session=session, source='agent', agent_origin=(uuid4(), call))
+        for command in commands
+    ))
+    await settled(runner)
+    replay_first, replay_second = await asyncio.gather(*(
+        runner.execute(command, session=session, source='agent', agent_origin=(uuid4(), call))
+        for command in commands
+    ))
+    await settled(runner)
+    await runner.close()
+    assert first == second == replay_first == replay_second
+    assert first.status == 'accepted' and len(store.snapshot(pid).jobs) == 1
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.anyio
+async def test_prepare_then_execute_starts_a_queued_job_once(project):
+    store, pid, session = project
+    provider = Provider()
+    runner, tools, config = stack(project, provider)
+    arguments = stable_submission(project, config, prompt='prepared job')
+    operation_id = uuid4()
+    call = f'cli:{operation_id}'
+    command = parse_command({**arguments, 'projectId': pid, 'commandId': str(operation_id)})
+    prepared = runner.prepare(command, session=session, source='agent', agent_origin=(uuid4(), call))
+    assert prepared.status == 'accepted'
+    [queued] = store.snapshot(pid).jobs
+    assert queued.status == 'queued'
+    assert not provider.calls
+    replayed = await runner.execute(command, session=session, source='agent', agent_origin=(uuid4(), call))
+    await settled(runner)
+    await runner.close()
+    assert replayed == prepared
+    [job] = store.snapshot(pid).jobs
+    assert job.status == 'succeeded'
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.anyio
+async def test_upgraded_legacy_cli_job_reports_its_turn_scoped_command_id(project):
+    store, pid, session = project
+    runner, tools, config = stack(project, Provider())
+    arguments = stable_submission(project, config, prompt='legacy job')
+    turn, operation_id = uuid4(), uuid4()
+    call = f'cli:{operation_id}'
+    legacy_command_id = agent_command_id(turn, call)
+    command = parse_command({**arguments, 'projectId': pid, 'commandId': str(legacy_command_id)})
+    receipt = await runner.execute(command, session=session, source='agent', agent_origin=(turn, call))
+    await settled(runner)
+    await runner.close()
+    assert receipt.status == 'accepted' and receipt.commandId == legacy_command_id
+    client = lineage_client(store)
+    [row] = turn_jobs(client, pid, turn)
+    assert (row['commandId'], row['callId'], row['jobId']) == (
+        str(legacy_command_id), call, str(receipt.jobIds[0]),
+    )
+    assert store.receipt(pid, legacy_command_id).jobIds == receipt.jobIds
+    with pytest.raises(ProjectError) as missing:
+        store.receipt(pid, operation_id)
+    assert missing.value.code == 'missing_receipt'
+    messages = [
+        {'id': str(turn), 'role': 'user', 'text': 'legacy'},
+        {'id': str(uuid5(turn, 'assistant')), 'role': 'assistant', 'status': 'stopped',
+         'tools': [{'id': call, 'name': 'opendirector generation submit', 'status': 'complete'}]},
+    ]
+    [inherited] = agent_api.inherited_jobs(messages, str(turn), store.snapshot(pid).jobs)
+    assert inherited['commandId'] == str(legacy_command_id)
 
 
 @pytest.mark.anyio
@@ -438,3 +672,211 @@ async def test_lineage_reads_never_write_or_start_work(project):
         store.receipt(pid, agent_command_id(turn, 'call-1'))
     assert (commit_files(store), len(provider.calls), store.snapshot(pid).eventCursor) == (before, calls, cursor)
     assert runner.jobs == {}
+
+
+# Assistant capability parameters
+
+# Assistant admission checks the parameters forwarded by the real model gateway.
+
+
+@pytest.mark.parametrize('locale', ['en-US', 'zh-CN'])
+@pytest.mark.parametrize('scenario', [
+    'limited', 'boundary', 'above', 'expired', 'unknown', 'unknown_with_limit', 'missing', 'failed',
+    'changed', 'narrowed', 'native',
+])
+def test_assistant_parameters_at_admission_and_gateway(tmp_path, monkeypatch, locale, scenario):
+    configs = ModelConfigs(tmp_path)
+    saved = configs.save('agent', 'http://assistant.test/v1', 'demo', '',
+                         connection_type='self_hosted', auth_mode='none')
+    queries, checked, posts, turns = [], [], [], []
+    state = {'maximum': 8192 if scenario in {'boundary', 'changed', 'narrowed'} else
+             8193 if scenario == 'above' else 1024}
+
+    def discover(request):
+        queries.append(request)
+        value = document(now=NOW - (30 if scenario == 'expired' else 0),
+                         support='unknown' if scenario.startswith('unknown') else 'supported')
+        route = value['models'][0]['operations']['chat']['profiles'][0]['routes'][0]
+        route['request'] = {'parameters': {'max_tokens': {'type': 'integer', 'maximum': state['maximum']}}}
+        if scenario == 'unknown':
+            del route['request']
+        return httpx.Response(404 if scenario == 'missing' else 503 if scenario == 'failed' else 200, json=value)
+
+    probe = CapabilityProbe(transport=httpx.MockTransport(discover), clock=lambda: NOW, wall_clock=lambda: NOW)
+    original = ModelAvailability.require
+
+    def require(self, config, request, prepared=None):
+        checked.append(dict(request.parameters))
+        return original(self, config, request, prepared)
+
+    def respond(request):
+        assert request.method == 'POST' and request.url.path == '/v1/chat/completions'
+        posts.append(json.loads(request.content))
+        return httpx.Response(200, json={'text': 'Fixture response'})
+
+    async def stream(self, context):
+        turns.append(context)
+        if context.config is None:
+            yield {'type': 'delta', 'text': 'Native fixture response'}
+            return
+        gateway = ModelGateway(context.config, context.thinking, 'fixture-token',
+                               str(context.project_id), str(context.turn_id), httpx.MockTransport(respond))
+        server = await asyncio.start_server(gateway.connect, '127.0.0.1', 0)
+        try:
+            port = server.sockets[0].getsockname()[1]
+            async with httpx.AsyncClient(trust_env=False) as client:
+                response = await client.post(f'http://127.0.0.1:{port}/chat/completions',
+                    headers={'Authorization': 'Bearer fixture-token'},
+                    json={'messages': context.messages, 'max_tokens': 1})
+                response.raise_for_status()
+                yield {'type': 'delta', 'text': response.json()['text']}
+        finally:
+            server.close()
+            await server.wait_closed()
+            await asyncio.gather(*list(gateway.active))
+
+    async def skills(*args):
+        if scenario == 'changed':
+            configs.save('agent', 'http://changed.test/v1', 'demo', '', saved['id'], connection_type='self_hosted')
+        elif scenario == 'narrowed':
+            state['maximum'] = 1024
+            await asyncio.to_thread(probe.query, configs.resolve(saved['id'], 'agent'), manual=True)
+        return []
+
+    monkeypatch.setattr(ModelAvailability, 'require', require)
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    monkeypatch.setattr(agent, 'runtime_available', lambda _: True)
+    monkeypatch.setattr(agent, 'skills', skills)
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4()), 'Accept-Language': locale}
+    with TestClient(create_app(LocalProjects(tmp_path), capability_probe=probe), headers=headers) as client:
+        pid = str(uuid4())
+        base = f'/api/creation/projects/{pid}'
+        client.post(base + '/commands', json={'type': 'project.create', 'projectId': pid,
+            'commandId': str(uuid4()), 'payload': {'name': 'Assistant parameter review'}}).raise_for_status()
+        client.post(base + '/open').raise_for_status()
+        response = client.post(base + '/assistant/turns', json={'id': str(uuid4()), 'text': 'Keep this prompt',
+            'modelId': saved['id'], 'runtime': 'codex' if scenario == 'native' else 'default'})
+        messages = client.get(base + '/assistant').json()['messages']
+        parameter_error = ('The selected parameter does not meet the service requirements.'
+                           if locale == 'en-US' else '所选参数不符合服务要求。')
+        if scenario in {'limited', 'unknown_with_limit', 'changed', 'narrowed'}:
+            assert not turns and not posts and not messages
+            if scenario in {'limited', 'unknown_with_limit'}:
+                assert response.status_code == 409 and response.json()['detail'] == parameter_error
+            else:
+                assert response.status_code == 200
+                events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
+                assert not any(item['type'] == 'start' for item in events)
+                assert events[-1]['type'] == 'end' and events[-1]['error']
+                if scenario == 'narrowed':
+                    assert parameter_error in json.dumps(events[-1]['error'], ensure_ascii=False)
+        else:
+            assert response.status_code == 200 and len(turns) == 1
+            assert messages[0]['text'] == 'Keep this prompt'
+            assert messages[-1]['status'] == 'complete'
+            if scenario != 'native':
+                assert len(posts) == 1 and posts[0]['max_tokens'] == 8192
+        if scenario == 'native':
+            assert not queries and not checked and not posts
+        else:
+            assert checked == [{'max_tokens': 8192}] * (1 if scenario in {'limited', 'unknown_with_limit'} else 2)
+
+
+def test_assistant_admission_matches_extended_gateway_ceiling(tmp_path, monkeypatch):
+    configs = ModelConfigs(tmp_path)
+    saved = configs.save(
+        'agent', 'https://api.deepseek.com/v1', 'deepseek-reasoner', 'sk-ds',
+        connection_type='self_hosted',
+    )
+    checked, posts = [], []
+    state = {'maximum': 65536, 'narrow_on_skills': False}
+
+    def discover(_request):
+        value = document(model='deepseek-reasoner', now=NOW, support='supported')
+        route = value['models'][0]['operations']['chat']['profiles'][0]['routes'][0]
+        route['request'] = {'parameters': {'max_tokens': {'type': 'integer', 'maximum': state['maximum']}}}
+        return httpx.Response(200, json=value)
+
+    probe = CapabilityProbe(transport=httpx.MockTransport(discover), clock=lambda: NOW, wall_clock=lambda: NOW)
+    original = ModelAvailability.require
+
+    def require(self, config, request, prepared=None):
+        checked.append(dict(request.parameters))
+        return original(self, config, request, prepared)
+
+    def respond(request):
+        posts.append(json.loads(request.content))
+        return httpx.Response(200, json={'text': 'ok'})
+
+    async def stream(self, context):
+        gateway = ModelGateway(context.config, context.thinking, 'fixture-token',
+                               str(context.project_id), str(context.turn_id), httpx.MockTransport(respond))
+        server = await asyncio.start_server(gateway.connect, '127.0.0.1', 0)
+        try:
+            port = server.sockets[0].getsockname()[1]
+            async with httpx.AsyncClient(trust_env=False) as client:
+                response = await client.post(f'http://127.0.0.1:{port}/chat/completions',
+                    headers={'Authorization': 'Bearer fixture-token'},
+                    json={'messages': context.messages, 'max_tokens': 1})
+                response.raise_for_status()
+                yield {'type': 'delta', 'text': response.json()['text']}
+        finally:
+            server.close()
+            await server.wait_closed()
+            await asyncio.gather(*list(gateway.active))
+
+    async def skills(*args):
+        if state['narrow_on_skills']:
+            state['maximum'] = 65536
+            await asyncio.to_thread(probe.query, configs.resolve(saved['id'], 'agent'), manual=True)
+        return []
+
+    monkeypatch.setattr(ModelAvailability, 'require', require)
+    monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
+    monkeypatch.setattr(agent, 'runtime_available', lambda _: True)
+    monkeypatch.setattr(agent, 'skills', skills)
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4()), 'Accept-Language': 'en-US'}
+    with TestClient(create_app(LocalProjects(tmp_path), capability_probe=probe), headers=headers) as client:
+        pid = str(uuid4())
+        base = f'/api/creation/projects/{pid}'
+        client.post(base + '/commands', json={'type': 'project.create', 'projectId': pid,
+            'commandId': str(uuid4()), 'payload': {'name': 'DeepSeek ceiling check'}}).raise_for_status()
+        client.post(base + '/open').raise_for_status()
+
+        denied_high = client.post(base + '/assistant/turns', json={
+            'id': str(uuid4()), 'text': 'High exceeds 65536', 'modelId': saved['id'], 'runtime': 'default', 'thinking': 'high',
+        })
+        assert denied_high.status_code == 409
+        assert not posts
+        assert client.get(base + '/assistant').json()['messages'] == []
+        assert checked == [{'max_tokens': 131072}]
+
+        allowed_low = client.post(base + '/assistant/turns', json={
+            'id': str(uuid4()), 'text': 'Low fits 65536', 'modelId': saved['id'], 'runtime': 'default', 'thinking': 'low',
+        })
+        assert allowed_low.status_code == 200
+        assert len(posts) == 1 and posts[0]['max_tokens'] == 65536
+        assert checked[-2:] == [{'max_tokens': 65536}, {'max_tokens': 65536}]
+
+        state['maximum'] = 131072
+        state['narrow_on_skills'] = True
+        probe.query(configs.resolve(saved['id'], 'agent'), manual=True)
+        narrowed_high = client.post(base + '/assistant/turns', json={
+            'id': str(uuid4()), 'text': 'Narrowed before revalidate', 'modelId': saved['id'], 'runtime': 'default', 'thinking': 'high',
+        })
+        assert narrowed_high.status_code == 200
+        events = [json.loads(line[6:]) for line in narrowed_high.text.splitlines() if line.startswith('data: ')]
+        assert not any(item['type'] == 'start' for item in events)
+        assert events[-1]['type'] == 'end' and events[-1]['error']
+        assert len(posts) == 1
+        assert len(client.get(base + '/assistant').json()['messages']) == 2
+        assert checked[-2:] == [{'max_tokens': 131072}, {'max_tokens': 131072}]
+
+        state['maximum'] = 131072
+        state['narrow_on_skills'] = False
+        probe.query(configs.resolve(saved['id'], 'agent'), manual=True)
+        allowed_high = client.post(base + '/assistant/turns', json={
+            'id': str(uuid4()), 'text': 'High fits 131072', 'modelId': saved['id'], 'runtime': 'default', 'thinking': 'high',
+        })
+        assert allowed_high.status_code == 200
+        assert len(posts) == 2 and posts[1]['max_tokens'] == 131072

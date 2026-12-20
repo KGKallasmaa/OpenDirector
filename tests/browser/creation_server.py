@@ -18,7 +18,8 @@ import httpx
 from PIL import Image
 import uvicorn
 
-from opendirector.domain.projects import ProjectError
+from opendirector.application.creation.creation_generation import CreationGeneration
+from opendirector.domain.projects import ProjectError, identifier
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector_api.main import create_app
@@ -292,6 +293,11 @@ if args.assistant_fixture:
             finally:
                 await gateway.close()
             return
+        if prompt.startswith('Canvas link: '):
+            target = prompt.partition('Canvas link: ')[2].strip()
+            yield {'type': 'delta', 'text': f'Here it is: [Linked item]({target})'}
+            await assistant_gate.wait()
+            return
         if prompt == 'Result card: timeline':
             # A timeline-only delivery uses the same command and run ledger as an Agent turn.
             editor_id, item_id = str(uuid4()), str(uuid4())
@@ -388,6 +394,20 @@ async def fixture_outpaint(context):
 
 # Only this isolated executable substitutes a recipe; no model endpoint is used.
 TOOLS['outpaint'] = replace(TOOLS['outpaint'], requires=lambda _: (), recipe=fixture_outpaint)
+batch_dispatch_gates = {}
+recover_generation = CreationGeneration.recover
+
+
+async def recover_with_dispatch_gate(self, project_id, job_id, *args, **kwargs):
+    hold = batch_dispatch_gates.get(str(project_id))
+    if hold is not None:
+        await asyncio.wait_for(hold.wait(), 20)
+        batch_dispatch_gates.pop(str(project_id), None)
+        raise ProjectError('fixture: first dispatch failed before launch', 503)
+    return await recover_generation(self, project_id, job_id, *args, **kwargs)
+
+
+CreationGeneration.recover = recover_with_dispatch_gate
 app = create_app(store, generation_provider=None if args.http_generation_fixture else provider)
 
 
@@ -416,7 +436,7 @@ async def gate_assistant(request: Request):
 async def legacy_fixture(request: Request):
     import json
     import os
-    from opendirector.domain.projects import identifier, project_name
+    from opendirector.domain.projects import project_name
     value = await request.json()
     project_id, name = identifier(value['id']), project_name(value['name'])
     projects_root = os.path.realpath(str(root / 'projects'))
@@ -441,6 +461,18 @@ async def gate(request: Request):
     else:
         provider.gate.clear()
     return dict(open=provider.gate.is_set())
+
+
+@app.post('/api/creation-test-dispatch-gate')
+async def gate_dispatch(request: Request):
+    value = await request.json()
+    project_id = identifier(value['projectId'])
+    if value.get('release') is True:
+        if project_id in batch_dispatch_gates:
+            batch_dispatch_gates[project_id].set()
+    else:
+        batch_dispatch_gates[project_id] = asyncio.Event()
+    return {'ok': True}
 
 
 @app.post('/api/creation-test-selection-gate')

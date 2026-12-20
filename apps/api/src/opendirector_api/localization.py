@@ -13,10 +13,12 @@ from opendirector.domain.timeline_errors import timeline_error_message
 from opendirector.domain.library.url_import import url_import_message
 
 from opendirector.domain.creation.commands import CommandReceipt
+from opendirector.domain.creation.replacement_prompts import PICTURE_MISMATCH
 from opendirector.domain.creation.contract_messages import contract_message
 from opendirector.domain.providers.capabilities import Capability
 from opendirector.domain.providers.capability_messages import english_capability_message, missing_tool_model_message
 
+from opendirector.domain.creation.plan_guides import GUIDE_MISMATCH
 from opendirector.domain.creation.assets import ASSET_DOWNLOAD_ENGLISH
 from opendirector.domain.providers.local_models import ERRORS as LOCAL_MODEL_ERRORS
 
@@ -161,6 +163,14 @@ ENGLISH_BY_CODE = {
     'bigmodel_video_frames': 'Use text, one first-frame image, or an explicit first/last pair. Each frame slot accepts one image; a last frame requires a first frame. Reference and continuation modes are not supported.',
     'bigmodel_video_prompt': 'CogVideoX-3 prompts allow up to 512 characters. Provide a prompt or frame image.',
     'bigmodel_video_cancel': 'Remote BigModel video cancellation is not connected. The task may continue running and incur charges.',
+    'openrouter_model': 'Choose a valid OpenRouter image or video model with API key authentication.',
+    'openrouter_output': 'Choose an output resolution, aspect ratio, or integer duration supported by the OpenRouter model. OpenRouter image models use automatic sizing with aspect ratio only.',
+    'openrouter_parameters': 'Choose a video mode, aspect ratio, and audio option supported by the OpenRouter model.',
+    'openrouter_image': 'OpenRouter reference images must be valid PNG, JPEG, WebP, or GIF files, up to 20 MB each.',
+    'openrouter_frames': 'Check frame slots for this OpenRouter video model. Models without frame slots require reference mode; each frame slot takes one image and a last frame requires a first frame.',
+    'openrouter_media': 'Check the reference file format, size, and count limits for OpenRouter.',
+    'openrouter_prompt': 'Enter an OpenRouter prompt of up to 20,000 characters.',
+    'openrouter_video_cancel': 'OpenRouter does not provide a unified remote video cancellation endpoint. The task may continue running and incur charges.',
     'execution_file_link': 'Execution files must not have hard links.',
     'runninghub_model': 'Choose Kling 4.5 Preview and the official RunningHub API endpoint.',
     'runninghub_prompt': 'Enter a prompt for text-to-video. The limit is 52,000 English or 22,000 other characters, weighted proportionally for mixed text.',
@@ -321,6 +331,7 @@ ENGLISH_BY_CODE = {
     "antigravity_denied": "Antigravity requested a tool outside OpenDirector's allowed scope. It was denied and this turn has no reply.",
     "antigravity_empty": "Antigravity returned no reply for this turn. Check the native trace.",
     "pi_context_limit": "Pi reached the context or output token limit without generating a reply. Start a new conversation or switch to a model with a larger context window.",
+    "pi_compaction_failed": "Pi failed to compact the conversation context repeatedly, so this turn was stopped. Start a new conversation or switch to a model with larger context and output limits, then try again.",
     "agent_dependency_unavailable": "Bundled Agent is unavailable. Reinstall with pip install --force-reinstall opendirector; for a source checkout, use pip install -e .",
     "motion_model_missing": "No chat/agent model is configured. Add an Agent model in Model Settings first.",
     "motion_media_missing": "One or more connected media assets referenced by this composition are missing or unreadable. Reconnect the media node and try again.",
@@ -380,6 +391,8 @@ ENGLISH_BY_CODE = {
     "plan_step_kind_mismatch": "Only inspection steps can record an inspection result.",
     "continuation_status_unknown": "Verify the status of the previous operation before running a revised plan.",
     "continuation_resume_failed": "The assistant could not start the continuation. Retry using the saved answer.",
+    "plan_execution_already_claimed": "Plan execution has already been accepted. Check the original execution segment.",
+    "plan_execution_start_failed": "The assistant could not start plan execution. Retry by confirming the plan again.",
     "continuation_plan_missing": "The assistant did not save an updated plan. Retry using the saved answer.",
     "preview_expired": "The preview expired. Generate it again.",
     "reference_invalid": "A reference is no longer valid. Select it again and retry.",
@@ -409,6 +422,8 @@ ENGLISH_BY_CODE = {
     "local_only": "Only this computer can access the project service.",
     "cross_origin": "File access from another site is not allowed.",
     "invalid_local_request": "This is not a valid local app request.",
+    "task_model_unavailable": "The original Agent model configuration could not be resolved.",
+    "project_assistant_busy": "Another reply is currently running in this project. Wait for it to finish and then continue.",
 }
 
 ENGLISH_BY_STATUS = {
@@ -456,8 +471,18 @@ def model_list_message(chinese: str) -> str | None:
     status = int(upstream_status[1])
     queried = re.search(r'GET (\S+?)[）)]', chinese)
     where = f", GET {queried[1]}" if queried else ""
+    endpoint_path = "/models"
+    if queried:
+        for candidate in ("/images/models", "/videos/models"):
+            if queried[1].endswith(candidate):
+                endpoint_path = candidate
+                break
     if status >= 500:
         hint = "the service is temporarily unavailable"
+    elif status == 404:
+        hint = f"the address has no {endpoint_path} endpoint; check the Base URL, which usually ends with /v1"
+    elif status == 405:
+        hint = f"the address does not accept GET {endpoint_path}; check the Base URL"
     else:
         hint = MODEL_LIST_HINTS.get(status, "the service returned an unexpected status")
     return (
@@ -474,6 +499,8 @@ def localized_error_for_language(
     code: str = "operation_rejected",
     required_capability: Capability | None = None,
 ) -> str:
+    if code == 'reference_invalid' and chinese == PICTURE_MISMATCH and wants_english_language(language):
+        return 'The picture numbers in the prompt do not match this segment’s image references.'
     if code == 'agent_dependency_unavailable' and 'git' in chinese.lower():
         return (chinese if not wants_english_language(language) else
                 'Bundled Agent requires Git. Install Git and ensure git is on PATH, then restart the service.')
@@ -489,10 +516,15 @@ def localized_error_for_language(
         translated = model_list_message(chinese)
         if translated:
             return translated
+    size_limit = re.fullmatch(r'模型声明超过 (\d+) MB，未修改配置。', chinese)
+    if size_limit:
+        return f'The model declaration exceeds {size_limit[1]} MB. Nothing was changed.'
     if code.startswith(('capability_', 'image_input_', 'tool_source_')):
         translated = english_capability_message(chinese)
         if translated:
             return translated
+    if code == 'reference_invalid' and chinese == GUIDE_MISMATCH:
+        return 'Restore the anchor, guide source and frame order from the published plan.'
     if code == 'reference_invalid':
         segment = re.fullmatch(r'组装片段「(.+)」的生成任务缺少来源画布节点（originItemId）。', chinese, re.DOTALL)
         if segment:
@@ -556,6 +588,21 @@ def localized_error(
         code=code,
         required_capability=required_capability,
     )
+
+
+DECISION_ERRORS = {
+    "continuation_resume_failed": "接续启动失败，请使用已保存的答案重试。",
+    "plan_execution_start_failed": "计划执行启动失败，请重新确认计划后重试。",
+    "continuation_status_unknown": "请先核对上次操作的状态，再继续执行。",
+    "continuation_plan_missing": "助手未保存新版计划，请使用已保存的答案重试。",
+}
+
+
+def localized_decision_record(record: dict, language: str | None) -> dict:
+    code = record.get("errorCode")
+    if code not in DECISION_ERRORS:
+        return record
+    return {**record, "error": ENGLISH_BY_CODE[code] if wants_english_language(language) else DECISION_ERRORS[code]}
 
 
 def localized_receipt(request: Request, receipt: CommandReceipt) -> CommandReceipt:

@@ -177,6 +177,11 @@ try {
   await render(message([]), true);
   await page.getByText("Thinking…", { exact: true }).waitFor();
   assert.equal(await page.locator(".cw-chat-execution-history").count(), 0);
+  await page.evaluate((value) => window.replyFixture.render(value, true, "en-US", false, true), message([]));
+  await page.getByText("Compacting context…", { exact: true }).waitFor();
+  await page.evaluate((value) => window.replyFixture.render(value, false, "zh-CN", false, true), message([]));
+  await page.getByText("正在压缩上下文…", { exact: true }).waitFor();
+  await render(message([]), false);
   await render(message([], "Hello there"));
   await page.locator(".cw-chat-markdown").getByText("Hello there").waitFor();
   assert.equal(await page.locator(".cw-chat-execution-history").count(), 0);
@@ -233,6 +238,34 @@ try {
   const copied = await page.evaluate(() => window.copiedReply);
   assert.doesNotMatch(copied, /[\uE200-\uE202]|turn\d/);
   assert.ok(copied.includes(sourceA.url) && copied.includes(sourceB.url));
+
+  const project = crypto.randomUUID();
+  const ids = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  const placement = message([], "Placed.\n\n[opendirector-canvas]: #" + [project, ...ids].join("/"));
+  const showPlacement = (status, projectId = project) =>
+    page.evaluate(({ value, projectId, ids }) => {
+      window.replyFixture.renderPlacement(value, projectId, ids.slice(0, 2).map(id =>
+        ({ id, type: "text", data: { title: "037" } })));
+    }, { value: { ...placement, status }, projectId, ids });
+  const targets = page.getByRole("group", { name: "Locate on canvas" });
+  await showPlacement("complete");
+  await targets.waitFor();
+  await targets.getByRole("button", { name: "Show 037 on canvas (1/2)" }).waitFor();
+  await targets.getByRole("button", { name: "Show 037 on canvas (2/2)" }).click();
+  assert.equal(await page.locator("#activity-test").getAttribute("data-located"), ids[1]);
+  assert.equal(await targets.getByRole("button", { name: "Item unavailable" }).isDisabled(), true);
+  await page.locator(".cw-chat-message-actions button").click();
+  await page.waitForFunction(() => window.copiedReply === "Placed.");
+  for (const status of ["streaming", "interrupted", "stopped"]) {
+    await showPlacement("complete");
+    await targets.waitFor();
+    await showPlacement(status);
+    await targets.waitFor({ state: "detached" });
+  }
+  await showPlacement("complete");
+  await targets.waitFor();
+  await showPlacement("complete", crypto.randomUUID());
+  await targets.waitFor({ state: "detached" });
 
   const listOnly = suggestionList.trim();
   const marker = "\n\n[opendirector-replies]: #";
@@ -354,6 +387,20 @@ try {
   }
   await render({ ...failed, status: "complete", errorCode: "agent_cli_login" });
   assert.ok((await page.locator(".cw-chat-progress.is-failed").innerText()).includes("The Agent CLI is not signed in"));
+  for (const [locale, expected] of [
+    ["zh-CN", "Pi 多次压缩上下文失败"],
+    ["en-US", "Pi failed to compact the conversation context"],
+  ]) {
+    const partial = {
+      ...failed, status: "interrupted", text: "Partial reply.",
+      error: "stored error", errorCode: "pi_compaction_failed",
+    };
+    await page.evaluate(({ value, locale }) => window.replyFixture.render(value, false, locale), { value: partial, locale });
+    const line = page.locator(".cw-chat-progress.is-failed");
+    await line.waitFor();
+    assert.ok((await line.innerText()).includes(expected));
+    assert.ok((await page.locator(".cw-chat-markdown").innerText()).includes("Partial reply."));
+  }
   await render({ ...failed, status: "interrupted", error: "Agent 执行失败，请检查后端日志。", errorCode: undefined });
   assert.equal(await page.locator(".cw-chat-progress.is-failed").innerText(), "Agent 执行失败，请检查后端日志。");
   await render({ id: "reply", role: "assistant", status: "interrupted", text: "" });
@@ -468,7 +515,7 @@ try {
   await page.locator('.cw-chat-message-actions').click();
   await modal.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ passed: true, checks: ["single history fold", "running segment peek", "1000 collapsed calls", "lazy pagination", "stable disclosure state", "auto-collapse on finish", "muted failure with expandable details", "start segment, live narration segment and reply tail once", "call icons (shell running opendirector stays terminal, animated logo in progress line)", "live timer", "320px one-line rows, readable short count and keyboard focus", "public messages", "plan, thinking and no history without calls", "four citation groups", "copy and reopen", "partial streaming citation", "bilingual missing sources", "card border and top-right close", "dark and light long URLs", "keyboard and focus restoration", "copy errors and opening links", "stored failure reason", "failure contrast on both sheets"] }));
+  console.log(JSON.stringify({ passed: true, checks: ["canvas placement links and copy", "single history fold", "running segment peek", "1000 collapsed calls", "lazy pagination", "stable disclosure state", "auto-collapse on finish", "muted failure with expandable details", "start segment, live narration segment and reply tail once", "call icons (shell running opendirector stays terminal, animated logo in progress line)", "live timer", "320px one-line rows, readable short count and keyboard focus", "public messages", "plan, thinking and no history without calls", "four citation groups", "copy and reopen", "partial streaming citation", "bilingual missing sources", "card border and top-right close", "dark and light long URLs", "keyboard and focus restoration", "copy errors and opening links", "stored failure reason", "failure contrast on both sheets"] }));
 } finally {
   await page.evaluate(() => window.replyFixture?.unmount()).catch(() => {});
   await browser.close();

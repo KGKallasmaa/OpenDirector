@@ -300,6 +300,23 @@ def test_t2va_sends_aspect_ratio_with_and_without_size():
     assert extra == {'task': 'fl2va'}
 
 
+@pytest.mark.parametrize('option', ['-fps_mode', '-vsync'])
+def test_guide_extraction_uses_supported_frame_sync(monkeypatch, option):
+    from opendirector.media import processing
+
+    def run(args, *, timeout):
+        if '-h' in args:
+            return f'{option} sync mode'.encode()
+        assert [arg for arg in args if arg in ('-fps_mode', '-vsync')] == [option]
+        assert args[args.index(option) + 1] == 'passthrough'
+        Path(args[-1] % 1).write_bytes(b'first')
+        Path(args[-1] % 2).write_bytes(b'last')
+
+    monkeypatch.setattr(processing, '_FRAME_SYNC', [])
+    monkeypatch.setattr(processing, '_run', run)
+    assert processing.extract_video_frames(b'video', (21, 0)) == (b'last', b'first')
+
+
 @pytest.mark.skipif(not shutil.which('ffmpeg'), reason='media fixtures require ffmpeg')
 def test_h3_guide_upload_preserves_reversed_source_frame_order(tmp_path):
     clip = tmp_path / 'raw.mp4'

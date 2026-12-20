@@ -96,6 +96,19 @@ def current_asset(snapshot, item):
     return None
 
 
+def asset_agent_run_id(snapshot, asset):
+    provenance = asset.provenance
+    run_id = getattr(provenance, 'agentRunId', None)
+    if run_id:
+        return str(run_id)
+    job_id = getattr(provenance, 'jobId', None)
+    if not job_id:
+        return ''
+    job = next((value for value in (getattr(snapshot, 'jobs', ()) or ())
+                if str(getattr(value, 'id', '')) == str(job_id)), None)
+    return str(getattr(job, 'agentRunId', '') or '') if job is not None else ''
+
+
 def resolve_reference(snapshot, reference):
     """Resolve one level only: hidden/current and cyclic sources are ordinary reads."""
     assets = {a.id: a for a in snapshot.assets}
@@ -518,10 +531,18 @@ class CreationCanvas:
         from ..timeline.creation_timeline import timeline_source_refs
         from opendirector.domain.creation.editors import timeline_duration
         item = self._editable(data, payload.itemId)
-        if item['kind'] != 'timeline' or item['binding']['objectRef']['id'] != str(payload.editorId):
+        workshop = item['kind'] == 'character_workshop'
+        if workshop:
+            from ..character_workshop import download_timeline_id, export_position
+            matches = download_timeline_id(UUID(item['binding']['objectRef']['id'])) == payload.editorId
+        else:
+            matches = item['kind'] == 'timeline' and item['binding']['objectRef']['id'] == str(payload.editorId)
+        if not matches:
             raise ContractError('reference_invalid', '合成来源不是当前时间线。', payload.itemId)
         snapshot = ProjectSnapshot.model_validate(data)
-        doc = next(d for d in snapshot.editorDocuments if d.id == payload.editorId)
+        doc = next((d for d in snapshot.editorDocuments if d.id == payload.editorId), None)
+        if doc is None or doc.kind != 'timeline':
+            raise ContractError('reference_invalid', '合成来源不是当前时间线。', payload.itemId)
         self._validate_timeline(doc, snapshot, staged=staged)
         output = self.assets._reference(snapshot, payload.asset)
         if output.kind != 'video' or output.provenance.source != 'upload' or any(r.assetId == output.id for r in asset_references(snapshot)):
@@ -552,7 +573,12 @@ class CreationCanvas:
         else:
             result = VideoCanvasItem(id=payload.outputId, projectId=snapshot.project.id, kind='video', title=payload.title,
                 position=payload.position, binding=dict(role='material', objectRef=payload.asset))
-            data['canvasItems'].append(result.model_dump(mode='json'))
+            node = result.model_dump(mode='json')
+            if workshop:
+                owner = next(i for i in snapshot.canvasItems if i.id == payload.itemId)
+                node['parentId'] = item.get('parentId')
+                node['position'] = export_position(snapshot, owner, result.width, result.height, owner.position.y)
+            data['canvasItems'].append(node)
         asset['provenance'] = dict(source='rendered', sourceItemId=str(payload.itemId),
                                   editorDocumentId=str(doc.id), editorRevision=doc.revision,
                                   sources=[ref.model_dump(mode='json') for ref in sources])

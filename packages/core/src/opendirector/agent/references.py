@@ -39,6 +39,11 @@ class TurnReference(Contract):
         return value
 
 
+def invalid_chat_reference(identity: UUID | int | str) -> ProjectError:
+    return ProjectError(f'聊天引用 {identity} 的来源或素材版本已失效，请重新选择此引用。',
+                        409, code='reference_invalid')
+
+
 def resolve_turn_references(snapshot: ProjectSnapshot, turn_id: UUID,
                             content: Iterable[dict[str, JsonValue]], attachment_ids: Iterable[UUID]) -> tuple[TurnReference, ...]:
     assets = {asset.id: asset for asset in snapshot.assets}
@@ -47,23 +52,19 @@ def resolve_turn_references(snapshot: ProjectSnapshot, turn_id: UUID,
     references: dict[tuple[UUID | None, UUID | str | None], TurnReference] = {}
     attached: set[UUID] = set()
 
-    def invalid(identity: UUID | int) -> ProjectError:
-        return ProjectError(f'聊天引用 {identity} 的来源或素材版本已失效，请重新选择此引用。',
-                            409, code='reference_invalid')
-
     def resolve(part: ChatReference) -> None:
         node_id = part.nodeId if part.binding != 'asset' else None
         role = part.sourceRole if node_id is not None else None
         asset = assets.get(part.assetId)
         if asset is None or (part.fingerprint and part.fingerprint != asset.fingerprint):
-            raise invalid(node_id or part.assetId)
+            raise invalid_chat_reference(node_id or part.assetId)
         frozen = asset_ref(asset)
         version = None
         name = asset.name
         if node_id is not None:
             item = items.get(node_id)
             if item is None:
-                raise invalid(node_id)
+                raise invalid_chat_reference(node_id)
             if item.kind == 'subject' and item.binding.role == 'editor':
                 data = documents[item.binding.objectRef.id].data
                 slots = {'main': data.main, 'voice': data.voice,
@@ -77,7 +78,7 @@ def resolve_turn_references(snapshot: ProjectSnapshot, turn_id: UUID,
                 source = current_asset(snapshot, item)
                 matches = role is None and source is not None and source.id == asset.id
             if not matches:
-                raise invalid(node_id)
+                raise invalid_chat_reference(node_id)
             version = CanvasItemVersion(objectType='canvas_item', id=item.id, revision=item.revision)
             name = item.title or name
         attached.add(asset.id)
@@ -91,7 +92,7 @@ def resolve_turn_references(snapshot: ProjectSnapshot, turn_id: UUID,
             try:
                 reference = ChatReference.model_validate(part)
             except ValidationError:
-                raise invalid(index) from None
+                raise invalid_chat_reference(index) from None
             resolve(reference)
     for asset_id in attachment_ids:
         if asset_id not in attached:

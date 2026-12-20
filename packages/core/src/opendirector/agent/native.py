@@ -16,6 +16,7 @@ from opendirector.agent.model_gateway import ModelGateway
 from opendirector.agent import antigravity, cli_transport, deepseek, pi, windows_powershell
 from opendirector.agent.cli_discovery import cli_executable
 from opendirector.agent.context import RunContext
+from opendirector.agent.canvas_links import canvas_link_rule
 from opendirector.agent.citations import search_sources
 from opendirector.agent.gateway import ToolGateway
 from opendirector.agent.process import ProcessCleanupError, terminate
@@ -73,7 +74,7 @@ def version_command(binary: str) -> tuple[list[str], dict[str, str]]:
 def executable(runtime: str) -> str | None:
     if runtime == 'default':
         if bundled_engine() == 'pi':
-            host = os.environ.get('OPENDIRECTOR_DESKTOP_EXECUTABLE')
+            host = os.environ.get('OPENDIRECTOR_DESKTOP_EXECUTABLE') or os.environ.get('OPENDIRECTOR_PI_NODE')
             return host if host and Path(host).is_absolute() and Path(host).is_file() and pi_entry().is_file() else None
         for name in ('opencode.exe', 'opencode'):
             path = ROOT / 'node_modules/opencode-ai/bin' / name
@@ -420,13 +421,13 @@ class NativeRuntime:
         process = pump = stderr_task = waiting_guard = None
         with TemporaryDirectory(prefix='od-agent-', dir=None if os.name == 'nt' else '/tmp') as temporary:
             reuse_workspace = session_directory is not None and runtime in {'codex', 'claude', 'workbuddy', 'deepseek', 'pi', 'antigravity'}
-            candidate_work = (directory / 'agent-runs' / str(turn_id) / 'work').resolve()
+            candidate_work = run.work_directory()
             if reuse_workspace:
                 work = session_directory
             elif not candidate_work.exists():
                 work = candidate_work
             else:
-                work = (directory / 'agent-runs' / str(uuid4()) / 'work').resolve()
+                work = run.work_directory(uuid4())
             work.mkdir(parents=True, exist_ok=reuse_workspace)
             gateway.execution_directory = work
             # OpenCode emits session events in the session's original instance
@@ -509,7 +510,8 @@ class NativeRuntime:
                     'Write all intermediate files and outputs into the execution directory. '
                     + CLI_DISCOVERY
                     + mode_guidance
-                    + (SUGGESTED_REPLIES if include_suggestions else ''))
+                    + (SUGGESTED_REPLIES if include_suggestions else '')
+                    + (('\n' + canvas_link_rule()) if session_id else ''))
                 prompt = execution_context + '\n' + json.dumps(context[-1:] if session_id else context, ensure_ascii=False)
                 skill_instruction = ''
                 if selected:

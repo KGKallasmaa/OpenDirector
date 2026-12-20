@@ -362,7 +362,7 @@ without proving that users can reach the panel's bottom.
 Run the focused checks with:
 
 ```sh
-.venv/bin/python -m pytest tests/python/providers/test_local_models.py tests/python/providers/test_local_inference_transport.py tests/python/providers/test_speech_transcription.py -q
+.venv/bin/python -m pytest tests/python/providers/test_local_models.py tests/python/providers/test_self_hosted.py tests/python/providers/test_speech_transcription.py -q
 npm run build
 npm run check:i18n
 .venv/bin/python scripts/generate_contracts.py --check

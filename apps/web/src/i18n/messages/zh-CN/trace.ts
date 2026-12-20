@@ -43,6 +43,8 @@ export const trace = {
   "trace.export.warning": "原始轨迹可能包含密钥、提示词、工具参数、模型响应和私有路径。仅供本地排障，分享前请检查文件内容。继续下载？",
   "trace.export.failed": "原始轨迹下载失败，未保存不完整压缩包。",
   "trace.export.cancel": "取消",
+  "trace.export.partial": "压缩包已保存，但有 {count} 个来源放不进剩余的归档预算（上限 {limit} MiB，含 ZIP 开销）而未打包：{sources}。manifest.json 记录了每个被省略的来源；标有 ≥ 的大小只是下限。",
+  "trace.export.partialItem": "第 {turn} 轮 {source}（{size}）",
   "trace.export.blockedRunning": "有轮次仍在执行。请等待执行结束后再下载原始轨迹。",
   "trace.export.error.running": "第 {turn} 轮仍在执行。请等待结束后重新下载，未保存任何压缩包。",
   "trace.export.error.tooLarge": "原始轨迹超过 {limit} MiB 的压缩包上限（含 ZIP 开销）。在第 {turn} 轮、来源 {source} 处停止，未保存任何压缩包。",
