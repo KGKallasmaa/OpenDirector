@@ -54,7 +54,16 @@ def backend_at(tmp_path, monkeypatch):
     return backend
 
 
-def test_existing_manifest_does_not_skip_frozen_sync_and_repairs_drift(tmp_path, monkeypatch):
+def test_existing_manifest_does_not_skip_frozen_sync_and_repairs_drift(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_existing_manifest_does_not_skip_frozen_sync_and_repairs_drift(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_failed_sync_never_writes_a_ready_manifest(tmp_path, monkeypatch)
+
+
+def check_existing_manifest_does_not_skip_frozen_sync_and_repairs_drift(tmp_path, monkeypatch):
     backend = backend_at(tmp_path, monkeypatch)
     spec = load_catalog()['runtime']
     backend.runtime.mkdir()
@@ -96,7 +105,7 @@ def test_corrupt_lock_is_rejected_before_any_installer_runs(tmp_path, monkeypatc
     assert failure.value.code == 'local_model_runtime'
 
 
-def test_failed_sync_never_writes_a_ready_manifest(tmp_path, monkeypatch):
+def check_failed_sync_never_writes_a_ready_manifest(tmp_path, monkeypatch):
     backend = backend_at(tmp_path, monkeypatch)
 
     async def failed(*_, **__):
@@ -109,11 +118,17 @@ def test_failed_sync_never_writes_a_ready_manifest(tmp_path, monkeypatch):
     assert not (backend.runtime / 'manifest.json').exists()
 
 
-@pytest.mark.parametrize('package,built', [
-    ('torch', '2.14.0'), ('torch', '2.16.0.dev20261130'),
-    ('mlx', '0.32.4'), ('mlx', '0.32.5'),
-])
-def test_native_metal_abi_is_checked_before_readiness(tmp_path, monkeypatch, package, built):
+def test_native_metal_abi_is_checked_before_readiness(tmp_path_factory):
+    for package, built in [
+        ('torch', '2.14.0'), ('torch', '2.16.0.dev20261130'),
+        ('mlx', '0.32.4'), ('mlx', '0.32.5'),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_native_metal_abi_is_checked_before_readiness(tmp_path, monkeypatch, package, built)
+
+
+def check_native_metal_abi_is_checked_before_readiness(tmp_path, monkeypatch, package, built):
 
     expected = {'torch': '2.16.0.dev20261130', 'mlx': '0.32.5'}
     paths = {'vllm_metal/pytorch_backend/_mps_ops.torch-version': 'torch',
@@ -151,22 +166,21 @@ def test_cuda_verification_rejects_unusable_driver(monkeypatch: pytest.MonkeyPat
         local_model_worker.verify_runtime({'vllm': '1', 'torch': '1'})
 
 
-@pytest.mark.parametrize(('recipe_id', 'override', 'seconds'), [
-    ('breeze-tts-2-cuda', None, 1800),
-    ('breeze-tts-2-cuda', 5, 5),
-    ('breeze-tts-2', None, 600),
-    ('moss-image-sft-cuda-4step', None, 600),
-])
-def test_cold_breeze_cuda_warmup_budget(
-    monkeypatch: pytest.MonkeyPatch, recipe_id: str, override: int | None, seconds: int,
-) -> None:
-    recipe = next(x for x in CATALOG['models'] + load_catalog()['models'] if x['id'] == recipe_id)
-    deadline = Mock(wraps=asyncio.timeout)
-    monkeypatch.setattr(asyncio, 'timeout', deadline)
-    options = {} if override is None else {'timeout': override}
-    with pytest.raises(ProjectError):
-        asyncio.run(local_inference.LocalInferenceBackend.ready(None, SimpleNamespace(alive=False), recipe, **options))
-    deadline.assert_called_once_with(seconds)
+def test_cold_breeze_cuda_warmup_budget():
+    for recipe_id, override, seconds in [
+        ('breeze-tts-2-cuda', None, 1800),
+        ('breeze-tts-2-cuda', 5, 5),
+        ('breeze-tts-2', None, 600),
+        ('moss-image-sft-cuda-4step', None, 600),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            recipe = next(x for x in CATALOG['models'] + load_catalog()['models'] if x['id'] == recipe_id)
+            deadline = Mock(wraps=asyncio.timeout)
+            monkeypatch.setattr(asyncio, 'timeout', deadline)
+            options = {} if override is None else {'timeout': override}
+            with pytest.raises(ProjectError):
+                asyncio.run(local_inference.LocalInferenceBackend.ready(None, SimpleNamespace(alive=False), recipe, **options))
+            deadline.assert_called_once_with(seconds)
 
 
 def test_cache_miss_routes_frozen_downloads_and_recovers_one_source(tmp_path, monkeypatch):
@@ -215,13 +229,19 @@ def test_cache_miss_routes_frozen_downloads_and_recovers_one_source(tmp_path, mo
     assert attempts == [project, project]
 
 
-@pytest.mark.parametrize('config', [
-    '[policy]\nmode="official-only"', 'invalid', '[policy]\nmode="unknown"',
-    '[sources.pypi]\nmirrors=["http://mirror.test/"]',
-    '[sources.pypi]\nmirrors=["https://secret@mirror.test/"]',
-    '[sources.pypi]\nmirrors=["https://mirror.test/../"]',
-])
-def test_official_or_invalid_config_never_probes(tmp_path, monkeypatch, config):
+def test_official_or_invalid_config_never_probes(tmp_path_factory):
+    for config in [
+        '[policy]\nmode="official-only"', 'invalid', '[policy]\nmode="unknown"',
+        '[sources.pypi]\nmirrors=["http://mirror.test/"]',
+        '[sources.pypi]\nmirrors=["https://secret@mirror.test/"]',
+        '[sources.pypi]\nmirrors=["https://mirror.test/../"]',
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_official_or_invalid_config_never_probes(tmp_path, monkeypatch, config)
+
+
+def check_official_or_invalid_config_never_probes(tmp_path, monkeypatch, config):
 
     (tmp_path / 'download-sources.toml').write_text(config)
     (tmp_path / 'logs').mkdir()
@@ -304,8 +324,14 @@ def test_github_archives_and_wheels_preserve_locked_hashes():
     assert routed.replace(prefix, 'https://github.com/') == content
 
 
-@pytest.mark.parametrize('adapter', [True, False])
-def test_explicit_hub_first_then_toml_then_official(tmp_path, monkeypatch, adapter):
+def test_explicit_hub_first_then_toml_then_official(tmp_path_factory):
+    for adapter in [True, False]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_explicit_hub_first_then_toml_then_official(tmp_path, monkeypatch, adapter)
+
+
+def check_explicit_hub_first_then_toml_then_official(tmp_path, monkeypatch, adapter):
     monkeypatch.delenv('HF_HUB_OFFLINE', raising=False)
     backend = backend_at(tmp_path, monkeypatch)
     backend.python = Path(sys.executable)
@@ -402,8 +428,14 @@ def test_worker_refuses_mismatched_model_commit(monkeypatch):
     assert messages[-1] == {'sourceFailure': 0}
 
 
-@pytest.mark.parametrize('family', ['modelscope', 'huggingface'])
-def test_windows_shared_routes_fallback_and_reuse(tmp_path, monkeypatch, family):
+def test_windows_shared_routes_fallback_and_reuse(tmp_path_factory):
+    for family in ['modelscope', 'huggingface']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_windows_shared_routes_fallback_and_reuse(tmp_path, monkeypatch, family)
+
+
+def check_windows_shared_routes_fallback_and_reuse(tmp_path, monkeypatch, family):
     from opendirector.local_h3 import catalog, modelscope
     from opendirector.local_h3.errors import LocalH3Error
     from opendirector.local_h3.installer import Installer

@@ -59,7 +59,19 @@ def _spy_history(monkeypatch, projects: CreationProjects) -> list[int]:
     return calls
 
 
-def test_head_verify_session_and_uploads_avoid_catalog_lock_and_history_replay(tmp_path, monkeypatch):
+def test_head_verify_session_and_uploads_avoid_catalog_lock_and_history_replay(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_head_verify_session_and_uploads_avoid_catalog_lock_and_history_replay(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_view_and_agent_timing_do_not_recreate_deleted_project_root(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_conversations_queue_dispatch_cancel_and_agent_tools_workdir_skip_history_replay(tmp_path, monkeypatch)
+
+
+def check_head_verify_session_and_uploads_avoid_catalog_lock_and_history_replay(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     created = _create_project(projects)
     project_id = created.projectId
@@ -172,7 +184,19 @@ def test_l5_sqlite_sections_perform_zero_disk_scans(tmp_path, monkeypatch):
     assert l5_disk_calls == []
 
 
-def test_project_fence_retries_open_canvas_on_concurrent_bump(tmp_path, monkeypatch):
+def test_project_fence_retries_open_canvas_on_concurrent_bump(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_project_fence_retries_open_canvas_on_concurrent_bump(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_recover_atomically_swaps_blocked_state_under_concurrency(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_open_canvas_blocked_while_trash_removes_directory(tmp_path, monkeypatch)
+
+
+def check_project_fence_retries_open_canvas_on_concurrent_bump(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     created = _create_project(projects, "Before Rename")
     project_id = created.projectId
@@ -228,7 +252,7 @@ def test_project_fence_retries_open_canvas_on_concurrent_bump(tmp_path, monkeypa
         assert state == "active"
 
 
-def test_recover_atomically_swaps_blocked_state_under_concurrency(tmp_path, monkeypatch):
+def check_recover_atomically_swaps_blocked_state_under_concurrency(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     created = _create_project(projects)
     project_id = str(created.projectId)
@@ -262,7 +286,7 @@ def test_recover_atomically_swaps_blocked_state_under_concurrency(tmp_path, monk
     assert projects._is_blocked(project_id) is True
 
 
-def test_view_and_agent_timing_do_not_recreate_deleted_project_root(tmp_path, monkeypatch):
+def check_view_and_agent_timing_do_not_recreate_deleted_project_root(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     created = _create_project(projects)
     project_id = created.projectId
@@ -294,7 +318,7 @@ def test_view_and_agent_timing_do_not_recreate_deleted_project_root(tmp_path, mo
     assert not project_dir.exists()
 
 
-def test_conversations_queue_dispatch_cancel_and_agent_tools_workdir_skip_history_replay(tmp_path, monkeypatch):
+def check_conversations_queue_dispatch_cancel_and_agent_tools_workdir_skip_history_replay(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     created = _create_project(projects)
     project_id = created.projectId
@@ -330,7 +354,16 @@ def test_conversations_queue_dispatch_cancel_and_agent_tools_workdir_skip_histor
     assert history_calls == []
 
 
-def test_view_write_serializes_with_concurrent_rename_and_never_writes_into_reused_name(tmp_path, monkeypatch):
+def test_view_write_serializes_with_concurrent_rename_and_never_writes_into_reused_name(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_view_write_serializes_with_concurrent_rename_and_never_writes_into_reused_name(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_view_write_serializes_with_concurrent_take_edit_ownership(tmp_path, monkeypatch)
+
+
+def check_view_write_serializes_with_concurrent_rename_and_never_writes_into_reused_name(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     created_a = _create_project(projects, "Shared Name")
     project_a = created_a.projectId
@@ -406,7 +439,7 @@ def test_view_write_serializes_with_concurrent_rename_and_never_writes_into_reus
     assert not (projects.root / str(project_b) / "views" / f"{client_id}.json").exists()
 
 
-def test_view_write_serializes_with_concurrent_take_edit_ownership(tmp_path, monkeypatch):
+def check_view_write_serializes_with_concurrent_take_edit_ownership(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     created = _create_project(projects, "Takeover View")
     project_id = created.projectId
@@ -481,7 +514,7 @@ def test_view_write_serializes_with_concurrent_take_edit_ownership(tmp_path, mon
     assert saved.viewport.x == 10
 
 
-def test_open_canvas_blocked_while_trash_removes_directory(tmp_path, monkeypatch):
+def check_open_canvas_blocked_while_trash_removes_directory(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     created = _create_project(projects, "Departing Project")
     project_id = created.projectId

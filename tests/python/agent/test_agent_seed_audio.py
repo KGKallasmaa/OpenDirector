@@ -4,6 +4,7 @@ The canvas and the assistant share the same service, so this test drives the
 agent tool gateway instead of calling the command directly and checks the
 resulting project, request body and files.
 """
+from test_creation_canvas_service import make_project_case
 import json
 import shutil
 import subprocess
@@ -121,7 +122,22 @@ def job_of(snapshot, turn):
 
 
 @pytest.mark.anyio
-async def test_the_assistant_dubs_a_video_into_the_target_language(project, tmp_path, monkeypatch):
+async def test_the_assistant_dubs_a_video_into_the_target_language(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_the_assistant_dubs_a_video_into_the_target_language(project, tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_the_audio_node_adopts_the_dubbed_video_its_own_job_produced(project, tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_the_assistant_places_the_dubbed_voice_on_the_timeline(project, tmp_path, monkeypatch)
+
+
+async def check_the_assistant_dubs_a_video_into_the_target_language(project, tmp_path, monkeypatch):
     runner, store, pid, session, turn, body, after = await dubbed(project, tmp_path, monkeypatch)
     assert body['content'] == [{'type': 'video_url', 'role': 'dubbing_video',
                                 'video_url': {'url': body['content'][0]['video_url']['url']}}]
@@ -141,8 +157,7 @@ async def test_the_assistant_dubs_a_video_into_the_target_language(project, tmp_
                      'Make an output.mp4'], names
 
 
-@pytest.mark.anyio
-async def test_the_audio_node_adopts_the_dubbed_video_its_own_job_produced(project, tmp_path, monkeypatch):
+async def check_the_audio_node_adopts_the_dubbed_video_its_own_job_produced(project, tmp_path, monkeypatch):
     runner, store, pid, session, turn, _, after = await dubbed(project, tmp_path, monkeypatch)
     try:
         job = job_of(after, turn)
@@ -161,8 +176,7 @@ async def test_the_audio_node_adopts_the_dubbed_video_its_own_job_produced(proje
         await runner.close()
 
 
-@pytest.mark.anyio
-async def test_the_assistant_places_the_dubbed_voice_on_the_timeline(project, tmp_path, monkeypatch):
+async def check_the_assistant_places_the_dubbed_voice_on_the_timeline(project, tmp_path, monkeypatch):
     runner, store, pid, session, turn, _, after = await dubbed(project, tmp_path, monkeypatch)
     job = job_of(after, turn)
     voice = next(r for r in after.results if r.jobId == job.id and r.role == 'audio_track')
@@ -250,7 +264,18 @@ async def revoiced(project, tmp_path, monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_the_assistant_returns_a_playable_revoice_for_a_video_reference(project, tmp_path, monkeypatch):
+async def test_the_assistant_returns_a_playable_revoice_for_a_video_reference(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_the_assistant_returns_a_playable_revoice_for_a_video_reference(project, tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_the_assistant_places_the_revoiced_audio_on_the_timeline(project, tmp_path, monkeypatch)
+
+
+async def check_the_assistant_returns_a_playable_revoice_for_a_video_reference(project, tmp_path, monkeypatch):
     runner, store, pid, _, after, job = await revoiced(project, tmp_path, monkeypatch)
     try:
         assert job.execution.outputKind == 'video'
@@ -272,8 +297,7 @@ async def test_the_assistant_returns_a_playable_revoice_for_a_video_reference(pr
         await runner.close()
 
 
-@pytest.mark.anyio
-async def test_the_assistant_places_the_revoiced_audio_on_the_timeline(project, tmp_path, monkeypatch):
+async def check_the_assistant_places_the_revoiced_audio_on_the_timeline(project, tmp_path, monkeypatch):
     runner, store, pid, session, after, job = await revoiced(project, tmp_path, monkeypatch)
     try:
         track = next(a for a in after.assets

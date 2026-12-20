@@ -17,21 +17,24 @@ import type { CanvasFragment } from "../../../apps/web/src/features/canvas/opera
 const id = "00000000-0000-4000-8000-000000000001";
 const marker = `<span data-opendirector-clipboard="${id}">Copied node</span>`;
 
-test("clipboard HTML accepts a wrapped marker without interpreting it as a live document", () => {
-  const wrapped = `<meta charset="utf-8"><div><!--StartFragment-->${marker}<!--EndFragment--></div>`;
-  assert.equal(canvasClipboardId(wrapped), id);
-  assert.equal(canvasClipboardId(`${wrapped}<p>External selection</p>`), undefined);
-});
-
-test("clipboard HTML extracts a single inline image and rejects mixed content", () => {
-  const image = '<img src="data:image/png;base64,iVBORw0KGgo=">';
-  assert.deepEqual(clipboardHtmlImage(`<div>${image}</div>`), {
-    kind: "inline",
-    mime: "image/png",
-    base64: "iVBORw0KGgo=",
-  });
-  assert.equal(clipboardHtmlImage(`${image}<p>Caption</p>`), undefined);
-  assert.equal(clipboardHtmlImage(`${image}${image}`), undefined);
+test("Canvas System Clipboard — clipboard HTML accepts a wrapped marker without interpreting it as a live document", () => {
+  // clipboard HTML accepts a wrapped marker without interpreting it as a live document
+  {
+    const wrapped = `<meta charset="utf-8"><div><!--StartFragment-->${marker}<!--EndFragment--></div>`;
+    assert.equal(canvasClipboardId(wrapped), id);
+    assert.equal(canvasClipboardId(`${wrapped}<p>External selection</p>`), undefined);
+  }
+  // clipboard HTML extracts a single inline image and rejects mixed content
+  {
+    const image = '<img src="data:image/png;base64,iVBORw0KGgo=">';
+    assert.deepEqual(clipboardHtmlImage(`<div>${image}</div>`), {
+      kind: "inline",
+      mime: "image/png",
+      base64: "iVBORw0KGgo=",
+    });
+    assert.equal(clipboardHtmlImage(`${image}<p>Caption</p>`), undefined);
+    assert.equal(clipboardHtmlImage(`${image}${image}`), undefined);
+  }
 });
 
 // Clipboard Media
@@ -125,200 +128,206 @@ function registrar() {
   return { calls, register };
 }
 
-test("copied media survives the source project revoking its object URLs", async () => {
-  const { fragment, urls, generated, clip, subject } = fixture();
-  const media = captureClipboardMedia("project-a", fragment);
-  // Switching canvases closes the source client, which revokes every preview URL.
-  for (const url of urls) URL.revokeObjectURL(url);
-  const { calls, register } = registrar();
-  const pasted = await transferClipboardMedia(
-    fragment,
-    media,
-    "project-b",
-    register,
-  );
-  assert.deepEqual(calls, [
-    { title: "生成图片", kind: "image", type: "image/png" },
-    { title: "镜头", kind: "video", type: "video/mp4" },
-    { title: "正脸", kind: "image", type: "image/jpeg" },
-  ]);
-  const [image, video, person] = pasted.nodes;
-  assert.equal(image!.data.src, "blob:target/1");
-  assert.equal(image!.data.backendAssetId, "target-1");
-  assert.equal(image!.data.copiedSourceId, undefined);
-  assert.equal(video!.data.src, "blob:target/2");
-  assert.equal(video!.data.backendAssetId, "target-2");
-  assert.deepEqual(
-    [person!.data.subject!.main!.src, person!.data.subject!.main!.assetId],
-    ["blob:target/3", "target-3"],
-  );
-  // The clipboard itself stays untouched for later pastes.
-  assert.equal(generated.data.backendAssetId, "source-image");
-  assert.equal(subject.data.subject!.main!.assetId, "source-portrait");
-  assert.equal(clip.data.src, urls[1]);
-});
-
-test("restoring previews in a second tab of the same project keeps generation intent and references", async () => {
-  const { fragment, generated } = fixture();
-  const media = captureClipboardMedia("project-a", fragment);
-  const restored = await transferClipboardMedia(fragment, media, "project-a", registrar().register);
-  assert.equal(restored.nodes[0]?.data.src, "blob:target/1");
-  assert.equal(restored.nodes[0]?.data.mediaRole, "generation");
-  assert.equal(restored.nodes[0]?.data.prompt, generated.data.prompt);
-  assert.deepEqual(restored.edges, fragment.edges);
-});
-
-test("a generated image pastes into another project as material without its task", async () => {
-  const { fragment } = fixture();
-  const media = captureClipboardMedia("project-a", fragment);
-  const pasted = await transferClipboardMedia(
-    fragment,
-    media,
-    "project-b",
-    registrar().register,
-  );
-  const [image, video] = pasted.nodes;
-  assert.equal(image!.data.mediaRole, "asset");
-  assert.equal(image!.data.prompt, "");
-  assert.equal(image!.data.settings, undefined);
-  // Generated videos may keep their configuration over imported media.
-  assert.equal(video!.data.mediaRole, "generation");
-  assert.equal(video!.data.prompt, "推镜");
-  // A material image cannot receive references; its outgoing reference stays.
-  assert.deepEqual(
-    pasted.edges.map((edge) => edge.id),
-    ["into-video"],
-  );
-});
-
-test("repeated pastes reuse registrations and a failed one can be retried", async () => {
-  const { fragment } = fixture();
-  const media = captureClipboardMedia("project-a", fragment);
-  let fail = true;
-  const { calls, register } = registrar();
-  const flaky = (blob: Blob, title: string, kind: string) => {
-    if (kind === "video" && fail) return Promise.reject(new Error("上传失败"));
-    return register(blob, title, kind);
-  };
-  await assert.rejects(
-    transferClipboardMedia(fragment, media, "project-b", flaky),
-    /上传失败/,
-  );
-  assert.equal(calls.length, 2);
-  fail = false;
-  const pasted = await transferClipboardMedia(
-    fragment,
-    media,
-    "project-b",
-    flaky,
-  );
-  assert.deepEqual(
-    calls.map((call) => call.kind),
-    ["image", "image", "video"],
-  );
-  assert.equal(pasted.nodes[1]!.data.backendAssetId, "target-3");
-  await transferClipboardMedia(fragment, media, "project-b", flaky);
-  assert.equal(calls.length, 3);
-  await transferClipboardMedia(fragment, media, "project-c", flaky);
-  assert.equal(calls.length, 6);
-});
-
-test("an unreadable copy fails the paste instead of inserting broken nodes", async () => {
-  const { fragment } = fixture();
-  const media = captureClipboardMedia("project-a", fragment, {
-    read: async (src) => {
-      if (src === fragment.nodes[1]!.data.src)
-        throw new Error("素材读取失败。");
-      return new Blob(["x"], { type: "image/png" });
-    },
-  });
-  await assert.rejects(
-    transferClipboardMedia(fragment, media, "project-b", registrar().register),
-    /素材读取失败/,
-  );
-});
-
-test("saved source assets are offered for a server-side copy", async () => {
-  const { fragment, clip } = fixture();
-  // A just-imported node shows its upload before it records the asset.
-  delete clip.data.backendAssetId;
-  const byId = new Map([["source-image", "sha256:image"]]);
-  const bySource = new Map([[clip.data.src!, "source-video"]]);
-  const resolved: [string, string | undefined][] = [];
-  const media = captureClipboardMedia("project-a", fragment, {
-    resolve: (src, assetId) => {
-      resolved.push([src, assetId]);
-      const id = assetId ?? bySource.get(src);
-      if (id === "source-image")
-        return { assetId: id, fingerprint: byId.get(id)! };
-      if (id === "source-video")
-        return { assetId: id, fingerprint: "sha256:video" };
-      // The portrait is unknown to the project, so it can only be uploaded.
-      return undefined;
-    },
-  });
-  assert.deepEqual(
-    resolved.map(([, assetId]) => assetId),
-    ["source-image", undefined, "source-portrait"],
-  );
-  const sources: (MediaSource | undefined)[] = [];
-  const pasted = await transferClipboardMedia(
-    fragment,
-    media,
-    "project-b",
-    async (_blob, title, _kind, source) => {
-      sources.push(source);
-      return { assetId: `copy-of-${title}`, src: `blob:target/${title}` };
-    },
-  );
-  assert.deepEqual(sources, [
-    {
-      projectId: "project-a",
-      assetId: "source-image",
-      fingerprint: "sha256:image",
-    },
-    {
-      projectId: "project-a",
-      assetId: "source-video",
-      fingerprint: "sha256:video",
-    },
-    undefined,
-  ]);
-  assert.equal(pasted.nodes[1]!.data.backendAssetId, "copy-of-镜头");
-  assert.equal(pasted.nodes[2]!.data.subject!.main!.assetId, "copy-of-正脸");
-});
-
-test("saved media can paste without copying bytes through the browser", async () => {
-  const video = createNode("video", undefined, {
-    src: "opendirector-asset://source/video",
-    backendAssetId: "video",
-  });
-  const image = createNode("image", undefined, {
-    src: "opendirector-asset://source/image",
-    backendAssetId: "image",
-  });
-  const fragment = { nodes: [video, image], edges: [] };
-  const reads: string[] = [];
-  const media = captureClipboardMedia("source", fragment, {
-    read: async (src) => {
-      reads.push(src);
-      throw Error("Browser could not read the fallback bytes");
-    },
-    resolve: (_src, assetId) => assetId
-      ? { assetId, fingerprint: `sha256:${assetId}`, cacheBytes: assetId === "image" }
-      : undefined,
-  });
-  const copies: string[] = [];
-  const registerSaved = async ({ assetId }: MediaSource) => {
-    copies.push(assetId);
-    return { assetId: `copy-of-${assetId}`, src: `opendirector-asset://target/copy-of-${assetId}` };
-  };
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const pasted = await transferClipboardMedia(fragment, media, "target", async () => {
-      assert.fail("Server-side copy needs the saved handle only");
-    }, registerSaved);
-    assert.deepEqual(pasted.nodes.map(({ data }) => data.backendAssetId), ["copy-of-video", "copy-of-image"]);
+test("Clipboard Media — fixture / captureClipboardMedia", async () => {
+  // copied media survives the source project revoking its object URLs
+  {
+    const { fragment, urls, generated, clip, subject } = fixture();
+    const media = captureClipboardMedia("project-a", fragment);
+    // Switching canvases closes the source client, which revokes every preview URL.
+    for (const url of urls) URL.revokeObjectURL(url);
+    const { calls, register } = registrar();
+    const pasted = await transferClipboardMedia(
+      fragment,
+      media,
+      "project-b",
+      register,
+    );
+    assert.deepEqual(calls, [
+      { title: "生成图片", kind: "image", type: "image/png" },
+      { title: "镜头", kind: "video", type: "video/mp4" },
+      { title: "正脸", kind: "image", type: "image/jpeg" },
+    ]);
+    const [image, video, person] = pasted.nodes;
+    assert.equal(image!.data.src, "blob:target/1");
+    assert.equal(image!.data.backendAssetId, "target-1");
+    assert.equal(image!.data.copiedSourceId, undefined);
+    assert.equal(video!.data.src, "blob:target/2");
+    assert.equal(video!.data.backendAssetId, "target-2");
+    assert.deepEqual(
+      [person!.data.subject!.main!.src, person!.data.subject!.main!.assetId],
+      ["blob:target/3", "target-3"],
+    );
+    // The clipboard itself stays untouched for later pastes.
+    assert.equal(generated.data.backendAssetId, "source-image");
+    assert.equal(subject.data.subject!.main!.assetId, "source-portrait");
+    assert.equal(clip.data.src, urls[1]);
   }
-  assert.deepEqual(reads, [image.data.src]);
-  assert.deepEqual(copies.sort(), ["image", "video"]);
+  // restoring previews in a second tab of the same project keeps generation intent and references
+  {
+    const { fragment, generated } = fixture();
+    const media = captureClipboardMedia("project-a", fragment);
+    const restored = await transferClipboardMedia(fragment, media, "project-a", registrar().register);
+    assert.equal(restored.nodes[0]?.data.src, "blob:target/1");
+    assert.equal(restored.nodes[0]?.data.mediaRole, "generation");
+    assert.equal(restored.nodes[0]?.data.prompt, generated.data.prompt);
+    assert.deepEqual(restored.edges, fragment.edges);
+  }
+  // a generated image pastes into another project as material without its task
+  {
+    const { fragment } = fixture();
+    const media = captureClipboardMedia("project-a", fragment);
+    const pasted = await transferClipboardMedia(
+      fragment,
+      media,
+      "project-b",
+      registrar().register,
+    );
+    const [image, video] = pasted.nodes;
+    assert.equal(image!.data.mediaRole, "asset");
+    assert.equal(image!.data.prompt, "");
+    assert.equal(image!.data.settings, undefined);
+    // Generated videos may keep their configuration over imported media.
+    assert.equal(video!.data.mediaRole, "generation");
+    assert.equal(video!.data.prompt, "推镜");
+    // A material image cannot receive references; its outgoing reference stays.
+    assert.deepEqual(
+      pasted.edges.map((edge) => edge.id),
+      ["into-video"],
+    );
+  }
+  // repeated pastes reuse registrations and a failed one can be retried
+  {
+    const { fragment } = fixture();
+    const media = captureClipboardMedia("project-a", fragment);
+    let fail = true;
+    const { calls, register } = registrar();
+    const flaky = (blob: Blob, title: string, kind: string) => {
+      if (kind === "video" && fail) return Promise.reject(new Error("上传失败"));
+      return register(blob, title, kind);
+    };
+    await assert.rejects(
+      transferClipboardMedia(fragment, media, "project-b", flaky),
+      /上传失败/,
+    );
+    assert.equal(calls.length, 2);
+    fail = false;
+    const pasted = await transferClipboardMedia(
+      fragment,
+      media,
+      "project-b",
+      flaky,
+    );
+    assert.deepEqual(
+      calls.map((call) => call.kind),
+      ["image", "image", "video"],
+    );
+    assert.equal(pasted.nodes[1]!.data.backendAssetId, "target-3");
+    await transferClipboardMedia(fragment, media, "project-b", flaky);
+    assert.equal(calls.length, 3);
+    await transferClipboardMedia(fragment, media, "project-c", flaky);
+    assert.equal(calls.length, 6);
+  }
+  // an unreadable copy fails the paste instead of inserting broken nodes
+  {
+    const { fragment } = fixture();
+    const media = captureClipboardMedia("project-a", fragment, {
+      read: async (src) => {
+        if (src === fragment.nodes[1]!.data.src)
+          throw new Error("素材读取失败。");
+        return new Blob(["x"], { type: "image/png" });
+      },
+    });
+    await assert.rejects(
+      transferClipboardMedia(fragment, media, "project-b", registrar().register),
+      /素材读取失败/,
+    );
+  }
+});
+
+test("Clipboard Media — captureClipboardMedia / transferClipboardMedia", async () => {
+  // saved source assets are offered for a server-side copy
+  {
+    const { fragment, clip } = fixture();
+    // A just-imported node shows its upload before it records the asset.
+    delete clip.data.backendAssetId;
+    const byId = new Map([["source-image", "sha256:image"]]);
+    const bySource = new Map([[clip.data.src!, "source-video"]]);
+    const resolved: [string, string | undefined][] = [];
+    const media = captureClipboardMedia("project-a", fragment, {
+      resolve: (src, assetId) => {
+        resolved.push([src, assetId]);
+        const id = assetId ?? bySource.get(src);
+        if (id === "source-image")
+          return { assetId: id, fingerprint: byId.get(id)! };
+        if (id === "source-video")
+          return { assetId: id, fingerprint: "sha256:video" };
+        // The portrait is unknown to the project, so it can only be uploaded.
+        return undefined;
+      },
+    });
+    assert.deepEqual(
+      resolved.map(([, assetId]) => assetId),
+      ["source-image", undefined, "source-portrait"],
+    );
+    const sources: (MediaSource | undefined)[] = [];
+    const pasted = await transferClipboardMedia(
+      fragment,
+      media,
+      "project-b",
+      async (_blob, title, _kind, source) => {
+        sources.push(source);
+        return { assetId: `copy-of-${title}`, src: `blob:target/${title}` };
+      },
+    );
+    assert.deepEqual(sources, [
+      {
+        projectId: "project-a",
+        assetId: "source-image",
+        fingerprint: "sha256:image",
+      },
+      {
+        projectId: "project-a",
+        assetId: "source-video",
+        fingerprint: "sha256:video",
+      },
+      undefined,
+    ]);
+    assert.equal(pasted.nodes[1]!.data.backendAssetId, "copy-of-镜头");
+    assert.equal(pasted.nodes[2]!.data.subject!.main!.assetId, "copy-of-正脸");
+  }
+  // saved media can paste without copying bytes through the browser
+  {
+    const video = createNode("video", undefined, {
+      src: "opendirector-asset://source/video",
+      backendAssetId: "video",
+    });
+    const image = createNode("image", undefined, {
+      src: "opendirector-asset://source/image",
+      backendAssetId: "image",
+    });
+    const fragment = { nodes: [video, image], edges: [] };
+    const reads: string[] = [];
+    const media = captureClipboardMedia("source", fragment, {
+      read: async (src) => {
+        reads.push(src);
+        throw Error("Browser could not read the fallback bytes");
+      },
+      resolve: (_src, assetId) => assetId
+        ? { assetId, fingerprint: `sha256:${assetId}`, cacheBytes: assetId === "image" }
+        : undefined,
+    });
+    const copies: string[] = [];
+    const registerSaved = async ({ assetId }: MediaSource) => {
+      copies.push(assetId);
+      return { assetId: `copy-of-${assetId}`, src: `opendirector-asset://target/copy-of-${assetId}` };
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const pasted = await transferClipboardMedia(fragment, media, "target", async () => {
+        assert.fail("Server-side copy needs the saved handle only");
+      }, registerSaved);
+      assert.deepEqual(pasted.nodes.map(({ data }) => data.backendAssetId), ["copy-of-video", "copy-of-image"]);
+    }
+    assert.deepEqual(reads, [image.data.src]);
+    assert.deepEqual(copies.sort(), ["image", "video"]);
+  }
 });

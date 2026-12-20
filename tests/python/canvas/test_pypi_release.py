@@ -17,8 +17,7 @@ pytestmark = [pytest.mark.cpu, pytest.mark.ready]
 ROOT = Path(__file__).resolve().parents[3]
 
 
-@pytest.fixture
-def wheels(tmp_path):
+def make_wheels_case(tmp_path):
     checksums = {}
     for platform in pypi_release.PLATFORMS:
         filename = f"opendirector-0.1.8-py3-none-{platform}.whl"
@@ -28,6 +27,11 @@ def wheels(tmp_path):
         (tmp_path / f"{filename}.sha256").write_text(f"{digest} *{filename}\n")
         checksums[filename] = digest
     return tmp_path, checksums
+
+
+@pytest.fixture
+def wheels(tmp_path):
+    return make_wheels_case(tmp_path)
 
 
 def serve_index(monkeypatch, published):
@@ -45,11 +49,18 @@ def entry(name, digest, **fields):
     return {"filename": name, "digests": {"sha256": digest}, **fields}
 
 
-@pytest.mark.parametrize("index, endpoint", [
-    ("testpypi", "https://test.pypi.org/legacy/"),
-    ("pypi", "https://upload.pypi.org/legacy/"),
-])
-def test_first_upload_then_skip_identical_retry(wheels, monkeypatch, index, endpoint):
+def test_first_upload_then_skip_identical_retry(tmp_path_factory):
+    for index, endpoint in [
+        ("testpypi", "https://test.pypi.org/legacy/"),
+        ("pypi", "https://upload.pypi.org/legacy/"),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            wheels = make_wheels_case(tmp_path)
+            check_first_upload_then_skip_identical_retry(wheels, monkeypatch, index, endpoint)
+
+
+def check_first_upload_then_skip_identical_retry(wheels, monkeypatch, index, endpoint):
     directory, checksums = wheels
     published = {}
     uploads = []
@@ -83,8 +94,15 @@ def test_partial_upload_only_retries_missing_wheels(wheels, monkeypatch):
     pypi_release.publish("pypi", "0.1.8", directory, verified_hashes=checksums)
 
 
-@pytest.mark.parametrize("problem", ["damaged", "missing", "conflict", "yanked"])
-def test_stop_before_any_upload_on_conflict(wheels, monkeypatch, problem):
+def test_stop_before_any_upload_on_conflict(tmp_path_factory):
+    for problem in ["damaged", "missing", "conflict", "yanked"]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            wheels = make_wheels_case(tmp_path)
+            check_stop_before_any_upload_on_conflict(wheels, monkeypatch, problem)
+
+
+def check_stop_before_any_upload_on_conflict(wheels, monkeypatch, problem):
     directory, checksums = wheels
     filename, digest = next(iter(checksums.items()))
     published = {}
@@ -106,8 +124,15 @@ def test_stop_before_any_upload_on_conflict(wheels, monkeypatch, problem):
         pypi_release.publish("pypi", "0.1.8", directory, verified_hashes=checksums)
 
 
-@pytest.mark.parametrize("missing_wheel", [False, True])
-def test_staged_wheel_verification_never_uploads(wheels, monkeypatch, tmp_path, missing_wheel):
+def test_staged_wheel_verification_never_uploads(tmp_path_factory):
+    for missing_wheel in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            wheels = make_wheels_case(tmp_path)
+            check_staged_wheel_verification_never_uploads(wheels, monkeypatch, tmp_path, missing_wheel)
+
+
+def check_staged_wheel_verification_never_uploads(wheels, monkeypatch, tmp_path, missing_wheel):
     directory, checksums = wheels
     published = {name: entry(name, digest) for name, digest in checksums.items()}
     if missing_wheel:
@@ -132,7 +157,18 @@ def test_staged_wheel_verification_never_uploads(wheels, monkeypatch, tmp_path, 
         assert json.loads(manifest) == checksums
 
 
-def test_production_rejects_replaced_wheel_and_its_new_local_checksum(wheels, monkeypatch):
+def test_production_rejects_replaced_wheel_and_its_new_local_checksum(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        wheels = make_wheels_case(tmp_path)
+        check_production_rejects_replaced_wheel_and_its_new_local_checksum(wheels, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        wheels = make_wheels_case(tmp_path)
+        check_production_requires_verified_hashes(wheels, monkeypatch)
+
+
+def check_production_rejects_replaced_wheel_and_its_new_local_checksum(wheels, monkeypatch):
     directory, verified_hashes = wheels
     filename = next(iter(verified_hashes))
     replacement = b"replacement with a valid local checksum"
@@ -145,7 +181,7 @@ def test_production_rejects_replaced_wheel_and_its_new_local_checksum(wheels, mo
         pypi_release.publish("pypi", "0.1.8", directory, verified_hashes=verified_hashes)
 
 
-def test_production_requires_verified_hashes(wheels, monkeypatch):
+def check_production_requires_verified_hashes(wheels, monkeypatch):
     directory, _ = wheels
     monkeypatch.setattr(
         pypi_release, "missing_wheels", lambda *args: pytest.fail("publication checked the index before the manifest"),
@@ -154,21 +190,23 @@ def test_production_requires_verified_hashes(wheels, monkeypatch):
         pypi_release.publish("pypi", "0.1.8", directory)
 
 
-@pytest.mark.parametrize("change", [None, "missing", "extra", "replaced"])
-def test_attachment_requires_the_exact_verified_wheel_set(wheels, change):
-    directory, verified_hashes = wheels
-    filename = next(iter(verified_hashes))
-    if change == "missing":
-        (directory / filename).unlink()
-    elif change == "extra":
-        (directory / "extra.whl").write_bytes(b"extra")
-    elif change == "replaced":
-        (directory / filename).write_bytes(b"replaced")
-    if change:
-        with pytest.raises(ValueError, match="verified TestPyPI hashes"):
+def test_attachment_requires_the_exact_verified_wheel_set(tmp_path_factory):
+    for change in [None, "missing", "extra", "replaced"]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        wheels = make_wheels_case(tmp_path)
+        directory, verified_hashes = wheels
+        filename = next(iter(verified_hashes))
+        if change == "missing":
+            (directory / filename).unlink()
+        elif change == "extra":
+            (directory / "extra.whl").write_bytes(b"extra")
+        elif change == "replaced":
+            (directory / filename).write_bytes(b"replaced")
+        if change:
+            with pytest.raises(ValueError, match="verified TestPyPI hashes"):
+                release_wheel_hashes.verify_wheels(directory, verified_hashes)
+        else:
             release_wheel_hashes.verify_wheels(directory, verified_hashes)
-    else:
-        release_wheel_hashes.verify_wheels(directory, verified_hashes)
 
 
 def test_install_smoke_accepts_one_verified_wheel(wheels):
@@ -185,8 +223,7 @@ def test_install_smoke_accepts_one_verified_wheel(wheels):
         release_wheel_hashes.verify_wheels(directory, verified_hashes, single=True)
 
 
-@pytest.fixture
-def source_run(monkeypatch):
+def make_source_run_case(monkeypatch):
     run = {
         "path": ".github/workflows/desktop-release.yml",
         "event": "push",
@@ -211,30 +248,39 @@ def source_run(monkeypatch):
     return run, jobs
 
 
+@pytest.fixture
+def source_run(monkeypatch):
+    return make_source_run_case(monkeypatch)
+
+
 def test_recovery_accepts_the_original_staged_tag_run(source_run):
     release_ref.verify_source_run("42", "v0.1.8", "1" * 40)
 
 
-@pytest.mark.parametrize(("field", "value"), [
-    ("path", ".github/workflows/ci.yml"),
-    ("event", "workflow_dispatch"),
-    ("status", "in_progress"),
-    ("head_branch", "v0.1.9"),
-    ("head_sha", "2" * 40),
-])
-def test_recovery_rejects_a_different_source_run(source_run, field, value):
-    run, _ = source_run
-    run[field] = value
-    with pytest.raises(ValueError, match="exact tag and commit"):
-        release_ref.verify_source_run("42", "v0.1.8", "1" * 40)
+def test_recovery_rejects_a_different_source_run():
+    for field, value in [
+        ("path", ".github/workflows/ci.yml"),
+        ("event", "workflow_dispatch"),
+        ("status", "in_progress"),
+        ("head_branch", "v0.1.9"),
+        ("head_sha", "2" * 40),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            source_run = make_source_run_case(monkeypatch)
+            run, _ = source_run
+            run[field] = value
+            with pytest.raises(ValueError, match="exact tag and commit"):
+                release_ref.verify_source_run("42", "v0.1.8", "1" * 40)
 
 
-@pytest.mark.parametrize("job_index", range(4))
-def test_recovery_requires_successful_staging_and_installers(source_run, job_index):
-    _, jobs = source_run
-    jobs[job_index]["conclusion"] = "failure"
-    with pytest.raises(ValueError, match="missing successful jobs"):
-        release_ref.verify_source_run("42", "v0.1.8", "1" * 40)
+def test_recovery_requires_successful_staging_and_installers():
+    for job_index in range(4):
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            source_run = make_source_run_case(monkeypatch)
+            _, jobs = source_run
+            jobs[job_index]["conclusion"] = "failure"
+            with pytest.raises(ValueError, match="missing successful jobs"):
+                release_ref.verify_source_run("42", "v0.1.8", "1" * 40)
 
 
 def test_release_recovery_requires_official_main():
@@ -247,19 +293,19 @@ def test_release_recovery_requires_official_main():
         release_ref.release_version("v0.1.8", "42", env)
 
 
-@pytest.mark.parametrize(("runner_os", "runner_temp", "expected"), [
-    ("Windows", r"D:\a\runner temp", "D:/a/runner temp/wheel-venv"),
-    ("Linux", "/tmp/runner temp", "/tmp/runner temp/wheel-venv"),
-])
-def test_release_smoke_creates_venv_in_runner_temp(runner_os, runner_temp, expected):
-    workflow = yaml.safe_load((ROOT / ".github/workflows/pypi-wheels.yml").read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["verify"]["steps"]
-    step = next(step for step in steps if step.get("name") ==
-                "Install the verified TestPyPI wheel and run the isolated smoke test")
-    capture = "python() { printf '%s\\n' \"$@\"; exit; }\n"
-    result = subprocess.run(
-        ["bash", "-e", "-c", capture + step["run"]],
-        env={"RUNNER_OS": runner_os, "RUNNER_TEMP": runner_temp},
-        check=True, capture_output=True, text=True,
-    )
-    assert result.stdout.splitlines() == ["-m", "venv", expected]
+def test_release_smoke_creates_venv_in_runner_temp():
+    for runner_os, runner_temp, expected in [
+        ("Windows", r"D:\a\runner temp", "D:/a/runner temp/wheel-venv"),
+        ("Linux", "/tmp/runner temp", "/tmp/runner temp/wheel-venv"),
+    ]:
+        workflow = yaml.safe_load((ROOT / ".github/workflows/pypi-wheels.yml").read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["verify"]["steps"]
+        step = next(step for step in steps if step.get("name") ==
+                    "Install the verified TestPyPI wheel and run the isolated smoke test")
+        capture = "python() { printf '%s\\n' \"$@\"; exit; }\n"
+        result = subprocess.run(
+            ["bash", "-e", "-c", capture + step["run"]],
+            env={"RUNNER_OS": runner_os, "RUNNER_TEMP": runner_temp},
+            check=True, capture_output=True, text=True,
+        )
+        assert result.stdout.splitlines() == ["-m", "venv", expected]

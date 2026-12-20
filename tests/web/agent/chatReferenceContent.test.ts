@@ -63,134 +63,137 @@ const rules = {
   imageBytes: 32 * 1024 * 1024,
 };
 
-test("references are atomic editing units interleaved with text, independent of labels", () => {
-  const initial: ReferenceContent = [{ type: "text", text: "before after" }];
-  const inserted = referenceInsertion(
-    initial,
-    { start: 7, end: 7 },
-    [a, b],
-    [],
-    rules,
-  );
-  assert.equal(editingText(inserted.content), "before \ufffc\ufffcafter");
-  assert.deepEqual(referenceIds(inserted.content), ["a", "b"]);
-  assert.equal(
-    contentText(inserted.content),
-    "before ［参考1：Same.png］［参考2：Same.png］after",
-  );
-  assert.deepEqual(inserted.caret, { start: 9, end: 9 });
-  const removed = editContent(inserted.content, { start: 8, end: 9 }, []);
-  assert.deepEqual(referenceIds(removed), ["a"]);
-  assert.equal(editingText(removed), "before \ufffcafter");
-  assert.equal(editingText(initial), "before after");
-});
-
-test("unique assets retain first-mention order, repeated mentions remain individually positioned", () => {
-  const positioned = referenceInsertion(
-    [{ type: "text", text: "@" }],
-    { start: 0, end: 1 },
-    [b, a, b],
-    [],
-    rules,
-  ).content;
-  assert.deepEqual(referenceIds(positioned), ["b", "a"]);
-  assert.equal(
-    contentText(positioned),
-    "［参考1：Same.png］［参考2：Same.png］［参考1：Same.png］",
-  );
-  assert.deepEqual(
-    referenceContent("ignored", ["b", "a"], [a, b], positioned),
-    positioned,
-  );
-  assert.deepEqual(
-    referenceInsertion(
-      positioned,
-      { start: 3, end: 3 },
-      [a],
+test("Chat Reference Content — references are atomic editing units interleaved with text, independent of labels", () => {
+  // references are atomic editing units interleaved with text, independent of labels
+  {
+    const initial: ReferenceContent = [{ type: "text", text: "before after" }];
+    const inserted = referenceInsertion(
+      initial,
+      { start: 7, end: 7 },
       [a, b],
+      [],
       rules,
-      true,
-    ).content,
-    positioned,
-  );
-});
-
-test("legacy attachment-only drafts migrate inside the body without losing text or assets", () => {
-  const body = referenceContent("story", ["b", "a", "b"], [a, b]);
-  assert.equal(editingText(body), "\ufffc \ufffc\nstory");
-  assert.deepEqual(referenceIds(body), ["b", "a"]);
-  assert.deepEqual(
-    referenceContent(contentText(body), ["b", "a"], [a, b], body),
-    body,
-  );
-});
-
-test("over-limit and mismatched-version insertions reject the entire batch", () => {
-  const body = referenceInsertion(
-    [],
-    { start: 0, end: 0 },
-    [a],
-    [],
-    rules,
-  ).content;
-  assert.throws(
-    () =>
+    );
+    assert.equal(editingText(inserted.content), "before \ufffc\ufffcafter");
+    assert.deepEqual(referenceIds(inserted.content), ["a", "b"]);
+    assert.equal(
+      contentText(inserted.content),
+      "before ［参考1：Same.png］［参考2：Same.png］after",
+    );
+    assert.deepEqual(inserted.caret, { start: 9, end: 9 });
+    const removed = editContent(inserted.content, { start: 8, end: 9 }, []);
+    assert.deepEqual(referenceIds(removed), ["a"]);
+    assert.equal(editingText(removed), "before \ufffcafter");
+    assert.equal(editingText(initial), "before after");
+  }
+  // unique assets retain first-mention order, repeated mentions remain individually positioned
+  {
+    const positioned = referenceInsertion(
+      [{ type: "text", text: "@" }],
+      { start: 0, end: 1 },
+      [b, a, b],
+      [],
+      rules,
+    ).content;
+    assert.deepEqual(referenceIds(positioned), ["b", "a"]);
+    assert.equal(
+      contentText(positioned),
+      "［参考1：Same.png］［参考2：Same.png］［参考1：Same.png］",
+    );
+    assert.deepEqual(
+      referenceContent("ignored", ["b", "a"], [a, b], positioned),
+      positioned,
+    );
+    assert.deepEqual(
       referenceInsertion(
-        body,
-        { start: 1, end: 1 },
-        [{ ...a, fingerprint: "changed" }],
+        positioned,
+        { start: 3, end: 3 },
         [a],
+        [a, b],
         rules,
-      ),
-    /版本不同/,
-  );
-  assert.throws(
-    () =>
-      referenceInsertion(
-        body,
-        { start: 1, end: 1 },
-        Array.from({ length: 64 }, (_, i) => ({ ...b, id: `asset-${i}` })),
-        [a],
-        rules,
-      ),
-    /整批未插入/,
-  );
-  assert.throws(
-    () =>
-      referenceInsertion(
-        [{ type: "text", text: "x".repeat(19990) }],
-        { start: 0, end: 0 },
-        [a],
-        [],
-        rules,
-      ),
-    /整批未插入/,
-  );
-  assert.deepEqual(referenceIds(body), ["a"]);
-});
-
-test("draft references resolve to their canvas source through the catalog", () => {
-  const canvasPart: ReferenceContent = [
-    { type: "reference", assetId: "c", nodeId: "node-canvas", name: "C.png" },
-    { type: "reference", assetId: "d", binding: "asset", name: "D.png" },
-    { type: "reference", assetId: "missing", name: "Gone.png" },
-    { type: "text", text: "caption" },
-  ];
-  const assets: ReferenceAsset[] = [
-    { ...a, id: "c", nodeId: "node-canvas", logicalNodeId: "node-catalog" },
-    {
-      ...a,
-      id: "d",
-      nodeId: "node-pinned-current",
-      logicalNodeId: "node-pinned-logical",
-    },
-  ];
-  assert.deepEqual(
-    [...referencedCanvasNodeIds(canvasPart, assets)].sort(),
-    ["node-canvas", "node-pinned-logical"],
-  );
-  assert.equal(referencedCanvasNodeIds(undefined, assets).size, 0);
-  assert.equal(referencedCanvasNodeIds([], assets).size, 0);
+        true,
+      ).content,
+      positioned,
+    );
+  }
+  // legacy attachment-only drafts migrate inside the body without losing text or assets
+  {
+    const body = referenceContent("story", ["b", "a", "b"], [a, b]);
+    assert.equal(editingText(body), "\ufffc \ufffc\nstory");
+    assert.deepEqual(referenceIds(body), ["b", "a"]);
+    assert.deepEqual(
+      referenceContent(contentText(body), ["b", "a"], [a, b], body),
+      body,
+    );
+  }
+  // over-limit and mismatched-version insertions reject the entire batch
+  {
+    const body = referenceInsertion(
+      [],
+      { start: 0, end: 0 },
+      [a],
+      [],
+      rules,
+    ).content;
+    assert.throws(
+      () =>
+        referenceInsertion(
+          body,
+          { start: 1, end: 1 },
+          [{ ...a, fingerprint: "changed" }],
+          [a],
+          rules,
+        ),
+      /版本不同/,
+    );
+    assert.throws(
+      () =>
+        referenceInsertion(
+          body,
+          { start: 1, end: 1 },
+          Array.from({ length: 64 }, (_, i) => ({ ...b, id: `asset-${i}` })),
+          [a],
+          rules,
+        ),
+      /整批未插入/,
+    );
+    assert.throws(
+      () =>
+        referenceInsertion(
+          [{ type: "text", text: "x".repeat(19990) }],
+          { start: 0, end: 0 },
+          [a],
+          [],
+          rules,
+        ),
+      /整批未插入/,
+    );
+    assert.deepEqual(referenceIds(body), ["a"]);
+  }
+  // draft references resolve to their canvas source through the catalog
+  {
+    const canvasPart: ReferenceContent = [
+      { type: "reference", assetId: "c", nodeId: "node-canvas", name: "C.png" },
+      { type: "reference", assetId: "d", binding: "asset", name: "D.png" },
+      { type: "reference", assetId: "missing", name: "Gone.png" },
+      { type: "text", text: "caption" },
+    ];
+    const assets: ReferenceAsset[] = [
+      { ...a, id: "c", nodeId: "node-canvas", logicalNodeId: "node-catalog" },
+      {
+        ...a,
+        id: "d",
+        nodeId: "node-pinned-current",
+        logicalNodeId: "node-pinned-logical",
+      },
+    ];
+    assert.deepEqual(
+      [...referencedCanvasNodeIds(canvasPart, assets)].sort(),
+      ["node-canvas", "node-pinned-logical"],
+    );
+    assert.equal(referencedCanvasNodeIds(undefined, assets).size, 0);
+    assert.equal(referencedCanvasNodeIds([], assets).size, 0);
+  }
 });
 
 test("line breaks and spaces left by deletion keep the editor empty", () => {
@@ -208,112 +211,113 @@ test("line breaks and spaces left by deletion keep the editor empty", () => {
 });
 
 // Chat Reference DOM
-test("a browser's lone empty line is empty content, while real line breaks remain", () => {
-  const previousElement = globalThis.HTMLElement;
-  const previousNode = globalThis.Node;
-  class Element {
-    dataset = {};
-    nodeType = 1;
-    nodeName: string;
-    childNodes: object[];
-    constructor(nodeName: string, childNodes: object[] = []) {
-      this.nodeName = nodeName;
-      this.childNodes = childNodes;
+test("Chat Reference DOM — a browser's lone empty line is empty content, while real line breaks remain", async () => {
+  // a browser's lone empty line is empty content, while real line breaks remain
+  {
+    const previousElement = globalThis.HTMLElement;
+    const previousNode = globalThis.Node;
+    class Element {
+      dataset = {};
+      nodeType = 1;
+      nodeName: string;
+      childNodes: object[];
+      constructor(nodeName: string, childNodes: object[] = []) {
+        this.nodeName = nodeName;
+        this.childNodes = childNodes;
+      }
+      get firstChild() {
+        return this.childNodes[0];
+      }
     }
-    get firstChild() {
-      return this.childNodes[0];
-    }
-  }
-  globalThis.HTMLElement = Element as unknown as typeof HTMLElement;
-  globalThis.Node = { TEXT_NODE: 3 } as typeof Node;
-  const br = new Element("BR");
-  const text = (textContent: string) => ({ nodeType: 3, nodeName: "#text", textContent });
-  try {
-    assert.deepEqual(readDOM(new Element("DIV", [br]) as unknown as HTMLElement), []);
-    assert.deepEqual(
-      readDOM(new Element("DIV", [text("first"), br, text("second")]) as unknown as HTMLElement),
-      [{ type: "text", text: "first\nsecond" }],
-    );
-  } finally {
-    globalThis.HTMLElement = previousElement;
-    globalThis.Node = previousNode;
-  }
-});
-
-
-test("consuming a skill command preserves references and surrounding text", () => {
-  const reference = {type: "reference" as const, assetId: "asset", name: "source.mp4", fingerprint: "source"};
-  const content = [reference, {type: "text" as const, text: " /skill 保留正文"}];
-  assert.deepEqual(editContent(content, {start: 2, end: 8}, []), [reference, {type: "text", text: "  保留正文"}]);
-});
-
-
-test("skill tokens retain their document position and occupy one editing unit", async () => {
-  const { editingText } = await import("../../../apps/web/src/features/assistant/chatReferenceDOM.ts");
-  const { contentText, referenceIds, validContent } = await import("../../../apps/web/src/features/assistant/chatReferenceContent.ts");
-  const reference = {type: "reference" as const, assetId: "image", name: "source.png", fingerprint: null};
-  const content = [reference, {type: "text" as const, text: " /skill trailing"}];
-  const inserted = editContent(content, {start: 2, end: 8}, [{type: "skill", name: "character-replacement"}]);
-  assert.deepEqual(inserted, [reference, {type: "text", text: " "}, {type: "skill", name: "character-replacement"}, {type: "text", text: " trailing"}]);
-  assert.equal(editingText(inserted), "\ufffc \ufffc trailing");
-  assert.deepEqual(referenceIds(inserted), ["image"]);
-  assert.match(contentText(inserted), /\/character-replacement trailing$/);
-  assert.deepEqual(editContent(inserted, {start: 2, end: 3}, []), [reference, {type: "text", text: "  trailing"}]);
-  assert.equal(validContent([{type: "skill", name: "first"}, {type: "skill", name: "second"}]), false);
-});
-
-test("the caret after a preset chip lands before the summary note", async () => {
-  const { select } = await import("../../../apps/web/src/features/assistant/chatReferenceDOM.ts");
-  class Element {
-    dataset: Record<string, string> = {};
-    nodeType = 1;
-    nodeName: string;
-    childNodes: object[];
-    constructor(nodeName: string, childNodes: object[] = []) {
-      this.nodeName = nodeName;
-      this.childNodes = childNodes;
+    globalThis.HTMLElement = Element as unknown as typeof HTMLElement;
+    globalThis.Node = { TEXT_NODE: 3 } as typeof Node;
+    const br = new Element("BR");
+    const text = (textContent: string) => ({ nodeType: 3, nodeName: "#text", textContent });
+    try {
+      assert.deepEqual(readDOM(new Element("DIV", [br]) as unknown as HTMLElement), []);
+      assert.deepEqual(
+        readDOM(new Element("DIV", [text("first"), br, text("second")]) as unknown as HTMLElement),
+        [{ type: "text", text: "first\nsecond" }],
+      );
+    } finally {
+      globalThis.HTMLElement = previousElement;
+      globalThis.Node = previousNode;
     }
   }
-  const text = (textContent: string) => ({ nodeType: 3, nodeName: "#text", textContent });
-  const previous = {
-    HTMLElement: globalThis.HTMLElement,
-    Node: globalThis.Node,
-    document: globalThis.document,
-    window: globalThis.window,
-  };
-  globalThis.HTMLElement = Element as unknown as typeof HTMLElement;
-  globalThis.Node = { TEXT_NODE: 3 } as typeof Node;
-  const chip = new Element("SPAN", [new Element("BUTTON", [text("人物四视图")])]);
-  chip.dataset.preset = "four-view";
-  const anchor = text("\u200b");
-  const note = new Element("SPAN", [anchor]);
-  note.dataset.presetNote = "直接基于当前图像生成";
-  const root = new Element("DIV", [chip, note, text("\u200b")]) as unknown as HTMLElement;
-  const range = {
-    start: null as null | [object, number],
-    setStart(node: object, offset: number) {
-      this.start = [node, offset];
-    },
-    setEnd() {},
-  };
-  globalThis.document = { createRange: () => range } as unknown as Document;
-  globalThis.window = {
-    getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
-  } as unknown as Window & typeof globalThis;
-  try {
-    select(root, { start: 1, end: 1 });
-    assert.equal(range.start?.[0], anchor);
-    assert.equal(range.start?.[1], 1);
-    anchor.textContent += "正文";
-    assert.deepEqual(readDOM(root), [
-      { type: "skill", name: "", preset: "four-view" },
-      { type: "text", text: "正文" },
-    ]);
-  } finally {
-    globalThis.HTMLElement = previous.HTMLElement;
-    globalThis.Node = previous.Node;
-    globalThis.document = previous.document;
-    globalThis.window = previous.window;
+  // consuming a skill command preserves references and surrounding text
+  {
+    const reference = {type: "reference" as const, assetId: "asset", name: "source.mp4", fingerprint: "source"};
+    const content = [reference, {type: "text" as const, text: " /skill 保留正文"}];
+    assert.deepEqual(editContent(content, {start: 2, end: 8}, []), [reference, {type: "text", text: "  保留正文"}]);
+  }
+  // skill tokens retain their document position and occupy one editing unit
+  {
+    const { editingText } = await import("../../../apps/web/src/features/assistant/chatReferenceDOM.ts");
+    const { contentText, referenceIds, validContent } = await import("../../../apps/web/src/features/assistant/chatReferenceContent.ts");
+    const reference = {type: "reference" as const, assetId: "image", name: "source.png", fingerprint: null};
+    const content = [reference, {type: "text" as const, text: " /skill trailing"}];
+    const inserted = editContent(content, {start: 2, end: 8}, [{type: "skill", name: "character-replacement"}]);
+    assert.deepEqual(inserted, [reference, {type: "text", text: " "}, {type: "skill", name: "character-replacement"}, {type: "text", text: " trailing"}]);
+    assert.equal(editingText(inserted), "\ufffc \ufffc trailing");
+    assert.deepEqual(referenceIds(inserted), ["image"]);
+    assert.match(contentText(inserted), /\/character-replacement trailing$/);
+    assert.deepEqual(editContent(inserted, {start: 2, end: 3}, []), [reference, {type: "text", text: "  trailing"}]);
+    assert.equal(validContent([{type: "skill", name: "first"}, {type: "skill", name: "second"}]), false);
+  }
+  // the caret after a preset chip lands before the summary note
+  {
+    const { select } = await import("../../../apps/web/src/features/assistant/chatReferenceDOM.ts");
+    class Element {
+      dataset: Record<string, string> = {};
+      nodeType = 1;
+      nodeName: string;
+      childNodes: object[];
+      constructor(nodeName: string, childNodes: object[] = []) {
+        this.nodeName = nodeName;
+        this.childNodes = childNodes;
+      }
+    }
+    const text = (textContent: string) => ({ nodeType: 3, nodeName: "#text", textContent });
+    const previous = {
+      HTMLElement: globalThis.HTMLElement,
+      Node: globalThis.Node,
+      document: globalThis.document,
+      window: globalThis.window,
+    };
+    globalThis.HTMLElement = Element as unknown as typeof HTMLElement;
+    globalThis.Node = { TEXT_NODE: 3 } as typeof Node;
+    const chip = new Element("SPAN", [new Element("BUTTON", [text("人物四视图")])]);
+    chip.dataset.preset = "four-view";
+    const anchor = text("\u200b");
+    const note = new Element("SPAN", [anchor]);
+    note.dataset.presetNote = "直接基于当前图像生成";
+    const root = new Element("DIV", [chip, note, text("\u200b")]) as unknown as HTMLElement;
+    const range = {
+      start: null as null | [object, number],
+      setStart(node: object, offset: number) {
+        this.start = [node, offset];
+      },
+      setEnd() {},
+    };
+    globalThis.document = { createRange: () => range } as unknown as Document;
+    globalThis.window = {
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+    } as unknown as Window & typeof globalThis;
+    try {
+      select(root, { start: 1, end: 1 });
+      assert.equal(range.start?.[0], anchor);
+      assert.equal(range.start?.[1], 1);
+      anchor.textContent += "正文";
+      assert.deepEqual(readDOM(root), [
+        { type: "skill", name: "", preset: "four-view" },
+        { type: "text", text: "正文" },
+      ]);
+    } finally {
+      globalThis.HTMLElement = previous.HTMLElement;
+      globalThis.Node = previous.Node;
+      globalThis.document = previous.document;
+      globalThis.window = previous.window;
+    }
   }
 });
 
@@ -424,110 +428,116 @@ const atom = (value: string, name = "人物四视图", emphasis = false) =>
     ...(emphasis ? { faceEmphasis: true } : {}),
   });
 
-test("a preset is an atom at the front of the prompt", () => {
-  const content: ReferenceContent = [{ type: "text", text: "一只猫" }];
-  const next = withPresetPart(content, atom("four-view"));
-  assert.deepEqual(next[0], atom("four-view"));
-  assert.equal(presetPart(next)?.preset, "four-view");
-  assert.equal(next.at(-1)?.type, "text");
+test("Prompt Skill — a preset is an atom at the front of the prompt", () => {
+  // a preset is an atom at the front of the prompt
+  {
+    const content: ReferenceContent = [{ type: "text", text: "一只猫" }];
+    const next = withPresetPart(content, atom("four-view"));
+    assert.deepEqual(next[0], atom("four-view"));
+    assert.equal(presetPart(next)?.preset, "four-view");
+    assert.equal(next.at(-1)?.type, "text");
+  }
+  // prompt edits save preset changes with the node and keep the chip out of the stored prompt
+  {
+    const node = createNode("image", undefined, { settings: { ...DEFAULT_SETTINGS } });
+    let doc = createDocument();
+    doc = { ...doc, nodes: [node] };
+    const content = [{ type: "text" as const, text: "Same subject." }];
+    doc = applyCommand(doc, referenceContentCommand(doc, node.id, withPresetPart(content, atom("four-view", undefined, true)), [], true));
+    assert.equal(doc.nodes[0]?.data.settings?.imagePreset, "four-view");
+    assert.equal(doc.nodes[0]?.data.settings?.faceEmphasis, true);
+    assert.deepEqual(doc.nodes[0]?.data.promptContent, content);
+    doc = applyCommand(doc, referenceContentCommand(doc, node.id, [{ type: "text", text: "New subject." }]));
+    assert.equal(doc.nodes[0]?.data.settings?.imagePreset, "four-view");
+    doc = applyCommand(doc, referenceContentCommand(doc, node.id, content, [], true));
+    assert.equal(doc.nodes[0]?.data.settings?.imagePreset, "none");
+    assert.equal(doc.nodes[0]?.data.settings?.faceEmphasis, false);
+  }
+  // selecting another preset replaces the first, never stacking
+  {
+    const once = withPresetPart([], atom("four-view"));
+    const twice = withPresetPart(once, atom("face-three-view", "面部三视图"));
+    assert.equal(twice.filter((part) => part.type === "skill").length, 1);
+    assert.equal(presetPart(twice)?.preset, "face-three-view");
+  }
+  // removing the chip leaves the user's own text
+  {
+    const withUserText = withPresetPart(
+      [{ type: "text", text: "一只猫" }],
+      atom("four-view"),
+    );
+    const cleared = withPresetPart(withUserText, null);
+    assert.equal(presetPart(cleared), undefined);
+    assert.equal(
+      cleared.map((part) => (part.type === "text" ? part.text : "")).join(""),
+      "一只猫",
+    );
+  }
+  // the skill text carries no preset heading
+  {
+    setActiveLocale("zh-CN");
+    const skill = presetSkillText(face, []);
+    assert.doesNotMatch(skill, /预设[:：]/);
+    assert.match(skill, /以参考图人物的面部/);
+    assert.equal(promptWithPreset("一只猫", skill), `${skill}\n\n一只猫`);
+    assert.equal(promptWithPreset("一只猫", undefined), "一只猫");
+  }
 });
 
-test("prompt edits save preset changes with the node and keep the chip out of the stored prompt", () => {
-  const node = createNode("image", undefined, { settings: { ...DEFAULT_SETTINGS } });
-  let doc = createDocument();
-  doc = { ...doc, nodes: [node] };
-  const content = [{ type: "text" as const, text: "Same subject." }];
-  doc = applyCommand(doc, referenceContentCommand(doc, node.id, withPresetPart(content, atom("four-view", undefined, true)), [], true));
-  assert.equal(doc.nodes[0]?.data.settings?.imagePreset, "four-view");
-  assert.equal(doc.nodes[0]?.data.settings?.faceEmphasis, true);
-  assert.deepEqual(doc.nodes[0]?.data.promptContent, content);
-  doc = applyCommand(doc, referenceContentCommand(doc, node.id, [{ type: "text", text: "New subject." }]));
-  assert.equal(doc.nodes[0]?.data.settings?.imagePreset, "four-view");
-  doc = applyCommand(doc, referenceContentCommand(doc, node.id, content, [], true));
-  assert.equal(doc.nodes[0]?.data.settings?.imagePreset, "none");
-  assert.equal(doc.nodes[0]?.data.settings?.faceEmphasis, false);
-});
-
-test("selecting another preset replaces the first, never stacking", () => {
-  const once = withPresetPart([], atom("four-view"));
-  const twice = withPresetPart(once, atom("face-three-view", "面部三视图"));
-  assert.equal(twice.filter((part) => part.type === "skill").length, 1);
-  assert.equal(presetPart(twice)?.preset, "face-three-view");
-});
-
-test("removing the chip leaves the user's own text", () => {
-  const withUserText = withPresetPart(
-    [{ type: "text", text: "一只猫" }],
-    atom("four-view"),
-  );
-  const cleared = withPresetPart(withUserText, null);
-  assert.equal(presetPart(cleared), undefined);
-  assert.equal(
-    cleared.map((part) => (part.type === "text" ? part.text : "")).join(""),
-    "一只猫",
-  );
-});
-
-test("the skill text carries no preset heading", () => {
-  setActiveLocale("zh-CN");
-  const skill = presetSkillText(face, []);
-  assert.doesNotMatch(skill, /预设[:：]/);
-  assert.match(skill, /以参考图人物的面部/);
-  assert.equal(promptWithPreset("一只猫", skill), `${skill}\n\n一只猫`);
-  assert.equal(promptWithPreset("一只猫", undefined), "一只猫");
-});
-
-test("multiple reference images are numbered in the skill", () => {
-  setActiveLocale("zh-CN");
-  const text = presetSkillText(face, ["徐骁", "王府门口"]);
-  assert.match(text, /参考1（徐骁）/);
-  assert.match(text, /参考2（王府门口）/);
-  assert.match(text, /2 张参考图/);
-  assert.doesNotMatch(presetSkillText(face, ["徐骁"]), /张参考图/);
-});
-
-test("multi-step instructions keep the provider's wording and order in English UI", () => {
-  setActiveLocale("en-US");
-  const text = presetSkillText(board, []);
-  assert.match(text, /按以下顺序逐张生成/);
-  assert.match(text, /1\. 按文字设计远景[\s\S]*2\. 同一场景中景[\s\S]*4\. 同一场景特写/);
-  const withImage = presetSkillText(board, ["场景图.png"]);
-  assert.match(withImage, /1\. 远景建立镜头[\s\S]*2\. 中景镜头[\s\S]*4\. 特写镜头/);
-});
-
-test("face emphasis swaps in the alternate framing", () => {
-  setActiveLocale("zh-CN");
-  assert.equal(supportsFaceEmphasis(four), true);
-  assert.equal(supportsFaceEmphasis(face), false);
-  assert.equal(presetSkillText(four, ["人物.png"], true), four.faceEmphasisPrompt);
-  assert.equal(presetSkillText(four, [], true), four.faceEmphasisTextPrompt);
-  assert.equal(presetSkillText(four, ["人物.png"]), four.prompts[0]);
-  assert.equal(presetSkillText(four, []), four.textPrompts?.[0]);
-});
-
-test("the preset preview counts each image asset once and keeps its first title", () => {
-  const images = [
-    createNode("image", undefined, { title: "First", backendAssetId: "shared", src: "first.png" }),
-    createNode("image", undefined, { title: "Second", backendAssetId: "other", src: "second.png" }),
-    createNode("image", undefined, { title: "Duplicate", backendAssetId: "shared", src: "copy.png" }),
-  ];
-  assert.deepEqual(presetImageTitles(DEFAULT_SETTINGS, images), ["First", "Second"]);
-});
-
-test("the preset preview numbers pinned and followed images in prompt order", () => {
-  const followed = createNode("image", undefined, {
-    title: "Canvas title", backendAssetId: "followed", src: "followed.png",
-  });
-  const node = createNode("image", undefined, { promptContent: [
-    { type: "reference", binding: "asset", assetId: "fixed", name: "Chip label" },
-    { type: "reference", assetId: "followed", name: "Canvas title", nodeId: followed.id },
-  ] });
-  const sources = presetReferenceSources({
-    node,
-    incoming: [followed],
-    assets: [{ id: "fixed", kind: "image", name: "Original filename.png" }],
-  });
-  assert.deepEqual(presetImageTitles(DEFAULT_SETTINGS, sources), ["Original filename.png", "Canvas title"]);
+test("Prompt Skill — multiple reference images are numbered in the skill", () => {
+  // multiple reference images are numbered in the skill
+  {
+    setActiveLocale("zh-CN");
+    const text = presetSkillText(face, ["徐骁", "王府门口"]);
+    assert.match(text, /参考1（徐骁）/);
+    assert.match(text, /参考2（王府门口）/);
+    assert.match(text, /2 张参考图/);
+    assert.doesNotMatch(presetSkillText(face, ["徐骁"]), /张参考图/);
+  }
+  // multi-step instructions keep the provider's wording and order in English UI
+  {
+    setActiveLocale("en-US");
+    const text = presetSkillText(board, []);
+    assert.match(text, /按以下顺序逐张生成/);
+    assert.match(text, /1\. 按文字设计远景[\s\S]*2\. 同一场景中景[\s\S]*4\. 同一场景特写/);
+    const withImage = presetSkillText(board, ["场景图.png"]);
+    assert.match(withImage, /1\. 远景建立镜头[\s\S]*2\. 中景镜头[\s\S]*4\. 特写镜头/);
+  }
+  // face emphasis swaps in the alternate framing
+  {
+    setActiveLocale("zh-CN");
+    assert.equal(supportsFaceEmphasis(four), true);
+    assert.equal(supportsFaceEmphasis(face), false);
+    assert.equal(presetSkillText(four, ["人物.png"], true), four.faceEmphasisPrompt);
+    assert.equal(presetSkillText(four, [], true), four.faceEmphasisTextPrompt);
+    assert.equal(presetSkillText(four, ["人物.png"]), four.prompts[0]);
+    assert.equal(presetSkillText(four, []), four.textPrompts?.[0]);
+  }
+  // the preset preview counts each image asset once and keeps its first title
+  {
+    const images = [
+      createNode("image", undefined, { title: "First", backendAssetId: "shared", src: "first.png" }),
+      createNode("image", undefined, { title: "Second", backendAssetId: "other", src: "second.png" }),
+      createNode("image", undefined, { title: "Duplicate", backendAssetId: "shared", src: "copy.png" }),
+    ];
+    assert.deepEqual(presetImageTitles(DEFAULT_SETTINGS, images), ["First", "Second"]);
+  }
+  // the preset preview numbers pinned and followed images in prompt order
+  {
+    const followed = createNode("image", undefined, {
+      title: "Canvas title", backendAssetId: "followed", src: "followed.png",
+    });
+    const node = createNode("image", undefined, { promptContent: [
+      { type: "reference", binding: "asset", assetId: "fixed", name: "Chip label" },
+      { type: "reference", assetId: "followed", name: "Canvas title", nodeId: followed.id },
+    ] });
+    const sources = presetReferenceSources({
+      node,
+      incoming: [followed],
+      assets: [{ id: "fixed", kind: "image", name: "Original filename.png" }],
+    });
+    assert.deepEqual(presetImageTitles(DEFAULT_SETTINGS, sources), ["Original filename.png", "Canvas title"]);
+  }
 });
 
 test("presets are read from the catalog and only with instructions", () => {
@@ -649,62 +659,65 @@ for (const format of ["xlsx", "csv"]) {
   });
 }
 
-test("only chat accepts document references and removing one clears its ID", () => {
-  const docx: ReferenceAsset = {
-    id: "docx-asset",
-    name: "留灯.docx",
-    kind: "file",
-    type: DOCX_MIME,
-    size: CHAT_DOCUMENT_MAX_BYTES,
-    fingerprint: "sha256:script",
-    available: true,
-  };
-  const insert = (asset: ReferenceAsset, rules = CHAT_REFERENCE_RULES) =>
-    referenceInsertion([], { start: 0, end: 0 }, [asset], [], rules).content;
-  const sheet = { ...docx, name: "分镜.XLSX", type: "", id: "sheet" };
-  assert.deepEqual(referenceIds(insert(sheet)), [sheet.id]);
-  assert.throws(() => insert(sheet, { ...CHAT_REFERENCE_RULES, allowChatDocuments: false }), /类型不支持引用/);
-  assert.throws(() => insert({ ...sheet, size: sheet.size + 1 }), /拆分工作表/);
-  const csv = { ...sheet, kind: undefined, name: "声音.csv", type: "text/csv", size: 65536 };
-  assert.deepEqual(referenceIds(insert(csv)), [csv.id]);
-  assert.throws(() => insert({ ...csv, size: 65537 }), /65,536/);
-  assert.throws(() => insert(csv, { ...CHAT_REFERENCE_RULES, allowChatDocuments: false }), /类型不支持引用/);
-  const content = insert(docx);
-  assert.deepEqual(referenceIds(content), [docx.id]);
-  assert.match(contentText(content), /留灯\.docx/);
-  assert.equal(assetDisplayName(docx.name), docx.name);
-  assert.deepEqual(referenceIds(editContent(content, { start: 0, end: 1 }, [])), []);
-  assert.throws(() => insert(docx, { ...CHAT_REFERENCE_RULES, allowChatDocuments: false }), /类型不支持引用/);
-  assert.throws(() => insert({ ...docx, name: "other.bin" }), /类型不支持引用/);
-  assert.throws(() => insert({ ...docx, size: CHAT_DOCUMENT_MAX_BYTES + 1 }), /8 MiB/);
-  for (const kind of ["image", "audio", "video", "text"]) {
-    const asset = { ...docx, id: kind, kind, name: kind, type: kind, size: 10 };
-    assert.deepEqual(referenceIds(insert(asset)), [kind]);
+test("Chat Docx — only chat accepts document references and removing one clears its ID", () => {
+  // only chat accepts document references and removing one clears its ID
+  {
+    const docx: ReferenceAsset = {
+      id: "docx-asset",
+      name: "留灯.docx",
+      kind: "file",
+      type: DOCX_MIME,
+      size: CHAT_DOCUMENT_MAX_BYTES,
+      fingerprint: "sha256:script",
+      available: true,
+    };
+    const insert = (asset: ReferenceAsset, rules = CHAT_REFERENCE_RULES) =>
+      referenceInsertion([], { start: 0, end: 0 }, [asset], [], rules).content;
+    const sheet = { ...docx, name: "分镜.XLSX", type: "", id: "sheet" };
+    assert.deepEqual(referenceIds(insert(sheet)), [sheet.id]);
+    assert.throws(() => insert(sheet, { ...CHAT_REFERENCE_RULES, allowChatDocuments: false }), /类型不支持引用/);
+    assert.throws(() => insert({ ...sheet, size: sheet.size + 1 }), /拆分工作表/);
+    const csv = { ...sheet, kind: undefined, name: "声音.csv", type: "text/csv", size: 65536 };
+    assert.deepEqual(referenceIds(insert(csv)), [csv.id]);
+    assert.throws(() => insert({ ...csv, size: 65537 }), /65,536/);
+    assert.throws(() => insert(csv, { ...CHAT_REFERENCE_RULES, allowChatDocuments: false }), /类型不支持引用/);
+    const content = insert(docx);
+    assert.deepEqual(referenceIds(content), [docx.id]);
+    assert.match(contentText(content), /留灯\.docx/);
+    assert.equal(assetDisplayName(docx.name), docx.name);
+    assert.deepEqual(referenceIds(editContent(content, { start: 0, end: 1 }, [])), []);
+    assert.throws(() => insert(docx, { ...CHAT_REFERENCE_RULES, allowChatDocuments: false }), /类型不支持引用/);
+    assert.throws(() => insert({ ...docx, name: "other.bin" }), /类型不支持引用/);
+    assert.throws(() => insert({ ...docx, size: CHAT_DOCUMENT_MAX_BYTES + 1 }), /8 MiB/);
+    for (const kind of ["image", "audio", "video", "text"]) {
+      const asset = { ...docx, id: kind, kind, name: kind, type: kind, size: 10 };
+      assert.deepEqual(referenceIds(insert(asset)), [kind]);
+    }
   }
-});
-
-test("agent DOCX read error codes show concrete Chinese and English guidance", () => {
-  setActiveLocale("zh-CN");
-  assert.match(
-    assistantToolText("Cannot parse this file.", undefined, "docx_invalid"),
-    /无法解析此 DOCX 文件.*另存为未加密的副本后重试/,
-  );
-  assert.match(
-    assistantToolText("The DOCX file or its internal XML exceeds the read limit.", undefined, "docx_size_limit"),
-    /8 MiB.*拆分/,
-  );
-  setActiveLocale("en-US");
-  assert.match(
-    assistantToolText("无法解析此文件。", undefined, "docx_invalid"),
-    /Cannot parse this DOCX file.*unencrypted copy/,
-  );
-  assert.match(
-    assistantToolText("文档读取结果超过 65,536 字节。", undefined, "docx_text_limit"),
-    /64 KiB.*Split the script by scene/,
-  );
-  assert.match(
-    assistantToolText("未找到可读的正文段落或普通表格。", undefined, "docx_empty"),
-    /No readable body paragraphs or simple tables.*Convert text/,
-  );
-  setActiveLocale("zh-CN");
+  // agent DOCX read error codes show concrete Chinese and English guidance
+  {
+    setActiveLocale("zh-CN");
+    assert.match(
+      assistantToolText("Cannot parse this file.", undefined, "docx_invalid"),
+      /无法解析此 DOCX 文件.*另存为未加密的副本后重试/,
+    );
+    assert.match(
+      assistantToolText("The DOCX file or its internal XML exceeds the read limit.", undefined, "docx_size_limit"),
+      /8 MiB.*拆分/,
+    );
+    setActiveLocale("en-US");
+    assert.match(
+      assistantToolText("无法解析此文件。", undefined, "docx_invalid"),
+      /Cannot parse this DOCX file.*unencrypted copy/,
+    );
+    assert.match(
+      assistantToolText("文档读取结果超过 65,536 字节。", undefined, "docx_text_limit"),
+      /64 KiB.*Split the script by scene/,
+    );
+    assert.match(
+      assistantToolText("未找到可读的正文段落或普通表格。", undefined, "docx_empty"),
+      /No readable body paragraphs or simple tables.*Convert text/,
+    );
+    setActiveLocale("zh-CN");
+  }
 });

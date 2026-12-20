@@ -1,3 +1,4 @@
+from test_creation_canvas_service import make_project_case
 import asyncio
 import json
 from email.parser import BytesParser
@@ -29,9 +30,9 @@ OMNI = {'kind': 'video', 'protocol': 'vllm_omni', 'url': 'http://localhost:18091
         'videoAdapter': 'fasth3', 'apiKey': '', 'authMode': 'none'}
 
 
-@pytest.mark.parametrize('adapter, expected', [('fasth3', 8), ('fasth3_dual', 8), ('minimax_h3', 8), ('standard', None)])
-def test_every_h3_adapter_declares_keyframes(adapter, expected):
-    assert input_rules({**OMNI, 'videoAdapter': adapter}).get('maxKeyframes') == expected
+def test_every_h3_adapter_declares_keyframes():
+    for adapter, expected in [('fasth3', 8), ('fasth3_dual', 8), ('minimax_h3', 8), ('standard', None)]:
+        assert input_rules({**OMNI, 'videoAdapter': adapter}).get('maxKeyframes') == expected
 
 
 def model(**extra):
@@ -58,29 +59,40 @@ def test_submission_accepts_keyframes_beside_a_reference():
     validate_generation(spec(omni), omni, (*[picture() for _ in range(9)], *[picture('keyframe', 100 * n) for n in range(8)]), submitting=True)
 
 
-@pytest.mark.parametrize('references, message', [
-    (lambda: (picture('keyframe', 1000),), '普通参考'),
-    (lambda: (picture(), picture('keyframe', None)), '时间点'),
-    (lambda: (picture(), picture('keyframe', 5000)), '早于视频结束'),
-    (lambda: (picture(), picture('keyframe', 1000), picture('keyframe', 1000)), '同一帧'),
-    (lambda: (picture(), picture('keyframe', 1000), picture('keyframe', 1020)), '同一帧'),
-    (lambda: (picture(), picture('keyframe', 4990)), '早于视频结束'),
-    (lambda: (picture(), *[picture('keyframe', 100 * n) for n in range(9)]), '最多指定 8 个'),
-])
-def test_submission_rejects_invalid_keyframes(references, message):
+def test_submission_rejects_invalid_keyframes():
+    for references, message in [
+        (lambda: (picture('keyframe', 1000),), '普通参考'),
+        (lambda: (picture(), picture('keyframe', None)), '时间点'),
+        (lambda: (picture(), picture('keyframe', 5000)), '早于视频结束'),
+        (lambda: (picture(), picture('keyframe', 1000), picture('keyframe', 1000)), '同一帧'),
+        (lambda: (picture(), picture('keyframe', 1000), picture('keyframe', 1020)), '同一帧'),
+        (lambda: (picture(), picture('keyframe', 4990)), '早于视频结束'),
+        (lambda: (picture(), *[picture('keyframe', 100 * n) for n in range(9)]), '最多指定 8 个'),
+    ]:
+        check_submission_rejects_invalid_keyframes(references, message)
+
+
+def check_submission_rejects_invalid_keyframes(references, message):
     omni = model()
     with pytest.raises(ProjectError, match=message):
         validate_generation(spec(omni), omni, references(), submitting=True)
 
 
 def test_a_keyframe_needs_a_duration_to_be_checked_against():
+    check_a_keyframe_needs_a_duration_to_be_checked_against()
+    check_keyframe_bytes_count_toward_the_request()
+    check_keyframes_need_reference_mode_and_a_supporting_model()
+    check_a_keyframe_a_mode_leaves_out_is_refused_and_not_dropped()
+
+
+def check_a_keyframe_needs_a_duration_to_be_checked_against():
     omni = model()
     with pytest.raises(ProjectError) as error:
         validate_generation(spec(omni, seconds=None), omni, (picture(), picture('keyframe', 14000)), submitting=True)
     assert error.value.code == 'keyframe_time'
 
 
-def test_keyframe_bytes_count_toward_the_request():
+def check_keyframe_bytes_count_toward_the_request():
     omni = model()
     def sized(role, size, time=None):
         return picture(role, time).model_copy(update={'metadata': MediaMetadata(mimeType='image/png', size=size, width=32, height=24)})
@@ -113,7 +125,7 @@ def test_native_h3_request_size_includes_its_guides():
         generation_references(store, task, native)
 
 
-def test_keyframes_need_reference_mode_and_a_supporting_model():
+def check_keyframes_need_reference_mode_and_a_supporting_model():
     omni = model()
     control = picture('control', kind='video')
     with pytest.raises(ProjectError, match='素材参考模式'):
@@ -123,7 +135,7 @@ def test_keyframes_need_reference_mode_and_a_supporting_model():
         validate_generation(spec(plain, 'first_frame'), plain, (picture('keyframe', 1000),), submitting=True)
 
 
-def test_a_keyframe_a_mode_leaves_out_is_refused_and_not_dropped():
+def check_a_keyframe_a_mode_leaves_out_is_refused_and_not_dropped():
     omni = model(videoAdapter='fasth3_dual')
     first = picture('first_frame')
     with pytest.raises(ProjectError, match='素材参考模式') as error:
@@ -149,7 +161,14 @@ def test_keyframe_codes_reach_clients_and_read_in_english():
         assert localized_error_for_language('zh-CN', chinese='关键帧必须是图片。', status=422, code=code) == '关键帧必须是图片。'
 
 
-def test_the_cli_refuses_a_time_that_is_not_a_finite_number():
+def test_the_cli_refuses_a_time_that_is_not_a_finite_number(tmp_path_factory):
+    check_the_cli_refuses_a_time_that_is_not_a_finite_number()
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_the_cli_creates_a_video_with_a_keyframe_at_its_time(tmp_path, monkeypatch)
+
+
+def check_the_cli_refuses_a_time_that_is_not_a_finite_number():
     from typer.testing import CliRunner
 
     from opendirector.cli import app
@@ -159,7 +178,7 @@ def test_the_cli_refuses_a_time_that_is_not_a_finite_number():
         assert not isinstance(result.exception, OverflowError), moment
 
 
-def test_the_cli_creates_a_video_with_a_keyframe_at_its_time(tmp_path, monkeypatch):
+def check_the_cli_creates_a_video_with_a_keyframe_at_its_time(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENDIRECTOR_API_URL", "http://testserver")
     from fastapi.testclient import TestClient
     from PIL import Image
@@ -220,6 +239,12 @@ def fixture(times=(1250, 4583)):
 
 
 def test_a_keyframe_is_a_guide_and_not_a_reference_picture():
+    check_a_keyframe_is_a_guide_and_not_a_reference_picture()
+    check_one_asset_can_be_both_reference_and_keyframe()
+    check_keyframes_are_refused_outside_reference_mode()
+
+
+def check_a_keyframe_is_a_guide_and_not_a_reference_picture():
     store, task, costume, poses = fixture()
     prepared = generation_references(store, task, OMNI)
     assert len(prepared['images']) == 1
@@ -229,14 +254,14 @@ def test_a_keyframe_is_a_guide_and_not_a_reference_picture():
     assert ('keyframe', 1250) in roles and ('keyframe', 4583) in roles
 
 
-def test_one_asset_can_be_both_reference_and_keyframe():
+def check_one_asset_can_be_both_reference_and_keyframe():
     store, task, costume, _ = fixture(times=())
     task['referenceRoles'].append({'assetId': costume['id'], 'role': 'keyframe', 'frameTimeMs': 0})
     prepared = generation_references(store, task, OMNI)
     assert len(prepared['images']) == 1 and [guide['frame'] for guide in prepared['guides']] == [0]
 
 
-def test_keyframes_are_refused_outside_reference_mode():
+def check_keyframes_are_refused_outside_reference_mode():
     store, task, _, _ = fixture()
     with pytest.raises(ProjectError, match='不支持指定帧'):
         generation_references(store, {**task, 'videoMode': 'control'}, OMNI)
@@ -322,7 +347,9 @@ def test_a_keyframe_reference_stores_its_time_and_unpinning_clears_it(project):
     assert (stored.role, stored.frameTimeMs) == ('reference', None)
 
 
-@pytest.mark.parametrize('fields', [dict(role='keyframe'), dict(role='reference', frameTimeMs=1000)])
-def test_time_and_keyframe_role_go_together(project, fields):
-    receipt, *_ = pinned_reference(project, **fields)
-    assert receipt.status == 'rejected'
+def test_time_and_keyframe_role_go_together(tmp_path_factory):
+    for fields in [dict(role='keyframe'), dict(role='reference', frameTimeMs=1000)]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        receipt, *_ = pinned_reference(project, **fields)
+        assert receipt.status == 'rejected'

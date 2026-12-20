@@ -101,13 +101,13 @@ def test_text_reading_services_keep_the_reading_profile():
     assert input_rules({**config(), 'protocol': 'openai'})['profile'] == 'tts'
 
 
-@pytest.mark.parametrize('format_name', ['mp3', 'wav'])
-@pytest.mark.parametrize('rate', [8000, 16000, 24000, 32000, 44100, 48000])
-def test_every_published_option_is_accepted_by_the_contract(format_name, rate):
-    spec = audio_spec(outputFormat=format_name, sampleRate=rate)
-    assert spec.parameters.outputFormat == format_name and spec.parameters.sampleRate == rate
-    rules = InputRules.model_validate(input_rules(config()))
-    assert format_name in rules.outputFormats and rate in rules.sampleRates
+def test_every_published_option_is_accepted_by_the_contract():
+    for rate in [8000, 16000, 24000, 32000, 44100, 48000]:
+        for format_name in ['mp3', 'wav']:
+            spec = audio_spec(outputFormat=format_name, sampleRate=rate)
+            assert spec.parameters.outputFormat == format_name and spec.parameters.sampleRate == rate
+            rules = InputRules.model_validate(input_rules(config()))
+            assert format_name in rules.outputFormats and rate in rules.sampleRates
 
 
 def test_request_body_carries_only_the_accepted_prosody_controls():
@@ -271,7 +271,18 @@ def prepared(store, owner, refs):
     return generation_references(store, store_task(owner, refs), config())
 
 
-def test_one_image_reference_travels_as_a_reference_image(tmp_path):
+def test_one_image_reference_travels_as_a_reference_image(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_one_image_reference_travels_as_a_reference_image(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_image_and_voice_references_cannot_be_mixed(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_an_image_reference_cannot_take_a_preset_voice(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_voice_references_must_be_two_to_thirty_seconds(tmp_path)
+
+
+def check_one_image_reference_travels_as_a_reference_image(tmp_path):
     store, owner, image, _, _ = reference_store(tmp_path)
     ready = prepared(store, owner, [image])
     assert len(ready['images']) == 1 and ready['audios'] == []
@@ -282,7 +293,18 @@ def test_one_image_reference_travels_as_a_reference_image(tmp_path):
     assert body['content'][1]['image_url']['url'].startswith('data:image/png;base64,')
 
 
-def test_voice_references_travel_as_reference_audio(tmp_path):
+def test_voice_references_travel_as_reference_audio(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_voice_references_travel_as_reference_audio(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_an_mp3_voice_reference_uses_the_subtype_ark_accepts(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_video_and_a_voice_reference_travel_together(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_video_reference_cannot_be_mixed_with_an_image(tmp_path)
+
+
+def check_voice_references_travel_as_reference_audio(tmp_path):
     store, owner, _, voice, _ = reference_store(tmp_path)
     ready = prepared(store, owner, [voice, voice])
     assert len(ready['audios']) == 1 and ready['images'] == []
@@ -292,7 +314,7 @@ def test_voice_references_travel_as_reference_audio(tmp_path):
     assert body['content'][1]['audio_url']['url'].startswith('data:audio/wav;base64,')
 
 
-def test_an_mp3_voice_reference_uses_the_subtype_ark_accepts(tmp_path):
+def check_an_mp3_voice_reference_uses_the_subtype_ark_accepts(tmp_path):
     from opendirector.integrations.reference_inputs import generation_references
     store, owner, _, voice, _ = reference_store(tmp_path)
     data = store.asset(owner, voice['id'])[0]
@@ -303,14 +325,14 @@ def test_an_mp3_voice_reference_uses_the_subtype_ark_accepts(tmp_path):
     assert body['content'][1]['audio_url']['url'].startswith('data:audio/mp3;base64,')
 
 
-def test_image_and_voice_references_cannot_be_mixed(tmp_path):
+def check_image_and_voice_references_cannot_be_mixed(tmp_path):
     store, owner, image, voice, _ = reference_store(tmp_path)
     with pytest.raises(ProjectError) as failure:
         prepared(store, owner, [image, voice])
     assert failure.value.code == 'audio_reference_mix'
 
 
-def test_an_image_reference_cannot_take_a_preset_voice(tmp_path):
+def check_an_image_reference_cannot_take_a_preset_voice(tmp_path):
     from opendirector.integrations.reference_inputs import generation_references
     store, owner, image, _, _ = reference_store(tmp_path)
     task = store_task(owner, [image])
@@ -320,7 +342,7 @@ def test_an_image_reference_cannot_take_a_preset_voice(tmp_path):
     assert failure.value.code == 'audio_reference_mix'
 
 
-def test_voice_references_must_be_two_to_thirty_seconds(tmp_path):
+def check_voice_references_must_be_two_to_thirty_seconds(tmp_path):
     store, owner, _, _, short = reference_store(tmp_path)
     with pytest.raises(ProjectError) as failure:
         prepared(store, owner, [short])
@@ -342,7 +364,7 @@ def test_a_video_reference_travels_as_a_reference_video(tmp_path, monkeypatch):
                                    'video_url': {'url': 'https://storage.example/od/clip.mp4'}}
 
 
-def test_a_video_and_a_voice_reference_travel_together(tmp_path):
+def check_a_video_and_a_voice_reference_travel_together(tmp_path):
     store, owner, _, voice, _ = reference_store(tmp_path)
     video = {'id': str(UUID(int=41)), 'name': '片段.mov', 'type': 'video/quicktime', 'kind': 'video',
              'fingerprint': 'fixture', 'durationMs': 8000}
@@ -353,7 +375,7 @@ def test_a_video_and_a_voice_reference_travel_together(tmp_path):
     assert [entry['role'] for entry in ready['manifest']] == ['reference_video', 'reference_audio']
 
 
-def test_a_video_reference_cannot_be_mixed_with_an_image(tmp_path):
+def check_a_video_reference_cannot_be_mixed_with_an_image(tmp_path):
     store, owner, image, _, _ = reference_store(tmp_path)
     video = {'id': str(UUID(int=42)), 'name': '片段.mp4', 'type': 'video/mp4', 'kind': 'video',
              'fingerprint': 'fixture', 'durationMs': 5000}
@@ -398,7 +420,18 @@ def dubbing_store(tmp_path, duration_ms):
     return store, owner, video
 
 
-def test_dubbing_carries_the_video_and_language_without_text(tmp_path):
+def test_dubbing_carries_the_video_and_language_without_text(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_dubbing_carries_the_video_and_language_without_text(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_dubbing_rejects_a_video_outside_the_accepted_duration(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_dubbing_cannot_mix_a_video_with_voice_samples(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_dubbing_carries_a_custom_subtitle_url(tmp_path)
+
+
+def check_dubbing_carries_the_video_and_language_without_text(tmp_path):
     store, owner, video = dubbing_store(tmp_path, 6000)
     ready = dubbing_ready(store, owner, [video])
     assert ready['videos'] == [b'private'] and ready['images'] == [] and ready['audios'] == []
@@ -413,6 +446,11 @@ def test_dubbing_carries_the_video_and_language_without_text(tmp_path):
 
 
 def test_dubbing_can_skip_the_result_subtitles():
+    check_dubbing_can_skip_the_result_subtitles()
+    check_dubbing_requests_the_subtitles_it_stores()
+
+
+def check_dubbing_can_skip_the_result_subtitles():
     body = dubbing_body(config(), 'https://storage.example/od/clip.mp4',
                         {'target_language': 'zh', 'generate_subtitles': False})
     assert body['include'] == ['video_url']
@@ -420,6 +458,12 @@ def test_dubbing_can_skip_the_result_subtitles():
 
 
 def test_dubbing_artifacts_keep_the_video_track_and_subtitle_order():
+    check_dubbing_artifacts_keep_the_video_track_and_subtitle_order()
+    check_dubbing_artifacts_store_the_source_subtitle_list()
+    check_dubbing_requires_a_dubbed_video_in_the_response()
+
+
+def check_dubbing_artifacts_keep_the_video_track_and_subtitle_order():
     artifacts = dubbing_artifacts({'content': {'video_url': 'https://a/dubbed.mp4',
                                                'audios': [{'url': 'https://a/track.wav', 'type': 'speaker'},
                                                           {'url': 'https://a/music.mp3', 'type': 'bgm'}],
@@ -432,7 +476,7 @@ def test_dubbing_artifacts_keep_the_video_track_and_subtitle_order():
                          ('subtitle', 'https://a/original.srt', 'srt', 'source_srt', None))
 
 
-def test_dubbing_artifacts_store_the_source_subtitle_list():
+def check_dubbing_artifacts_store_the_source_subtitle_list():
     artifacts = dubbing_artifacts({'content': {
         'video_url': 'https://a/dubbed.mp4',
         'subtitles': [{'format': 'srt', 'url': 'https://a/en.srt'}],
@@ -443,7 +487,7 @@ def test_dubbing_artifacts_store_the_source_subtitle_list():
                              ('subtitle', 'https://a/zh.jsonl', 'jsonl', 'source_jsonl', None))
 
 
-def test_dubbing_requests_the_subtitles_it_stores():
+def check_dubbing_requests_the_subtitles_it_stores():
     body = dubbing_body({'modelId': MODEL}, 'https://a/in.mp4',
                         {'target_language': 'en', 'source_language': 'zh'})
     assert 'custom_subtitle' not in body['dubbing_config']
@@ -488,19 +532,19 @@ async def test_a_provider_track_lands_beside_the_adopted_audio(project):
     assert [r.track for r in snapshot.results if r.jobId == job.id] == [None, 'speaker:0']
 
 
-def test_dubbing_requires_a_dubbed_video_in_the_response():
+def check_dubbing_requires_a_dubbed_video_in_the_response():
     with pytest.raises(ValueError, match='dubbed video'):
         dubbing_artifacts({'content': {'audios': [{'url': 'https://a/track.wav'}]}})
 
 
-def test_dubbing_rejects_a_video_outside_the_accepted_duration(tmp_path):
+def check_dubbing_rejects_a_video_outside_the_accepted_duration(tmp_path):
     store, owner, video = dubbing_store(tmp_path, 3000)
     with pytest.raises(ProjectError) as failure:
         dubbing_ready(store, owner, [video])
     assert failure.value.code == 'audio_dubbing_video'
 
 
-def test_dubbing_cannot_mix_a_video_with_voice_samples(tmp_path):
+def check_dubbing_cannot_mix_a_video_with_voice_samples(tmp_path):
     store, owner, video = dubbing_store(tmp_path, 6000)
     voice = {'id': str(UUID(int=51)), 'name': '样音.wav', 'type': 'audio/wav', 'kind': 'audio',
              'fingerprint': 'fixture', 'durationMs': 3000}
@@ -511,7 +555,7 @@ def test_dubbing_cannot_mix_a_video_with_voice_samples(tmp_path):
     assert failure.value.code == 'audio_reference_mix'
 
 
-def test_dubbing_carries_a_custom_subtitle_url(tmp_path):
+def check_dubbing_carries_a_custom_subtitle_url(tmp_path):
     store, owner, video = dubbing_store(tmp_path, 6000)
     ready = dubbing_ready(store, owner, [video])
     body = dubbing_body(config(), 'https://storage.example/od/clip.mp4',
@@ -521,8 +565,13 @@ def test_dubbing_carries_a_custom_subtitle_url(tmp_path):
     assert ready['subtitle'] is None
 
 
-@pytest.mark.parametrize('mime', ['text/plain', 'application/x-subrip'])
-def test_a_subtitle_asset_travels_with_the_dubbed_video(tmp_path, mime):
+def test_a_subtitle_asset_travels_with_the_dubbed_video(tmp_path_factory):
+    for mime in ['text/plain', 'application/x-subrip']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_a_subtitle_asset_travels_with_the_dubbed_video(tmp_path, mime)
+
+
+def check_a_subtitle_asset_travels_with_the_dubbed_video(tmp_path, mime):
     store, owner, video = dubbing_store(tmp_path, 6000)
     srt = {'id': str(UUID(int=60)), 'name': '台词.srt', 'type': mime, 'kind': 'text',
            'fingerprint': 'fixture'}
@@ -537,7 +586,18 @@ def test_a_subtitle_asset_travels_with_the_dubbed_video(tmp_path, mime):
     assert [entry['role'] for entry in ready['manifest']] == ['dubbing_video', 'custom_subtitle']
 
 
-def test_a_subtitle_outside_dubbing_is_refused(tmp_path):
+def test_a_subtitle_outside_dubbing_is_refused(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_subtitle_outside_dubbing_is_refused(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_video_link_caps_the_custom_subtitle_without_a_known_duration(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_subtitle_that_is_not_srt_is_refused(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_srt_cues_must_be_ordered_and_inside_the_video(tmp_path)
+
+
+def check_a_subtitle_outside_dubbing_is_refused(tmp_path):
     store, owner, _, voice, _ = reference_store(tmp_path)
     srt = {'id': str(UUID(int=61)), 'name': '台词.srt', 'type': 'text/plain', 'kind': 'text',
            'fingerprint': 'fixture'}
@@ -551,7 +611,7 @@ def test_a_subtitle_outside_dubbing_is_refused(tmp_path):
     assert failure.value.code == 'audio_subtitle_scope'
 
 
-def test_a_video_link_caps_the_custom_subtitle_without_a_known_duration(tmp_path):
+def check_a_video_link_caps_the_custom_subtitle_without_a_known_duration(tmp_path):
     store, owner, _ = dubbing_store(tmp_path, 6000)
     srt = {'id': str(UUID(int=63)), 'name': '台词.srt', 'type': 'application/x-subrip', 'kind': 'text',
            'fingerprint': 'fixture'}
@@ -566,7 +626,7 @@ def test_a_video_link_caps_the_custom_subtitle_without_a_known_duration(tmp_path
     assert failure.value.code == 'audio_subtitle_range'
 
 
-def test_a_subtitle_that_is_not_srt_is_refused(tmp_path):
+def check_a_subtitle_that_is_not_srt_is_refused(tmp_path):
     store, owner, video = dubbing_store(tmp_path, 6000)
     bad = {'id': str(UUID(int=62)), 'name': '台词.txt', 'type': 'text/plain', 'kind': 'text', 'fingerprint': 'x'}
     original = store.asset
@@ -580,6 +640,11 @@ def test_a_subtitle_that_is_not_srt_is_refused(tmp_path):
 
 
 def test_srt_cues_accept_utf8_bom_dots_and_coordinates():
+    check_srt_cues_accept_utf8_bom_dots_and_coordinates()
+    check_srt_with_invalid_utf8_is_refused()
+
+
+def check_srt_cues_accept_utf8_bom_dots_and_coordinates():
     from opendirector.integrations.reference_inputs import subtitle_cues
     cues = subtitle_cues(b'\xef\xbb\xbf1\r\n00:00:00.500 --> 00:00:01.25 X1:0 X2:100\r\n'
                          b'2\r\n00:00:01,250 --> 00:00:02,000\r\n', 2500)
@@ -594,14 +659,14 @@ def test_srt_range_checks_every_cue_not_only_the_last():
     assert failure.value.code == 'audio_subtitle_range'
 
 
-def test_srt_with_invalid_utf8_is_refused():
+def check_srt_with_invalid_utf8_is_refused():
     from opendirector.integrations.reference_inputs import subtitle_cues
     with pytest.raises(ProjectError) as failure:
         subtitle_cues(b'1\n00:00:00,000 --> 00:00:01,000\n\xff\n', 2000)
     assert failure.value.code == 'audio_subtitle_encoding'
 
 
-def test_srt_cues_must_be_ordered_and_inside_the_video(tmp_path):
+def check_srt_cues_must_be_ordered_and_inside_the_video(tmp_path):
     store, owner, video = dubbing_store(tmp_path, 6000)
     srt = {'id': str(UUID(int=64)), 'name': '台词.srt', 'type': 'text/plain', 'kind': 'text',
            'fingerprint': 'fixture'}
@@ -629,7 +694,18 @@ def test_voice_selection_is_refused_for_dubbing(tmp_path):
     assert failure.value.code == 'audio_voice_scope'
 
 
-def test_a_playable_revoice_video_needs_a_video_reference(tmp_path):
+def test_a_playable_revoice_video_needs_a_video_reference(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_playable_revoice_video_needs_a_video_reference(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_playable_revoice_video_accepts_one_video_reference(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_separation_accepts_a_minute_of_audio_reference(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_voice_reference_keeps_the_reference_audio_role(tmp_path)
+
+
+def check_a_playable_revoice_video_needs_a_video_reference(tmp_path):
     store, owner, _, voice, _ = reference_store(tmp_path)
     task = {'kind': 'audio', 'projectId': owner, 'prompt': '“照着台词重新配音。”',
             'referenceIds': [voice['id']],
@@ -667,7 +743,7 @@ def test_input_refusals_keep_their_specific_code_at_the_command_boundary():
         assert ContractError.from_error(ProjectError('refused', 422, code=code)).issue.code == code
 
 
-def test_a_playable_revoice_video_accepts_one_video_reference(tmp_path):
+def check_a_playable_revoice_video_accepts_one_video_reference(tmp_path):
     store, owner, video = dubbing_store(tmp_path, 6000)
     task = {'kind': 'audio', 'projectId': owner, 'prompt': '“照着台词重新配音。”',
             'referenceIds': [video['id']],
@@ -679,7 +755,7 @@ def test_a_playable_revoice_video_accepts_one_video_reference(tmp_path):
     assert [entry['role'] for entry in ready['manifest']] == ['reference_video']
 
 
-def test_separation_accepts_a_minute_of_audio_reference(tmp_path):
+def check_separation_accepts_a_minute_of_audio_reference(tmp_path):
     store, owner, _, voice, _ = reference_store(tmp_path)
     long = {'id': str(UUID(int=70)), 'name': '访谈.wav', 'type': 'audio/wav', 'kind': 'audio',
             'fingerprint': 'fixture', 'durationMs': 120000}
@@ -694,7 +770,7 @@ def test_separation_accepts_a_minute_of_audio_reference(tmp_path):
     assert [entry['role'] for entry in ready['manifest']] == ['separate_audio']
 
 
-def test_a_voice_reference_keeps_the_reference_audio_role(tmp_path):
+def check_a_voice_reference_keeps_the_reference_audio_role(tmp_path):
     store, owner, _, voice, _ = reference_store(tmp_path)
     ready = prepared(store, owner, [voice])
     assert ready['audio_role'] == 'reference_audio'
@@ -963,7 +1039,22 @@ def configured_storage(tmp_path, monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_a_configured_account_lets_the_service_fetch_the_video(tmp_path, monkeypatch):
+async def test_a_configured_account_lets_the_service_fetch_the_video(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_a_configured_account_lets_the_service_fetch_the_video(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_dubbing_refuses_before_any_request_without_an_account(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_a_public_video_url_lets_dubbing_skip_object_storage(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_output_video_is_muxed_from_a_public_video_url(tmp_path, monkeypatch)
+
+
+async def check_a_configured_account_lets_the_service_fetch_the_video(tmp_path, monkeypatch):
     dubbed = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
                              'sine=frequency=440:sample_rate=44100', '-t', '0.2',
                              '-threads', '1', '-f', 'mp3', 'pipe:1'],
@@ -1045,8 +1136,7 @@ async def test_a_failed_extra_download_is_resumed_without_reposting(tmp_path, mo
     assert len(posted) == 1
 
 
-@pytest.mark.anyio
-async def test_dubbing_refuses_before_any_request_without_an_account(tmp_path, monkeypatch):
+async def check_dubbing_refuses_before_any_request_without_an_account(tmp_path, monkeypatch):
     from opendirector.infrastructure.model_configs import ModelConfigs
     from opendirector.integrations import volcengine as module
     configs = ModelConfigs(tmp_path)
@@ -1061,7 +1151,18 @@ async def test_dubbing_refuses_before_any_request_without_an_account(tmp_path, m
     assert posted == []
 
 
-def test_a_public_video_url_replaces_a_connected_dubbing_video(tmp_path):
+def test_a_public_video_url_replaces_a_connected_dubbing_video(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_public_video_url_replaces_a_connected_dubbing_video(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_connected_video_wins_over_a_saved_public_link(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_separation_refuses_a_public_video_url(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_public_link_can_carry_a_dubbing_subtitle(tmp_path)
+
+
+def check_a_public_video_url_replaces_a_connected_dubbing_video(tmp_path):
     store, owner, _ = dubbing_store(tmp_path, 6000)
     ready = dubbing_ready(store, owner, [], video_url='https://cdn.example/clip.mp4')
     assert ready['videos'] == [] and ready['images'] == [] and ready['audios'] == []
@@ -1070,7 +1171,7 @@ def test_a_public_video_url_replaces_a_connected_dubbing_video(tmp_path):
                                   'url': 'https://cdn.example/clip.mp4', 'role': 'dubbing_video'}]
 
 
-def test_a_connected_video_wins_over_a_saved_public_link(tmp_path):
+def check_a_connected_video_wins_over_a_saved_public_link(tmp_path):
     store, owner, video = dubbing_store(tmp_path, 6000)
     ready = dubbing_ready(store, owner, [video], video_url='https://cdn.example/clip.mp4')
     assert ready['videos'] == [b'private']
@@ -1079,7 +1180,7 @@ def test_a_connected_video_wins_over_a_saved_public_link(tmp_path):
     assert ready['manifest'][0].get('transmission') != 'url'
 
 
-def test_separation_refuses_a_public_video_url(tmp_path):
+def check_separation_refuses_a_public_video_url(tmp_path):
     from opendirector.integrations.reference_inputs import generation_references
     store, owner, _, voice, _ = reference_store(tmp_path)
     task = store_task(owner, [voice])
@@ -1089,7 +1190,7 @@ def test_separation_refuses_a_public_video_url(tmp_path):
     assert failure.value.code == 'audio_separation_video'
 
 
-def test_a_public_link_can_carry_a_dubbing_subtitle(tmp_path):
+def check_a_public_link_can_carry_a_dubbing_subtitle(tmp_path):
     from opendirector.integrations.reference_inputs import generation_references
     store, owner, _ = dubbing_store(tmp_path, 6000)
     srt = {'id': str(UUID(int=61)), 'name': '台词.srt', 'type': 'text/plain', 'kind': 'text',
@@ -1104,8 +1205,7 @@ def test_a_public_link_can_carry_a_dubbing_subtitle(tmp_path):
     assert [entry['role'] for entry in ready['manifest']] == ['dubbing_video', 'custom_subtitle']
 
 
-@pytest.mark.anyio
-async def test_a_public_video_url_lets_dubbing_skip_object_storage(tmp_path, monkeypatch):
+async def check_a_public_video_url_lets_dubbing_skip_object_storage(tmp_path, monkeypatch):
     from opendirector.infrastructure.model_configs import ModelConfigs
     from opendirector.integrations import video_ingest
     from opendirector.integrations import volcengine as module
@@ -1142,7 +1242,14 @@ async def test_a_public_video_url_lets_dubbing_skip_object_storage(tmp_path, mon
 
 
 @pytest.mark.anyio
-async def test_direct_media_links_are_checked_but_used_as_is(monkeypatch):
+async def test_direct_media_links_are_checked_but_used_as_is():
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await check_direct_media_links_are_checked_but_used_as_is(monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        await check_a_link_serving_media_is_used_as_is(monkeypatch)
+
+
+async def check_direct_media_links_are_checked_but_used_as_is(monkeypatch):
     from opendirector.integrations import video_ingest
 
     async def head(client, url, *, secrets=()):
@@ -1158,8 +1265,7 @@ async def test_direct_media_links_are_checked_but_used_as_is(monkeypatch):
         'https://cdn.example/clip.mp4?token=1', None, 'mp4')
 
 
-@pytest.mark.anyio
-async def test_a_link_serving_media_is_used_as_is(monkeypatch):
+async def check_a_link_serving_media_is_used_as_is(monkeypatch):
     from opendirector.integrations import video_ingest
 
     async def head(client, url, *, secrets=()):
@@ -1185,7 +1291,15 @@ async def test_web_pages_are_downloaded_for_rehosting(monkeypatch):
     assert source.data == b'page-video'
 
 
-def test_page_links_use_the_hardened_downloader_with_their_own_bounds(tmp_path, monkeypatch):
+def test_page_links_use_the_hardened_downloader_with_their_own_bounds(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_page_links_use_the_hardened_downloader_with_their_own_bounds(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_a_page_link_outside_the_dubbing_duration_is_refused(monkeypatch)
+
+
+def check_page_links_use_the_hardened_downloader_with_their_own_bounds(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from opendirector.integrations import video_ingest
 
@@ -1205,7 +1319,7 @@ def test_page_links_use_the_hardened_downloader_with_their_own_bounds(tmp_path, 
                            'max_seconds': video_ingest.MAX_VIDEO_SECONDS}
 
 
-def test_a_page_link_outside_the_dubbing_duration_is_refused(monkeypatch):
+def check_a_page_link_outside_the_dubbing_duration_is_refused(monkeypatch):
     from types import SimpleNamespace
     from opendirector.integrations import video_ingest
 
@@ -1232,7 +1346,16 @@ def test_download_rejections_keep_their_public_status(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_a_video_page_link_is_downloaded_and_rehosted_for_dubbing(tmp_path, monkeypatch):
+async def test_a_video_page_link_is_downloaded_and_rehosted_for_dubbing(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_a_video_page_link_is_downloaded_and_rehosted_for_dubbing(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_a_video_page_link_needs_storage_when_it_must_be_rehosted(tmp_path, monkeypatch)
+
+
+async def check_a_video_page_link_is_downloaded_and_rehosted_for_dubbing(tmp_path, monkeypatch):
     from opendirector.integrations import video_ingest
     from opendirector.integrations import volcengine as module
     configuration, uploaded = configured_storage(tmp_path, monkeypatch)
@@ -1266,8 +1389,7 @@ async def test_a_video_page_link_is_downloaded_and_rehosted_for_dubbing(tmp_path
     assert host.endswith('.mp4')
 
 
-@pytest.mark.anyio
-async def test_a_video_page_link_needs_storage_when_it_must_be_rehosted(tmp_path, monkeypatch):
+async def check_a_video_page_link_needs_storage_when_it_must_be_rehosted(tmp_path, monkeypatch):
     from opendirector.infrastructure.model_configs import ModelConfigs
     from opendirector.integrations import video_ingest
     from opendirector.integrations import volcengine as module
@@ -1292,8 +1414,7 @@ async def test_a_video_page_link_needs_storage_when_it_must_be_rehosted(tmp_path
     assert posted == []
 
 
-@pytest.mark.anyio
-async def test_output_video_is_muxed_from_a_public_video_url(tmp_path, monkeypatch):
+async def check_output_video_is_muxed_from_a_public_video_url(tmp_path, monkeypatch):
     from opendirector.infrastructure.model_configs import ModelConfigs
     from opendirector.integrations import video_ingest
     from opendirector.integrations import volcengine as module

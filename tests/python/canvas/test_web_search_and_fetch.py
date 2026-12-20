@@ -171,7 +171,12 @@ def test_run_web_search_deepseek_native_and_exa_mcp_fallback(monkeypatch: pytest
     assert res_exa["results"][1]["title"] == "PagedAttention Docs"
 
 
-def test_run_web_fetch_github_repo_404_rate_limit_and_deepseek_fallback() -> None:
+def test_run_web_fetch_github_repo_404_rate_limit_and_deepseek_fallback():
+    check_run_web_fetch_github_repo_404_rate_limit_and_deepseek_fallback()
+    check_run_web_fetch_blocks_private_targets_and_private_redirects()
+
+
+def check_run_web_fetch_github_repo_404_rate_limit_and_deepseek_fallback() -> None:
     def gh_handler(request: httpx.Request) -> httpx.Response:
         u = str(request.url)
         if u == "https://api.github.com/repos/vllm-project/vllm":
@@ -269,7 +274,7 @@ def test_run_web_fetch_github_repo_404_rate_limit_and_deepseek_fallback() -> Non
     assert "block_size = 16" in fetched_html["content"]
 
 
-def test_run_web_fetch_blocks_private_targets_and_private_redirects() -> None:
+def check_run_web_fetch_blocks_private_targets_and_private_redirects() -> None:
     for blocked in (
         "http://127.0.0.1:18000/api/model-configs",
         "http://localhost:8000/secret",

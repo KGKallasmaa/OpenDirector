@@ -78,7 +78,19 @@ def test_save_lists_public_config_and_delete_removes_it(tmp_path):
     assert catalog.list() == []
 
 
-def test_discover_reuses_saved_key_for_the_same_address_and_does_not_write(tmp_path, monkeypatch):
+def test_discover_reuses_saved_key_for_the_same_address_and_does_not_write(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_discover_reuses_saved_key_for_the_same_address_and_does_not_write(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_discover_uses_typed_key_without_reading_saved_configuration(monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_discover_without_a_saved_key_does_not_probe(monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_discover_without_auth_does_not_read_a_saved_key(monkeypatch)
+
+
+def check_discover_reuses_saved_key_for_the_same_address_and_does_not_write(tmp_path, monkeypatch):
     configs = ModelConfigs(tmp_path)
     saved = configs.save('agent', 'https://models.example/v1', 'demo', 'test-secret')
     before = (tmp_path / '.opendirector' / 'models.json').read_bytes()
@@ -95,7 +107,7 @@ def test_discover_reuses_saved_key_for_the_same_address_and_does_not_write(tmp_p
     assert len(calls) == 1
 
 
-def test_discover_uses_typed_key_without_reading_saved_configuration(monkeypatch):
+def check_discover_uses_typed_key_without_reading_saved_configuration(monkeypatch):
     calls, read = _reader([{'id': 'only'}])
     monkeypatch.setattr('opendirector.application.providers.model_catalog.read_service_models', read)
     store = Store(AssertionError('saved configuration was read'))
@@ -106,7 +118,7 @@ def test_discover_uses_typed_key_without_reading_saved_configuration(monkeypatch
     assert store.calls == []
 
 
-def test_discover_without_a_saved_key_does_not_probe(monkeypatch):
+def check_discover_without_a_saved_key_does_not_probe(monkeypatch):
     calls, read = _reader([{'id': 'only'}])
     monkeypatch.setattr('opendirector.application.providers.model_catalog.read_service_models', read)
     store = Store({'url': 'https://models.example/v1', 'apiKey': ''})
@@ -119,7 +131,7 @@ def test_discover_without_a_saved_key_does_not_probe(monkeypatch):
     assert store.calls == [('config', 'agent')]
 
 
-def test_discover_without_auth_does_not_read_a_saved_key(monkeypatch):
+def check_discover_without_auth_does_not_read_a_saved_key(monkeypatch):
     calls, read = _reader([{'id': 'sam'}])
     monkeypatch.setattr('opendirector.application.providers.model_catalog.read_service_models', read)
     store = Store(AssertionError('saved configuration was read'))
@@ -141,7 +153,14 @@ def test_missing_saved_model_is_rejected_before_a_probe(tmp_path, monkeypatch):
     assert calls == []
 
 
-def test_agent_test_reuses_key_and_requires_visible_text(tmp_path):
+def test_agent_test_reuses_key_and_requires_visible_text(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_agent_test_reuses_key_and_requires_visible_text(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_agent_test_keeps_provider_payload_rules_and_times_out(tmp_path)
+
+
+def check_agent_test_reuses_key_and_requires_visible_text(tmp_path):
     configs = ModelConfigs(tmp_path)
     saved = configs.save('agent', 'https://models.example/v1', 'demo', 'test-secret')
     before = (tmp_path / '.opendirector' / 'models.json').read_bytes()
@@ -166,7 +185,7 @@ def test_agent_test_reuses_key_and_requires_visible_text(tmp_path):
     assert caught.value.status == 502
 
 
-def test_agent_test_keeps_provider_payload_rules_and_times_out(tmp_path):
+def check_agent_test_keeps_provider_payload_rules_and_times_out(tmp_path):
     tester = Scripted([{'type': 'delta', 'text': 'OK'}])
     asyncio.run(ModelCatalog(ModelConfigs(tmp_path), tester).test_agent(
         'https://api.deepseek.com/v1', 'deepseek-chat', 'typed'))
@@ -178,18 +197,29 @@ def test_agent_test_keeps_provider_payload_rules_and_times_out(tmp_path):
     assert caught.value.status == 504
 
 
-@pytest.mark.parametrize('region', ['cn', 'io'])
-@pytest.mark.parametrize('model_id', ['MiniMax-M4', 'MiniMax-M3.1-Flash'])
-def test_agent_connection_test_limits_minimax_thinking(tmp_path, region, model_id):
-    tester = Scripted([{'type': 'thinking'}, {'type': 'delta', 'text': 'OK'}])
-    asyncio.run(ModelCatalog(ModelConfigs(tmp_path), tester).test_agent(
-        f'https://api.minimax.{region}/v1', model_id, 'fixture-key'))
-    _, payload = tester.calls[0]
-    assert payload['reasoning_effort'] == 'low'
-    assert payload['max_tokens'] == 1024
+def test_agent_connection_test_limits_minimax_thinking(tmp_path_factory):
+    for model_id in ['MiniMax-M4', 'MiniMax-M3.1-Flash']:
+        for region in ['cn', 'io']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            tester = Scripted([{'type': 'thinking'}, {'type': 'delta', 'text': 'OK'}])
+            asyncio.run(ModelCatalog(ModelConfigs(tmp_path), tester).test_agent(
+                f'https://api.minimax.{region}/v1', model_id, 'fixture-key'))
+            _, payload = tester.calls[0]
+            assert payload['reasoning_effort'] == 'low'
+            assert payload['max_tokens'] == 1024
 
 
-def test_capability_preset_does_not_probe_or_require_a_key(monkeypatch):
+def test_capability_preset_does_not_probe_or_require_a_key(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_capability_preset_does_not_probe_or_require_a_key(monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_capability_probe_reuses_key_only_for_the_same_address(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_capability_probe_accepts_a_saved_blank_key_that_discovery_rejects(monkeypatch)
+
+
+def check_capability_preset_does_not_probe_or_require_a_key(monkeypatch):
     calls, read = _reader({'outputs': []})
     monkeypatch.setattr('opendirector.application.providers.model_catalog.read_video_capabilities', read)
     store = Store(AssertionError('saved configuration was read'))
@@ -205,7 +235,7 @@ def test_capability_preset_does_not_probe_or_require_a_key(monkeypatch):
         asyncio.run(ModelCatalog(store).capabilities('image', 'not a url', 'x', '', source='service'))
 
 
-def test_capability_probe_reuses_key_only_for_the_same_address(tmp_path, monkeypatch):
+def check_capability_probe_reuses_key_only_for_the_same_address(tmp_path, monkeypatch):
     configs = ModelConfigs(tmp_path)
     saved = configs.save('video', 'http://model.test/v1', 'custom-video', 'test-secret',
                          connection_type='self_hosted', protocol='vllm_omni', auth_mode='bearer',
@@ -226,7 +256,7 @@ def test_capability_probe_reuses_key_only_for_the_same_address(tmp_path, monkeyp
     assert len(calls) == 1
 
 
-def test_capability_probe_accepts_a_saved_blank_key_that_discovery_rejects(monkeypatch):
+def check_capability_probe_accepts_a_saved_blank_key_that_discovery_rejects(monkeypatch):
     calls, read = _reader({'outputs': []})
     monkeypatch.setattr('opendirector.application.providers.model_catalog.read_video_capabilities', read)
     store = Store({'url': 'http://model.test/v1', 'apiKey': ''})
@@ -250,7 +280,19 @@ def test_preferences_round_trip_through_the_settings_store(tmp_path, monkeypatch
     assert Preferences(tmp_path).get() == expected
 
 
-def test_discover_many_isolates_kind_failures_and_keeps_each_protocol(tmp_path, monkeypatch):
+def test_discover_many_isolates_kind_failures_and_keeps_each_protocol(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_discover_many_isolates_kind_failures_and_keeps_each_protocol(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_discover_many_reports_an_incompatible_protocol_as_that_kind_error(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_discover_many_route_serves_each_kind_and_rejects_more_than_five(tmp_path, monkeypatch)
+
+
+def check_discover_many_isolates_kind_failures_and_keeps_each_protocol(tmp_path, monkeypatch):
     configs = ModelConfigs(tmp_path)
     seen = []
 
@@ -273,7 +315,7 @@ def test_discover_many_isolates_kind_failures_and_keeps_each_protocol(tmp_path, 
     assert not (tmp_path / '.opendirector' / 'models.json').exists()
 
 
-def test_discover_many_reports_an_incompatible_protocol_as_that_kind_error(tmp_path, monkeypatch):
+def check_discover_many_reports_an_incompatible_protocol_as_that_kind_error(tmp_path, monkeypatch):
     calls, read = _reader([{'id': 'unused'}])
     monkeypatch.setattr('opendirector.application.providers.model_catalog.read_service_models', read)
     results = asyncio.run(ModelCatalog(ModelConfigs(tmp_path)).discover_many(
@@ -283,7 +325,7 @@ def test_discover_many_reports_an_incompatible_protocol_as_that_kind_error(tmp_p
     assert calls == []
 
 
-def test_discover_many_route_serves_each_kind_and_rejects_more_than_five(tmp_path, monkeypatch):
+def check_discover_many_route_serves_each_kind_and_rejects_more_than_five(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from opendirector.infrastructure.local_projects import LocalProjects
     from opendirector_api.main import create_app
@@ -315,13 +357,17 @@ def test_discover_many_route_serves_each_kind_and_rejects_more_than_five(tmp_pat
 # Consume the actual Omni endpoint exports without renewing their timestamps.
 
 
-@pytest.mark.parametrize('name,capability,status,reason', [
-    ('wan-i2v', 'video.first_frame', 'available', 'supported'),
-    ('wan-vace', 'video.first_frame', 'unavailable', 'input_unsupported'),
-    ('seedvr2', 'video.edit', 'unavailable', 'input_unsupported'),
-    ('h3-single-t2va', 'video.edit', 'unknown', 'declaration_incomplete'),
-])
-def test_exported_endpoint_roles(name, capability, status, reason):
+def test_exported_endpoint_roles():
+    for name, capability, status, reason in [
+        ('wan-i2v', 'video.first_frame', 'available', 'supported'),
+        ('wan-vace', 'video.first_frame', 'unavailable', 'input_unsupported'),
+        ('seedvr2', 'video.edit', 'unavailable', 'input_unsupported'),
+        ('h3-single-t2va', 'video.edit', 'unknown', 'declaration_incomplete'),
+    ]:
+        check_exported_endpoint_roles(name, capability, status, reason)
+
+
+def check_exported_endpoint_roles(name, capability, status, reason):
     raw = json.loads((Path(__file__).resolve().parents[2] / 'fixtures' / 'omni_capabilities' / f'{name}.json').read_text())
     clock = [timestamp(raw['observed_at'])]
     probe = CapabilityProbe(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=raw)),
@@ -357,52 +403,52 @@ def config(kind, model):
     return {'kind': kind, 'modelId': model, 'url': BASE, 'apiKey': 'private', 'protocol': 'volcengine'}
 
 
-@pytest.mark.parametrize('model', [
-    'doubao-seedream-5.5',
-    'doubao-seedream-5.0-pro',
-    'doubao-seedream-5.0-flash',
-])
-def test_documented_image_models_share_the_seedream_contract(model):
-    rules = input_rules(config('image', model))
-    assert rules['profile'] == 'seedream-5.0-pro'
-    assert rules['maxImages'] == 10
+def test_documented_image_models_share_the_seedream_contract():
+    for model in [
+        'doubao-seedream-5.5',
+        'doubao-seedream-5.0-pro',
+        'doubao-seedream-5.0-flash',
+    ]:
+        rules = input_rules(config('image', model))
+        assert rules['profile'] == 'seedream-5.0-pro'
+        assert rules['maxImages'] == 10
 
 
-@pytest.mark.parametrize('model', [
-    'doubao-seedance-2.5',
-    'doubao-seedance-2-5-260628',
-])
-def test_seedance_25_reaches_thirty_seconds_with_the_full_reference_budget(model):
-    rules = input_rules(config('video', model))
-    assert rules['profile'] == 'seedance-2.5'
-    assert rules['outputResolutions'] == ['480P', '720P', '1080P', '4K']
-    assert [item['durations'] for item in rules['videoCapabilities']['outputs']][0][-1] == 30
-    assert [item['durations'] for item in rules['videoCapabilities']['outputs']][0][0] == 4
-    assert (rules['maxImages'], rules['maxVideos'], rules['maxAudios']) == (30, 10, 10)
-    assert rules['videoModes'] == ['first_frame', 'reference']
+def test_seedance_25_reaches_thirty_seconds_with_the_full_reference_budget():
+    for model in [
+        'doubao-seedance-2.5',
+        'doubao-seedance-2-5-260628',
+    ]:
+        rules = input_rules(config('video', model))
+        assert rules['profile'] == 'seedance-2.5'
+        assert rules['outputResolutions'] == ['480P', '720P', '1080P', '4K']
+        assert [item['durations'] for item in rules['videoCapabilities']['outputs']][0][-1] == 30
+        assert [item['durations'] for item in rules['videoCapabilities']['outputs']][0][0] == 4
+        assert (rules['maxImages'], rules['maxVideos'], rules['maxAudios']) == (30, 10, 10)
+        assert rules['videoModes'] == ['first_frame', 'reference']
 
 
-@pytest.mark.parametrize('model', [
-    'doubao-seedance-2.5-flash',
-    'doubao-seedance-2-5-flash-261115',
-])
-def test_seedance_25_flash_is_capped_at_720p_and_smaller_references(model):
-    rules = input_rules(config('video', model))
-    assert rules['profile'] == 'seedance-2.5'
-    assert rules['outputResolutions'] == ['480P', '720P']
-    assert (rules['maxImages'], rules['maxVideos'], rules['maxAudios']) == (10, 5, 5)
+def test_seedance_25_flash_is_capped_at_720p_and_smaller_references():
+    for model in [
+        'doubao-seedance-2.5-flash',
+        'doubao-seedance-2-5-flash-261115',
+    ]:
+        rules = input_rules(config('video', model))
+        assert rules['profile'] == 'seedance-2.5'
+        assert rules['outputResolutions'] == ['480P', '720P']
+        assert (rules['maxImages'], rules['maxVideos'], rules['maxAudios']) == (10, 5, 5)
 
 
-@pytest.mark.parametrize('model,variant,last_second', [
-    ('doubao-seedance-2.0', 'full', 15),
-    ('doubao-seedance-2-0-fast-260128', 'fast', 15),
-    ('doubao-seedance-2-0-mini-260615', 'mini', 15),
-])
-def test_seedance_20_keeps_its_fifteen_second_contract(model, variant, last_second):
-    assert seedance_20_variant(model) == variant
-    rules = input_rules(config('video', model))
-    assert rules['profile'] == 'seedance-2.0'
-    assert [item['durations'] for item in rules['videoCapabilities']['outputs']][0][-1] == last_second
+def test_seedance_20_keeps_its_fifteen_second_contract():
+    for model, variant, last_second in [
+        ('doubao-seedance-2.0', 'full', 15),
+        ('doubao-seedance-2-0-fast-260128', 'fast', 15),
+        ('doubao-seedance-2-0-mini-260615', 'mini', 15),
+    ]:
+        assert seedance_20_variant(model) == variant
+        rules = input_rules(config('video', model))
+        assert rules['profile'] == 'seedance-2.0'
+        assert [item['durations'] for item in rules['videoCapabilities']['outputs']][0][-1] == last_second
 
 
 def test_variant_parsers_do_not_confuse_the_two_families():
@@ -419,11 +465,11 @@ def test_observed_gateway_alias_keeps_the_full_contract_and_model_identity():
     assert selected['modelId'] == 'ByteDance-Seedance-2.5'
 
 
-@pytest.mark.parametrize('model', ['ByteDance-Seedance-2.5-custom', 'ByteDance-Seedance-2.5-flash', 'custom-video'])
-def test_unobserved_gateway_names_do_not_gain_video_reference_capabilities(model):
-    selected = {**config('video', model), 'url': 'https://gateway.test/doubao/api/v3'}
-    assert seedance_25_variant(model) is None
-    assert input_rules(selected)['maxVideos'] == 0
+def test_unobserved_gateway_names_do_not_gain_video_reference_capabilities():
+    for model in ['ByteDance-Seedance-2.5-custom', 'ByteDance-Seedance-2.5-flash', 'custom-video']:
+        selected = {**config('video', model), 'url': 'https://gateway.test/doubao/api/v3'}
+        assert seedance_25_variant(model) is None
+        assert input_rules(selected)['maxVideos'] == 0
 
 
 def test_voice_resource_id_needs_no_video_or_image_contract():
@@ -464,10 +510,14 @@ def task(media):
                 parameters={'duration': 5.0, 'resolution': '720p'})
 
 
-@pytest.mark.parametrize('mime,suffix', [('video/mp4', '.mp4'), ('video/quicktime', '.mov')])
-@pytest.mark.parametrize('model,url', [('doubao-seedance-2.5', BASE),
-                                     ('ByteDance-Seedance-2.5', 'https://gateway.test/doubao/api/v3')])
-def test_video_bytes_are_uploaded_and_the_signed_url_reaches_ark(mime, suffix, model, url):
+def test_video_bytes_are_uploaded_and_the_signed_url_reaches_ark():
+    for model, url in [('doubao-seedance-2.5', BASE),
+                                         ('ByteDance-Seedance-2.5', 'https://gateway.test/doubao/api/v3')]:
+        for mime, suffix in [('video/mp4', '.mp4'), ('video/quicktime', '.mov')]:
+            check_video_bytes_are_uploaded_and_the_signed_url_reaches_ark(mime, suffix, model, url)
+
+
+def check_video_bytes_are_uploaded_and_the_signed_url_reaches_ark(mime, suffix, model, url):
     media = Media(mime)
     request = task(media)
     before = json.loads(json.dumps(request))
@@ -513,6 +563,12 @@ def test_video_bytes_are_uploaded_and_the_signed_url_reaches_ark(mime, suffix, m
 
 
 def test_missing_storage_stops_preparation_and_submission_without_network():
+    check_missing_storage_stops_preparation_and_submission_without_network()
+    check_failed_storage_upload_does_not_submit_text_only()
+    check_changed_reference_bytes_stop_before_upload_or_model_submission()
+
+
+def check_missing_storage_stops_preparation_and_submission_without_network():
     media = Media('video/mp4')
     request = task(media)
     calls = []
@@ -525,7 +581,7 @@ def test_missing_storage_stops_preparation_and_submission_without_network():
     assert calls == []
 
 
-def test_failed_storage_upload_does_not_submit_text_only():
+def check_failed_storage_upload_does_not_submit_text_only():
     media = Media('video/mp4')
     calls = []
     def handle(http):
@@ -539,7 +595,7 @@ def test_failed_storage_upload_does_not_submit_text_only():
     assert len(calls) == 1
 
 
-def test_changed_reference_bytes_stop_before_upload_or_model_submission():
+def check_changed_reference_bytes_stop_before_upload_or_model_submission():
     class ChangedMedia(Media):
         def asset(self, *args):
             data, meta = super().asset(*args)
@@ -553,6 +609,12 @@ def test_changed_reference_bytes_stop_before_upload_or_model_submission():
 
 
 def test_recovery_only_polls_original_task_without_reading_or_uploading_inputs():
+    check_recovery_only_polls_original_task_without_reading_or_uploading_inputs()
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_mixed_inputs_keep_roles_video_order_and_shared_uploads(monkeypatch)
+
+
+def check_recovery_only_polls_original_task_without_reading_or_uploading_inputs():
     class MissingMedia:
         def asset(self, *args):
             raise AssertionError('Recovery must not read old references')
@@ -570,7 +632,7 @@ def test_recovery_only_polls_original_task_without_reading_or_uploading_inputs()
     assert len(calls) == 2
 
 
-def test_mixed_inputs_keep_roles_video_order_and_shared_uploads(monkeypatch):
+def check_mixed_inputs_keep_roles_video_order_and_shared_uploads(monkeypatch):
     one = 'data:video/mp4;base64,' + base64.b64encode(b'video-one').decode()
     two = 'data:video/quicktime;base64,' + base64.b64encode(b'video-two').decode()
     prepared = dict(prompt='mixed', images=['data:image/png;base64,aW1hZ2U='], imageRoles=['reference_image'],
@@ -613,8 +675,14 @@ def test_video_availability_describes_the_actual_request():
     assert dict(request.input_counts) == {'text': 1, 'video': 1, 'reference_video': 1}
 
 
-@pytest.mark.parametrize('configured', [False, True])
-def test_http_admission_and_completed_job_preserve_video_input(tmp_path, monkeypatch, configured):
+def test_http_admission_and_completed_job_preserve_video_input(tmp_path_factory):
+    for configured in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_http_admission_and_completed_job_preserve_video_input(tmp_path, monkeypatch, configured)
+
+
+def check_http_admission_and_completed_job_preserve_video_input(tmp_path, monkeypatch, configured):
     import time
 
     from fastapi.testclient import TestClient

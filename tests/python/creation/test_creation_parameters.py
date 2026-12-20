@@ -1,4 +1,5 @@
 """UI-independent generation intent -> fixed job -> actual protocol requests/files."""
+from test_creation_canvas_service import make_project_case
 import asyncio
 import base64
 from email.parser import BytesParser
@@ -76,13 +77,19 @@ async def done(runner):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('model,protocol,ratio,size,expected,reference_count', [
-    ('fixture', 'openai', '3:2', '1536x1024', '1536x1024', 2),
-    ('Qwen/Qwen-Image-2.1', 'openai', '9:16', 'auto', '768x1344', 2),
-    ('Tongyi-MAI/Z-Image-Turbo', 'openai', '16:9', 'auto', '1344x768', 0),
-    ('fixture', 'volcengine', None, '2K', '2K', 2),
-])
-async def test_image_parameters_reach_wire_and_real_output_with_fixed_sources(project, model, protocol, ratio, size, expected, reference_count):
+async def test_image_parameters_reach_wire_and_real_output_with_fixed_sources(tmp_path_factory):
+    for model, protocol, ratio, size, expected, reference_count in [
+        ('fixture', 'openai', '3:2', '1536x1024', '1536x1024', 2),
+        ('Qwen/Qwen-Image-2.1', 'openai', '9:16', 'auto', '768x1344', 2),
+        ('Tongyi-MAI/Z-Image-Turbo', 'openai', '16:9', 'auto', '1344x768', 0),
+        ('fixture', 'volcengine', None, '2K', '2K', 2),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_image_parameters_reach_wire_and_real_output_with_fixed_sources(project, model, protocol, ratio, size, expected, reference_count)
+
+
+async def check_image_parameters_reach_wire_and_real_output_with_fixed_sources(project, model, protocol, ratio, size, expected, reference_count):
     store, pid, session = project
     calls = []
     async def handler(request):
@@ -136,8 +143,15 @@ async def test_image_parameters_reach_wire_and_real_output_with_fixed_sources(pr
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('model,first_frame', [('fixture',False),('fixture',True),('MiniMaxAI/MiniMax-H3',False),('MiniMaxAI/MiniMax-H3',True),('FastH3-Omni',False)])
-async def test_video_auto_resolution_respects_explicit_ratio_and_duration_on_wire(project, first_frame, model, monkeypatch):
+async def test_video_auto_resolution_respects_explicit_ratio_and_duration_on_wire(tmp_path_factory):
+    for model, first_frame in [('fixture',False),('fixture',True),('MiniMaxAI/MiniMax-H3',False),('MiniMaxAI/MiniMax-H3',True),('FastH3-Omni',False)]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_video_auto_resolution_respects_explicit_ratio_and_duration_on_wire(project, first_frame, model, monkeypatch)
+
+
+async def check_video_auto_resolution_respects_explicit_ratio_and_duration_on_wire(project, first_frame, model, monkeypatch):
     store, pid, _ = project
     if model == 'FastH3-Omni':
         monkeypatch.setattr(creation_generation, 'new_seed', lambda: 4242)
@@ -191,8 +205,14 @@ async def test_video_auto_resolution_respects_explicit_ratio_and_duration_on_wir
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('protocol', ['openai','volcengine'])
-async def test_audio_voice_reaches_actual_protocol_and_reopens(project,protocol):
+async def test_audio_voice_reaches_actual_protocol_and_reopens(tmp_path_factory):
+    for protocol in ['openai','volcengine']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_audio_voice_reaches_actual_protocol_and_reopens(project, protocol)
+
+
+async def check_audio_voice_reaches_actual_protocol_and_reopens(project,protocol):
     store,pid,_=project
     calls=[]
     audio=subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','sine=frequency=440:sample_rate=24000','-t','0.3','-threads','1','-f','mp3','pipe:1'],capture_output=True,check=True).stdout
@@ -225,27 +245,40 @@ def music_server(calls):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('lyrics,expected', [('[verse]\n雨落在窗前', '[verse]\n雨落在窗前'), ('', '[intro]\n[verse]\n[chorus]\n[outro]')])
-async def test_music_style_lyrics_and_length_reach_vllm_omni_music(project,lyrics,expected):
-    store,pid,_=project
-    calls=[]
-    runner,target,spec_id=setup(project,'audio',dict(creationType='music',lyrics=lyrics,durationSeconds=45),music_server(calls),protocol='vllm_omni_music',model='m-a-p/YuE2-3B')
-    try:
-        _,receipt=await submit(project,runner,target,spec_id)
-        assert receipt.status=='accepted',receipt
-        await done(runner)
-        job=store.snapshot(pid).jobs[-1]
-        assert job.status=='succeeded',job.errorDetails
-        seed=job.adapterParameters['seed']
-        assert isinstance(seed,int) and 0<=seed<2**31
-        assert calls==[{'model':'m-a-p/YuE2-3B','input':expected,'instructions':'Make an output','response_format':'mp3','max_new_tokens':1125,'seed':seed}]
-        assert job.execution.creationType=='music' and job.execution.maxDurationSeconds==45 and job.execution.seed==seed
-        assert job.inputSnapshot.model.inputRules.profile=='vllm-omni-music'
-    finally: await runner.close()
+async def test_music_style_lyrics_and_length_reach_vllm_omni_music(tmp_path_factory):
+    for lyrics, expected in [('[verse]\n雨落在窗前', '[verse]\n雨落在窗前'), ('', '[intro]\n[verse]\n[chorus]\n[outro]')]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        store,pid,_=project
+        calls=[]
+        runner,target,spec_id=setup(project,'audio',dict(creationType='music',lyrics=lyrics,durationSeconds=45),music_server(calls),protocol='vllm_omni_music',model='m-a-p/YuE2-3B')
+        try:
+            _,receipt=await submit(project,runner,target,spec_id)
+            assert receipt.status=='accepted',receipt
+            await done(runner)
+            job=store.snapshot(pid).jobs[-1]
+            assert job.status=='succeeded',job.errorDetails
+            seed=job.adapterParameters['seed']
+            assert isinstance(seed,int) and 0<=seed<2**31
+            assert calls==[{'model':'m-a-p/YuE2-3B','input':expected,'instructions':'Make an output','response_format':'mp3','max_new_tokens':1125,'seed':seed}]
+            assert job.execution.creationType=='music' and job.execution.maxDurationSeconds==45 and job.execution.seed==seed
+            assert job.inputSnapshot.model.inputRules.profile=='vllm-omni-music'
+        finally: await runner.close()
 
 
 @pytest.mark.anyio
-async def test_generating_the_same_music_again_sends_a_new_seed(project,monkeypatch):
+async def test_generating_the_same_music_again_sends_a_new_seed(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_generating_the_same_music_again_sends_a_new_seed(project, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_recovered_music_job_sends_the_seed_fixed_at_acceptance(project, monkeypatch)
+
+
+async def check_generating_the_same_music_again_sends_a_new_seed(project,monkeypatch):
     # MiniMax Music 3 renders with seed 0 when none is sent, so the same
     # style, lyrics and length used to come back as the same song every time.
     store,pid,_=project
@@ -265,8 +298,7 @@ async def test_generating_the_same_music_again_sends_a_new_seed(project,monkeypa
     finally: await runner.close()
 
 
-@pytest.mark.anyio
-async def test_recovered_music_job_sends_the_seed_fixed_at_acceptance(project,monkeypatch):
+async def check_recovered_music_job_sends_the_seed_fixed_at_acceptance(project,monkeypatch):
     store,pid,_=project
     configs=ModelConfigs(store.local.repository)
     config=configs.save('audio','http://fixture.invalid/v1','MiniMaxAI/MiniMax-Music3','',connection_type='self_hosted',protocol='vllm_omni_music',auth_mode='none')
@@ -364,8 +396,14 @@ def score_model(project, url='http://score.invalid/v1'):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('mode', ['melody', 'full'])
-async def test_music_follows_a_reference_recording_through_its_transcribed_score(project,mode):
+async def test_music_follows_a_reference_recording_through_its_transcribed_score(tmp_path_factory):
+    for mode in ['melody', 'full']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_music_follows_a_reference_recording_through_its_transcribed_score(project, mode)
+
+
+async def check_music_follows_a_reference_recording_through_its_transcribed_score(project,mode):
     store,pid,_=project
     calls=[]
     reference=recording(20)
@@ -406,7 +444,16 @@ async def test_music_follows_a_reference_recording_through_its_transcribed_score
 
 
 @pytest.mark.anyio
-async def test_reference_music_requires_a_transcription_model_and_a_model_that_follows_scores(project):
+async def test_reference_music_requires_a_transcription_model_and_a_model_that_follows_scores(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_reference_music_requires_a_transcription_model_and_a_model_that_follows_scores(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_reference_music_fails_when_its_transcription_model_changed_after_acceptance(project)
+
+
+async def check_reference_music_requires_a_transcription_model_and_a_model_that_follows_scores(project):
     calls=[]
     runner,target,spec_id=setup(project,'audio',dict(creationType='music'),lambda request:calls.append(request),protocol='vllm_omni_music',model='m-a-p/YuE2-3B')
     try:
@@ -424,8 +471,7 @@ async def test_reference_music_requires_a_transcription_model_and_a_model_that_f
     finally: await runner.close()
 
 
-@pytest.mark.anyio
-async def test_reference_music_fails_when_its_transcription_model_changed_after_acceptance(project):
+async def check_reference_music_fails_when_its_transcription_model_changed_after_acceptance(project):
     store,pid,_=project
     calls=[]
     runner,target,spec_id=setup(project,'audio',dict(creationType='music'),lambda request:calls.append(request),protocol='vllm_omni_music',model='m-a-p/YuE2-3B')
@@ -449,18 +495,24 @@ async def test_reference_music_fails_when_its_transcription_model_changed_after_
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('kind,parameters,protocol', [
-    ('audio',dict(creationType='audio'), 'vllm_omni_music'),
-    ('audio',dict(creationType='music'), 'vllm_omni_score'),
-    ('image',dict(aspectRatio='16:9'), 'openai'),
-    ('image',dict(size='4096x4096'), 'openai'),
-    ('image',dict(preset='product-views'), 'openai'),
-    ('audio',dict(creationType='music'), 'openai'),
-    ('audio',dict(mode='unified'), 'openai'),
-    ('video',dict(generateAudio=False), 'vllm_omni'),
-    ('video',dict(aspectRatio='9:16',resolution='auto'), 'vllm_omni'),
-])
-async def test_unsupported_intent_rejected_before_acceptance(project,kind,parameters,protocol):
+async def test_unsupported_intent_rejected_before_acceptance(tmp_path_factory):
+    for kind, parameters, protocol in [
+        ('audio',dict(creationType='audio'), 'vllm_omni_music'),
+        ('audio',dict(creationType='music'), 'vllm_omni_score'),
+        ('image',dict(aspectRatio='16:9'), 'openai'),
+        ('image',dict(size='4096x4096'), 'openai'),
+        ('image',dict(preset='product-views'), 'openai'),
+        ('audio',dict(creationType='music'), 'openai'),
+        ('audio',dict(mode='unified'), 'openai'),
+        ('video',dict(generateAudio=False), 'vllm_omni'),
+        ('video',dict(aspectRatio='9:16',resolution='auto'), 'vllm_omni'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_unsupported_intent_rejected_before_acceptance(project, kind, parameters, protocol)
+
+
+async def check_unsupported_intent_rejected_before_acceptance(project,kind,parameters,protocol):
     calls=[]
     runner,target,spec_id=setup(project,kind,parameters,lambda request:calls.append(request),protocol=protocol)
     try:
@@ -521,8 +573,14 @@ async def test_parameter_edits_leave_accepted_input_fixed_and_restore_is_explici
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('generate_audio', [True, False])
-async def test_seedance_audio_ratio_duration_and_resolution_reach_wire(project, generate_audio):
+async def test_seedance_audio_ratio_duration_and_resolution_reach_wire(tmp_path_factory):
+    for generate_audio in [True, False]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_seedance_audio_ratio_duration_and_resolution_reach_wire(project, generate_audio)
+
+
+async def check_seedance_audio_ratio_duration_and_resolution_reach_wire(project, generate_audio):
     calls=[]
     clip=subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=blue:s=48x84:r=10','-t','0.3','-threads','1','-c:v','libx264','-pix_fmt','yuv420p','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'],capture_output=True,check=True).stdout
     def handler(request):
@@ -570,9 +628,15 @@ def test_unsupported_image_output_draft_blocks_only_its_own_generation(project):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('seconds,frames', [(4, 96), (107 / 24, 107), (4.5, 108), (5.25, 126), (6.583333, 158), (15, 360)])
-@pytest.mark.parametrize('model', ['MiniMaxAI/MiniMax-H3', 'FastH3-Omni'])
-async def test_fractional_video_duration_survives_acceptance_and_wire(project, seconds, frames, model):
+async def test_fractional_video_duration_survives_acceptance_and_wire(tmp_path_factory):
+    for model in ['MiniMaxAI/MiniMax-H3', 'FastH3-Omni']:
+        for seconds, frames in [(4, 96), (107 / 24, 107), (4.5, 108), (5.25, 126), (6.583333, 158), (15, 360)]:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_fractional_video_duration_survives_acceptance_and_wire(project, seconds, frames, model)
+
+
+async def check_fractional_video_duration_survives_acceptance_and_wire(project, seconds, frames, model):
     calls = []
     clip = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=48x84:r=24',
         '-t', '0.3', '-threads', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
@@ -612,9 +676,15 @@ async def test_fractional_video_duration_survives_acceptance_and_wire(project, s
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('caps', [None, dict(outputs=[dict(resolution='480P', width=832, height=480, durations=[4, 8])],
-                                          defaultResolution='480P', defaultDuration=4, dimensionStep=32)])
-async def test_generic_video_rejects_fractional_duration_before_submission(project, caps):
+async def test_generic_video_rejects_fractional_duration_before_submission(tmp_path_factory):
+    for caps in [None, dict(outputs=[dict(resolution='480P', width=832, height=480, durations=[4, 8])],
+                                              defaultResolution='480P', defaultDuration=4, dimensionStep=32)]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_generic_video_rejects_fractional_duration_before_submission(project, caps)
+
+
+async def check_generic_video_rejects_fractional_duration_before_submission(project, caps):
     def handler(request):
         pytest.fail('A fractional generic-video request must not reach the provider')
 

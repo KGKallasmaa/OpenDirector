@@ -117,7 +117,14 @@ def _create_project_and_assets(tmp_path: Path) -> tuple[CreationAssets, UUID]:
     return assets, pid
 
 
-def test_decode_image_data_url_bounds_and_formats():
+def test_decode_image_data_url_bounds_and_formats(tmp_path_factory):
+    check_decode_image_data_url_bounds_and_formats()
+    check_probe_reference_image_sharp_logo_blurry_photo_and_vlm_preview()
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_persist_reference_image_bytes_lossless_mount_and_soft_background_removal(tmp_path)
+
+
+def check_decode_image_data_url_bounds_and_formats():
     png_bytes = _make_sharp_two_color_logo(transparent_bg=True)
     dec = decode_image_data_url(_to_data_url(png_bytes, "image/png"))
     assert dec is not None
@@ -136,7 +143,7 @@ def test_decode_image_data_url_bounds_and_formats():
     assert decode_image_data_url("data:image/png;base64," + base64.b64encode(b"not-an-image").decode("ascii")) is None
 
 
-def test_probe_reference_image_sharp_logo_blurry_photo_and_vlm_preview():
+def check_probe_reference_image_sharp_logo_blurry_photo_and_vlm_preview():
     logo_opaque = _make_sharp_two_color_logo(transparent_bg=False)
     t0 = time.perf_counter()
     probe = probe_reference_image(logo_opaque)
@@ -275,7 +282,7 @@ def test_sanitize_source_svg_lossless_preservation_and_security():
     assert oversized["recommendedAction"] == "mount"
 
 
-def test_persist_reference_image_bytes_lossless_mount_and_soft_background_removal(tmp_path: Path):
+def check_persist_reference_image_bytes_lossless_mount_and_soft_background_removal(tmp_path: Path):
     logo_alpha = _make_sharp_two_color_logo(transparent_bg=True)
 
     res_no_proj = persist_reference_image_bytes(logo_alpha)

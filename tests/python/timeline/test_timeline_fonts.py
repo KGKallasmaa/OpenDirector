@@ -1,4 +1,5 @@
 """Real font bytes are validated before becoming retained timeline resources."""
+from test_creation_canvas_service import make_project_case
 from hashlib import sha256
 from pathlib import Path
 
@@ -49,12 +50,13 @@ def test_static_ttf_is_inspected_even_with_an_unhelpful_filename(tmp_path):
     assert meta.size == path.stat().st_size
 
 
-@pytest.mark.parametrize('payload', [b'plain text', b'\x00\x01\x00\x00broken', b'OTTO' + b'\x00' * 32])
-def test_spoofed_or_corrupted_font_is_rejected(tmp_path, payload):
-    path = tmp_path / 'content'; path.write_bytes(payload)
-    with pytest.raises(ProjectError) as error:
-        inspect_file(path, 'font.otf')
-    assert error.value.code == ('timeline_font_unsupported' if payload == b'plain text' else 'timeline_font_invalid')
+def test_spoofed_or_corrupted_font_is_rejected(tmp_path_factory):
+    for payload in [b'plain text', b'\x00\x01\x00\x00broken', b'OTTO' + b'\x00' * 32]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        path = tmp_path / 'content'; path.write_bytes(payload)
+        with pytest.raises(ProjectError) as error:
+            inspect_file(path, 'font.otf')
+        assert error.value.code == ('timeline_font_unsupported' if payload == b'plain text' else 'timeline_font_invalid')
 
 
 def test_font_size_is_bounded_before_parsing(tmp_path):
@@ -116,22 +118,39 @@ def timeline_document(project, tmp_path, *, font_bytes=None):
     return document, font, source
 
 
-@pytest.mark.parametrize('problem', ['not_font', 'missing_character', 'missing_font', 'missing_source'])
-def test_editor_creation_rejects_unusable_font_or_text_source(project, tmp_path, problem):
-    store, pid, session = project
-    document, font, source = timeline_document(project, tmp_path, font_bytes=b'not a font' if problem == 'not_font' else None)
-    if problem == 'missing_character':
-        document['data']['overlays'][0]['text'] = '😀'
-    if problem in {'missing_font', 'missing_source'}:
-        asset = font if problem == 'missing_font' else source
-        (project_dir(store, pid) / asset.path).unlink()
-    before = store.snapshot(pid)
-    receipt = send(store, pid, 'editor.create', session=session, document=document)
-    assert receipt.status == 'rejected', receipt
-    assert store.snapshot(pid) == before
+def test_editor_creation_rejects_unusable_font_or_text_source(tmp_path_factory):
+    for problem in ['not_font', 'missing_character', 'missing_font', 'missing_source']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        store, pid, session = project
+        document, font, source = timeline_document(project, tmp_path, font_bytes=b'not a font' if problem == 'not_font' else None)
+        if problem == 'missing_character':
+            document['data']['overlays'][0]['text'] = '😀'
+        if problem in {'missing_font', 'missing_source'}:
+            asset = font if problem == 'missing_font' else source
+            (project_dir(store, pid) / asset.path).unlink()
+        before = store.snapshot(pid)
+        receipt = send(store, pid, 'editor.create', session=session, document=document)
+        assert receipt.status == 'rejected', receipt
+        assert store.snapshot(pid) == before
 
 
-def test_editor_save_revalidates_font_coverage_and_preserves_accepted_document(project, tmp_path):
+def test_editor_save_revalidates_font_coverage_and_preserves_accepted_document(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_editor_save_revalidates_font_coverage_and_preserves_accepted_document(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_timeline_source_refs_are_deterministic_and_include_retained_font_and_text(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_retained_font_and_text_sources_have_usage_and_delete_protection(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_actual_font_budget_is_checked_across_used_fonts(project, tmp_path)
+
+
+def check_editor_save_revalidates_font_coverage_and_preserves_accepted_document(project, tmp_path):
     store, pid, session = project
     document, _, _ = timeline_document(project, tmp_path)
     assert send(store, pid, 'editor.create', session=session, document=document).status == 'applied'
@@ -143,7 +162,7 @@ def test_editor_save_revalidates_font_coverage_and_preserves_accepted_document(p
     assert store.snapshot(pid) == before
 
 
-def test_timeline_source_refs_are_deterministic_and_include_retained_font_and_text(project, tmp_path):
+def check_timeline_source_refs_are_deterministic_and_include_retained_font_and_text(project, tmp_path):
     from opendirector.application.timeline.creation_timeline import timeline_source_refs
     from opendirector.domain.creation.editors import TimelineDocument
     document, font, source = timeline_document(project, tmp_path)
@@ -151,7 +170,7 @@ def test_timeline_source_refs_are_deterministic_and_include_retained_font_and_te
     assert timeline_source_refs(doc.data) == (asset_ref(font), asset_ref(source))
 
 
-def test_retained_font_and_text_sources_have_usage_and_delete_protection(project, tmp_path):
+def check_retained_font_and_text_sources_have_usage_and_delete_protection(project, tmp_path):
     from opendirector.application.creation.creation_history import CreationHistory
     from test_creation_history_service import deletion
     store, pid, session = project
@@ -174,7 +193,7 @@ def test_retained_font_and_text_sources_have_usage_and_delete_protection(project
         assert not history.delete_preview(pid, [asset.id])['canDelete']
 
 
-def test_actual_font_budget_is_checked_across_used_fonts(project, tmp_path):
+def check_actual_font_budget_is_checked_across_used_fonts(project, tmp_path):
     store, pid, session = project
     document, _, _ = timeline_document(project, tmp_path)
     # Valid static fonts with different cmap bytes and bounded trailing data.
@@ -213,18 +232,20 @@ def test_font_rejection_localizes_http_receipts_without_rewriting_stored_fact(pr
     assert replay.json() == zh.json()
 
 
-@pytest.mark.parametrize('language,expected', [('zh-CN', '请求字段无效，请检查必填项及字段格式。'),
-    ('en-US', 'The request is invalid. Check the required fields and their formats.')])
-def test_invalid_timeline_contract_http_error_does_not_echo_text_or_validator_english(project, tmp_path, language, expected):
-    store, pid, session = project
-    document, _, _ = timeline_document(project, tmp_path)
-    document['data']['overlays'][0]['text'] = 'PRIVATE_CONTENT' * 400
-    api = TestClient(create_app(store.local),
-        headers={'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session, 'Accept-Language': language})
-    response = api.post(f'/api/creation/projects/{pid}/commands', json=dict(commandId=str(uuid4()), projectId=str(pid),
-        type='editor.create', payload=dict(document=jsonable_encoder(document))))
-    assert response.status_code == 422
-    assert response.json() == dict(detail=expected, code='invalid_input')
+def test_invalid_timeline_contract_http_error_does_not_echo_text_or_validator_english(tmp_path_factory):
+    for language, expected in [('zh-CN', '请求字段无效，请检查必填项及字段格式。'),
+        ('en-US', 'The request is invalid. Check the required fields and their formats.')]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        store, pid, session = project
+        document, _, _ = timeline_document(project, tmp_path)
+        document['data']['overlays'][0]['text'] = 'PRIVATE_CONTENT' * 400
+        api = TestClient(create_app(store.local),
+            headers={'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session, 'Accept-Language': language})
+        response = api.post(f'/api/creation/projects/{pid}/commands', json=dict(commandId=str(uuid4()), projectId=str(pid),
+            type='editor.create', payload=dict(document=jsonable_encoder(document))))
+        assert response.status_code == 422
+        assert response.json() == dict(detail=expected, code='invalid_input')
 
 
 def test_repeated_timeline_saves_reuse_verified_parsing_for_used_and_unused_fonts(project, tmp_path, monkeypatch):
@@ -263,7 +284,14 @@ def test_repeated_timeline_saves_reuse_verified_parsing_for_used_and_unused_font
     assert len(parsed) == 2
 
 
-def test_preview_font_inspection_uses_actual_cmap_without_project_or_session(tmp_path):
+def test_preview_font_inspection_uses_actual_cmap_without_project_or_session(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_preview_font_inspection_uses_actual_cmap_without_project_or_session(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_preview_font_inspection_bounds_stream_and_localizes_failures(tmp_path)
+
+
+def check_preview_font_inspection_uses_actual_cmap_without_project_or_session(tmp_path):
     import base64
     from opendirector.infrastructure.local_projects import LocalProjects
     store = LocalProjects(tmp_path / 'data')
@@ -288,7 +316,7 @@ def test_preview_font_inspection_uses_actual_cmap_without_project_or_session(tmp
     assert client.post('/api/creation/fonts/inspect', json={'path': '/etc/passwd'}, headers=headers).status_code == 400
 
 
-def test_preview_font_inspection_bounds_stream_and_localizes_failures(tmp_path):
+def check_preview_font_inspection_bounds_stream_and_localizes_failures(tmp_path):
     from opendirector.infrastructure.local_projects import LocalProjects
     client = TestClient(create_app(LocalProjects(tmp_path / 'data')))
     headers = {'X-OpenDirector-Request': '1'}

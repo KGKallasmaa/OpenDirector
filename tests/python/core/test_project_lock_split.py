@@ -90,7 +90,22 @@ def _track_lock_order(monkeypatch, projects: CreationProjects) -> list[str]:
     return events
 
 
-def test_ordinary_commit_skips_catalog_lock_and_runs_concurrently_across_projects(tmp_path, monkeypatch):
+def test_ordinary_commit_skips_catalog_lock_and_runs_concurrently_across_projects(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_ordinary_commit_skips_catalog_lock_and_runs_concurrently_across_projects(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_single_project_recovery_skips_catalog_lock_for_ordinary_journal(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_rename_recovery_acquires_catalog_lock_under_publication_lock(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_asset_delete_acquires_tool_lock_before_publication_lock_without_catalog_lock(tmp_path, monkeypatch)
+
+
+def check_ordinary_commit_skips_catalog_lock_and_runs_concurrently_across_projects(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     p1 = _create_project(projects, "Alpha").projectId
     p2 = _create_project(projects, "Beta").projectId
@@ -144,7 +159,7 @@ def test_ordinary_commit_skips_catalog_lock_and_runs_concurrently_across_project
     assert results == {"p1": "applied", "p2": "applied"}
 
 
-def test_single_project_recovery_skips_catalog_lock_for_ordinary_journal(tmp_path, monkeypatch):
+def check_single_project_recovery_skips_catalog_lock_for_ordinary_journal(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     pid = _create_project(projects, "Recover Ordinary").projectId
     session = str(uuid4())
@@ -178,7 +193,7 @@ def test_single_project_recovery_skips_catalog_lock_for_ordinary_journal(tmp_pat
     assert "L2" in events
 
 
-def test_rename_recovery_acquires_catalog_lock_under_publication_lock(tmp_path, monkeypatch):
+def check_rename_recovery_acquires_catalog_lock_under_publication_lock(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     pid = _create_project(projects, "Before Rename").projectId
 
@@ -249,7 +264,7 @@ def test_lock_order_invariants_for_create_rename_trash_and_cleanup(tmp_path, mon
     assert ["L1", "L2", "L3", "L4"] == events[1:5]
 
 
-def test_asset_delete_acquires_tool_lock_before_publication_lock_without_catalog_lock(tmp_path, monkeypatch):
+def check_asset_delete_acquires_tool_lock_before_publication_lock_without_catalog_lock(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     pid = _create_project(projects, "Delete Order").projectId
     session = str(uuid4())
@@ -272,7 +287,16 @@ def test_asset_delete_acquires_tool_lock_before_publication_lock_without_catalog
     assert events.index("L1") < events.index("L2")
 
 
-def test_tool_prepare_holds_l1_then_l2_during_final_acceptance_and_blocks_concurrent_canvas_commit(tmp_path, monkeypatch):
+def test_tool_prepare_holds_l1_then_l2_during_final_acceptance_and_blocks_concurrent_canvas_commit(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_tool_prepare_holds_l1_then_l2_during_final_acceptance_and_blocks_concurrent_canvas_commit(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_close_and_tool_ledger_writes_serialize_under_l5_lease_check(tmp_path, monkeypatch)
+
+
+def check_tool_prepare_holds_l1_then_l2_during_final_acceptance_and_blocks_concurrent_canvas_commit(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     pid = _create_project(projects, "Tool Prepare Serialization").projectId
     session = str(uuid4())
@@ -434,7 +458,7 @@ def test_close_and_ordinary_save_serialize_around_durable_intent(tmp_path, monke
     assert projects.snapshot(pid).eventCursor == 2
 
 
-def test_close_and_tool_ledger_writes_serialize_under_l5_lease_check(tmp_path, monkeypatch):
+def check_close_and_tool_ledger_writes_serialize_under_l5_lease_check(tmp_path, monkeypatch):
     projects = _make_projects(tmp_path)
     pid = _create_project(projects, "Close vs Tool Ledger").projectId
     session = str(uuid4())
@@ -728,7 +752,16 @@ def test_is_transient_sqlite_error_classification():
     assert is_transient_sqlite_error(sqlite3.IntegrityError("UNIQUE constraint failed")) is False
 
 
-def test_real_edit_session_get_succeeds_during_external_write_reservation(tmp_path):
+def test_real_edit_session_get_succeeds_during_external_write_reservation(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_real_edit_session_get_succeeds_during_external_write_reservation(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_real_session_release_returns_bilingual_409_under_lock_and_releases_on_retry(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_fastapi_sqlite_fatal_error_returns_bilingual_503(tmp_path)
+
+
+def check_real_edit_session_get_succeeds_during_external_write_reservation(tmp_path):
     store = LocalProjects(tmp_path)
     app = create_app(store=store)
     session = str(uuid4())
@@ -749,7 +782,7 @@ def test_real_edit_session_get_succeeds_during_external_write_reservation(tmp_pa
             blocker.close()
 
 
-def test_real_session_release_returns_bilingual_409_under_lock_and_releases_on_retry(tmp_path):
+def check_real_session_release_returns_bilingual_409_under_lock_and_releases_on_retry(tmp_path):
     store = LocalProjects(tmp_path)
     app = create_app(store=store)
     session = str(uuid4())
@@ -802,7 +835,7 @@ def test_real_session_release_returns_bilingual_409_under_lock_and_releases_on_r
         assert after_retry is None
 
 
-def test_fastapi_sqlite_fatal_error_returns_bilingual_503(tmp_path):
+def check_fastapi_sqlite_fatal_error_returns_bilingual_503(tmp_path):
     store = LocalProjects(tmp_path)
     app = create_app(store=store)
 

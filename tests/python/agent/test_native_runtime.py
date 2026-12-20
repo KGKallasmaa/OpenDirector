@@ -57,14 +57,19 @@ else:
  workspace_marker.write_text(str(Path.cwd()))
 work = Path(prompt.split('Execution directory: ', 1)[1].split(chr(10), 1)[0])
 assert list((work / '.agents/skills').glob('*/SKILL.md'))
-subprocess.run([sys.executable, '-c', 'from pathlib import Path; Path("environment-check.txt").write_text("native execution works")'], cwd=work, check=True)
-cli = [sys.executable, '-m', 'opendirector.cli']
+(work / 'environment-check.txt').write_text('native execution works')
+from typer.testing import CliRunner
+from opendirector.cli import app as cli_app
+runner = CliRunner()
+def run_cli(*arguments):
+ completed = runner.invoke(cli_app, list(arguments), prog_name='opendirector')
+ assert completed.exit_code == 0, completed.output
+ return completed.output
 def invoke(*arguments):
- response = subprocess.check_output([*cli, *arguments], text=True)
- return json.loads(response)
-assert 'project' in subprocess.check_output([*cli, '--help'], text=True)
-assert 'Asset ID' in subprocess.check_output([*cli, 'asset', 'write-text', '--help'], text=True) or 'name' in subprocess.check_output([*cli, 'asset', 'write-text', '--help'], text=True)
-payload = '{"name":"native.md","text":"Native plan"}'
+ return json.loads(run_cli(*arguments))
+assert 'project' in run_cli('--help')
+help_text = run_cli('asset', 'write-text', '--help')
+assert 'Asset ID' in help_text or 'name' in help_text
 operation = '00000000-0000-0000-0000-000000000003'
 result = invoke('--operation-id', operation, 'asset', 'write-text', '--name', 'native.md', '--text', 'Native plan')
 assert result['status'] == 'applied', result

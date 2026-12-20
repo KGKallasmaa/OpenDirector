@@ -1,3 +1,7 @@
+from contextlib import contextmanager
+from test_agent_artifacts import make_publication_case
+from test_creation_assets import make_storage_case
+from test_tool_tasks import make_project_case
 import asyncio
 import hashlib
 import json
@@ -363,8 +367,14 @@ def test_compression_via_agent_keeps_source_and_publishes_new_asset(project):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('tracked_auto', [False, True])
-def test_compression_rejects_bad_preset_before_acceptance_and_does_not_upscale(project, tracked_auto):
+def test_compression_rejects_bad_preset_before_acceptance_and_does_not_upscale(tmp_path_factory):
+    for tracked_auto in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_compression_rejects_bad_preset_before_acceptance_and_does_not_upscale(project, tracked_auto)
+
+
+def check_compression_rejects_bad_preset_before_acceptance_and_does_not_upscale(project, tracked_auto):
     store, pid, session = project
     source = upload(store, pid, session, 'silent.mp4', mp4(size='64x36'))
     configs = ModelConfigs(store.local.repository)
@@ -410,8 +420,15 @@ def test_compression_rejects_bad_preset_before_acceptance_and_does_not_upscale(p
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('mutation', ['submit', 'cancel', 'publish'])
-def test_revoked_execution_cannot_mutate_a_tool_task(project, monkeypatch, mutation):
+def test_revoked_execution_cannot_mutate_a_tool_task(tmp_path_factory):
+    for mutation in ['submit', 'cancel', 'publish']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_revoked_execution_cannot_mutate_a_tool_task(project, monkeypatch, mutation)
+
+
+def check_revoked_execution_cannot_mutate_a_tool_task(project, monkeypatch, mutation):
     store, pid, session = project
     source = upload(store, pid, session, 'source.mp4', mp4())
     config = ModelConfigs(store.local.repository)
@@ -484,11 +501,18 @@ def test_revoked_execution_cannot_mutate_a_tool_task(project, monkeypatch, mutat
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize(('mode', 'loss'), [
-    ('ask', 'none'), ('ask', 'after_task_admission'), ('auto', 'none'), ('auto', 'worker_failure'),
-    ('auto', 'after_task_admission'),
-])
-def test_explicit_compression_receipt_follows_durable_task_and_replays(project, monkeypatch, mode, loss):
+def test_explicit_compression_receipt_follows_durable_task_and_replays(tmp_path_factory):
+    for mode, loss in [
+        ('ask', 'none'), ('ask', 'after_task_admission'), ('auto', 'none'), ('auto', 'worker_failure'),
+        ('auto', 'after_task_admission'),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_explicit_compression_receipt_follows_durable_task_and_replays(project, monkeypatch, mode, loss)
+
+
+def check_explicit_compression_receipt_follows_durable_task_and_replays(project, monkeypatch, mode, loss):
     store, pid, session = project
     project_id, task_id = UUID(pid), uuid4()
     source = upload(store, pid, session, 'source.mp4', mp4())
@@ -587,11 +611,18 @@ def test_explicit_compression_receipt_follows_durable_task_and_replays(project, 
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize(('mode', 'interruption'), [
-    ('ask', None), ('ask', 'after_task_ack'), ('ask', 'before_task_ack'), ('ask', 'before_publication_link'),
-    ('auto', None),
-])
-def test_known_compression_publish_refusal_can_retry_after_completion(project, monkeypatch, mode, interruption):
+def test_known_compression_publish_refusal_can_retry_after_completion(tmp_path_factory):
+    for mode, interruption in [
+        ('ask', None), ('ask', 'after_task_ack'), ('ask', 'before_task_ack'), ('ask', 'before_publication_link'),
+        ('auto', None),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_known_compression_publish_refusal_can_retry_after_completion(project, monkeypatch, mode, interruption)
+
+
+def check_known_compression_publish_refusal_can_retry_after_completion(project, monkeypatch, mode, interruption):
     store, pid, session = project
     project_id, task_id = UUID(pid), uuid4()
     config = ModelConfigs(store.local.repository)
@@ -715,8 +746,15 @@ def test_known_compression_publish_refusal_can_retry_after_completion(project, m
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('lose_refusal', [False, True])
-def test_existing_media_task_with_different_identity_cannot_be_recovered_as_accepted(project, monkeypatch, lose_refusal):
+def test_existing_media_task_with_different_identity_cannot_be_recovered_as_accepted(tmp_path_factory):
+    for lose_refusal in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_existing_media_task_with_different_identity_cannot_be_recovered_as_accepted(project, monkeypatch, lose_refusal)
+
+
+def check_existing_media_task_with_different_identity_cannot_be_recovered_as_accepted(project, monkeypatch, lose_refusal):
     store, pid, session = project
     project_id, task_id = UUID(pid), uuid4()
     config = ModelConfigs(store.local.repository)
@@ -804,8 +842,8 @@ class FakeFFmpeg:
         return subprocess.CompletedProcess([], 0, stdout.encode(), b'')
 
 
-@pytest.fixture
-def fake(monkeypatch):
+@contextmanager
+def make_fake_case(monkeypatch):
     def install(*outcomes, host=True, **options):
         ffmpeg = FakeFFmpeg(*outcomes, **options)
         monkeypatch.setenv(media.HWACCEL_SETTING, 'auto')
@@ -818,6 +856,12 @@ def fake(monkeypatch):
     yield install
     media._FFMPEG_BUILDS.clear()
     media._FRAME_SYNC.clear()
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    with make_fake_case(monkeypatch) as value:
+        yield value
 
 
 def hardware(ffmpeg):
@@ -883,7 +927,18 @@ def test_a_recognised_hardware_failure_retries_software_once_without_partial_out
 
 
 @pytest.mark.cpu
-def test_other_failures_keep_the_software_error_without_a_retry(fake, tmp_path):
+def test_other_failures_keep_the_software_error_without_a_retry(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_fake_case(monkeypatch) as fake:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_other_failures_keep_the_software_error_without_a_retry(fake, tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_fake_case(monkeypatch) as fake:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_an_output_error_naming_the_attempt_directory_is_not_a_hardware_failure(fake, tmp_path, monkeypatch)
+
+
+def check_other_failures_keep_the_software_error_without_a_retry(fake, tmp_path):
     ffmpeg = fake((1, 1, '[in#0 @ 0x2] [error] Error opening input: Invalid data found when processing input\n'
                          '[fatal] Error opening input files: Invalid data found when processing input\n'))
     with pytest.raises(ProjectError) as error:
@@ -893,8 +948,7 @@ def test_other_failures_keep_the_software_error_without_a_retry(fake, tmp_path):
     assert hardware(ffmpeg) == [True] and list((tmp_path / 'frames').iterdir()) == []
 
 
-@pytest.mark.cpu
-def test_an_output_error_naming_the_attempt_directory_is_not_a_hardware_failure(fake, tmp_path, monkeypatch):
+def check_an_output_error_naming_the_attempt_directory_is_not_a_hardware_failure(fake, tmp_path, monkeypatch):
     source = tmp_path / 'videotoolbox-hwaccel.mp4'
     ffmpeg = fake()
     def failing(arguments, **options):
@@ -947,12 +1001,19 @@ def test_the_software_retry_shares_the_original_deadline(fake, tmp_path, monkeyp
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('spent, outcomes, limits', [
-    ({'-version': 10.0}, [], [10, 890]),
-    ({'-version': 9.0, '-hwaccels': 9.0, 'ffprobe': 60.0}, [], [10, 10, 60, 822]),
-    ({'-version': 9.0, '-hwaccels': 9.0, 'ffprobe': 1.0}, [(0, 3, CONFIRMED + stats())], [10, 10, 60, 881]),
-])
-def test_capability_and_stream_probes_spend_the_same_deadline(fake, tmp_path, monkeypatch, spent, outcomes, limits):
+def test_capability_and_stream_probes_spend_the_same_deadline(tmp_path_factory):
+    for spent, outcomes, limits in [
+        ({'-version': 10.0}, [], [10, 890]),
+        ({'-version': 9.0, '-hwaccels': 9.0, 'ffprobe': 60.0}, [], [10, 10, 60, 822]),
+        ({'-version': 9.0, '-hwaccels': 9.0, 'ffprobe': 1.0}, [(0, 3, CONFIRMED + stats())], [10, 10, 60, 881]),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            with make_fake_case(monkeypatch) as fake:
+                tmp_path = tmp_path_factory.mktemp('case')
+                check_capability_and_stream_probes_spend_the_same_deadline(fake, tmp_path, monkeypatch, spent, outcomes, limits)
+
+
+def check_capability_and_stream_probes_spend_the_same_deadline(fake, tmp_path, monkeypatch, spent, outcomes, limits):
     now = [0.0]
     monkeypatch.setattr(media.time, 'monotonic', lambda: now[0])
     ffmpeg = fake(*outcomes)
@@ -972,7 +1033,18 @@ def test_capability_and_stream_probes_spend_the_same_deadline(fake, tmp_path, mo
 
 
 @pytest.mark.cpu
-def test_probes_that_exhaust_the_deadline_time_out_without_decoding(fake, tmp_path, monkeypatch):
+def test_probes_that_exhaust_the_deadline_time_out_without_decoding(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_fake_case(monkeypatch) as fake:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_probes_that_exhaust_the_deadline_time_out_without_decoding(fake, tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with make_fake_case(monkeypatch) as fake:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_a_cold_frame_sync_probe_spends_the_same_deadline(fake, tmp_path, monkeypatch)
+
+
+def check_probes_that_exhaust_the_deadline_time_out_without_decoding(fake, tmp_path, monkeypatch):
     now = [0.0]
     monkeypatch.setattr(media.time, 'monotonic', lambda: now[0])
     ffmpeg = fake()
@@ -987,8 +1059,7 @@ def test_probes_that_exhaust_the_deadline_time_out_without_decoding(fake, tmp_pa
     assert error.value.status == 504 and ffmpeg.decodes == []
 
 
-@pytest.mark.cpu
-def test_a_cold_frame_sync_probe_spends_the_same_deadline(fake, tmp_path, monkeypatch):
+def check_a_cold_frame_sync_probe_spends_the_same_deadline(fake, tmp_path, monkeypatch):
     now = [0.0]
     monkeypatch.setattr(media.time, 'monotonic', lambda: now[0])
     ffmpeg = fake()
@@ -1011,29 +1082,32 @@ def test_a_cold_frame_sync_probe_spends_the_same_deadline(fake, tmp_path, monkey
     assert limits == [10, 10, 2, 1] and ffmpeg.decodes == [] and list(folder.iterdir()) == []
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('setting, options, host', [
-    (None, {}, True),
-    ('off', {}, True),
-    ('auto', {}, False),
-    ('auto', {'methods': ''}, True),
-    ('auto', {'codec': ('hevc', 'yuv420p')}, True),
-    ('auto', {'codec': ('h264', 'yuv420p10le')}, True),
-    ('auto', {'codec': ('h264', 'yuv422p')}, True),
-    ('auto', {'codec': ('h264', 'yuvj420p')}, True),
-    ('auto', {'streams': []}, True),
-    ('auto', {'streams': [{'codec_name': 'h264', 'pix_fmt': 'yuv420p', 'side_data_list': [{'side_data_type': 'Display Matrix'}]}]}, True),
-    ('auto', {'streams': [{'codec_name': 'h264', 'pix_fmt': 'yuv420p'}, {'codec_name': 'h264', 'pix_fmt': 'yuv444p'}]}, True),
-])
-def test_unverified_combinations_keep_the_original_software_command(fake, tmp_path, monkeypatch, setting, options, host):
-    ffmpeg = fake(host=host, **options)
-    if setting is None:
-        monkeypatch.delenv(media.HWACCEL_SETTING)
-    else:
-        monkeypatch.setenv(media.HWACCEL_SETTING, setting)
-    media.frames_of(tmp_path / 'in.mp4', tmp_path / 'frames')
-    assert hardware(ffmpeg) == [False]
-    assert ffmpeg.decodes[0][:4] == ['ffmpeg', '-v', 'error', '-y']
-    assert ffmpeg.decodes[0][ffmpeg.decodes[0].index('-vf') + 1] == 'format=rgb24'
+def test_unverified_combinations_keep_the_original_software_command(tmp_path_factory):
+    for setting, options, host in [
+        (None, {}, True),
+        ('off', {}, True),
+        ('auto', {}, False),
+        ('auto', {'methods': ''}, True),
+        ('auto', {'codec': ('hevc', 'yuv420p')}, True),
+        ('auto', {'codec': ('h264', 'yuv420p10le')}, True),
+        ('auto', {'codec': ('h264', 'yuv422p')}, True),
+        ('auto', {'codec': ('h264', 'yuvj420p')}, True),
+        ('auto', {'streams': []}, True),
+        ('auto', {'streams': [{'codec_name': 'h264', 'pix_fmt': 'yuv420p', 'side_data_list': [{'side_data_type': 'Display Matrix'}]}]}, True),
+        ('auto', {'streams': [{'codec_name': 'h264', 'pix_fmt': 'yuv420p'}, {'codec_name': 'h264', 'pix_fmt': 'yuv444p'}]}, True),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            with make_fake_case(monkeypatch) as fake:
+                tmp_path = tmp_path_factory.mktemp('case')
+                ffmpeg = fake(host=host, **options)
+                if setting is None:
+                    monkeypatch.delenv(media.HWACCEL_SETTING)
+                else:
+                    monkeypatch.setenv(media.HWACCEL_SETTING, setting)
+                media.frames_of(tmp_path / 'in.mp4', tmp_path / 'frames')
+                assert hardware(ffmpeg) == [False]
+                assert ffmpeg.decodes[0][:4] == ['ffmpeg', '-v', 'error', '-y']
+                assert ffmpeg.decodes[0][ffmpeg.decodes[0].index('-vf') + 1] == 'format=rgb24'
 
 
 def _videotoolbox_build():
@@ -1147,9 +1221,15 @@ def assert_portrait(data):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('suffix', ['heic', 'heif'])
-@pytest.mark.parametrize('name', ['photo', 'misnamed.bin'])
-def test_heif_original_preview_orientation_and_reopen(storage, suffix, name):
+def test_heif_original_preview_orientation_and_reopen(tmp_path_factory):
+    for name in ['photo', 'misnamed.bin']:
+        for suffix in ['heic', 'heif']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            storage = make_storage_case(tmp_path)
+            check_heif_original_preview_orientation_and_reopen(storage, suffix, name)
+
+
+def check_heif_original_preview_orientation_and_reopen(storage, suffix, name):
     projects, pid, session = storage
     data = (FIXTURES / f'oriented.{suffix}').read_bytes()
     asset, _, _ = import_asset(storage, f'{name}.{suffix}' if name == 'photo' else name, data)
@@ -1178,10 +1258,16 @@ def test_heif_original_preview_orientation_and_reopen(storage, suffix, name):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('profiled', [False, True])
-@pytest.mark.parametrize('suffix', ['heic', 'heif'])
-@pytest.mark.parametrize('mode', ['RGB', 'L'])
-def test_heif_preview_profiles_match_original(storage, tmp_path, profiled, suffix, mode):
+def test_heif_preview_profiles_match_original(tmp_path_factory):
+    for mode in ['RGB', 'L']:
+        for suffix in ['heic', 'heif']:
+            for profiled in [False, True]:
+                tmp_path = tmp_path_factory.mktemp('case')
+                storage = make_storage_case(tmp_path)
+                check_heif_preview_profiles_match_original(storage, tmp_path, profiled, suffix, mode)
+
+
+def check_heif_preview_profiles_match_original(storage, tmp_path, profiled, suffix, mode):
     projects, pid, _ = storage
     profile = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes() if profiled else None
     output = BytesIO()
@@ -1214,9 +1300,15 @@ def test_heif_preview_profiles_match_original(storage, tmp_path, profiled, suffi
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('locale', ['zh-CN', 'en-US'])
-@pytest.mark.parametrize('invalid', ['corrupt', 'pixels', 'sequence', 'multiple_images'])
-def test_invalid_image_upload_is_localized_and_does_not_publish(storage, locale, invalid):
+def test_invalid_image_upload_is_localized_and_does_not_publish(tmp_path_factory):
+    for invalid in ['corrupt', 'pixels', 'sequence', 'multiple_images']:
+        for locale in ['zh-CN', 'en-US']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            storage = make_storage_case(tmp_path)
+            check_invalid_image_upload_is_localized_and_does_not_publish(storage, locale, invalid)
+
+
+def check_invalid_image_upload_is_localized_and_does_not_publish(storage, locale, invalid):
     projects, pid, session = storage
     if invalid == 'corrupt':
         data = (FIXTURES / 'oriented.heic').read_bytes()[:100]
@@ -1281,16 +1373,18 @@ def test_browser_image_revalidation_skips_decode_but_checks_original(storage, mo
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('locale', ['zh-CN', 'en-US'])
-def test_non_heif_browser_image_is_rejected_even_with_matching_validator(storage, locale):
-    projects, pid, _ = storage
-    asset, _, _ = import_asset(storage)
-    with TestClient(create_app(projects.local)) as client:
-        response = client.get(f'/api/creation/projects/{pid}/assets/{asset.id}/browser-image', headers={
-            'X-OpenDirector-Request': '1', 'Accept-Language': locale,
-            'If-None-Match': f'"browser-image-v2-{asset.fingerprint}"'})
-    assert response.status_code == 422
-    assert ('does not support' if locale == 'en-US' else '不支持预览') in response.json()['detail']
+def test_non_heif_browser_image_is_rejected_even_with_matching_validator(tmp_path_factory):
+    for locale in ['zh-CN', 'en-US']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        storage = make_storage_case(tmp_path)
+        projects, pid, _ = storage
+        asset, _, _ = import_asset(storage)
+        with TestClient(create_app(projects.local)) as client:
+            response = client.get(f'/api/creation/projects/{pid}/assets/{asset.id}/browser-image', headers={
+                'X-OpenDirector-Request': '1', 'Accept-Language': locale,
+                'If-None-Match': f'"browser-image-v2-{asset.fingerprint}"'})
+        assert response.status_code == 422
+        assert ('does not support' if locale == 'en-US' else '不支持预览') in response.json()['detail']
 
 
 @pytest.mark.cpu
@@ -1302,6 +1396,11 @@ def test_decode_failure_has_localizable_code():
 
 @pytest.mark.cpu
 def test_standalone_asset_thumbnail_registers_heif_decoder():
+    check_standalone_asset_thumbnail_registers_heif_decoder()
+    check_heif_library_thumbnail_composites_transparency()
+
+
+def check_standalone_asset_thumbnail_registers_heif_decoder():
     subprocess.run([sys.executable, '-c', '''
 from io import BytesIO
 from pathlib import Path
@@ -1319,8 +1418,7 @@ with Image.open(BytesIO(service.thumbnail(None, None)[0])) as image:
 '''], check=True)
 
 
-@pytest.mark.cpu
-def test_heif_library_thumbnail_composites_transparency():
+def check_heif_library_thumbnail_composites_transparency():
     output = BytesIO()
     Image.new('RGBA', (64, 64), (255, 0, 0, 0)).save(output, 'HEIF')
     data = output.getvalue()
@@ -1331,9 +1429,16 @@ def test_heif_library_thumbnail_composites_transparency():
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('locale', ['zh-CN', 'en-US'])
-@pytest.mark.parametrize('route', ['browser-image', 'thumbnail'])
-def test_preview_decode_failure_is_localized(storage, monkeypatch, locale, route):
+def test_preview_decode_failure_is_localized(tmp_path_factory):
+    for route in ['browser-image', 'thumbnail']:
+        for locale in ['zh-CN', 'en-US']:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                tmp_path = tmp_path_factory.mktemp('case')
+                storage = make_storage_case(tmp_path)
+                check_preview_decode_failure_is_localized(storage, monkeypatch, locale, route)
+
+
+def check_preview_decode_failure_is_localized(storage, monkeypatch, locale, route):
     projects, pid, _ = storage
     asset, _, _ = import_asset(storage, 'photo.heic', (FIXTURES / 'oriented.heic').read_bytes())
     def failed_decoder(*args, **kwargs):
@@ -1360,8 +1465,14 @@ def test_heif_at_pixel_limit_has_full_resolution_browser_display(storage):
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize('suffix', ['heic', 'heif'])
-def test_agent_import_and_preview_use_the_same_validated_original(publication, suffix):
+def test_agent_import_and_preview_use_the_same_validated_original(tmp_path_factory):
+    for suffix in ['heic', 'heif']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        publication = make_publication_case(tmp_path)
+        check_agent_import_and_preview_use_the_same_validated_original(publication, suffix)
+
+
+def check_agent_import_and_preview_use_the_same_validated_original(publication, suffix):
     business, run, work = publication
     data = (FIXTURES / f'oriented.{suffix}').read_bytes()
     name = f'photo.{suffix}'

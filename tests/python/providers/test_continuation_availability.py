@@ -1,4 +1,5 @@
 """The catalogue and submitted latent continuation share endpoint observations."""
+from test_model_availability import make_service_case
 from opendirector.application.providers.model_availability import generation_request
 from test_model_availability import document, service
 from test_video_request_projection import reference, spec, video_config
@@ -8,13 +9,19 @@ import pytest
 pytestmark = pytest.mark.cpu
 
 
-@pytest.mark.parametrize('state,expected,reason', [
-    ('open', 'unknown', 'profile_not_declared'),
-    ('closed', 'unavailable', 'route_disabled'),
-    ('paused', 'unavailable', 'execution_paused'),
-    ('unsupported', 'unavailable', 'operation_unsupported'),
-])
-def test_continuation_catalogue_matches_actual_request(service, state, expected, reason):
+def test_continuation_catalogue_matches_actual_request(tmp_path_factory):
+    for state, expected, reason in [
+        ('open', 'unknown', 'profile_not_declared'),
+        ('closed', 'unavailable', 'route_disabled'),
+        ('paused', 'unavailable', 'execution_paused'),
+        ('unsupported', 'unavailable', 'operation_unsupported'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            check_continuation_catalogue_matches_actual_request(service, state, expected, reason)
+
+
+def check_continuation_catalogue_matches_actual_request(service, state, expected, reason):
     configs, saved, observed, availability = service
     config = video_config(configs, saved)
     observed['document'] = document('video_generation', 'video_to_video', '/v1/videos', 'video',

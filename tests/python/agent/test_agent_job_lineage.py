@@ -1,3 +1,4 @@
+from test_creation_canvas_service import make_project_case
 import asyncio
 import json
 import threading
@@ -160,11 +161,17 @@ async def test_plan_recovery_follows_accepted_job_until_it_succeeds(project, age
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('ending', 'outcome', 'expected'), [
-    ('active', 'ok', 'completed'), ('finish_first', 'ok', 'completed'), ('complete', 'fail', 'failed'),
-    ('complete', 'interrupted', 'pending'), ('stopped', 'ok', 'completed'),
-])
-async def test_auto_job_progress_is_independent_of_turn_lifetime(project, ending, outcome, expected):
+async def test_auto_job_progress_is_independent_of_turn_lifetime(tmp_path_factory):
+    for ending, outcome, expected in [
+        ('active', 'ok', 'completed'), ('finish_first', 'ok', 'completed'), ('complete', 'fail', 'failed'),
+        ('complete', 'interrupted', 'pending'), ('stopped', 'ok', 'completed'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_auto_job_progress_is_independent_of_turn_lifetime(project, ending, outcome, expected)
+
+
+async def check_auto_job_progress_is_independent_of_turn_lifetime(project, ending, outcome, expected):
     store, pid, session = project
     provider = Provider('hang')
     runner, tools, config = stack(project, provider)
@@ -208,8 +215,15 @@ async def test_auto_job_progress_is_independent_of_turn_lifetime(project, ending
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('kind', ['generation.submit', 'asset.writeText'])
-async def test_auto_recovers_committed_write_on_first_read_after_lost_receipt(project, monkeypatch, kind):
+async def test_auto_recovers_committed_write_on_first_read_after_lost_receipt(tmp_path_factory):
+    for kind in ['generation.submit', 'asset.writeText']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_auto_recovers_committed_write_on_first_read_after_lost_receipt(project, monkeypatch, kind)
+
+
+async def check_auto_recovers_committed_write_on_first_read_after_lost_receipt(project, monkeypatch, kind):
     store, pid, session = project
     provider = Provider()
     runner, tools, config = stack(project, provider)
@@ -247,7 +261,16 @@ async def test_auto_recovers_committed_write_on_first_read_after_lost_receipt(pr
 
 
 @pytest.mark.anyio
-async def test_agent_job_origin_matches_the_committed_receipt(project):
+async def test_agent_job_origin_matches_the_committed_receipt(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_agent_job_origin_matches_the_committed_receipt(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_cli_generation_submit_replays_across_turns_without_another_job_or_provider_call(project)
+
+
+async def check_agent_job_origin_matches_the_committed_receipt(project):
     store, pid, session = project
     provider = Provider()
     runner, tools, config = stack(project, provider)
@@ -267,8 +290,7 @@ async def test_agent_job_origin_matches_the_committed_receipt(project):
     assert job.status == 'succeeded'
 
 
-@pytest.mark.anyio
-async def test_cli_generation_submit_replays_across_turns_without_another_job_or_provider_call(project):
+async def check_cli_generation_submit_replays_across_turns_without_another_job_or_provider_call(project):
     store, pid, session = project
     provider = Provider()
     runner, tools, config = stack(project, provider)
@@ -287,11 +309,17 @@ async def test_cli_generation_submit_replays_across_turns_without_another_job_or
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('mode', 'recovery', 'resume_allowed'), [
-    ('fail', 'review', False),
-    ('submit-not-sent', 'submit', True),
-])
-async def test_cli_generation_submit_replay_leaves_failed_jobs_unchanged(
+async def test_cli_generation_submit_replay_leaves_failed_jobs_unchanged(tmp_path_factory):
+    for mode, recovery, resume_allowed in [
+        ('fail', 'review', False),
+        ('submit-not-sent', 'submit', True),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_cli_generation_submit_replay_leaves_failed_jobs_unchanged(project, mode, recovery, resume_allowed)
+
+
+async def check_cli_generation_submit_replay_leaves_failed_jobs_unchanged(
     project, mode, recovery, resume_allowed,
 ):
     store, pid, session = project
@@ -319,11 +347,17 @@ async def test_cli_generation_submit_replay_leaves_failed_jobs_unchanged(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('mode', 'recovery', 'resume_allowed'), [
-    ('fail', 'review', False),
-    ('submit-not-sent', 'submit', True),
-])
-async def test_concurrent_cli_generation_submit_keeps_one_failed_job(
+async def test_concurrent_cli_generation_submit_keeps_one_failed_job(tmp_path_factory):
+    for mode, recovery, resume_allowed in [
+        ('fail', 'review', False),
+        ('submit-not-sent', 'submit', True),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_concurrent_cli_generation_submit_keeps_one_failed_job(project, mode, recovery, resume_allowed)
+
+
+async def check_concurrent_cli_generation_submit_keeps_one_failed_job(
     project, mode, recovery, resume_allowed,
 ):
     store, pid, session = project
@@ -355,7 +389,16 @@ async def test_concurrent_cli_generation_submit_keeps_one_failed_job(
 
 
 @pytest.mark.anyio
-async def test_concurrent_cli_generation_submit_different_input_conflicts(project):
+async def test_concurrent_cli_generation_submit_different_input_conflicts(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_concurrent_cli_generation_submit_different_input_conflicts(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_concurrent_cli_generation_submit_replay_returns_the_same_receipt(project)
+
+
+async def check_concurrent_cli_generation_submit_different_input_conflicts(project):
     store, pid, session = project
     validated, release = threading.Event(), threading.Event()
 
@@ -392,8 +435,7 @@ async def test_concurrent_cli_generation_submit_different_input_conflicts(projec
     assert len(provider.calls) == 1
 
 
-@pytest.mark.anyio
-async def test_concurrent_cli_generation_submit_replay_returns_the_same_receipt(project):
+async def check_concurrent_cli_generation_submit_replay_returns_the_same_receipt(project):
     store, pid, session = project
     provider = Provider()
     runner, tools, config = stack(project, provider)
@@ -418,7 +460,19 @@ async def test_concurrent_cli_generation_submit_replay_returns_the_same_receipt(
 
 
 @pytest.mark.anyio
-async def test_prepare_then_execute_starts_a_queued_job_once(project):
+async def test_prepare_then_execute_starts_a_queued_job_once(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_prepare_then_execute_starts_a_queued_job_once(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_upgraded_legacy_cli_job_reports_its_turn_scoped_command_id(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_one_turn_records_every_job_it_accepted_and_nothing_else(project)
+
+
+async def check_prepare_then_execute_starts_a_queued_job_once(project):
     store, pid, session = project
     provider = Provider()
     runner, tools, config = stack(project, provider)
@@ -440,8 +494,7 @@ async def test_prepare_then_execute_starts_a_queued_job_once(project):
     assert len(provider.calls) == 1
 
 
-@pytest.mark.anyio
-async def test_upgraded_legacy_cli_job_reports_its_turn_scoped_command_id(project):
+async def check_upgraded_legacy_cli_job_reports_its_turn_scoped_command_id(project):
     store, pid, session = project
     runner, tools, config = stack(project, Provider())
     arguments = stable_submission(project, config, prompt='legacy job')
@@ -472,7 +525,23 @@ async def test_upgraded_legacy_cli_job_reports_its_turn_scoped_command_id(projec
 
 
 @pytest.mark.anyio
-async def test_background_failure_is_reported_as_failure_with_the_original_identity(project):
+async def test_background_failure_is_reported_as_failure_with_the_original_identity(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_background_failure_is_reported_as_failure_with_the_original_identity(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_turn_jobs_route_resolves_job_receipt_and_failure_without_the_trace(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_job_is_still_traced_after_the_agent_trace_file_is_deleted(project)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_turn_jobs_route_order_does_not_depend_on_stored_order(project, monkeypatch)
+
+
+async def check_background_failure_is_reported_as_failure_with_the_original_identity(project):
     store, pid, session = project
     runner, tools, config = stack(project, Provider('fail'))
     turn = uuid4()
@@ -487,8 +556,7 @@ async def test_background_failure_is_reported_as_failure_with_the_original_ident
     assert (job.recovery, job.resumeAllowed) == ('review', False)
 
 
-@pytest.mark.anyio
-async def test_one_turn_records_every_job_it_accepted_and_nothing_else(project):
+async def check_one_turn_records_every_job_it_accepted_and_nothing_else(project):
     store, pid, session = project
     runner, tools, config = stack(project, Provider())
     turn, other = uuid4(), uuid4()
@@ -518,7 +586,19 @@ async def test_one_turn_records_every_job_it_accepted_and_nothing_else(project):
 
 
 @pytest.mark.anyio
-async def test_origin_survives_a_crash_after_the_commit_intent_is_durable(project):
+async def test_origin_survives_a_crash_after_the_commit_intent_is_durable(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_origin_survives_a_crash_after_the_commit_intent_is_durable(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_interrupted_job_keeps_origin_and_a_restart_does_not_resubmit_it(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_origin_is_recorded_whole_or_not_at_all_and_old_records_still_validate(project)
+
+
+async def check_origin_survives_a_crash_after_the_commit_intent_is_durable(project):
     store, pid, session = project
     runner, tools, config = stack(project, Provider())
     def crash(stage):
@@ -544,8 +624,7 @@ async def test_origin_survives_a_crash_after_the_commit_intent_is_durable(projec
     assert reopened.snapshot(pid).jobs[0].status == 'succeeded'
 
 
-@pytest.mark.anyio
-async def test_interrupted_job_keeps_origin_and_a_restart_does_not_resubmit_it(project):
+async def check_interrupted_job_keeps_origin_and_a_restart_does_not_resubmit_it(project):
     store, pid, session = project
     provider = Provider('hang')
     runner, tools, config = stack(project, provider)
@@ -564,8 +643,7 @@ async def test_interrupted_job_keeps_origin_and_a_restart_does_not_resubmit_it(p
     assert after.calls == []                                     # no second paid submission
 
 
-@pytest.mark.anyio
-async def test_origin_is_recorded_whole_or_not_at_all_and_old_records_still_validate(project):
+async def check_origin_is_recorded_whole_or_not_at_all_and_old_records_still_validate(project):
     store, pid, session = project
     runner, tools, config = stack(project, Provider())
     await submit(tools, project, config, uuid4(), 'call-1')
@@ -585,8 +663,7 @@ def test_origin_can_only_be_written_by_submit_never_by_an_agent_checkpoint():
     assert 'job.checkpoint' not in COMMANDS and 'generation.submit' in COMMANDS
 
 
-@pytest.mark.anyio
-async def test_turn_jobs_route_resolves_job_receipt_and_failure_without_the_trace(project):
+async def check_turn_jobs_route_resolves_job_receipt_and_failure_without_the_trace(project):
     store, pid, session = project
     runner, tools, config = stack(project, Provider())
     turn, call = uuid4(), 'cli:' + str(uuid4())
@@ -609,8 +686,7 @@ async def test_turn_jobs_route_resolves_job_receipt_and_failure_without_the_trac
     assert (bad['recovery'], bad['resumeAllowed']) == ('review', False)
 
 
-@pytest.mark.anyio
-async def test_job_is_still_traced_after_the_agent_trace_file_is_deleted(project):
+async def check_job_is_still_traced_after_the_agent_trace_file_is_deleted(project):
     store, pid, session = project
     runner, tools, config = stack(project, Provider())
     turn = uuid4()
@@ -631,8 +707,7 @@ async def test_job_is_still_traced_after_the_agent_trace_file_is_deleted(project
     assert store.receipt(pid, agent_command_id(turn, 'call-1')).jobIds == (job.id,)
 
 
-@pytest.mark.anyio
-async def test_turn_jobs_route_order_does_not_depend_on_stored_order(project, monkeypatch):
+async def check_turn_jobs_route_order_does_not_depend_on_stored_order(project, monkeypatch):
     store, pid, session = project
     runner, tools, config = stack(project, Provider())
     turn = uuid4()

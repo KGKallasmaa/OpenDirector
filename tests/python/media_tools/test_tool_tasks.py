@@ -55,10 +55,14 @@ def mp4(seconds=1, size='64x36'):
                           capture_output=True, check=True).stdout
 
 
-@pytest.fixture
-def project(tmp_path):
+def make_project_case(tmp_path):
     store, pid, session = new_project(tmp_path, '工具测试')
     return store, str(pid), session
+
+
+@pytest.fixture
+def project(tmp_path):
+    return make_project_case(tmp_path)
 
 
 def configure(store, *models):
@@ -194,8 +198,14 @@ def test_outpaint_asks_instruction_editors_to_pull_the_camera_back(project):
     assert output_image(store, project_id, task).size == (128, 48)
 
 
-@pytest.mark.parametrize('model', ['doubao-seedream-5.0-pro', 'doubao-seedream-4-5-251128', 'ep-test-image'])
-def test_outpaint_uses_ark_image_generation_with_configured_model(project, model):
+def test_outpaint_uses_ark_image_generation_with_configured_model(tmp_path_factory):
+    for model in ['doubao-seedream-5.0-pro', 'doubao-seedream-4-5-251128', 'ep-test-image']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_outpaint_uses_ark_image_generation_with_configured_model(project, model)
+
+
+def check_outpaint_uses_ark_image_generation_with_configured_model(project, model):
     store, project_id, session = project
     configs = ModelConfigs(store.local.repository)
     configs.save('image', 'https://ark.cn-beijing.volces.com/api/plan/v3', model, 'test-key', protocol='volcengine')
@@ -298,15 +308,21 @@ def test_presets_return_one_output_per_shot_and_local_hd_needs_no_model(project)
     assert task['status'] == 'succeeded' and output_image(store, project_id, task).size == (2048, 1536)
 
 
-@pytest.mark.parametrize('preset,count,size', [
-    ('three-view', 1, (2048, 1152)),
-    ('four-view', 1, (3456, 1152)),
-    ('face-three-view', 1, (3456, 1152)),
-    ('product-three-view', 1, (2048, 1152)),
-    ('storyboard', 4, (2048, 1152)),
-    ('multi-camera', 4, (2048, 1152)),
-])
-def test_image_presets_reframe_portrait_reference_and_register_each_result(project, preset, count, size):
+def test_image_presets_reframe_portrait_reference_and_register_each_result(tmp_path_factory):
+    for preset, count, size in [
+        ('three-view', 1, (2048, 1152)),
+        ('four-view', 1, (3456, 1152)),
+        ('face-three-view', 1, (3456, 1152)),
+        ('product-three-view', 1, (2048, 1152)),
+        ('storyboard', 4, (2048, 1152)),
+        ('multi-camera', 4, (2048, 1152)),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_image_presets_reframe_portrait_reference_and_register_each_result(project, preset, count, size)
+
+
+def check_image_presets_reframe_portrait_reference_and_register_each_result(project, preset, count, size):
     store, project_id, session = project
     configs = configure(store, ZIMAGE)
     original = png((64, 96))
@@ -336,22 +352,24 @@ def test_image_presets_reframe_portrait_reference_and_register_each_result(proje
         assert '下巴以上完全在画框外'.encode() not in calls[0]
 
 
-@pytest.mark.parametrize('preset,crops_front_and_side', [('four-view', True), ('three-view', False)])
-def test_face_emphasis_only_affects_the_four_view_preset(project, preset, crops_front_and_side):
-    store, project_id, session = project
-    configs = configure(store, ZIMAGE)
-    source = upload(store, project_id, session, 'portrait.png', png((64, 96)))
-    calls = []
-    task = run(store, configs, httpx.MockTransport(images_server(calls)), project_id, session,
-               {'tool': 'image-presets', 'sourceAssetIds': [source],
-                'parameters': {'preset': preset, 'faceEmphasis': True}})
-    assert task['status'] == 'succeeded', task.get('error')
-    assert len(task['outputs']) == len(calls) == 1
-    assert ('眼睛、鼻子和嘴留在画外'.encode() in calls[0]) == crops_front_and_side
-    if crops_front_and_side:
-        assert '第3格：从头顶到鞋底的背面全身'.encode() in calls[0]
-        assert '第4格：唯一可见五官的正脸头肩特写'.encode() in calls[0]
-        assert '保持上传参考图的原始成像方式与画风'.encode() in calls[0]
+def test_face_emphasis_only_affects_the_four_view_preset(tmp_path_factory):
+    for preset, crops_front_and_side in [('four-view', True), ('three-view', False)]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        store, project_id, session = project
+        configs = configure(store, ZIMAGE)
+        source = upload(store, project_id, session, 'portrait.png', png((64, 96)))
+        calls = []
+        task = run(store, configs, httpx.MockTransport(images_server(calls)), project_id, session,
+                   {'tool': 'image-presets', 'sourceAssetIds': [source],
+                    'parameters': {'preset': preset, 'faceEmphasis': True}})
+        assert task['status'] == 'succeeded', task.get('error')
+        assert len(task['outputs']) == len(calls) == 1
+        assert ('眼睛、鼻子和嘴留在画外'.encode() in calls[0]) == crops_front_and_side
+        if crops_front_and_side:
+            assert '第3格：从头顶到鞋底的背面全身'.encode() in calls[0]
+            assert '第4格：唯一可见五官的正脸头肩特写'.encode() in calls[0]
+            assert '保持上传参考图的原始成像方式与画风'.encode() in calls[0]
 
 
 def test_submission_rejects_tools_without_a_capable_model(project):
@@ -625,7 +643,16 @@ def test_vision_models_default_to_the_vllm_omni_protocol(project):
         ModelConfigs(store.local.repository).save('vision', 'http://gpu:8230/v1', 'facebook/sam3', '', connection_type='self_hosted', protocol='openai')
 
 
-def test_layer_decompose_splits_distinct_objects_and_fills_the_background(project):
+def test_layer_decompose_splits_distinct_objects_and_fills_the_background(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_layer_decompose_splits_distinct_objects_and_fills_the_background(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_layer_decompose_by_boxes_and_description_without_an_editor(project)
+
+
+def check_layer_decompose_splits_distinct_objects_and_fills_the_background(project):
     store, project_id, session = project
     source = upload(store, project_id, session, 'blue.png', png())
     log, edits = [], []
@@ -644,7 +671,7 @@ def test_layer_decompose_splits_distinct_objects_and_fills_the_background(projec
     assert vehicle.getpixel((50, 20))[3] == 255 and vehicle.getpixel((10, 20))[3] == 0
 
 
-def test_layer_decompose_by_boxes_and_description_without_an_editor(project):
+def check_layer_decompose_by_boxes_and_description_without_an_editor(project):
     store, project_id, session = project
     source = upload(store, project_id, session, 'blue.png', png())
     log = []
@@ -671,7 +698,19 @@ def test_layer_decompose_by_boxes_and_description_without_an_editor(project):
     assert task['errorDetails'] == {'code': 'tool_concept_translation', 'params': {'label': '吉他'}}
 
 
-def test_selection_preview_returns_alpha_masks_without_output_assets(project):
+def test_selection_preview_returns_alpha_masks_without_output_assets(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_selection_preview_returns_alpha_masks_without_output_assets(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_selection_preview_checks_source_authority_and_box_bounds(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_selection_preview_cancellation_closes_upstream_work(project)
+
+
+def check_selection_preview_returns_alpha_masks_without_output_assets(project):
     store, project_id, session = project
     source = upload(store, project_id, session, 'blue.png', png())
     log = []
@@ -692,7 +731,7 @@ def test_selection_preview_returns_alpha_masks_without_output_assets(project):
     assert not child(directory, 'tool-tasks').exists() and tools.catalog()['selectionPreview']['available']
 
 
-def test_selection_preview_checks_source_authority_and_box_bounds(project):
+def check_selection_preview_checks_source_authority_and_box_bounds(project):
     store, project_id, session = project
     source = upload(store, project_id, session, 'blue.png', png())
     log = []
@@ -708,7 +747,7 @@ def test_selection_preview_checks_source_authority_and_box_bounds(project):
     assert not log
 
 
-def test_selection_preview_cancellation_closes_upstream_work(project):
+def check_selection_preview_cancellation_closes_upstream_work(project):
     store, project_id, session = project
     source = upload(store, project_id, session, 'blue.png', png())
 
@@ -734,7 +773,19 @@ def test_selection_preview_cancellation_closes_upstream_work(project):
     asyncio.run(check())
 
 
-def test_cutout_applies_exact_user_mask_without_any_model(project):
+def test_cutout_applies_exact_user_mask_without_any_model(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_cutout_applies_exact_user_mask_without_any_model(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_gpt_image_is_never_used_as_a_cutout_matte(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_cutout_uses_sam_when_no_rgba_editor_is_configured(project)
+
+
+def check_cutout_applies_exact_user_mask_without_any_model(project):
     store, project_id, session = project
     source = upload(store, project_id, session, 'blue.png', png())
     mask = upload(store, project_id, session, 'mask.png', base64.b64decode(box_mask((64, 48), (10, 8, 30, 32))))
@@ -746,7 +797,7 @@ def test_cutout_applies_exact_user_mask_without_any_model(project):
     assert result.getpixel((9, 8))[3] == 0 and result.getpixel((30, 20))[3] == 0
 
 
-def test_gpt_image_is_never_used_as_a_cutout_matte(project):
+def check_gpt_image_is_never_used_as_a_cutout_matte(project):
     # gpt-image edits redraw and move the subject, so its alpha would not match the source pixels.
     store, project_id, session = project
     configs = ModelConfigs(store.local.repository)
@@ -763,7 +814,7 @@ def test_gpt_image_is_never_used_as_a_cutout_matte(project):
     assert task['status'] == 'succeeded' and task['requires'] == [] and not calls
 
 
-def test_cutout_uses_sam_when_no_rgba_editor_is_configured(project):
+def check_cutout_uses_sam_when_no_rgba_editor_is_configured(project):
     store, project_id, session = project
     source = upload(store, project_id, session, 'blue.png', png())
     log = []
@@ -774,28 +825,30 @@ def test_cutout_uses_sam_when_no_rgba_editor_is_configured(project):
     assert output_rgba(store, project_id, task).getpixel((5, 5))[3] == 0
 
 
-@pytest.mark.parametrize('mode', [None, 'annotation', 'selection'])
-def test_smart_edit_uses_the_active_mode_and_retains_legacy_combined_edits(project, mode):
-    store, project_id, session = project
-    source = upload(store, project_id, session, 'blue.png', png())
-    annotation = upload(store, project_id, session, 'marked.png', png(color='green'))
-    mask = upload(store, project_id, session, 'mask.png', base64.b64decode(box_mask((64, 48), (10, 8, 30, 32))))
-    calls = []
-    parameters = {'prompt': '改成红色', 'annotationDocument': json.dumps({'strokes': [{'tool': 'text', 'text': '画笔说明'}]})}
-    if mode is not None:
-        parameters['editMode'] = mode
-    task = run(store, configure(store, ('image', 'http://gpu:8210/v1', 'Qwen/Qwen-Image-2.1')),
-               httpx.MockTransport(images_server(calls)), project_id, session,
-               {'tool': 'smart-edit', 'sourceAssetIds': [source], 'maskAssetId': mask,
-                'annotationAssetId': annotation, 'parameters': parameters})
-    assert task['status'] == 'succeeded', task['error']
-    assert calls[0].count(b'name="image"') == (1 if mode == 'selection' else 2)
-    assert ('画笔说明'.encode() in calls[0]) == (mode != 'selection')
-    assert ('逐像素对齐'.encode() in calls[0]) == (mode != 'annotation')
-    result = output_rgba(store, project_id, task)
-    assert result.getpixel((20, 20)) == (255, 0, 0, 255)
-    outside = (255, 0, 0, 255) if mode == 'annotation' else (0, 0, 255, 255)
-    assert result.getpixel((9, 8)) == outside and result.getpixel((30, 20)) == outside
+def test_smart_edit_uses_the_active_mode_and_retains_legacy_combined_edits(tmp_path_factory):
+    for mode in [None, 'annotation', 'selection']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        store, project_id, session = project
+        source = upload(store, project_id, session, 'blue.png', png())
+        annotation = upload(store, project_id, session, 'marked.png', png(color='green'))
+        mask = upload(store, project_id, session, 'mask.png', base64.b64decode(box_mask((64, 48), (10, 8, 30, 32))))
+        calls = []
+        parameters = {'prompt': '改成红色', 'annotationDocument': json.dumps({'strokes': [{'tool': 'text', 'text': '画笔说明'}]})}
+        if mode is not None:
+            parameters['editMode'] = mode
+        task = run(store, configure(store, ('image', 'http://gpu:8210/v1', 'Qwen/Qwen-Image-2.1')),
+                   httpx.MockTransport(images_server(calls)), project_id, session,
+                   {'tool': 'smart-edit', 'sourceAssetIds': [source], 'maskAssetId': mask,
+                    'annotationAssetId': annotation, 'parameters': parameters})
+        assert task['status'] == 'succeeded', task['error']
+        assert calls[0].count(b'name="image"') == (1 if mode == 'selection' else 2)
+        assert ('画笔说明'.encode() in calls[0]) == (mode != 'selection')
+        assert ('逐像素对齐'.encode() in calls[0]) == (mode != 'annotation')
+        result = output_rgba(store, project_id, task)
+        assert result.getpixel((20, 20)) == (255, 0, 0, 255)
+        outside = (255, 0, 0, 255) if mode == 'annotation' else (0, 0, 255, 255)
+        assert result.getpixel((9, 8)) == outside and result.getpixel((30, 20)) == outside
 
 
 def test_smart_edit_reads_editor_text_strokes_and_honours_selected_model(project):
@@ -946,11 +999,17 @@ def test_depth_capture_is_available_only_with_a_depth_model(project):
     assert [model['label'] for model in catalog['capabilities'].get('video.generate', [])] == ['MiniMax-H3']
 
 
-@pytest.mark.parametrize('exception, state', [
-    (httpx.ConnectError, 'failed'), (httpx.ConnectTimeout, 'failed'), (httpx.PoolTimeout, 'failed'),
-    (httpx.ReadTimeout, 'unknown'), (httpx.WriteError, 'unknown'),
-])
-def test_depth_connection_failure_is_distinct_from_unknown_submission(project, exception, state):
+def test_depth_connection_failure_is_distinct_from_unknown_submission(tmp_path_factory):
+    for exception, state in [
+        (httpx.ConnectError, 'failed'), (httpx.ConnectTimeout, 'failed'), (httpx.PoolTimeout, 'failed'),
+        (httpx.ReadTimeout, 'unknown'), (httpx.WriteError, 'unknown'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_depth_connection_failure_is_distinct_from_unknown_submission(project, exception, state)
+
+
+def check_depth_connection_failure_is_distinct_from_unknown_submission(project, exception, state):
     store, project_id, session = project
     source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1))
     calls = []
@@ -988,16 +1047,18 @@ def test_depth_capture_sends_the_clip_at_the_chosen_resolution(project, tmp_path
     assert (log[-1]['width'], log[-1]['height']) == (64, 36) and task['outputs'][0]['title'] == '深度动作捕捉 720P'
 
 
-@pytest.mark.parametrize(('shade', 'low', 'high'), [(0, 245, 256), (128, 50, 80), (255, 0, 12)])
-def test_depth_capture_turns_metric_depth_into_inverse_depth(project, tmp_path, shade, low, high):
-    store, project_id, session = project
-    source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1))
-    server = depth_server([], tmp_path, metric=True, shade=shade, meters=(1.0, 3.0))
-    task = run(store, configure_depth(store), httpx.MockTransport(server), project_id, session,
-               {'tool': 'video-depth-capture', 'sourceAssetIds': [source], 'parameters': {'resolution': '480P'}})
-    assert task['status'] == 'succeeded', task['error']
-    # Gray 128 is about 2 m between 1 and 3 m: inverse depth puts it at a quarter, not half, of the range.
-    assert low <= first_frame(store, project_id, task, tmp_path).getpixel((32, 18)) < high
+def test_depth_capture_turns_metric_depth_into_inverse_depth(tmp_path_factory):
+    for shade, low, high in [(0, 245, 256), (128, 50, 80), (255, 0, 12)]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        store, project_id, session = project
+        source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1))
+        server = depth_server([], tmp_path, metric=True, shade=shade, meters=(1.0, 3.0))
+        task = run(store, configure_depth(store), httpx.MockTransport(server), project_id, session,
+                   {'tool': 'video-depth-capture', 'sourceAssetIds': [source], 'parameters': {'resolution': '480P'}})
+        assert task['status'] == 'succeeded', task['error']
+        # Gray 128 is about 2 m between 1 and 3 m: inverse depth puts it at a quarter, not half, of the range.
+        assert low <= first_frame(store, project_id, task, tmp_path).getpixel((32, 18)) < high
 
 
 def test_depth_capture_rejects_long_clips_and_unknown_resolutions_before_calling_the_model(project, tmp_path):
@@ -1054,9 +1115,14 @@ def structure_reference(store, configs, server, project_id, session, source, **p
                {'tool': 'video-structure-reference', 'sourceAssetIds': [source], 'parameters': parameters})
 
 
-@pytest.mark.parametrize(('instance', 'expected'), [({'id': 4}, ((4,),) * 24), ({}, ()), ({'id': '4'}, ())],
-                         ids=['integer-identities', 'no-identities', 'non-integer-identities'])
-def test_tracking_reports_identities_only_when_every_instance_has_an_integer_one(project, instance, expected):
+def test_tracking_reports_identities_only_when_every_instance_has_an_integer_one(tmp_path_factory):
+    for instance, expected in [({'id': 4}, ((4,),) * 24), ({}, ()), ({'id': '4'}, ())]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_tracking_reports_identities_only_when_every_instance_has_an_integer_one(project, instance, expected)
+
+
+def check_tracking_reports_identities_only_when_every_instance_has_an_integer_one(project, instance, expected):
     store, _, _ = project
     config = configure(store, SAM3).list()[0]
     config = ModelConfigs(store.local.repository).resolve(config['id'], config['kind'])
@@ -1080,7 +1146,22 @@ def test_structure_reference_needs_both_a_tracking_and_a_depth_model(project):
     assert [item['capability'] for item in tools['video-structure-reference']['requires']] == ['video.matting', 'video.motion_capture']
 
 
-def test_structure_reference_keeps_every_frame_and_colours_the_tracked_subject(project, tmp_path):
+def test_structure_reference_keeps_every_frame_and_colours_the_tracked_subject(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_structure_reference_keeps_every_frame_and_colours_the_tracked_subject(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_structure_reference_puts_a_variable_frame_rate_source_on_a_constant_timeline(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_structure_reference_without_a_subject_keeps_the_scene_unless_one_was_named(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_structure_reference_can_render_subject_depth_without_publishing_intermediate_nodes(project, tmp_path)
+
+
+def check_structure_reference_keeps_every_frame_and_colours_the_tracked_subject(project, tmp_path):
     store, project_id, session = project
     source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1))
     prompts, depths = [], []
@@ -1100,7 +1181,7 @@ def test_structure_reference_keeps_every_frame_and_colours_the_tracked_subject(p
         assert abs(red - green) < 12 and abs(green - blue) < 12 and 90 < green < 200
 
 
-def test_structure_reference_puts_a_variable_frame_rate_source_on_a_constant_timeline(project, tmp_path):
+def check_structure_reference_puts_a_variable_frame_rate_source_on_a_constant_timeline(project, tmp_path):
     store, project_id, session = project
     path = tmp_path / 'variable.mp4'
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=64x36:rate=10:duration=2',
@@ -1118,7 +1199,7 @@ def test_structure_reference_puts_a_variable_frame_rate_source_on_a_constant_tim
     assert float(stream['duration']) == pytest.approx(2.0, abs=0.01)
 
 
-def test_structure_reference_without_a_subject_keeps_the_scene_unless_one_was_named(project, tmp_path):
+def check_structure_reference_without_a_subject_keeps_the_scene_unless_one_was_named(project, tmp_path):
     store, project_id, session = project
     source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1))
     configs = configure_structure_reference(store)
@@ -1135,7 +1216,7 @@ def test_structure_reference_without_a_subject_keeps_the_scene_unless_one_was_na
     assert prompts == ['person', 'person', 'cat'] and len(depths) == 2
 
 
-def test_structure_reference_can_render_subject_depth_without_publishing_intermediate_nodes(project, tmp_path):
+def check_structure_reference_can_render_subject_depth_without_publishing_intermediate_nodes(project, tmp_path):
     store, project_id, session = project
     source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1))
     depths = []
@@ -1157,13 +1238,19 @@ def test_structure_reference_can_render_subject_depth_without_publishing_interme
     assert no_match['outputs'] == []
 
 
-@pytest.mark.parametrize(('clip', 'parameters', 'code', 'text'), [
-    ((31, '24'), {}, 'tool_structure_reference_duration', '不超过 30 秒'),
-    ((25, '90'), {}, 'tool_structure_reference_frames', '最多处理 2048 帧'),
-    ((1, '24'), {'resolution': '1080P'}, 'invalid_input', '不在可选范围内'),
-    ((31, '24'), {'prompt': '三花猫'}, 'tool_structure_reference_duration', '不超过 30 秒'),
-], ids=['too-long', 'too-many-frames', 'unknown-resolution', 'too-long-with-a-subject-to-translate'])
-def test_structure_reference_rejects_unusable_input_before_calling_any_model(project, tmp_path, clip, parameters, code, text):
+def test_structure_reference_rejects_unusable_input_before_calling_any_model(tmp_path_factory):
+    for clip, parameters, code, text in [
+        ((31, '24'), {}, 'tool_structure_reference_duration', '不超过 30 秒'),
+        ((25, '90'), {}, 'tool_structure_reference_frames', '最多处理 2048 帧'),
+        ((1, '24'), {'resolution': '1080P'}, 'invalid_input', '不在可选范围内'),
+        ((31, '24'), {'prompt': '三花猫'}, 'tool_structure_reference_duration', '不超过 30 秒'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_structure_reference_rejects_unusable_input_before_calling_any_model(project, tmp_path, clip, parameters, code, text)
+
+
+def check_structure_reference_rejects_unusable_input_before_calling_any_model(project, tmp_path, clip, parameters, code, text):
     store, project_id, session = project
     seconds, rate = clip
     data = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'color=c=gray:size=64x36:rate={rate}', '-t', str(seconds),
@@ -1183,19 +1270,28 @@ def test_structure_reference_rejects_unusable_input_before_calling_any_model(pro
     assert requests == [] and task['outputs'] == []
 
 
-@pytest.mark.parametrize(('service', 'extra'), [('tracked', 1), ('tracked', -1), ('depth', 1), ('depth', -1)])
-def test_structure_reference_refuses_a_tracking_or_depth_answer_with_another_frame_count_than_the_clip(project, tmp_path, service, extra):
-    store, project_id, session = project
-    source = upload(store, project_id, session, 'clip.mp4', mp4(1))
-    depths = []
-    server = structure_reference_server([], depths, tmp_path, **{f'extra_{service}_frames': extra})
-    task = structure_reference(store, configure_structure_reference(store), server, project_id, session, source)
-    assert task['status'] == 'failed' and task['errorDetails']['code'] == 'tool_structure_reference_misaligned' and task['outputs'] == []
-    assert len(depths) == (1 if service == 'depth' else 0)
+def test_structure_reference_refuses_a_tracking_or_depth_answer_with_another_frame_count_than_the_clip(tmp_path_factory):
+    for service, extra in [('tracked', 1), ('tracked', -1), ('depth', 1), ('depth', -1)]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        store, project_id, session = project
+        source = upload(store, project_id, session, 'clip.mp4', mp4(1))
+        depths = []
+        server = structure_reference_server([], depths, tmp_path, **{f'extra_{service}_frames': extra})
+        task = structure_reference(store, configure_structure_reference(store), server, project_id, session, source)
+        assert task['status'] == 'failed' and task['errorDetails']['code'] == 'tool_structure_reference_misaligned' and task['outputs'] == []
+        assert len(depths) == (1 if service == 'depth' else 0)
 
 
-@pytest.mark.parametrize(('last', 'refused'), [(2047, False), (2048, True)], ids=['2048-frames', '2049-frames'])
-def test_structure_reference_bounds_the_frames_it_sends_when_the_container_understates_its_length(project, tmp_path, monkeypatch, last, refused):
+def test_structure_reference_bounds_the_frames_it_sends_when_the_container_understates_its_length(tmp_path_factory):
+    for last, refused in [(2047, False), (2048, True)]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_structure_reference_bounds_the_frames_it_sends_when_the_container_understates_its_length(project, tmp_path, monkeypatch, last, refused)
+
+
+def check_structure_reference_bounds_the_frames_it_sends_when_the_container_understates_its_length(project, tmp_path, monkeypatch, last, refused):
     store, project_id, session = project
     path = tmp_path / 'variable.mp4'
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', f'color=c=gray:size=64x36:rate=100:duration={(last + 1) / 100}',
@@ -1220,7 +1316,16 @@ def test_structure_reference_bounds_the_frames_it_sends_when_the_container_under
         assert requests == [('/v1/videos/segmentations', 2048)]
 
 
-def test_structure_reference_runs_from_the_agent_tools_and_publishes_a_video_node(project, tmp_path):
+def test_structure_reference_runs_from_the_agent_tools_and_publishes_a_video_node(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_structure_reference_runs_from_the_agent_tools_and_publishes_a_video_node(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_agent_video_tools_share_submission_status_and_publish_validation(project, tmp_path)
+
+
+def check_structure_reference_runs_from_the_agent_tools_and_publishes_a_video_node(project, tmp_path):
     store, project_id, session = project
     source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1))
     configs = configure_structure_reference(store)
@@ -1264,7 +1369,7 @@ def test_structure_reference_runs_from_the_agent_tools_and_publishes_a_video_nod
     asyncio.run(go())
 
 
-def test_agent_video_tools_share_submission_status_and_publish_validation(project, tmp_path):
+def check_agent_video_tools_share_submission_status_and_publish_validation(project, tmp_path):
     store, project_id, session = project
     source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1))
     configs = configure_structure_reference(store)
@@ -1306,11 +1411,17 @@ def test_agent_video_tools_share_submission_status_and_publish_validation(projec
     asyncio.run(go())
 
 
-@pytest.mark.parametrize(('tool', 'source_count'), [
-    ('video-matting', 2), ('video-depth-capture', 2), ('video-structure-reference', 2),
-    ('video-blockout', 2), ('video-mask-composite', 1), ('video-mask-composite', 3),
-])
-def test_scoped_video_tools_reject_extra_or_missing_sources_before_model_calls(project, tool, source_count):
+def test_scoped_video_tools_reject_extra_or_missing_sources_before_model_calls(tmp_path_factory):
+    for tool, source_count in [
+        ('video-matting', 2), ('video-depth-capture', 2), ('video-structure-reference', 2),
+        ('video-blockout', 2), ('video-mask-composite', 1), ('video-mask-composite', 3),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_scoped_video_tools_reject_extra_or_missing_sources_before_model_calls(project, tool, source_count)
+
+
+def check_scoped_video_tools_reject_extra_or_missing_sources_before_model_calls(project, tool, source_count):
     store, project_id, session = project
     configs = configure_structure_reference(store)
     source_ids = [upload(store, project_id, session, f'source-{index}.mp4', mp4(1)) for index in range(3)]
@@ -1421,7 +1532,19 @@ def gray_mp4(seconds=1, size='64x36', color='0x808080'):
                           capture_output=True, check=True).stdout
 
 
-def test_video_matting_mask_is_white_on_black_for_later_steps(project, tmp_path):
+def test_video_matting_mask_is_white_on_black_for_later_steps(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_video_matting_mask_is_white_on_black_for_later_steps(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_mask_composite_keeps_content_inside_the_mask_and_stretches_it(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_mask_composite_rejects_a_mask_on_another_timeline(project)
+
+
+def check_video_matting_mask_is_white_on_black_for_later_steps(project, tmp_path):
     store, project_id, session = project
     source = upload(store, project_id, session, 'clip.mp4', sound_mp4(1))
     task = run(store, configure(store, SAM3), httpx.MockTransport(tracking_server([])), project_id, session,
@@ -1432,7 +1555,7 @@ def test_video_matting_mask_is_white_on_black_for_later_steps(project, tmp_path)
     assert min(frame.getpixel((10, 18))) > 230 and max(frame.getpixel((54, 18))) < 25  # Tracked left half white.
 
 
-def test_mask_composite_keeps_content_inside_the_mask_and_stretches_it(project, tmp_path):
+def check_mask_composite_keeps_content_inside_the_mask_and_stretches_it(project, tmp_path):
     store, project_id, session = project
     depth = upload(store, project_id, session, 'depth.mp4', gray_mp4(1))
     # Mask: the left half white.
@@ -1459,7 +1582,7 @@ def test_mask_composite_keeps_content_inside_the_mask_and_stretches_it(project, 
     assert error.value.code == 'tool_source_count'
 
 
-def test_mask_composite_rejects_a_mask_on_another_timeline(project):
+def check_mask_composite_rejects_a_mask_on_another_timeline(project):
     store, project_id, session = project
     depth = upload(store, project_id, session, 'depth.mp4', gray_mp4(1))
     configs = configure(store)
@@ -1484,12 +1607,19 @@ def test_mask_composite_rejects_a_mask_on_another_timeline(project):
 # Missing tool models retain actionable reasons at the real HTTP boundary.
 
 
-@pytest.mark.parametrize('language', ['zh-CN', 'en-US'])
-@pytest.mark.parametrize('operation,capability,chinese,english', [
-    ('resize', 'image.edit', '图生图/图片编辑', 'image editing'),
-    ('selection', 'image.segment', '图像分割', 'image segmentation'),
-])
-def test_missing_tool_model_http_names_required_capability_without_creating_work(
+def test_missing_tool_model_http_names_required_capability_without_creating_work(tmp_path_factory):
+    for operation, capability, chinese, english in [
+        ('resize', 'image.edit', '图生图/图片编辑', 'image editing'),
+        ('selection', 'image.segment', '图像分割', 'image segmentation'),
+    ]:
+        for language in ['zh-CN', 'en-US']:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                tmp_path = tmp_path_factory.mktemp('case')
+                project = make_project_case(tmp_path)
+                check_missing_tool_model_http_names_required_capability_without_creating_work(project, monkeypatch, language, operation, capability, chinese, english)
+
+
+def check_missing_tool_model_http_names_required_capability_without_creating_work(
     project, monkeypatch, language, operation, capability, chinese, english,
 ):
     store, project_id, session = project
@@ -1533,8 +1663,14 @@ def test_missing_tool_model_http_names_required_capability_without_creating_work
 # Optional background completion fixes its model choice before segmentation.
 
 
-@pytest.mark.parametrize('state', ['paused', 'unsupported', 'added', 'changed', 'legacy'])
-def test_layer_background_completion_never_selects_a_later_model_for_new_work(project, state):
+def test_layer_background_completion_never_selects_a_later_model_for_new_work(tmp_path_factory):
+    for state in ['paused', 'unsupported', 'added', 'changed', 'legacy']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_layer_background_completion_never_selects_a_later_model_for_new_work(project, state)
+
+
+def check_layer_background_completion_never_selects_a_later_model_for_new_work(project, state):
     store, pid, session = project
     configs = configure(store, SAM3)
     model = None

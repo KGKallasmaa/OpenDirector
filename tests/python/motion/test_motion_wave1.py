@@ -1196,7 +1196,16 @@ def test_motion_chat_sse_bilingual_error_localization_and_sanitization(tmp_path)
     assert "SECRET_INTERNAL_STACK_12345" not in ev_crash_zh[-1]["message"]
 
 
-def test_render_job_status_propagates_error_code_and_localizes_specific_errors(
+def test_render_job_status_propagates_error_code_and_localizes_specific_errors(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_render_job_status_propagates_error_code_and_localizes_specific_errors(tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_inspect_frames_route_sanitizes_unexpected_errors_and_localizes(tmp_path, monkeypatch)
+
+
+def check_render_job_status_propagates_error_code_and_localizes_specific_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import opendirector.application.motion.motion_web_render as mwr
@@ -1250,7 +1259,7 @@ def test_render_job_status_propagates_error_code_and_localizes_specific_errors(
     assert "Chrome" in r_zh.json()["error"]
 
 
-def test_inspect_frames_route_sanitizes_unexpected_errors_and_localizes(
+def check_inspect_frames_route_sanitizes_unexpected_errors_and_localizes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import opendirector.application.motion.motion_web_render as mwr
