@@ -27,8 +27,7 @@ def png():
     return out.getvalue()
 
 
-@pytest.fixture
-def tool_project(tmp_path):
+def make_tool_project_case(tmp_path):
     store = LocalProjects(tmp_path)
     project_id, session, node_id = str(uuid4()), str(uuid4()), str(uuid4())
     projects = CreationProjects(store)
@@ -49,6 +48,11 @@ def tool_project(tmp_path):
         parameters={'kind': 'normal', 'resolution': '2K'}, boxes=[],
         canvas=dict(nodeId=node_id, sourceNodeIds=[node_id]))
     return store, projects, assets, project_id, session, source, value, service
+
+
+@pytest.fixture
+def tool_project(tmp_path):
+    return make_tool_project_case(tmp_path)
 
 
 def test_history_is_service_owned_and_placement_acknowledgement_survives_restart(tool_project):
@@ -206,8 +210,15 @@ def test_multi_output_identities_use_the_target_only_for_the_matching_first_kind
     assert output_item_id(task, 1, 'video') == output_item_id(task, 1, 'video')
 
 
-@pytest.mark.parametrize('model_kind', ['vision', 'image', 'video'])
-def test_selection_route_uses_owned_assets_in_unified_projects(tool_project, monkeypatch, model_kind):
+def test_selection_route_uses_owned_assets_in_unified_projects(tmp_path_factory):
+    for model_kind in ['vision', 'image', 'video']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            tool_project = make_tool_project_case(tmp_path)
+            check_selection_route_uses_owned_assets_in_unified_projects(tool_project, monkeypatch, model_kind)
+
+
+def check_selection_route_uses_owned_assets_in_unified_projects(tool_project, monkeypatch, model_kind):
     import base64
     from opendirector.domain.providers.capabilities import Segment
     from opendirector.integrations.model_adapters import VllmOmniSegmentation

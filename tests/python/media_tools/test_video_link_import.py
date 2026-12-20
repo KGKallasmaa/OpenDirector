@@ -41,26 +41,30 @@ def clip():
                            'pipe:1'], capture_output=True, check=True).stdout
 
 
-@pytest.fixture
-def project(tmp_path):
+def make_project_case(tmp_path):
     store, pid, session = new_project(tmp_path, 'Link import')
     return store, str(pid), session
 
 
-@pytest.mark.parametrize('url, code', [
-    ('ftp://example.com/video', 'url_import_invalid'),
-    ('not a url', 'url_import_invalid'),
-    ('https://user:secret@example.com/v', 'url_import_invalid'),
-    ('http://localhost:8000/v', 'url_import_private'),
-    ('http://127.0.0.1/v', 'url_import_private'),
-    ('http://192.168.1.10/v', 'url_import_private'),
-    ('http://[::1]/v', 'url_import_private'),
-    ('http://printer.local/v', 'url_import_private'),
-])
-def test_link_validation_rejects_non_web_and_private_addresses(url, code):
-    with pytest.raises(ProjectError) as rejected:
-        downloads.validate_url(url)
-    assert rejected.value.code == code
+@pytest.fixture
+def project(tmp_path):
+    return make_project_case(tmp_path)
+
+
+def test_link_validation_rejects_non_web_and_private_addresses():
+    for url, code in [
+        ('ftp://example.com/video', 'url_import_invalid'),
+        ('not a url', 'url_import_invalid'),
+        ('https://user:secret@example.com/v', 'url_import_invalid'),
+        ('http://localhost:8000/v', 'url_import_private'),
+        ('http://127.0.0.1/v', 'url_import_private'),
+        ('http://192.168.1.10/v', 'url_import_private'),
+        ('http://[::1]/v', 'url_import_private'),
+        ('http://printer.local/v', 'url_import_private'),
+    ]:
+        with pytest.raises(ProjectError) as rejected:
+            downloads.validate_url(url)
+        assert rejected.value.code == code
 
 
 class YoutubeDLError(Exception):
@@ -125,21 +129,22 @@ def fetch(tmp_path, info, *, chunks=(), files=(), max_bytes=1000):
                                   'format': downloads.download_format(), 'maxBytes': max_bytes, 'maxSeconds': 900}, FAKE_YTDLP)
 
 
-@pytest.mark.parametrize('info, code', [
-    ({'_type': 'playlist'}, 'url_import_playlist'),
-    ({'is_live': True}, 'url_import_live'),
-    ({'duration': 16 * 60}, 'url_import_too_long'),
-    ({'duration': 10, 'skip': True}, 'url_import_failed'),
-    ({'duration': 10, 'skip': True, 'filesize_approx': 5000}, 'url_import_too_large'),
-    ({'error': 'ERROR: Unsupported URL: https://example.com/'}, 'url_import_unsupported'),
-    ({'error': 'ERROR: No suitable extractor found for URL https://example.com/'}, 'url_import_unsupported'),
-    ({'error': 'ERROR: [site] 1: HTTP Error 412'}, 'url_import_failed'),
-    ({'error': 'ERROR: [site] 1: <urlopen error opendirector-blocked-address: intranet>'}, 'url_import_private'),
-])
-def test_worker_rejects_what_it_cannot_import(tmp_path, info, code):
-    with pytest.raises(download_worker.Rejected) as rejected:
-        fetch(tmp_path, info)
-    assert rejected.value.code == code
+def test_worker_rejects_what_it_cannot_import(tmp_path_factory):
+    for info, code in [
+        ({'_type': 'playlist'}, 'url_import_playlist'),
+        ({'is_live': True}, 'url_import_live'),
+        ({'duration': 16 * 60}, 'url_import_too_long'),
+        ({'duration': 10, 'skip': True}, 'url_import_failed'),
+        ({'duration': 10, 'skip': True, 'filesize_approx': 5000}, 'url_import_too_large'),
+        ({'error': 'ERROR: Unsupported URL: https://example.com/'}, 'url_import_unsupported'),
+        ({'error': 'ERROR: No suitable extractor found for URL https://example.com/'}, 'url_import_unsupported'),
+        ({'error': 'ERROR: [site] 1: HTTP Error 412'}, 'url_import_failed'),
+        ({'error': 'ERROR: [site] 1: <urlopen error opendirector-blocked-address: intranet>'}, 'url_import_private'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.raises(download_worker.Rejected) as rejected:
+            fetch(tmp_path, info)
+        assert rejected.value.code == code
 
 
 def test_a_playlist_is_refused_without_reading_its_entries(tmp_path):
@@ -151,7 +156,16 @@ def test_a_playlist_is_refused_without_reading_its_entries(tmp_path):
     assert rejected.value.code == 'url_import_playlist'
 
 
-def test_worker_stops_once_the_streamed_bytes_exceed_the_budget(tmp_path):
+def test_worker_stops_once_the_streamed_bytes_exceed_the_budget(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_worker_stops_once_the_streamed_bytes_exceed_the_budget(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_worker_counts_each_separate_stream_once_across_finish_events(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_worker_uses_site_extractors_direct_connections_and_playable_formats(tmp_path)
+
+
+def check_worker_stops_once_the_streamed_bytes_exceed_the_budget(tmp_path):
     with pytest.raises(download_worker.Rejected) as streamed:
         fetch(tmp_path, {'title': 'Unknown size and duration'}, chunks=(600, 1200))
     assert streamed.value.code == 'url_import_too_large'
@@ -160,13 +174,13 @@ def test_worker_stops_once_the_streamed_bytes_exceed_the_budget(tmp_path):
     assert large.value.code == 'url_import_too_large'
 
 
-def test_worker_counts_each_separate_stream_once_across_finish_events(tmp_path):
+def check_worker_counts_each_separate_stream_once_across_finish_events(tmp_path):
     files = (('source.f30080.mp4', 600), ('source.f30280.m4a', 300))
     video = fetch(tmp_path, {'title': 'Two streams', 'duration': 10}, files=files)
     assert Path(video['path']).read_bytes() == b'video'
 
 
-def test_worker_uses_site_extractors_direct_connections_and_playable_formats(tmp_path):
+def check_worker_uses_site_extractors_direct_connections_and_playable_formats(tmp_path):
     video = fetch(tmp_path, {'title': 'A/B: test', 'duration': 12.5, 'webpage_url': 'https://www.example.com/v/1',
                              'extractor_key': 'Example'})
     assert Path(video['path']).read_bytes() == b'video' and video['title'] == 'A/B: test' and video['site'] == 'Example'
@@ -183,28 +197,28 @@ def answers(*addresses):
                                                  (item, port)) for item in addresses]
 
 
-@pytest.mark.parametrize('addresses, allowed', [
-    (('93.184.216.34',), True),
-    (('2606:2800:220:1:248:1893:25c8:1946',), True),
-    (('93.184.216.34', '10.0.0.5'), False),
-    (('127.0.0.1',), False),
-    (('169.254.169.254',), False),
-    (('100.64.0.1',), False),
-    (('::1',), False),
-    (('::ffff:192.168.1.10',), False),
-    (('fd00::1',), False),
-    (('64:ff9b::7f00:1',), False),
-    (('::127.0.0.1',), False),
-    (('224.0.0.1',), False),
-    ((), False),
-])
-def test_resolver_guard_rejects_any_non_global_answer(addresses, allowed):
-    checked = download_worker.guard(answers(*addresses))
-    if allowed:
-        assert checked('video.example', 443)
-    else:
-        with pytest.raises(OSError, match=download_worker.BLOCKED):
-            checked('video.example', 443)
+def test_resolver_guard_rejects_any_non_global_answer():
+    for addresses, allowed in [
+        (('93.184.216.34',), True),
+        (('2606:2800:220:1:248:1893:25c8:1946',), True),
+        (('93.184.216.34', '10.0.0.5'), False),
+        (('127.0.0.1',), False),
+        (('169.254.169.254',), False),
+        (('100.64.0.1',), False),
+        (('::1',), False),
+        (('::ffff:192.168.1.10',), False),
+        (('fd00::1',), False),
+        (('64:ff9b::7f00:1',), False),
+        (('::127.0.0.1',), False),
+        (('224.0.0.1',), False),
+        ((), False),
+    ]:
+        checked = download_worker.guard(answers(*addresses))
+        if allowed:
+            assert checked('video.example', 443)
+        else:
+            with pytest.raises(OSError, match=download_worker.BLOCKED):
+                checked('video.example', 443)
 
 
 def test_guarded_resolver_stops_a_host_agnostic_extractor_before_it_connects(tmp_path, monkeypatch):
@@ -468,15 +482,32 @@ class FakeDownload:
         return downloads.DownloadedVideo(path=path, title='Reference clip', url=url, site='Example', duration=2.0)
 
 
-@pytest.fixture
-def fake_download(monkeypatch, clip):
+def make_fake_download_case(monkeypatch, clip):
     fake = FakeDownload(clip)
     monkeypatch.setattr(downloads, 'download_video', fake)
     monkeypatch.setattr(creation_assets, 'download_video', fake)
     return fake
 
 
-def test_link_staging_registers_through_asset_import_and_does_not_download_twice(project, fake_download):
+@pytest.fixture
+def fake_download(monkeypatch, clip):
+    return make_fake_download_case(monkeypatch, clip)
+
+
+def test_link_staging_registers_through_asset_import_and_does_not_download_twice(clip, tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        fake_download = make_fake_download_case(monkeypatch, clip)
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_link_staging_registers_through_asset_import_and_does_not_download_twice(project, fake_download)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        fake_download = make_fake_download_case(monkeypatch, clip)
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_cancelled_download_stages_nothing(project, fake_download)
+
+
+def check_link_staging_registers_through_asset_import_and_does_not_download_twice(project, fake_download):
     store, project_id, session = project
     handle = uuid4()
     assets = CreationAssets(store)
@@ -495,7 +526,7 @@ def test_link_staging_registers_through_asset_import_and_does_not_download_twice
     assert asset.name == 'Reference clip.mp4' and asset.provenance.source == 'upload'
 
 
-def test_cancelled_download_stages_nothing(project, fake_download):
+def check_cancelled_download_stages_nothing(project, fake_download):
     store, project_id, session = project
     handle = uuid4()
     assets = CreationAssets(store)
@@ -505,8 +536,16 @@ def test_cancelled_download_stages_nothing(project, fake_download):
     assert assets.uploads.owner(project_id, handle, session) is None and store.snapshot(project_id).assets == ()
 
 
-@pytest.mark.parametrize('cancel_at', [3, 7])
-def test_cancelling_while_staging_leaves_no_staged_copy(monkeypatch, project, fake_download, clip, cancel_at):
+def test_cancelling_while_staging_leaves_no_staged_copy(clip, tmp_path_factory):
+    for cancel_at in [3, 7]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            fake_download = make_fake_download_case(monkeypatch, clip)
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_cancelling_while_staging_leaves_no_staged_copy(monkeypatch, project, fake_download, clip, cancel_at)
+
+
+def check_cancelling_while_staging_leaves_no_staged_copy(monkeypatch, project, fake_download, clip, cancel_at):
     store, project_id, session = project
     handle = uuid4()
     assets = CreationAssets(store)

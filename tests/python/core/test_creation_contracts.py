@@ -139,45 +139,49 @@ def test_cross_language_fixture_matches_normalized_python_contract():
     assert json.loads((ROOT / 'tests/fixtures/creation-project.json').read_text(encoding='utf-8')) == wire()
 
 
-@pytest.mark.parametrize(('role', 'action', 'expected'), [
-    ('empty', 'configure_generation', 'empty'), ('empty', 'upload_material', 'material'),
-    ('empty', 'save_manual_text', 'material'), ('empty', 'add_reference', 'generation'),
-    ('empty', 'accept_generation', 'generation'), ('material', 'upload_material', 'material'),
-    ('material', 'save_manual_text', 'material'), ('generation', 'accept_generation', 'generation'),
-    ('generation', 'add_reference', 'generation'), ('generation', 'select_result', 'generation'),
-])
-def test_purpose_locks_only_after_accepted_operation(role, action, expected):
-    assert role_after(role, action, accepted=False) == role
-    assert role_after(role, action) == expected
+def test_purpose_locks_only_after_accepted_operation():
+    for role, action, expected in [
+        ('empty', 'configure_generation', 'empty'), ('empty', 'upload_material', 'material'),
+        ('empty', 'save_manual_text', 'material'), ('empty', 'add_reference', 'generation'),
+        ('empty', 'accept_generation', 'generation'), ('material', 'upload_material', 'material'),
+        ('material', 'save_manual_text', 'material'), ('generation', 'accept_generation', 'generation'),
+        ('generation', 'add_reference', 'generation'), ('generation', 'select_result', 'generation'),
+    ]:
+        assert role_after(role, action, accepted=False) == role
+        assert role_after(role, action) == expected
 
 
-@pytest.mark.parametrize(('role', 'action'), [
-    ('material', 'accept_generation'), ('material', 'add_reference'), ('material', 'configure_generation'),
-    ('generation', 'save_manual_text'), ('generation', 'upload_material'), ('empty', 'select_result'),
-])
-def test_role_restrictions_cannot_be_bypassed_by_shared_media_type(role, action):
-    with pytest.raises(ValueError, match='incompatible'):
-        role_after(role, action)
+def test_role_restrictions_cannot_be_bypassed_by_shared_media_type():
+    for role, action in [
+        ('material', 'accept_generation'), ('material', 'add_reference'), ('material', 'configure_generation'),
+        ('generation', 'save_manual_text'), ('generation', 'upload_material'), ('empty', 'select_result'),
+    ]:
+        with pytest.raises(ValueError, match='incompatible'):
+            role_after(role, action)
 
 
-@pytest.mark.parametrize('mutate', [
-    lambda p: p.update(formatVersion=1),
-    lambda p: p.update(nodes=[]),
-    lambda p: p['canvasItems'][0].update(kind='image'),
-    lambda p: p['canvasItems'][0]['binding'].update(approved=True),
-    lambda p: p['canvasItems'][1]['binding']['objectRef'].update(assetId=str(uid(999))),
-    lambda p: p['canvasItems'][1]['binding']['objectRef'].update(fingerprint='sha256:' + '0' * 64),
-    lambda p: p['canvasItems'][1].update(projectId=str(uid(999))),
-    lambda p: p['canvasItems'][0].update(parentId=p['canvasItems'][1]['id']),
-    lambda p: p['editorDocuments'][0].update(schemaVersion=2),
-    lambda p: p['editorDocuments'][0]['data'].update(voice=p['canvasItems'][1]['binding']['objectRef']),
-    lambda p: p['editorDocuments'][1]['data']['tracks'][0]['clips'][0].update(outPoint=10),
-    lambda p: p['editorDocuments'][5]['data']['layers'][0]['content'].update(src='blob:temporary'),
-    lambda p: p['generationSpecs'][0].update(purpose='draft'),
-    lambda p: p['assets'][0].update(path='../credentials'),
-    lambda p: p['canvasItems'][0].update(width=float('nan')),
-])
-def test_inconsistent_new_project_graph_is_rejected(mutate):
+def test_inconsistent_new_project_graph_is_rejected():
+    for mutate in [
+        lambda p: p.update(formatVersion=1),
+        lambda p: p.update(nodes=[]),
+        lambda p: p['canvasItems'][0].update(kind='image'),
+        lambda p: p['canvasItems'][0]['binding'].update(approved=True),
+        lambda p: p['canvasItems'][1]['binding']['objectRef'].update(assetId=str(uid(999))),
+        lambda p: p['canvasItems'][1]['binding']['objectRef'].update(fingerprint='sha256:' + '0' * 64),
+        lambda p: p['canvasItems'][1].update(projectId=str(uid(999))),
+        lambda p: p['canvasItems'][0].update(parentId=p['canvasItems'][1]['id']),
+        lambda p: p['editorDocuments'][0].update(schemaVersion=2),
+        lambda p: p['editorDocuments'][0]['data'].update(voice=p['canvasItems'][1]['binding']['objectRef']),
+        lambda p: p['editorDocuments'][1]['data']['tracks'][0]['clips'][0].update(outPoint=10),
+        lambda p: p['editorDocuments'][5]['data']['layers'][0]['content'].update(src='blob:temporary'),
+        lambda p: p['generationSpecs'][0].update(purpose='draft'),
+        lambda p: p['assets'][0].update(path='../credentials'),
+        lambda p: p['canvasItems'][0].update(width=float('nan')),
+    ]:
+        check_inconsistent_new_project_graph_is_rejected(mutate)
+
+
+def check_inconsistent_new_project_graph_is_rejected(mutate):
     data = wire()
     mutate(data)
     with pytest.raises(ValidationError):
@@ -216,36 +220,36 @@ def test_undo_can_restore_empty_display_without_removing_accepted_history():
     assert restored.generationSpecs[0].purpose == 'generation'
 
 
-@pytest.mark.parametrize('links', [
-    [(51, 60)],
-    [(51, 62), (54, 60)],
-    [(51, 62), (54, 63), (55, 60)],
-])
-def test_following_self_references_and_cycles_roundtrip_without_changing_jobs(links):
-    data = wire()
-    frozen_jobs = json.dumps(data['jobs'], sort_keys=True)
-    for item_id, spec_id in [(54, 62), (55, 63)]:
-        data['generationSpecs'].append(entity(spec_id, kind='image', purpose='generation', prompt='Next image'))
-        data['canvasItems'].append(entity(item_id, kind='image', binding=dict(role='generation', objectRef=dict(id=uid(spec_id)))))
-    data['references'] = [entity(80 + index, targetSpecId=uid(target), binding='follow_current', source=dict(id=uid(source)))
-                          for index, (source, target) in enumerate(links)]
-    restored = ProjectSnapshot.model_validate(data)
-    assert ProjectSnapshot.model_validate_json(restored.model_dump_json()) == restored
-    assert len(restored.references) == len(links)
-    assert json.dumps(restored.model_dump(mode='json')['jobs'], sort_keys=True) == frozen_jobs
+def test_following_self_references_and_cycles_roundtrip_without_changing_jobs():
+    for links in [
+        [(51, 60)],
+        [(51, 62), (54, 60)],
+        [(51, 62), (54, 63), (55, 60)],
+    ]:
+        data = wire()
+        frozen_jobs = json.dumps(data['jobs'], sort_keys=True)
+        for item_id, spec_id in [(54, 62), (55, 63)]:
+            data['generationSpecs'].append(entity(spec_id, kind='image', purpose='generation', prompt='Next image'))
+            data['canvasItems'].append(entity(item_id, kind='image', binding=dict(role='generation', objectRef=dict(id=uid(spec_id)))))
+        data['references'] = [entity(80 + index, targetSpecId=uid(target), binding='follow_current', source=dict(id=uid(source)))
+                              for index, (source, target) in enumerate(links)]
+        restored = ProjectSnapshot.model_validate(data)
+        assert ProjectSnapshot.model_validate_json(restored.model_dump_json()) == restored
+        assert len(restored.references) == len(links)
+        assert json.dumps(restored.model_dump(mode='json')['jobs'], sort_keys=True) == frozen_jobs
 
 
-@pytest.mark.parametrize('relationship', ['group', 'job_attempt'])
-def test_non_reference_cycles_remain_rejected(relationship):
-    data = wire()
-    if relationship == 'group':
-        data['canvasItems'][10]['parentId'] = str(uid(54))
-        data['canvasItems'].append(entity(54, kind='group', parentId=uid(50)))
-    else:
-        data['jobs'][0]['previousJobId'] = str(uid(72))
-        data['jobs'].append({**data['jobs'][0], 'id': str(uid(72)), 'previousJobId': str(uid(70))})
-    with pytest.raises(ValidationError, match='Cyclic canvas group hierarchy' if relationship == 'group' else 'Cyclic job attempts'):
-        ProjectSnapshot.model_validate(data)
+def test_non_reference_cycles_remain_rejected():
+    for relationship in ['group', 'job_attempt']:
+        data = wire()
+        if relationship == 'group':
+            data['canvasItems'][10]['parentId'] = str(uid(54))
+            data['canvasItems'].append(entity(54, kind='group', parentId=uid(50)))
+        else:
+            data['jobs'][0]['previousJobId'] = str(uid(72))
+            data['jobs'].append({**data['jobs'][0], 'id': str(uid(72)), 'previousJobId': str(uid(70))})
+        with pytest.raises(ValidationError, match='Cyclic canvas group hierarchy' if relationship == 'group' else 'Cyclic job attempts'):
+            ProjectSnapshot.model_validate(data)
 
 
 def test_audio_track_overlap_rejected_without_truncating_long_audio():
@@ -274,17 +278,21 @@ def test_frozen_execution_identity_excludes_presentation_and_ui_state():
         ProjectSnapshot.model_validate(data)
 
 
-@pytest.mark.parametrize('video_fields', [
-    pytest.param({}, id='video-absent'),
-    pytest.param({'videoCodec': None}, id='video-null'),
-    pytest.param({'videoCodec': 'h264'}, id='video-value'),
-])
-@pytest.mark.parametrize('audio_fields', [
-    pytest.param({}, id='audio-absent'),
-    pytest.param({'audioCodecs': None}, id='audio-null'),
-    pytest.param({'audioCodecs': ['aac', 'opus']}, id='audio-value'),
-])
-def test_saved_job_and_checkpoint_fingerprints_preserve_codec_field_presence(video_fields, audio_fields):
+def test_saved_job_and_checkpoint_fingerprints_preserve_codec_field_presence():
+    for audio_fields in [
+        {},  # 'audio-absent'
+        {'audioCodecs': None},  # 'audio-null'
+        {'audioCodecs': ['aac', 'opus']},  # 'audio-value'
+    ]:
+        for video_fields in [
+        {},  # 'video-absent'
+        {'videoCodec': None},  # 'video-null'
+        {'videoCodec': 'h264'},  # 'video-value'
+    ]:
+            check_saved_job_and_checkpoint_fingerprints_preserve_codec_field_presence(video_fields, audio_fields)
+
+
+def check_saved_job_and_checkpoint_fingerprints_preserve_codec_field_presence(video_fields, audio_fields):
     from opendirector.infrastructure.creation_records import CommitRecord
 
     def stored_digest(data):
@@ -343,6 +351,56 @@ def test_saved_job_and_checkpoint_fingerprints_preserve_codec_field_presence(vid
         CommitRecord.model_validate_json(json.dumps(original))
 
 
+def test_saved_error_details_preserve_video_save_limit_presence():
+    for video_save_limit in [
+        {},  # 'before-video-save-limit'
+        {'videoSaveLimit': None},  # 'explicit-null'
+        {'videoSaveLimit': {
+        'limitBytes': 1024, 'bytes': 2048, 'sizeKind': 'received'}},  # 'saved-limit'
+    ]:
+        check_saved_error_details_preserve_video_save_limit_presence(video_save_limit)
+
+
+def check_saved_error_details_preserve_video_save_limit_presence(video_save_limit):
+    from opendirector.infrastructure.creation_records import CommitRecord
+
+    def stored_digest(data):
+        return sha256(json.dumps(data, ensure_ascii=False, sort_keys=True,
+                                 separators=(',', ':')).encode()).hexdigest()
+
+    example = project_example()
+    saved = example.model_dump(mode='json')
+    job = saved['jobs'][0]
+    error_details = {
+        'category': 'local',
+        'stage': 'save',
+        'message': 'Generated video exceeds the configured limit',
+        'suggestion': 'Raise the limit and resume',
+        'providerCode': None,
+        'requestId': None,
+        'httpStatus': 413,
+        'providerStatus': None,
+        **video_save_limit,
+    }
+    failed_job = {**job, 'status': 'failed', 'phase': 'save', 'asset': None,
+                  'resumeAllowed': False, 'recovery': 'local', 'errorDetails': error_details}
+    checkpoint = command('job.checkpoint', {'job': example.jobs[0]}).model_dump(mode='json')
+    checkpoint['payload']['job'] = failed_job
+    receipt = CommandReceipt(projectId=PROJECT, commandId=uid(90), status='noop',
+                             eventCursor=saved['eventCursor'], inputFingerprint=stored_digest(checkpoint))
+    original = dict(command=checkpoint, previousHead=str(uid(89)), snapshot=saved,
+                    receipt=receipt.model_dump(mode='json'), event=None)
+
+    restored = CommitRecord.model_validate_json(json.dumps(original))
+    assert CommitRecord.model_validate_json(restored.model_dump_json()) == restored
+    assert restored.model_dump(mode='json')['command']['payload']['job']['errorDetails'] == error_details
+
+    changed = json.loads(json.dumps(original))
+    changed['command']['payload']['job']['errorDetails']['message'] = 'Changed failure'
+    with pytest.raises(ValidationError, match='Commit identity is inconsistent'):
+        CommitRecord.model_validate_json(json.dumps(changed))
+
+
 def test_snapshot_excludes_selection_credentials_and_wrong_model():
     snapshot = project_example().jobs[0].inputSnapshot.model_dump(mode='json')
     snapshot['model']['apiKey'] = 'private-key'
@@ -354,26 +412,27 @@ def test_snapshot_excludes_selection_credentials_and_wrong_model():
         InputSnapshot.model_validate(snapshot)
 
 
-@pytest.mark.parametrize('kind', ['agent', 'image', 'video', 'audio'])
-def test_model_public_contract_accepts_existing_configuration_outputs(tmp_path, kind):
-    from opendirector.infrastructure.local_projects import LocalProjects
-    from opendirector.infrastructure.model_configs import ModelConfigs
-    configs = ModelConfigs(LocalProjects(tmp_path).repository)
-    value = configs.save(kind, 'https://models.example/v1', 'demo', 'private-key')
-    parsed = ModelConfigPublic.model_validate(value)
-    assert parsed.model_dump(mode='json', exclude_unset=True) == value
-    assert ModelConfigPublic.model_validate(parsed.model_dump()) == parsed
-    assert 'private-key' not in parsed.model_dump_json()
+def test_model_public_contract_accepts_existing_configuration_outputs(tmp_path_factory):
+    for kind in ['agent', 'image', 'video', 'audio']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        from opendirector.infrastructure.local_projects import LocalProjects
+        from opendirector.infrastructure.model_configs import ModelConfigs
+        configs = ModelConfigs(LocalProjects(tmp_path).repository)
+        value = configs.save(kind, 'https://models.example/v1', 'demo', 'private-key')
+        parsed = ModelConfigPublic.model_validate(value)
+        assert parsed.model_dump(mode='json', exclude_unset=True) == value
+        assert ModelConfigPublic.model_validate(parsed.model_dump()) == parsed
+        assert 'private-key' not in parsed.model_dump_json()
 
 
-@pytest.mark.parametrize('kind', ['image', 'video'])
-def test_shared_generation_contract_rejects_segmentation_models(kind):
-    from opendirector.domain.creation.generation import ImageGenerationSpec, VideoGenerationSpec
-    sam = model(kind, protocol='vllm_omni_segmentation')
-    spec_type = ImageGenerationSpec if kind == 'image' else VideoGenerationSpec
-    spec = spec_type(**entity(21, kind=kind, modelConfigId=sam.id, prompt='generate'))
-    with pytest.raises(ValueError, match='视觉分割模型'):
-        validate_generation(spec, sam)
+def test_shared_generation_contract_rejects_segmentation_models():
+    for kind in ['image', 'video']:
+        from opendirector.domain.creation.generation import ImageGenerationSpec, VideoGenerationSpec
+        sam = model(kind, protocol='vllm_omni_segmentation')
+        spec_type = ImageGenerationSpec if kind == 'image' else VideoGenerationSpec
+        spec = spec_type(**entity(21, kind=kind, modelConfigId=sam.id, prompt='generate'))
+        with pytest.raises(ValueError, match='视觉分割模型'):
+            validate_generation(spec, sam)
 
 
 def test_shared_generation_contract_rejects_depth_models():
@@ -406,6 +465,13 @@ def resolved(kind='image', role='reference', **metadata):
 
 
 def test_video_capabilities_and_reference_rules_reuse_existing_profiles():
+    check_video_capabilities_and_reference_rules_reuse_existing_profiles()
+    check_transmitted_text_reference_implicitly_supplies_a_blank_prompt()
+    check_frame_mode_counts_retained_image_relations_before_transmission_filtering()
+    check_seedance_image_reference_resolution_and_audio_duration_constraints()
+
+
+def check_video_capabilities_and_reference_rules_reuse_existing_profiles():
     from opendirector.domain.creation.generation import ResolvedReference
     config = model('video', videoAdapter='minimax_h3')
     assert config.inputRules.profile == 'vllm-omni-h3'
@@ -421,7 +487,7 @@ def test_video_capabilities_and_reference_rules_reuse_existing_profiles():
         validate_generation(video_spec(), config, (image,))
 
 
-def test_transmitted_text_reference_implicitly_supplies_a_blank_prompt():
+def check_transmitted_text_reference_implicitly_supplies_a_blank_prompt():
     from opendirector.domain.creation.generation import ResolvedReference
     config = model('video', videoAdapter='minimax_h3')
     blank = video_spec(durationSeconds=5, resolution='480P').model_copy(update={'prompt': ''})
@@ -433,7 +499,7 @@ def test_transmitted_text_reference_implicitly_supplies_a_blank_prompt():
             validate_generation(blank, config, references)
 
 
-def test_frame_mode_counts_retained_image_relations_before_transmission_filtering():
+def check_frame_mode_counts_retained_image_relations_before_transmission_filtering():
     from opendirector.domain.creation.generation import ResolvedReference
     references = tuple(ResolvedReference(referenceId=uid(80 + index), role='reference',
         asset=asset_ref(asset(18 + index, 'image')), metadata=asset(18 + index, 'image').metadata,
@@ -444,7 +510,7 @@ def test_frame_mode_counts_retained_image_relations_before_transmission_filterin
         validate_generation(video_spec(), config, references)
 
 
-def test_seedance_image_reference_resolution_and_audio_duration_constraints():
+def check_seedance_image_reference_resolution_and_audio_duration_constraints():
     from opendirector.domain.creation.generation import ResolvedReference
     config = model('video', url='https://ark.cn-beijing.volces.com/api/plan/v3', protocol='volcengine', modelId='doubao-seedance-2.0')
     image = ResolvedReference(**resolved())
@@ -530,25 +596,25 @@ def test_generated_schemas_are_current_and_distinguish_defaults():
     assert catalog['input']['$defs']['CanvasShow']['properties']['item']['discriminator']['propertyName'] == 'kind'
 
 
-@pytest.mark.parametrize('kind,transmission,expected', [
-    ('text', 'content', 'first_frame'),
-    ('image', 'context_only', 'first_frame'),
-    ('image', 'content', 'reference'),
-    ('video', 'content', 'reference'),
-    ('audio', 'content', 'reference'),
-])
-def test_effective_video_mode_uses_transmitted_media_and_keeps_editable_intent(kind, transmission, expected):
-    from opendirector.domain.creation.generation import ResolvedReference, execution_spec
-    spec = video_spec(videoMode='reference')
-    ref = ResolvedReference(**{**resolved(kind), 'transmission': transmission})
-    rules = model('video').inputRules
-    effective = execution_spec(spec, (ref,), rules)
-    assert effective.parameters.videoMode == expected
-    assert spec.parameters.videoMode == 'reference'
-    # The same resolution is used for the frozen request and adoption comparison.
-    assert execution_spec(effective, (ref,), rules) == effective
-    continuation = video_spec(videoMode='continuation')
-    assert execution_spec(continuation, (), rules) is continuation
+def test_effective_video_mode_uses_transmitted_media_and_keeps_editable_intent():
+    for kind, transmission, expected in [
+        ('text', 'content', 'first_frame'),
+        ('image', 'context_only', 'first_frame'),
+        ('image', 'content', 'reference'),
+        ('video', 'content', 'reference'),
+        ('audio', 'content', 'reference'),
+    ]:
+        from opendirector.domain.creation.generation import ResolvedReference, execution_spec
+        spec = video_spec(videoMode='reference')
+        ref = ResolvedReference(**{**resolved(kind), 'transmission': transmission})
+        rules = model('video').inputRules
+        effective = execution_spec(spec, (ref,), rules)
+        assert effective.parameters.videoMode == expected
+        assert spec.parameters.videoMode == 'reference'
+        # The same resolution is used for the frozen request and adoption comparison.
+        assert execution_spec(effective, (ref,), rules) == effective
+        continuation = video_spec(videoMode='continuation')
+        assert execution_spec(continuation, (), rules) is continuation
 
 
 def test_music_fields_leave_speech_fingerprints_unchanged():
@@ -586,17 +652,17 @@ def test_generation_version_requirements_generate_schema_without_rejecting_saved
         [('generation_spec', 30, 1), ('canvas_item', 40, 1)])
 
 
-@pytest.mark.parametrize('voice', ['voice_test-1', '动漫海绵'])
-def test_audio_voice_names_accept_provider_identifiers_and_unicode(voice):
-    from opendirector.domain.creation.generation import AudioParameters
-    assert AudioParameters(voice=voice).voice == voice
+def test_audio_voice_names_accept_provider_identifiers_and_unicode():
+    for voice in ['voice_test-1', '动漫海绵']:
+        from opendirector.domain.creation.generation import AudioParameters
+        assert AudioParameters(voice=voice).voice == voice
 
 
-@pytest.mark.parametrize('voice', ['', 'a' * 65, '../voice', 'voice\n', 'voice name'])
-def test_audio_voice_names_reject_invalid_characters_and_lengths(voice):
-    from opendirector.domain.creation.generation import AudioParameters
-    with pytest.raises(ValidationError):
-        AudioParameters(voice=voice)
+def test_audio_voice_names_reject_invalid_characters_and_lengths():
+    for voice in ['', 'a' * 65, '../voice', 'voice\n', 'voice name']:
+        from opendirector.domain.creation.generation import AudioParameters
+        with pytest.raises(ValidationError):
+            AudioParameters(voice=voice)
 
 
 def test_pinned_reference_schema_requires_canvas_provenance_type_and_preserves_legacy_json():
@@ -614,16 +680,16 @@ def test_pinned_reference_schema_requires_canvas_provenance_type_and_preserves_l
         PinnedReference.model_validate({**value, 'sourceVersion': {**provenance, 'objectType': 'asset'}})
 
 
-@pytest.mark.parametrize(('protocol', 'allowed'), [('vllm_omni', (True,)), ('volcengine', (True, False))])
-def test_audio_generation_options_match_shared_validation(protocol, allowed):
-    config = model('video', protocol=protocol)
-    assert config.inputRules.generateAudioOptions == allowed
-    validate_generation(video_spec(generateAudio=True), config)
-    if False in allowed:
-        validate_generation(video_spec(generateAudio=False), config)
-    else:
-        with pytest.raises(ValueError, match='不支持关闭生成音频'):
+def test_audio_generation_options_match_shared_validation():
+    for protocol, allowed in [('vllm_omni', (True,)), ('volcengine', (True, False))]:
+        config = model('video', protocol=protocol)
+        assert config.inputRules.generateAudioOptions == allowed
+        validate_generation(video_spec(generateAudio=True), config)
+        if False in allowed:
             validate_generation(video_spec(generateAudio=False), config)
-    legacy = config.inputRules.model_dump(mode='json', exclude={'generateAudioOptions'})
-    from opendirector.domain.creation.models import InputRules
-    assert InputRules.model_validate(legacy).model_dump(mode='json') == legacy
+        else:
+            with pytest.raises(ValueError, match='不支持关闭生成音频'):
+                validate_generation(video_spec(generateAudio=False), config)
+        legacy = config.inputRules.model_dump(mode='json', exclude={'generateAudioOptions'})
+        from opendirector.domain.creation.models import InputRules
+        assert InputRules.model_validate(legacy).model_dump(mode='json') == legacy

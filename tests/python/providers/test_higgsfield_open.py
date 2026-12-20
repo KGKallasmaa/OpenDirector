@@ -146,25 +146,30 @@ async def test_catalog_does_not_claim_to_validate_credentials():
     assert rows[1]['videoCapabilities']['defaultDuration'] == 10
 
 
-@pytest.mark.parametrize('intent', [
-    {'durationSeconds': 3}, {'durationSeconds': 31}, {'durationSeconds': 4.5},
-    {'resolution': '720P'}, {'aspectRatio': 'adaptive'}, {'generateAudio': 'false'},
-])
-def test_native_output_rejects_unsupported_parameters(intent):
-    with pytest.raises(ProjectError):
-        parameters(config(), intent, 'first_frame', False)
+def test_native_output_rejects_unsupported_parameters():
+    for intent in [
+        {'durationSeconds': 3}, {'durationSeconds': 31}, {'durationSeconds': 4.5},
+        {'resolution': '720P'}, {'aspectRatio': 'adaptive'}, {'generateAudio': 'false'},
+    ]:
+        with pytest.raises(ProjectError):
+            parameters(config(), intent, 'first_frame', False)
 
 
-@pytest.mark.parametrize(('mode', 'kinds', 'roles', 'route'), [
-    ('first_frame', [], [], 'text-to-video'),
-    ('first_frame', ['image'], ['first_frame'], 'image-to-video'),
-    ('first_frame', ['image', 'image'], ['first_frame', 'last_frame'], 'image-to-video'),
-    ('reference', ['image'], ['reference'], 'reference-to-video'),
-    ('reference', ['image', 'video', 'audio'], ['reference'] * 3, 'reference-to-video'),
-    ('reference', ['audio'], ['reference'], 'reference-to-video'),
-])
 @pytest.mark.anyio
-async def test_exact_routes_upload_bytes_and_audio_choice(tmp_path, mode, kinds, roles, route):
+async def test_exact_routes_upload_bytes_and_audio_choice(tmp_path_factory):
+    for mode, kinds, roles, route in [
+        ('first_frame', [], [], 'text-to-video'),
+        ('first_frame', ['image'], ['first_frame'], 'image-to-video'),
+        ('first_frame', ['image', 'image'], ['first_frame', 'last_frame'], 'image-to-video'),
+        ('reference', ['image'], ['reference'], 'reference-to-video'),
+        ('reference', ['image', 'video', 'audio'], ['reference'] * 3, 'reference-to-video'),
+        ('reference', ['audio'], ['reference'], 'reference-to-video'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_exact_routes_upload_bytes_and_audio_choice(tmp_path, mode, kinds, roles, route)
+
+
+async def check_exact_routes_upload_bytes_and_audio_choice(tmp_path, mode, kinds, roles, route):
     media, cloud = Media(), Cloud()
     ids = [media.add(kind) for kind in kinds]
     value = task(videoMode=mode, referenceIds=ids, prompt='Animate' if not ids else '',
@@ -194,18 +199,18 @@ async def test_exact_routes_upload_bytes_and_audio_choice(tmp_path, mode, kinds,
     assert config()['apiKey'] not in json.dumps(saved)
 
 
-@pytest.mark.parametrize(('kind', 'mime', 'seconds', 'code'), [
-    ('audio', 'audio/mpeg', 3, 'higgsfield_format'),
-    ('video', 'video/quicktime', 3, 'higgsfield_format'),
-    ('audio', 'audio/wav', 1.99, 'higgsfield_duration'),
-    ('video', 'video/mp4', 30.01, 'higgsfield_duration'),
-])
-def test_formats_and_clip_limits_reject_before_upload(kind, mime, seconds, code):
-    media = Media()
-    value = task(videoMode='reference', referenceIds=[media.add(kind, mime=mime, seconds=seconds)])
-    with pytest.raises(ProjectError) as failure:
-        HiggsfieldOpenGeneration(media).prepare_inputs(value['projectId'], value, config())
-    assert failure.value.code == code
+def test_formats_and_clip_limits_reject_before_upload():
+    for kind, mime, seconds, code in [
+        ('audio', 'audio/mpeg', 3, 'higgsfield_format'),
+        ('video', 'video/quicktime', 3, 'higgsfield_format'),
+        ('audio', 'audio/wav', 1.99, 'higgsfield_duration'),
+        ('video', 'video/mp4', 30.01, 'higgsfield_duration'),
+    ]:
+        media = Media()
+        value = task(videoMode='reference', referenceIds=[media.add(kind, mime=mime, seconds=seconds)])
+        with pytest.raises(ProjectError) as failure:
+            HiggsfieldOpenGeneration(media).prepare_inputs(value['projectId'], value, config())
+        assert failure.value.code == code
 
 
 def test_aggregate_durations_are_separate_and_prompt_is_not_truncated():
@@ -236,7 +241,14 @@ def test_repeated_asset_references_keep_valid_roles():
 
 
 @pytest.mark.anyio
-async def test_unknown_submission_reuses_exact_body_and_uploaded_urls_after_restart(tmp_path):
+async def test_unknown_submission_reuses_exact_body_and_uploaded_urls_after_restart(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    await check_unknown_submission_reuses_exact_body_and_uploaded_urls_after_restart(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    await check_unknown_submission_cannot_be_replayed_under_a_different_account(tmp_path)
+
+
+async def check_unknown_submission_reuses_exact_body_and_uploaded_urls_after_restart(tmp_path):
     media, cloud = Media(), Cloud()
     value = task(videoMode='reference', referenceIds=[media.add()])
     submissions = []
@@ -263,8 +275,7 @@ async def test_unknown_submission_reuses_exact_body_and_uploaded_urls_after_rest
     assert cloud.uploads == 1
 
 
-@pytest.mark.anyio
-async def test_unknown_submission_cannot_be_replayed_under_a_different_account(tmp_path):
+async def check_unknown_submission_cannot_be_replayed_under_a_different_account(tmp_path):
     value, calls = task(), []
     cache = GenerationResults(tmp_path, value['id'])
     def lost(request):
@@ -313,8 +324,13 @@ async def test_download_diagnostics_redact_each_credential_component(caplog):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('state', ['failed', 'nsfw', 'canceled'])
-async def test_terminal_statuses_preserve_remote_identity(tmp_path, state):
+async def test_terminal_statuses_preserve_remote_identity(tmp_path_factory):
+    for state in ['failed', 'nsfw', 'canceled']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_terminal_statuses_preserve_remote_identity(tmp_path, state)
+
+
+async def check_terminal_statuses_preserve_remote_identity(tmp_path, state):
     value, cloud = task(), Cloud()
     def handle(request):
         if request.method == 'GET':
@@ -357,8 +373,13 @@ async def test_poll_recovery_download_failure_and_cancellation_use_returned_urls
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('url', ['https://attacker.example/status', 'http://api.higgsfield.ai/status', 'https://api.higgsfield.ai@attacker.example/status'])
-async def test_provider_locators_never_forward_credentials_to_other_origins(tmp_path, url):
+async def test_provider_locators_never_forward_credentials_to_other_origins(tmp_path_factory):
+    for url in ['https://attacker.example/status', 'http://api.higgsfield.ai/status', 'https://api.higgsfield.ai@attacker.example/status']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_provider_locators_never_forward_credentials_to_other_origins(tmp_path, url)
+
+
+async def check_provider_locators_never_forward_credentials_to_other_origins(tmp_path, url):
     value, calls = task(), []
     def handle(request):
         calls.append(request)
@@ -378,13 +399,18 @@ def video_bytes(tmp_path_factory):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('source', ['ui', 'agent'])
-@pytest.mark.parametrize(('model_id', 'mode', 'roles'), [
-    (MODEL, 'first_frame', []), (MODEL, 'first_frame', ['first_frame', 'last_frame']),
-    (MODEL, 'reference', ['reference']), (KLING, 'first_frame', []),
-    (KLING, 'first_frame', ['first_frame']), (KLING, 'first_frame', ['first_frame', 'last_frame']),
-])
-async def test_shared_commands_adopt_results_and_reopen_project(tmp_path, video_bytes, source, model_id, mode, roles):
+async def test_shared_commands_adopt_results_and_reopen_project(tmp_path_factory, video_bytes):
+    for model_id, mode, roles in [
+        (MODEL, 'first_frame', []), (MODEL, 'first_frame', ['first_frame', 'last_frame']),
+        (MODEL, 'reference', ['reference']), (KLING, 'first_frame', []),
+        (KLING, 'first_frame', ['first_frame']), (KLING, 'first_frame', ['first_frame', 'last_frame']),
+    ]:
+        for source in ['ui', 'agent']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            await check_shared_commands_adopt_results_and_reopen_project(tmp_path, video_bytes, source, model_id, mode, roles)
+
+
+async def check_shared_commands_adopt_results_and_reopen_project(tmp_path, video_bytes, source, model_id, mode, roles):
     project = new_project(tmp_path)
     projects, pid, session = project
     configs = ModelConfigs(tmp_path)
@@ -453,23 +479,24 @@ async def test_shared_commands_adopt_results_and_reopen_project(tmp_path, video_
         await runner.close()
 
 
-@pytest.mark.parametrize('source', ['ui', 'agent'])
-def test_shared_rejection_has_translatable_code_and_never_creates_job(tmp_path, video_bytes, source):
-    project = new_project(tmp_path)
-    projects, pid, session = project
-    configs = ModelConfigs(tmp_path)
-    model = configs.save('video', BASE, MODEL, config()['apiKey'], protocol='higgsfield_open')
-    asset = CreationToolAssets(projects).import_file(str(pid), str(uuid4()), 'clip.mp4', video_bytes, session)
-    runner = CreationGeneration(projects, configs)
-    command = generation_command(project, model, prompt='x' * 15001,
-        parameters={'videoMode': 'reference'}, references=[asset['id']])
-    receipt = runner.prepare(command, session=session, source=source)
-    assert receipt.status == 'rejected'
-    assert receipt.issues[0].code == 'higgsfield_prompt'
-    assert not projects.snapshot(pid).jobs
-    from opendirector_api.localization import localized_error_for_language
-    translated = localized_error_for_language('en-US', chinese=receipt.issues[0].message, status=422, code=receipt.issues[0].code)
-    assert '15,000' in translated and 'Text-to-video' in translated
+def test_shared_rejection_has_translatable_code_and_never_creates_job(tmp_path_factory, video_bytes):
+    for source in ['ui', 'agent']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = new_project(tmp_path)
+        projects, pid, session = project
+        configs = ModelConfigs(tmp_path)
+        model = configs.save('video', BASE, MODEL, config()['apiKey'], protocol='higgsfield_open')
+        asset = CreationToolAssets(projects).import_file(str(pid), str(uuid4()), 'clip.mp4', video_bytes, session)
+        runner = CreationGeneration(projects, configs)
+        command = generation_command(project, model, prompt='x' * 15001,
+            parameters={'videoMode': 'reference'}, references=[asset['id']])
+        receipt = runner.prepare(command, session=session, source=source)
+        assert receipt.status == 'rejected'
+        assert receipt.issues[0].code == 'higgsfield_prompt'
+        assert not projects.snapshot(pid).jobs
+        from opendirector_api.localization import localized_error_for_language
+        translated = localized_error_for_language('en-US', chinese=receipt.issues[0].message, status=422, code=receipt.issues[0].code)
+        assert '15,000' in translated and 'Text-to-video' in translated
 
 
 @pytest.mark.anyio
@@ -489,8 +516,14 @@ async def test_corrupt_submission_cache_stops_before_network(tmp_path):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('failed_stage', ['download', 'save'])
-async def test_restart_recovers_original_result_without_generation(tmp_path, video_bytes, monkeypatch, failed_stage):
+async def test_restart_recovers_original_result_without_generation(tmp_path_factory, video_bytes):
+    for failed_stage in ['download', 'save']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            await check_restart_recovers_original_result_without_generation(tmp_path, video_bytes, monkeypatch, failed_stage)
+
+
+async def check_restart_recovers_original_result_without_generation(tmp_path, video_bytes, monkeypatch, failed_stage):
     project = new_project(tmp_path)
     projects, pid, session = project
     configs = ModelConfigs(tmp_path)
@@ -531,8 +564,13 @@ async def test_restart_recovers_original_result_without_generation(tmp_path, vid
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('cancel_status', [202, 400])
-async def test_cancel_distinguishes_request_from_remote_confirmation(tmp_path, cancel_status):
+async def test_cancel_distinguishes_request_from_remote_confirmation(tmp_path_factory):
+    for cancel_status in [202, 400]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_cancel_distinguishes_request_from_remote_confirmation(tmp_path, cancel_status)
+
+
+async def check_cancel_distinguishes_request_from_remote_confirmation(tmp_path, cancel_status):
     project = new_project(tmp_path)
     projects, pid, session = project
     configs = ModelConfigs(tmp_path)
@@ -570,6 +608,11 @@ async def test_cancel_distinguishes_request_from_remote_confirmation(tmp_path, c
 
 
 def test_preview_auto_filters_by_duration():
+    check_preview_auto_filters_by_duration()
+    check_preview_limits()
+
+
+def check_preview_auto_filters_by_duration():
     caps = dict(defaultResolution='480P', defaultDuration=4, outputs=[
         dict(resolution='480P', durations=[4]), dict(resolution='1080P', durations=[4, 10])])
     cfg = dict(config(), modelId=KLING, videoCapabilities=caps)
@@ -577,7 +620,7 @@ def test_preview_auto_filters_by_duration():
     assert parameters(cfg, {}, 'first_frame', False)['resolution'] == '480P'
 
 
-def test_preview_limits():
+def check_preview_limits():
     cfg = dict(config(), modelId=KLING)
     for seconds in (3, 45):
         assert parameters(cfg, {'durationSeconds': seconds}, 'first_frame', False)['duration'] == seconds
@@ -596,18 +639,23 @@ def test_preview_limits():
     assert error.value.code == 'higgsfield_kling_prompt'
 
 
-@pytest.mark.parametrize('kinds', [('audio',), ('video',), ('image',) * 3])
-def test_preview_rejects_unsupported_media_before_upload(kinds):
-    media = Media()
-    value = task(referenceIds=[media.add(kind) for kind in kinds])
-    with pytest.raises(ProjectError) as error:
-        HiggsfieldOpenGeneration(media).prepare_inputs(value['projectId'], value, dict(config(), modelId=KLING))
-    assert error.value.code in {'higgsfield_kling_mode', 'higgsfield_frames'}
+def test_preview_rejects_unsupported_media_before_upload():
+    for kinds in [('audio',), ('video',), ('image',) * 3]:
+        media = Media()
+        value = task(referenceIds=[media.add(kind) for kind in kinds])
+        with pytest.raises(ProjectError) as error:
+            HiggsfieldOpenGeneration(media).prepare_inputs(value['projectId'], value, dict(config(), modelId=KLING))
+        assert error.value.code in {'higgsfield_kling_mode', 'higgsfield_frames'}
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('outcome', ['success', 'expired', 'timeout'])
-async def test_preview_finalize_agent_historical_inputs_account_and_duplicate_guard(tmp_path, video_bytes, outcome):
+async def test_preview_finalize_agent_historical_inputs_account_and_duplicate_guard(tmp_path_factory, video_bytes):
+    for outcome in ['success', 'expired', 'timeout']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        await check_preview_finalize_agent_historical_inputs_account_and_duplicate_guard(tmp_path, video_bytes, outcome)
+
+
+async def check_preview_finalize_agent_historical_inputs_account_and_duplicate_guard(tmp_path, video_bytes, outcome):
     expired = outcome == 'expired'
     project = new_project(tmp_path)
     projects, pid, session = project

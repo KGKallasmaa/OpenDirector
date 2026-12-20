@@ -292,6 +292,8 @@ export const errors = {
     "Enter both pixel width and height, or leave both empty.",
   "errors.videoCapabilities.pixelRequired":
     "This adapter needs explicit pixel width and height (only H3 480P and 768P can be derived from the tier).",
+  "errors.videoCapabilities.pixelUnsupported":
+    "OpenRouter requests video by resolution tier and aspect ratio rather than explicit pixel width and height.",
   "errors.videoCapabilities.pixelBounds":
     "Landscape width and height must be integers from 64 to 8192, with width at least height, and must match the pixel alignment step.",
   "errors.videoCapabilities.duplicateResolution": "Resolutions cannot repeat.",
@@ -654,6 +656,8 @@ export const errors = {
     "This operation does not support this media type.",
   "errors.upload.size":
     "The reference file exceeds the size limit ({kib} KiB).",
+  "errors.read.assetNotReadable":
+    "Cannot read this asset. Choose DOCX, XLSX, CSV or a text asset up to 64 KB (65,536 bytes).",
   "errors.read.csvEncoding": "Cannot decode this CSV. Save it as UTF-8 and try again.",
   "errors.read.csvInvalid": "Invalid CSV. Check for unclosed quotes or export the file again as comma-separated text.",
   "errors.read.csvEmpty": "This CSV has no readable content. Add data and try again.",

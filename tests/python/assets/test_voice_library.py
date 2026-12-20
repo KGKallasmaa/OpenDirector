@@ -1,7 +1,10 @@
 """Voice provider contracts, verified upload media and connection identity."""
+from contextlib import contextmanager
+import hashlib
 import io
 import json
 import wave
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 import httpx
@@ -72,8 +75,12 @@ def test_vllm_actual_string_list_and_uploaded_records():
     assert not voices['default']['canDelete'] and voices['default']['previewUrl'] is None
 
 
-@pytest.mark.parametrize('consent', [None, True, '   '])
-def test_vllm_requires_a_consent_recording_id(consent):
+def test_vllm_requires_a_consent_recording_id():
+    for consent in [None, True, '   ']:
+        check_vllm_requires_a_consent_recording_id(consent)
+
+
+def check_vllm_requires_a_consent_recording_id(consent):
     value = config()
     service = library(value, lambda request: pytest.fail('invalid consent reached the provider'))
     with pytest.raises(ProjectError) as error:
@@ -82,6 +89,11 @@ def test_vllm_requires_a_consent_recording_id(consent):
 
 
 def test_moss_cursor_pagination_and_identity():
+    check_moss_cursor_pagination_and_identity()
+    check_pagination_loop_is_rejected()
+
+
+def check_moss_cursor_pagination_and_identity():
     value = config('moss-tts-1.5-flash'); value.update(url='https://api.mosi.cn/v1', connectionType='api')
     seen = []
     def handle(request):
@@ -96,15 +108,19 @@ def test_moss_cursor_pagination_and_identity():
     assert not result['capabilities']['canDelete']
 
 
-def test_pagination_loop_is_rejected():
+def check_pagination_loop_is_rejected():
     value = config('moss-tts-1.5-flash'); value.update(url='https://api.mosi.cn/v1', connectionType='api')
     service = library(value, lambda request: httpx.Response(200, json={'data': [{'id': 'same'}], 'has_more': True, 'next_cursor': 'repeat'}))
     with pytest.raises(ProjectError) as error: service.list(value['id'])
     assert error.value.code == 'voice_provider_protocol'
 
 
-@pytest.mark.parametrize('provider', ['moss', 'vllm'])
-def test_create_uses_provider_fields_and_returned_id(provider):
+def test_create_uses_provider_fields_and_returned_id():
+    for provider in ['moss', 'vllm']:
+        check_create_uses_provider_fields_and_returned_id(provider)
+
+
+def check_create_uses_provider_fields_and_returned_id(provider):
     value = config('MOSS-TTS-Drama3')
     if provider == 'moss': value.update(modelId='moss-tts-1.5-flash', url='https://api.mosi.cn/v1', connectionType='api')
     def handle(request):
@@ -160,6 +176,55 @@ def test_explicit_connection_identity_separates_identical_services():
     assert left == right
 
 
+def legacy_selection_id(value, provider='vllm_omni'):
+    assert value.get('authMode', 'none') == 'none' or not value.get('apiKey')
+    parsed = urlsplit(value['url'])
+    host = parsed.hostname.lower()
+    if ':' in host: host = '[' + host + ']'
+    port = parsed.port
+    if port and (parsed.scheme, port) not in {('https', 443), ('http', 80)}: host += ':' + str(port)
+    endpoint = urlunsplit((parsed.scheme.lower(), host, parsed.path.rstrip('/'), '', ''))
+    identity = [provider, value.get('providerId') or value['id'], endpoint, value.get('authMode', 'none'),
+                'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855']
+    return hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()
+
+
+def test_legacy_selection_ids_load_only_when_the_connection_is_verifiable():
+    check_legacy_selection_ids_load_only_when_the_connection_is_verifiable()
+    check_selection_ignores_forged_reference_metadata_and_rechecks_deleted_voice()
+
+
+def check_legacy_selection_ids_load_only_when_the_connection_is_verifiable():
+    value = config('IndexTeam/IndexTTS-2')
+    value.update(id='legacy-keyless', authMode='none', apiKey='')
+    scope = input_rules(value)['voiceLibrary']['connectionId']
+    legacy = legacy_selection_id(value)
+    assert legacy != scope
+    handler = lambda request: httpx.Response(200, json={
+        'voices': ['default', 'narrator'],
+        'uploaded_voices': [{'id': 'narrator', 'embedding_source': 'audio'}]})  # noqa: E731
+    service = library(value, handler)
+    assert [voice['voiceId'] for voice in
+            service.list(value['id'], connection_id=legacy)['voices']] == ['default', 'narrator']
+    service.validate_selection(value, 'narrator', {'connectionId': legacy, 'voiceId': 'narrator'})
+    service.validate_selection(value, 'narrator', {'connectionId': scope, 'voiceId': 'narrator'})
+    with pytest.raises(ProjectError) as error:
+        service.validate_selection(value, 'narrator', {'connectionId': 'stale', 'voiceId': 'narrator'})
+    assert error.value.code == 'voice_connection_changed'
+
+    moved = config('IndexTeam/IndexTTS-2')
+    moved.update(id='legacy-keyless', authMode='none', apiKey='', url='http://other.test/v1')
+    with pytest.raises(ProjectError) as error:
+        library(moved, handler).list(moved['id'], connection_id=legacy)
+    assert error.value.code == 'voice_connection_changed'
+
+    keyed = config('IndexTeam/IndexTTS-2')
+    keyed['id'] = 'legacy-keyless'
+    with pytest.raises(ProjectError) as error:
+        library(keyed, handler).list(keyed['id'], connection_id='a' * 64)
+    assert error.value.code == 'voice_connection_changed'
+
+
 def test_provider_error_redacts_credentials_but_keeps_diagnosis():
     value = config()
     service = library(value, lambda request: httpx.Response(400, json={'error': {'message': 'bad ref_text private-key'}}))
@@ -186,7 +251,7 @@ def test_preview_proxy_only_authenticates_same_origin():
     assert data.startswith(b'RIFF') and mime == 'audio/wav'
 
 
-def test_selection_ignores_forged_reference_metadata_and_rechecks_deleted_voice():
+def check_selection_ignores_forged_reference_metadata_and_rechecks_deleted_voice():
     value = config('MOSS-TTS-Drama3')
     service = library(value, lambda request: httpx.Response(200, json={'voices': ['alice'], 'uploaded_voices': [
         {'id': 'alice', 'name': 'Alice', 'embedding_source': 'audio'}]}))
@@ -205,23 +270,27 @@ def test_scoped_voice_supports_uploaded_unicode_names_and_spaces():
     assert AudioParameters(voice='张三 narrator', voiceSelection=selection).voice == '张三 narrator'
 
 
-@pytest.mark.parametrize('model', ['Drama3', 'OpenMOSS/Drama3-8B'])
-def test_standalone_drama3_requires_transcript(model):
-    rules = input_rules(config(model))['voiceLibrary']
-    assert rules['requiresReferenceAudio'] and rules['requiresTranscript']
+def test_standalone_drama3_requires_transcript():
+    for model in ['Drama3', 'OpenMOSS/Drama3-8B']:
+        rules = input_rules(config(model))['voiceLibrary']
+        assert rules['requiresReferenceAudio'] and rules['requiresTranscript']
 
 
-@pytest.mark.parametrize('model,needs_audio,needs_transcript', [
-    ('IndexTeam/IndexTTS-2', True, False),
-    ('IndexTeam/IndexTTS-2.5', True, False),
-    ('FunAudioLLM/Fun-CosyVoice3-0.5B-2512', True, True),
-    ('fishaudio/s2-pro', False, True),
-    ('fishaudio/drama-3', False, True),
-    ('fishaudio/drama-3-int4', False, True),
-    ('bosonai/higgs-audio-v2-generation-3B-base', False, True),
-    ('bosonai/higgs-audio-v3-tts-4b', False, False),
-])
-def test_adapter_rules_for_plain_speech_and_registered_audio(model, needs_audio, needs_transcript):
+def test_adapter_rules_for_plain_speech_and_registered_audio():
+    for model, needs_audio, needs_transcript in [
+        ('IndexTeam/IndexTTS-2', True, False),
+        ('IndexTeam/IndexTTS-2.5', True, False),
+        ('FunAudioLLM/Fun-CosyVoice3-0.5B-2512', True, True),
+        ('fishaudio/s2-pro', False, True),
+        ('fishaudio/drama-3', False, True),
+        ('fishaudio/drama-3-int4', False, True),
+        ('bosonai/higgs-audio-v2-generation-3B-base', False, True),
+        ('bosonai/higgs-audio-v3-tts-4b', False, False),
+    ]:
+        check_adapter_rules_for_plain_speech_and_registered_audio(model, needs_audio, needs_transcript)
+
+
+def check_adapter_rules_for_plain_speech_and_registered_audio(model, needs_audio, needs_transcript):
     value = config(model)
     def handle(request):
         assert request.method == 'GET'
@@ -275,8 +344,7 @@ def test_upload_rejects_real_duration_and_actual_container_mismatch():
         assert error.value.code == code
 
 
-@pytest.fixture
-def drama_voice(tmp_path, monkeypatch):
+def make_drama_voice_case(tmp_path, monkeypatch):
     from opendirector.application.library.voice_library import VoiceLibrary
     from opendirector.infrastructure.model_configs import ModelConfigs
 
@@ -291,13 +359,24 @@ def drama_voice(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def voice_api(tmp_path, drama_voice):
+def drama_voice(tmp_path, monkeypatch):
+    return make_drama_voice_case(tmp_path, monkeypatch)
+
+
+@contextmanager
+def make_voice_api_case(tmp_path, drama_voice):
     from fastapi.testclient import TestClient
     from opendirector.infrastructure.local_projects import LocalProjects
     from opendirector_api.main import create_app
     _, public = drama_voice
     with TestClient(create_app(LocalProjects(tmp_path)), headers={'X-OpenDirector-Request': '1'}) as client:
         yield client, public
+
+
+@pytest.fixture
+def voice_api(tmp_path, drama_voice):
+    with make_voice_api_case(tmp_path, drama_voice) as value:
+        yield value
 
 
 def test_http_routes_use_shared_service_and_localize_errors(voice_api):
@@ -320,8 +399,16 @@ def test_http_routes_use_shared_service_and_localize_errors(voice_api):
     assert response.status_code == 415 and '上传' in response.json()['detail']
 
 
-@pytest.mark.parametrize('scope_field', [{}, {'connectionId': ''}])
-def test_http_create_requires_the_connection_from_the_form(voice_api, scope_field, monkeypatch):
+def test_http_create_requires_the_connection_from_the_form(tmp_path_factory):
+    for scope_field in [{}, {'connectionId': ''}]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            drama_voice = make_drama_voice_case(tmp_path, monkeypatch)
+            with make_voice_api_case(tmp_path, drama_voice) as voice_api:
+                check_http_create_requires_the_connection_from_the_form(voice_api, scope_field, monkeypatch)
+
+
+def check_http_create_requires_the_connection_from_the_form(voice_api, scope_field, monkeypatch):
     from opendirector.application.library.voice_library import VoiceLibrary
     monkeypatch.setattr(VoiceLibrary, '_request', lambda *a, **kw: pytest.fail('unscoped upload reached the provider'))
     client, public = voice_api
@@ -332,21 +419,25 @@ def test_http_create_requires_the_connection_from_the_form(voice_api, scope_fiel
     assert response.status_code == 409 and response.json()['code'] == 'voice_connection_changed'
 
 
-@pytest.mark.parametrize('field,limit,code,english,chinese', [
-    ('refText', 100000, 'voice_transcript_too_long', 'transcript', '转写文本'),
-    ('speakerDescription', 4000, 'voice_description_too_long', 'description', '说话人描述'),
-])
-def test_http_create_localizes_oversized_voice_metadata(voice_api, field, limit, code, english, chinese):
-    client, public = voice_api
-    fields = dict(connectionId=public['inputRules']['voiceLibrary']['connectionId'],
-                  name='Alice', consent='fixture', refText='hello')
-    for language, word, character in [('en-US', english, 'a'), ('zh-CN', chinese, '🎙')]:
-        response = client.post('/api/voices', params={'modelConfigId': public['id']},
-                               data={**fields, field: character * (limit + 1)},
-                               files={'audio_sample': ('sample.wav', wav())}, headers={'Accept-Language': language})
-        assert response.status_code == 422 and response.json()['code'] == code
-        detail = response.json()['detail']
-        assert word in detail and str(limit) in detail.replace(',', '')
+def test_http_create_localizes_oversized_voice_metadata(tmp_path_factory):
+    for field, limit, code, english, chinese in [
+        ('refText', 100000, 'voice_transcript_too_long', 'transcript', '转写文本'),
+        ('speakerDescription', 4000, 'voice_description_too_long', 'description', '说话人描述'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            drama_voice = make_drama_voice_case(tmp_path, monkeypatch)
+            with make_voice_api_case(tmp_path, drama_voice) as voice_api:
+                client, public = voice_api
+                fields = dict(connectionId=public['inputRules']['voiceLibrary']['connectionId'],
+                              name='Alice', consent='fixture', refText='hello')
+                for language, word, character in [('en-US', english, 'a'), ('zh-CN', chinese, '🎙')]:
+                    response = client.post('/api/voices', params={'modelConfigId': public['id']},
+                                           data={**fields, field: character * (limit + 1)},
+                                           files={'audio_sample': ('sample.wav', wav())}, headers={'Accept-Language': language})
+                    assert response.status_code == 422 and response.json()['code'] == code
+                    detail = response.json()['detail']
+                    assert word in detail and str(limit) in detail.replace(',', '')
 
 
 def test_multipart_limits_bound_file_and_chunked_request():
@@ -425,16 +516,24 @@ def test_agent_voice_operations_share_service_and_confine_recording_path(project
     assert error.value.status == 403
 
 
-@pytest.mark.parametrize('locator', ['http://[broken/sample.wav', 'http://cdn.test:bad/sample.wav', 'file:///private.wav'])
-def test_invalid_provider_preview_locator_is_unavailable(locator):
+def test_invalid_provider_preview_locator_is_unavailable():
+    for locator in ['http://[broken/sample.wav', 'http://cdn.test:bad/sample.wav', 'file:///private.wav']:
+        check_invalid_provider_preview_locator_is_unavailable(locator)
+
+
+def check_invalid_provider_preview_locator_is_unavailable(locator):
     value = config()
     service = library(value, lambda request: httpx.Response(200, json={'voices': [], 'uploaded_voices': [
         {'id': 'alice', 'name': 'Alice', 'preview_url': locator}]}))
     assert service.list(value['id'])['voices'][0]['previewUrl'] is None
 
 
-@pytest.mark.parametrize('model', ['OpenMOSS/MOSS-TTS', 'MOSS-TTS-Realtime', 'MOSS-TTS-Local-Transformer', 'MOSS-TTS-Nano'])
-def test_full_moss_family_requires_registered_audio(model):
+def test_full_moss_family_requires_registered_audio():
+    for model in ['OpenMOSS/MOSS-TTS', 'MOSS-TTS-Realtime', 'MOSS-TTS-Local-Transformer', 'MOSS-TTS-Nano']:
+        check_full_moss_family_requires_registered_audio(model)
+
+
+def check_full_moss_family_requires_registered_audio(model):
     value = config(model)
     capabilities = input_rules(value)['voiceLibrary']
     assert capabilities['requiresReferenceAudio']
@@ -443,8 +542,12 @@ def test_full_moss_family_requires_registered_audio(model):
     assert error.value.code == 'voice_reference_required'
 
 
-@pytest.mark.parametrize('variant', ['CustomVoice', 'VoiceDesign'])
-def test_qwen_checkpoint_rejects_uploaded_base_voices_and_creation(variant):
+def test_qwen_checkpoint_rejects_uploaded_base_voices_and_creation():
+    for variant in ['CustomVoice', 'VoiceDesign']:
+        check_qwen_checkpoint_rejects_uploaded_base_voices_and_creation(variant)
+
+
+def check_qwen_checkpoint_rejects_uploaded_base_voices_and_creation(variant):
     value = config('Qwen/Qwen3-TTS-12Hz-1.7B-' + variant)
     methods = []
     def handle(request):
@@ -489,8 +592,12 @@ def test_generation_voice_lookup_runs_outside_global_storage_lock(tmp_path):
     assert len(project[0].snapshot(project[1]).jobs) == 1
 
 
-@pytest.mark.parametrize('size,dimension', [('0.6B', 1024), ('1.7B', 2048)])
-def test_qwen_base_requires_reference_or_matching_registered_embedding(size, dimension):
+def test_qwen_base_requires_reference_or_matching_registered_embedding():
+    for size, dimension in [('0.6B', 1024), ('1.7B', 2048)]:
+        check_qwen_base_requires_reference_or_matching_registered_embedding(size, dimension)
+
+
+def check_qwen_base_requires_reference_or_matching_registered_embedding(size, dimension):
     value = config('Qwen/Qwen3-TTS-12Hz-' + size + '-Base')
     def handle(request):
         return httpx.Response(200, json={'voices': ['default', 'audio', 'direct', 'wrong'], 'uploaded_voices': [
@@ -587,8 +694,12 @@ def test_complete_moss_catalog_over_100_pages_has_no_voice_count_cutoff():
     assert [voice['voiceId'] for voice in result['voices']] == list(map(str, range(total)))
 
 
-@pytest.mark.parametrize('working_limit', [50, 100])
-def test_moss_catalog_and_explicit_pages_retry_gateway_failure_at_smaller_limit(working_limit):
+def test_moss_catalog_and_explicit_pages_retry_gateway_failure_at_smaller_limit():
+    for working_limit in [50, 100]:
+        check_moss_catalog_and_explicit_pages_retry_gateway_failure_at_smaller_limit(working_limit)
+
+
+def check_moss_catalog_and_explicit_pages_retry_gateway_failure_at_smaller_limit(working_limit):
     value = moss_config()
     scope = input_rules(value)['voiceLibrary']['connectionId']
     calls = []
@@ -621,12 +732,16 @@ def test_moss_catalog_and_explicit_pages_retry_gateway_failure_at_smaller_limit(
     assert page['nextCursor'] == 'end' and calls == first_attempts[1:]
 
 
-@pytest.mark.parametrize('status,data,error_status,error_code,limits', [
-    (502, {}, 502, 'voice_provider_error', [150, 100, 50]),
-    (429, {}, 429, 'voice_provider_error', [150]),
-    (200, {'data': [], 'has_more': True}, 502, 'voice_provider_protocol', [150]),
-])
-def test_moss_explicit_page_preserves_errors_after_bounded_retries(status, data, error_status, error_code, limits):
+def test_moss_explicit_page_preserves_errors_after_bounded_retries():
+    for status, data, error_status, error_code, limits in [
+        (502, {}, 502, 'voice_provider_error', [150, 100, 50]),
+        (429, {}, 429, 'voice_provider_error', [150]),
+        (200, {'data': [], 'has_more': True}, 502, 'voice_provider_protocol', [150]),
+    ]:
+        check_moss_explicit_page_preserves_errors_after_bounded_retries(status, data, error_status, error_code, limits)
+
+
+def check_moss_explicit_page_preserves_errors_after_bounded_retries(status, data, error_status, error_code, limits):
     value = moss_config()
     scope = input_rules(value)['voiceLibrary']['connectionId']
     calls = []
@@ -642,13 +757,17 @@ def test_moss_explicit_page_preserves_errors_after_bounded_retries(status, data,
     assert calls == limits
 
 
-@pytest.mark.parametrize('args,status', [
-    ({'after': 'two'}, 409), ({'after': 'two', 'connection_id': 'different'}, 409),
-    ({'after': 'two', 'connection_id': 'current', 'page_size': None}, 422),
-    ({'after': ' bad', 'connection_id': 'current'}, 422),
-    ({'after': '\x00', 'connection_id': 'current'}, 422), ({'page_size': True}, 422),
-])
-def test_invalid_continuation_never_contacts_provider(args, status):
+def test_invalid_continuation_never_contacts_provider():
+    for args, status in [
+        ({'after': 'two'}, 409), ({'after': 'two', 'connection_id': 'different'}, 409),
+        ({'after': 'two', 'connection_id': 'current', 'page_size': None}, 422),
+        ({'after': ' bad', 'connection_id': 'current'}, 422),
+        ({'after': '\x00', 'connection_id': 'current'}, 422), ({'page_size': True}, 422),
+    ]:
+        check_invalid_continuation_never_contacts_provider(args, status)
+
+
+def check_invalid_continuation_never_contacts_provider(args, status):
     value = moss_config()
     args = {'page_size': 150, **args}
     if args.get('connection_id') == 'current':
@@ -659,14 +778,18 @@ def test_invalid_continuation_never_contacts_provider(args, status):
     assert error.value.status == status
 
 
-@pytest.mark.parametrize('data', [
-    {'data': [{'id': 'a'}, {'id': 'b'}], 'has_more': False}, {'data': [{'id': 'a'}], 'has_more': 1},
-    {'data': [], 'has_more': True, 'next_cursor': 'two'}, {'data': [{'id': 'a'}], 'has_more': True},
-    {'data': [{'id': 'a'}], 'has_more': True, 'next_cursor': 'same'},
-    {'data': [{'id': 'a'}], 'has_more': True, 'next_cursor': ' '},
-    {'data': [{'id': 'a'}], 'has_more': False, 'next_cursor': 'unexpected'},
-])
-def test_bad_moss_page_is_rejected(data):
+def test_bad_moss_page_is_rejected():
+    for data in [
+        {'data': [{'id': 'a'}, {'id': 'b'}], 'has_more': False}, {'data': [{'id': 'a'}], 'has_more': 1},
+        {'data': [], 'has_more': True, 'next_cursor': 'two'}, {'data': [{'id': 'a'}], 'has_more': True},
+        {'data': [{'id': 'a'}], 'has_more': True, 'next_cursor': 'same'},
+        {'data': [{'id': 'a'}], 'has_more': True, 'next_cursor': ' '},
+        {'data': [{'id': 'a'}], 'has_more': False, 'next_cursor': 'unexpected'},
+    ]:
+        check_bad_moss_page_is_rejected(data)
+
+
+def check_bad_moss_page_is_rejected(data):
     value = moss_config()
     scope = input_rules(value)['voiceLibrary']['connectionId']
     with pytest.raises(ProjectError) as error:
@@ -764,11 +887,15 @@ def test_seed_audio_lists_presets_and_only_this_model_account_voices():
         hasReferenceAudio=True, refText=None))
 
 
-@pytest.mark.parametrize('voice_id,source', [
-    ('zh_female_xiaohe_uranus_bigtts', 'builtin'),
-    ('file://file-v-live', 'uploaded'),
-])
-def test_seed_stored_selection_validates_without_the_file_listing(voice_id, source):
+def test_seed_stored_selection_validates_without_the_file_listing():
+    for voice_id, source in [
+        ('zh_female_xiaohe_uranus_bigtts', 'builtin'),
+        ('file://file-v-live', 'uploaded'),
+    ]:
+        check_seed_stored_selection_validates_without_the_file_listing(voice_id, source)
+
+
+def check_seed_stored_selection_validates_without_the_file_listing(voice_id, source):
     value = seed_config()
     rules = input_rules(value)['voiceLibrary']
     calls = []
@@ -783,6 +910,13 @@ def test_seed_stored_selection_validates_without_the_file_listing(voice_id, sour
 
 
 def test_seed_unknown_selection_still_uses_the_file_listing():
+    check_seed_unknown_selection_still_uses_the_file_listing()
+    check_seed_audio_offers_no_upload_delete_or_preview()
+    check_breeze_clones_are_scoped_to_managed_deployments_and_require_transcribed_audio()
+    check_breeze_local_recording_id_default_and_override()
+
+
+def check_seed_unknown_selection_still_uses_the_file_listing():
     value = seed_config()
     rules = input_rules(value)['voiceLibrary']
     calls = []
@@ -803,7 +937,7 @@ def test_seed_unknown_selection_still_uses_the_file_listing():
     assert calls == ['/api/v3/files']
 
 
-def test_seed_audio_offers_no_upload_delete_or_preview():
+def check_seed_audio_offers_no_upload_delete_or_preview():
     value = seed_config()
     rules = input_rules(value)['voiceLibrary']
     service = library(value, lambda request: httpx.Response(500))
@@ -823,7 +957,7 @@ def test_seed_audio_offers_no_upload_delete_or_preview():
     assert denied.value.code == 'voice_not_found'
 
 
-def test_breeze_clones_are_scoped_to_managed_deployments_and_require_transcribed_audio():
+def check_breeze_clones_are_scoped_to_managed_deployments_and_require_transcribed_audio():
     remote = config('BreezeBlue/Breeze-TTS-2')
     assert 'voiceLibrary' not in input_rules(remote)
     value = dict(remote, localRecipeId='breeze-tts-2', url='http://127.0.0.1:5555/v1')
@@ -858,7 +992,7 @@ def test_breeze_clones_are_scoped_to_managed_deployments_and_require_transcribed
         assert error.value.code == code
 
 
-def test_breeze_local_recording_id_default_and_override():
+def check_breeze_local_recording_id_default_and_override():
     value = dict(config('BreezeBlue/Breeze-TTS-2'), localRecipeId='breeze-tts-2')
     ids = []
 

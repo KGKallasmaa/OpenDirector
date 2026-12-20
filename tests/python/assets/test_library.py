@@ -34,20 +34,32 @@ def command(project_id, kind='project.create', **payload):
     return parse_command(dict(projectId=project_id, commandId=uuid4(), type=kind, payload=payload))
 
 
-@pytest.fixture
-def store(tmp_path):
+def make_store_case(tmp_path):
     return LocalProjects(tmp_path)
 
 
 @pytest.fixture
-def app(tmp_path, store):
+def store(tmp_path):
+    return make_store_case(tmp_path)
+
+
+def make_app_case(tmp_path, store):
     return tmp_path, create_app(store)
 
 
 @pytest.fixture
-def client(app):
+def app(tmp_path, store):
+    return make_app_case(tmp_path, store)
+
+
+def make_client_case(app):
     _, application = app
     return TestClient(application, headers={'X-OpenDirector-Request': '1'})
+
+
+@pytest.fixture
+def client(app):
+    return make_client_case(app)
 
 
 def upload(client, data=None, name='frame.png', mime='image/png'):
@@ -106,7 +118,30 @@ def test_media_kind_filters_and_search(client):
     assert [row['name'] for row in client.get('/api/library/items?query=blue').json()] == ['blue.png']
 
 
-def test_identical_bytes_are_stored_once(client, tmp_path):
+def test_identical_bytes_are_stored_once(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    store = make_store_case(tmp_path)
+    app = make_app_case(tmp_path, store)
+    client = make_client_case(app)
+    check_identical_bytes_are_stored_once(client, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    store = make_store_case(tmp_path)
+    app = make_app_case(tmp_path, store)
+    client = make_client_case(app)
+    check_trash_hides_item_but_keeps_bytes(client, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    store = make_store_case(tmp_path)
+    app = make_app_case(tmp_path, store)
+    client = make_client_case(app)
+    check_purge_keeps_blobs_still_referenced(client, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    store = make_store_case(tmp_path)
+    app = make_app_case(tmp_path, store)
+    client = make_client_case(app)
+    check_purge_rejects_active_items(client)
+
+
+def check_identical_bytes_are_stored_once(client, tmp_path):
     """L6: content addressing keeps one blob for equal payloads."""
     payload = png('green')
     first = upload(client, payload, 'a.png').json()
@@ -117,7 +152,7 @@ def test_identical_bytes_are_stored_once(client, tmp_path):
     assert len(blobs) == 1
 
 
-def test_trash_hides_item_but_keeps_bytes(client, tmp_path):
+def check_trash_hides_item_but_keeps_bytes(client, tmp_path):
     """L4/L5: deleting only flips state; bytes stay until purged."""
     item = upload(client).json()
     trashed = client.post('/api/library/items/trash', json={'itemIds': [item['id']]})
@@ -134,7 +169,7 @@ def test_trash_hides_item_but_keeps_bytes(client, tmp_path):
     assert len(client.get('/api/library/items').json()) == 1
 
 
-def test_purge_keeps_blobs_still_referenced(client, tmp_path):
+def check_purge_keeps_blobs_still_referenced(client, tmp_path):
     """L5: identical payloads survive until the last item is purged."""
     payload = png('orange')
     first = upload(client, payload, 'keep.png').json()
@@ -151,7 +186,7 @@ def test_purge_keeps_blobs_still_referenced(client, tmp_path):
     assert list((tmp_path / '.opendirector' / 'library' / 'blobs').iterdir()) == []
 
 
-def test_purge_rejects_active_items(client):
+def check_purge_rejects_active_items(client):
     item = upload(client).json()
     assert client.delete(f"/api/library/trash/{item['id']}").status_code == 422
     assert client.get('/api/library/items').json()[0]['id'] == item['id']

@@ -13,8 +13,7 @@ pytestmark = pytest.mark.cpu
 RELEASES = json.loads((Path(__file__).parents[2] / 'apps/desktop/tests/releases.json').read_text())
 
 
-@pytest.fixture
-def feed(monkeypatch):
+def make_feed_case(monkeypatch):
     responses, requests = [], []
 
     async def send(request):
@@ -31,7 +30,23 @@ def feed(monkeypatch):
     return responses, requests
 
 
-def test_staggered_installers_and_shared_requests(tmp_path, feed, monkeypatch):
+@pytest.fixture
+def feed(monkeypatch):
+    return make_feed_case(monkeypatch)
+
+
+def test_staggered_installers_and_shared_requests(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        feed = make_feed_case(monkeypatch)
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_staggered_installers_and_shared_requests(tmp_path, feed, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        feed = make_feed_case(monkeypatch)
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_non_desktop_uses_stable_release_without_installers(tmp_path, feed)
+
+
+def check_staggered_installers_and_shared_requests(tmp_path, feed, monkeypatch):
     async def run():
         mac = updates.Updates(tmp_path, desktop=True)
         first, second = await asyncio.gather(mac.check(automatic=True), mac.check())
@@ -73,7 +88,7 @@ def test_staggered_installers_and_shared_requests(tmp_path, feed, monkeypatch):
     asyncio.run(run())
 
 
-def test_non_desktop_uses_stable_release_without_installers(tmp_path, feed):
+def check_non_desktop_uses_stable_release_without_installers(tmp_path, feed):
     releases = [dict(RELEASES[0], tag_name=tag) for tag in ('v01.2.3', 'v0.1.12-desktop-test.2', 'v2.0.0-beta')]
     releases.extend([dict(RELEASES[0], draft=True), dict(RELEASES[0], prerelease=True)])
     for version in ('0.1.9', '0.1.10'):
@@ -87,9 +102,16 @@ def test_non_desktop_uses_stable_release_without_installers(tmp_path, feed):
     assert result['upgradeMethod'] == 'source'
 
 
-@pytest.mark.parametrize('target,expected', [('Windows x64', 'available'), ('macOS arm64', 'pending'),
-                                              ('Windows arm64', 'pending')])
-def test_desktop_only_offers_exact_uploaded_asset(tmp_path, feed, monkeypatch, target, expected):
+def test_desktop_only_offers_exact_uploaded_asset(tmp_path_factory):
+    for target, expected in [('Windows x64', 'available'), ('macOS arm64', 'pending'),
+                                                  ('Windows arm64', 'pending')]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            feed = make_feed_case(monkeypatch)
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_desktop_only_offers_exact_uploaded_asset(tmp_path, feed, monkeypatch, target, expected)
+
+
+def check_desktop_only_offers_exact_uploaded_asset(tmp_path, feed, monkeypatch, target, expected):
     monkeypatch.setattr(updates, '_platform', lambda: target)
     latest = deepcopy(RELEASES[0])
     latest['assets'][0]['browser_download_url'] += '?redirect=bad'
@@ -99,13 +121,20 @@ def test_desktop_only_offers_exact_uploaded_asset(tmp_path, feed, monkeypatch, t
     assert result['downloadUrl'] == (latest['assets'][2]['browser_download_url'] if expected == 'available' else None)
 
 
-@pytest.mark.parametrize('response,error', [
-    (httpx.Response(200, json=[dict(RELEASES[0], html_url='https://example.org')]), 'invalid'),
-    (httpx.Response(200, json=[]), 'invalid'), (httpx.Response(200, content=b'bad'), 'invalid'),
-    (httpx.ConnectError('offline'), 'network'), (httpx.ReadTimeout('wait'), 'timeout'),
-    (httpx.Response(503), 'server'), (httpx.Response(403), 'limited'), (httpx.Response(429), 'limited'),
-])
-def test_retry_window_survives_restart(tmp_path, feed, monkeypatch, response, error):
+def test_retry_window_survives_restart(tmp_path_factory):
+    for response, error in [
+        (httpx.Response(200, json=[dict(RELEASES[0], html_url='https://example.org')]), 'invalid'),
+        (httpx.Response(200, json=[]), 'invalid'), (httpx.Response(200, content=b'bad'), 'invalid'),
+        (httpx.ConnectError('offline'), 'network'), (httpx.ReadTimeout('wait'), 'timeout'),
+        (httpx.Response(503), 'server'), (httpx.Response(403), 'limited'), (httpx.Response(429), 'limited'),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            feed = make_feed_case(monkeypatch)
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_retry_window_survives_restart(tmp_path, feed, monkeypatch, response, error)
+
+
+def check_retry_window_survives_restart(tmp_path, feed, monkeypatch, response, error):
     now = 100 * updates.HOUR
     monkeypatch.setattr(updates, '_now', lambda: now)
     responses, requests = feed
@@ -161,11 +190,17 @@ def test_first_check_and_hourly_schedule(tmp_path, feed, monkeypatch):
     assert len(feed[1]) == 1
 
 
-@pytest.mark.parametrize('installer,editable,kind,method', [
-    ('pip', False, 'pip', 'pip'), ('uv', False, 'uv', 'uv'),
-    ('pip', True, 'editable', 'source'), ('custom', False, 'unknown', 'manual'),
-])
-def test_installation_metadata_and_desktop_precedence(tmp_path, monkeypatch, installer, editable, kind, method):
+def test_installation_metadata_and_desktop_precedence(tmp_path_factory):
+    for installer, editable, kind, method in [
+        ('pip', False, 'pip', 'pip'), ('uv', False, 'uv', 'uv'),
+        ('pip', True, 'editable', 'source'), ('custom', False, 'unknown', 'manual'),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_installation_metadata_and_desktop_precedence(tmp_path, monkeypatch, installer, editable, kind, method)
+
+
+def check_installation_metadata_and_desktop_precedence(tmp_path, monkeypatch, installer, editable, kind, method):
     class Package:
         version = '0.1.6'
 

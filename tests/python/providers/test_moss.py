@@ -113,12 +113,12 @@ def test_single_speaker_models_share_the_official_account_library(tmp_path):
         registry.validate_selection(configs.resolve(model['id'], 'audio'), VOICE, selected)
 
 
-@pytest.mark.parametrize('model_id', SPEECH_MODELS)
-def test_self_hosted_names_stay_on_their_own_speech_adapter(model_id):
-    local = {**SPEECH_CONFIG, 'url': 'http://localhost:8090/v1', 'connectionType': 'self_hosted', 'modelId': model_id}
-    assert input_rules(local)['voiceLibrary']['provider'] == 'vllm_omni'
-    assert isinstance(adapter_for(local), OpenAISpeech)
-    assert not is_moss_speech({**local, 'url': CONFIG['url']})
+def test_self_hosted_names_stay_on_their_own_speech_adapter():
+    for model_id in SPEECH_MODELS:
+        local = {**SPEECH_CONFIG, 'url': 'http://localhost:8090/v1', 'connectionType': 'self_hosted', 'modelId': model_id}
+        assert input_rules(local)['voiceLibrary']['provider'] == 'vllm_omni'
+        assert isinstance(adapter_for(local), OpenAISpeech)
+        assert not is_moss_speech({**local, 'url': CONFIG['url']})
 
 
 @pytest.mark.parametrize('patch', [
@@ -134,28 +134,32 @@ def test_lookalikes_do_not_inherit_official_profiles(context, patch):
     assert input_rules({**private, **patch})['profile'] not in {'moss-image', 'moss-speech'}
 
 
-@pytest.mark.parametrize('prompt', ['', ' \n\t', '景' * 4001])
-def test_prompt_limits_reject_blank_and_count_characters(prompt):
-    with pytest.raises(ProjectError):
-        validate_moss_image_prompt(prompt)
-    validate_moss_image_prompt('景' * 4000)
+def test_prompt_limits_reject_blank_and_count_characters():
+    for prompt in ['', ' \n\t', '景' * 4001]:
+        with pytest.raises(ProjectError):
+            validate_moss_image_prompt(prompt)
+        validate_moss_image_prompt('景' * 4000)
 
 
-@pytest.mark.parametrize('size', [(256, 256), (2048, 1024), (1024, 2048), (1536, 1024)])
-def test_valid_image_dimensions(size):
-    validate_moss_image_size(*size)
-
-
-@pytest.mark.parametrize('size', [(255, 256), (2064, 256), (257, 256), (2048, 2048), (0, 1024), (1024.0, 1024), (True, 1024)])
-def test_invalid_image_dimensions(size):
-    with pytest.raises(ProjectError):
+def test_valid_image_dimensions():
+    for size in [(256, 256), (2048, 1024), (1024, 2048), (1536, 1024)]:
         validate_moss_image_size(*size)
 
 
+def test_invalid_image_dimensions():
+    for size in [(255, 256), (2064, 256), (257, 256), (2048, 2048), (0, 1024), (1024.0, 1024), (True, 1024)]:
+        with pytest.raises(ProjectError):
+            validate_moss_image_size(*size)
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize('watermark', [True, False])
-@pytest.mark.parametrize('model_id', MODELS)
-async def test_wire_request_and_checkpoint_precede_cross_origin_png_download(watermark, model_id):
+async def test_wire_request_and_checkpoint_precede_cross_origin_png_download():
+    for model_id in MODELS:
+        for watermark in [True, False]:
+            await check_wire_request_and_checkpoint_precede_cross_origin_png_download(watermark, model_id)
+
+
+async def check_wire_request_and_checkpoint_precede_cross_origin_png_download(watermark, model_id):
     calls, ready = [], []
     async def result_ready(suffix, url):
         ready.append((suffix, url))
@@ -179,13 +183,17 @@ async def test_wire_request_and_checkpoint_precede_cross_origin_png_download(wat
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('image_request', [
-    ImageRequest('', 1024, 1024), ImageRequest('x' * 4001, 1024, 1024),
-    ImageRequest('lake', 2048, 2048), ImageRequest('lake', 1025, 1024),
-    ImageRequest('lake', 1024, 1024, image=b'image'),
-    ImageRequest('lake', 1024, 1024, references=(b'image',)),
-])
-async def test_capability_rejects_unsupported_inputs_before_any_http_request(image_request):
+async def test_capability_rejects_unsupported_inputs_before_any_http_request():
+    for image_request in [
+        ImageRequest('', 1024, 1024), ImageRequest('x' * 4001, 1024, 1024),
+        ImageRequest('lake', 2048, 2048), ImageRequest('lake', 1025, 1024),
+        ImageRequest('lake', 1024, 1024, image=b'image'),
+        ImageRequest('lake', 1024, 1024, references=(b'image',)),
+    ]:
+        await check_capability_rejects_unsupported_inputs_before_any_http_request(image_request)
+
+
+async def check_capability_rejects_unsupported_inputs_before_any_http_request(image_request):
     def handle(_):
         pytest.fail('invalid MOSS input must be rejected before HTTP')
     with pytest.raises(ProjectError):
@@ -193,13 +201,17 @@ async def test_capability_rejects_unsupported_inputs_before_any_http_request(ima
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('body', [
-    {}, {'data': [{'url': LOCATOR}, {'url': LOCATOR}]},
-    {'data': [{'b64_json': 'aW1hZ2U='}]},
-    {'data': [{'url': 'file:///tmp/result.png'}]},
-    {'data': [{'url': 'https://user:password@cdn.test/result.png'}]},
-])
-async def test_malformed_success_response_is_unknown_submission_without_download(body):
+async def test_malformed_success_response_is_unknown_submission_without_download():
+    for body in [
+        {}, {'data': [{'url': LOCATOR}, {'url': LOCATOR}]},
+        {'data': [{'b64_json': 'aW1hZ2U='}]},
+        {'data': [{'url': 'file:///tmp/result.png'}]},
+        {'data': [{'url': 'https://user:password@cdn.test/result.png'}]},
+    ]:
+        await check_malformed_success_response_is_unknown_submission_without_download(body)
+
+
+async def check_malformed_success_response_is_unknown_submission_without_download(body):
     calls = []
     def handle(request):
         calls.append(request)
@@ -212,11 +224,15 @@ async def test_malformed_success_response_is_unknown_submission_without_download
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('url', 'authorization'), [
-    ('https://api.mosi.cn/output.png', f'Bearer {SECRET}'),
-    (LOCATOR, None), ('https://api.mosi.cn:8443/output.png', None),
-])
-async def test_download_authentication_is_confined_to_configured_origin(url, authorization):
+async def test_download_authentication_is_confined_to_configured_origin():
+    for url, authorization in [
+        ('https://api.mosi.cn/output.png', f'Bearer {SECRET}'),
+        (LOCATOR, None), ('https://api.mosi.cn:8443/output.png', None),
+    ]:
+        await check_download_authentication_is_confined_to_configured_origin(url, authorization)
+
+
+async def check_download_authentication_is_confined_to_configured_origin(url, authorization):
     def handle(request):
         assert request.method == 'GET' and str(request.url) == url
         assert request.headers.get('authorization') == authorization
@@ -225,12 +241,16 @@ async def test_download_authentication_is_confined_to_configured_origin(url, aut
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('adapter', 'config', 'reply'), [
-    (MossImages, CONFIG, httpx.Response(302, headers={'Location': 'https://redirect.test/asset.png'})),
-    (MossImages, CONFIG, httpx.Response(200, content=b'GIF89a')),
-    (MossSpeech, SPEECH_CONFIG, httpx.Response(200, content=b'RIFF-WAVE')),
-])
-async def test_download_rejects_redirects_and_wrong_media_formats(adapter, config, reply):
+async def test_download_rejects_redirects_and_wrong_media_formats():
+    for adapter, config, reply in [
+        (MossImages, CONFIG, httpx.Response(302, headers={'Location': 'https://redirect.test/asset.png'})),
+        (MossImages, CONFIG, httpx.Response(200, content=b'GIF89a')),
+        (MossSpeech, SPEECH_CONFIG, httpx.Response(200, content=b'RIFF-WAVE')),
+    ]:
+        await check_download_rejects_redirects_and_wrong_media_formats(adapter, config, reply)
+
+
+async def check_download_rejects_redirects_and_wrong_media_formats(adapter, config, reply):
     calls = []
     def handle(request):
         calls.append(request)
@@ -253,18 +273,22 @@ async def test_submit_timeout_is_unknown_and_not_retried():
     assert caught.value.details.stage == 'submit' and len(calls) == 1
 
 
-@pytest.mark.parametrize('voice', [VOICE, 'voice_1.demo-name', 'a' * 64])
-def test_voice_identifiers_accept_provider_ids_without_a_local_voice_catalog(voice):
-    validate_moss_speech_input('Read this text', voice)
-    validate_moss_speech_input('字' * 4001, voice)
+def test_voice_identifiers_accept_provider_ids_without_a_local_voice_catalog():
+    for voice in [VOICE, 'voice_1.demo-name', 'a' * 64]:
+        validate_moss_speech_input('Read this text', voice)
+        validate_moss_speech_input('字' * 4001, voice)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('text', 'voice'), [
-    ('', VOICE), (' \n\t', VOICE), ('Text', None), ('Text', ''), ('Text', ' '),
-    ('Text', 'a' * 65), ('Text', '音色'), ('Text', 'voice/name'), ('Text', 'voice\n'),
-])
-async def test_capability_rejects_invalid_speech_inputs_before_http(text, voice):
+async def test_capability_rejects_invalid_speech_inputs_before_http():
+    for text, voice in [
+        ('', VOICE), (' \n\t', VOICE), ('Text', None), ('Text', ''), ('Text', ' '),
+        ('Text', 'a' * 65), ('Text', '音色'), ('Text', 'voice/name'), ('Text', 'voice\n'),
+    ]:
+        await check_capability_rejects_invalid_speech_inputs_before_http(text, voice)
+
+
+async def check_capability_rejects_invalid_speech_inputs_before_http(text, voice):
     def handle(_):
         pytest.fail('invalid speech must be rejected before HTTP')
     with pytest.raises(ProjectError):
@@ -272,9 +296,13 @@ async def test_capability_rejects_invalid_speech_inputs_before_http(text, voice)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('metadata', [{}, {'object': 'audio.speech', 'status': 'SUCCESS', 'response_format': 'mp3'}])
-@pytest.mark.parametrize('model_id', SPEECH_MODELS)
-async def test_wire_request_and_url_checkpoint_precede_cross_origin_mp3_download(mp3, metadata, model_id):
+async def test_wire_request_and_url_checkpoint_precede_cross_origin_mp3_download(mp3):
+    for model_id in SPEECH_MODELS:
+        for metadata in [{}, {'object': 'audio.speech', 'status': 'SUCCESS', 'response_format': 'mp3'}]:
+            await check_wire_request_and_url_checkpoint_precede_cross_origin_mp3_download(mp3, metadata, model_id)
+
+
+async def check_wire_request_and_url_checkpoint_precede_cross_origin_mp3_download(mp3, metadata, model_id):
     calls, ready = [], []
     async def result_ready(suffix, url):
         ready.append((suffix, url))
@@ -299,11 +327,15 @@ async def test_wire_request_and_url_checkpoint_precede_cross_origin_mp3_download
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('body', [
-    {'url': LOCATOR, 'status': 'FAILED'},
-    {'error': {'code': 'voice_not_found', 'message': SECRET + LOCATOR}},
-])
-async def test_explicit_provider_failure_in_success_envelope_never_downloads(body):
+async def test_explicit_provider_failure_in_success_envelope_never_downloads():
+    for body in [
+        {'url': LOCATOR, 'status': 'FAILED'},
+        {'error': {'code': 'voice_not_found', 'message': SECRET + LOCATOR}},
+    ]:
+        await check_explicit_provider_failure_in_success_envelope_never_downloads(body)
+
+
+async def check_explicit_provider_failure_in_success_envelope_never_downloads(body):
     calls = []
     def handle(request):
         calls.append(request)
@@ -318,12 +350,16 @@ async def test_explicit_provider_failure_in_success_envelope_never_downloads(bod
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('body', [
-    {}, {'data': [{'url': LOCATOR}]}, {'url': 'file:///tmp/result.mp3'},
-    {'url': LOCATOR, 'object': 'image'}, {'url': LOCATOR, 'response_format': 'wav'},
-    'raw_mp3',
-])
-async def test_speech_malformed_or_raw_success_is_unknown_without_download(mp3, body):
+async def test_speech_malformed_or_raw_success_is_unknown_without_download(mp3):
+    for body in [
+        {}, {'data': [{'url': LOCATOR}]}, {'url': 'file:///tmp/result.mp3'},
+        {'url': LOCATOR, 'object': 'image'}, {'url': LOCATOR, 'response_format': 'wav'},
+        'raw_mp3',
+    ]:
+        await check_speech_malformed_or_raw_success_is_unknown_without_download(mp3, body)
+
+
+async def check_speech_malformed_or_raw_success_is_unknown_without_download(mp3, body):
     calls = []
     def handle(request):
         calls.append(request)

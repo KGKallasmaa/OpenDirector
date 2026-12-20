@@ -1,4 +1,5 @@
 """Video capability checks describe the request the selected adapter sends."""
+from test_model_availability import make_service_case
 from types import SimpleNamespace
 import asyncio
 import json
@@ -26,28 +27,32 @@ def video_config(configs, saved):
             'modelId': 'MiniMaxAI/MiniMax-H3'}
 
 
-@pytest.mark.parametrize('mode,refs,roles', [
-    ('first_frame', [reference('image', 'first_frame')], {'text': 1, 'image': 1, 'first_frame': 1}),
-    ('reference', [reference('image'), reference('image')], {'text': 1, 'image': 2, 'reference_image': 2}),
-    ('reference', [reference('video')], {'text': 1, 'video': 1, 'reference_video': 1}),
-    ('continuation', [reference('video', 'continuation', 'latent'), reference('image')],
-     {'text': 1, 'image': 1, 'reference_image': 1}),
-])
-def test_generation_preserves_media_counts_and_transmitted_purposes(service, mode, refs, roles):
-    configs, saved, _, _ = service
-    request = generation_request(video_config(configs, saved), spec(mode), refs)
-    assert dict(request.input_counts) == roles
-    assert request.inputs == set(roles)
+def test_generation_preserves_media_counts_and_transmitted_purposes(tmp_path_factory):
+    for mode, refs, roles in [
+        ('first_frame', [reference('image', 'first_frame')], {'text': 1, 'image': 1, 'first_frame': 1}),
+        ('reference', [reference('image'), reference('image')], {'text': 1, 'image': 2, 'reference_image': 2}),
+        ('reference', [reference('video')], {'text': 1, 'video': 1, 'reference_video': 1}),
+        ('continuation', [reference('video', 'continuation', 'latent'), reference('image')],
+         {'text': 1, 'image': 1, 'reference_image': 1}),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, _, _ = service
+            request = generation_request(video_config(configs, saved), spec(mode), refs)
+            assert dict(request.input_counts) == roles
+            assert request.inputs == set(roles)
 
 
-@pytest.mark.parametrize('capability,roles', [
-    ('video.first_frame', {'text': 1, 'image': 1, 'first_frame': 1}),
-    ('video.edit', {'text': 1, 'video': 1, 'source_video': 1, 'video_noise_mask': 1, 'audio_noise_mask': 1}),
-])
-def test_tool_request_describes_all_uploaded_roles_including_default_masks(service, capability, roles):
-    configs, saved, _, _ = service
-    request = tool_request(video_config(configs, saved), capability, actual=True)
-    assert dict(request.input_counts) == roles
+def test_tool_request_describes_all_uploaded_roles_including_default_masks(tmp_path_factory):
+    for capability, roles in [
+        ('video.first_frame', {'text': 1, 'image': 1, 'first_frame': 1}),
+        ('video.edit', {'text': 1, 'video': 1, 'source_video': 1, 'video_noise_mask': 1, 'audio_noise_mask': 1}),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_service_case(tmp_path) as service:
+            configs, saved, _, _ = service
+            request = tool_request(video_config(configs, saved), capability, actual=True)
+            assert dict(request.input_counts) == roles
 
 
 @pytest.mark.parametrize('mode,has_images,has_audio', [
@@ -79,8 +84,13 @@ def test_node_checked_parameters_equal_the_prepared_multipart_form(service, mode
     assert fields['num_frames'] == str(frozen_frames if frozen_frames is not None else 120)
 
 
-@pytest.mark.parametrize('editing', [False, True])
-def test_tool_parameters_are_shared_with_actual_uploads(editing, monkeypatch):
+def test_tool_parameters_are_shared_with_actual_uploads():
+    for editing in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_tool_parameters_are_shared_with_actual_uploads(editing, monkeypatch)
+
+
+def check_tool_parameters_are_shared_with_actual_uploads(editing, monkeypatch):
     from opendirector.domain.providers.capabilities import VideoEditRequest, VideoRequest
     from opendirector.integrations.model_adapters import VllmOmniVideo
     from opendirector.integrations.vllm_omni import capability_parameters

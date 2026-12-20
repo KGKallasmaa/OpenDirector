@@ -15,6 +15,11 @@ logger = logging.getLogger(__name__)
 # A turn only inspects media and edits intermediates; project changes go through the CLI.
 TOOLS = 'read,bash,write,edit'
 THINKING = ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+COMPACTION_FAILURE_LIMIT = 2
+COMPACTION_FAILED_MESSAGE = (
+    'Pi 自动压缩上下文连续失败，本轮已停止。请新建对话，或切换到上下文和输出上限更大的模型后重试。'
+)
+COMPACTION_EXTENSION = Path(__file__).with_name('pi_compaction.js')
 
 APPENDIX = (
     'Video creation work belongs to the OpenDirector project: change it only through the '
@@ -55,6 +60,7 @@ def command(binary: str, *, session_dir, system: str, model: str | None = None, 
                  '--tools', 'read,powershell' if os.name == 'nt' else 'read,bash']
     else:
         args += ['--approve', '--tools', TOOLS]
+    args += ['-e', str(COMPACTION_EXTENSION)]
     args += ['--session-dir', str(session_dir), '--append-system-prompt', system + '\n\n' + APPENDIX]
     if model:
         args += ['--model', model]
@@ -119,10 +125,25 @@ def events(raw: dict, state: dict) -> list[dict]:
                 None if last.get('errorMessage') else 'pi_context_limit',
             )
         return []
+    if kind == 'compaction_start':
+        return [{'type': 'compaction', 'active': True, 'reason': raw.get('reason')}]
     if kind == 'compaction_end':
-        if raw.get('reason') == 'overflow' and not raw.get('willRetry') and raw.get('errorMessage'):
-            state['terminal_error'] = (str(raw['errorMessage']), None)
-        return []
+        reason = raw.get('reason')
+        error_message = raw.get('errorMessage')
+        update = {'type': 'compaction', 'active': False, 'reason': reason}
+        if not error_message or raw.get('aborted'):
+            state.pop('compaction_failures', None)
+            return [update]
+        if reason == 'overflow':
+            if not raw.get('willRetry'):
+                state['terminal_error'] = (str(error_message), None)
+            return [update]
+        if reason == 'threshold':
+            failures = state.get('compaction_failures', 0) + 1
+            state['compaction_failures'] = failures
+            if failures >= COMPACTION_FAILURE_LIMIT:
+                raise ProjectError(COMPACTION_FAILED_MESSAGE, 502, code='pi_compaction_failed')
+        return [update]
     if kind == 'agent_settled':
         finish(state)
         return []

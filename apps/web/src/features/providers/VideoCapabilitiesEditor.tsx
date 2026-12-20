@@ -1,4 +1,4 @@
-import type { VideoAdapter, VideoCapabilities } from "../../backend/rules.ts";
+import type { ModelConfig, VideoAdapter, VideoCapabilities } from "../../backend/rules.ts";
 import { useT } from "../../i18n/I18nProvider.tsx";
 import {
   videoOutputDrafts,
@@ -29,14 +29,17 @@ export function capabilityDraft(
 export function VideoCapabilitiesEditor({
   value,
   adapter = "auto",
+  protocol,
   onChange,
 }: {
   value: VideoCapabilityDraft;
   adapter?: VideoAdapter;
+  protocol?: ModelConfig["protocol"];
   onChange: (value: VideoCapabilityDraft) => void;
 }) {
   const t = useT();
   const h3 = adapter === "fasth3" || adapter === "fasth3_dual" || adapter === "minimax_h3";
+  const openRouter = protocol === "openrouter";
   const update = (patch: Partial<VideoCapabilityDraft>) =>
     onChange({ ...value, ...patch });
   const rowChange = (index: number, patch: Partial<VideoOutputDraft>) =>
@@ -56,9 +59,11 @@ export function VideoCapabilitiesEditor({
         {t("tools.videoCapabilities.custom")}
       </label>
       <p className="cw-capability-help">
-        {h3
-          ? t("tools.videoCapabilities.helpH3")
-          : t("tools.videoCapabilities.helpDefault")}
+        {openRouter
+          ? t("tools.videoCapabilities.helpOpenRouter")
+          : h3
+            ? t("tools.videoCapabilities.helpH3")
+            : t("tools.videoCapabilities.helpDefault")}
       </p>
       <fieldset disabled={!value.custom}>
         {value.outputs.map((row, index) => (
@@ -117,42 +122,46 @@ export function VideoCapabilitiesEditor({
                   }
                 />
               </label>
-              <label className="cw-domain-field">
-                {t("tools.videoCapabilities.output.width")}
-                <input
-                  aria-label={t("tools.videoCapabilities.output.widthAria", {
-                    index: index + 1,
-                  })}
-                  type="number"
-                  min={64}
-                  max={8192}
-                  value={row.width}
-                  placeholder={t(
-                    "tools.videoCapabilities.output.widthPlaceholder",
-                  )}
-                  onChange={(event) =>
-                    rowChange(index, { width: event.target.value })
-                  }
-                />
-              </label>
-              <label className="cw-domain-field">
-                {t("tools.videoCapabilities.output.height")}
-                <input
-                  aria-label={t("tools.videoCapabilities.output.heightAria", {
-                    index: index + 1,
-                  })}
-                  type="number"
-                  min={64}
-                  max={8192}
-                  value={row.height}
-                  placeholder={t(
-                    "tools.videoCapabilities.output.heightPlaceholder",
-                  )}
-                  onChange={(event) =>
-                    rowChange(index, { height: event.target.value })
-                  }
-                />
-              </label>
+              {!openRouter && (
+                <>
+                  <label className="cw-domain-field">
+                    {t("tools.videoCapabilities.output.width")}
+                    <input
+                      aria-label={t("tools.videoCapabilities.output.widthAria", {
+                        index: index + 1,
+                      })}
+                      type="number"
+                      min={64}
+                      max={8192}
+                      value={row.width}
+                      placeholder={t(
+                        "tools.videoCapabilities.output.widthPlaceholder",
+                      )}
+                      onChange={(event) =>
+                        rowChange(index, { width: event.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="cw-domain-field">
+                    {t("tools.videoCapabilities.output.height")}
+                    <input
+                      aria-label={t("tools.videoCapabilities.output.heightAria", {
+                        index: index + 1,
+                      })}
+                      type="number"
+                      min={64}
+                      max={8192}
+                      value={row.height}
+                      placeholder={t(
+                        "tools.videoCapabilities.output.heightPlaceholder",
+                      )}
+                      onChange={(event) =>
+                        rowChange(index, { height: event.target.value })
+                      }
+                    />
+                  </label>
+                </>
+              )}
             </div>
           </div>
         ))}
@@ -208,26 +217,28 @@ export function VideoCapabilitiesEditor({
               }
             />
           </label>
-          <label className="cw-domain-field">
-            {t("tools.videoCapabilities.defaults.alignment")}
-            <select
-              aria-label={t("tools.videoCapabilities.defaults.alignment")}
-              value={value.dimensionStep}
-              onChange={(event) =>
-                update({
-                  dimensionStep: Number(
-                    event.target.value,
-                  ) as VideoCapabilityDraft["dimensionStep"],
-                })
-              }
-            >
-              {[1, 2, 8, 16, 32, 64].map((step) => (
-                <option key={step} value={step}>
-                  {step}
-                </option>
-              ))}
-            </select>
-          </label>
+          {!openRouter && (
+            <label className="cw-domain-field">
+              {t("tools.videoCapabilities.defaults.alignment")}
+              <select
+                aria-label={t("tools.videoCapabilities.defaults.alignment")}
+                value={value.dimensionStep}
+                onChange={(event) =>
+                  update({
+                    dimensionStep: Number(
+                      event.target.value,
+                    ) as VideoCapabilityDraft["dimensionStep"],
+                  })
+                }
+              >
+                {[1, 2, 8, 16, 32, 64].map((step) => (
+                  <option key={step} value={step}>
+                    {step}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
       </fieldset>
     </div>

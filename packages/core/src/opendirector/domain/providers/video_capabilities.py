@@ -10,7 +10,7 @@ from opendirector.domain.providers.minimax_models import MINIMAX_MODELS, minimax
 from opendirector.domain.providers.kling_models import kling_capabilities
 from opendirector.domain.providers.bigmodel_video import cogvideo_capabilities, validate_cogvideo_outputs
 from opendirector.domain.providers.higgsfield import magi2_capabilities, validate_outputs as validate_magi2_outputs
-from opendirector.domain.providers import higgsfield, opendev_magi, runninghub_models
+from opendirector.domain.providers import higgsfield, opendev_magi, openrouter, runninghub_models
 
 VideoAdapter = Literal['auto', 'fasth3', 'fasth3_dual', 'minimax_h3', 'standard']
 Second = Annotated[StrictInt, Field(ge=1, le=60)]
@@ -83,6 +83,8 @@ def seedance_25_variant(model):
 def preset_capabilities(profile, model=''):
     if profile == higgsfield.KLING_PROFILE:
         return higgsfield.kling_capabilities()
+    if profile == openrouter.VIDEO_PROFILE:
+        return openrouter.video_capabilities(model)
     if profile in {'higgsfield-magi-2', opendev_magi.PROFILE}:
         return magi2_capabilities()
     if profile == 'bigmodel-cogvideox-3':
@@ -144,6 +146,8 @@ def capability_fields(config, rules):
                 raise ProjectError('输出规格超出所选 MiniMax 型号支持的范围。')
         else:
             capabilities = native
+    if rules['profile'] == openrouter.VIDEO_PROFILE:
+        openrouter.validate_video_outputs(capabilities)
     if rules['profile'] == 'bigmodel-cogvideox-3':
         validate_cogvideo_outputs(capabilities)
     if rules['profile'] == 'kling-official':
@@ -187,6 +191,9 @@ def check_video_config(kind, protocol, adapter, capabilities, model_id=None):
             raise ProjectError('视频输出规格无效，请检查分辨率、尺寸、时长和默认值。') from None
         if capabilities.get('timelineGuides') and (protocol != 'vllm_omni' or adapter not in {'auto', 'fasth3', 'fasth3_dual'}):
             raise timeline_guides_deployment_error()
+        if protocol == openrouter.PROTOCOL:
+            openrouter.validate_video_outputs(capabilities)
+            return capabilities
         if protocol == 'bigmodel_video':
             validate_cogvideo_outputs(capabilities)
             return capabilities

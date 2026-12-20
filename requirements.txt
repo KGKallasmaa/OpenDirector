@@ -51,7 +51,9 @@ import-linter==2.16
 iniconfig==2.3.1
     # via pytest
 markdown-it-py==4.2.0
-    # via rich
+    # via
+    #   opendirector (pyproject.toml)
+    #   rich
 mdurl==0.1.2
     # via markdown-it-py
 numpy==2.5.5

@@ -185,12 +185,12 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const labels = {
   "zh-CN": { exportButton: "下载原始轨迹（.zip）", failed: "原始轨迹下载失败，未保存不完整压缩包。",
     running: "有轮次仍在执行。请等待执行结束后再下载原始轨迹。",
-    runningError: /第 2 轮仍在执行/, tooLarge: /64 MiB.*第 1 轮、来源 model/, read403: /第 2 轮、来源 codex（HTTP 403）/,
+    runningError: /第 2 轮仍在执行/, partial: /压缩包已保存，但有 1 个来源放不进剩余的归档预算.*第 1 轮 model（65 MiB）/, read403: /第 2 轮、来源 codex（HTTP 403）/,
     empty: "该对话还没有已执行的轮次。", title: "对话轨迹" },
   "en-US": { exportButton: "Download original trace (.zip)",
     failed: "Could not download original traces. No partial archive was saved.",
     running: "A turn is still running. Wait for it to finish before downloading original traces.",
-    runningError: /Turn 2 is still running/, tooLarge: /64 MiB archive limit.*turn 1, source model/, read403: /turn 2, source codex \(HTTP 403\)/,
+    runningError: /Turn 2 is still running/, partial: /The archive was saved without 1 source\(s\) that did not fit the remaining archive budget.*turn 1 model \(65 MiB\)/, read403: /turn 2, source codex \(HTTP 403\)/,
     empty: "This conversation has no executed turns.", title: "Conversation trace" },
 };
 
@@ -343,7 +343,6 @@ try {
     }
   }
 
-  // Blocked, refused and oversized exports: explicit message, no download, no partial ZIP.
   const indexRoute = /\/assistant\/conversations\/[^/]+\/trace$/;
   async function withStatus(page, state) {
     await page.route(indexRoute, async (route) => {
@@ -393,16 +392,30 @@ try {
       await page.getByRole("alert").filter({ hasText: text.read403 }).waitFor();
       await page.unroute(new RegExp(`/traces/${turns[1].id}/codex$`));
 
-      // Over the 64 MiB total: names turn 1 and source model.
+      assert.equal(downloads.length, 0, "failures never produce a download");
+
       const huge = Buffer.alloc(65 * 1024 * 1024, 0x61);
       const modelUrl = new RegExp(`/traces/${turns[0].id}/model$`);
       await page.route(modelUrl, (route) => route.fulfill({ status: 200, body: huge }));
-      await button.click();
-      await page.getByRole("alert").filter({ hasText: text.tooLarge }).waitFor();
+      const [oversized] = await Promise.all([page.waitForEvent("download"), button.click()]);
+      await page.getByRole("status").filter({ hasText: text.partial }).waitFor();
+      assert.equal(await page.getByRole("alert").count(), 0, "a partial export is not an error");
+      const packed = unpack(await readFile(await oversized.path()));
+      const manifest = JSON.parse(packed.get("manifest.json").toString("utf8"));
+      const omitted = manifest.turns[0].sources.find((entry) => entry.source === "model");
+      assert.deepEqual(omitted, { source: "model", status: "omitted", reason: "exceeds-remaining-budget", bytes: huge.length });
+      assert.equal(packed.has("turn-0001/model.jsonl"), false);
+      assert.ok(packed.has("turn-0001/opencode.jsonl"), "the runtime log of the same turn is still saved");
+      assert.ok(packed.has("turn-0002/codex.jsonl"), "later turns are still saved");
+      if (evidence) {
+        await mkdir(evidence, { recursive: true });
+        await page.screenshot({ path: join(evidence, `partial-export-${locale}.png`), fullPage: true });
+        await writeFile(join(evidence, `partial-export-${locale}.zip`), await readFile(await oversized.path()));
+      }
       await page.unroute(modelUrl);
       assert.equal(await button.isEnabled(), true);
+      await button.click().catch(() => undefined);
       await sleep(300);
-      assert.equal(downloads.length, 0, "failures never produce a download");
       assertReadOnly(seen);
     } finally {
       await context.close();

@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/guides/assets/opendirector-creative-harness.jpg" alt="OpenDirector 开源创作平台，展示七种智能体集成以及本地和在线模型" width="900" />
+  <img src="docs/guides/assets/opendirector-creative-harness.jpg" alt="OpenDirector 开源创作平台，展示八种智能体集成以及本地和在线模型" width="900" />
 </p>
 
 <p align="center">
@@ -126,6 +126,8 @@ https://github.com/user-attachments/assets/11babc03-e35c-40e7-b5f6-7d476b6bf11a
 ### 安装桌面版
 
 [下载 macOS（Apple 芯片）或 Windows（x64）安装包](https://thinkflowlab.github.io/OpenDirector/zh-cn/#download)，安装后打开 OpenDirector。
+
+首次打开时提示“无法验证”或“已损坏”？请按 [macOS 首次打开指南](docs/guides/installation.zh-CN.md#macos-first-launch)核对安装包并处理对应提示。
 
 ### 一句话安装
 

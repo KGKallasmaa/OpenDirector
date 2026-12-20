@@ -151,6 +151,12 @@ def test_an_oversized_reference_is_scaled_and_recorded_on_the_job():
 
 
 def test_a_reference_inside_the_range_is_sent_verbatim():
+    check_a_reference_inside_the_range_is_sent_verbatim()
+    check_a_gif_inside_the_range_is_sent_untouched()
+    check_an_oversized_gif_is_refused_before_it_is_sent()
+
+
+def check_a_reference_inside_the_range_is_sent_verbatim():
     data = picture(1664, 2496)
     meta = meta_for(1664, 2496)
     prepared = generation_references(store_with(data, meta), task_for(meta['id']), OMNI)
@@ -159,12 +165,12 @@ def test_a_reference_inside_the_range_is_sent_verbatim():
     assert prepared['images'][0].endswith(__import__('base64').b64encode(data).decode())
 
 
-def test_a_gif_inside_the_range_is_sent_untouched():
+def check_a_gif_inside_the_range_is_sent_untouched():
     data = gif(1664, 2496)
     assert normalize_reference_image(data, 'image/gif', 1664, 2496, EDGES, max_bytes=30 << 20) is None
 
 
-def test_an_oversized_gif_is_refused_before_it_is_sent():
+def check_an_oversized_gif_is_refused_before_it_is_sent():
     with pytest.raises(ProjectError) as error:
         normalize_reference_image(gif(6336, 2688), 'image/gif', 6336, 2688, EDGES, max_bytes=30 << 20)
     assert (error.value.code, error.value.status) == ('reference_image_format', 422)
@@ -221,32 +227,34 @@ def submit_and_capture(tmp_path, model_name, task, assets):
     return seen
 
 
-@pytest.mark.parametrize(('model_name', 'height', 'scaled_height'), [
-    ('MiniMax-H3-Ref2VA-BF16-Turbo8', 300, 272),
-    ('FastH3-Omni', 2688, 2444),
-])
-def test_the_multipart_carries_the_scaled_bytes_and_their_mime(tmp_path, model_name, height, scaled_height):
-    data = noise(6336, height)
-    meta = meta_for(6336, height)
-    task = {**task_for(meta['id']), 'parameters': {'duration': 5, 'size': '832x480'}}
-    seen = submit_and_capture(tmp_path, model_name, task, {meta['id']: (data, meta)})
+def test_the_multipart_carries_the_scaled_bytes_and_their_mime(tmp_path_factory):
+    for model_name, height, scaled_height in [
+        ('MiniMax-H3-Ref2VA-BF16-Turbo8', 300, 272),
+        ('FastH3-Omni', 2688, 2444),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        data = noise(6336, height)
+        meta = meta_for(6336, height)
+        task = {**task_for(meta['id']), 'parameters': {'duration': 5, 'size': '832x480'}}
+        seen = submit_and_capture(tmp_path, model_name, task, {meta['id']: (data, meta)})
 
-    parts = seen.get('input_reference', []) + seen.get('input_references', [])
-    assert len(parts) == 1
-    mime, encoded, size = uploaded_image(parts[0])
-    assert size == (5760, scaled_height)
-    assert (mime, encoded) == ('image/jpeg', 'JPEG')
+        parts = seen.get('input_reference', []) + seen.get('input_references', [])
+        assert len(parts) == 1
+        mime, encoded, size = uploaded_image(parts[0])
+        assert size == (5760, scaled_height)
+        assert (mime, encoded) == ('image/jpeg', 'JPEG')
 
 
-@pytest.mark.parametrize('model_name', ['MiniMax-H3-Ref2VA-BF16-Turbo8', 'FastH3-Omni'])
-def test_a_timed_keyframe_is_scaled_before_it_reaches_the_wire(tmp_path, model_name):
-    data = picture(6336, 2688)
-    meta = meta_for(6336, 2688, name='pose.png')
-    task = {**task_for(meta['id']), 'parameters': {'duration': 5, 'size': '832x480'},
-            'referenceRoles': [{'assetId': meta['id'], 'role': 'keyframe', 'frameTimeMs': 1000}]}
-    seen = submit_and_capture(tmp_path, model_name, task, {meta['id']: (data, meta)})
+def test_a_timed_keyframe_is_scaled_before_it_reaches_the_wire(tmp_path_factory):
+    for model_name in ['MiniMax-H3-Ref2VA-BF16-Turbo8', 'FastH3-Omni']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        data = picture(6336, 2688)
+        meta = meta_for(6336, 2688, name='pose.png')
+        task = {**task_for(meta['id']), 'parameters': {'duration': 5, 'size': '832x480'},
+                'referenceRoles': [{'assetId': meta['id'], 'role': 'keyframe', 'frameTimeMs': 1000}]}
+        seen = submit_and_capture(tmp_path, model_name, task, {meta['id']: (data, meta)})
 
-    assert not seen.get('input_reference') and not seen.get('input_references')
-    assert len(seen['guide_files']) == 1
-    mime, encoded, size = uploaded_image(seen['guide_files'][0])
-    assert (size, mime, encoded) == ((5760, 2444), 'image/png', 'PNG')
+        assert not seen.get('input_reference') and not seen.get('input_references')
+        assert len(seen['guide_files']) == 1
+        mime, encoded, size = uploaded_image(seen['guide_files'][0])
+        assert (size, mime, encoded) == ((5760, 2444), 'image/png', 'PNG')

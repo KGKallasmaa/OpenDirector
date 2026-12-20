@@ -97,8 +97,10 @@ export function ModelRowDetails({
             : "generation.picker.showDetails",
           { id: modelId },
         )}
+        title={t("models.service.capabilities")}
         onClick={() => setOpen(!open)}
       >
+        <span>{t("models.service.capabilities")}</span>
         <CanvasIcon name={open ? "chevronDown" : "chevronRight"} size={14} />
       </button>
       {open && (

@@ -1,4 +1,5 @@
 """Ask/Plan execution protocol through Core services and runtimes, without API scheduling."""
+from test_creation_canvas_service import make_project_case
 import asyncio
 from contextlib import asynccontextmanager
 import json
@@ -7,6 +8,7 @@ from uuid import UUID, uuid4, uuid5
 
 import pytest
 
+from opendirector.agent import deepseek, native
 from opendirector.agent.context import RunContext
 from opendirector.agent.decisions import (
     AskUserInput, DecisionAnswerSubmit, DecisionStore, PlanAdjustInput,
@@ -459,7 +461,6 @@ def test_late_answer_finalizer_settles_its_own_receipt_after_followups_finish(dr
 
 
 def test_historical_execution_finalizer_leaves_new_approval_and_real_receipt_intact(draft_plan):
-    from opendirector.domain.creation.base import agent_command_id
     from opendirector.domain.creation.commands import command_fingerprint
 
     projects, tools, project_id, task_id, session = draft_plan()
@@ -470,7 +471,7 @@ def test_historical_execution_finalizer_leaves_new_approval_and_real_receipt_int
     active_task = store.get_task(project_id, task_id)
     call_id = f"cli:{step_operation_id(active_task, active_task['plan']['steps'][0])}"
     command = parse_command({
-        'type': 'asset.writeText', 'commandId': agent_command_id(current, call_id), 'projectId': project_id,
+        'type': 'asset.writeText', 'commandId': UUID(call_id.removeprefix('cli:')), 'projectId': project_id,
         'payload': {'name': 'storyboard.md', 'text': 'The revised storyboard.'},
     })
     receipt = projects.execute(command, session=session, source='agent')
@@ -596,8 +597,8 @@ async def test_plan_revision_revokes_old_execution_and_preserves_pending_identit
     await gateway.close()
 
 
-def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
-    from opendirector.domain.creation.base import agent_command_id
+@pytest.mark.parametrize('adjusted', [None, 'late_receipt', 'restart'])
+def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan, adjusted):
     from opendirector.domain.creation.commands import command_fingerprint
 
     projects, tools, project_id, task_id, session = draft_plan(('Write A', 'Write B'))
@@ -606,7 +607,7 @@ def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
     turn_id = claim_execution(store, project_id, task_id, session)
     task = store.get_task(project_id, task_id)
     call_id = f"cli:{step_operation_id(task, task['plan']['steps'][0])}"
-    command_id = agent_command_id(turn_id, call_id)
+    command_id = UUID(call_id.removeprefix('cli:'))
     command = parse_command({
         'type': 'asset.writeText', 'projectId': project_id, 'commandId': command_id,
         'payload': {'name': 'a.md', 'text': 'Deliverable A'},
@@ -618,9 +619,20 @@ def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
     receipt = projects.execute(command, session=session, source='agent')
     assert receipt.status == 'applied'
 
+    if adjusted:
+        revised = store.adjust_plan(project_id, session, task_id, PlanAdjustInput(planRevision=1))
+        assert revised['planRevision'] == 2 and revised['pendingWrites']
+        assert step_operation_id(revised, revised['plan']['steps'][0]) == step_operation_id(task, task['plan']['steps'][0])
+    if adjusted == 'late_receipt':
+        store.record_accepted_receipt(
+            project_id, turn_id, call_id, command.model_dump(mode='json'), command_fingerprint(command),
+            receipt.model_dump(mode='json'),
+        )
+        assert store.get_task(project_id, task_id)['plan']['steps'][0]['status'] == 'completed'
+
     restarted = CreationProjects(LocalProjects(tmp_path))
     restored = DecisionStore(restarted).public_state(project_id, conversation_id)['tasks'][0]
-    assert restored['stage'] == 'status_unknown'
+    assert restored['stage'] == ('waiting_confirmation' if adjusted else 'status_unknown')
     assert [step['status'] for step in restored['plan']['steps']] == ['completed', 'pending']
     assert restored['pendingWrites'] == []
     assert [record['commandId'] for record in restored['acceptedReceipts']] == [str(command_id)]
@@ -629,8 +641,14 @@ def test_disk_recovery_after_one_of_two_writes_commits(tmp_path, draft_plan):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('mode', ['ask', 'auto'])
-async def test_inspection_replay_after_gateway_recreation(project, tmp_path, mode):
+async def test_inspection_replay_after_gateway_recreation(tmp_path_factory):
+    for mode in ['ask', 'auto']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_inspection_replay_after_gateway_recreation(project, tmp_path, mode)
+
+
+async def check_inspection_replay_after_gateway_recreation(project, tmp_path, mode):
     projects, pid, session = project
     store = DecisionStore(projects)
     tid = uuid4()
@@ -678,9 +696,15 @@ async def test_inspection_replay_after_gateway_recreation(project, tmp_path, mod
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('mode', ['ask', 'auto'])
-@pytest.mark.parametrize('kind', ['read', 'inspection'])
-async def test_step_operation_kind_survives_gateway_recreation(project, tmp_path, mode, kind):
+async def test_step_operation_kind_survives_gateway_recreation(tmp_path_factory):
+    for kind in ['read', 'inspection']:
+        for mode in ['ask', 'auto']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_step_operation_kind_survives_gateway_recreation(project, tmp_path, mode, kind)
+
+
+async def check_step_operation_kind_survives_gateway_recreation(project, tmp_path, mode, kind):
     projects, pid, session = project
     store = DecisionStore(projects)
     tid = uuid4()
@@ -755,37 +779,46 @@ def read_step_gateway(project, tmp_path, mode):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('mode', ['ask', 'auto'])
-@pytest.mark.parametrize('change', ['view', 'tool', 'path'])
-async def test_cli_read_identity_survives_gateway_recreation(project, tmp_path, mode, change):
-    call, download, get_task = read_step_gateway(project, tmp_path, mode)
-    if change == 'path':
-        invalid = await call('asset_download', {**download, 'revision': 0})
-        assert invalid.error and not (tmp_path / 'a.png').exists()
-        original = ('asset_download', download)
-    else:
-        original = ('read_project', {'view': 'summary'})
-    first = await call(*original)
-    assert first.error is None
-    verified = get_task()
-    if change == 'path':
-        (tmp_path / 'a.png').unlink()
-    if change == 'view':
-        conflict = await call('read_project', {'view': 'full'})
-    else:
-        conflict = await call('asset_download', {**download, 'path': 'b.png'})
-    assert conflict.error and conflict.value['code'] == 'command_conflict'
-    assert not (tmp_path / 'b.png').exists()
-    assert (await call(*original)).value == first.value
-    assert not (tmp_path / 'a.png').exists()
-    assert get_task() == verified
+async def test_cli_read_identity_survives_gateway_recreation(tmp_path_factory):
+    for change in ['view', 'tool', 'path']:
+        for mode in ['ask', 'auto']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            call, download, get_task = read_step_gateway(project, tmp_path, mode)
+            if change == 'path':
+                invalid = await call('asset_download', {**download, 'revision': 0})
+                assert invalid.error and not (tmp_path / 'a.png').exists()
+                original = ('asset_download', download)
+            else:
+                original = ('read_project', {'view': 'summary'})
+            first = await call(*original)
+            assert first.error is None
+            verified = get_task()
+            if change == 'path':
+                (tmp_path / 'a.png').unlink()
+            if change == 'view':
+                conflict = await call('read_project', {'view': 'full'})
+            else:
+                conflict = await call('asset_download', {**download, 'path': 'b.png'})
+            assert conflict.error and conflict.value['code'] == 'command_conflict'
+            assert not (tmp_path / 'b.png').exists()
+            assert (await call(*original)).value == first.value
+            assert not (tmp_path / 'a.png').exists()
+            assert get_task() == verified
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('mode', ['ask', 'auto'])
-@pytest.mark.parametrize('tool', ['asset_download', 'timeline_package_export'])
-@pytest.mark.parametrize('reopen', [False, True])
-async def test_read_output_survives_interrupted_receipt_save(project, tmp_path, monkeypatch, mode, tool, reopen):
+async def test_read_output_survives_interrupted_receipt_save(tmp_path_factory):
+    for reopen in [False, True]:
+        for tool in ['asset_download', 'timeline_package_export']:
+            for mode in ['ask', 'auto']:
+                with pytest.MonkeyPatch.context() as monkeypatch:
+                    tmp_path = tmp_path_factory.mktemp('case')
+                    project = make_project_case(tmp_path)
+                    await check_read_output_survives_interrupted_receipt_save(project, tmp_path, monkeypatch, mode, tool, reopen)
+
+
+async def check_read_output_survives_interrupted_receipt_save(project, tmp_path, monkeypatch, mode, tool, reopen):
     projects, pid, session = project
     call, request, get_task = read_step_gateway(project, tmp_path, mode)
     if tool == 'timeline_package_export':
@@ -817,7 +850,11 @@ async def test_read_output_survives_interrupted_receipt_save(project, tmp_path, 
         conversation = uuid5(pid, 'assistant')
         active = UUID(original['executionContinuationId'] if mode == 'ask' else original['taskId'])
         assert not store.public_state(pid, conversation, active)['tasks'][0]['acceptedReceipts']
+        preview, = store.public_state(pid, conversation, read_only=True)['tasks']
+        assert not preview.get('pendingReads') and preview['acceptedReceipts'][0]['status'] == 'verified'
+        assert not get_task()['acceptedReceipts']
         restored, = store.public_state(pid, conversation)['tasks']
+        assert restored['acceptedReceipts'] == preview['acceptedReceipts']
         assert not restored.get('pendingReads')
         entry, = restored['acceptedReceipts']
         assert entry['turnId'] == str(active) and entry['status'] == 'verified'
@@ -842,8 +879,15 @@ async def test_read_output_survives_interrupted_receipt_save(project, tmp_path, 
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('mode', ['ask', 'auto'])
-async def test_unconfirmed_read_output_cannot_be_dispatched_again(project, tmp_path, monkeypatch, mode):
+async def test_unconfirmed_read_output_cannot_be_dispatched_again(tmp_path_factory):
+    for mode in ['ask', 'auto']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_unconfirmed_read_output_cannot_be_dispatched_again(project, tmp_path, monkeypatch, mode)
+
+
+async def check_unconfirmed_read_output_cannot_be_dispatched_again(project, tmp_path, monkeypatch, mode):
     from opendirector.agent import decisions
 
     call, request, get_task = read_step_gateway(project, tmp_path, mode)
@@ -875,9 +919,16 @@ async def test_unconfirmed_read_output_cannot_be_dispatched_again(project, tmp_p
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('mode', ['ask', 'auto'])
-@pytest.mark.parametrize('image', [True, False])
-async def test_motion_read_replays_full_inspection_once(project, tmp_path, monkeypatch, mode, image):
+async def test_motion_read_replays_full_inspection_once(tmp_path_factory):
+    for image in [True, False]:
+        for mode in ['ask', 'auto']:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                tmp_path = tmp_path_factory.mktemp('case')
+                project = make_project_case(tmp_path)
+                await check_motion_read_replays_full_inspection_once(project, tmp_path, monkeypatch, mode, image)
+
+
+async def check_motion_read_replays_full_inspection_once(project, tmp_path, monkeypatch, mode, image):
     from base64 import b64encode
     from unittest.mock import Mock
     from test_creation_assets import png
@@ -903,23 +954,31 @@ async def test_motion_read_replays_full_inspection_once(project, tmp_path, monke
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('mode', ['ask', 'auto'])
-async def test_blocked_precheck_keeps_read_pending(tmp_path, mode):
-    from test_agent_observability_and_queries import _seed_multi_shot_project
+async def test_blocked_precheck_keeps_read_pending(tmp_path_factory):
+    for mode in ['ask', 'auto']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        from test_agent_observability_and_queries import _seed_multi_shot_project
 
-    ctx = _seed_multi_shot_project(tmp_path)
-    projects, pid, session = ctx['projects'], ctx['project_id'], str(uuid4())
-    projects.open(pid, session)
-    call, _, get_task = read_step_gateway((projects, pid, session), tmp_path, mode)
-    result = await call('query', {'type': 'generation.precheck', 'specIds': [str(ctx['missing_model_spec_id'])]})
-    assert result.error is None and result.value['allReady'] is False
-    task = get_task()
-    assert not task['acceptedReceipts'] and task['plan']['steps'][0]['status'] == 'pending'
+        ctx = _seed_multi_shot_project(tmp_path)
+        projects, pid, session = ctx['projects'], ctx['project_id'], str(uuid4())
+        projects.open(pid, session)
+        call, _, get_task = read_step_gateway((projects, pid, session), tmp_path, mode)
+        result = await call('query', {'type': 'generation.precheck', 'specIds': [str(ctx['missing_model_spec_id'])]})
+        assert result.error is None and result.value['allReady'] is False
+        task = get_task()
+        assert not task['acceptedReceipts'] and task['plan']['steps'][0]['status'] == 'pending'
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('mode', ['ask', 'auto'])
-async def test_concurrent_gateways_cannot_redirect_read_step_download(project, tmp_path, monkeypatch, mode):
+async def test_concurrent_gateways_cannot_redirect_read_step_download(tmp_path_factory):
+    for mode in ['ask', 'auto']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_concurrent_gateways_cannot_redirect_read_step_download(project, tmp_path, monkeypatch, mode)
+
+
+async def check_concurrent_gateways_cannot_redirect_read_step_download(project, tmp_path, monkeypatch, mode):
     from threading import Event
     from opendirector.application.library import creation_assets
     from test_creation_assets import png
@@ -973,9 +1032,15 @@ async def test_concurrent_gateways_cannot_redirect_read_step_download(project, t
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('mode', ['ask', 'auto'])
-@pytest.mark.parametrize('motion_first', [False, True])
-async def test_cli_write_identity_survives_gateway_recreation(project, tmp_path, mode, motion_first):
+async def test_cli_write_identity_survives_gateway_recreation(tmp_path_factory):
+    for motion_first in [False, True]:
+        for mode in ['ask', 'auto']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_cli_write_identity_survives_gateway_recreation(project, tmp_path, mode, motion_first)
+
+
+async def check_cli_write_identity_survives_gateway_recreation(project, tmp_path, mode, motion_first):
     projects, pid, session = project
     store = DecisionStore(projects)
     tid = uuid4()
@@ -1058,9 +1123,15 @@ def test_cli_write_binding_before_acceptance(draft_plan, retryable):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('runtime', ['codex', 'antigravity'])
-@pytest.mark.parametrize('use_step_id', [False, True], ids=['unmapped-write', 'step-write'])
-async def test_auto_plan_tracks_progress_without_confirmation(project, tmp_path, runtime, use_step_id):
+async def test_auto_plan_tracks_progress_without_confirmation(tmp_path_factory):
+    for use_step_id in [False, True]:
+        for runtime in ['codex', 'antigravity']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_auto_plan_tracks_progress_without_confirmation(project, tmp_path, runtime, use_step_id)
+
+
+async def check_auto_plan_tracks_progress_without_confirmation(project, tmp_path, runtime, use_step_id):
     projects, pid, session = project
     business = AgentTools(projects, None, ModelConfigs(tmp_path))
     turn = uuid4()
@@ -1413,44 +1484,45 @@ async def test_local_model_control_requires_current_execution_turn(draft_plan, a
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('name', 'action', 'allowed'), [
-    ('local_models', None, True),
-    ('local_model_control', None, False),
-    ('motion_skills', None, True),
-    ('motion_skill_read', None, True),
-    ('motion_scene', None, True),
-    ('motion_inspect', None, True),
-    *[(name, action, action == 'get')
-      for name in ('compression_task', 'structure_reference_task', 'blockout_task')
-      for action in ('get', 'cancel', 'publish')],
-    ('video_compress', None, False),
-    ('video_structure_reference', None, False),
-    ('video_blockout', None, False),
-    ('motion_render', None, False),
-    ('motion_edit', None, False),
-])
-async def test_planning_admits_motion_and_task_inspection_only(tmp_path, name, action, allowed):
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
+async def test_planning_admits_motion_and_task_inspection_only(tmp_path_factory):
+    for name, action, allowed in [
+        ('local_models', None, True),
+        ('local_model_control', None, False),
+        ('motion_skills', None, True),
+        ('motion_skill_read', None, True),
+        ('motion_scene', None, True),
+        ('motion_inspect', None, True),
+        *[(name, action, action == 'get')
+          for name in ('compression_task', 'structure_reference_task', 'blockout_task')
+          for action in ('get', 'cancel', 'publish')],
+        ('video_compress', None, False),
+        ('video_structure_reference', None, False),
+        ('video_blockout', None, False),
+        ('motion_render', None, False),
+        ('motion_edit', None, False),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
 
-    execute = AsyncMock(return_value={'status': 'observed'})
-    business = SimpleNamespace(execute=execute)
-    run = RunContext(runtime='codex', project_id=uuid4(), turn_id=uuid4(), session='test', directory=tmp_path,
-        config=None, messages=[], selected_skills=[], mode='ask', task_stage='planning')
-    arguments = ({'taskId': str(uuid4()), 'action': action} if action is not None
-                 else {'editorId': str(uuid4())} if name in {'motion_inspect', 'motion_scene'}
-                 else {'name': 'motion-director'} if name == 'motion_skill_read' else {})
-    gateway = ToolGateway(business, run)
-    try:
-        result = await gateway.call('inspect-or-write', name, arguments)
-        if allowed:
-            assert result.error is None
-            execute.assert_awaited_once()
-        else:
-            assert result.value['code'] == 'plan_confirmation_required'
-            execute.assert_not_awaited()
-    finally:
-        await gateway.close()
+        execute = AsyncMock(return_value={'status': 'observed'})
+        business = SimpleNamespace(execute=execute)
+        run = RunContext(runtime='codex', project_id=uuid4(), turn_id=uuid4(), session='test', directory=tmp_path,
+            config=None, messages=[], selected_skills=[], mode='ask', task_stage='planning')
+        arguments = ({'taskId': str(uuid4()), 'action': action} if action is not None
+                     else {'editorId': str(uuid4())} if name in {'motion_inspect', 'motion_scene'}
+                     else {'name': 'motion-director'} if name == 'motion_skill_read' else {})
+        gateway = ToolGateway(business, run)
+        try:
+            result = await gateway.call('inspect-or-write', name, arguments)
+            if allowed:
+                assert result.error is None
+                execute.assert_awaited_once()
+            else:
+                assert result.value['code'] == 'plan_confirmation_required'
+                execute.assert_not_awaited()
+        finally:
+            await gateway.close()
 
 
 @pytest.mark.anyio
@@ -1888,16 +1960,16 @@ async def test_plan_step_operation_id_recovers_after_schema_validation_error_in_
         await gateway.close()
 
 
-@pytest.mark.parametrize('runtime', ['default', 'opencode', 'claude', 'codex', 'deepseek', 'pi', 'jiuwenswarm', 'antigravity'])
-def test_runtime_ask_capability_is_explicit_and_shared(runtime):
-    from opendirector.agent.runtime import RuntimeSpec, runtime_spec
-    from opendirector.domain.agent_runtime import supports_ask
+def test_runtime_ask_capability_is_explicit_and_shared():
+    for runtime in ['default', 'opencode', 'claude', 'codex', 'deepseek', 'pi', 'jiuwenswarm', 'antigravity']:
+        from opendirector.agent.runtime import RuntimeSpec, runtime_spec
+        from opendirector.domain.agent_runtime import supports_ask
 
-    assert runtime_spec(runtime).supportsAsk is supports_ask(runtime)
-    assert supports_ask(runtime) is (runtime not in {'jiuwenswarm', 'antigravity'})
-    assert not supports_ask('unverified-runtime')
-    assert not RuntimeSpec(id='unverified-runtime', label='Future', group='harness',
-                           modelSource='cli', modelOverride=True, engine='unverified-runtime').supportsAsk
+        assert runtime_spec(runtime).supportsAsk is supports_ask(runtime)
+        assert supports_ask(runtime) is (runtime not in {'jiuwenswarm', 'antigravity'})
+        assert not supports_ask('unverified-runtime')
+        assert not RuntimeSpec(id='unverified-runtime', label='Future', group='harness',
+                               modelSource='cli', modelOverride=True, engine='unverified-runtime').supportsAsk
 
 
 @pytest.mark.anyio
@@ -1996,8 +2068,7 @@ else:
 '''
 
 
-@pytest.fixture
-def protocol_runtime(project, tmp_path, monkeypatch):
+def make_protocol_runtime_case(project, tmp_path, monkeypatch):
     import sys
     from opendirector.agent import cli_transport, deepseek, native
 
@@ -2039,9 +2110,22 @@ def protocol_runtime(project, tmp_path, monkeypatch):
     return tools, context, collect, marker
 
 
+@pytest.fixture
+def protocol_runtime(project, tmp_path, monkeypatch):
+    return make_protocol_runtime_case(project, tmp_path, monkeypatch)
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize('runtime', ['default', 'opencode', 'claude', 'codex', 'pi', 'deepseek'])
-async def test_native_ask_plan_execution_resumes_completed_sessions(protocol_runtime, project, monkeypatch, runtime):
+async def test_native_ask_plan_execution_resumes_completed_sessions(tmp_path_factory):
+    for runtime in ['default', 'opencode', 'claude', 'codex', 'pi', 'deepseek']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            protocol_runtime = make_protocol_runtime_case(project, tmp_path, monkeypatch)
+            await check_native_ask_plan_execution_resumes_completed_sessions(protocol_runtime, project, monkeypatch, runtime)
+
+
+async def check_native_ask_plan_execution_resumes_completed_sessions(protocol_runtime, project, monkeypatch, runtime):
     from opendirector.agent.decisions import build_continuation_prompt_block, build_execution_prompt_block
 
     tools, context, collect, marker = protocol_runtime
@@ -2097,48 +2181,73 @@ async def test_native_ask_plan_execution_resumes_completed_sessions(protocol_run
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('runtime', ['default', 'opencode', 'claude', 'codex', 'pi', 'deepseek'])
-async def test_native_session_requires_completion_event(protocol_runtime, project, monkeypatch, runtime):
-    tools, context, collect, _ = protocol_runtime
-    _, pid, _ = project
-    turn = uuid4()
-    tools.decisions.begin_task(pid, uuid5(pid, 'assistant'), turn, mode='ask', runtime=runtime, referenced_asset_ids=[])
-    monkeypatch.setenv('S2_ENGINE', runtime)
-    monkeypatch.setenv('S2_PHASE', 'ask')
-    monkeypatch.setenv('S2_ENDING', 'missing_completion')
-    run = context(runtime, turn)
-    if runtime == 'deepseek':
-        with pytest.raises(ProjectError, match='回复完成前退出'):
-            await collect(run)
-    else:
-        _, events = await collect(run)
-        assert any(event['type'] == 'decision' for event in events)
-    assert not (run.native_session_path() / 'session.json').exists()
+async def test_native_session_requires_completion_event(tmp_path_factory):
+    for runtime in ['default', 'opencode', 'claude', 'codex', 'pi', 'deepseek']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            protocol_runtime = make_protocol_runtime_case(project, tmp_path, monkeypatch)
+            tools, context, collect, _ = protocol_runtime
+            _, pid, _ = project
+            turn = uuid4()
+            tools.decisions.begin_task(pid, uuid5(pid, 'assistant'), turn, mode='ask', runtime=runtime, referenced_asset_ids=[])
+            monkeypatch.setenv('S2_ENGINE', runtime)
+            monkeypatch.setenv('S2_PHASE', 'ask')
+            monkeypatch.setenv('S2_ENDING', 'missing_completion')
+            run = context(runtime, turn)
+            if runtime == 'deepseek':
+                with pytest.raises(ProjectError, match='回复完成前退出'):
+                    await collect(run)
+            else:
+                _, events = await collect(run)
+                assert any(event['type'] == 'decision' for event in events)
+            assert not (run.native_session_path() / 'session.json').exists()
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('runtime', ['codex', 'deepseek'])
-@pytest.mark.parametrize('ending', ['linger', 'attempt_after_waiting'])
-async def test_native_stops_after_waiting_and_preserves_decision(protocol_runtime, project, monkeypatch, runtime, ending):
-    tools, context, collect, _ = protocol_runtime
-    projects, pid, _ = project
-    turn = uuid4()
-    tools.decisions.begin_task(pid, uuid5(pid, 'assistant'), turn, mode='ask', runtime=runtime, referenced_asset_ids=[])
-    monkeypatch.setenv('S2_ENGINE', runtime)
-    monkeypatch.setenv('S2_PHASE', 'ask')
-    monkeypatch.setenv('S2_ENDING', ending)
-    run = context(runtime, turn)
-    gateway, events = await collect(run)
-    assert gateway.waiting_event.is_set()
-    assert gateway.attempted_after_waiting.is_set() is (ending == 'attempt_after_waiting')
-    assert any(event['type'] == 'decision' for event in events)
-    assert tools.decisions.task_for_turn(pid, turn)['stage'] == 'waiting_input'
-    assert not projects.snapshot(pid).assets
-    assert not (run.native_session_path() / 'session.json').exists()
+async def test_native_stops_after_waiting_and_preserves_decision(tmp_path_factory):
+    assert native.WAITING_EXIT_GRACE_SECONDS >= 10
+    assert deepseek.CLEANUP_TIMEOUT_SECONDS >= 5
+    for ending in ['linger', 'attempt_after_waiting']:
+        for runtime in ['codex', 'deepseek']:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                monkeypatch.setattr(native, 'WAITING_EXIT_GRACE_SECONDS', 0.25 if ending == 'linger' else 10)
+                monkeypatch.setattr(deepseek, 'CLEANUP_TIMEOUT_SECONDS', 0.2)
+                tmp_path = tmp_path_factory.mktemp('case')
+                project = make_project_case(tmp_path)
+                protocol_runtime = make_protocol_runtime_case(project, tmp_path, monkeypatch)
+                tools, context, collect, _ = protocol_runtime
+                projects, pid, _ = project
+                turn = uuid4()
+                tools.decisions.begin_task(pid, uuid5(pid, 'assistant'), turn, mode='ask', runtime=runtime, referenced_asset_ids=[])
+                monkeypatch.setenv('S2_ENGINE', runtime)
+                monkeypatch.setenv('S2_PHASE', 'ask')
+                monkeypatch.setenv('S2_ENDING', ending)
+                run = context(runtime, turn)
+                gateway, events = await collect(run)
+                assert gateway.waiting_event.is_set()
+                assert gateway.attempted_after_waiting.is_set() is (ending == 'attempt_after_waiting')
+                assert any(event['type'] == 'decision' for event in events)
+                assert tools.decisions.task_for_turn(pid, turn)['stage'] == 'waiting_input'
+                assert not projects.snapshot(pid).assets
+                assert not (run.native_session_path() / 'session.json').exists()
 
 
 @pytest.mark.anyio
-async def test_deepseek_config_failure_does_not_mark_model_dispatched(protocol_runtime, project, monkeypatch):
+async def test_deepseek_config_failure_does_not_mark_model_dispatched(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        protocol_runtime = make_protocol_runtime_case(project, tmp_path, monkeypatch)
+        await check_deepseek_config_failure_does_not_mark_model_dispatched(protocol_runtime, project, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        protocol_runtime = make_protocol_runtime_case(project, tmp_path, monkeypatch)
+        await check_native_retry_uses_new_workspace_after_pre_dispatch_failure(protocol_runtime, project, monkeypatch)
+
+
+async def check_deepseek_config_failure_does_not_mark_model_dispatched(protocol_runtime, project, monkeypatch):
     _, context, collect, marker = protocol_runtime
     monkeypatch.setenv('S2_ENGINE', 'deepseek')
     monkeypatch.setenv('S2_PHASE', 'ask')
@@ -2150,8 +2259,7 @@ async def test_deepseek_config_failure_does_not_mark_model_dispatched(protocol_r
     assert not marker.exists()
 
 
-@pytest.mark.anyio
-async def test_native_retry_uses_new_workspace_after_pre_dispatch_failure(protocol_runtime, project, monkeypatch):
+async def check_native_retry_uses_new_workspace_after_pre_dispatch_failure(protocol_runtime, project, monkeypatch):
     tools, context, collect, marker = protocol_runtime
     _, pid, _ = project
     turn = uuid4()

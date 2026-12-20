@@ -69,8 +69,14 @@ const copy = {
     showDetails: id => `展开 ${id} 的服务能力`,
     hideDetails: id => `收起 ${id} 的服务能力`,
     capabilities: "服务能力", textInput: "文本", imageInput: "图片理解",
+    videoInput: "视频理解", audioInput: "音频理解",
     selectAll: "全选 13 个模型", deselectAll: "取消全选", count: n => `${n} 个模型`,
     search: "搜索模型", selectionRequired: "请选择至少一个模型", saveDisabled: true,
+    startSetup: "开始设置", configureLanguage: "配置语言模型", addLanguage: "添加语言模型",
+    current: "当前", currentAria: id => `将 ${id} 设为当前模型`,
+    wizardCount: n => `${n} 个模型`,
+    willEnableOne: model => `将启用 1 个模型，保存后使用 ${model} 继续`,
+    saveAndContinue: "保存并继续", chooseHarness: "选择已有 Harness",
   },
   "en-US": {
     settings: "Settings", models: "Model connections", agentOverview: "Text model", add: "Add service",
@@ -80,13 +86,20 @@ const copy = {
     showDetails: id => `Show service capabilities for ${id}`,
     hideDetails: id => `Hide service capabilities for ${id}`,
     capabilities: "Service capabilities", textInput: "Text", imageInput: "Image understanding",
+    videoInput: "Video understanding", audioInput: "Audio understanding",
     selectAll: "Select all 13 models", deselectAll: "Deselect all", count: n => `${n} models`,
     search: "Search models", selectionRequired: "Select at least one model", saveDisabled: true,
+    startSetup: "Get started", configureLanguage: "Set up a language model", addLanguage: "Add a language model",
+    current: "Current", currentAria: id => `Use ${id} as the current model`,
+    willEnableCurrent: model => `Will enable 2 models; continue with ${model}`,
+    willEnableOne: model => `Will enable 1 model; continue with ${model}`,
+    saveAndContinue: "Save and continue", chooseHarness: "Choose an existing harness",
   },
 };
 
 const browser = await launchBrowser();
 let createdService = null;
+const createdConfigIds = [];
 let catalog = null;
 try {
   const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1500, height: 1000 } });
@@ -208,17 +221,43 @@ try {
     rows.map(row => Math.round(row.getBoundingClientRect().height)));
   assert.deepEqual(heights.map(height => height <= 48), modelIds.map(() => true),
     `selected rows keep one line: ${heights}`);
+  const listWindow = await picker.locator(".cw-model-options").evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      overflowY: style.overflowY,
+      maxHeight: style.maxHeight,
+      clientHeight: element.clientHeight,
+      scrollHeight: element.scrollHeight,
+    };
+  });
+  assert.match(listWindow.overflowY, /auto|scroll/, "the model list has its own vertical scroll");
+  assert.notEqual(listWindow.maxHeight, "none", "the model list is capped instead of growing the page");
+  assert.ok(listWindow.clientHeight <= 360, `the model list stays inside a compact window: ${JSON.stringify(listWindow)}`);
+  assert.ok(listWindow.scrollHeight > listWindow.clientHeight,
+    `a long model list scrolls inside the window: ${JSON.stringify(listWindow)}`);
   assert.equal(await page.locator(".cw-model-option-details").count(), 0,
     "details start collapsed");
   const firstRow = rowOf(modelIds[0]);
   const detailsToggle = firstRow.getByRole("button", { name: copy["zh-CN"].showDetails(modelIds[0]), exact: true });
   assert.equal(await detailsToggle.getAttribute("aria-expanded"), "false");
+  assert.equal((await detailsToggle.innerText()).trim(), copy["zh-CN"].capabilities,
+    "the service capability toggle is a visible row control");
   await detailsToggle.click();
   const details = page.locator(".cw-model-option-details");
   await details.getByText(copy["zh-CN"].capabilities, { exact: true }).waitFor();
   assert.equal(await details.getByText(copy["zh-CN"].textInput, { exact: true }).count(), 1);
   assert.equal(await details.getByText(copy["zh-CN"].imageInput, { exact: true }).count(), 1);
+  assert.equal(await details.getByText(copy["zh-CN"].videoInput, { exact: true }).count(), 1);
+  assert.equal(await details.getByText(copy["zh-CN"].audioInput, { exact: true }).count(), 1);
+  const imageCheckbox = details.getByRole("checkbox", { name: copy["zh-CN"].imageInput, exact: true });
+  const imageInitial = await imageCheckbox.isChecked();
+  await (imageInitial ? imageCheckbox.uncheck() : imageCheckbox.check());
+  assert.equal(await imageCheckbox.isChecked(), !imageInitial,
+    "input modalities are editable from the row details");
+  await (imageInitial ? imageCheckbox.check() : imageCheckbox.uncheck());
+  assert.equal(await imageCheckbox.isChecked(), imageInitial, "the edited modality can be restored");
   assert.equal(await details.count(), 1, "expanding one model shows its details only");
+  await picker.screenshot({ path: join(output, "zh-CN-capabilities.png") });
   assert.ok(await firstRow.evaluate(row => row.getBoundingClientRect().height) > 48,
     "an expanded row grows past one line");
   assert.equal(await checked(), modelIds.length, "expanding details keeps the selection");
@@ -304,10 +343,14 @@ try {
     const englishFirst = english.locator(".cw-model-option").first();
     const englishToggle = englishFirst.getByRole("button", { name: copy["en-US"].showDetails(modelIds[0]), exact: true });
     assert.equal((await englishToggle.getAttribute("aria-label")), copy["en-US"].showDetails(modelIds[0]));
+    assert.equal((await englishToggle.innerText()).trim(), copy["en-US"].capabilities,
+      "the English capability toggle is visible and labelled");
     await englishToggle.click();
     const englishDetails = english.locator(".cw-model-option-details");
     await englishDetails.getByText(copy["en-US"].capabilities, { exact: true }).waitFor();
     assert.equal(await englishDetails.getByText(copy["en-US"].imageInput, { exact: true }).count(), 1);
+    assert.equal(await englishDetails.getByText(copy["en-US"].videoInput, { exact: true }).count(), 1);
+    assert.equal(await englishDetails.getByText(copy["en-US"].audioInput, { exact: true }).count(), 1);
     assert.doesNotMatch(await englishDetails.innerText(), /[\u3400-\u9fff]/);
     await english.screenshot({ path: join(output, "en-US-selected.png"), fullPage: true });
     assert.equal(
@@ -383,6 +426,185 @@ try {
     await manual.close();
   }
 
+  const wizard = await browser.newPage({ locale: "zh-CN", viewport: { width: 1440, height: 1000 } });
+  try {
+    wizard.setDefaultTimeout(15000);
+    await wizard.addInitScript(() => localStorage.setItem("opendirector.locale.v1", "zh-CN"));
+    const wizardModels = Array.from({ length: 40 }, (_, index) =>
+      `wizard-model-${String(index + 1).padStart(2, "0")}`);
+    await wizard.route("**/api/model-configs/discover", (route) =>
+      route.fulfill({ json: { models: wizardModels } }));
+    const wizardId = crypto.randomUUID();
+    await call(`/api/creation/projects/${wizardId}/commands`, {
+      method: "POST",
+      body: { commandId: crypto.randomUUID(), projectId: wizardId, type: "project.create",
+        payload: { name: `Model select wizard ${wizardId.slice(0, 8)}` } },
+    });
+    await wizard.goto(`${base}/ai-tool/ai-canvas/${wizardId}`);
+    const dialog = wizard.locator("dialog.cw-welcome");
+    await button(copy["zh-CN"].startSetup, dialog).click();
+    await button(copy["zh-CN"].configureLanguage, dialog).click();
+    await button(copy["zh-CN"].addLanguage, dialog).click();
+    await wizard.getByRole("combobox", { name: "提供商", exact: true }).click();
+    await wizard.getByRole("option", { name: copy["zh-CN"].zhipu, exact: true }).click();
+    await wizard.getByLabel("API Key", { exact: true }).fill(fixtureKey);
+    await button(copy["zh-CN"].fetch, dialog).click();
+    await dialog.getByText(copy["zh-CN"].wizardCount(wizardModels.length), { exact: true }).waitFor();
+    const wizardPicker = dialog.locator(".cw-model-picker");
+    const wizardWindow = await wizardPicker.locator(".cw-model-options").evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        overflowY: style.overflowY,
+        maxHeight: style.maxHeight,
+        clientHeight: element.clientHeight,
+        scrollHeight: element.scrollHeight,
+      };
+    });
+    assert.match(wizardWindow.overflowY, /auto|scroll/, "the wizard model list has its own vertical scroll");
+    assert.notEqual(wizardWindow.maxHeight, "none", "the wizard model list is capped");
+    assert.ok(wizardWindow.clientHeight <= 360,
+      `the wizard model list stays inside a compact window: ${JSON.stringify(wizardWindow)}`);
+    assert.ok(wizardWindow.scrollHeight > wizardWindow.clientHeight,
+      `a long wizard model list scrolls inside the window: ${JSON.stringify(wizardWindow)}`);
+    const wizardPrimaryId = wizardModels[11];
+    const wizardRadios = wizardPicker.getByRole("radio");
+    assert.equal(await wizardRadios.count(), wizardModels.length,
+      "every selected wizard model can be chosen as the current model");
+    assert.equal((await wizardPicker.locator(".cw-model-current").first().innerText()).trim(), copy["zh-CN"].current);
+    assert.equal(await wizardPicker.getByRole("radio", { name: copy["zh-CN"].currentAria(wizardModels[0]) }).isChecked(), true,
+      "the first selected model starts as the current model");
+    await wizardPicker.getByRole("radio", { name: copy["zh-CN"].currentAria(wizardPrimaryId) }).check();
+    assert.equal(await wizardPicker.getByRole("radio", { name: copy["zh-CN"].currentAria(wizardPrimaryId) }).isChecked(), true);
+    assert.equal(await wizardPicker.getByRole("radio", { name: copy["zh-CN"].currentAria(wizardModels[0]) }).isChecked(), false,
+      "only one language model is the current model");
+    await dialog.locator(".cw-model-save-status").getByText(
+      `将启用 ${wizardModels.length} 个模型，保存后使用 ${wizardPrimaryId} 继续`, { exact: true }).waitFor();
+    await wizard.screenshot({ path: join(output, "zh-CN-wizard-current.png") });
+    const wizardRows = await wizardPicker.locator(".cw-model-option").evaluateAll(rows =>
+      rows.map(row => Math.round(row.getBoundingClientRect().height)));
+    assert.deepEqual(wizardRows.map(height => height <= 48), wizardModels.map(() => true),
+      `wizard rows stay one line until expanded: ${wizardRows}`);
+    const wizardToggle = wizardPicker.locator(".cw-model-option").first().locator(".cw-model-row-toggle");
+    assert.equal(await wizardToggle.getAttribute("aria-label"), copy["zh-CN"].showDetails(wizardModels[0]));
+    assert.equal((await wizardToggle.innerText()).trim(), copy["zh-CN"].capabilities,
+      "the wizard capability toggle is a visible labelled row control");
+    await wizardToggle.click();
+    const wizardDetails = dialog.locator(".cw-model-option-details");
+    await wizardDetails.getByText(copy["zh-CN"].textInput, { exact: true }).waitFor();
+    assert.equal(await wizardDetails.getByText(copy["zh-CN"].imageInput, { exact: true }).count(), 1);
+    assert.equal(await wizardDetails.getByText(copy["zh-CN"].videoInput, { exact: true }).count(), 1);
+    assert.equal(await wizardDetails.getByText(copy["zh-CN"].audioInput, { exact: true }).count(), 1);
+    const wizardImage = wizardDetails.getByRole("checkbox", { name: copy["zh-CN"].imageInput, exact: true });
+    const wizardImageInitial = await wizardImage.isChecked();
+    await (wizardImageInitial ? wizardImage.uncheck() : wizardImage.check());
+    assert.equal(await wizardImage.isChecked(), !wizardImageInitial,
+      "wizard input modalities are editable");
+    await wizardPicker.screenshot({ path: join(output, "zh-CN-wizard-capabilities.png") });
+    await (wizardImageInitial ? wizardImage.check() : wizardImage.uncheck());
+    await wizardToggle.click();
+    await wizard.screenshot({ path: join(output, "zh-CN-wizard-selected.png") });
+    const wizardSave = wizard.waitForResponse((response) =>
+      response.url().endsWith("/api/model-configs/batch") && response.request().method() === "POST");
+    await button(copy["zh-CN"].saveAndContinue, dialog).click();
+    const wizardReceipt = await wizardSave;
+    assert.ok(wizardReceipt.ok(), await wizardReceipt.text());
+    const wizardSaved = await wizardReceipt.json();
+    createdConfigIds.push(...wizardSaved.map((item) => item.id));
+    const wizardChosen = wizardSaved.find((item) => item.modelId === wizardPrimaryId);
+    assert.ok(wizardChosen, "the chosen current model is saved with the service");
+    await dialog.getByRole("heading", { name: copy["zh-CN"].chooseHarness, exact: true }).waitFor();
+    await wizard.screenshot({ path: join(output, "zh-CN-wizard-harness.png") });
+    const wizardAssistant = await call(`/api/creation/projects/${wizardId}/assistant`);
+    assert.equal(wizardAssistant.modelSelections.agent, wizardChosen.id,
+      "saving with the chosen current model lands directly on harness setup");
+    console.log(JSON.stringify({ wizardWindow }));
+  } finally {
+    await wizard.close();
+  }
+
+  const englishWizard = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 1000 } });
+  try {
+    englishWizard.setDefaultTimeout(15000);
+    await englishWizard.addInitScript(() => localStorage.setItem("opendirector.locale.v1", "en-US"));
+    const englishModels = ["wizard-en-01", "wizard-en-02"];
+    await englishWizard.route("**/api/model-configs/discover", (route) =>
+      route.fulfill({ json: { models: englishModels } }));
+    const englishWizardId = crypto.randomUUID();
+    await call(`/api/creation/projects/${englishWizardId}/commands`, {
+      method: "POST",
+      body: { commandId: crypto.randomUUID(), projectId: englishWizardId, type: "project.create",
+        payload: { name: `Model select wizard en ${englishWizardId.slice(0, 8)}` } },
+    });
+    await englishWizard.goto(`${base}/ai-tool/ai-canvas/${englishWizardId}`);
+    const englishDialog = englishWizard.locator("dialog.cw-welcome");
+    await button(copy["en-US"].startSetup, englishDialog).click();
+    await button(copy["en-US"].configureLanguage, englishDialog).click();
+    await button(copy["en-US"].addLanguage, englishDialog).click();
+    await englishWizard.getByRole("combobox", { name: "Provider", exact: true }).click();
+    await englishWizard.getByRole("option", { name: copy["en-US"].zhipu, exact: true }).click();
+    await englishWizard.getByLabel("API Key", { exact: true }).fill(fixtureKey);
+    await button(copy["en-US"].fetch, englishDialog).click();
+    const englishWizardPicker = englishDialog.locator(".cw-model-picker");
+    await englishWizardPicker.getByRole("radio", { name: copy["en-US"].currentAria(englishModels[1]), exact: true }).waitFor();
+    assert.equal((await englishWizardPicker.locator(".cw-model-current").first().innerText()).trim(), copy["en-US"].current);
+    await englishWizardPicker.getByRole("radio", { name: copy["en-US"].currentAria(englishModels[1]), exact: true }).check();
+    await englishDialog.locator(".cw-model-save-status").getByText(
+      copy["en-US"].willEnableCurrent(englishModels[1]), { exact: true }).waitFor();
+    assert.doesNotMatch(await englishDialog.locator(".cw-model-save-status").innerText(), /[\u3400-\u9fff]/);
+    await englishWizard.screenshot({ path: join(output, "en-US-wizard-current.png") });
+  } finally {
+    await englishWizard.close();
+  }
+
+  for (const locale of ["zh-CN", "en-US"]) {
+    const soloWizard = await browser.newPage({ locale, viewport: { width: 1440, height: 1000 } });
+    try {
+      soloWizard.setDefaultTimeout(15000);
+      await soloWizard.addInitScript((value) => localStorage.setItem("opendirector.locale.v1", value), locale);
+      const soloModel = `solo-model-${locale === "zh-CN" ? "zh" : "en"}`;
+      await soloWizard.route("**/api/model-configs/discover", (route) =>
+        route.fulfill({ json: { models: [soloModel] } }));
+      const soloProjectId = crypto.randomUUID();
+      await call(`/api/creation/projects/${soloProjectId}/commands`, {
+        method: "POST",
+        body: { commandId: crypto.randomUUID(), projectId: soloProjectId, type: "project.create",
+          payload: { name: `Model select wizard solo ${locale} ${soloProjectId.slice(0, 8)}` } },
+      });
+      await soloWizard.goto(`${base}/ai-tool/ai-canvas/${soloProjectId}`);
+      const soloDialog = soloWizard.locator("dialog.cw-welcome");
+      const labels = copy[locale];
+      await button(labels.startSetup, soloDialog).click();
+      await button(labels.configureLanguage, soloDialog).click();
+      await button(labels.addLanguage, soloDialog).click();
+      await soloWizard.getByRole("combobox", { name: locale === "zh-CN" ? "提供商" : "Provider", exact: true }).click();
+      await soloWizard.getByRole("option", { name: labels.zhipu, exact: true }).click();
+      await soloWizard.getByLabel("API Key", { exact: true }).fill(fixtureKey);
+      await button(labels.fetch, soloDialog).click();
+      const soloPicker = soloDialog.locator(".cw-model-picker");
+      const soloRadio = soloPicker.getByRole("radio", { name: labels.currentAria(soloModel), exact: true });
+      await soloRadio.waitFor();
+      assert.equal(await soloRadio.isChecked(), true,
+        `${locale}: the single selected model is the current model`);
+      await soloDialog.locator(".cw-model-save-status").getByText(
+        labels.willEnableOne(soloModel), { exact: true }).waitFor();
+      const soloSave = soloWizard.waitForResponse((response) =>
+        response.url().endsWith("/api/model-configs/batch") && response.request().method() === "POST");
+      await button(labels.saveAndContinue, soloDialog).click();
+      const soloReceipt = await soloSave;
+      assert.ok(soloReceipt.ok(), await soloReceipt.text());
+      const soloSaved = await soloReceipt.json();
+      createdConfigIds.push(...soloSaved.map((item) => item.id));
+      const soloChosen = soloSaved.find((item) => item.modelId === soloModel);
+      assert.ok(soloChosen, `${locale}: the single chosen model is saved`);
+      await soloDialog.getByRole("heading", { name: labels.chooseHarness, exact: true }).waitFor();
+      const soloAssistant = await call(`/api/creation/projects/${soloProjectId}/assistant`);
+      assert.equal(soloAssistant.modelSelections.agent, soloChosen.id,
+        `${locale}: saving one chosen model lands on harness setup with that model selected`);
+    } finally {
+      await soloWizard.close();
+    }
+  }
+
   assert.equal(catalog.requests.length, 2, "Only the Chinese page discovers models");
   assert.ok(catalog.requests.every((request) =>
     request.method === "GET" && request.path === zhipuModelsPath && request.authorized));
@@ -394,6 +616,13 @@ try {
       "the picker keeps a visible, keyboard-focusable search box and bulk select-all button",
       "bulk selection applies to the visible rows only",
       "selected models stay one line until their capability details are expanded",
+      "a long model list scrolls inside a bounded window",
+      "the first-run wizard model list scrolls inside a bounded window",
+      "the wizard lets the user pick one current model and saving lands directly on harness setup",
+      "the first-run wizard current-model controls are localized in both languages",
+      "a single selected language model is current and named in the footer in both languages",
+      "each selected model exposes its service capability toggle and editable input modality controls",
+      "the first-run wizard exposes the labelled capability toggle and modality controls",
       "an edited selection survives refresh",
       "clearing every checkbox asks for a selection",
       "one save writes one service with every enabled model",
@@ -407,6 +636,7 @@ try {
         await deleteService(config.id);
     }
   }
+  for (const id of createdConfigIds) await deleteService(id);
   await browser.close();
   catalog?.close();
 }

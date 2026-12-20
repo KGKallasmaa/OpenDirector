@@ -538,10 +538,15 @@ def test_live_agent_cli_execution_bounds_inspect_sheets_and_legibility(tmp_path:
     assert seen_inspect_kwargs[1]["targets"] == ['[data-clip-id="hero"]']
 
 
-@pytest.mark.parametrize("corrected_name", ["stage.html", "draft.html"], ids=["correct-path", "supply-missing-file"])
-@pytest.mark.parametrize("anyio_backend", ["asyncio"])
 @pytest.mark.anyio
-async def test_live_motion_save_retries_missing_input_with_original_id(tmp_path: Path, corrected_name: str) -> None:
+async def test_live_motion_save_retries_missing_input_with_original_id(tmp_path_factory):
+    for anyio_backend in ["asyncio"]:
+        for corrected_name in ["stage.html", "draft.html"]:
+            tmp_path = tmp_path_factory.mktemp('case')
+            await check_live_motion_save_retries_missing_input_with_original_id(tmp_path, corrected_name)
+
+
+async def check_live_motion_save_retries_missing_input_with_original_id(tmp_path: Path, corrected_name: str) -> None:
     store = LocalProjects(tmp_path / "repo")
     projects = CreationProjects(store)
     pid, project_dir, session = _create_project(projects)
@@ -578,11 +583,16 @@ async def test_live_motion_save_retries_missing_input_with_original_id(tmp_path:
     assert [str(doc.id) for doc in reopened.editorDocuments] == [receipt["editorId"]]
 
 
-@pytest.mark.parametrize("lease_state", ["expired", "swept"])
-@pytest.mark.parametrize("project_change", ["rename", "trash"])
-@pytest.mark.parametrize("anyio_backend", ["asyncio"])
 @pytest.mark.anyio
-async def test_motion_edit_recovers_expired_agent_lease_unless_project_moved_or_trashed(tmp_path: Path, lease_state, project_change) -> None:
+async def test_motion_edit_recovers_expired_agent_lease_unless_project_moved_or_trashed(tmp_path_factory):
+    for anyio_backend in ["asyncio"]:
+        for project_change in ["rename", "trash"]:
+            for lease_state in ["expired", "swept"]:
+                tmp_path = tmp_path_factory.mktemp('case')
+                await check_motion_edit_recovers_expired_agent_lease_unless_project_moved_or_trashed(tmp_path, lease_state, project_change)
+
+
+async def check_motion_edit_recovers_expired_agent_lease_unless_project_moved_or_trashed(tmp_path: Path, lease_state, project_change) -> None:
     store = LocalProjects(tmp_path / "repo")
     projects = CreationProjects(store)
     configs = ModelConfigs(store.repository)
@@ -696,8 +706,13 @@ def test_skill_override_priority_and_portable_path_validation(tmp_path, monkeypa
         assert failure.value.code == "motion_skill_invalid"
 
 
-@pytest.mark.parametrize("entry", ["http", "agent"])
-def test_motion_shared_edits_replay_after_later_save_and_reject_atomic_patch(tmp_path, entry):
+def test_motion_shared_edits_replay_after_later_save_and_reject_atomic_patch(tmp_path_factory):
+    for entry in ["http", "agent"]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_motion_shared_edits_replay_after_later_save_and_reject_atomic_patch(tmp_path, entry)
+
+
+def check_motion_shared_edits_replay_after_later_save_and_reject_atomic_patch(tmp_path, entry):
     store = LocalProjects(tmp_path)
     projects = CreationProjects(store)
     pid, _, session = _create_project(projects)

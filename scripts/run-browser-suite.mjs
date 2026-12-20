@@ -89,6 +89,7 @@ const workflows = [
   { name: "first-run setup", script: "tests/browser/canvas/first_run.mjs" },
   { name: "first-run harness without model", script: "tests/browser/canvas/first_run_harness_without_model.mjs" },
   { name: "welcome draft preview", script: "tests/browser/canvas/welcome_draft_preview.mjs" },
+  { name: "multimodal connection", script: "tests/browser/model_connection.mjs" },
   { name: "selection toolbar hover", script: "tests/browser/canvas/selection_toolbar_hover.mjs" },
   { name: "node media upload", script: "tests/browser/node_media_upload.mjs" },
   { name: "model editor hosts", script: "tests/browser/providers/model_editor_hosts.mjs" },
@@ -113,7 +114,12 @@ if (values.lane && !nightlyLanes.includes(values.lane)) {
 const entries = values.lane
   ? JSON.parse(readFileSync(new URL("../tests/browser/manifest.json", import.meta.url), "utf8"))
       .scripts.filter(({ lanes }) => lanes?.includes(values.lane))
-      .map(({ file, args }) => ({ name: file, script: `tests/browser/${file}`, args }))
+      .map(({ file, args, scenario }) => ({
+        name: scenario ?? file,
+        script: `tests/browser/${file}`,
+        args,
+        scenario,
+      }))
   : workflows;
 const shard = /^([1-9]\d*)\/([1-9]\d*)$/.exec(values.shard);
 const index = Number(shard?.[1]);
@@ -135,11 +141,14 @@ const started = performance.now();
 for (const workflow of selected) {
   console.log(`\n=== ${workflow.name}: ${workflow.script} ===`);
   const begin = performance.now();
-  const log = values.logs && join(values.logs, `${basename(workflow.script, ".mjs")}.log`);
+  const id = workflow.scenario ?? basename(workflow.script, ".mjs");
+  const log = values.logs && join(values.logs, `${id}.log`);
   const fd = log ? openSync(log, "w") : undefined;
   let result;
   try {
-    result = spawnSync(process.execPath, [workflow.script, ...(workflow.args ?? [])], {
+    // Keep a separate process and the original report ID for every scenario.
+    const flags = workflow.scenario ? [`--test-name-pattern=^${workflow.scenario}$`] : [];
+    result = spawnSync(process.execPath, [...flags, workflow.script, ...(workflow.args ?? [])], {
       stdio: fd === undefined ? "inherit" : ["inherit", fd, fd],
       env: { ...process.env, ...(workflow.env ?? {}) },
     });
@@ -148,7 +157,7 @@ for (const workflow of selected) {
   }
   const seconds = ((performance.now() - begin) / 1000).toFixed(1);
   if (values.report) {
-    const entry = [basename(workflow.script), ...(workflow.args ?? [])].join(" ");
+    const entry = [`${id}.mjs`, ...(workflow.args ?? [])].join(" ");
     appendFileSync(values.report, `${result.status === 0 ? "pass" : "fail"} ${entry}\n`);
   }
   if (result.status === 0) {
