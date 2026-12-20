@@ -17,7 +17,10 @@
     "icon.png",
     "icon-64.png",
     "runtime.js",
-    "projects.js"
+    "projects.js",
+    "desktop-upgrade.js",
+    "windows-upgrade.js",
+    "updates.js"
   ],
   "dsh": {
     "bundle": {

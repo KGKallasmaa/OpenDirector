@@ -108,6 +108,8 @@ Default 的模型网关在 `agent-runs/<turn-id>.model.jsonl` 记录实际转发
 
 显式停止只作用于指定会话的回复和排队消息。客户端在续读和停止请求中携带 `conversationId`。如果停止请求返回 `pending: true`，清理仍在进行，需等该会话释放后再发送。已提交的操作保留原有回执，已受理的远端生成任务需单独取消。
 
+同一会话的执行链从接收请求到排队消息处理和在途写入收尾期间，持续持有跨进程文件锁。另一个 API 实例可以预览会话，但接管画布编辑权不会转移执行权。其他实例尝试启动、接续、确认、停止或删除正在执行的会话时，API 返回 `409 project_assistant_busy`。进程退出后，系统释放文件锁。读取会话和切换会话只展示状态，若进程在工程写入提交后、助手保存回执前退出，重开会话时会根据工程回执显示步骤结果。接续和确认请求取得执行权后才会保存恢复结果。提交答案返回的 `busy` 反映同一会话在所有实例中的执行状态。值为 `true` 时，答案已保存，客户端应等待当前回复结束再接续。
+
 Conversations in the same project can run concurrently. Open the history list to preview another chat, then select **Open chat** to edit its draft or send a message. Switching chats or disconnecting detaches the viewer. Reopening restores the saved messages and draft and reconnects to any active reply. Protocol 2 reports running chats through `assistant_runs`.
 
 Until the browser confirms an ordinary send, the tab retains the turn ID and a digest of the request. An unchanged retry first checks the conversation and attaches to an active reply or restores a saved result. If the request never arrived, the retry uses the original ID. Changing the request or sending again after confirmation starts a new turn.
@@ -115,6 +117,8 @@ Until the browser confirms an ordinary send, the tab retains the turn ID and a d
 The first change to a legacy conversation preserves `conversation.json` and writes a version 2 index and individual files under `agent-runs/conversations/`. The service stages files before rechecking the lease for publication. If a thread update stops between index writes, the next read uses the thread marked `pending` to rebuild its summary and turn ownership.
 
 Replies within a chat run in order. Include `conversationId` when following or stopping a turn. Stop applies to the selected chain and its queued messages. Cancelled messages remain in history for explicit resubmission. Later turns exclude their text and references from model context. A response with `pending: true` means cleanup is still in progress. Committed operations retain their receipts. Cancel accepted remote generation jobs separately.
+
+A conversation holds an execution lock across API processes from admission through queued replies and the last in-flight write. A second API instance can preview the conversation. Taking over canvas editing does not transfer execution ownership. Another instance receives `409 project_assistant_busy` if it tries to start, resume, confirm, stop or delete a running conversation. The operating system releases the lock on process exit. Reading or switching conversations only displays task state. If a process exits after the project commits a write but before the assistant saves its receipt, reopening the conversation shows the step outcome from the project receipt. Resume and confirmation requests acquire ownership before persisting recovered state. The `busy` flag on a saved answer covers the same conversation across instances. When it is `true`, the answer is saved and the client should wait for the reply to finish before continuing.
 
 停止原生 CLI 时，常规和强制终止都只等待有限时间。无法确认进程树已退出时，即使直接子进程随后退出，也将回复保存为 `interrupted`，保留已收到的文字和 `agent_cli_cleanup_failed`。会话可继续使用，重试前应先检查系统中是否仍有相关进程。
 

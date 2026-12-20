@@ -33,6 +33,10 @@ def _self_hosted_video(task):
                                         or profile.startswith('vllm-omni-h3') or profile == 'comfyui-h3')
 
 
+def _remote_video(task):
+    return task['kind'] == 'video' and not _self_hosted_video(task)
+
+
 def _execution_timeout(task):
     if task['kind'] == 'audio' and (task.get('referenceInputs') or {}).get('profile') == 'seed-audio':
         return 3600
@@ -220,8 +224,11 @@ class GenerationRuntime(ABC):
             if conflict is not None:
                 raise conflict
 
+        timer = None
+        unbounded_poll = False
+
         async def submitted(external_id, *, request_id=None):
-            nonlocal stage
+            nonlocal stage, unbounded_poll
             task["externalTaskId"] = external_id
             if request_id is not None:
                 task["providerRequestId"] = request_id
@@ -229,9 +236,15 @@ class GenerationRuntime(ABC):
             stage = 'save'
             await save()
             stage = 'submit'
+            if timer is not None and _remote_video(task):
+                timer.reschedule(None)
+                unbounded_poll = True
 
         async def result_ready(suffix, url):
-            nonlocal stage
+            nonlocal stage, unbounded_poll
+            if timer is not None and unbounded_poll:
+                timer.reschedule(asyncio.get_running_loop().time() + _execution_timeout(task))
+                unbounded_poll = False
             stage = 'save'
             if task.get('klingDraftOutput'):
                 await save()
@@ -256,7 +269,11 @@ class GenerationRuntime(ABC):
                     slot = (scheduler.gpu_slot(task['baseURL']) if _self_hosted_video(task)
                             else provider_slot(scheduler, config or task))
                     await slots.enter_async_context(slot)
-                async with asyncio.timeout(_execution_timeout(task)):
+                async with asyncio.timeout(_execution_timeout(task)) as timer:
+                    if (_remote_video(task)
+                            and (mode == 'remote' or mode == 'submit' and task.get('externalTaskId'))):
+                        timer.reschedule(None)
+                        unbounded_poll = True
                     if task.get('phase') in {'download', 'save'}:
                         task['phase'] = 'poll' if task.get('externalTaskId') else 'submit'
                     task.update(status="running", resumeAllowed=False, error=None, errorDetails=None)
@@ -286,6 +303,8 @@ class GenerationRuntime(ABC):
                     await slots.aclose()
                     if asset is None and (isinstance(data, PendingDownload) or cached):
                         stage = 'download'
+                        if unbounded_poll:
+                            timer.reschedule(asyncio.get_running_loop().time() + _execution_timeout(task))
                         async with scheduler.download_slot():
                             if isinstance(data, PendingDownload):
                                 self._phase(task, 'download')

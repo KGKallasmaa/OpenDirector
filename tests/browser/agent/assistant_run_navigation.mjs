@@ -65,10 +65,11 @@ const chosenVideo = await videoModel(`z-navigation-video-${tag}`);
 
 const browser = await launchBrowser();
 try {
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     locale: "zh-CN",
     viewport: { width: 1440, height: 1000 },
   });
+  const page = await context.newPage();
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -152,6 +153,29 @@ try {
   await panel.getByRole("button", { name: "发送消息", exact: true }).click();
   await panel.getByText("已收到创作要求。", { exact: false }).waitFor();
   assert.equal((await api(path)).messages.at(-1).status, "streaming");
+
+  const preview = await context.newPage();
+  try {
+    const attempts = [];
+    preview.on("request", (request) => {
+      if (/\/assistant\/turns\/[^/]+\/(events|stop)/.test(request.url())) attempts.push(request.url());
+    });
+    await preview.route("**" + path, async (route) => {
+      const response = await route.fetch();
+      const snapshot = await response.json();
+      delete snapshot.activeTurnId;
+      await route.fulfill({ response, json: snapshot });
+    });
+    await preview.goto(base);
+    await preview.locator('[data-testid="canvas-workspace"][data-edit-mode="preview"][aria-busy="false"]').waitFor();
+    await preview.getByTestId("workspace-mode-agent").click();
+    await preview.locator(".cw-chat-waiting").waitFor();
+    assert.equal(await preview.getByText("回复已中断", { exact: true }).count(), 0);
+    assert.equal(await preview.getByRole("button", { name: "停止回复", exact: true }).count(), 0);
+    assert.deepEqual(attempts, []);
+  } finally {
+    await preview.close();
+  }
 
   // Leaving the project does not stop the run.
   await switchTo(nameB);
