@@ -1,22 +1,32 @@
-"""Verify compact/scoped project views and dry-run generation precheck across HTTP, Agent, and CLI."""
+import asyncio
 import json
 import re
+import runpy
+import subprocess
+import sys
 from uuid import uuid4
 
-from fastapi.testclient import TestClient
 import httpx
 import pytest
-from typer.testing import CliRunner
-
+from fastapi.testclient import TestClient
 from opendirector import cli
 from opendirector.agent.context import RunContext
 from opendirector.agent.gateway import ToolGateway
-from opendirector.agent.tools import AgentTools
-from opendirector.domain.creation.commands import parse_command
+from opendirector.agent.model_gateway import ModelGateway
+from opendirector.agent.tools import QUERY_TYPES, AgentTools, query_guidance, tools
+from opendirector.domain.creation.commands import Query, parse_command
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
+from opendirector.installation import builtin_skills
 from opendirector_api.main import create_app
+from pydantic import TypeAdapter, ValidationError
+from typer.testing import CliRunner
+
+# Agent observability and queries
+
+# Verify compact/scoped project views and dry-run generation precheck across HTTP, Agent, and CLI.
+
 
 CJK_RE = re.compile(r'[\u4e00-\u9fff]')
 
@@ -50,8 +60,9 @@ def _seed_multi_shot_project(tmp_path):
     projects.open(project_id, session)
 
     from io import BytesIO
-    from PIL import Image
+
     from opendirector.application.library.creation_assets import CreationAssets
+    from PIL import Image
 
     buf = BytesIO()
     Image.new('RGB', (320, 320), (40, 80, 120)).save(buf, format='PNG')
@@ -352,6 +363,7 @@ async def test_project_summary_and_scoped_views_match_across_http_agent_and_cli(
 @pytest.mark.anyio
 async def test_generation_precheck_has_zero_side_effects_and_localizes_errors(tmp_path, monkeypatch):
     import shutil
+
     from opendirector.media import probe as media_probe
 
     monkeypatch.setattr(
@@ -497,6 +509,7 @@ async def test_generation_precheck_has_zero_side_effects_and_localizes_errors(tm
 
 def test_summary_includes_models_and_precheck_matches_submission_output_rules(tmp_path, monkeypatch):
     import shutil
+
     from opendirector.application.creation.creation_generation import CreationGeneration
     from opendirector.domain.creation.validation import ContractError
     from opendirector.domain.projects import ProjectError
@@ -612,9 +625,10 @@ def test_summary_includes_models_and_precheck_matches_submission_output_rules(tm
 
 def test_precheck_shares_voice_selection_and_cached_capability_checks(tmp_path, monkeypatch):
     import shutil
+
     from opendirector.application.creation.creation_generation import CreationGeneration
-    from opendirector.application.providers.model_availability import ModelAvailability
     from opendirector.application.library.voice_library import VoiceLibrary
+    from opendirector.application.providers.model_availability import ModelAvailability
     from opendirector.domain.creation.validation import ContractError
     from opendirector.domain.input_rules import input_rules
     from opendirector.domain.projects import ProjectError
@@ -776,6 +790,7 @@ def test_live_cli_project_show_view_and_item_id_preserves_turn_references(capsys
 
 def test_precheck_promotes_empty_node_draft_spec_matching_submission(tmp_path, monkeypatch):
     import shutil
+
     from opendirector.application.creation.creation_generation import CreationGeneration
     from opendirector.media import probe as media_probe
 
@@ -863,3 +878,247 @@ def test_precheck_promotes_empty_node_draft_spec_matching_submission(tmp_path, m
     assert submit_receipt.status == 'accepted', submit_receipt
     assert len(submit_receipt.jobIds) == 1
     projects.local.release(session)
+
+
+# Query guidance
+
+# Issue #132: a rejected query must name the types and fields it actually accepts.
+
+
+def guidance(arguments):
+    try:
+        TypeAdapter(Query).validate_python({'projectId': uuid4(), 'queryId': uuid4(), **arguments})
+    except ValidationError as failure:
+        return query_guidance(failure)
+    raise AssertionError('expected the query to be rejected')
+
+
+@pytest.mark.cpu
+def test_the_tool_description_lists_every_legal_type():
+    tool = next(item['function'] for item in tools() if item['function']['name'] == 'query')
+    for name in QUERY_TYPES:
+        assert name in tool['description'], name
+    # The type the assistant guessed in #132 is not one of them.
+    assert 'canvas_items' not in QUERY_TYPES
+
+
+@pytest.mark.cpu
+def test_query_tool_keeps_nested_pipeline_scopes_and_hides_host_fields():
+    schema = next(item['function']['parameters'] for item in tools()
+                  if item['function']['name'] == 'query')
+    definitions = schema['$defs']
+    queries = schema['discriminator']['mapping']
+    for ref in queries.values():
+        query = definitions[ref.rsplit('/', 1)[-1]]
+        assert {'queryId', 'projectId'}.isdisjoint(query['properties'])
+        assert {'queryId', 'projectId'}.isdisjoint(query['required'])
+
+    plan = definitions[queries['pipeline.plan'].rsplit('/', 1)[-1]]
+    scope = plan['properties']['scope']
+    scopes = scope['discriminator']['mapping']
+    assert set(scopes) == {'group', 'selection', 'from_node'}
+    for kind, field in [('group', 'groupId'), ('selection', 'itemIds'), ('from_node', 'itemId')]:
+        branch = definitions[scopes[kind].rsplit('/', 1)[-1]]
+        assert set(branch['required']) == {'kind', field}
+
+
+@pytest.mark.cpu
+def test_an_unknown_type_is_answered_with_the_closest_legal_one():
+    message = guidance({'type': 'canvas_items'})
+    assert 'canvas_items' in message
+    assert 'canvas.status' in message  # the suggestion
+    assert all(name in message for name in QUERY_TYPES)
+
+
+@pytest.mark.cpu
+def test_a_missing_field_is_named():
+    message = guidance({'type': 'canvas.status'})
+    assert 'objectId' in message
+
+@pytest.mark.cpu
+def test_an_unexpected_field_keeps_its_name():
+    """Field-level detail must survive: test_agent_artifacts relies on it."""
+    message = guidance({'type': 'object.get', 'objectId': str(uuid4()), 'waitSeconds': 1})
+    assert 'waitSeconds' in message
+
+
+# Model reasoning trace
+
+# Record streamed reasoning while preserving upstream bytes.
+
+
+@pytest.mark.cpu
+def test_reasoning_trace_handles_fragmented_sse_without_changing_response(tmp_path):
+    chunks = [
+        {"choices": [{"index": 0, "delta": {"reasoning_content": "先检查"}}]},
+        {"choices": [{"index": 0, "delta": {"reasoning_content": "工程状态。"}}]},
+        {"choices": [{"index": 0, "delta": {"content": "已完成"}}]},
+    ]
+    body = b"".join(
+        ("data: " + json.dumps(chunk, ensure_ascii=False) + "\r\n\r\n").encode()
+        for chunk in chunks
+    ) + b"data: [DONE]\r\n\r\n"
+
+    class FragmentedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for index in range(0, len(body), 7):
+                yield body[index:index + 7]
+
+    async def run():
+        trace = tmp_path / "model.jsonl"
+        gateway = ModelGateway(
+            {"modelId": "fixture", "url": "http://model.test/v1", "authMode": "none"},
+            "auto", "local-token", "project", "turn",
+            httpx.MockTransport(lambda request: httpx.Response(
+                200, headers={"Content-Type": "text/event-stream"}, stream=FragmentedStream())),
+            trace_path=trace,
+        )
+        server = await asyncio.start_server(gateway.connect, "127.0.0.1", 0)
+        try:
+            port = server.sockets[0].getsockname()[1]
+            async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
+                response = await client.post(
+                    f"http://127.0.0.1:{port}/chat/completions",
+                    headers={"Authorization": "Bearer local-token"},
+                    json={"messages": [{"role": "user", "content": "hello"}]},
+                )
+            assert response.status_code == 200
+            assert response.headers["transfer-encoding"] == "chunked"
+            assert response.content == body
+            records = [json.loads(line) for line in trace.read_text().splitlines()]
+            reasoning = [record for record in records if record["event"] == "model.reasoning"]
+            assert "".join(record["text"] for record in reasoning) == "先检查工程状态。"
+            assert len({record["requestId"] for record in reasoning}) == 1
+            assert all(record["choiceIndex"] == 0 for record in reasoning)
+        finally:
+            server.close()
+            await server.wait_closed()
+            await asyncio.gather(*gateway.active)
+    asyncio.run(run())
+
+
+# Character frame plan
+
+ROOT = builtin_skills() / 'character-replacement'
+SCRIPT = ROOT / 'scripts' / 'validate_frame_plan.py'
+EXAMPLE = ROOT / 'examples' / 'case03-frame-plan.json'
+validate_plan = runpy.run_path(str(SCRIPT))['validate_plan']
+
+
+@pytest.fixture
+def plan():
+    return json.loads(EXAMPLE.read_text(encoding='utf-8'))
+
+
+def test_reverse_and_forward_guides_from_later_anchor(tmp_path):
+    result = subprocess.run([sys.executable, str(SCRIPT), str(EXAMPLE)], cwd=tmp_path,
+                            capture_output=True, text=True, check=True)
+    assert json.loads(result.stdout) == {'totalFrames': 648, 'intervals': 5}
+
+
+@pytest.mark.parametrize('change,match', [
+    (dict(source=[81, 180]), 'expected 80'),
+    (dict(source=[79, 180]), 'expected 80'),
+    (dict(keep=[17, 117]), 'keep'),
+    (dict(keep=[True, 118]), 'integer'),
+    (dict(segment='missing'), 'known generated'),
+])
+def test_reject_bad_delivery(plan, change, match):
+    plan['timeline'][1].update(change)
+    with pytest.raises(ValueError, match=match):
+        validate_plan(plan)
+
+
+@pytest.mark.parametrize('change,match', [
+    (dict(id='B'), 'Duplicate'),
+    (dict(rawFrames=83), 'rawFrames'),
+    (dict(reverseLimit=124), 'reverseLimit'),
+    (dict(guide=dict(segment='Z', frames=[0, 1])), 'existing guide'),
+    (dict(guide=dict(segment='B', frames=[0, 124])), 'distinct guide'),
+    (dict(guide=dict(segment='B', frames=[0, 0])), 'distinct guide'),
+])
+def test_reject_bad_windows(plan, change, match):
+    plan['segments'][0].update(change)
+    with pytest.raises(ValueError, match=match):
+        validate_plan(plan)
+
+
+def test_dependency_cycle(plan):
+    plan['segments'][1]['guide'] = dict(segment='A', frames=[0, 21])
+    with pytest.raises(ValueError, match='cycle'):
+        validate_plan(plan)
+
+
+def test_source_only_compares_coverage_and_allows_split_keeps(plan):
+    plan['sourceOnly'] = [[181, 190]]
+    plan['timeline'][2:3] = [
+        dict(source=[180, 181], owner='generated', segment='C', keep=[22, 23]),
+        dict(source=[181, 186], owner='source'),
+        dict(source=[186, 190], owner='source'),
+        dict(source=[190, 308], owner='generated', segment='C', keep=[32, 150]),
+    ]
+    assert validate_plan(plan) == (648, 8)
+    plan['sourceOnly'][0][1] += 1
+    with pytest.raises(ValueError, match='sourceOnly'):
+        validate_plan(plan)
+
+
+def test_case03_builds_commands_without_rewriting_the_inspected_plan(plan):
+    from uuid import uuid4
+
+    from opendirector.domain.creation.commands import parse_command
+
+    build = runpy.run_path(str(SCRIPT.with_name('build_canvas_batch.py')))['build']
+    assets = []
+
+    def asset(kind, frames=648):
+        identity = str(uuid4())
+        assets.append(dict(id=identity, kind=kind, name=identity, revision=1, fingerprint='sha256:' + 'a' * 64,
+                           metadata=dict(frameRate=24, durationSeconds=frames / 24)))
+        return identity
+
+    snapshot = dict(project=dict(id=str(uuid4())), assets=assets, canvasItems=[])
+    sources = {row['id']: asset('video', row['source'][1] - row['source'][0]) for row in plan['segments']}
+    inputs = dict(sources=sources, modelConfigId=str(uuid4()), seed=0, portraits=[asset('image') for _ in range(5)],
+                  master=asset('video'), soundtrack=asset('audio'), locale='en-US')
+    prompts = dict.fromkeys(sources, 'Keep the shot.')
+    files = build(snapshot, plan, prompts, inputs)
+    publication = parse_command(files['publish.json']).payload
+    assert publication.plan.frameCount == 648
+    assert [str(i) for i in publication.plan.execution_order()] == [files['identities.json']['items'][k] for k in 'BACDE']
+    assert [clip.reverse for clip in publication.assembly.clips] == [True, True, False, False, False]
+    inspection = dict(shots=[dict(source=[0, 80], selectedTracks=['one']),
+                             dict(source=[80, 648], selectedTracks=['one', 'two'])])
+    build(snapshot, plan, prompts, inputs, inspection=inspection)
+    inspection['shots'][0]['source'][1] = inspection['shots'][1]['source'][0] = 81
+    with pytest.raises(ValueError, match='81'):
+        build(snapshot, plan, prompts, inputs, inspection=inspection)
+
+
+@pytest.mark.parametrize('field', ['delivery', 'shot', 'portraits'])
+def test_canvas_requires_complete_windows(plan, field):
+    (plan if field == 'delivery' else plan['segments'][0]).pop(field)
+    with pytest.raises(ValueError, match=field):
+        validate_plan(plan, canvas=True)
+
+
+def test_inspection_preserves_cut_and_untouched_ranges(plan):
+    shot = dict(source=[0, 648], selectedTracks=[])
+    with pytest.raises(ValueError, match='sourceOnly'):
+        validate_plan(plan, canvas=True, inspection=dict(shots=[shot]))
+    with pytest.raises(ValueError, match='81'):
+        validate_plan(plan, canvas=True, inspection=dict(shots=[
+            dict(source=[0, 81], selectedTracks=['left']),
+            dict(source=[81, 648], selectedTracks=['left'], requiredTimelineCut=True)]))
+
+
+def test_canvas_rejects_cross_shot_donor(plan):
+    plan['segments'][0]['shot'] = 'other'
+    with pytest.raises(ValueError, match='same shot'):
+        validate_plan(plan, canvas=True)
+
+
+def test_canvas_rejects_fractional_fps_type(plan):
+    plan['delivery']['fps'] = 24.0
+    with pytest.raises(ValueError, match='fps'):
+        validate_plan(plan, canvas=True)

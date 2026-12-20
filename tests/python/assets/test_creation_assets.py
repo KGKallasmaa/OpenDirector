@@ -1,21 +1,17 @@
-"""C04 real bytes, scoped staging and recoverable asset registration."""
-from io import BytesIO
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
+import wave
+from io import BytesIO
+from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
-import wave
 from zipfile import ZipFile
 
-from fastapi.testclient import TestClient
-from PIL import Image
 import pytest
-
 from docx_fixture import docx_bytes
-from xlsx_fixture import xlsx
+from fastapi.testclient import TestClient
 from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.domain.creation.assets import AssetProvenance, AssetRef
 from opendirector.domain.creation.commands import parse_command
@@ -25,11 +21,18 @@ from opendirector.infrastructure.creation_files import upload_directory
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.creation_uploads import CreationUploads, inspect_file, upload_asset_id
 from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector.media.filenames import with_extension
 from opendirector_api.main import create_app
+from PIL import Image
 from project_paths import project_dir
-
+from xlsx_fixture import xlsx
 
 pytestmark = pytest.mark.cpu
+
+
+# Creation assets
+
+# C04 real bytes, scoped staging and recoverable asset registration.
 
 
 def command(project_id, kind='project.create', **payload):
@@ -305,6 +308,7 @@ def test_missing_and_changed_files_never_return_empty_or_wrong_content(storage):
 
 def test_symlinked_content_and_asset_paths_are_rejected_without_external_writes(storage, tmp_path):
     import os
+
     from process_helpers import directory_link
     projects, project_id, session = storage
     info = upload(storage)
@@ -750,6 +754,7 @@ def test_clipboard_image_without_suffix_is_inspected_from_its_bytes(api):
 
 def test_interrupted_http_upload_releases_lock_and_partial_bytes(storage):
     import asyncio
+
     import httpx
     from starlette.requests import ClientDisconnect
     projects, project_id, session = storage
@@ -952,3 +957,17 @@ def test_media_reads_replay_a_chain_once_and_keep_rejecting_a_damaged_ancestor(s
     with pytest.raises(ProjectError) as damaged:
         CreationAssets(cold).open_media(project_id, asset.id)
     assert damaged.value.code == 'storage_unavailable'
+
+
+# Asset names
+
+@pytest.mark.parametrize(('name', 'suffix', 'expected'), [
+    ('原版', 'mp4', '原版.mp4'),
+    ('原版.mp4', 'mp4', '原版.mp4'),
+    ('原版.mp4.mp4', 'mp4', '原版.mp4'),
+    ('女王.JPG.jpg', 'jpg', '女王.jpg'),
+    ('notes.v1', 'md', 'notes.v1.md'),
+    ('', 'png', '素材.png'),
+])
+def test_output_name_does_not_append_an_existing_extension(name, suffix, expected):
+    assert with_extension(name, suffix) == expected

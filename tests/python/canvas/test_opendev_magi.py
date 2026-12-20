@@ -1,21 +1,31 @@
-"""Exercise OpenDev MAGI-2 through the shared storyboard and Agent commands."""
 import json
 import socket
 import subprocess
+from io import BytesIO
 from uuid import uuid4
 
 import httpx
 import pytest
-
 from generation_helpers import command, new_project, settled
 from opendirector.agent.tools import AgentTools
 from opendirector.application.creation.creation_generation import CreationGeneration
+from opendirector.domain.generation import GenerationError
 from opendirector.domain.providers.opendev_magi import BASE, MODEL, PROTOCOL
+from opendirector.infrastructure.generation_results import GenerationResults
 from opendirector.infrastructure.model_configs import ModelConfigs
+from opendirector.integrations.nextlabs_upload import upload_reference
 from opendirector.integrations.providers import GenerationProviders
-
+from opendirector.media.image_normalize import normalize_reference_image
+from PIL import Image
 
 pytestmark = pytest.mark.cpu
+
+
+# Opendev magi
+
+# Exercise OpenDev MAGI-2 through the shared storyboard and Agent commands.
+
+
 API_KEY = 'fixture-opendev-key'
 LINKS = [
     {'kind': 'image', 'url': 'https://assets.example.org/image.webp'},
@@ -202,9 +212,10 @@ async def test_opendev_seedance_preset_reuses_ark_wire(tmp_path, mp4):
 @pytest.mark.parametrize('source', ['ui', 'agent'])
 async def test_local_image_upload_bytes_snapshot_and_adoption(tmp_path, mp4, source):
     from io import BytesIO
-    from PIL import Image
+
     from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
     from opendirector.infrastructure.generation_results import GenerationResults
+    from PIL import Image
     project, model, runner = configured(tmp_path)
     projects, pid, session = project
     model = runner.configs.save('video', BASE, MODEL, '', model['id'], protocol=PROTOCOL,
@@ -285,8 +296,9 @@ async def test_local_image_upload_bytes_snapshot_and_adoption(tmp_path, mp4, sou
 
 def test_local_and_remote_image_limit_rejected_before_job(tmp_path):
     from io import BytesIO
-    from PIL import Image
+
     from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
+    from PIL import Image
     project, model, runner = configured(tmp_path)
     projects, pid, session = project
     model = runner.configs.save('video', BASE, MODEL, '', model['id'], protocol=PROTOCOL, next_labs_token='nlab_fixture')
@@ -298,3 +310,88 @@ def test_local_and_remote_image_limit_rejected_before_job(tmp_path):
     receipt = runner.prepare(request, session=session)
     assert receipt.status == 'rejected' and receipt.issues[0].code == 'opendev_magi_reference_count'
     assert not projects.snapshot(pid).jobs
+
+
+# Nextlabs upload
+
+# NextLabs ticket, storage and completion boundaries use distinct credentials.
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize('fault', ['private_host', 'credential_header', 'wrong_type', 'completion_failed', 'quota'])
+async def test_reject_unsafe_or_unconfirmed_upload_without_repeating(tmp_path, fault):
+    cache = GenerationResults(tmp_path, str(uuid4()))
+    record = {'key': 'task', 'uploads': {}}
+    identity = str(uuid4())
+    calls = []
+    def wire(request):
+        calls.append((request.method, request.url.path))
+        if request.method == 'PUT':
+            assert 'authorization' not in request.headers
+            return httpx.Response(200)
+        if request.url.path.endswith('/complete'):
+            return httpx.Response(200, json={'id': identity, 'status': 'pending'})
+        if fault == 'quota':
+            return httpx.Response(429, json={'error': {'code': 'upload_quota', 'message': 'Daily upload limit'}})
+        headers = {'Content-Type': 'image/png', 'If-None-Match': '*'}
+        if fault == 'credential_header': headers['Authorization'] = 'Bearer attacker'
+        if fault == 'wrong_type': headers['Content-Type'] = 'image/jpeg'
+        return httpx.Response(201, json={'id': identity, 'url': 'https://93.184.216.34/image.png', 'upload': {
+            'method': 'PUT', 'url': 'https://127.0.0.1/upload' if fault == 'private_host' else 'https://93.184.216.34/upload',
+            'headers': headers, 'expiresIn': 300}})
+    transport = httpx.MockTransport(wire)
+    config = {'nextLabsToken': 'nlab_fixture', 'apiKey': 'model-secret', 'proxyMode': 'direct'}
+    with pytest.raises(GenerationError):
+        await upload_reference(config, b'fixture-bytes', 'image/png', transport=transport,
+                               cache=cache, record=record, asset_id='image')
+    count = len(calls)
+    with pytest.raises(GenerationError):
+        await upload_reference(config, b'fixture-bytes', 'image/png', transport=transport,
+                               cache=cache, record=cache.submission(), asset_id='image')
+    assert len(calls) == count
+    assert sum(method == 'PUT' for method, _ in calls) == (1 if fault == 'completion_failed' else 0)
+    assert 'model-secret' not in json.dumps(cache.submission())
+    assert 'nlab_fixture' not in json.dumps(cache.submission())
+
+
+# Reference image orientation
+
+# EXIF-rotated references must be planned from their displayed orientation.
+
+
+EDGES = {'min': 256, 'max': 5760}
+
+
+def rotated_jpeg(width, height):
+    """A JPEG whose stored pixels are landscape but display upright after EXIF 6."""
+    image = Image.new('RGB', (width, height), (120, 90, 60))
+    for x in range(0, width, 200):
+        for y in range(0, height, 200):
+            image.paste((230, 230, 230), (x, y, min(x + 100, width), min(y + 100, height)))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    buffer = BytesIO()
+    image.save(buffer, 'JPEG', quality=92, exif=exif)
+    return buffer.getvalue()
+
+
+def test_the_plan_uses_the_displayed_orientation():
+    data = rotated_jpeg(6000, 4000)
+    normalised = normalize_reference_image(data, 'image/jpeg', 6000, 4000, EDGES, max_bytes=30 << 20)
+    assert normalised is not None
+    assert (normalised.width, normalised.height) == (3840, 5760)
+    with Image.open(BytesIO(normalised.data)) as image:
+        assert image.size == (3840, 5760)
+
+
+def test_a_rotated_image_inside_the_range_is_sent_untouched():
+    data = rotated_jpeg(1200, 800)
+    assert normalize_reference_image(data, 'image/jpeg', 1200, 800, EDGES, max_bytes=30 << 20) is None
+
+
+def test_an_unrotated_image_keeps_its_orientation_in_the_plan():
+    image = Image.new('RGB', (6336, 2688), (120, 90, 60))
+    buffer = BytesIO()
+    image.save(buffer, 'PNG')
+    normalised = normalize_reference_image(buffer.getvalue(), 'image/png', 6336, 2688, EDGES, max_bytes=30 << 20)
+    assert (normalised.width, normalised.height) == (5760, 2444)

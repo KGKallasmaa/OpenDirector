@@ -1,20 +1,29 @@
-"""Timeline render publication validates the saved source and real output files."""
+import json
+import shutil
 import subprocess
-from uuid import uuid4
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
-
-from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
-from opendirector.domain.creation.assets import AssetProvenance
-from opendirector.domain.projects import ProjectError
 from opendirector.application.creation.creation_canvas import asset_ref
+from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
+from opendirector.domain.creation import editors
+from opendirector.domain.creation.assets import AssetProvenance
+from opendirector.domain.creation.commands import parse_command
+from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
 from project_paths import project_dir
+from pydantic import ValidationError
+from test_creation_assembly import upload_source
 from test_creation_canvas_service import project, send, ver
 
-
 pytestmark = pytest.mark.cpu
+
+
+# Creation timeline render
+
+# Timeline render publication validates the saved source and real output files.
 
 
 def clip(seconds=2, size='64x64', color='blue'):
@@ -358,3 +367,307 @@ def test_repeat_render_respects_output_lock_and_revision(project, change):
         **{**payload, 'asset': asset_ref(output), 'expectedOutputRevision': expected.revision})
     assert receipt.status == 'rejected'
     assert store.snapshot(pid) == snapshot
+
+
+# Creation timeline text
+
+# Timed text contracts preserve frame timing and actual saved project history.
+
+
+FIXTURES = Path(__file__).resolve().parents[2] / 'fixtures/timeline-text'
+FONT = dict(assetId=str(UUID(int=87101)), revision=1, kind='file', fingerprint='sha256:'+'a'*64)
+
+
+def data():
+    return dict(fps=24,width=640,height=360,tracks=[dict(id='visual',kind='visual',title='',clips=[])],
+        fonts=[dict(id='font',title='Fixture font',asset=FONT)],overlays=[dict(id='a',start=1,end=3,text='第一行\r\n第二行',x=.1,y=.82,maxWidth=.8,fontId='font',
+        style=dict(fontSize=18,color='#FFFFFF',align='center',lineHeight=1.2,background=dict(color='#000000',opacity=.5,padding=4),stroke=dict(color='#000000',width=1)))])
+
+
+def test_text_normalizes_line_endings_and_uses_half_open_frames_and_seconds():
+    value=editors.TimelineData.model_validate(data())
+    assert value.overlays[0].text == '第一行\n第二行'
+    assert editors.timeline_text_frame_range(1,3,24) == (24,72)
+    assert editors.timeline_text_frame_range(1/24,2/24,24) == (1,2)
+    assert editors.timeline_duration(value) == 3
+    changed=editors.TimelineData.model_validate({**data(),'fps':30})
+    assert changed.overlays[0].start == 1 and changed.overlays[0].end == 3
+    assert editors.timeline_duration(editors.TimelineData.model_validate({**data(),'overlays':[{**data()['overlays'][0],'start':2,'end':4}]})) == 4
+
+
+@pytest.mark.parametrize('change', ['duplicate','unknown_font','time','empty_frame','nan','color','bounds','blank','control','length','total','font_kind'])
+def test_invalid_text_is_rejected_at_the_shared_contract(change):
+    value=data(); overlay=value['overlays'][0]
+    if change=='duplicate': value['overlays'] *= 2
+    elif change=='unknown_font': overlay['fontId']='missing'
+    elif change=='time': overlay['end']=1
+    elif change=='empty_frame': overlay.update(start=.001,end=.002)
+    elif change=='nan': overlay['x']=float('nan')
+    elif change=='color': overlay['style']['color']='red'
+    elif change=='bounds': overlay['maxWidth']=1
+    elif change=='blank': overlay['text']=' \n '
+    elif change=='control': overlay['text']='a\0b'
+    elif change=='length': overlay['text']='字'*4097
+    elif change=='total': value['overlays']=[{**overlay,'id':str(i),'text':'字'*4096} for i in range(49)]
+    elif change=='font_kind': value['fonts'][0]['asset']={**FONT,'kind':'image'}
+    with pytest.raises(ValidationError): editors.TimelineData.model_validate(value)
+
+
+def test_unicode_limits_count_codepoints_and_empty_new_fields_are_omitted():
+    value=data();value['overlays'][0]['text']='😀'*4096
+    assert len(editors.TimelineData.model_validate(value).overlays[0].text)==4096
+    old={k:v for k,v in value.items() if k not in ('fonts','overlays')}
+    saved=editors.TimelineData.model_validate(old).model_dump(mode='json')
+    assert 'fonts' not in saved and 'overlays' not in saved
+    schema=editors.TimelineData.model_json_schema(mode='serialization')
+    assert 'fonts' not in schema['required'] and 'overlays' not in schema['required']
+
+
+def test_pre_text_commits_reopen_and_replay_without_rewriting_fingerprints(tmp_path):
+    store=CreationProjects(LocalProjects(tmp_path)); target=store.root/'Timeline baseline'
+    shutil.copytree(FIXTURES/'legacy-project',target)
+    pid=UUID(int=87001)
+    before={p.name:p.read_bytes() for p in (target/'commits').glob('*.json')}
+    assert store.snapshot(pid).editorDocuments[0].data.fps==30
+    for path in sorted((target/'commits').glob('*.json')):
+        bundle=json.loads(path.read_text()); command=parse_command(bundle['command'])
+        assert store.execute(command).model_dump(mode='json')==bundle['receipt']
+    assert before=={p.name:p.read_bytes() for p in (target/'commits').glob('*.json')}
+
+@pytest.mark.parametrize('actor', ['ui', 'agent'])
+def test_saved_text_fonts_order_and_source_survive_restart_and_shared_editor_save(tmp_path, actor):
+    from uuid import uuid4
+
+    from opendirector.application.creation.creation_canvas import asset_ref
+    from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
+    from opendirector.domain.creation.assets import AssetProvenance
+    store=CreationProjects(LocalProjects(tmp_path));pid=uuid4();session=str(uuid4())
+    def send(kind,payload,versions=()):
+        return store.execute(parse_command(dict(commandId=uuid4(),projectId=pid,type=kind,payload=payload,expectedVersions=versions)),session=session if kind!='project.create' else None,source=actor)
+    assert send('project.create',dict(name='Saved text')).status=='applied';store.open(pid,session)
+    font=CreationToolAssets(store).import_file(pid,uuid4(),'Fixture.otf',(Path(__file__).parents[3]/'apps/web/public/fonts/NotoSansCJKsc-Regular.otf').read_bytes(),session,provenance=AssetProvenance(source='upload'))
+    assert send('asset.writeText',dict(name='source.txt',text='原始正文')).status=='applied'
+    snapshot=store.snapshot(pid);font_asset=next(a for a in snapshot.assets if str(a.id)==font['id']);source=snapshot.assets[-1]
+    value=data();value['fonts'][0]['asset']=asset_ref(font_asset);value['overlays'][0]['sourceAsset']=asset_ref(source)
+    value['overlays'].append({**value['overlays'][0],'id':'b','start':2,'end':4,'text':'Mixed 中英'})
+    eid=uuid4();document=dict(id=eid,projectId=pid,kind='timeline',data=value)
+    assert send('editor.create',dict(document=document)).status=='applied'
+    doc=store.snapshot(pid).editorDocuments[0];document=doc.model_dump(mode='json');document['data']['overlays'][0]['text']='用户与 Agent 接续'
+    receipt=send('editor.save',dict(document=document),[dict(objectType='editor_document',id=eid,revision=doc.revision)])
+    assert receipt.status=='applied',receipt
+    reopened=CreationProjects(LocalProjects(tmp_path));saved=reopened.snapshot(pid).editorDocuments[0]
+    assert saved.revision==2
+    assert [o.id for o in saved.data.overlays]==['a','b']
+    assert saved.data.overlays[0].text=='用户与 Agent 接续'
+    assert saved.data.overlays[0].sourceAsset==asset_ref(source)
+    assert saved.data.fonts[0].asset==asset_ref(font_asset)
+    assert saved.data.overlays[0].style.background.padding==4
+    assert editors.timeline_duration(saved.data)==4
+    assert reopened.receipt(pid,receipt.commandId)==receipt
+
+@pytest.mark.parametrize('change', ['track_collision','clip_collision','font_duplicate','font_limit','overlay_limit','style_limit','source_kind'])
+def test_document_ids_counts_and_source_roles_are_bounded(change):
+    value=data(); overlay=value['overlays'][0]
+    if change=='track_collision': overlay['id']='visual'
+    elif change=='clip_collision':
+        image={**FONT,'kind':'image'}
+        value['tracks'][0]['clips']=[dict(id='a',inPoint=0,outPoint=1,resource=dict(asset=image,title='Image'))]
+    elif change=='font_duplicate':value['fonts']*=2
+    elif change=='font_limit':value['fonts']=[{**value['fonts'][0],'id':f'font-{i}'} for i in range(17)]
+    elif change=='overlay_limit':value['overlays']=[{**overlay,'id':f'text-{i}'} for i in range(2001)]
+    elif change=='style_limit':overlay['style']['background']['padding']=129
+    elif change=='source_kind':overlay['sourceAsset']=FONT
+    with pytest.raises(ValidationError):editors.TimelineData.model_validate(value)
+
+
+# Timeline source connections
+
+# Agent timeline creates retain unique canvas-node provenance (issue #117).
+
+
+def _clip(asset, clip_id, *, start=None):
+    clip = dict(id=clip_id, resource=dict(asset=asset_ref(asset), title=asset.name),
+                inPoint=0, outPoint=asset.metadata.durationSeconds or 5)
+    if asset.kind == 'audio' or start is not None:
+        clip['start'] = 0 if start is None else start
+    return clip
+
+
+def _timeline(pid, clips, *, audio=False, connections=None):
+    visual = [] if audio else clips
+    tracks = [dict(id='visual', kind='visual', title='Visual', clips=visual)]
+    if audio:
+        tracks.append(dict(id='audio', kind='audio', title='Audio', clips=clips))
+    document = dict(id=uuid4(), projectId=pid, kind='timeline',
+                    data=dict(fps=30, width=1920, height=1080, tracks=tracks))
+    if connections is not None:
+        document['inputConnections'] = connections
+    return document
+
+
+def _create(store, pid, session, document, sources=()):
+    item_id = uuid4()
+    receipt = send(store, pid, 'creation.batch', session=session,
+                   versions=[ver('canvas_item', source) for source in sources],
+                   operations=[
+                       dict(type='editor.create', payload=dict(document=document)),
+                       dict(type='canvas.show', payload=dict(item=dict(
+                           id=item_id, projectId=pid, kind='timeline',
+                           binding=dict(role='editor', objectRef=dict(
+                               id=document['id'], kind='timeline'))))),
+                   ])
+    assert receipt.status == 'applied', receipt
+    return item_id
+
+
+def _reopen(store, pid):
+    return CreationProjects(LocalProjects(store.local.repository)).snapshot(pid)
+
+
+def _connections(snapshot, document_id):
+    doc = next(doc for doc in snapshot.editorDocuments if doc.id == document_id)
+    return doc, list(doc.inputConnections)
+
+
+def test_agent_create_with_clip_assets_keeps_unique_visible_source_connections(project, tmp_path):
+    store, pid, session = project
+    first_source, first = upload_source(project, tmp_path, 'video', seconds=1)
+    second_source, second = upload_source(project, tmp_path, 'video', seconds=2, color='red')
+    document = _timeline(pid, [_clip(first, 'shot-a'), _clip(second, 'shot-b')])
+    assert document.get('inputConnections', []) in ([], None)
+    _create(store, pid, session, document, [first_source, second_source])
+
+    restored, connections = _connections(_reopen(store, pid), document['id'])
+    assert [(c.slotId, c.sourceId, c.asset.assetId) for c in connections] == [
+        ('shot-a', first_source.id, first.id),
+        ('shot-b', second_source.id, second.id),
+    ]
+    clips = [clip for track in restored.data.tracks for clip in track.clips]
+    assert [clip.id for clip in clips] == ['shot-a', 'shot-b']
+    assert [clip.inPoint for clip in clips] == [0, 0]
+    assert [clip.outPoint for clip in clips] == [first.metadata.durationSeconds, second.metadata.durationSeconds]
+    assert [clip.resource.asset.assetId for clip in clips] == [first.id, second.id]
+
+
+def test_same_asset_on_two_visible_nodes_is_not_guessed(project, tmp_path):
+    store, pid, session = project
+    source, asset = upload_source(project, tmp_path, 'video')
+    duplicate_id = uuid4()
+    assert send(store, pid, 'canvas.show', session=session, item=dict(
+        id=duplicate_id, projectId=pid, kind='video',
+        binding=dict(role='material', objectRef=asset_ref(asset)))).status == 'applied'
+    document = _timeline(pid, [_clip(asset, 'shot')])
+    _create(store, pid, session, document, [source])
+    _, connections = _connections(_reopen(store, pid), document['id'])
+    assert connections == []
+
+
+def _import_video(project, tmp_path, name, color='green', seconds=1):
+    import subprocess
+
+    from test_creation_assets import import_asset
+    path = tmp_path / name
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                    f'color=c={color}:s=16x16:r=1', '-t', str(seconds),
+                    '-pix_fmt', 'yuv420p', str(path)], check=True)
+    asset, _, _ = import_asset(project, name, path.read_bytes())
+    return asset
+
+
+def test_imported_asset_without_canvas_node_stays_unconnected(project, tmp_path):
+    store, pid, session = project
+    source, _ = upload_source(project, tmp_path, 'video', seconds=1)
+    orphan = _import_video(project, tmp_path, 'imported.mp4')
+    document = _timeline(pid, [_clip(orphan, 'imported')])
+    _create(store, pid, session, document, [source])
+    _, connections = _connections(_reopen(store, pid), document['id'])
+    assert connections == []
+
+
+def test_mixed_unique_source_and_external_asset_only_binds_the_unique_node(project, tmp_path):
+    store, pid, session = project
+    source, visible = upload_source(project, tmp_path, 'video', seconds=1)
+    external = _import_video(project, tmp_path, 'external.mp4', color='green', seconds=2)
+    document = _timeline(pid, [_clip(visible, 'from-node'), _clip(external, 'external')])
+    _create(store, pid, session, document, [source])
+    _, connections = _connections(_reopen(store, pid), document['id'])
+    assert [(c.slotId, c.sourceId, c.asset.assetId) for c in connections] == [
+        ('from-node', source.id, visible.id),
+    ]
+
+
+def test_explicit_input_connections_keep_ids_and_are_not_replaced(project, tmp_path):
+    store, pid, session = project
+    source, asset = upload_source(project, tmp_path, 'video')
+    connection_id = uuid4()
+    document = _timeline(pid, [_clip(asset, 'shot')], connections=[
+        dict(id=connection_id, sourceId=source.id, slotId='shot', asset=asset_ref(asset)),
+    ])
+    _create(store, pid, session, document, [source])
+    _, connections = _connections(_reopen(store, pid), document['id'])
+    assert len(connections) == 1
+    assert connections[0].id == connection_id
+    assert connections[0].sourceId == source.id
+
+
+def test_save_binds_only_newly_added_clips(project, tmp_path):
+    store, pid, session = project
+    first_source, first = upload_source(project, tmp_path, 'video', seconds=1, color='blue')
+    second_source, second = upload_source(project, tmp_path, 'video', seconds=2, color='red')
+    document = _timeline(pid, [_clip(first, 'existing')])
+    # Create without auto-binding by also showing a duplicate of the first asset,
+    # then hide the duplicate so a later unique match exists for the new clip only.
+    duplicate_id = uuid4()
+    assert send(store, pid, 'canvas.show', session=session, item=dict(
+        id=duplicate_id, projectId=pid, kind='video',
+        binding=dict(role='material', objectRef=asset_ref(first)))).status == 'applied'
+    _create(store, pid, session, document, [first_source])
+    _, initial = _connections(store.snapshot(pid), document['id'])
+    assert initial == []
+    duplicate = next(item for item in store.snapshot(pid).canvasItems if item.id == duplicate_id)
+    assert send(store, pid, 'canvas.hide', session=session,
+                versions=[ver('canvas_item', duplicate)], itemId=duplicate_id).status == 'applied'
+
+    current = store.snapshot(pid).editorDocuments[-1]
+    changed = current.model_dump(mode='json')
+    changed['data']['tracks'][0]['clips'].append(_clip(second, 'added'))
+    receipt = send(store, pid, 'editor.save', session=session,
+                   versions=[ver('editor_document', current)], document=changed)
+    assert receipt.status == 'applied', receipt
+    restored, connections = _connections(_reopen(store, pid), document['id'])
+    assert [(c.slotId, c.sourceId) for c in connections] == [('added', second_source.id)]
+    assert [clip.id for track in restored.data.tracks for clip in track.clips] == ['existing', 'added']
+
+
+def test_hidden_only_source_is_not_bound(project, tmp_path):
+    store, pid, session = project
+    source, asset = upload_source(project, tmp_path, 'video')
+    assert send(store, pid, 'canvas.hide', session=session,
+                versions=[ver('canvas_item', source)], itemId=source.id).status == 'applied'
+    document = _timeline(pid, [_clip(asset, 'shot')])
+    hidden = next(item for item in store.snapshot(pid).canvasItems if item.id == source.id)
+    _create(store, pid, session, document, [hidden])
+    _, connections = _connections(_reopen(store, pid), document['id'])
+    assert connections == []
+
+
+def test_same_batch_can_show_unique_source_after_editor_create(project, tmp_path):
+    store, pid, session = project
+    asset = _import_video(project, tmp_path, 'batch.mp4')
+    source_id = uuid4()
+    document = _timeline(pid, [_clip(asset, 'shot')])
+    timeline_item = uuid4()
+    receipt = send(store, pid, 'creation.batch', session=session, operations=[
+        dict(type='editor.create', payload=dict(document=document)),
+        dict(type='canvas.show', payload=dict(item=dict(
+            id=timeline_item, projectId=pid, kind='timeline',
+            binding=dict(role='editor', objectRef=dict(id=document['id'], kind='timeline'))))),
+        dict(type='canvas.show', payload=dict(item=dict(
+            id=source_id, projectId=pid, kind='video',
+            binding=dict(role='material', objectRef=asset_ref(asset))))),
+    ])
+    assert receipt.status == 'applied', receipt
+    _, connections = _connections(_reopen(store, pid), document['id'])
+    assert [(c.slotId, c.sourceId, c.asset.assetId) for c in connections] == [
+        ('shot', source_id, asset.id),
+    ]

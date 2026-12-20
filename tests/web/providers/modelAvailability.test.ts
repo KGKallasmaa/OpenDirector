@@ -14,14 +14,24 @@ import {
   receiveAvailability,
   updateAvailabilityErrors,
   type AvailabilityClock,
+  availabilityReason,
+  currentAvailabilityForCatalog,
+  queryFailureReason,
 } from "../../../apps/web/src/backend/availability.ts";
-import type {
-  ModelAvailability,
-  OperationAvailability,
-} from "../../../apps/web/src/contracts/generated.ts";
-import type { ModelConfig } from "../../../apps/web/src/backend/rules.ts";
+import type { ModelAvailability, OperationAvailability } from "../../../apps/web/src/contracts/generated.ts";
+import { type ModelConfig, backendBlocker } from "../../../apps/web/src/backend/rules.ts";
 import { setActiveLocale } from "../../../apps/web/src/i18n/messages.ts";
+import { generationDefaults } from "../../../apps/web/src/features/canvas/generationCatalog.ts";
+import { pinnedPrecheckNodes } from "../../../apps/web/src/features/canvas/workspaceInteraction.ts";
+import { createNode, type CanvasNode } from "../../../apps/web/src/features/providers/model.ts";
+import {
+  availabilitySummary,
+  presentedAvailability,
+} from "../../../apps/web/src/features/providers/availabilityPresentation.ts";
+import { formatTransferBytes, localProgressMetrics } from "../../../apps/web/src/backend/localModelProgress.ts";
+import type { LocalDeployment } from "../../../apps/web/src/backend/localModels.ts";
 
+// Model Availability
 const clockAt = (now: number): AvailabilityClock => ({
   wallNow: () => now,
   monotonicNow: () => now,
@@ -454,4 +464,246 @@ test("per-model availability errors do not depend on batch completion order", ()
     "first diagnostic second diagnostic",
   );
   assert.equal(availabilityErrorSummary(updateAvailabilityErrors(mixed, ["a", "b"], null)), "");
+});
+
+// Image Availability
+for (const locale of ["en-US", "zh-CN"] as const) {
+  for (const binding of ["follow", "pinned", "mixed"] as const) {
+    test(`image admission selects the transmitted image count: ${locale}, ${binding}`, () => {
+      setActiveLocale(locale);
+      try {
+        const now = Date.now();
+        const operation = (profile: string, maximum: number): OperationAvailability => ({
+          operation: "image_edit", profile, method: "POST", path: "/v1/images/edits", output: "image",
+          status: "available", reasonCode: "supported", checkedAt: now, expiresAt: now + 30_000,
+          inputDetails: [{ name: "image", source: "service", support: "supported", minCount: 2,
+            maxCount: maximum, min: null, max: null, multipleOf: null, values: null }],
+        });
+        const single: OperationAvailability = { ...operation("image_to_image", 2),
+          status: "unavailable", reasonCode: "required_inputs_missing" };
+        const multi = operation("images_to_image", 2);
+        const config: ModelConfig = { id: "images", kind: "image", protocol: "openai", modelId: "fixture",
+          url: "http://models.test/v1", connectionType: "self_hosted", authMode: "none",
+          inputRules: { profile: "fixture", allowedKinds: ["text", "image"],
+            maxImages: 4, maxVideos: 0, maxAudios: 0, videoModes: [] } };
+        const publish = (operations: OperationAvailability[]) => {
+          config.availability = { configId: config.id, modelId: config.modelId, identity: "test",
+            revision: crypto.randomUUID(), autoCheck: true, status: "unknown", reasonCode: "mixed_operations",
+            checkedAt: now, expiresAt: now + 30_000, operations };
+        };
+        const settings = { ...generationDefaults("image"), modelConfigId: config.id, prompt: "Combine these images",
+          aspectRatio: "auto", resolution: "auto" };
+        const check = (images: CanvasNode[], models = [config]) => {
+          const followed = binding === "follow" ? images.length : binding === "mixed" ? 1 : 0;
+          return backendBlocker(settings, images.slice(0, followed), models, images.slice(followed));
+        };
+        const images = Array.from({ length: 3 }, (_, index) => createNode("image", undefined,
+          { src: "data:image/png;base64,AA==", assetState: "ready", backendAssetId: `asset-${index}` }));
+        const original = JSON.stringify({ settings, images });
+        publish([single, multi]);
+        assert.equal(check([]), null);
+        assert.notEqual(check(images.slice(0, 1)), null);
+        assert.equal(check(images.slice(0, 2)), null);
+        assert.notEqual(check(images), null);
+
+        if (binding === "pinned") {
+          const brief = createNode("text", undefined, { text: "Combine these images" });
+          const implicit = { ...settings, prompt: "" };
+          for (const count of [1, 2, 3])
+            assert.equal(backendBlocker(implicit, [brief], [config], images.slice(0, count)) === null,
+              count === 2, "a text reference supplies the prompt without bypassing image counts");
+          publish([single, { ...multi, status: "unavailable", reasonCode: "route_disabled" }]);
+          assert.equal(backendBlocker(implicit, [brief], [config], images.slice(0, 2)),
+            check(images.slice(0, 2)), "implicit prompts retain the capability refusal");
+          publish([single, multi]);
+        }
+
+        if (binding === "mixed") {
+          const assets = images.slice(0, 2).map((image) => ({ id: image.data.backendAssetId!, kind: "image" as const }));
+          const target = createNode("image", undefined, { promptContent: assets.map((asset) => ({
+            type: "reference", binding: "asset", assetId: asset.id, name: asset.id,
+          })) });
+          const pinned = pinnedPrecheckNodes({ node: target, incoming: [images[0]], assets });
+          assert.equal(pinned.length, 1, "an asset already followed must not be counted again as a pin");
+          assert.equal(backendBlocker(settings, [images[0]], [config], pinned), null);
+        }
+
+        publish([operation("image_to_image", 1), multi]);
+        assert.equal(check(images.slice(0, 2)), null,
+          "the count limit must come from the same multi-image entry");
+        const missing = createNode("image", undefined, { assetState: "missing" });
+        assert.equal(check([...images.slice(0, 2), missing]), null);
+        assert.notEqual(check(images.slice(0, 2),
+          [{ ...config, inputRules: { ...config.inputRules, maxImages: 1 } }]), null);
+
+        for (const reasonCode of ["route_disabled", "execution_paused"]) {
+          publish([single, { ...multi, status: "unavailable", reasonCode }]);
+          assert.notEqual(check(images.slice(0, 2)), null);
+        }
+        for (const operations of [[single], [single, { ...multi, status: "unknown" as const }],
+          [single, { ...multi, status: "unavailable" as const, expiresAt: now - 1 }]]) {
+          publish(operations);
+          assert.equal(check(images.slice(0, 2)), null);
+        }
+        assert.equal(JSON.stringify({ settings, images }), original);
+      } finally { setActiveLocale("zh-CN"); }
+    });
+  }
+}
+
+// Continuation Availability
+for (const locale of ["en-US", "zh-CN"] as const) {
+  test(`continuation uses its own decision and retains endpoint checks: ${locale}`, () => {
+    setActiveLocale(locale);
+    try {
+      const config: ModelConfig = {
+        id: "h3", kind: "video", protocol: "vllm_omni", modelId: "MiniMaxAI/MiniMax-H3",
+        url: "http://models.test/v1", connectionType: "self_hosted", authMode: "none",
+        inputRules: { profile: "vllm-omni-h3", allowedKinds: ["text", "image", "video"],
+          maxImages: 1, maxVideos: 0, maxAudios: 0, videoModes: ["first_frame", "reference", "continuation"] },
+      };
+      const settings = { ...generationDefaults("video"), modelConfigId: config.id,
+        prompt: "Continue the previous clip", videoMode: "continuation" as const };
+      const clip = createNode("video", undefined, { src: "data:video/mp4;base64,AA==", assetState: "ready" });
+      const original = JSON.stringify({ settings, clip });
+      assert.equal(backendBlocker(settings, [clip], [config]), null);
+      const now = Date.now();
+      const upload: OperationAvailability = {
+        operation: "video_generation", profile: "video_to_video", method: "POST", path: "/v1/videos",
+        output: "video", status: "unavailable", reasonCode: "profile_unsupported",
+        checkedAt: now, expiresAt: now + 30_000, inputDetails: [],
+      };
+      const continuation: OperationAvailability = { ...upload, profile: "video_continuation",
+        status: "unknown", reasonCode: "profile_not_declared" };
+      const publish = (value: OperationAvailability) => {
+        config.availability = { configId: config.id, modelId: config.modelId, identity: "test",
+          revision: crypto.randomUUID(), autoCheck: true, status: "unknown", reasonCode: "mixed_operations",
+          checkedAt: now, expiresAt: now + 30_000, operations: [upload, value] };
+      };
+      publish(continuation);
+      assert.equal(backendBlocker(settings, [clip], [config]), null);
+      const detail = { name: "video", source: "service" as const, support: "supported" as const,
+        minCount: 0, maxCount: 0, min: null, max: null, multipleOf: null, values: null };
+      const supported = { ...continuation, status: "available" as const, reasonCode: "supported",
+        inputDetails: [detail, { ...detail, name: "image" }] };
+      publish(supported);
+      assert.equal(backendBlocker(settings, [clip], [config]), null,
+        "a cached continuation does not upload a video");
+      const image = createNode("image", undefined, { src: "data:image/png;base64,AA==", assetState: "ready" });
+      assert.notEqual(backendBlocker(settings, [clip, image], [config]), null,
+        "continuation still checks actual uploaded images");
+      assert.notEqual(backendBlocker(settings, [clip], [config], [image]), null,
+        "a pinned image is still uploaded alongside the cached continuation");
+      const uploadConfig = { ...config, inputRules: { ...config.inputRules, maxVideos: 1 },
+        availability: { ...config.availability!, operations: [{ ...supported, profile: "video_to_video" }] } };
+      assert.notEqual(backendBlocker({ ...settings, videoMode: "reference" }, [clip], [uploadConfig]), null,
+        "a real video upload still exceeds the service's zero limit");
+      assert.notEqual(backendBlocker({ ...settings, videoMode: "reference" }, [], [uploadConfig], [clip]), null,
+        "a pinned reference video is an upload, not a cached continuation");
+      for (const reasonCode of ["route_disabled", "operation_unsupported", "execution_paused"]) {
+        publish({ ...continuation, status: "unavailable", reasonCode });
+        assert.notEqual(backendBlocker(settings, [clip], [config]), null, reasonCode);
+      }
+      publish({ ...continuation, status: "unavailable", reasonCode: "execution_paused",
+        declaration: { status: "unknown", reasonCode: "profile_not_declared", checkedAt: now, expiresAt: now + 30_000 },
+        execution: { state: "paused", scope: "deployment", checkedAt: now - 6_000, expiresAt: now - 1_000 } });
+      assert.equal(backendBlocker(settings, [clip], [config]), null);
+      assert.equal(JSON.stringify({ settings, clip }), original);
+    } finally { setActiveLocale("zh-CN"); }
+  });
+}
+
+// Availability Retention
+const availability = (
+  reasonCode: string,
+  checkedAt: number,
+  expiresAt: number,
+): ModelAvailability =>
+  ({
+    configId: "one",
+    modelId: "served",
+    identity: "one",
+    autoCheck: false,
+    status: reasonCode === "supported" ? "available" : "unknown",
+    reasonCode,
+    checkedAt,
+    expiresAt,
+    revision: "test",
+    operations: [
+      {
+        operation: "image_edit",
+        profile: "text_to_image",
+        path: "/v1/images/edits",
+        method: "POST",
+        output: "image",
+        status: reasonCode === "supported" ? "available" : "unknown",
+        reasonCode,
+        checkedAt,
+        expiresAt,
+        inputDetails: [],
+      },
+    ],
+  }) as ModelAvailability;
+
+test("saved catalogs and selectors keep a failed query past the retry window", () => {
+  setActiveLocale("en-US");
+  const now = Date.now();
+  const failed = availability("protocol_unavailable", now - 10_000, now - 8_000);
+  assert.equal(queryFailureReason(failed), "protocol_unavailable");
+  assert.equal(currentAvailabilityForCatalog(failed), failed);
+  assert.equal(
+    availabilitySummary(failed),
+    availabilityReason("protocol_unavailable"),
+  );
+  const presented = presentedAvailability(failed);
+  assert.equal(presented.value, failed);
+  assert.equal(presented.notice, "protocol_unavailable");
+
+  const aged = availability("supported", now - 60_000, now - 30_000);
+  assert.equal(queryFailureReason(aged), null);
+  assert.equal(
+    currentAvailabilityForCatalog(aged).operations[0].reasonCode,
+    "observation_expired",
+  );
+  const expired = presentedAvailability(aged);
+  assert.equal(expired.notice, "observation_expired");
+  assert.equal(expired.value?.operations[0].reasonCode, "observation_expired");
+});
+
+// Local Model Progress
+test("download metrics use bytes and expire a stale transfer rate", () => {
+  const deployment = {
+    progress: {
+      completedBytes: 256,
+      totalBytes: 1024,
+      bytesPerSecond: 2048,
+      sampledAt: 10000,
+      phaseStartedAt: 0,
+    },
+  } as LocalDeployment;
+  assert.deepEqual(localProgressMetrics(deployment, 11000), {
+    total: 1024,
+    completed: 256,
+    speed: 2048,
+    elapsed: "0:11",
+    percent: 25,
+  });
+  assert.equal(localProgressMetrics(deployment, 17000).speed, 0);
+  assert.equal(formatTransferBytes(2048), "2.00 KiB");
+});
+
+test("file counts never become byte progress and invalid totals stay indeterminate", () => {
+  const deployment = {
+    progress: { completed: 9, total: 10, unit: "it" },
+  } as LocalDeployment;
+  assert.equal(localProgressMetrics(deployment).percent, null);
+  deployment.progress = {
+    completedBytes: 50,
+    totalBytes: 0,
+    bytesPerSecond: NaN,
+  };
+  assert.equal(localProgressMetrics(deployment).percent, null);
+  assert.equal(localProgressMetrics(deployment).speed, null);
+  deployment.progress = { completedBytes: 110, totalBytes: 100 };
+  assert.equal(localProgressMetrics(deployment).percent, 100);
 });

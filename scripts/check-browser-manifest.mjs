@@ -51,15 +51,37 @@ const onDisk = listBrowserScripts(browserDir).sort();
 const problems = [];
 const fail = (message) => problems.push(message);
 
-const registeredFiles = new Set();
+const registeredFiles = new Map();
 const diskFiles = new Set(onDisk);
-for (const { file } of entries) {
-  if (registeredFiles.has(file)) fail(`${file} is registered more than once`);
-  registeredFiles.add(file);
+for (const { file, scenario } of entries) {
+  const names = registeredFiles.get(file) ?? new Set();
+  if (names.has(scenario)) fail(`${file} is registered more than once`);
+  names.add(scenario);
+  registeredFiles.set(file, names);
   if (!diskFiles.has(file)) fail(`${file} is in the manifest but not on disk`);
 }
+
+// Node exits successfully when a name filter selects zero tests. Check both
+// directions before scheduling a lane, including scenarios absent from CI.
+const sources = new Map();
 for (const file of onDisk) {
-  if (!registeredFiles.has(file)) fail(`${file} exists on disk but is not in the manifest`);
+  const names = registeredFiles.get(file);
+  if (!names) {
+    fail(`${file} exists on disk but is not in the manifest`);
+    continue;
+  }
+  const source = fs.readFileSync(path.join(browserDir, file), "utf8");
+  const cases = new Map();
+  sources.set(file, cases);
+  const [header, ...bodies] = source.split(/(?=^test\()/m);
+  if (!bodies.length) cases.set(undefined, source);
+  for (const body of bodies) {
+    const name = /^test\("([a-z0-9_]+)",/.exec(body)?.[1];
+    if (!name || cases.has(name)) fail(`${file}: invalid or duplicate scenario "${name}"`);
+    cases.set(name, header + body);
+  }
+  if (names.size !== cases.size || [...names].some((name) => !cases.has(name)))
+    fail(`${file}: register each named scenario exactly once`);
 }
 
 const FIXTURE_LANES = ["extendedFixture", "extendedHttpFixture"];
@@ -77,7 +99,8 @@ const welcomeExempt = new Set([
 ]);
 for (const entry of entries) {
   if (!diskFiles.has(entry.file)) continue;
-  const text = fs.readFileSync(path.join(browserDir, entry.file), "utf8");
+  const text = sources.get(entry.file)?.get(entry.scenario);
+  if (text === undefined) continue;
   const importsSrc = text.includes('"/src/');
   // vite preview serves dist only. In-page imports of source or test modules 404 there.
   const needsDevServer = /["'`]\/(?:src|tests)\//.test(text);

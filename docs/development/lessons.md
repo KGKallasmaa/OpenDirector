@@ -245,7 +245,7 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 
 - **Trigger / 触发：** Model weights use an overridden HF cache on another volume. / 通过 HF 配置将模型权重放在另一块卷。
 - **Evidence / 证据：** [PR #759](https://github.com/ThinkFlowLab/OpenDirector/pull/759) switched weights to the shared cache while `device().freeBytes` and the setup page still reported the application directory's capacity. / 权重切换到共享缓存后，设备信息和部署页仍展示应用目录的空间。
-- **Check / 检查：** Report runtime and weight capacity separately, resolve symlinks and missing directories to the actual destination filesystem, and refresh capacity with status reads. The [mounted-volume regression](../../tests/python/providers/test_local_model_space.py) checks cold deployment in both directions without downloading model payloads. / 分别展示两处容量，按实际目标文件系统处理链接和尚未创建的目录，并随状态读取刷新；挂载卷回归覆盖两种空间不足方向，不下载模型数据。
+- **Check / 检查：** Report runtime and weight capacity separately, resolve symlinks and missing directories to the actual destination filesystem, and refresh capacity with status reads. The [mounted-volume regression](../../tests/python/providers/test_local_hardware.py) checks cold deployment in both directions without downloading model payloads. / 分别展示两处容量，按实际目标文件系统处理链接和尚未创建的目录，并随状态读取刷新；挂载卷回归覆盖两种空间不足方向，不下载模型数据。
 
 ## A stop acknowledgement does not prove process cleanup
 
