@@ -62,7 +62,7 @@ try {
   let showBlockedImage = false;
   let showSearchModels = false;
   let onlyLanguage = false;
-  let blockedImage;
+  let blockedImage, localImageId;
   await page.route(/\/api\/model-configs$/, async (route) => {
     if (failCatalog) {
       await route.fulfill({ status: 503, json: {} });
@@ -88,7 +88,8 @@ try {
           reasonCode: "execution_paused", checkedAt: null, expiresAt: null,
         }],
       };
-      models.push({ ...image, availability: blockedImage });
+      localImageId = image.id;
+      models.push({ ...image, localRuntimeRunning: true, localCapabilities: ["t2i"], availability: blockedImage });
     }
     await route.fulfill({ response, json: models });
   });
@@ -503,6 +504,17 @@ try {
   await recheck;
   await welcome.getByRole("combobox", { name: "Choose a text-to-image model" }).waitFor();
   assert.ok(await welcome.getByRole("button", { name: "Import media", exact: true }).isEnabled(), "One ready image model unlocks the canvas");
+
+  await imageSetup.getByRole("button", { name: "Set up a local image model" }).click();
+  await local.getByRole("button", { name: "Use fixture-image", exact: true }).click();
+  await local.waitFor({ state: "hidden" });
+  assert.equal(await imagePicker.inputValue(), localImageId);
+  await start.click();
+  await welcome.waitFor({ state: "hidden" });
+  const localCanvas = await page.request.get(base + projectPath + "/canvas", { headers });
+  assert.ok(localCanvas.ok());
+  assert.deepEqual((await localCanvas.json()).snapshot.generationSpecs.map(spec => spec.modelConfigId).sort(),
+    [configured.id, savedImage.id, localImageId].sort());
 
   onlyLanguage = true;
   // An unavailable model catalog cannot be bypassed, even on a project deep link.
