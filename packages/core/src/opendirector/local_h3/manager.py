@@ -43,7 +43,8 @@ class LocalH3Manager:
         return catalog.catalog()
 
     def hardware(self, capabilities: list[str] | tuple[str, ...] | None = None) -> dict[str, object]:
-        return hardware.checks(capabilities, self.layout.root, self.layout.models)
+        return hardware.checks(capabilities, self.layout.root, self.layout.models,
+                               runtime_ready=self.installer.runtime_ready())
 
     @property
     def layout(self):

@@ -2,6 +2,18 @@
 
 [简体中文](local-models.zh-CN.md)
 
+## Choosing a local models folder
+
+Open **Settings → General → Local models folder**. Click **Choose folder**, open the destination on the server and click **Select this folder**. Use **Locations** to switch drives. Enable **Show hidden folders** to browse folders such as .cache. OpenDirector resolves the weight cache in this order.
+
+1. A manually selected home uses its `hub` subfolder. Choosing `D:\OpenDirector\huggingface` sets the cache to `D:\OpenDirector\huggingface\hub`, even when `HF_HUB_CACHE` is set. Choose a private home because it may contain sign-in data.
+2. With no selection, OpenDirector checks `HF_HUB_CACHE`, then `hub` under `HF_HOME`, then `huggingface/hub` under `XDG_CACHE_HOME`.
+3. Otherwise, the cache defaults to `~/.cache/huggingface/hub`.
+
+Use **Clear selection** to follow the environment or defaults again. Restart the desktop app or backend service to apply changes. System variables and existing files stay unchanged. H3 and MOSS download new weights to this cache. They can still read matching weights from the installation’s `models` folder when missing from the cache.
+
+Inference runtimes keep their default or explicitly chosen install locations. Changing **Local models folder** affects cache and sign-in locations and leaves existing files in place.
+
 ## Model library
 
 The usage bar refreshes about every three seconds while the panel is visible. Linux and Windows show total VRAM used on the displayed NVIDIA GPU across all processes. Apple Silicon shows estimated system-wide unified memory use (anonymous, wired and physically compressed pages). A dash means usage is unavailable.

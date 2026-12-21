@@ -114,7 +114,6 @@ export async function resolveUserShellPath({
 
 export function buildHostEnv({
   runtimeBin,
-  workspace,
   platform = process.platform,
   env = process.env,
   userPath = null,
@@ -133,14 +132,12 @@ export function buildHostEnv({
     }
     result[key] = value;
   }
-  if (workspace) result.OPENDIRECTOR_ROOT = workspace;
   result[pathKey] = mergePath([runtimeBin, userPath, existingPath], { platform });
   return result;
 }
 
 export async function resolveHostEnv({
   runtimeBin,
-  workspace,
   platform = process.platform,
   env = process.env,
   probe = runShellProbe,
@@ -148,5 +145,5 @@ export async function resolveHostEnv({
   log,
 } = {}) {
   const userPath = await resolveUserShellPath({ platform, env, probe, timeoutMs, log });
-  return buildHostEnv({ runtimeBin, workspace, platform, env, userPath });
+  return buildHostEnv({ runtimeBin, platform, env, userPath });
 }

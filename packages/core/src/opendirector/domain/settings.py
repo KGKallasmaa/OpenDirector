@@ -32,3 +32,15 @@ class SettingsRecord(BaseModel):
     version: Literal[1] = 1
     removeWatermark: StrictBool = True
     generatedVideoMaxMiB: VideoLimit | None = None
+
+
+class FolderBrowse(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    key: Literal['OPENDIRECTOR_ROOT', 'HF_HOME']
+    path: Annotated[str, Field(min_length=1, max_length=32767)] | None = None
+
+
+class FolderSelection(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    key: Literal['OPENDIRECTOR_ROOT', 'HF_HOME']
+    path: Annotated[str, Field(min_length=1, max_length=32767)] | None

@@ -14,11 +14,13 @@ const detectedLocale = detectLocale();
 setActiveLocale(detectedLocale);
 setRequestLocale(detectedLocale);
 const params = new URLSearchParams(window.location.search);
-if (!params.has("traceProject")) primeInitialWorkspace();
+const recovery = document.querySelector('meta[name="folder-recovery"]');
+const FolderRecovery = React.lazy(() => import("./features/canvas/FolderRecovery"));
+if (!recovery && !params.has("traceProject")) primeInitialWorkspace();
 ReactDOM.createRoot(root).render(
   <React.StrictMode>
     <I18nProvider>
-      {params.has("traceProject") ? <AssistantTracePage params={params} /> : <App />}
+      {recovery ? <React.Suspense fallback={null}><FolderRecovery /></React.Suspense> : params.has("traceProject") ? <AssistantTracePage params={params} /> : <App />}
     </I18nProvider>
   </React.StrictMode>,
 );

@@ -10,7 +10,7 @@ from opendirector.domain.providers.local_models import local_error
 from opendirector.local_h3 import catalog, hardware, moss
 from opendirector.local_h3.client import ComfyUIClient
 from opendirector.local_h3.errors import LocalH3Error
-from opendirector.local_h3.installer import Installer, _base_dir, _read_json
+from opendirector.local_h3.installer import Installer, _read_json, managed_runtime_root
 from opendirector.local_h3.manager import LocalH3Manager
 from opendirector.local_h3.supervisor import Running, Supervisor
 
@@ -63,7 +63,7 @@ class MossManager(LocalH3Manager):
     installer: MossInstaller
 
     def __init__(self, root: Path | None = None):
-        installer = MossInstaller(root or _base_dir() / 'local-moss-sft')
+        installer = MossInstaller(root or managed_runtime_root('local-moss-sft'))
         supervisor = Supervisor(installer, port=18288, extra_args_env='OPENDIRECTOR_LOCAL_MOSS_ARGS')
         super().__init__(installer=installer, supervisor=supervisor)
 

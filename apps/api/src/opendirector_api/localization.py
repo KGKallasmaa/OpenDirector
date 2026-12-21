@@ -24,6 +24,9 @@ from opendirector.agent.skill_resources import SKILL_ENGLISH
 from opendirector.domain.providers.local_models import ERRORS as LOCAL_MODEL_ERRORS
 
 ENGLISH_BY_CODE = {
+    'folder_changed': 'Folder selection changed. Restart and try again.',
+    'folder_unavailable': 'Choose an existing writable folder.',
+    'folder_browse_failed': 'Cannot open this folder. Check read permissions or choose another folder.',
     "context_budget_exceeded": "This turn's context is over the request budget. Shorten the current message or remove some attachments or references; alternatively, start a new conversation or clear archived conversations, then retry.",
     "canvas_position_space_required": "Specify canvas or parent positionSpace when creating an item inside a group.",
     "h3_timeline_guides_single_model": "Configure native timeline guides for one FastH3 model at a time.",

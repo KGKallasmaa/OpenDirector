@@ -1,10 +1,12 @@
 """Hardware probe and requirement checks for the local H3 runtime."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 
 from opendirector import local_hardware
-from opendirector.local_h3 import catalog
+from opendirector.local_h3 import catalog, modelscope
+from opendirector.local_h3.errors import LocalH3Error
 
 MIN_VRAM_MB = 8 * 1024
 RECOMMENDED_VRAM_MB = 16 * 1024
@@ -28,18 +30,37 @@ def _driver_major(version: str) -> int:
         return 0
 
 
-def installation_space(root: Path, models: Path, total: int) -> tuple[int, int]:
-    """Return free and required bytes for the limiting volume."""
+def weight_path(root: Path, models: Path, item: catalog.Artifact) -> Path:
+    primary = models / item.path
+    if primary.exists():
+        return primary
+    existing = root / 'models' / item.path
+    return existing if existing.is_file() and existing.stat().st_size == item.size else primary
+
+
+def installation_space(root: Path, models: Path, files: Iterable[catalog.Artifact],
+                       runtime_ready: bool) -> tuple[Path, int, int]:
+    runtime = 0 if runtime_ready else catalog.EXTRA_BYTES
+    weights = 0
+    for item in files:
+        path = weight_path(root, models, item)
+        if not path.is_file() or path.stat().st_size != item.size:
+            weights += modelscope.remaining_bytes(path, item.size, item.sha256)
     runtime_free = local_hardware.disk_free_bytes(root)
     if local_hardware.existing_parent(root).stat().st_dev == local_hardware.existing_parent(models).stat().st_dev:
-        return runtime_free, total
-    return min(((runtime_free, catalog.EXTRA_BYTES),
-                (local_hardware.disk_free_bytes(models), total - catalog.EXTRA_BYTES)),
-               key=lambda pair: pair[0] - pair[1])
+        return root, runtime_free, runtime + weights
+    return min(((root, runtime_free, runtime), (models, local_hardware.disk_free_bytes(models), weights)),
+               key=lambda entry: entry[1] - entry[2])
+
+
+def require_space(target: Path, free: int, needed: int) -> None:
+    if free < needed:
+        raise LocalH3Error('local_h3_space', needed=f'{needed / 1024 ** 3:.2f}',
+                           volume=target.resolve().anchor, freeBytes=free, requiredBytes=needed)
 
 
 def checks(capabilities: list[str] | tuple[str, ...] | None, root: Path,
-           models: Path | None = None) -> dict[str, object]:
+           models: Path | None = None, *, runtime_ready: bool = False) -> dict[str, object]:
     """Detected values plus pass/fail rows for the selected capabilities."""
     devices = local_hardware.nvidia_gpus()
     detected_gpu = largest_gpu(devices or ())
@@ -48,7 +69,7 @@ def checks(capabilities: list[str] | tuple[str, ...] | None, root: Path,
     ram = host.memory_bytes or 0
     needed = catalog.install_bytes(capabilities)
     try:
-        free, needed = installation_space(root, models or root, needed)
+        _, free, needed = installation_space(root, models or root, catalog.artifacts_for(capabilities), runtime_ready)
     except OSError:
         free = 0
     rows = [

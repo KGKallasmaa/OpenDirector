@@ -64,6 +64,104 @@ def test_invalid_requests_do_not_change_saved_settings(tmp_path_factory):
             assert client.get('/api/settings').json() == {'removeWatermark': False, 'generatedVideoMaxMiB': 256}
 
 
+def test_folders_use_manual_choices_only_after_restart_and_clear_to_environment(tmp_path, monkeypatch):
+    from opendirector.installation import startup_choice, data_root
+    from opendirector.local_model_paths import huggingface_paths
+
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path / 'current'))
+    monkeypatch.setenv('HF_HOME', str(tmp_path / 'home'))
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'weights'))
+    projects = tmp_path / 'new projects'
+    models = tmp_path / 'new models'
+    projects.mkdir()
+    models.mkdir()
+    headers = {'X-OpenDirector-Request': '1'}
+    url = '/api/settings/folders'
+    with TestClient(create_app(), headers=headers) as client:
+        original = client.get(url).json()
+        assert original['OPENDIRECTOR_ROOT']['source'] == 'OPENDIRECTOR_ROOT'
+        assert original['HF_HOME']['cacheSource'] == 'HF_HUB_CACHE'
+        assert original['HF_HOME']['source'] == 'HF_HOME'
+        assert client.put(url, json={'key': 'OPENDIRECTOR_ROOT', 'path': str(projects)}).is_success
+        saved = client.put(url, json={'key': 'HF_HOME', 'path': str(models)}).json()
+        assert saved['OPENDIRECTOR_ROOT']['next'] == str(projects.resolve())
+        assert saved['HF_HOME']['nextCache'] == str(models.resolve() / 'hub')
+        assert saved['HF_HOME']['nextSource'] == 'user'
+        assert saved["HF_HOME"]["restartRequired"] and saved["HF_HOME"]["change"] == "folder"
+        assert data_root() == (tmp_path / 'current').resolve()
+        assert huggingface_paths() == (tmp_path / 'home', tmp_path / 'weights')
+    startup_choice.cache_clear()
+    with TestClient(create_app(), headers=headers) as client:
+        assert data_root() == (tmp_path / 'current').resolve()
+        assert client.app.state.project_store.root == projects.resolve() / 'projects'
+        assert client.app.state.project_store.database.is_file()
+        assert huggingface_paths() == (models.resolve(), models.resolve() / 'hub')
+        active = client.get(url).json()
+        assert active['OPENDIRECTOR_ROOT']['source'] == active['HF_HOME']['cacheSource'] == 'user'
+        assert client.put(url, json={'key': 'OPENDIRECTOR_ROOT', 'path': None}).is_success
+        cleared = client.put(url, json={'key': 'HF_HOME', 'path': None}).json()
+        assert cleared['HF_HOME']['current'] == str(models.resolve())
+        assert cleared['HF_HOME']['nextCacheSource'] == 'HF_HUB_CACHE'
+        assert cleared['OPENDIRECTOR_ROOT']['nextSource'] == 'OPENDIRECTOR_ROOT'
+    startup_choice.cache_clear()
+    assert data_root() == (tmp_path / 'current').resolve()
+    assert huggingface_paths() == (tmp_path / 'home', tmp_path / 'weights')
+
+
+def test_web_picker_lists_only_folders_and_navigation_does_not_save(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path / 'projects-root'))
+    parent = tmp_path / 'model folders'
+    monkeypatch.setenv('HF_HOME', str(parent / 'missing'))
+    selected = parent / '模型 A'
+    selected.mkdir(parents=True)
+    (parent / 'not a folder.txt').write_text('private')
+    url = '/api/settings/folders'
+    query = {'key': 'HF_HOME'}
+    with TestClient(create_app(), headers={'X-OpenDirector-Request': '1'}) as client:
+        before = client.get(url).json()
+        browse = url + '/browse'
+        assert client.post(browse, json=query, headers={'Origin': 'https://untrusted.example'}).status_code == 403
+        assert client.post(browse, json=query, headers={'X-OpenDirector-Request': ''}).status_code == 403
+        initial = client.post(browse, json=query).json()
+        assert initial['path'] == str(parent.resolve())
+        assert initial['children'] == [{'name': '模型 A', 'path': str(selected.resolve())}]
+        choice = {**query, 'path': initial['children'][0]['path']}
+        listing = client.post(browse, json=choice).json()
+        assert listing['trail'][:-1] == initial['trail']
+        assert listing['trail'][-1] == {'kind': 'folder', 'name': '模型 A', 'path': str(selected.resolve())}
+        assert listing['places'][0]['kind'] == 'home'
+        assert client.post(browse, json={**query, 'path': listing['trail'][-2]['path']}).json() == initial
+        assert listing['children'] == []
+        assert client.post(browse, json={**query, 'path': 'relative'}).status_code == 422
+        assert client.get(url).json() == before
+        assert not (parent / 'missing').exists()
+        saved = client.put(url, json=choice).json()
+        assert saved['HF_HOME']['next'] == str(selected.resolve())
+        assert saved['OPENDIRECTOR_ROOT'] == before['OPENDIRECTOR_ROOT']
+        assert client.post(browse, json=query).json()['path'] == str(selected.resolve())
+
+
+def test_invalid_folder_changes_do_not_replace_saved_choice(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path / 'current'))
+    url = '/api/settings/folders'
+    valid = {'key': 'HF_HOME', 'path': str(tmp_path)}
+    with TestClient(create_app(), headers={'X-OpenDirector-Request': '1'}) as client:
+        saved = client.put(url, json=valid).json()
+        assert client.put(url, json=valid, headers={'Origin': 'https://untrusted.example'}).status_code == 403
+        assert client.put(url, json=valid, headers={'X-OpenDirector-Request': ''}).status_code == 403
+        assert client.put(url, json={'key': 'PATH', 'path': None}).status_code == 422
+        assert client.put(url, json={'key': 'HF_HOME'}).status_code == 422
+        assert client.put(url, json={**valid, 'path': 'relative'}).status_code == 422
+        assert client.put(url, json={**valid, 'path': str(tmp_path / 'missing')}).status_code == 422
+        (tmp_path / 'hub').write_text('keep')
+        assert client.put(url, json=valid).status_code == 422
+        assert client.get(url).json() == saved
+        assert (tmp_path / 'hub').read_text() == 'keep'
+
+
 def test_settings_routes_keep_local_request_protection(tmp_path):
     with TestClient(create_app(LocalProjects(tmp_path)), headers={'X-OpenDirector-Request': '1'}) as client:
         assert client.get('/api/settings', headers={'Origin': 'https://untrusted.example'}).status_code == 403
@@ -494,3 +592,68 @@ def test_retired_routes_are_absent_and_startup_preserves_old_data(tmp_path):
         with restarted.transaction() as db:
             assert db.execute('SELECT operation FROM renames WHERE id=?', (pid,)).fetchone()[0] == operation
             assert db.execute('SELECT id FROM projects').fetchone()[0] == pid
+
+
+def test_folder_recovery_requires_matching_preference_and_leaves_other_folders_alone(tmp_path, monkeypatch):
+    from opendirector.installation import startup_choice
+
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
+    project = tmp_path / 'selected'
+    project.mkdir()
+    workspace = tmp_path / 'project-location.json'
+    workspace.write_text(json.dumps({'initialize': str(project)}))
+    models = tmp_path / '.opendirector-hf-home.json'
+    models.write_text(json.dumps({'root': str(tmp_path / 'unplugged')}))
+    url = '/api/settings/folders/unavailable'
+    headers = {'X-OpenDirector-Request': '1'}
+    with TestClient(create_app()) as client:
+        assert client.get(url).status_code == 403
+        assert client.get('/api/health', headers=headers).json()['status'] == 'folder_recovery'
+        assert client.get('/api/creation/projects', headers=headers).status_code == 404
+        issues = client.get(url, headers=headers).json()
+        assert list(issues) == ['HF_HOME']
+        assert models.exists() and not list(project.iterdir())
+        models.write_text('invalid')
+        assert client.put('/api/settings/folders', json={'key': 'HF_HOME', 'path': None}, headers={**headers, 'If-Match': issues['HF_HOME']}).status_code == 409
+        assert models.read_text() == 'invalid'
+    startup_choice.cache_clear()
+    with TestClient(create_app(), headers=headers) as client:
+        token = client.get(url).json()['HF_HOME']
+        assert client.put('/api/settings/folders', json={'key': 'HF_HOME', 'path': None}, headers={'If-Match': token}).is_success
+        assert not models.exists()
+        assert json.loads(workspace.read_text()) == {'initialize': str(project)}
+    startup_choice.cache_clear()
+    with TestClient(create_app(), headers=headers) as client:
+        assert client.get('/api/settings/folders').json()['OPENDIRECTOR_ROOT']['current'] == str(project.resolve())
+
+
+def test_existing_project_catalog_must_survive_reopen(tmp_path, monkeypatch):
+    from opendirector.installation import startup_choice
+
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
+    project = tmp_path / 'studio'
+    project.mkdir()
+    location = tmp_path / 'project-location.json'
+    location.write_text(json.dumps({'initialize': str(project)}))
+    headers = {'X-OpenDirector-Request': '1'}
+    with TestClient(create_app(), headers=headers) as client:
+        assert client.app.state.project_store.root == project.resolve() / 'projects'
+    assert json.loads(location.read_text()) == str(project.resolve())
+    state = project / '.opendirector'
+    state.rename(project / 'offline')
+    startup_choice.cache_clear()
+    with TestClient(create_app(), headers=headers) as client:
+        assert list(client.get('/api/settings/folders/unavailable').json()) == ['OPENDIRECTOR_ROOT']
+        assert not state.exists()
+        token = client.get('/api/settings/folders/unavailable').json()['OPENDIRECTOR_ROOT']
+        assert client.post('/api/settings/folders/browse', json={'key': 'OPENDIRECTOR_ROOT'}).is_success
+        other = tmp_path / 'other'
+        other.mkdir()
+        assert client.put('/api/settings/folders', json={'key': 'OPENDIRECTOR_ROOT', 'path': str(other)},
+                          headers={'If-Match': token}).is_success
+        assert json.loads(location.read_text()) == {'initialize': str(other.resolve())}
+    location.write_text(json.dumps(str(project.resolve())))
+    (project / 'offline').rename(state)
+    startup_choice.cache_clear()
+    with TestClient(create_app(), headers=headers) as client:
+        assert client.app.state.project_store.database == project.resolve() / '.opendirector/catalog.sqlite3'

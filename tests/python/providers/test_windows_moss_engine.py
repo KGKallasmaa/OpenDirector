@@ -193,8 +193,10 @@ def test_moss_lifecycle_with_range_download_and_persisted_modes(tmp_path, monkey
         assert command('remove') is None
         assert not engine.connections()
         assert all((manager.layout.models / item.path).exists() for item in files)
+        monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 1024 ** 3)
         command('deploy')
         engine.worker.join(5)
+        assert asyncio.run(engines.deployment(moss.RECIPE_ID))['state'] == 'ready'
         assert len(requests) == len(files)
         assert command('remove') is None
         assert not engine.cached_weight().inUse
@@ -215,6 +217,26 @@ def test_moss_deployment_progress(tmp_path, step, state):
         assert record['progress']['totalBytes'] == 24
 
 
+def test_moss_space_error_identifies_weight_volume_and_missing_bytes(tmp_path, monkeypatch):
+    engine = engine_for(tmp_path)
+    installer = engine.manager.installer
+    models = installer.layout.models
+    monkeypatch.setattr(MossInstaller, 'platform_ok', True)
+    monkeypatch.setattr(local_hardware, 'existing_parent', lambda path: SimpleNamespace(
+        stat=lambda: SimpleNamespace(st_dev=2 if path == models else 1)))
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda path: 100 if path == models else 50 << 30)
+    cached = catalog.Artifact('cached', 4, hashlib.sha256(b'data').hexdigest())
+    monkeypatch.setattr(installer, 'model_files', lambda *args: [cached, moss.VAE])
+    models.mkdir(parents=True)
+    (models / cached.path).write_bytes(b'data')
+    with pytest.raises(LocalH3Error) as raised:
+        installer.install(accept_license=True)
+    assert raised.value.code == 'local_h3_space'
+    assert raised.value.params['volume'] == models.resolve().anchor
+    assert raised.value.params['freeBytes'] == 100
+    assert raised.value.params['requiredBytes'] == moss.VAE.size
+
+
 def test_moss_install_failure_keeps_child_output(tmp_path, monkeypatch):
     engine = engine_for(tmp_path)
     installer = engine.manager.installer
@@ -228,6 +250,21 @@ def test_moss_install_failure_keeps_child_output(tmp_path, monkeypatch):
     assert logs['options'][0]['error'] == 'local_model_runtime'
     assert logs['parts'][0]['rows'] == [
         ['error', 'ERROR: missing wheel'], ['error', 'ERROR [local_h3_python]']]
+
+
+def test_moss_corrupt_cached_weight_requires_replacement_space(tmp_path, monkeypatch):
+    installer = MossInstaller(tmp_path)
+    item = catalog.Artifact('cached', 4, hashlib.sha256(b'data').hexdigest())
+    monkeypatch.setattr(moss, 'LORA', item)
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 3)
+    installer.layout.models.mkdir(parents=True)
+    destination = installer.layout.models / item.path
+    destination.write_bytes(b'xxxx')
+    with pytest.raises(LocalH3Error) as error:
+        installer.ensure_models(capabilities=['accelerated'])
+    assert error.value.code == 'local_h3_space'
+    assert error.value.params['requiredBytes'] == 4
+    assert destination.read_bytes() == b'xxxx'
 
 
 def test_moss_bad_hash_does_not_publish_weights(tmp_path, monkeypatch):

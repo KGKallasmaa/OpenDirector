@@ -71,7 +71,10 @@ class SshRemoteServer(uvicorn.Server):
 
 
 def main():
+    from opendirector.installation import initialize_folders
     from .main import create_app
+
+    initialize_folders()
 
     parser = argparse.ArgumentParser()
     parser.add_argument('--address', required=True)

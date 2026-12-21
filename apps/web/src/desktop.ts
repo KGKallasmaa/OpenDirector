@@ -1,13 +1,5 @@
 /** Desktop lifecycle signals; business commands stay on the shared API. */
-export interface ProjectLocation {
-  path: string;
-  custom: boolean;
-  pending: boolean;
-  unavailable: boolean;
-}
-
 export interface DesktopBridge {
-  projectLocation?(action: "read" | "choose" | "reset"): Promise<ProjectLocation>;
   videoPlayback?(project: string, asset: string, revision: number): Promise<string | undefined>;
   registerSession(id: string): void;
   setLocale(locale: "zh-CN" | "en-US"): void;

@@ -52,9 +52,8 @@ test('mergePath deduplicates entries while preserving precedence across platform
 test('buildHostEnv avoids undefined PATH and normalizes Windows Path casing', () => {
   const posixEnv = buildHostEnv({
     runtimeBin: '/app/runtime/bin',
-    workspace: '/tmp/workspace',
     platform: 'darwin',
-    env: { HOME: '/Users/tester' },
+    env: { HOME: '/Users/tester', OPENDIRECTOR_ROOT: '/tmp/workspace' },
     userPath: '/opt/homebrew/bin:/usr/bin',
   });
   assert.equal(posixEnv.OPENDIRECTOR_ROOT, '/tmp/workspace');
@@ -63,7 +62,6 @@ test('buildHostEnv avoids undefined PATH and normalizes Windows Path casing', ()
 
   const winEnv = buildHostEnv({
     runtimeBin: 'C:\\App\\bin',
-    workspace: 'C:\\Workspace',
     platform: 'win32',
     env: { Path: 'C:\\Tools;C:\\Windows\\System32', PATH: 'C:\\Extra' },
   });
@@ -263,65 +261,4 @@ test('Windows inspection accepts only a complete, bounded wrapper and releases t
   await rm(path);
   await mkdir(path);
   assert.equal((await readWindowsCommand(path)).target, null);
-});
-
-test('project home changes on restart and reset leaves existing directories alone', async t => {
-  const { projectLocation } = await import('../src/project-location.mjs');
-  const data = await mkdtemp(join(tmpdir(), 'od-location-'));
-  t.after(() => rm(data, { recursive: true, force: true }));
-  const home = join(data, 'studio');
-  await mkdir(home);
-  const first = projectLocation(data);
-  assert.equal(first.active, undefined);
-  assert.equal(first.save(home).pending, true);
-  assert.equal(first.active, undefined);
-  const reopened = projectLocation(data);
-  assert.equal(reopened.active, home);
-  assert.equal(reopened.save(null).pending, true);
-  assert.equal(projectLocation(data).active, undefined);
-  await writeFile(join(home, 'still-here'), 'ok');
-  assert.throws(() => first.save(join(home, 'still-here')));
-});
-
-test('an offline project drive or corrupt preference requires a choice before startup', async t => {
-  const { projectLocation, startupLocation } = await import('../src/project-location.mjs');
-  const { messages } = await import('../src/locale.mjs');
-  const data = await mkdtemp(join(tmpdir(), 'od-recovery-'));
-  t.after(() => rm(data, { recursive: true, force: true }));
-  const drive = join(data, 'drive');
-  const other = join(data, 'other');
-  await mkdir(drive);
-  await mkdir(other);
-  const prompt = (...answers) => startupLocation(data, {
-    showMessageBox: async ({ cancelId }) => {
-      assert.equal(cancelId, 3);
-      assert.ok(answers.length);
-      return { response: answers.shift() };
-    },
-    showOpenDialog: async () => answers.shift(),
-  }, messages['en-US']);
-  assert.equal((await prompt()).active, undefined);
-  projectLocation(data).save(drive);
-  await rm(drive, { recursive: true });
-  assert.equal(await prompt(1, { canceled: true }, 3), null);
-  assert.equal(projectLocation(data).snapshot().unavailable, true);
-  assert.equal((await prompt(1, { filePaths: [other] })).active, other);
-  const opened = projectLocation(data);
-  assert.equal(opened.active, other);
-  const state = join(other, '.opendirector');
-  await mkdir(state);
-  await writeFile(join(state, 'catalog.sqlite3'), 'original');
-  opened.opened();
-  assert.equal((await prompt()).active, other);
-  await rm(state, { recursive: true });
-  assert.equal(await prompt(3), null);
-  assert.equal(projectLocation(data).snapshot().unavailable, true);
-  await mkdir(state);
-  await writeFile(join(state, 'catalog.sqlite3'), 'restored');
-  assert.equal((await prompt()).active, other);
-  await writeFile(join(data, 'project-location.json'), 'false');
-  assert.equal(await prompt(3), null);
-  await writeFile(join(data, 'project-location.json'), '{');
-  assert.equal((await prompt(2)).active, undefined);
-  assert.equal(projectLocation(data).snapshot().unavailable, false);
 });
