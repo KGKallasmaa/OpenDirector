@@ -15,12 +15,27 @@ function checked(home) {
   return path;
 }
 
+function hasCatalog(home) {
+  const info = lstatSync(join(home, '.opendirector', 'catalog.sqlite3'), { throwIfNoEntry: false });
+  if (info && !info.isFile()) throw new Error('Invalid catalog');
+  return !!info;
+}
+
 export function projectLocation(userData) {
   const file = join(userData, 'project-location.json');
-  let active, unavailable = false;
+  const persist = value => {
+    writeFileSync(file + '.tmp', JSON.stringify(value), { mode: 0o600 });
+    renameSync(file + '.tmp', file);
+  };
+  let active, initializing = false, unavailable = false;
   try {
     const saved = JSON.parse(readFileSync(file, 'utf8'));
-    if (saved !== null) active = checked(saved);
+    if (saved !== null) {
+      initializing = typeof saved?.initialize === 'string';
+      const home = checked(initializing ? saved.initialize : saved);
+      if (!hasCatalog(home) && !initializing) throw new Error('Missing catalog');
+      active = home;
+    }
   } catch (error) {
     unavailable = error.code !== 'ENOENT' || !!lstatSync(file, { throwIfNoEntry: false });
   }
@@ -29,10 +44,12 @@ export function projectLocation(userData) {
   return {
     active,
     snapshot,
+    opened() {
+      if (initializing && active) persist(active);
+    },
     save(home) {
       const value = home === null ? undefined : checked(home);
-      writeFileSync(file + '.tmp', JSON.stringify(value ?? null), { mode: 0o600 });
-      renameSync(file + '.tmp', file);
+      persist(value && !hasCatalog(value) ? { initialize: value } : value ?? null);
       next = value;
       unavailable = false;
       return snapshot();

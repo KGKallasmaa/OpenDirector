@@ -235,6 +235,7 @@ async function start() {
     onExit: () => { if (!quitting) void fatal(new Error(text().interrupted)); },
   });
   ({ workspace } = await host.ready);
+  location.opened();
   const ownedSession = session.fromPartition('persist:opendirector');
   ownedSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
     permissionGranted(permission, requestingOrigin));
