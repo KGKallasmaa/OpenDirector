@@ -76,12 +76,12 @@ function readRecord(dir) {
 }
 
 export function operationState(dir) {
-  const { revision, action, owner } = readRecord(dir)
+  const { revision, action, owner, installation, installFailed } = readRecord(dir)
   if (!Number.isSafeInteger(revision) || revision < 0) throw Error('invalid')
-  if (!owner) return { revision }
+  if (!owner) return installFailed ? { revision, installFailed: true } : { revision }
   if (alive(owner)) {
     try {
-      if (readdirSync(join(dir, 'lease')).includes(owner)) return { revision: revision - 1, active: action }
+      if (readdirSync(join(dir, 'lease')).includes(owner)) return { revision: revision - 1, active: action, ...(installation && { installation }) }
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
     }
@@ -101,11 +101,20 @@ export async function withOperation(dir, action, expected, run) {
     const state = operationState(dir)
     if (state.revision !== expected) throw Error('changed')
     const revision = expected + 1
-    publish(dir, { revision, action, owner })
+    const record = { revision, action, owner }
+    const progress = (phase, version) => publish(dir, {
+      ...record, installation: { phase, version, updatedAt: Date.now() },
+    })
+    if (action === 'install') progress('checking')
+    else publish(dir, record)
+    const outcome = { revision }
     try {
-      return await run()
+      return await run(action === 'install' ? progress : undefined)
+    } catch (error) {
+      if (action === 'install') outcome.installFailed = true
+      throw error
     } finally {
-      publish(dir, { revision })
+      publish(dir, outcome)
     }
   })
 }

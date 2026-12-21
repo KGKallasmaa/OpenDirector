@@ -61,3 +61,28 @@ test('process exit leaves an interrupted action, consumes the old revision and f
   await withLease(join(dir, 'desktop'), () => withOperation(dir, 'stopDesktop', 1, () => {}))
   assert.deepEqual(operationState(dir), { revision: 2 })
 })
+
+test('installation stage is visible across panels and the active lease excludes a second install', async (t) => {
+  const dir = scratch(t)
+  await withOperation(dir, 'install', 0, async (progress) => {
+    progress('downloading', '0.1.9')
+    const result = peer(dir, `
+      console.log(JSON.stringify(operationState(dir)))
+      await withOperation(dir, 'install', 0, () => process.exit(1)).catch(e => console.log(e.message))
+    `)
+    const [record, error] = result.split(/\r?\n/)
+    const state = JSON.parse(record)
+    assert.equal(state.active, 'install')
+    assert.equal(state.installation.phase, 'downloading')
+    assert.equal(state.installation.version, '0.1.9')
+    assert.ok(state.installation.updatedAt > 0)
+    assert.equal(error, 'busy')
+  })
+  assert.deepEqual(operationState(dir), { revision: 1 })
+  await assert.rejects(withOperation(dir, 'install', 1, () => {
+    throw Error('private details')
+  }), /private details/)
+  assert.deepEqual(operationState(dir), { revision: 2, installFailed: true })
+  await withOperation(dir, 'install', 2, () => {})
+  assert.deepEqual(operationState(dir), { revision: 3 })
+})

@@ -60,6 +60,8 @@ The team behind *We Can Still Win* generated six shots with FastH3 and edited th
 
 ## Connect to OpenDirector
 
+When installing the background service, reopen the panel to see the current stage and last progress time. After two minutes without a stage change, check the network and disk space. Wait for the operation to finish before retrying. After a failure, **Review desktop app** shows the alternative before you install or connect. Switching leaves projects in place.
+
 DSH looks for a running OpenDirector service in the same workspace first. The desktop app and background service share projects in `~/.opendirector` by default. Each has its own Python environment. You can install both. If the other service occupies the workspace, connect to it explicitly or stop it before starting the selected service.
 
 Open the service menu above the project list and choose where your projects live.

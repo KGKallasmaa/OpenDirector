@@ -255,6 +255,10 @@ window.__ModuleLoader__.load({
         '无法验证连接。请检查地址或刷新 DSH。',
         'Could not verify the connection. Check the URL or refresh DSH.',
       ],
+      lastProgress: ['上次进展 {time}，安装任务仍在运行。请勿重复安装。', 'Last progress at {time}. Installation is still running. Do not start another install.'],
+      slowInstall: ['两分钟未切换阶段。可检查网络和磁盘空间，等待任务结束后再重试。', 'No stage change for two minutes. Check network and disk space. Wait for the task to finish before retrying.'],
+      reviewDesktop: ['查看桌面应用', 'Review desktop app'],
+      installRecovery: ['当前没有正在运行的安装。可重试或查看桌面应用。两者共享工程目录，切换不会搬移工程。', 'No installation is active. Retry or review the desktop app. Both use the same project folder. Switching leaves projects in place.'],
       interrupted: [
         '上次操作中断，请先检查当前安装和运行状态。',
         'The last operation was interrupted. Check the installation and service status before continuing.',
@@ -983,6 +987,7 @@ window.__ModuleLoader__.load({
                     wait({
                       kind: busy.kind,
                       phase: state.phase,
+                      installation: state.installation,
                       installingVersion: state.installingVersion || busy.installingVersion,
                       downloadProgress: state.downloadProgress,
                     })
@@ -1017,7 +1022,8 @@ window.__ModuleLoader__.load({
               { type: 'button', className: primary ? 'primary' : '', onClick, disabled: locked || disabled },
               t(label),
             )
-          const kind = selection || bound?.kind || data.workspaceOwner || (data.desktop ? 'desktop' : 'local')
+          const installation = (busy || data).installation
+          const kind = installation ? 'local' : selection || bound?.kind || data.workspaceOwner || (data.desktop ? 'desktop' : 'local')
           const problem = error?.code || (!locked && kind === 'local' && data.localError)
           const update = updates[kind]
           const configuring = selection !== null
@@ -1452,6 +1458,16 @@ window.__ModuleLoader__.load({
                           ),
                         ),
                       problem && h('p', { role: 'alert' }, t(problem)),
+                      localBusy && installation && h('p', { role: 'status' },
+                        t('lastProgress').replace('{time}', new Date(installation.updatedAt).toLocaleTimeString()),
+                        Date.now() - installation.updatedAt >= 120000 && h('strong', null, ' ', t('slowInstall')),
+                      ),
+                      !locked && kind === 'local' && !installed && !conflict && !localService &&
+                        (data.localError || data.interrupted === 'install') &&
+                        h('div', { className: 'odc-update' },
+                          h('p', null, t('installRecovery')),
+                          button('reviewDesktop', () => choose('desktop')),
+                        ),
                       fold(
                         upgraded &&
                           upgraded.kind === kind &&

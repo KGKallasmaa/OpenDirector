@@ -77,10 +77,13 @@ const config = resolve(
   process.env.OPENDIRECTOR_LOCAL_MODELS_ROOT || join(workspace, '.opendirector/local-inference'),
 )
 const missingTool = { uv: 'missingUv', ffmpeg: 'missingFfmpeg', ffprobe: 'missingFfprobe' }
-async function toolCommand(tool, policy) {
+async function toolCommand(tool, policy, progress) {
   const found = findTool(tool, env.PATH)
   if (found) return found
-  if (policy) phase = tool === 'uv' ? 'preparingUv' : 'preparingMedia'
+  if (policy) {
+    phase = tool === 'uv' ? 'preparingUv' : 'preparingMedia'
+    progress?.(phase)
+  }
   const file = await privateTool(root, tool, Boolean(policy), { policy }).catch(() => {
     throw Error(tool === 'uv' ? 'uvSetupFailed' : 'mediaSetupFailed')
   })
@@ -290,7 +293,7 @@ export async function status(refresh = false) {
   return {
     revision: before.revision,
     interrupted: before.interrupted,
-    autoConnect: !before.interrupted && saved !== null,
+    autoConnect: !before.interrupted && !before.installFailed && saved !== null,
     workspaceOwner: record ? 'local' : desktop ? 'desktop' : undefined,
     desktopStoppedOffer: offer,
     bound: info(saved),
@@ -306,15 +309,16 @@ export async function status(refresh = false) {
     desktopManualQuit: Boolean(controls?.desktopCanUpgrade && process.platform === 'win32'),
     installed,
     uninstallId: installed && !active && !record && version ? runtimeId(runtimeRoot(), version) : undefined,
-    installingVersion,
+    installingVersion: before.installation?.version ?? installingVersion,
+    installation: before.installation,
     install: !installed && !active && !healthy && !available ? preview(null, refresh) : undefined,
     shared: !running ? info(healthy) : undefined,
-    localError: healthy ? undefined : localError,
+    localError: healthy ? undefined : localError || (before.installFailed ? 'installFailed' : undefined),
     local: installed && !active ? localUpdates(version, refresh) : undefined,
     running,
-    phase,
+    phase: before.installation?.phase ?? phase,
     downloadProgress: active === 'desktop' && phase === 'desktopDownload' ? downloadProgress : undefined,
-    active: active || before.active || '',
+    active: before.active === 'install' ? 'local' : active || before.active || '',
   }
 }
 async function checkPort(port) {
@@ -478,15 +482,16 @@ async function stopLocal(expected) {
   throw Error('stopFailed')
 }
 
-async function prepareRuntime(dir, requestedVersion) {
+async function prepareRuntime(dir, requestedVersion, progress) {
   const options = { cwd: dir, env: uvEnvironment(env.PATH, home) }
   phase = 'preparing'
+  progress?.(phase)
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const policy = downloadPolicy(config)
-  const uv = await toolCommand('uv', policy)
+  const uv = await toolCommand('uv', policy, progress)
   const dirs = []
   for (const tool of ['uv', 'ffmpeg', 'ffprobe']) {
-    const command = tool === 'uv' ? uv : await toolCommand(tool, policy)
+    const command = tool === 'uv' ? uv : await toolCommand(tool, policy, progress)
     dirs.push(dirname(command))
     await run(command, [tool === 'uv' ? '--version' : '-version'], {
       env: options.env,
@@ -498,6 +503,7 @@ async function prepareRuntime(dir, requestedVersion) {
   }
   options.env.PATH = [...new Set(dirs), env.PATH].join(delimiter)
   phase = 'creatingRuntime'
+  progress?.(phase, installingVersion)
   const pythonSources = await ranked(policy, 'python', '/')
   for (const source of pythonSources) {
     const child = { ...options.env }
@@ -515,8 +521,10 @@ async function prepareRuntime(dir, requestedVersion) {
     }
   }
   phase = 'downloading'
+  progress?.(phase, installingVersion)
   const version = requestedVersion ?? (await resolveWheel(dir, env.PATH, uv, policy, 120000))
   installingVersion = version
+  progress?.(phase, version)
   const indexes = await ranked(policy, 'pip', '/opendirector/')
   await run(
     layout(dir).python,
@@ -535,6 +543,7 @@ async function prepareRuntime(dir, requestedVersion) {
     },
   )
   phase = 'checkingRuntime'
+  progress?.(phase, installingVersion)
   if (installedVersion(dir) !== version) throw Error('installFailed')
   await run(layout(dir).cli, ['--help'], { ...options, env: pythonEnv(options.env), timeout: 30000 })
 }
@@ -592,16 +601,17 @@ async function uninstall(id, saved) {
   await rm(removed, { recursive: true, maxRetries: 5, retryDelay: 200 })
 }
 
-async function install() {
+async function install(progress) {
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const dir = mkdtempSync(join(root, 'runtime-'))
   try {
-    await prepareRuntime(dir)
+    await prepareRuntime(dir, undefined, progress)
     save('active-runtime', basename(dir))
   } catch (error) {
     rmSync(dir, { recursive: true, force: true })
     throw error
   }
+  progress?.('starting', installingVersion)
   return startLocal()
 }
 
@@ -688,11 +698,11 @@ const connectionActions = new Set([
 export async function change(action, input, expected) {
   if (typeof action !== 'string' || action.length > 32) throw Error('invalid')
   if (action === 'auto' && operationState(journal).interrupted) return
-  const run = () => withOperation(journal, action, expected, () => perform(action, input))
+  const run = () => withOperation(journal, action, expected, (progress) => perform(action, input, progress))
   return connectionActions.has(action) ? run() : withLease(lifecycle, run)
 }
 
-async function perform(action, input) {
+async function perform(action, input, progress) {
   if (action === 'acknowledge') return
   const saved = binding()
   if (
@@ -888,7 +898,7 @@ async function perform(action, input) {
         break
       case 'install':
         if (await existingService()) throw Error('workspaceBusy')
-        target = await install()
+        target = await install(progress)
         break
       default:
         throw Error('invalid')
