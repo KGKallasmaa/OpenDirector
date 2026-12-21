@@ -16,6 +16,7 @@ import { rememberAgentSelection, restoreAgentSelection } from "../assistant/agen
 import { CanvasIcon } from "./CanvasIcon";
 import { HarnessLogo } from "../assistant/HarnessLogo";
 import { firstRunCapabilities, firstRunModelIssue, firstRunModelKind, hasFirstCanvasModel, type FirstRunCapability, type FirstRunMedia, type FirstRunSelection } from "../providers/firstRunModels";
+import { LocalModelsPanel } from "../providers/LocalModelsPanel";
 import { ModelServiceForm } from "../providers/ModelServiceForm";
 import { exampleFailureText, examplePercent } from "./workspace/example/exampleFailure";
 import type { ExampleStatus } from "./workspace/example/useExampleImport";
@@ -106,6 +107,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
   const [languagePicked, setLanguagePicked] = useState(false);
   const [lockedEditor, setLockedEditor] = useState<FirstRunCapability | null>(null);
   const [assistant, setAssistant] = useState<string | null>(null);
+  const [localImages, setLocalImages] = useState(false);
   const [tasks, setTasks] = useState<Partial<Record<FirstRunMedia, SelectedTask>>>({});
   const [modelSelections, setModelSelections] = useState<Partial<Record<FirstRunMedia, string>>>({});
   const [runtimes, setRuntimes] = useState<RuntimeInfo[]>([]);
@@ -708,6 +710,9 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
                   </div>
                 )}
                 {taskError && <p className="cw-welcome-feedback" role="alert">{taskError}</p>}
+                {selected.length > 0 && assistant && (
+                  <p className="cw-welcome-description">{t("firstRun.chatBilling", { assistant })}</p>
+                )}
                 {selected.map(({ capability, task, ready, blocked, model }) => {
                   const modelLabel = t(`firstRun.capability.${capability}`);
                   const sectionTitle = t("firstRun.configureModel", { model: modelLabel });
@@ -715,6 +720,19 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
                     <section key={capability} className="cw-welcome-setup cw-welcome-task-setup" aria-label={sectionTitle}
                       inert={Boolean(taskAction) || (lockedEditor !== null && lockedEditor !== capability)}>
                       <div key={task.type} className="cw-welcome-task-detail">
+                        {capability === "text_to_image" && (
+                          <div className="cw-welcome-generation">
+                            <p>{t("firstRun.imageBilling")}</p>
+                            <button type="button" className="cw-welcome-secondary" disabled={taskDisabled}
+                              onClick={() => setLocalImages(true)}>{t("firstRun.localImage")}</button>
+                          </div>
+                        )}
+                        {capability === "text_to_speech" && <p>{t("firstRun.voiceBilling")}</p>}
+                        {model && (capability === "text_to_image" || capability === "text_to_speech") && (
+                          <p>{t("firstRun.selectedService", {
+                            model: model.modelId, service: model.providerId || URL.parse(model.url)?.hostname || model.protocol || model.modelId,
+                          })}</p>
+                        )}
                         {task.type === "configure" ? <>
                           <h2 data-first-run-configuration={capability}>{sectionTitle}</h2>
                           {modelForm({ capability, existing: task.existing })}
@@ -782,6 +800,27 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
           </div>
         </main>}
       </div>
+      {localImages && (
+        <dialog className="cw-settings-dialog cw-first-local" aria-label={t("firstRun.localTitle")}
+          ref={element => { if (element && !element.open) element.showModal(); }}
+          onKeyDown={event => event.stopPropagation()}
+          onCancel={event => {
+            if (event.target === event.currentTarget) setLocalImages(false);
+          }}>
+          <div className="cw-welcome-actions">
+            <h2>{t("firstRun.localTitle")}</h2>
+            <button className="cw-welcome-secondary" onClick={() => setLocalImages(false)}>{t("firstRun.localBack")}</button>
+            {findModels("text_to_image").ready.filter(item => item.localDeployment?.state === "ready" || (item.localRuntimeRunning && item.localCapabilities?.includes("t2i"))).map(item => (
+              <button key={item.id} className="cw-welcome-primary" onClick={() => {
+                finishModelSetup("text_to_image", [item]);
+                setLocalImages(false);
+              }}>{t("firstRun.localUse", { model: item.modelId })}</button>
+            ))}
+          </div>
+          <p>{t("firstRun.localHint")}</p>
+          <LocalModelsPanel client={catalog.localModels} initialKind="image" />
+        </dialog>
+      )}
     </dialog>
   );
 }

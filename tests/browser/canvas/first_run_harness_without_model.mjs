@@ -57,7 +57,7 @@ try {
   await page.route(/\/api\/model-configs$/, async (route) => {
     const response = await route.fetch();
     const configs = await response.json();
-    await route.fulfill({ response, json: configs.filter((item) => item.kind !== "agent") });
+    await route.fulfill({ response, json: configs.filter((item) => !["agent", "image", "audio"].includes(item.kind)) });
   });
 
   const url = `${base}/ai-tool/ai-canvas/${projectId}`;
@@ -120,6 +120,17 @@ try {
   await welcome.getByRole("button", { name: "重新检测" }).click();
   await deepseek.click();
   await welcome.getByRole("heading", { name: "选择创作方式" }).waitFor();
+  await welcome.getByRole("button", { name: "画布创作", exact: true }).click();
+  await welcome.getByRole("checkbox", { name: "生成一张图片" }).check();
+  await welcome.getByText(/对话由 DeepSeek Harness/).waitFor();
+  await welcome.getByText(/在线生图使用图片服务商/).waitFor();
+  await welcome.getByRole("button", { name: "部署本地图片模型" }).click();
+  const localImages = page.getByRole("dialog", { name: "本地图片模型", exact: true });
+  await localImages.locator(".cw-local-card").first().waitFor();
+  await localImages.getByRole("button", { name: "返回图片设置" }).click();
+  await welcome.getByRole("checkbox", { name: "生成配音" }).check();
+  await welcome.getByText(/在线配音使用语音服务商/).waitFor();
+  assert.equal(await welcome.locator("[data-first-run-configuration]").count(), 2);
   await page.reload();
   const saved = await page.request.get(base + projectPath + "/assistant", {
     headers: {

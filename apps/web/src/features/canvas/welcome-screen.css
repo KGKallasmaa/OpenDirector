@@ -429,3 +429,19 @@ html[data-desktop-platform="win32"]:not([data-desktop-fullscreen]) .cw-welcome {
   .cw-welcome-brand { padding: 12px 0; }
   .cw-welcome-option { gap: 10px; }
 }
+
+.cw-first-local[open] {
+  display: flex;
+  flex-direction: column;
+  padding: 24px;
+}
+.cw-first-local .cw-welcome-actions,
+.cw-welcome-generation {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.cw-welcome-generation p {
+  flex: 1 1 260px;
+}
