@@ -718,6 +718,41 @@ test("timeline_text_archive", async () => {
   const evidence = process.env.TIMELINE_TEXT_EVIDENCE ?? join(process.cwd(), "test-results/issue87/archive");
   await mkdir(evidence, { recursive: true });
   const report = { date: new Date().toISOString(), root };
+  const diagnosticStart = Date.now();
+  const diagnostics = {
+    startedAt: new Date(diagnosticStart).toISOString(),
+    phase: "setup",
+    expectedNavigationDepth: 0,
+    lastExpectedNavigationAt: 0,
+    mainFrameNavigationCount: 0,
+    mainFrameDocumentNavigationCount: 0,
+    mainFrameNavigations: [],
+    sameDocumentNavigations: [],
+    navigationRequests: [],
+    console: [],
+    pageErrors: [],
+    crashes: [],
+    vite: [],
+    commandRequests: [],
+    commandResponses: [],
+    editorSaves: [],
+    unexpectedNavigations: [],
+    navigationCause: "unknown",
+  };
+  let recentViteSignal = null;
+  let lastCrashAt = 0;
+  const recordDiagnostic = (list, value, limit = 200) => {
+    list.push({
+      at: new Date().toISOString(),
+      elapsedMs: Date.now() - diagnosticStart,
+      phase: diagnostics.phase,
+      ...value,
+    });
+    if (list.length > limit) list.splice(0, list.length - limit);
+  };
+  const setPhase = (phase) => {
+    diagnostics.phase = phase;
+  };
   const apiPort = process.env.TEXT_ARCHIVE_API_PORT ?? "8048",
     webPort = process.env.TEXT_ARCHIVE_WEB_PORT ?? "5198";
   const api = `http://127.0.0.1:${apiPort}`,
@@ -725,6 +760,8 @@ test("timeline_text_archive", async () => {
   let server,
     web,
     browser,
+    page,
+    webLogs = "",
     logs = "";
   function run(command, args, env = {}) {
     const p = spawn(command, args, {
@@ -734,6 +771,43 @@ test("timeline_text_archive", async () => {
     p.stdout.on("data", (d) => (logs += d));
     p.stderr.on("data", (d) => (logs += d));
     return p;
+  }
+  const diagnosticReport = () => {
+    let currentUrl = null;
+    try {
+      currentUrl = page && !page.isClosed() ? page.url() : null;
+    } catch {}
+    return {
+      navigationCause: diagnostics.navigationCause,
+      unexpectedNavigationCount: diagnostics.unexpectedNavigations.length,
+      unexpectedNavigations: diagnostics.unexpectedNavigations.slice(-20),
+      phase: diagnostics.phase,
+      currentUrl,
+      mainFrameNavigationCount: diagnostics.mainFrameNavigationCount,
+      mainFrameDocumentNavigationCount: diagnostics.mainFrameDocumentNavigationCount,
+      mainFrameNavigations: diagnostics.mainFrameNavigations.slice(-50),
+      sameDocumentNavigations: diagnostics.sameDocumentNavigations.slice(-50),
+      navigationRequests: diagnostics.navigationRequests.slice(-50),
+      console: diagnostics.console.slice(-100),
+      pageErrors: diagnostics.pageErrors,
+      crashes: diagnostics.crashes,
+      vite: diagnostics.vite.slice(-100),
+      commandRequests: diagnostics.commandRequests.slice(-50),
+      commandResponses: diagnostics.commandResponses.slice(-50),
+      editorSaves: diagnostics.editorSaves,
+      viteLogTail: webLogs.slice(-4000),
+      serverLogTail: logs.slice(-4000),
+    };
+  };
+  async function expectedNavigation(action) {
+    diagnostics.expectedNavigationDepth++;
+    try {
+      return await action();
+    } finally {
+      diagnostics.expectedNavigationDepth--;
+      diagnostics.lastExpectedNavigationAt = Date.now();
+      recentViteSignal = null;
+    }
   }
   async function until(check) {
     const end = Date.now() + 30000;
@@ -777,15 +851,272 @@ test("timeline_text_archive", async () => {
       ],
       { OPENDIRECTOR_API_URL: api },
     );
+    web.stdout.on("data", (d) => (webLogs += d));
+    web.stderr.on("data", (d) => (webLogs += d));
     await until(async () => (await fetch(base)).ok);
     browser = await launchBrowser();
-    const page = await browser.newPage({
+    page = await browser.newPage({
       viewport: { width: 1700, height: 1100 },
     });
     page.setDefaultTimeout(30000);
     globalThis.debugPage = page;
     const errors = [];
-    page.on("pageerror", (e) => errors.push(e.message));
+    const navigationCauseFor = (now) => {
+      if (lastCrashAt && now - lastCrashAt <= 5000) return "page-crash";
+      if (
+        recentViteSignal &&
+        recentViteSignal.at >= diagnostics.lastExpectedNavigationAt &&
+        now - recentViteSignal.at <= 5000
+      )
+        return recentViteSignal.cause;
+      return "unknown";
+    };
+    const pendingMainFrameDocumentNavigations = [];
+    const recordMainFrameNavigation = (url, source, documentNavigation, requestUrl) => {
+      const now = Date.now();
+      diagnostics.mainFrameNavigationCount++;
+      const expected = diagnostics.expectedNavigationDepth > 0;
+      const cause = expected
+        ? "expected-test-navigation"
+        : documentNavigation
+          ? navigationCauseFor(now)
+          : "same-document";
+      const entry = {
+        at: new Date(now).toISOString(),
+        elapsedMs: now - diagnosticStart,
+        phase: diagnostics.phase,
+        count: diagnostics.mainFrameNavigationCount,
+        url,
+        requestUrl: requestUrl ?? null,
+        source,
+        documentNavigation,
+        expected,
+        cause,
+      };
+      recordDiagnostic(diagnostics.mainFrameNavigations, entry);
+      if (!documentNavigation) diagnostics.sameDocumentNavigations.push(entry);
+      if (documentNavigation && !expected) {
+        diagnostics.unexpectedNavigations.push(entry);
+        diagnostics.navigationCause = cause;
+      }
+    };
+    page.on("pageerror", (e) => {
+      errors.push(e.message);
+      recordDiagnostic(diagnostics.pageErrors, {
+        message: e.message,
+        stack: e.stack?.slice(0, 2000),
+      });
+    });
+    page.on("crash", () => {
+      lastCrashAt = Date.now();
+      recordDiagnostic(diagnostics.crashes, { url: page.url() });
+    });
+    page.on("console", (message) => {
+      const text = message.text();
+      recordDiagnostic(
+        diagnostics.console,
+        {
+          type: message.type(),
+          text: text.slice(0, 1000),
+          location: message.location(),
+        },
+        300,
+      );
+      if (
+        /\[vite\]|page reload|server connection lost|hot updated|hmr update|optimized dependencies changed/i.test(
+          text,
+        )
+      ) {
+        recordDiagnostic(diagnostics.vite, {
+          source: "console",
+          type: message.type(),
+          text: text.slice(0, 1000),
+        });
+        if (/optimized dependencies changed\. reloading/i.test(text))
+          recentViteSignal = {
+            cause: "vite-optimizer-reload",
+            at: Date.now(),
+            detail: text.slice(0, 500),
+          };
+        else if (/server connection lost/i.test(text))
+          recentViteSignal = {
+            cause: "vite-websocket-disconnect",
+            at: Date.now(),
+            detail: text.slice(0, 500),
+          };
+        else if (/page reload|full.?reload/i.test(text))
+          recentViteSignal = {
+            cause: "vite-full-reload",
+            at: Date.now(),
+            detail: text.slice(0, 500),
+          };
+      }
+    });
+    page.on("websocket", (ws) => {
+      recordDiagnostic(diagnostics.vite, {
+        source: "websocket",
+        action: "open",
+        url: ws.url(),
+      });
+      ws.on("framereceived", (frame) => {
+        const payload =
+          typeof frame.payload === "string"
+            ? frame.payload
+            : Buffer.from(frame.payload).toString("utf8");
+        const text = payload.slice(0, 2000);
+        recordDiagnostic(diagnostics.vite, {
+          source: "websocket",
+          action: "framereceived",
+          url: ws.url(),
+          payload: text,
+        });
+        try {
+          const parsed = JSON.parse(payload);
+          if (parsed.type === "full-reload")
+            recentViteSignal = {
+              cause: "vite-full-reload",
+              at: Date.now(),
+              detail: text.slice(0, 500),
+            };
+          else if (parsed.type === "update" || parsed.type === "prune")
+            recentViteSignal = {
+              cause: "vite-hmr-update",
+              at: Date.now(),
+              detail: text.slice(0, 500),
+            };
+          else if (parsed.type === "error")
+            recentViteSignal = {
+              cause: "vite-error",
+              at: Date.now(),
+              detail: text.slice(0, 500),
+            };
+        } catch {}
+      });
+      ws.on("framesent", (frame) => {
+        const payload =
+          typeof frame.payload === "string"
+            ? frame.payload
+            : Buffer.from(frame.payload).toString("utf8");
+        recordDiagnostic(diagnostics.vite, {
+          source: "websocket",
+          action: "framesent",
+          url: ws.url(),
+          payload: payload.slice(0, 500),
+        });
+      });
+      ws.on("close", () => {
+        recordDiagnostic(diagnostics.vite, {
+          source: "websocket",
+          action: "close",
+          url: ws.url(),
+        });
+        if (
+          diagnostics.expectedNavigationDepth === 0 &&
+          (!recentViteSignal || Date.now() - recentViteSignal.at > 1000)
+        )
+          recentViteSignal = {
+            cause: "vite-websocket-close",
+            at: Date.now(),
+            detail: ws.url(),
+          };
+      });
+      ws.on("socketerror", (error) => {
+        const detail = String(error);
+        recordDiagnostic(diagnostics.vite, {
+          source: "websocket",
+          action: "error",
+          url: ws.url(),
+          error: detail,
+        });
+        recentViteSignal = {
+          cause: "vite-websocket-error",
+          at: Date.now(),
+          detail,
+        };
+      });
+    });
+    page.on("framenavigated", (frame) => {
+      if (frame !== page.mainFrame()) return;
+      const now = Date.now();
+      while (
+        pendingMainFrameDocumentNavigations.length &&
+        now - pendingMainFrameDocumentNavigations[0].at > 2000
+      )
+        pendingMainFrameDocumentNavigations.shift();
+      const navigationRequest = pendingMainFrameDocumentNavigations.shift() ?? null;
+      recordMainFrameNavigation(
+        frame.url(),
+        "framenavigated",
+        Boolean(navigationRequest),
+        navigationRequest?.url ?? null,
+      );
+    });
+    page.on("request", (request) => {
+      if (request.isNavigationRequest()) {
+        let mainFrame = false;
+        try {
+          mainFrame = request.frame() === page.mainFrame();
+        } catch {}
+        if (mainFrame) {
+          pendingMainFrameDocumentNavigations.push({
+            url: request.url(),
+            at: Date.now(),
+          });
+          if (pendingMainFrameDocumentNavigations.length > 20)
+            pendingMainFrameDocumentNavigations.shift();
+          diagnostics.mainFrameDocumentNavigationCount++;
+          recordDiagnostic(diagnostics.navigationRequests, {
+            url: request.url(),
+            method: request.method(),
+            resourceType: request.resourceType(),
+          });
+        }
+      }
+      const path = new URL(request.url()).pathname;
+      if (
+        request.method() !== "GET" &&
+        /\/api\/creation\/projects\/[^/]+\/commands$/.test(path)
+      ) {
+        let body;
+        try {
+          body = request.postDataJSON();
+        } catch {}
+        recordDiagnostic(diagnostics.commandRequests, {
+          url: request.url(),
+          commandId: body?.commandId ?? null,
+          type: body?.type ?? null,
+          expectedVersions: body?.expectedVersions ?? null,
+          operations:
+            body?.payload?.operations?.map((operation) => operation?.type ?? null) ??
+            null,
+        });
+      }
+    });
+    page.on("response", (response) => {
+      const request = response.request();
+      if (request.method() === "GET") return;
+      const path = new URL(request.url()).pathname;
+      if (!/\/api\/creation\/projects\/[^/]+\/commands$/.test(path)) return;
+      response
+        .json()
+        .then((receipt) =>
+          recordDiagnostic(diagnostics.commandResponses, {
+            url: request.url(),
+            status: response.status(),
+            commandId: receipt?.commandId ?? null,
+            receiptStatus: receipt?.status ?? null,
+            issues: receipt?.issues ?? null,
+            eventCursor: receipt?.eventCursor ?? null,
+          }),
+        )
+        .catch((error) =>
+          recordDiagnostic(diagnostics.commandResponses, {
+            url: request.url(),
+            status: response.status(),
+            error: String(error),
+          }),
+        );
+    });
     await page.addInitScript(() => {
       localStorage.setItem("opendirector.modelSetup.v1", "dismissed");
       localStorage.setItem("opendirector.locale.v1", "en-US");
@@ -795,7 +1126,7 @@ test("timeline_text_archive", async () => {
     await page.route(bootstrap, (r) =>
       r.fulfill({ contentType: "text/html", body: "<html><body></body></html>" }),
     );
-    await page.goto(base + "/");
+    await expectedNavigation(() => page.goto(base + "/"));
     let f = await page.evaluate(async () => {
       const { createDocument, createNode } = await import("/src/features/providers/model.ts");
       const { importWorkspaceDocument } =
@@ -844,7 +1175,7 @@ test("timeline_text_archive", async () => {
         .click();
       await page.locator(".cw-timeline-dialog").waitFor();
     }
-    await page.goto(projectUrl());
+    await expectedNavigation(() => page.goto(projectUrl()));
     await page.getByText("Saved on this device", { exact: true }).waitFor();
     await open();
     await page
@@ -997,7 +1328,7 @@ test("timeline_text_archive", async () => {
     await page.route(bootstrap, (r) =>
       r.fulfill({ contentType: "text/html", body: "<html><body></body></html>" }),
     );
-    await page.goto(base + "/");
+    await expectedNavigation(() => page.goto(base + "/"));
     f = await page.evaluate(async () => {
       const { createDocument, createNode } = await import("/src/features/providers/model.ts");
       const node = createNode(
@@ -1018,7 +1349,7 @@ test("timeline_text_archive", async () => {
       return { id: saved.id, item: node.id };
     });
     await page.unroute(bootstrap);
-    await page.goto(projectUrl());
+    await expectedNavigation(() => page.goto(projectUrl()));
     await page.getByText("Saved on this device", { exact: true }).waitFor();
     await open();
     await page
@@ -1058,7 +1389,7 @@ test("timeline_text_archive", async () => {
           })
         ).ok,
     );
-    await page.reload();
+    await expectedNavigation(() => page.reload());
     await page.getByText("Saved on this device", { exact: true }).waitFor();
     await open();
     await page.locator(".cw-timeline-text-move").first().click();
@@ -1286,49 +1617,196 @@ test("timeline_text_archive", async () => {
       publications,
     });
     // UI scale fixture is a real saved document, not a stand-alone state benchmark.
+    setPhase("cancel-dialog");
+    const navigationBeforeCancel = diagnostics.mainFrameNavigationCount;
+    const documentNavigationsBeforeCancel =
+      diagnostics.mainFrameDocumentNavigationCount;
+    const urlBeforeCancel = page.url();
     await page
       .locator(".cw-timeline-dialog")
       .getByRole("button", { name: "Cancel", exact: true })
       .click();
-    await page.evaluate(
-      async ({ pid, eid }) => {
-        const { request, json } = await import("/src/backend/api.ts");
-        const snapshot = await request(`/creation/projects/${pid}`);
-        const document = structuredClone(
-          snapshot.editorDocuments.find((d) => d.id === eid),
-        );
-        const cue = document.data.overlays[0];
-        document.data.overlays = Array.from({ length: 2000 }, (_, i) => ({
-          ...cue,
-          id: `cue-${i}`,
-          start: i * 0.3,
-          end: (i + 1) * 0.3,
-          text: `字幕 ${i + 1}`,
-          style: { ...cue.style, fontSize: 24 },
-        }));
-        const receipt = await request(
-          `/creation/projects/${pid}/commands`,
-          json("POST", {
-            projectId: pid,
-            commandId: crypto.randomUUID(),
-            type: "editor.save",
-            expectedVersions: [
-              {
-                objectType: "editor_document",
-                id: eid,
-                revision: document.revision,
-              },
-            ],
-            payload: { document },
-          }),
-        );
-        if (receipt.status !== "applied") throw Error(JSON.stringify(receipt));
-        await (await import("/src/backend/creationClient.ts"))
-          .creationClient(pid)
-          .refresh();
-      },
-      { pid: f.id, eid: cd.id },
+    await page.locator(".cw-timeline-dialog").waitFor({ state: "hidden" });
+    setPhase("before-save");
+    const currentUrlBeforeSave = page.isClosed() ? null : page.url();
+    if (
+      diagnostics.mainFrameNavigationCount !== navigationBeforeCancel ||
+      diagnostics.mainFrameDocumentNavigationCount !==
+        documentNavigationsBeforeCancel ||
+      currentUrlBeforeSave !== urlBeforeCancel
+    ) {
+      const cause = diagnostics.unexpectedNavigations.at(-1)?.cause ?? diagnostics.navigationCause;
+      throw new Error(
+        `Main-frame navigation observed after closing timeline dialog (count ${navigationBeforeCancel} -> ${diagnostics.mainFrameNavigationCount}, url ${currentUrlBeforeSave}, cause ${cause}):\n${JSON.stringify(diagnosticReport(), null, 2)}`,
+      );
+    }
+    const saveCommandId = randomUUID();
+    const readJson = async (path) => {
+      try {
+        const response = await fetch(api + path, {
+          headers: { "X-OpenDirector-Request": "1" },
+        });
+        const text = await response.text();
+        let data = null;
+        try {
+          data = JSON.parse(text);
+        } catch {}
+        return {
+          ok: response.ok,
+          status: response.status,
+          data,
+          ...(response.ok ? {} : { text: text.slice(0, 1000) }),
+        };
+      } catch (error) {
+        return { ok: false, error: String(error) };
+      }
+    };
+    const beforeSave = await readJson(`/api/creation/projects/${f.id}`);
+    const beforeSaveDocument = beforeSave.data?.editorDocuments?.find(
+      (document) => document.id === cd.id,
     );
+    assert.equal(
+      beforeSave.ok && Number.isInteger(beforeSaveDocument?.revision),
+      true,
+      `Could not read the editor document before the 2,000-cue save: ${JSON.stringify(beforeSave)}`,
+    );
+    const saveDiagnostic = {
+      commandId: saveCommandId,
+      startedAt: new Date().toISOString(),
+      beforeSaveRevision: beforeSaveDocument?.revision ?? null,
+      beforeSaveEventCursor: beforeSave.data?.eventCursor ?? null,
+      dialogNavigationCount: diagnostics.mainFrameNavigationCount,
+      dialogDocumentNavigationCount:
+        diagnostics.mainFrameDocumentNavigationCount,
+      dialogUrl: currentUrlBeforeSave,
+    };
+    diagnostics.editorSaves.push(saveDiagnostic);
+    setPhase("save-2000-cues");
+    let saveEvaluateError;
+    try {
+      saveDiagnostic.evaluateResult = await page.evaluate(
+        async ({ pid, eid, commandId }) => {
+          const { request, json } = await import("/src/backend/api.ts");
+          const snapshot = await request(`/creation/projects/${pid}`);
+          const document = structuredClone(
+            snapshot.editorDocuments.find((d) => d.id === eid),
+          );
+          const cue = document.data.overlays[0];
+          document.data.overlays = Array.from({ length: 2000 }, (_, i) => ({
+            ...cue,
+            id: `cue-${i}`,
+            start: i * 0.3,
+            end: (i + 1) * 0.3,
+            text: `字幕 ${i + 1}`,
+            style: { ...cue.style, fontSize: 24 },
+          }));
+          const receipt = await request(
+            `/creation/projects/${pid}/commands`,
+            json("POST", {
+              projectId: pid,
+              commandId,
+              type: "editor.save",
+              expectedVersions: [
+                {
+                  objectType: "editor_document",
+                  id: eid,
+                  revision: document.revision,
+                },
+              ],
+              payload: { document },
+            }),
+          );
+          if (receipt.status !== "applied")
+            throw Error(JSON.stringify(receipt));
+          await (await import("/src/backend/creationClient.ts"))
+            .creationClient(pid)
+            .refresh();
+          return {
+            status: receipt.status,
+            eventCursor: receipt.eventCursor ?? null,
+            changed: receipt.changed ?? [],
+          };
+        },
+        { pid: f.id, eid: cd.id, commandId: saveCommandId },
+      );
+      saveDiagnostic.evaluateCompletedAt = new Date().toISOString();
+    } catch (error) {
+      saveEvaluateError = error;
+      saveDiagnostic.evaluateError = String(error?.message ?? error);
+      saveDiagnostic.evaluateStack = String(error?.stack ?? "").slice(0, 2000);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    setPhase("verify-2000-cues-save");
+    saveDiagnostic.navigationCountAfterEvaluate =
+      diagnostics.mainFrameNavigationCount;
+    saveDiagnostic.documentNavigationCountAfterEvaluate =
+      diagnostics.mainFrameDocumentNavigationCount;
+    saveDiagnostic.pageUrlAfterEvaluate = page.isClosed() ? null : page.url();
+    if (saveEvaluateError && diagnostics.unexpectedNavigations.length === 0) {
+      diagnostics.navigationCause = navigationCauseFor(Date.now());
+    }
+    const receiptLookup = await readJson(
+      `/api/creation/projects/${f.id}/receipts/${saveCommandId}`,
+    );
+    const historyLookup = await readJson(`/api/creation/projects/${f.id}/history`);
+    const beforeCursor = saveDiagnostic.beforeSaveEventCursor;
+    const changesLookup = await readJson(
+      `/api/creation/projects/${f.id}/changes?after=${beforeCursor ?? 0}&limit=200`,
+    );
+    const afterSaveLookup = await readJson(
+      `/api/creation/projects/${f.id}`,
+    );
+    const afterSaveDocument = afterSaveLookup.data?.editorDocuments?.find(
+      (document) => document.id === cd.id,
+    );
+    const saveHistoryOperations = (historyLookup.data ?? []).filter(
+      (operation) => operation.commandId === saveCommandId,
+    );
+    const saveChangeEvents = (changesLookup.data?.events ?? []).filter(
+      (event) => event.commandId === saveCommandId,
+    );
+    Object.assign(saveDiagnostic, {
+      receipt: receiptLookup,
+      historyOperations: saveHistoryOperations,
+      changeEvents: saveChangeEvents,
+      afterSaveRevision: afterSaveDocument?.revision ?? null,
+      afterSaveOverlayCount: afterSaveDocument?.data?.overlays?.length ?? null,
+      navigationCause: diagnostics.navigationCause,
+    });
+    report.diagnostics = diagnosticReport();
+    if (saveEvaluateError) {
+      throw new Error(
+        `2,000-cue editor.save page.evaluate failed (${saveDiagnostic.evaluateError}); navigation cause ${diagnostics.navigationCause}:\n${JSON.stringify(diagnosticReport(), null, 2)}`,
+        { cause: saveEvaluateError },
+      );
+    }
+    assert.equal(
+      receiptLookup.ok,
+      true,
+      `Missing 2,000-cue editor.save receipt: ${JSON.stringify(receiptLookup)}`,
+    );
+    assert.equal(receiptLookup.data.commandId, saveCommandId);
+    assert.equal(
+      receiptLookup.data.status,
+      "applied",
+      `2,000-cue editor.save was not applied: ${JSON.stringify(receiptLookup.data)}`,
+    );
+    assert.equal(
+      saveHistoryOperations.length,
+      1,
+      `2,000-cue editor.save history count: ${JSON.stringify(saveHistoryOperations)}`,
+    );
+    assert.equal(saveHistoryOperations[0].type, "editor.save");
+    assert.equal(saveHistoryOperations[0].state, "applied");
+    assert.equal(
+      saveChangeEvents.length,
+      1,
+      `2,000-cue editor.save change events: ${JSON.stringify(saveChangeEvents)}`,
+    );
+    assert.equal(afterSaveLookup.ok, true);
+    assert.equal(afterSaveDocument?.data?.overlays?.length, 2000);
+    assert.equal(afterSaveDocument?.revision, saveDiagnostic.beforeSaveRevision + 1);
+    report.diagnostics = diagnosticReport();
     const pageCdp = await page.context().newCDPSession(page);
     report.uiScale = {
       cueCount: 2000,
@@ -1363,6 +1841,11 @@ test("timeline_text_archive", async () => {
       evidence,
     );
   } catch (error) {
+    report.diagnostics = diagnosticReport();
+    console.error(
+      "TIMELINE_TEXT_ARCHIVE_DIAGNOSTICS",
+      JSON.stringify(report.diagnostics, null, 2),
+    );
     console.error(
       await globalThis.debugPage
         ?.locator("body")
@@ -1371,6 +1854,7 @@ test("timeline_text_archive", async () => {
     );
     throw error;
   } finally {
+    report.diagnostics = diagnosticReport();
     await writeFile(
       join(evidence, "report.json"),
       JSON.stringify(report, null, 2),
