@@ -375,6 +375,14 @@ test("selecting a project image as last frame does not auto-fill the first frame
   assert.equal(both.nodes[0]!.data.settings?.firstFrameNodeId, b.id);
   assert.equal(both.nodes[0]!.data.settings?.lastFrameNodeId, a.id);
   assert.equal(both.edges.length, 2);
+  const reuse = (protocol: "runninghub" | undefined) => applyCommand(
+    both, projectFrameCommand(both, both.nodes[0]!, a, "firstFrameNodeId", protocol),
+  );
+  const reused = reuse(undefined);
+  assert.deepEqual(reused.edges, both.edges);
+  assert.equal(reused.nodes[0]!.data.settings?.firstFrameNodeId, a.id);
+  assert.equal(reused.nodes[0]!.data.settings?.lastFrameNodeId, a.id);
+  assert.equal(reuse("runninghub").nodes[0]!.data.settings?.lastFrameNodeId, undefined);
   assert.equal(both.hiddenNodes?.[0]?.id, b.id);
   assert.throws(() => projectFrameCommand(both, both.nodes[0]!, image(), "lastFrameNodeId"));
 });

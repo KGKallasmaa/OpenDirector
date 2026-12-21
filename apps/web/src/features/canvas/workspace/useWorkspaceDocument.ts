@@ -23,6 +23,7 @@ import { beginTransaction, commitTransaction, createHistory, executeCommand, rec
 import { type CanvasCommand, type CanvasDocument, type CanvasNode } from "../../providers/model";
 
 import { deleteOpenProject, persistCurrentDocument } from "../projectManagement";
+import type { ModelConfig } from "../../../backend/rules.ts";
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
 
 export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
@@ -168,7 +169,8 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
           lockedNodeIds(current.nodes).has(target.id) ||
           (field === "lastFrameNodeId" && !frameCapabilities.current.supportsLastFrame(settings)))
         throw new Error(t("canvas.workspace.error.referenceBatchStale"));
-      command(projectFrameCommand(current, live, known ?? source, field));
+      const model = rt.backendCatalog.models.find((item: ModelConfig) => item.id === settings.modelConfigId);
+      command(projectFrameCommand(current, live, known ?? source, field, model?.protocol));
     },
     onChange: (content, sources, presetEdited) => {
       const current = historyRef.current.present;

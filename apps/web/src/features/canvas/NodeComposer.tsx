@@ -105,6 +105,7 @@ import type { GenerationJob } from "./generationHistory.ts";
 import {
   frameImageLimitIssue,
   frameImageLimitMessage,
+  frameSelection,
 } from "./frameReferences.ts";
 import { composerReferenceVisibility } from "./composerReferenceVisibility.ts";
 import {
@@ -919,7 +920,6 @@ export function NodeComposer({
               ] as const
             ).map(([field, label], index) => {
               const id = settings[field];
-              const other = field === "firstFrameNodeId" ? "lastFrameNodeId" : "firstFrameNodeId";
               const node = frameCandidates.find((item) => item.id === id);
               const blocked =
                 backend &&
@@ -974,12 +974,7 @@ export function NodeComposer({
                       const option = projectFrames.find((item) => item.id === event.target.value);
                       if (option) return mentions.current?.addFrame(option, field);
                       if (event.target.value === "__add_reference__") return onPickReference(field);
-                      updateSettings({
-                        [field]: event.target.value || undefined,
-                        ...(config?.protocol === "runninghub" && event.target.value === settings[other]
-                          ? { [other]: undefined }
-                          : {}),
-                      });
+                      updateSettings(frameSelection(settings, field, event.target.value || undefined, config?.protocol));
                     }}
                   >
                     <option value="">{t("generation.frame.noUse", { label })}</option>

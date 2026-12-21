@@ -4,6 +4,8 @@ import {
   type CanvasDocument,
   type CanvasNode,
 } from "../providers/model.ts";
+import { frameSelection } from "./frameReferences.ts";
+import type { ModelConfig } from "../../backend/rules.ts";
 import { referenceIssue, referenceIssueText } from "./connectionPolicy.ts";
 import { generationEditorPatch } from "./generationReferenceContent.ts";
 import type { ReferenceContent } from "../assistant/chatReferenceContent.ts";
@@ -76,13 +78,24 @@ export function projectFrameCommand(
   target: CanvasNode,
   source: CanvasNode,
   field: "firstFrameNodeId" | "lastFrameNodeId",
+  protocol?: ModelConfig["protocol"],
 ): CanvasCommand {
   const settings = target.data.settings;
   if (target.type !== "video" || settings?.videoMode !== "first-last" ||
       source.type !== "image" || !source.data.src || source.data.assetState === "missing")
     throw new Error(tNow("generation.error.referenceUnavailable"));
+  const update: CanvasCommand = {
+    type: "update-node", id: target.id, patch: {
+      data: { settings: { ...settings, frameSlotsInitialized: true,
+        ...frameSelection(settings, field, source.id, protocol) } },
+    },
+  };
   const add: CanvasCommand = { type: "reference-sources", nodes: [source] };
   const issue = referenceIssue(applyCommand(document, add), source.id, target.id);
+  if (issue === "duplicate_relation" && document.edges.some((edge) =>
+    edge.source === source.id && edge.target === target.id &&
+    (edge.intent ?? "generation_input") === "generation_input" && edge.referenceBinding !== "pinned"
+  )) return update;
   if (issue) throw new Error(referenceIssueText(issue));
   return {
     type: "batch",
@@ -91,9 +104,7 @@ export function projectFrameCommand(
       { type: "add-edge", edge: {
         id: crypto.randomUUID(), source: source.id, target: target.id, intent: "generation_input",
       } },
-      { type: "update-node", id: target.id, patch: {
-        data: { settings: { ...settings, frameSlotsInitialized: true, [field]: source.id } },
-      } },
+      update,
     ],
   };
 }

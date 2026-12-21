@@ -542,6 +542,19 @@ test("first_last_frame_connections", async () => {
     assert.equal(role(images[0]), "first_frame");
     assert.equal(role(images[1]), "last_frame");
 
+    await last.selectOption("");
+    const lastRef = saved.references.find((ref) => ref.active && ref.role === "last_frame");
+    await until(snapshot, (value) => value.references.some((ref) =>
+      ref.active && ref.id === lastRef.id && ref.role !== "last_frame"), "connected image unassigned");
+    await last.selectOption("__add_reference__");
+    const existing = page.locator(".cw-lib-dialog");
+    await existing.getByRole("tab", { name: "画布", exact: true }).click();
+    await existing.getByText("当前画布", { exact: true }).click();
+    await existing.getByRole("checkbox", { name: "选择：frame-2.png" }).click();
+    await existing.locator(".cw-lib-footer button").click();
+    await until(snapshot, (value) => value.references.some((ref) =>
+      ref.active && ref.id === lastRef.id && ref.role === "last_frame"), "connected image reassigned");
+
     // The assignment survives a reload.
     await page.reload();
     await page
@@ -553,6 +566,7 @@ test("first_last_frame_connections", async () => {
       (value) => value === images[1],
       "last frame after reload",
     );
+    assert.equal((await snapshot()).references.filter((ref) => ref.active).length, 2);
     await node(videoId).locator(".cw-node-title").click({ button: "right" });
     await page.getByText("复制副本", { exact: true }).click();
     const duplicated = await until(
