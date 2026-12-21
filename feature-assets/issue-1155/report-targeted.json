@@ -1,0 +1,1328 @@
+{
+  "date": "2026-12-21T02:01:17.639Z",
+  "root": "<isolated-fixture-root>",
+  "sourceProject": "95fc6241-030f-4154-9c97-8b94ea9ce73a",
+  "cliProject": "d4835ab6-753e-4bd7-bab0-2550d0b9ac0b",
+  "targetProject": "179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb",
+  "sourceEditor": "bccb8ce4-dbc7-497b-a9d3-5284303baa3c",
+  "targetEditor": "e63021fd-3937-5c0c-a5bc-4f25df1a3e6c",
+  "sourceFont": {
+    "assetId": "bab6a592-bd8c-5abc-a0ba-c857225a7861",
+    "revision": 1,
+    "fingerprint": "sha256:2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b",
+    "kind": "file"
+  },
+  "targetFont": {
+    "assetId": "a7ca04eb-417c-5ff8-bc4d-4f1bf90fb764",
+    "revision": 1,
+    "fingerprint": "sha256:2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b",
+    "kind": "file"
+  },
+  "sourceText": {
+    "assetId": "d4b0f191-99dd-5780-ae94-98368e7dfeb6",
+    "revision": 1,
+    "fingerprint": "sha256:7c4b1a704cb0b8531ae5f219d6c877354578ee231087f14c78b2008a8881c46e",
+    "kind": "text"
+  },
+  "targetText": {
+    "assetId": "a5396ff3-9494-559b-85c3-50c061ec042b",
+    "revision": 1,
+    "fingerprint": "sha256:7c4b1a704cb0b8531ae5f219d6c877354578ee231087f14c78b2008a8881c46e",
+    "kind": "text"
+  },
+  "publications": [
+    {
+      "file": "<evidence>/continued-a.mp4",
+      "fingerprint": "sha256:22a258ba7575147db115cde53720d38f15b988d568952fc3a0dbd95d5b844ca8",
+      "assetId": "d94528e9-2aab-5ae9-a29d-1ddf4110c450",
+      "provenance": {
+        "source": "rendered",
+        "jobId": null,
+        "toolTaskId": null,
+        "sourceItemId": "9eef42c1-6c0c-54e8-92d1-00124eac071f",
+        "editorDocumentId": "e63021fd-3937-5c0c-a5bc-4f25df1a3e6c",
+        "editorRevision": 2,
+        "sources": [
+          {
+            "assetId": "a7ca04eb-417c-5ff8-bc4d-4f1bf90fb764",
+            "revision": 1,
+            "fingerprint": "sha256:2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b",
+            "kind": "file"
+          },
+          {
+            "assetId": "a5396ff3-9494-559b-85c3-50c061ec042b",
+            "revision": 1,
+            "fingerprint": "sha256:7c4b1a704cb0b8531ae5f219d6c877354578ee231087f14c78b2008a8881c46e",
+            "kind": "text"
+          }
+        ],
+        "inputFingerprint": null,
+        "agentRunId": null,
+        "agentRuntime": null,
+        "modelSnapshot": null,
+        "prompt": null,
+        "importedFrom": null
+      },
+      "ffprobe": {
+        "streams": [
+          {
+            "index": 0,
+            "codec_name": "h264",
+            "codec_long_name": "H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10",
+            "profile": "High",
+            "codec_type": "video",
+            "codec_tag_string": "avc1",
+            "codec_tag": "0x31637661",
+            "width": 640,
+            "height": 360,
+            "coded_width": 640,
+            "coded_height": 360,
+            "closed_captions": 0,
+            "film_grain": 0,
+            "has_b_frames": 0,
+            "pix_fmt": "yuvj420p",
+            "level": 30,
+            "color_range": "pc",
+            "color_space": "bt709",
+            "color_transfer": "iec61966-2-1",
+            "color_primaries": "bt709",
+            "chroma_location": "left",
+            "field_order": "progressive",
+            "refs": 1,
+            "is_avc": "true",
+            "nal_length_size": "4",
+            "id": "0x1",
+            "r_frame_rate": "24/1",
+            "avg_frame_rate": "24/1",
+            "time_base": "1/24",
+            "start_pts": 0,
+            "start_time": "0.000000",
+            "duration_ts": 24,
+            "duration": "1.000000",
+            "bit_rate": "19040",
+            "bits_per_raw_sample": "8",
+            "nb_frames": "24",
+            "extradata_size": 39,
+            "disposition": {
+              "default": 1,
+              "dub": 0,
+              "original": 0,
+              "comment": 0,
+              "lyrics": 0,
+              "karaoke": 0,
+              "forced": 0,
+              "hearing_impaired": 0,
+              "visual_impaired": 0,
+              "clean_effects": 0,
+              "attached_pic": 0,
+              "timed_thumbnails": 0,
+              "captions": 0,
+              "descriptions": 0,
+              "metadata": 0,
+              "dependent": 0,
+              "still_image": 0
+            },
+            "tags": {
+              "creation_time": "2026-12-21T02:01:44.000000Z",
+              "language": "und",
+              "handler_name": "MediabunnyVideoHandler",
+              "vendor_id": "[0][0][0][0]",
+              "encoder": "Mediabunny v1.62.1"
+            }
+          }
+        ],
+        "format": {
+          "filename": "<evidence>/continued-a.mp4",
+          "nb_streams": 1,
+          "nb_programs": 0,
+          "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+          "format_long_name": "QuickTime / MOV",
+          "start_time": "0.000000",
+          "duration": "1.000000",
+          "size": "3199",
+          "bit_rate": "25592",
+          "probe_score": 100,
+          "tags": {
+            "major_brand": "isom",
+            "minor_version": "512",
+            "compatible_brands": "isomavc1mp41",
+            "creation_time": "2026-12-21T02:01:44.000000Z"
+          }
+        }
+      },
+      "savedText": "跨工程续编 A"
+    },
+    {
+      "file": "<evidence>/continued-b.mp4",
+      "fingerprint": "sha256:9c27a6913d76f326d1925ac2cde4579a1090310f8d2a96459c05ca74bf698397",
+      "assetId": "fc487ad8-67c2-5481-9540-99461efae321",
+      "provenance": {
+        "source": "rendered",
+        "jobId": null,
+        "toolTaskId": null,
+        "sourceItemId": "9eef42c1-6c0c-54e8-92d1-00124eac071f",
+        "editorDocumentId": "e63021fd-3937-5c0c-a5bc-4f25df1a3e6c",
+        "editorRevision": 3,
+        "sources": [
+          {
+            "assetId": "a7ca04eb-417c-5ff8-bc4d-4f1bf90fb764",
+            "revision": 1,
+            "fingerprint": "sha256:2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b",
+            "kind": "file"
+          },
+          {
+            "assetId": "a5396ff3-9494-559b-85c3-50c061ec042b",
+            "revision": 1,
+            "fingerprint": "sha256:7c4b1a704cb0b8531ae5f219d6c877354578ee231087f14c78b2008a8881c46e",
+            "kind": "text"
+          }
+        ],
+        "inputFingerprint": null,
+        "agentRunId": null,
+        "agentRuntime": null,
+        "modelSnapshot": null,
+        "prompt": null,
+        "importedFrom": null
+      },
+      "ffprobe": {
+        "streams": [
+          {
+            "index": 0,
+            "codec_name": "h264",
+            "codec_long_name": "H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10",
+            "profile": "High",
+            "codec_type": "video",
+            "codec_tag_string": "avc1",
+            "codec_tag": "0x31637661",
+            "width": 640,
+            "height": 360,
+            "coded_width": 640,
+            "coded_height": 360,
+            "closed_captions": 0,
+            "film_grain": 0,
+            "has_b_frames": 0,
+            "pix_fmt": "yuvj420p",
+            "level": 30,
+            "color_range": "pc",
+            "color_space": "bt709",
+            "color_transfer": "iec61966-2-1",
+            "color_primaries": "bt709",
+            "chroma_location": "left",
+            "field_order": "progressive",
+            "refs": 1,
+            "is_avc": "true",
+            "nal_length_size": "4",
+            "id": "0x1",
+            "r_frame_rate": "24/1",
+            "avg_frame_rate": "24/1",
+            "time_base": "1/24",
+            "start_pts": 0,
+            "start_time": "0.000000",
+            "duration_ts": 24,
+            "duration": "1.000000",
+            "bit_rate": "18520",
+            "bits_per_raw_sample": "8",
+            "nb_frames": "24",
+            "extradata_size": 39,
+            "disposition": {
+              "default": 1,
+              "dub": 0,
+              "original": 0,
+              "comment": 0,
+              "lyrics": 0,
+              "karaoke": 0,
+              "forced": 0,
+              "hearing_impaired": 0,
+              "visual_impaired": 0,
+              "clean_effects": 0,
+              "attached_pic": 0,
+              "timed_thumbnails": 0,
+              "captions": 0,
+              "descriptions": 0,
+              "metadata": 0,
+              "dependent": 0,
+              "still_image": 0
+            },
+            "tags": {
+              "creation_time": "2026-12-21T02:01:48.000000Z",
+              "language": "und",
+              "handler_name": "MediabunnyVideoHandler",
+              "vendor_id": "[0][0][0][0]",
+              "encoder": "Mediabunny v1.62.1"
+            }
+          }
+        ],
+        "format": {
+          "filename": "<evidence>/continued-b.mp4",
+          "nb_streams": 1,
+          "nb_programs": 0,
+          "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+          "format_long_name": "QuickTime / MOV",
+          "start_time": "0.000000",
+          "duration": "1.000000",
+          "size": "3134",
+          "bit_rate": "25072",
+          "probe_score": 100,
+          "tags": {
+            "major_brand": "isom",
+            "minor_version": "512",
+            "compatible_brands": "isomavc1mp41",
+            "creation_time": "2026-12-21T02:01:48.000000Z"
+          }
+        }
+      },
+      "savedText": "跨工程续编 B"
+    }
+  ],
+  "diagnostics": {
+    "navigationCause": "unknown",
+    "unexpectedNavigationCount": 0,
+    "unexpectedNavigations": [],
+    "phase": "verify-2000-cues-save",
+    "currentUrl": "http://127.0.0.1:5208/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb",
+    "mainFrameNavigationCount": 7,
+    "mainFrameDocumentNavigationCount": 5,
+    "mainFrameNavigations": [
+      {
+        "at": "2026-12-21T02:01:19.729Z",
+        "elapsedMs": 2090,
+        "phase": "setup",
+        "count": 1,
+        "url": "http://127.0.0.1:5208/",
+        "requestUrl": "http://127.0.0.1:5208/",
+        "source": "framenavigated",
+        "documentNavigation": true,
+        "expected": true,
+        "cause": "expected-test-navigation"
+      },
+      {
+        "at": "2026-12-21T02:01:20.073Z",
+        "elapsedMs": 2434,
+        "phase": "setup",
+        "count": 2,
+        "url": "http://127.0.0.1:5208/ai-tool/ai-canvas/95fc6241-030f-4154-9c97-8b94ea9ce73a",
+        "requestUrl": "http://127.0.0.1:5208/ai-tool/ai-canvas/95fc6241-030f-4154-9c97-8b94ea9ce73a",
+        "source": "framenavigated",
+        "documentNavigation": true,
+        "expected": true,
+        "cause": "expected-test-navigation"
+      },
+      {
+        "at": "2026-12-21T02:01:23.068Z",
+        "elapsedMs": 5429,
+        "phase": "setup",
+        "count": 3,
+        "url": "http://127.0.0.1:5208/projects/95fc6241-030f-4154-9c97-8b94ea9ce73a",
+        "requestUrl": null,
+        "source": "framenavigated",
+        "documentNavigation": false,
+        "expected": false,
+        "cause": "same-document"
+      },
+      {
+        "at": "2026-12-21T02:01:33.766Z",
+        "elapsedMs": 16127,
+        "phase": "setup",
+        "count": 4,
+        "url": "http://127.0.0.1:5208/",
+        "requestUrl": "http://127.0.0.1:5208/",
+        "source": "framenavigated",
+        "documentNavigation": true,
+        "expected": true,
+        "cause": "expected-test-navigation"
+      },
+      {
+        "at": "2026-12-21T02:01:34.002Z",
+        "elapsedMs": 16363,
+        "phase": "setup",
+        "count": 5,
+        "url": "http://127.0.0.1:5208/ai-tool/ai-canvas/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb",
+        "requestUrl": "http://127.0.0.1:5208/ai-tool/ai-canvas/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb",
+        "source": "framenavigated",
+        "documentNavigation": true,
+        "expected": true,
+        "cause": "expected-test-navigation"
+      },
+      {
+        "at": "2026-12-21T02:01:34.619Z",
+        "elapsedMs": 16980,
+        "phase": "setup",
+        "count": 6,
+        "url": "http://127.0.0.1:5208/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb",
+        "requestUrl": null,
+        "source": "framenavigated",
+        "documentNavigation": false,
+        "expected": false,
+        "cause": "same-document"
+      },
+      {
+        "at": "2026-12-21T02:01:40.011Z",
+        "elapsedMs": 22372,
+        "phase": "setup",
+        "count": 7,
+        "url": "http://127.0.0.1:5208/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb",
+        "requestUrl": "http://127.0.0.1:5208/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb",
+        "source": "framenavigated",
+        "documentNavigation": true,
+        "expected": true,
+        "cause": "expected-test-navigation"
+      }
+    ],
+    "sameDocumentNavigations": [
+      {
+        "at": "2026-12-21T02:01:23.068Z",
+        "elapsedMs": 5429,
+        "phase": "setup",
+        "count": 3,
+        "url": "http://127.0.0.1:5208/projects/95fc6241-030f-4154-9c97-8b94ea9ce73a",
+        "requestUrl": null,
+        "source": "framenavigated",
+        "documentNavigation": false,
+        "expected": false,
+        "cause": "same-document"
+      },
+      {
+        "at": "2026-12-21T02:01:34.619Z",
+        "elapsedMs": 16980,
+        "phase": "setup",
+        "count": 6,
+        "url": "http://127.0.0.1:5208/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb",
+        "requestUrl": null,
+        "source": "framenavigated",
+        "documentNavigation": false,
+        "expected": false,
+        "cause": "same-document"
+      }
+    ],
+    "navigationRequests": [
+      {
+        "at": "2026-12-21T02:01:19.722Z",
+        "elapsedMs": 2083,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/",
+        "method": "GET",
+        "resourceType": "document"
+      },
+      {
+        "at": "2026-12-21T02:01:20.063Z",
+        "elapsedMs": 2424,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/ai-tool/ai-canvas/95fc6241-030f-4154-9c97-8b94ea9ce73a",
+        "method": "GET",
+        "resourceType": "document"
+      },
+      {
+        "at": "2026-12-21T02:01:33.758Z",
+        "elapsedMs": 16119,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/",
+        "method": "GET",
+        "resourceType": "document"
+      },
+      {
+        "at": "2026-12-21T02:01:33.995Z",
+        "elapsedMs": 16356,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/ai-tool/ai-canvas/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb",
+        "method": "GET",
+        "resourceType": "document"
+      },
+      {
+        "at": "2026-12-21T02:01:39.996Z",
+        "elapsedMs": 22357,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb",
+        "method": "GET",
+        "resourceType": "document"
+      }
+    ],
+    "console": [
+      {
+        "at": "2026-12-21T02:01:20.115Z",
+        "elapsedMs": 2476,
+        "phase": "setup",
+        "type": "debug",
+        "text": "[vite] connecting...",
+        "location": {
+          "url": "http://127.0.0.1:5208/@vite/client",
+          "lineNumber": 788,
+          "columnNumber": 8
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:20.135Z",
+        "elapsedMs": 2496,
+        "phase": "setup",
+        "type": "debug",
+        "text": "[vite] connected.",
+        "location": {
+          "url": "http://127.0.0.1:5208/@vite/client",
+          "lineNumber": 911,
+          "columnNumber": 14
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:20.206Z",
+        "elapsedMs": 2567,
+        "phase": "setup",
+        "type": "info",
+        "text": "%cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold",
+        "location": {
+          "url": "http://127.0.0.1:5208/@fs<workspace>/node_modules/.vite/deps/react-dom_client.js?v=a0d1be2d",
+          "lineNumber": 22164,
+          "columnNumber": 53
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:24.061Z",
+        "elapsedMs": 6422,
+        "phase": "setup",
+        "type": "warning",
+        "text": "React Flow: It seems like you are hiding the attribution. Please only do this when you are subscribed to React Flow Pro: https://reactflow.dev/remove-attr\n%cYou can ignore this warning if you are subscribed. font-style: italic;",
+        "location": {
+          "url": "http://127.0.0.1:5208/@fs<workspace>/node_modules/.vite/deps/@xyflow_react.js?v=a0d1be2d",
+          "lineNumber": 4083,
+          "columnNumber": 14
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:34.024Z",
+        "elapsedMs": 16385,
+        "phase": "setup",
+        "type": "debug",
+        "text": "[vite] connecting...",
+        "location": {
+          "url": "http://127.0.0.1:5208/@vite/client",
+          "lineNumber": 788,
+          "columnNumber": 8
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:34.040Z",
+        "elapsedMs": 16401,
+        "phase": "setup",
+        "type": "debug",
+        "text": "[vite] connected.",
+        "location": {
+          "url": "http://127.0.0.1:5208/@vite/client",
+          "lineNumber": 911,
+          "columnNumber": 14
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:34.091Z",
+        "elapsedMs": 16452,
+        "phase": "setup",
+        "type": "info",
+        "text": "%cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold",
+        "location": {
+          "url": "http://127.0.0.1:5208/@fs<workspace>/node_modules/.vite/deps/react-dom_client.js?v=a0d1be2d",
+          "lineNumber": 22164,
+          "columnNumber": 53
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:35.642Z",
+        "elapsedMs": 18003,
+        "phase": "setup",
+        "type": "warning",
+        "text": "React Flow: It seems like you are hiding the attribution. Please only do this when you are subscribed to React Flow Pro: https://reactflow.dev/remove-attr\n%cYou can ignore this warning if you are subscribed. font-style: italic;",
+        "location": {
+          "url": "http://127.0.0.1:5208/@fs<workspace>/node_modules/.vite/deps/@xyflow_react.js?v=a0d1be2d",
+          "lineNumber": 4083,
+          "columnNumber": 14
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:36.993Z",
+        "elapsedMs": 19354,
+        "phase": "setup",
+        "type": "error",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+        "location": {
+          "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks",
+          "lineNumber": 0,
+          "columnNumber": 0
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:37.647Z",
+        "elapsedMs": 20008,
+        "phase": "setup",
+        "type": "error",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+        "location": {
+          "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/version-counts",
+          "lineNumber": 0,
+          "columnNumber": 0
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:37.679Z",
+        "elapsedMs": 20040,
+        "phase": "setup",
+        "type": "error",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+        "location": {
+          "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/history",
+          "lineNumber": 0,
+          "columnNumber": 0
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:38.997Z",
+        "elapsedMs": 21358,
+        "phase": "setup",
+        "type": "error",
+        "text": "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+        "location": {
+          "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks",
+          "lineNumber": 0,
+          "columnNumber": 0
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:40.029Z",
+        "elapsedMs": 22390,
+        "phase": "setup",
+        "type": "debug",
+        "text": "[vite] connecting...",
+        "location": {
+          "url": "http://127.0.0.1:5208/@vite/client",
+          "lineNumber": 788,
+          "columnNumber": 8
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:40.034Z",
+        "elapsedMs": 22395,
+        "phase": "setup",
+        "type": "debug",
+        "text": "[vite] connected.",
+        "location": {
+          "url": "http://127.0.0.1:5208/@vite/client",
+          "lineNumber": 911,
+          "columnNumber": 14
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:40.112Z",
+        "elapsedMs": 22473,
+        "phase": "setup",
+        "type": "info",
+        "text": "%cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold",
+        "location": {
+          "url": "http://127.0.0.1:5208/@fs<workspace>/node_modules/.vite/deps/react-dom_client.js?v=a0d1be2d",
+          "lineNumber": 22164,
+          "columnNumber": 53
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:41.570Z",
+        "elapsedMs": 23931,
+        "phase": "setup",
+        "type": "warning",
+        "text": "React Flow: It seems like you are hiding the attribution. Please only do this when you are subscribed to React Flow Pro: https://reactflow.dev/remove-attr\n%cYou can ignore this warning if you are subscribed. font-style: italic;",
+        "location": {
+          "url": "http://127.0.0.1:5208/@fs<workspace>/node_modules/.vite/deps/@xyflow_react.js?v=a0d1be2d",
+          "lineNumber": 4083,
+          "columnNumber": 14
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:52.614Z",
+        "elapsedMs": 34975,
+        "phase": "setup",
+        "type": "error",
+        "text": "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+        "location": {
+          "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/timeline-package-imports",
+          "lineNumber": 0,
+          "columnNumber": 0
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:52.620Z",
+        "elapsedMs": 34981,
+        "phase": "setup",
+        "type": "error",
+        "text": "Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "location": {
+          "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/timeline-package-imports/2d52cfc1-449d-4230-85e6-274e4a212a72",
+          "lineNumber": 0,
+          "columnNumber": 0
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:53.486Z",
+        "elapsedMs": 35847,
+        "phase": "setup",
+        "type": "error",
+        "text": "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+        "location": {
+          "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/timeline-package-imports",
+          "lineNumber": 0,
+          "columnNumber": 0
+        }
+      },
+      {
+        "at": "2026-12-21T02:01:53.528Z",
+        "elapsedMs": 35889,
+        "phase": "setup",
+        "type": "error",
+        "text": "Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "location": {
+          "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/timeline-package-imports/eef1de07-74e9-42fe-afb0-5e612be384c7",
+          "lineNumber": 0,
+          "columnNumber": 0
+        }
+      }
+    ],
+    "pageErrors": [],
+    "crashes": [],
+    "vite": [
+      {
+        "at": "2026-12-21T02:01:20.115Z",
+        "elapsedMs": 2476,
+        "phase": "setup",
+        "source": "console",
+        "type": "debug",
+        "text": "[vite] connecting..."
+      },
+      {
+        "at": "2026-12-21T02:01:20.129Z",
+        "elapsedMs": 2490,
+        "phase": "setup",
+        "source": "websocket",
+        "action": "open",
+        "url": "ws://127.0.0.1:5208/?token=<redacted>"
+      },
+      {
+        "at": "2026-12-21T02:01:20.135Z",
+        "elapsedMs": 2496,
+        "phase": "setup",
+        "source": "websocket",
+        "action": "framereceived",
+        "url": "ws://127.0.0.1:5208/?token=<redacted>",
+        "payload": "{\"type\":\"connected\"}"
+      },
+      {
+        "at": "2026-12-21T02:01:20.135Z",
+        "elapsedMs": 2496,
+        "phase": "setup",
+        "source": "console",
+        "type": "debug",
+        "text": "[vite] connected."
+      },
+      {
+        "at": "2026-12-21T02:01:33.765Z",
+        "elapsedMs": 16126,
+        "phase": "setup",
+        "source": "websocket",
+        "action": "close",
+        "url": "ws://127.0.0.1:5208/?token=<redacted>"
+      },
+      {
+        "at": "2026-12-21T02:01:34.024Z",
+        "elapsedMs": 16385,
+        "phase": "setup",
+        "source": "console",
+        "type": "debug",
+        "text": "[vite] connecting..."
+      },
+      {
+        "at": "2026-12-21T02:01:34.038Z",
+        "elapsedMs": 16399,
+        "phase": "setup",
+        "source": "websocket",
+        "action": "open",
+        "url": "ws://127.0.0.1:5208/?token=<redacted>"
+      },
+      {
+        "at": "2026-12-21T02:01:34.040Z",
+        "elapsedMs": 16401,
+        "phase": "setup",
+        "source": "websocket",
+        "action": "framereceived",
+        "url": "ws://127.0.0.1:5208/?token=<redacted>",
+        "payload": "{\"type\":\"connected\"}"
+      },
+      {
+        "at": "2026-12-21T02:01:34.040Z",
+        "elapsedMs": 16401,
+        "phase": "setup",
+        "source": "console",
+        "type": "debug",
+        "text": "[vite] connected."
+      },
+      {
+        "at": "2026-12-21T02:01:40.011Z",
+        "elapsedMs": 22372,
+        "phase": "setup",
+        "source": "websocket",
+        "action": "close",
+        "url": "ws://127.0.0.1:5208/?token=<redacted>"
+      },
+      {
+        "at": "2026-12-21T02:01:40.029Z",
+        "elapsedMs": 22390,
+        "phase": "setup",
+        "source": "console",
+        "type": "debug",
+        "text": "[vite] connecting..."
+      },
+      {
+        "at": "2026-12-21T02:01:40.033Z",
+        "elapsedMs": 22394,
+        "phase": "setup",
+        "source": "websocket",
+        "action": "open",
+        "url": "ws://127.0.0.1:5208/?token=<redacted>"
+      },
+      {
+        "at": "2026-12-21T02:01:40.034Z",
+        "elapsedMs": 22395,
+        "phase": "setup",
+        "source": "websocket",
+        "action": "framereceived",
+        "url": "ws://127.0.0.1:5208/?token=<redacted>",
+        "payload": "{\"type\":\"connected\"}"
+      },
+      {
+        "at": "2026-12-21T02:01:40.034Z",
+        "elapsedMs": 22395,
+        "phase": "setup",
+        "source": "console",
+        "type": "debug",
+        "text": "[vite] connected."
+      },
+      {
+        "at": "2026-12-21T02:02:10.185Z",
+        "elapsedMs": 52546,
+        "phase": "verify-2000-cues-save",
+        "source": "websocket",
+        "action": "framesent",
+        "url": "ws://127.0.0.1:5208/?token=<redacted>",
+        "payload": "{\"type\":\"ping\"}"
+      }
+    ],
+    "commandRequests": [
+      {
+        "at": "2026-12-21T02:01:19.938Z",
+        "elapsedMs": 2299,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/95fc6241-030f-4154-9c97-8b94ea9ce73a/commands",
+        "commandId": "acb60cfd-4bfa-4b9c-8b6b-b67536d28063",
+        "type": "project.create",
+        "expectedVersions": [],
+        "operations": null
+      },
+      {
+        "at": "2026-12-21T02:01:19.987Z",
+        "elapsedMs": 2348,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/95fc6241-030f-4154-9c97-8b94ea9ce73a/commands",
+        "commandId": "e4d70478-76bf-4fe5-bdbf-a864d9bbc9b6",
+        "type": "asset.writeText",
+        "expectedVersions": [],
+        "operations": null
+      },
+      {
+        "at": "2026-12-21T02:01:20.024Z",
+        "elapsedMs": 2385,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/95fc6241-030f-4154-9c97-8b94ea9ce73a/commands",
+        "commandId": "52bca275-0074-41bb-9bfb-88e980d5eec4",
+        "type": "creation.batch",
+        "expectedVersions": [],
+        "operations": [
+          "canvas.show",
+          "editor.create",
+          "canvas.show"
+        ]
+      },
+      {
+        "at": "2026-12-21T02:01:26.769Z",
+        "elapsedMs": 9130,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/95fc6241-030f-4154-9c97-8b94ea9ce73a/commands",
+        "commandId": "6049c934-17d3-4030-beef-cf524d61282d",
+        "type": "asset.import",
+        "expectedVersions": [],
+        "operations": null
+      },
+      {
+        "at": "2026-12-21T02:01:26.845Z",
+        "elapsedMs": 9206,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/95fc6241-030f-4154-9c97-8b94ea9ce73a/commands",
+        "commandId": "c44be8ff-57ea-46cd-9ad4-fed2c0969dd2",
+        "type": "creation.batch",
+        "expectedVersions": [
+          {
+            "objectType": "editor_document",
+            "id": "bccb8ce4-dbc7-497b-a9d3-5284303baa3c",
+            "revision": 1
+          }
+        ],
+        "operations": [
+          "editor.save"
+        ]
+      },
+      {
+        "at": "2026-12-21T02:01:30.705Z",
+        "elapsedMs": 13066,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/95fc6241-030f-4154-9c97-8b94ea9ce73a/commands",
+        "commandId": "4d2ffb37-7989-4d58-a6ef-18f27cd8adbe",
+        "type": "creation.batch",
+        "expectedVersions": [
+          {
+            "objectType": "editor_document",
+            "id": "bccb8ce4-dbc7-497b-a9d3-5284303baa3c",
+            "revision": 3
+          }
+        ],
+        "operations": [
+          "editor.save"
+        ]
+      },
+      {
+        "at": "2026-12-21T02:01:33.928Z",
+        "elapsedMs": 16289,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "commandId": "8b3b6936-bb9d-4c1b-808c-490e6afae82e",
+        "type": "project.create",
+        "expectedVersions": [],
+        "operations": null
+      },
+      {
+        "at": "2026-12-21T02:01:33.957Z",
+        "elapsedMs": 16318,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "commandId": "bbb7d523-065d-4c96-88d2-95bcb4412829",
+        "type": "creation.batch",
+        "expectedVersions": [],
+        "operations": [
+          "editor.create",
+          "canvas.show"
+        ]
+      },
+      {
+        "at": "2026-12-21T02:01:44.166Z",
+        "elapsedMs": 26527,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "commandId": "b4ee4cb5-558c-47ba-87b1-a6dab7bf2734",
+        "type": "creation.batch",
+        "expectedVersions": [
+          {
+            "objectType": "editor_document",
+            "id": "e63021fd-3937-5c0c-a5bc-4f25df1a3e6c",
+            "revision": 1
+          }
+        ],
+        "operations": [
+          "editor.save"
+        ]
+      },
+      {
+        "at": "2026-12-21T02:01:46.812Z",
+        "elapsedMs": 29173,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "commandId": "05d9cd23-1f34-44dc-9b72-a7227eb1c0e5",
+        "type": "asset.import",
+        "expectedVersions": [],
+        "operations": null
+      },
+      {
+        "at": "2026-12-21T02:01:46.875Z",
+        "elapsedMs": 29236,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "commandId": "4ab77717-4e5f-4c4f-abd2-8080af52e9a4",
+        "type": "timeline.publishRender",
+        "expectedVersions": [
+          {
+            "objectType": "canvas_item",
+            "id": "9eef42c1-6c0c-54e8-92d1-00124eac071f",
+            "revision": 1
+          },
+          {
+            "objectType": "editor_document",
+            "id": "e63021fd-3937-5c0c-a5bc-4f25df1a3e6c",
+            "revision": 2
+          },
+          {
+            "objectType": "asset",
+            "id": "d94528e9-2aab-5ae9-a29d-1ddf4110c450",
+            "revision": 1
+          }
+        ],
+        "operations": null
+      },
+      {
+        "at": "2026-12-21T02:01:47.715Z",
+        "elapsedMs": 30076,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "commandId": "09d92616-e210-4113-ba9a-a8a32b8d5036",
+        "type": "creation.batch",
+        "expectedVersions": [
+          {
+            "objectType": "editor_document",
+            "id": "e63021fd-3937-5c0c-a5bc-4f25df1a3e6c",
+            "revision": 2
+          }
+        ],
+        "operations": [
+          "editor.save"
+        ]
+      },
+      {
+        "at": "2026-12-21T02:01:49.188Z",
+        "elapsedMs": 31549,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "commandId": "0cad0386-01ec-4669-bdf4-17a0d1ab5f96",
+        "type": "asset.import",
+        "expectedVersions": [],
+        "operations": null
+      },
+      {
+        "at": "2026-12-21T02:01:49.260Z",
+        "elapsedMs": 31621,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "commandId": "909bbe1e-d400-4b8d-adec-1d52087df6b5",
+        "type": "timeline.publishRender",
+        "expectedVersions": [
+          {
+            "objectType": "canvas_item",
+            "id": "9eef42c1-6c0c-54e8-92d1-00124eac071f",
+            "revision": 1
+          },
+          {
+            "objectType": "canvas_item",
+            "id": "07c326af-5b82-44bb-8a2d-8eebe968d9d4",
+            "revision": 1
+          },
+          {
+            "objectType": "editor_document",
+            "id": "e63021fd-3937-5c0c-a5bc-4f25df1a3e6c",
+            "revision": 3
+          },
+          {
+            "objectType": "asset",
+            "id": "fc487ad8-67c2-5481-9540-99461efae321",
+            "revision": 1
+          }
+        ],
+        "operations": null
+      },
+      {
+        "at": "2026-12-21T02:01:54.186Z",
+        "elapsedMs": 36547,
+        "phase": "save-2000-cues",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "commandId": "380c5833-f321-405e-aab6-357a24d4d858",
+        "type": "editor.save",
+        "expectedVersions": [
+          {
+            "objectType": "editor_document",
+            "id": "e63021fd-3937-5c0c-a5bc-4f25df1a3e6c",
+            "revision": 3
+          }
+        ],
+        "operations": null
+      }
+    ],
+    "commandResponses": [
+      {
+        "at": "2026-12-21T02:01:19.954Z",
+        "elapsedMs": 2315,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/95fc6241-030f-4154-9c97-8b94ea9ce73a/commands",
+        "status": 200,
+        "commandId": "acb60cfd-4bfa-4b9c-8b6b-b67536d28063",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 1
+      },
+      {
+        "at": "2026-12-21T02:01:20.016Z",
+        "elapsedMs": 2377,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/95fc6241-030f-4154-9c97-8b94ea9ce73a/commands",
+        "status": 200,
+        "commandId": "e4d70478-76bf-4fe5-bdbf-a864d9bbc9b6",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 2
+      },
+      {
+        "at": "2026-12-21T02:01:20.038Z",
+        "elapsedMs": 2399,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/95fc6241-030f-4154-9c97-8b94ea9ce73a/commands",
+        "status": 200,
+        "commandId": "52bca275-0074-41bb-9bfb-88e980d5eec4",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 3
+      },
+      {
+        "at": "2026-12-21T02:01:26.803Z",
+        "elapsedMs": 9164,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/95fc6241-030f-4154-9c97-8b94ea9ce73a/commands",
+        "status": 200,
+        "commandId": "6049c934-17d3-4030-beef-cf524d61282d",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 4
+      },
+      {
+        "at": "2026-12-21T02:01:26.912Z",
+        "elapsedMs": 9273,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/95fc6241-030f-4154-9c97-8b94ea9ce73a/commands",
+        "status": 200,
+        "commandId": "c44be8ff-57ea-46cd-9ad4-fed2c0969dd2",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 5
+      },
+      {
+        "at": "2026-12-21T02:01:30.788Z",
+        "elapsedMs": 13149,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/95fc6241-030f-4154-9c97-8b94ea9ce73a/commands",
+        "status": 200,
+        "commandId": "4d2ffb37-7989-4d58-a6ef-18f27cd8adbe",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 12
+      },
+      {
+        "at": "2026-12-21T02:01:33.938Z",
+        "elapsedMs": 16299,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "status": 200,
+        "commandId": "8b3b6936-bb9d-4c1b-808c-490e6afae82e",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 1
+      },
+      {
+        "at": "2026-12-21T02:01:33.975Z",
+        "elapsedMs": 16336,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "status": 200,
+        "commandId": "bbb7d523-065d-4c96-88d2-95bcb4412829",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 2
+      },
+      {
+        "at": "2026-12-21T02:01:44.259Z",
+        "elapsedMs": 26620,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "status": 200,
+        "commandId": "b4ee4cb5-558c-47ba-87b1-a6dab7bf2734",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 6
+      },
+      {
+        "at": "2026-12-21T02:01:46.827Z",
+        "elapsedMs": 29188,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "status": 200,
+        "commandId": "05d9cd23-1f34-44dc-9b72-a7227eb1c0e5",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 7
+      },
+      {
+        "at": "2026-12-21T02:01:46.951Z",
+        "elapsedMs": 29312,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "status": 200,
+        "commandId": "4ab77717-4e5f-4c4f-abd2-8080af52e9a4",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 8
+      },
+      {
+        "at": "2026-12-21T02:01:47.777Z",
+        "elapsedMs": 30138,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "status": 200,
+        "commandId": "09d92616-e210-4113-ba9a-a8a32b8d5036",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 9
+      },
+      {
+        "at": "2026-12-21T02:01:49.214Z",
+        "elapsedMs": 31575,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "status": 200,
+        "commandId": "0cad0386-01ec-4669-bdf4-17a0d1ab5f96",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 10
+      },
+      {
+        "at": "2026-12-21T02:01:49.338Z",
+        "elapsedMs": 31699,
+        "phase": "setup",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "status": 200,
+        "commandId": "909bbe1e-d400-4b8d-adec-1d52087df6b5",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 11
+      },
+      {
+        "at": "2026-12-21T02:01:54.934Z",
+        "elapsedMs": 37295,
+        "phase": "save-2000-cues",
+        "url": "http://127.0.0.1:5208/api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands",
+        "status": 200,
+        "commandId": "380c5833-f321-405e-aab6-357a24d4d858",
+        "receiptStatus": "applied",
+        "issues": [],
+        "eventCursor": 12
+      }
+    ],
+    "editorSaves": [
+      {
+        "commandId": "380c5833-f321-405e-aab6-357a24d4d858",
+        "startedAt": "2026-12-21T02:01:54.104Z",
+        "beforeSaveRevision": 3,
+        "beforeSaveEventCursor": 11,
+        "dialogNavigationCount": 7,
+        "dialogDocumentNavigationCount": 5,
+        "dialogUrl": "http://127.0.0.1:5208/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb",
+        "evaluateResult": {
+          "status": "applied",
+          "eventCursor": 12,
+          "changed": [
+            {
+              "objectType": "editor_document",
+              "id": "e63021fd-3937-5c0c-a5bc-4f25df1a3e6c",
+              "revision": 4
+            }
+          ]
+        },
+        "evaluateCompletedAt": "2026-12-21T02:01:55.332Z",
+        "navigationCountAfterEvaluate": 7,
+        "documentNavigationCountAfterEvaluate": 5,
+        "pageUrlAfterEvaluate": "http://127.0.0.1:5208/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb",
+        "receipt": {
+          "ok": true,
+          "status": 200,
+          "data": {
+            "commandId": "380c5833-f321-405e-aab6-357a24d4d858",
+            "projectId": "179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb",
+            "inputFingerprint": "a92270bd27ce8788b0c3b0a8f32ce3c53e919632b8d7809c4453429e69bd33db",
+            "status": "applied",
+            "changed": [
+              {
+                "objectType": "editor_document",
+                "id": "e63021fd-3937-5c0c-a5bc-4f25df1a3e6c",
+                "revision": 4
+              }
+            ],
+            "jobIds": [],
+            "issues": [],
+            "eventCursor": 12
+          }
+        },
+        "historyOperations": [
+          {
+            "commandId": "380c5833-f321-405e-aab6-357a24d4d858",
+            "type": "editor.save",
+            "state": "applied",
+            "cursor": 12,
+            "source": "ui"
+          }
+        ],
+        "changeEvents": [
+          {
+            "schemaVersion": 1,
+            "projectId": "179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb",
+            "cursor": 12,
+            "commandId": "380c5833-f321-405e-aab6-357a24d4d858",
+            "source": "ui",
+            "changed": [
+              {
+                "version": {
+                  "objectType": "editor_document",
+                  "id": "e63021fd-3937-5c0c-a5bc-4f25df1a3e6c",
+                  "revision": 4
+                },
+                "change": "updated"
+              }
+            ],
+            "jobIds": []
+          }
+        ],
+        "afterSaveRevision": 4,
+        "afterSaveOverlayCount": 2000,
+        "navigationCause": "unknown"
+      }
+    ],
+    "viteLogTail": "\n  VITE v6.4.4  ready in 130 ms\n\n  ➜  Local:   http://127.0.0.1:5208/\n2:01:36 AM [vite] http proxy error: /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks\nError: connect ECONNREFUSED 127.0.0.1:8058\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16)\n2:01:37 AM [vite] http proxy error: /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/version-counts\nError: connect ECONNREFUSED 127.0.0.1:8058\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16)\n2:01:37 AM [vite] http proxy error: /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/history\nError: connect ECONNREFUSED 127.0.0.1:8058\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16)\n2:01:38 AM [vite] http proxy error: /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks\nError: connect ECONNREFUSED 127.0.0.1:8058\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16)\n",
+    "serverLogTail": ".1:39124 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39140 - \"PUT /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/uploads/55f05e0b-0482-432e-b4c3-9f29a4d25c87 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39142 - \"POST /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/timeline-package-imports HTTP/1.1\" 400 Bad Request\nINFO:     127.0.0.1:39144 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/timeline-package-imports/eef1de07-74e9-42fe-afb0-5e612be384c7 HTTP/1.1\" 404 Not Found\nINFO:     127.0.0.1:39156 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39166 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39178 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39182 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39196 - \"POST /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/commands HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39200 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/canvas HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39212 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39226 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39178 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/receipts/380c5833-f321-405e-aab6-357a24d4d858 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39230 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/history HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39238 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/history HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39178 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/changes?after=11&limit=200 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39238 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39248 - \"GET /api/local-models HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39252 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/assets/a7ca04eb-417c-5ff8-bc4d-4f1bf90fb764/content HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39254 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39262 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/assets/a7ca04eb-417c-5ff8-bc4d-4f1bf90fb764/content HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39270 - \"PUT /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/views/4c59f9bb-555d-437d-b9c6-817503de5487 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39286 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:39296 - \"GET /api/local-models HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:43320 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:43324 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:43340 - \"GET /api/local-models HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:43356 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:43362 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:43376 - \"GET /api/updates HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:43380 - \"GET /api/local-models HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:34560 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:34568 - \"GET /api/creation/projects/179cd2b7-2ef6-41e2-ae9d-2e2298f7b6fb/tool-tasks HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:34572 - \"GET /api/local-models HTTP/1.1\" 200 OK\n"
+  },
+  "uiScale": {
+    "cueCount": 2000,
+    "durationSeconds": 600,
+    "measure": "Playwright fill+blur to two requestAnimationFrame callbacks (includes CDP round trips)",
+    "samplesMs": [
+      2464.893329999999,
+      1600.0809670000017,
+      1607.3052400000015,
+      1845.9085269999996,
+      1636.5445560000007,
+      1609.169498999996,
+      1687.9552479999984,
+      1629.4187359999996,
+      1707.9135489999971,
+      1776.8697630000024
+    ],
+    "heapBefore": {
+      "usedSize": 51823592,
+      "totalSize": 109076480,
+      "embedderHeapUsedSize": 6340824,
+      "backingStorageSize": 22985292
+    },
+    "openMs": 3295.0888840000043,
+    "heapAfter": {
+      "usedSize": 83568004,
+      "totalSize": 195559424,
+      "embedderHeapUsedSize": 64333808,
+      "backingStorageSize": 22074233
+    },
+    "browserVersion": {
+      "protocolVersion": "1.3",
+      "product": "Chrome/156.0.8078.149",
+      "revision": "@9f3bdf990179fe1c34dbeb23fef51d8b854c6410",
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36",
+      "jsVersion": "15.6.75.103"
+    }
+  }
+}
