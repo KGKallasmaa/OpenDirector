@@ -81,6 +81,11 @@ export const localModels = {
   "localModels.memoryRequirement": "≥ {min} GB（推荐 {recommended} GB）",
   "localModels.noGpu": "未检测到显卡",
   "localModels.title": "本地模型",
+  "localModels.disk.plan": "{volume} · 权重还需 {weights}，推理环境预留 {runtime}，共需 {required}，可用 {free}。",
+  "localModels.disk.short": "还差 {amount}。请释放空间后重新检查。",
+  "localModels.disk.checking": "正在核验缓存和磁盘空间…",
+  "localModels.disk.failed": "无法检查磁盘空间，请确认目录可读后重试。",
+  "localModels.disk.recheck": "重新检查空间",
   "localModels.loading": "正在读取本地模型…",
   "localModels.unsupported": "此主机暂无可用的本地配置，仍可使用接口服务。",
   "localModels.listHint":

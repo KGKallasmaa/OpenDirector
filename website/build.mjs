@@ -135,7 +135,7 @@ export function renderDownloadPage(template, installers, locale = "en-US") {
     dockerHref: `${repository}/blob/main/docs/guides/docker${chinese ? ".zh-CN" : ""}.md`,
     installHref: `${repository}/blob/main/docs/guides/installation${chinese ? ".zh-CN" : ""}.md`,
     aiInstallHref: chinese ? `${repository}/blob/main/README.zh-CN.md#一句话安装` : `${repository}#install-with-ai`,
-    dshHref: `${repository}/blob/main/plugins/deepseek-harness/README${chinese ? ".zh-CN" : ""}.md`,
+    dshHref: `${repository}/blob/main/plugins/deepseek-harness/README${chinese ? "" : ".en"}.md`,
     repositoryHref: repository,
     licenseHref: `${repository}/blob/main/LICENSE`,
     releaseHref: latest ? latest.notes : `${repository}/releases`,

@@ -98,7 +98,7 @@ def check_serve_keeps_running_after_reporting_ready(tmp_path, monkeypatch, encod
     with io.TextIOWrapper(output, encoding=encoding) as stdout:
         monkeypatch.setattr(sys, 'stdout', stdout)
         monkeypatch.setattr(module, 'web_root', lambda: tmp_path)
-        monkeypatch.setattr(module, 'data_root', lambda: tmp_path)
+        monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
         monkeypatch.setattr(module, 'require_free_port', lambda *_: None)
         monkeypatch.setattr(module.subprocess, 'Popen', Mock(return_value=process))
         monkeypatch.setattr(module.urllib.request, 'build_opener', lambda *_: opener)
@@ -247,6 +247,27 @@ def test_cli_exit_and_abrupt_parent_death_release_api_port_and_runtime_lock(tmp_
 # Installation
 
 # Installed resources and writable project storage have distinct roots.
+
+
+def test_desktop_workspace_preference_is_shared_and_pinned_until_restart(tmp_path, monkeypatch):
+    monkeypatch.delenv('OPENDIRECTOR_ROOT', raising=False)
+    monkeypatch.delenv('OPENDIRECTOR_DESKTOP_DATA', raising=False)
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.setenv('APPDATA', str(tmp_path))
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path))
+    custom = tmp_path / 'my videos'
+    custom.mkdir()
+    preference = installation.preference_directory() / 'project-location.json'
+    preference.parent.mkdir(parents=True, exist_ok=True)
+    preference.write_text(json.dumps({'initialize': str(custom)}), encoding='utf-8')
+    assert installation.folders().active.workspace.path == custom.resolve()
+    assert installation.legacy_workspace() is None
+    preference.unlink()
+    assert installation.folders().active.workspace.path == custom.resolve()
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path / 'isolated'))
+    assert installation.data_root() == tmp_path.resolve() / 'isolated' / 'workspace'
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path))
+    assert installation.data_root() == tmp_path.resolve()
 
 
 def test_wheel_defaults_to_user_workspace_not_package(tmp_path_factory):
@@ -405,3 +426,24 @@ def check_packaged_web_and_motion_render_routes_serve_upstream_threejs_license(m
     render_license = client.get('/api/creation/motion/render-assets/LICENSE', headers={'X-OpenDirector-Request': '1'})
     assert render_license.status_code == 200
     assert render_license.text == upstream_text
+
+
+def test_child_inherits_resolved_folders_even_if_preferences_change(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', 'data')
+    monkeypatch.setenv('HF_HOME', 'models')
+    monkeypatch.delenv('HF_HUB_CACHE', raising=False)
+    startup = installation.folders()
+    workspace = tmp_path.resolve() / 'data'
+    workspace.mkdir()
+    startup.file('HF_HOME').write_text(json.dumps({'root': str(workspace)}))
+    result = subprocess.check_output([sys.executable, '-c', """
+import json, sys
+from opendirector.installation import initialize_folders, data_root
+from opendirector.local_model_paths import huggingface_paths
+s = initialize_folders(sys.argv[1])
+print(json.dumps([str(data_root()), str(huggingface_paths()[1]), s.active.home.source, str(s.pending().home.path)]))
+""", startup.serialize()], cwd=workspace, text=True,
+        env={**os.environ, 'PYTHONPATH': str(Path(installation.__file__).parents[1])})
+    assert json.loads(result) == [str(workspace), str(tmp_path.resolve() / 'models/hub'), 'HF_HOME', str(workspace)]

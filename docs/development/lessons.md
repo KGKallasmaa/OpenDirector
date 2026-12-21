@@ -369,6 +369,8 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 
 ## GUI-launched desktop apps do not inherit the user's shell PATH
 
+- **#553 / #1193** A service can outlive a CLI installation. Recheck the selected executable even when the inventory cached a miss. Exercise installation and removal in one service process with an unchanged inherited PATH. / 服务启动后用户仍可能安装命令。即使列表缓存了未安装状态，重新检测也要查找实际命令。保持进程 PATH 不变，在同一服务进程中验证安装与移除。
+
 - **Trigger:** Launching the packaged desktop app from macOS Finder/Dock or a desktop launcher and probing an external CLI harness whose entry point uses `#!/usr/bin/env <interpreter>`.
 - **Lesson:** Finder launches OpenDirector with `launchd`'s minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`). Even when fallback discovery finds `~/.pi/agent/bin/pi`, the npm entry script invokes `/usr/bin/env node` while `node` lives in `/opt/homebrew/bin`, causing `pi --version` to exit 127. Terminal-launched smoke tests inherited the CI shell's full `PATH` and missed the failure, and discarding probe `stderr` hid the exit-127 root cause.
 - **Check:** Resolve the user's login shell `PATH` once when starting the desktop Host (keeping bundled `runtime/bin` first and falling back cleanly on timeout/failure), log non-zero probe `stderr`, and run POSIX packaged desktop smoke under a stripped `/usr/bin:/bin:/usr/sbin:/sbin` `PATH` with a split-directory `#!/usr/bin/env` harness fixture.

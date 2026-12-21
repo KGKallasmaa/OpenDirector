@@ -1,7 +1,8 @@
 import { desktopOffer, localChecker, installedVersion, hostPlatform, installerSources } from '../updates.js'
+import { downloadPolicy } from '../sources.js'
 import { projectLinks } from '../projects.js'
 import { randomUUID } from 'node:crypto'
-import { readFile, mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises'
+import { readFile, readdir, mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -21,14 +22,14 @@ test('accept HTTPS origins and loopback tunnels only', () => {
   assert.equal(address('http://127.0.0.1:18001'), 'http://127.0.0.1:18001')
   assert.equal(address('https://studio.example.com/', true), 'https://studio.example.com')
 })
-test('only follow a changed port within the previously selected desktop workspace', () => {
+test('only follow a changed port within the previously selected desktop workspace', async () => {
   const saved = { workspace: 'one', kind: 'desktop', url: 'http://127.0.0.1:18000' }
   const fresh = { ...saved, url: 'http://127.0.0.1:18001' }
-  assert.equal(boundTarget(saved, fresh), fresh)
-  assert.equal(boundTarget(saved, { ...fresh, workspace: 'two' }), null)
-  assert.equal(boundTarget(saved, undefined), null)
+  assert.equal(await boundTarget(saved, fresh), fresh)
+  assert.equal(await boundTarget(saved, { ...fresh, workspace: 'two' }), null)
+  assert.equal(await boundTarget(saved, undefined), null)
   const remote = { kind: 'remote', url: 'https://example.com' }
-  assert.equal(boundTarget(remote, fresh), remote)
+  assert.equal(await boundTarget(remote, fresh), remote)
 })
 test('one generic tool and guarded mutations', async () => {
   const tools = []
@@ -106,10 +107,10 @@ test('switch only after probing, preserve original on failure and reject stale c
   await runtime.change('remote', 'https://one.test', 0)
   await assert.rejects(runtime.change('remote', 'https://offline.test', 1), /offline/)
   assert.equal((await runtime.status()).connected.url, 'https://one.test')
-  await runtime.change('remote', 'https://two.test', 1)
+  await runtime.change('remote', 'https://two.test', 2)
   await assert.rejects(runtime.change('disconnect', null, 1), /changed/)
   assert.equal((await runtime.status()).connected.url, 'https://two.test')
-  await runtime.change('disconnect', null, 2)
+  await runtime.change('disconnect', null, 3)
   const state = await runtime.status()
   assert.equal(state.bound, null)
   assert.equal(state.remoteUrl, 'https://two.test')
@@ -158,7 +159,7 @@ test('opening the panel restores a valid binding, falls back in order and respec
         : url.endsWith('/api/updates')
           ? {
               platform,
-              downloadUrl: installerSources('0.1.10', platform, 'en-US')[0],
+              downloadUrl: installerSources('0.1.10', platform)[0],
               installation: 'desktop',
               current: '0.1.8',
               badge: true,
@@ -175,12 +176,13 @@ test('opening the panel restores a valid binding, falls back in order and respec
   }
   assert.equal((await r.status()).connected, null)
   assert.equal(await open(), desktop)
-  await r.change('remote', remote, 1)
+  await assert.rejects(r.change('local', null, 1), /workspaceBusy/)
+  assert.equal((await r.status()).connected.url, desktop)
+  await r.change('remote', remote, 2)
   assert.equal(await open(), remote)
   const offered = await r.status()
   assert.equal(offered.desktopUpdate, platform && '0.1.10')
-  assert.equal(offered.desktopInstaller, installerSources('0.1.10', platform, 'en-US')[0])
-  assert.equal(offered.desktopMirror, installerSources('0.1.10', platform, 'zh-CN')[0])
+  assert.equal(offered.desktopInstaller, installerSources('0.1.10', platform, downloadPolicy())[0])
   platform = platform === 'macOS arm64' ? 'Windows x64' : 'macOS arm64'
   assert.equal((await r.status()).desktopUpdate, undefined)
   assert.equal((await r.status()).desktopCanUpgrade, false)
@@ -193,7 +195,13 @@ test('opening the panel restores a valid binding, falls back in order and respec
   assert.equal(await open(), local)
   assert.equal((await r.status()).shared.url, local)
   assert.equal((await r.status()).running, null)
-  await r.change('install', null, (await r.status()).revision)
+  for (const action of ['installDesktop', 'startDesktop', 'install', 'local']) {
+    const before = await r.status()
+    assert.equal(before.workspaceOwner, 'local')
+    await assert.rejects(r.change(action, null, before.revision), /workspaceBusy/)
+    assert.deepEqual((await r.status()).connected, before.connected)
+  }
+  await r.change('connectLocal', local, (await r.status()).revision)
   assert.equal((await r.status()).installed, false)
   live.delete(local)
   assert.equal(await open(), undefined)
@@ -226,7 +234,8 @@ test('stop refuses a stale or foreign local service record without changing the 
   const file = join(folder, 'server.json')
   const saved = JSON.stringify({ kind: 'local', url })
   await writeFile(join(root, 'connection.json'), saved)
-  const kill = t.mock.method(process, 'kill', () => {
+  const kill = t.mock.method(process, 'kill', (_, signal) => {
+    if (signal === 0) return true
     throw Error('unexpected signal')
   })
   for (const candidate of [
@@ -236,11 +245,14 @@ test('stop refuses a stale or foreign local service record without changing the 
     { ...record, port: 18113 },
   ]) {
     await writeFile(file, JSON.stringify(candidate))
-    if (candidate !== record) assert.equal(r.boundTarget({ kind: 'local' }), undefined)
-    await assert.rejects(r.change('stop', { url, pid: candidate.pid }, 0), /stopFailed|changed/)
+    if (candidate !== record) assert.equal(await r.boundTarget({ kind: 'local' }), undefined)
+    await assert.rejects(
+      r.change('stop', { url, pid: candidate.pid }, (await r.status()).revision),
+      /stopFailed|changed/,
+    )
   }
   await assert.rejects(r.change('stop', { url, pid: 42 }, 0), /changed/)
-  assert.equal(kill.mock.callCount(), 0)
+  assert.ok(kill.mock.calls.every((call) => call.arguments[1] === 0))
   assert.equal(await readFile(join(root, 'connection.json'), 'utf8'), saved)
 })
 
@@ -463,7 +475,7 @@ test(
   },
 )
 
-test('platform and interface language select only official compatible installers', async () => {
+test('platform and mirror policy select only compatible publisher installers', async () => {
   const { fetchInstaller } = await import('../desktop-upgrade.js')
   assert.equal(hostPlatform('linux', 'x64'), undefined)
   assert.equal(hostPlatform('win32', 'arm64'), undefined)
@@ -477,11 +489,11 @@ test('platform and interface language select only official compatible installers
     assert.equal(hostPlatform(os, arch), platform)
     const tail = '/releases/download/v0.1.8/OpenDirector-v0.1.8-' + suffix
     const original = 'https://github.com/ThinkFlowLab/OpenDirector' + tail
-    assert.deepEqual(installerSources('0.1.8', platform, 'zh-CN'), [
+    assert.deepEqual(installerSources('0.1.8', platform, downloadPolicy()), [
       'https://atomgit.com/Allen23333/OpenDirector' + tail,
       original,
     ])
-    assert.deepEqual(installerSources('0.1.8', platform, 'en-US'), [original])
+    assert.deepEqual(installerSources('0.1.8', platform), [original])
     assert.deepEqual(installerSources('0.1.8', platform, 'https://invalid.test/'), [original])
     const downloads = []
     await assert.rejects(
@@ -489,7 +501,7 @@ test('platform and interface language select only official compatible installers
         '',
         '0.1.8',
         platform,
-        'en-US',
+        undefined,
         () => {},
         async (url) => {
           downloads.push(url)
@@ -522,7 +534,20 @@ test('mirror transport failures restart with GitHub, invalid digests stop instal
           : 'abc',
     )
   }
-  const attempt = () => fetchInstaller(dir, '0.1.8', 'Windows x64', 'zh-CN', () => {}, get)
+  const policy = downloadPolicy()
+  policy.mode = 'prefer-mirrors'
+  policy.cooldown = 0
+  policy.sources.github.mirrors = []
+  const attempt = () =>
+    fetchInstaller(
+      dir,
+      '0.1.8',
+      'Windows x64',
+      policy,
+      () => {},
+      get,
+      async () => 1,
+    )
   await attempt()
   assert.deepEqual(hosts, ['atomgit.com', 'github.com', 'github.com'])
   hosts.length = 0
@@ -617,6 +642,7 @@ test('desktop first use waits for readiness, reuses installed and running apps, 
   let path, ready
   const ops = {
     installedDesktop: async () => path,
+    verify: async (target) => (target === ready ? { state: 'running', install: { exe: path } } : null),
     installDesktop: async (locale) => {
       calls.push(locale)
       path = 'app'
@@ -639,11 +665,17 @@ test('desktop first use waits for readiness, reuses installed and running apps, 
   assert.equal(await run('installDesktop'), ready)
   assert.deepEqual(calls, ['zh-CN', 'desktopStarting', 'app'])
   calls.length = 0
-  await run('installDesktop')
+  await assert.rejects(run('installDesktop'), /changed/)
   assert.deepEqual(calls, [])
   ready = null
   await run('startDesktop')
   assert.deepEqual(calls, ['desktopStarting', 'app'])
+  ready = null
+  ops.verify = async () => ({ state: 'running', install: { exe: 'other' } })
+  await assert.rejects(run('startDesktop'), /changed/)
+  ready = null
+  ops.verify = async () => null
+  await assert.rejects(run('installDesktop'), /changed/)
   ready = null
   ops.startDesktop = async () => {
     throw Error('open')
@@ -704,17 +736,48 @@ test('uv network configuration survives without leaking unrelated credentials or
   assert.deepEqual(result, { ...network, PATH: '/bin', HOME: '/home/user' })
 })
 
-test('Windows requires registered running ownership for the restart action', async () => {
-  const { canUpgradeWindows } = await import('../windows-upgrade.js')
+test('Desktop exposes only verified controls and keeps installation paths and PIDs private', async () => {
+  const { desktopState } = await import('../desktop-upgrade.js')
+  const install = { exe: '/Applications/OpenDirector.app', version: '1.0.0' }
+  const running = async () => ({
+    state: 'running',
+    id: 'live',
+    installId: 'stable',
+    install,
+    owner: { pid: 42 },
+  })
   const target = { installer: 'release' }
-  assert.equal(await canUpgradeWindows(target, async () => ({ pid: 1, exe: 'OpenDirector.exe' })), true)
-  assert.equal(
-    await canUpgradeWindows(target, async () => {
+  assert.deepEqual(await desktopState(target, running), {
+    desktopState: 'found',
+    desktopControl: { state: 'running', id: 'live', installId: 'stable', version: '1.0.0' },
+    desktopCanUpgrade: true,
+  })
+  assert.equal((await desktopState({}, running)).desktopCanUpgrade, false)
+  assert.deepEqual(
+    await desktopState(target, async () => {
       throw Error('registration')
     }),
-    false,
+    {
+      desktopState: 'found',
+      desktopControl: null,
+      desktopCanUpgrade: false,
+    },
   )
-  assert.equal(await canUpgradeWindows(undefined, async () => assert.fail()), false)
+  const stopped = await desktopState(null, async () => ({
+    state: 'stopped',
+    id: 'off',
+    installId: 'stable',
+    install,
+  }))
+  assert.equal(stopped.desktopState, 'desktopStopped')
+  assert.deepEqual(stopped.desktopControl, {
+    state: 'stopped',
+    id: 'off',
+    installId: 'stable',
+    version: '1.0.0',
+  })
+  assert.equal((await desktopState(null, async () => undefined)).desktopState, 'uninstalled')
+  assert.equal((await desktopState(null, async () => null)).desktopState, 'missing')
 })
 
 test('unhealthy local services remain stoppable only with verified ownership', async () => {
@@ -794,4 +857,111 @@ test('local installation uses native Python and CLI paths on Windows and macOS',
     cli: '/DSH/runtime/bin/opendirector',
     site: '/DSH/runtime/lib/python3.12/site-packages',
   })
+})
+
+test('Windows finds uv outside a stale GUI PATH and keeps explicitly configured tools first', async () => {
+  const { findTool } = await import('../runtime-tools.js')
+  const { servicePath } = await import('../local-runtime.js')
+  const path = servicePath('C:/User Data', '', '.;"C:/Tools Python"', 'win32', 'D:/Local')
+  const installed = new Set([
+    'uv.exe',
+    'C:\\Tools Python\\uv.exe',
+    'D:\\Local\\Microsoft\\WinGet\\Links\\uv.exe',
+    'C:\\User Data\\scoop\\shims\\uv.exe',
+  ])
+  const find = () => findTool('uv', path, 'win32', (file) => installed.has(file))
+  for (const file of [...installed].slice(1)) {
+    assert.equal(find(), file)
+    installed.delete(file)
+  }
+  assert.equal(find(), undefined)
+})
+
+test('uv preview stays offline when absent and invalid downloads never reach extraction or cache', async (t) => {
+  const { privateTool } = await import('../runtime-tools.js')
+  const root = await mkdtemp(join(tmpdir(), 'od uv '))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const { downloadPolicy } = await import('../sources.js')
+  await writeFile(join(root, 'download-sources.toml'), '[policy]\nmode="official-only"')
+  const policy = downloadPolicy(root)
+  let requests = 0
+  const get = async (_, file) => {
+    requests++
+    await writeFile(file, 'invalid')
+  }
+  assert.equal(await privateTool(root, 'uv', false, { target: 'win32-x64', get, policy }), undefined)
+  assert.equal(requests, 0)
+  assert.deepEqual(await readdir(root), ['download-sources.toml'])
+  await assert.rejects(privateTool(root, 'uv', true, { target: 'win32-x64', get, policy }), /desktopVerify/)
+  await assert.rejects(
+    privateTool(root, 'ffmpeg', true, { target: 'darwin-arm64', get, policy }),
+    /desktopVerify/,
+  )
+  assert.equal(requests, 2)
+  assert.equal(await privateTool(root, 'uv', false, { target: 'win32-x64', get, policy }), undefined)
+  assert.equal(
+    (await readdir(root, { recursive: true })).some((name) => name.includes('.install-')),
+    false,
+  )
+})
+
+test('package discovery retries an unreachable index unless restricted to official downloads', async (t) => {
+  const { resolveWheel } = await import('../updates.js')
+  const { downloadPolicy } = await import('../sources.js')
+  const root = await mkdtemp(join(tmpdir(), 'od sources '))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await writeFile(
+    join(root, 'pip'),
+    `
+    const index = process.argv[process.argv.indexOf('--index-url') + 1]
+    if (index !== 'https://isolated-index.test/simple') process.exit(1)
+    process.stdin.resume()
+    process.stdin.on('end', () => console.log('opendirector==0.1.9'))
+  `,
+  )
+  await writeFile(
+    join(root, 'download-sources.toml'),
+    '[policy]\nmode="custom"\nprobe_timeout_ms=100\n[sources.pip]\nmirrors=["https://isolated-index.test/simple"]',
+  )
+  const lookup = () => resolveWheel(root, process.env.PATH, process.execPath, downloadPolicy(root))
+  assert.equal(await lookup(), '0.1.9')
+  await writeFile(join(root, 'download-sources.toml'), '[policy]\nmode="official-only"')
+  await assert.rejects(lookup(), /unavailable/)
+})
+
+test('bootstrap honors the repository mirror policy and never probes disabled mirrors', async (t) => {
+  const { downloadPolicy, ranked, failedSource } = await import('../sources.js')
+  const dir = await mkdtemp(join(tmpdir(), 'od-policy-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const origin = 'https://github.com/'
+  const custom = 'https://mirror.test/releases/'
+  const read = async (mode) => {
+    await writeFile(
+      join(dir, 'download-sources.toml'),
+      `[policy]
+mode="${mode}"
+probe_timeout_ms=450
+[sources.github]
+mirrors=["${custom}"]`,
+    )
+    return downloadPolicy(dir)
+  }
+  const measure = async (url, timeout) => {
+    assert.equal(timeout, 450)
+    return url.startsWith(origin) ? 1 : 5
+  }
+  assert.deepEqual(await ranked(await read('auto'), 'github', 'file', measure), [origin, custom])
+  assert.deepEqual(await ranked(await read('prefer-mirrors'), 'github', 'file', measure), [custom, origin])
+  const policy = await read('custom')
+  assert.deepEqual(policy.sources.pypi.mirrors, [])
+  assert.deepEqual(await ranked(policy, 'github', 'file', measure), [custom, origin])
+  failedSource(policy, 'github', custom)
+  assert.deepEqual(await ranked(policy, 'github', 'file', measure), [origin])
+  for (const mode of ['official-only', 'invalid']) {
+    const restricted = await read(mode)
+    assert.deepEqual(await ranked(restricted, 'pip', '/opendirector/', () => assert.fail()), [
+      'https://pypi.org/simple',
+    ])
+    assert.deepEqual(restricted.sources.python.mirrors, [])
+  }
 })

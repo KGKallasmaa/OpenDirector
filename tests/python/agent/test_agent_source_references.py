@@ -8,6 +8,7 @@ from uuid import UUID, uuid4, uuid5
 
 import pytest
 from fastapi.testclient import TestClient
+from opendirector.agent import conversations as disk_store
 from opendirector.agent.canvas_links import (
     canvas_link_guide,
     canvas_link_rule,
@@ -388,6 +389,7 @@ def test_missing_malformed_and_external_targets_are_typed_and_never_raise():
     assert resolve_canvas_link('https://example.test/a', project) == {
         'target': 'https://example.test/a', 'status': 'external'}
     assert link_targets('plain text without links') == []
+    assert canvas_links_for_text('[section](#section) [invalid](#canvas:bad) [empty](#)', project) == []
 
 
 def test_hidden_materialize_ambiguous_and_explicit_nodes():
@@ -405,6 +407,9 @@ def check_hidden_materialize_ambiguous_and_explicit_nodes():
 
     revealed = resolve_canvas_link(f'canvas:{hidden.id}', project)
     assert revealed['status'] == 'hidden' and revealed['action'] == 'reveal'
+
+    for target in (f'#{hidden.id}', f'#node-{hidden.id}', f'#canvas:{hidden.id}'):
+        assert resolve_canvas_link(target, project) == {**revealed, 'target': target}
 
     materialize = resolve_canvas_link('draft.md', project)
     assert materialize['status'] == 'materialize'
@@ -696,13 +701,21 @@ def frames(response):
     return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
 
 
+def persisted_messages(tmp_path):
+    for path in tmp_path.glob('**/agent-runs/conversations/streams/*.jsonl'):
+        blocks = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line]
+        messages, _ = disk_store._fold_blocks(blocks)
+        yield from messages
+
+
 async def empty_skills(*args):
     return []
 
 
-def test_finished_turn_persists_canvas_links_across_move_rename_and_reopen(tmp_path, monkeypatch):
+@pytest.mark.parametrize(('runtime', 'prefix'), [('default', 'canvas:'), ('codex', '#canvas:')])
+def test_finished_turn_persists_canvas_links_across_move_rename_and_reopen(tmp_path, monkeypatch, runtime, prefix):
     async def stream(self, run):
-        yield {'type': 'delta', 'text': f'Done [Finished note](canvas:{item_id})'}
+        yield {'type': 'delta', 'text': f'Done [Finished note]({prefix}{item_id})'}
 
     monkeypatch.setattr(agent.AgentRuntimes, 'stream', stream)
     monkeypatch.setattr(agent, 'runtime_available', lambda _: True)
@@ -753,7 +766,7 @@ def test_finished_turn_persists_canvas_links_across_move_rename_and_reopen(tmp_p
 
         turn_id = uuid4()
         response = client.post(assistant_path + '/turns', json={
-            'id': str(turn_id), 'runtime': 'default', 'text': 'Create the note'})
+            'id': str(turn_id), 'runtime': runtime, 'text': 'Create the note'})
         assert response.status_code == 200, response.text
         events = frames(response)
         assert events[-1]['type'] == 'end' and events[-1]['error'] is None
@@ -762,14 +775,11 @@ def test_finished_turn_persists_canvas_links_across_move_rename_and_reopen(tmp_p
         schema = json.loads((Path(__file__).resolve().parents[3] / 'apps/web/src/contracts/creation.schema.json').read_text(encoding='utf-8'))
         assert set(saved['canvasLinks'][0]) >= set(schema['output']['$defs']['ChatCanvasLink']['required'])
         from opendirector.domain.creation.chat import ChatCanvasLink
-        assert saved['canvasLinks'] == [ChatCanvasLink(target=f'canvas:{item_id}', status='focused',
+        assert saved['canvasLinks'] == [ChatCanvasLink(target=f'{prefix}{item_id}', status='focused',
                                                      nodeId=item_id, kind='text',
                                                      turnId=turn_id).model_dump(mode='json')]
 
-        conversations = [path for path in tmp_path.glob('**/agent-runs/conversations/*.json')
-                         if path.name != 'index.json']
-        persisted = next(message for path in conversations
-                         for message in json.loads(path.read_text(encoding='utf-8'))['messages']
+        persisted = next(message for message in persisted_messages(tmp_path)
                          if message['id'] == saved['id'])
         assert persisted['canvasLinks'] == saved['canvasLinks']
 

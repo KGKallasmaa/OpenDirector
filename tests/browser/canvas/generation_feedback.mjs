@@ -865,11 +865,17 @@ test("new_image_node_outputs", async () => {
   });
   // The user has chosen this image model in the assistant model picker, which
   // is the model a new node takes. Release the session so the page can edit.
+  const partition = crypto.randomUUID();
   {
     const session = crypto.randomUUID();
-    const scoped = { "X-OpenDirector-Session": session };
+    const scoped = {
+      "X-OpenDirector-Session": session,
+      "X-OpenDirector-Client-Partition": partition,
+    };
     assert.ok((await raw(project + "/open", { method: "POST", headers: scoped })).ok);
-    const { conversationId } = await call(project + "/assistant");
+    const conversation = await raw(project + "/assistant", { headers: scoped });
+    assert.ok(conversation.ok, await conversation.clone().text());
+    const { conversationId } = await conversation.json();
     const draft = await raw(project + "/assistant/draft", {
       method: "PUT",
       headers: scoped,
@@ -896,9 +902,10 @@ test("new_image_node_outputs", async () => {
       failedCanvas.push(response.status());
   });
   try {
-    await page.addInitScript(() =>
-      localStorage.setItem("opendirector.modelSetup.v1", "dismissed"),
-    );
+    await page.addInitScript((partition) => {
+      localStorage.setItem("opendirector.modelSetup.v1", "dismissed");
+      localStorage.setItem("opendirector.clientPartition.v1", partition);
+    }, partition);
     await page.goto(`${base}/ai-tool/ai-canvas/${projectId}?creation=unified`);
     await page
       .getByText("已保存到本机", { exact: true })

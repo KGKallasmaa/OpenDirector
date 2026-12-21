@@ -55,6 +55,7 @@ try {
     viewport: { width: 1500, height: 1000 },
   });
   await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", { value: "Win32" });
     if (!new URLSearchParams(location.search).has("setup")) {
       localStorage.setItem("opendirector.modelSetup.v1", "dismissed");
     }
@@ -288,6 +289,10 @@ try {
   await desktopPage.keyboard.press("Control+,");
   const settingsDialog = desktopPage.locator("dialog#settings-dialog[open]");
   await settingsDialog.waitFor();
+  assert.equal(
+    await settingsDialog.getByRole("button", { name: "模型接入", exact: true }).getAttribute("aria-current"),
+    "page",
+  );
   const assistantOpen = await desktopAssistant.isVisible();
   await desktopPage.keyboard.press("Control+j");
   await desktopPage.waitForTimeout(300);

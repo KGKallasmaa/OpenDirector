@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/guides/assets/opendirector-creative-harness.jpg" alt="OpenDirector 开源创作平台，展示八种智能体集成以及本地和在线模型" width="900" />
+  <img src="docs/guides/assets/opendirector-creative-harness.jpg" alt="OpenDirector 开源创作平台，展示七种智能体集成以及本地和在线模型" width="900" />
 </p>
 
 <p align="center">
@@ -64,7 +64,7 @@
 
 **OpenDirector 是一款开源 AI 视频创作与剪辑工具。** 从一份剧本或一段视频开始，让 AI 助手设计分镜、生成画面、替换角色。你随时可以接手改台词、挑镜头，在时间线上剪出成片，导出 MP4。
 
-- **生成视频** · 在同一个工程里使用 HappyWan、Kling 4.5 Preview、Seedance 2.6、MAGI-2 和 MiniMax-H3 等商业模型。
+- **生成视频** · 在同一个工程里使用 HappyWan、Kling 4.5 Preview、Muse Video 2、Seedance 2.6、MAGI-2 和 MiniMax-H3 等商业模型。
 - **修改已有视频** · 在[角色替换工坊](docs/guides/character-workshop.zh-CN.md)里按镜头换人，也可以用 vLLM-Omni 部署的 FastH3 局部重拍、擦除字幕或续写视频。
 - **在自己的设备上创作** · 通过 ComfyUI 或 vLLM-Omni 运行[本地模型](docs/guides/local-models.zh-CN.md)，生成视频、图片、音乐和配音。
 - **桌面与浏览器** · 在电脑上打开桌面版，或用 [Docker](docs/guides/docker.zh-CN.md) 把 OpenDirector 装到 NAS 或 Linux 服务器上，打开浏览器就能剪片。
@@ -73,7 +73,7 @@
 
 ## 架构
 
-[![OpenDirector 架构：使用入口、本地 Project Host、模型服务与数据边界](docs/guides/assets/architecture.zh-CN.png)](docs/guides/assets/architecture.zh-CN.png)
+[![OpenDirector 架构：使用入口、本地 Project Host、模型服务与数据边界](docs/guides/assets/architecture.zh-CN.svg)](docs/guides/assets/architecture.zh-CN.svg)
 
 OpenDirector 的创作框架（Creative Harness）通过本地 Project Host 连接应用和 CLI。Host 管理工程状态，也负责运行任务。
 
@@ -87,7 +87,7 @@ OpenDirector 的创作框架（Creative Harness）通过本地 Project Host 连�
 ## 最新动态 🔥
 
 - [2026/12/21] 我们发布了 [v0.1.9](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.9)，带来更强的视频生成、编辑和本地创作能力。
-  - 🎬 **前沿视频模型**：用 HappyWan、Kling 4.5 Preview、Seedance 2.6 生成镜头，用 HappyWan 优速版生成 4K HDR 视频。
+  - 🎬 **前沿视频模型**：用 HappyWan、Kling 4.5 Preview、Muse Video 2、Seedance 2.6 生成镜头，用 HappyWan 优速版生成 4K HDR 视频。
   - 🎭 **角色替换工坊**：自动拆分镜头，选中要替换的人物，其他镜头保留原片。
   - ✂️ **AI 视频编辑**：用 HappyWan Edit 一次修改多个镜头，还能局部重拍、擦除字幕、续写视频。
   - 📝 **剧本转分镜**：导入 Word 剧本，AI 自动拆成可编辑的分镜，改好台词就能逐镜生成视频。
@@ -205,7 +205,7 @@ opendirector serve
 - [使用指南](docs/guides/user-guide.zh-CN.md) — 创作模式、模型接入、AI 协作、画布、媒体编辑与导出。
 - [故障排查](docs/guides/user-guide.zh-CN.md#故障排查) — 安装、网络与代理直连、生成、保存与导出问题。
 - [业务 CLI](docs/guides/cli.md) — 通过终端或 Agent Shell 操作工程与 Motion Studio。
-- [DeepSeek Harness 插件](plugins/deepseek-harness/README.zh-CN.md) — 连接 OpenDirector，在 DSH 中查找工程并打开画布。
+- [DeepSeek Harness 插件](plugins/deepseek-harness/README.md) — 连接 OpenDirector，在 DSH 中查找工程并打开画布。
 - [文档索引](docs/README.md) — 架构、开发与验证文档。
 
 ## 社区交流

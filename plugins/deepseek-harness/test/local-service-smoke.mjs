@@ -16,7 +16,10 @@ const bin = join(home, '.local', 'bin')
 await mkdir(bin, { recursive: true })
 const stub = join(bin, windows ? 'uv.exe' : 'uv')
 await copyFile(windows ? join(process.env.SystemRoot, 'System32', 'where.exe') : '/usr/bin/false', stub)
+const hostPath = process.env.PATH
+if (windows) process.env.PATH = join(process.env.SystemRoot, 'System32')
 const { apply } = await import(pathToFileURL(resolve(process.argv[2], 'index.js')))
+process.env.PATH = hostPath
 let route, tool
 const ctx = {
   inject: (_, register) => register(ctx),
@@ -66,8 +69,25 @@ try {
   const failed = await request()
   assert.equal(failed.localError, 'missingUv')
   assert.equal(failed.installed, false)
+  assert.equal(failed.active, '')
+  assert.equal(failed.installation, undefined)
+  const reopened = await import(pathToFileURL(resolve(process.argv[2], 'runtime.js')).href + '?reopen')
+  const recovered = await reopened.status()
+  assert.equal(recovered.localError, 'installFailed')
+  assert.equal(recovered.revision, failed.revision)
   assert.equal((await waitForVersion(failed)).latest, undefined)
   await rm(stub)
+  const { privateTool } = await import(pathToFileURL(resolve(process.argv[2], 'runtime-tools.js')))
+  const root = join(home, 'opendirector-connector')
+  assert.equal(await privateTool(root, 'uv', false), undefined)
+  if (windows) {
+    const installed = execFileSync('where.exe', ['uv.exe'], { encoding: 'utf8' }).split(/\r?\n/)[0]
+    await copyFile(installed, stub)
+  } else {
+    const uv = await privateTool(root, 'uv', true)
+    assert.match(execFileSync(uv, ['--version'], { encoding: 'utf8' }), /^uv /)
+    assert.equal(await privateTool(root, 'uv', false), uv)
+  }
   execFileSync(
     'uv',
     [
@@ -113,6 +133,10 @@ try {
   ).json()
   const install = await waitForVersion(initial)
   assert.equal('opendirector==' + install.latest, expected)
+  if (windows) {
+    await rm(stub)
+    assert.equal(await privateTool(root, 'uv', false), undefined)
+  }
   const projectId = crypto.randomUUID()
   let stopped
   for (const action of ['install', 'local', 'local']) {
@@ -158,11 +182,23 @@ try {
     await assert.rejects(access(join(home, 'opendirector-connector', 'workspace')), { code: 'ENOENT' })
     if (action === 'install') {
       assert.equal(state.uninstallId, undefined)
+      if (windows) {
+        for (const tool of ['uv', 'ffmpeg', 'ffprobe']) {
+          const file = await privateTool(root, tool, false)
+          assert.ok(file)
+          assert.ok(
+            execFileSync(file, [tool === 'uv' ? '--version' : '-version'], { encoding: 'utf8' }).startsWith(
+              tool + ' ',
+            ),
+          )
+        }
+      }
       await assert.rejects(request('uninstall', { id: 'runtime:' + state.local.version }), /changed/)
       process.env.DSH_HOME = join(home, 'second')
       const peer = await import(pathToFileURL(resolve(process.argv[2], 'runtime.js')) + '?peer')
       process.env.DSH_HOME = home
-      await peer.change('install', null, 0)
+      await assert.rejects(peer.change('install', null, 0), /workspaceBusy/)
+      await peer.change('connectLocal', state.connected.url, (await peer.status()).revision)
       const shared = await peer.status()
       assert.equal(shared.installed, false)
       assert.equal(shared.running, null)
@@ -173,10 +209,20 @@ try {
         projects.projects,
       )
       await assert.rejects(peer.change('stop', state.running, shared.revision), /changed/)
-      await peer.change('disconnect', null, shared.revision)
-      assert.equal((await request()).running.pid, state.running.pid)
+      await peer.change('disconnect', null, (await peer.status()).revision)
+      await rm(record)
+      const recovered = await request()
+      assert.deepEqual(recovered.running, state.running)
+      assert.deepEqual(recovered.connected, state.connected)
+      assert.equal(recovered.uninstallId, undefined)
+      assert.equal((await peer.status()).running, null)
+      await assert.rejects(request('local'), /workspaceBusy/)
     }
-    stopped = await request('stop', state.running)
+    const restarted = await request('restart', state.running)
+    assert.notEqual(restarted.running.pid, state.running.pid)
+    assert.equal(restarted.connected.kind, 'local')
+    assert.equal((await request('listProjects', restarted.connected.url)).projects[0].id, projectId)
+    stopped = await request('stop', restarted.running)
     assert.equal(stopped.running, null)
     assert.equal(stopped.connected, null)
     console.log(

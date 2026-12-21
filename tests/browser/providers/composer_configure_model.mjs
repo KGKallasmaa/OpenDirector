@@ -93,6 +93,8 @@ test("composer_configure_model", async () => {
         );
         throw error;
       });
+    headers["X-OpenDirector-Client-Partition"] = await page.evaluate(() =>
+      localStorage.getItem("opendirector.clientPartition.v1") ?? "");
 
     // Another category being configured must not hide the action.
     await addCanvasNode(page, "图片");
@@ -154,10 +156,8 @@ test("composer_configure_model", async () => {
     await dialog.getByRole("button", { name: "对话", exact: true, pressed: true }).waitFor();
     await dialog.getByRole("button", { name: "关闭设置", exact: true }).click();
 
-    // The normal Settings entry retains General and the model overview.
     await page.getByRole("button", { name: "设置", exact: true }).click();
-    assert.equal(await dialog.getByRole("button", { name: "通用" }).getAttribute("aria-current"), "page");
-    await dialog.getByRole("button", { name: "模型接入", exact: true }).click();
+    assert.equal(await dialog.getByRole("button", { name: "模型接入", exact: true }).getAttribute("aria-current"), "page");
     await dialog.locator(".cw-model-setup").waitFor();
     await dialog.getByRole("button", { name: "关闭设置", exact: true }).click();
     assert.ok((await draftSaved).ok());

@@ -1,3 +1,4 @@
+import { projectFrameCommand } from "../../../apps/web/src/features/canvas/generationReferenceEdit.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadNodeReferences, NODE_REFERENCE_BATCH } from "../../../apps/web/src/backend/referenceCatalog.ts";
@@ -363,6 +364,28 @@ const connect = (doc: CanvasDocument, source: string, target: string) =>
     type: "add-edge",
     edge: { id: crypto.randomUUID(), source, target },
   });
+
+test("selecting a project image as last frame does not auto-fill the first frame", () => {
+  const a = image(), b = image(), target = video();
+  const doc = { ...createDocument(), nodes: [target, a] };
+  const last = applyCommand(doc, projectFrameCommand(doc, target, a, "lastFrameNodeId"));
+  assert.equal(last.nodes[0]!.data.settings?.firstFrameNodeId, undefined);
+  assert.equal(last.nodes[0]!.data.settings?.lastFrameNodeId, a.id);
+  const both = applyCommand(last, projectFrameCommand(last, last.nodes[0]!, b, "firstFrameNodeId"));
+  assert.equal(both.nodes[0]!.data.settings?.firstFrameNodeId, b.id);
+  assert.equal(both.nodes[0]!.data.settings?.lastFrameNodeId, a.id);
+  assert.equal(both.edges.length, 2);
+  const reuse = (protocol: "runninghub" | undefined) => applyCommand(
+    both, projectFrameCommand(both, both.nodes[0]!, a, "firstFrameNodeId", protocol),
+  );
+  const reused = reuse(undefined);
+  assert.deepEqual(reused.edges, both.edges);
+  assert.equal(reused.nodes[0]!.data.settings?.firstFrameNodeId, a.id);
+  assert.equal(reused.nodes[0]!.data.settings?.lastFrameNodeId, a.id);
+  assert.equal(reuse("runninghub").nodes[0]!.data.settings?.lastFrameNodeId, undefined);
+  assert.equal(both.hiddenNodes?.[0]?.id, b.id);
+  assert.throws(() => projectFrameCommand(both, both.nodes[0]!, image(), "lastFrameNodeId"));
+});
 
 test("Frame References — image / video", () => {
   // image connections fill first/last slots atomically, reject a third input and undo together

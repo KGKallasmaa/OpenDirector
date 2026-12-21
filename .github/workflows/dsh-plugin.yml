@@ -47,6 +47,15 @@ jobs:
         if: steps.scope.outputs.run-dsh != 'false'
         working-directory: plugins/deepseek-harness
         run: npm test
+      - name: Verify bilingual DSH panel lifecycle in Chromium
+        if: steps.scope.outputs.run-dsh != 'false'
+        run: |
+          npm ci --ignore-scripts
+          npm install --prefix "$RUNNER_TEMP/panel" --no-save --no-package-lock playwright-core@1.58.2
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/panel/node_modules/playwright-core/index.mjs"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node plugins/deepseek-harness/test/panel-smoke.mjs
       - name: Install and check the packed plugin
         if: steps.scope.outputs.run-dsh != 'false'
         working-directory: plugins/deepseek-harness

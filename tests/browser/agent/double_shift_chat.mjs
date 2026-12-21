@@ -159,6 +159,8 @@ test("jiuwenswarm_picker", async () => {
     );
     await page.goto(`${base}/ai-tool/ai-canvas/${projectId}`);
     await page.getByText("已保存到本机", { exact: true }).waitFor();
+    headers["X-OpenDirector-Client-Partition"] = await page.evaluate(() =>
+      localStorage.getItem("opendirector.clientPartition.v1") ?? "");
     const chatToggle = page.getByRole("button", { name: "与 AI 对话", exact: true });
     if (await chatToggle.getAttribute("aria-expanded") === "false") await chatToggle.click();
     const trigger = page.getByRole("button", { name: /^Agent：/ });
@@ -361,6 +363,9 @@ test("chat_local_editing", async () => {
     // A returning creator can edit local media after the model configuration is removed.
     await page.addInitScript(() => localStorage.setItem("opendirector.modelSetup.v1", "dismissed"));
     await page.goto(base + "/ai-tool/ai-canvas/" + projectId);
+    await page.getByText("Saved on this device", { exact: true }).waitFor({ state: "attached" });
+    headers["X-OpenDirector-Client-Partition"] = await page.evaluate(() =>
+      localStorage.getItem("opendirector.clientPartition.v1") ?? "");
     const mode = page.getByTestId("workspace-mode-agent");
     await mode.click();
     const assets = page.locator(".cw-creation-assets");
@@ -663,6 +668,9 @@ test("prompt_optimizer_workspace", async () => {
       localStorage.setItem("opendirector.locale.v1", "en-US");
     });
     await page.goto(base + "/ai-tool/ai-canvas/" + source.id);
+    await page.locator('.cw-workspace[aria-busy="false"]').waitFor();
+    headers["X-OpenDirector-Client-Partition"] = await page.evaluate(() =>
+      localStorage.getItem("opendirector.clientPartition.v1") ?? "");
     const mode = name => page.getByTestId("workspace-mode-" + name);
     const selectModel = async config => {
       await mode("agent").click();

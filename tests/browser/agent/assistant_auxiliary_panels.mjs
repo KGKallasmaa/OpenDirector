@@ -83,6 +83,8 @@ try {
   await page.goto(`${base}/ai-tool/ai-canvas/${projectId}`);
   try {
     await page.locator(".cw-save-status .saved").waitFor({ state: "attached" });
+    headers["X-OpenDirector-Client-Partition"] = await page.evaluate(() =>
+      localStorage.getItem("opendirector.clientPartition.v1") ?? "");
   } catch (error) {
     console.error({ errors, page: await page.locator("body").innerText() });
     throw error;

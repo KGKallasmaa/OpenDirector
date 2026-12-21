@@ -369,6 +369,7 @@ import {
       for (const [href, label] of [
         ["notes.md", "notes.md"],
         [`canvas:${nodeId}`, "Finished note"],
+        [`#canvas:${nodeId}`, "Anchored note"],
       ]) {
         const tree = anchorTree(href, label);
         prepareCanvasReferences({ targets: [], neutral: true })(tree as never);

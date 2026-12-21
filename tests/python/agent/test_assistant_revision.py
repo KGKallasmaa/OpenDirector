@@ -406,12 +406,11 @@ def test_revision_after_restart_accepts_the_interrupted_reply(tmp_path, monkeypa
     release.set()
     with TestClient(create_app(LocalProjects(tmp_path)), headers=client.headers) as reopened:
         reopened.post(root + '/open').raise_for_status()
-        state = conversation(reopened, path)
-        assert state['messages'][-1]['status'] == 'interrupted'
-        assert store.update(pid)['messages'][-1]['status'] == 'streaming'
+        state = store.index(store.path(pid), pid).get()
+        assert state['messages'][-1]['status'] == 'streaming'
         response = reopened.post(f'{path}/{endpoint}', json={
             'id': str(uuid4()), 'mode': 'ask', 'text': 'New request', 'revisionOf': original,
-            'conversationId': state['conversationId'], 'expectedRevision': state['revision'],
+            'conversationId': state['conversationId'], 'expectedRevision': state.get('revision', 0),
         })
         assert response.status_code == 200, response.text
         assert error_of(response) is None

@@ -80,6 +80,8 @@ try {
   );
   await page.goto(base);
   await page.getByText("已保存到本机", { exact: true }).waitFor();
+  headers["X-OpenDirector-Client-Partition"] = await page.evaluate(() =>
+    localStorage.getItem("opendirector.clientPartition.v1") ?? "");
   const panel = page.getByRole("complementary", { name: "AI 对话", exact: true });
   if (!(await panel.isVisible()))
     await page.getByRole("button", { name: "与 AI 对话", exact: true }).click();

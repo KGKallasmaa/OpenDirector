@@ -184,6 +184,9 @@ export const assistant = {
   "assistant.reply.empty": "This reply produced no content.",
   "assistant.failure.login":
     "The Agent CLI is not signed in, or its credential was rejected. Sign in with that CLI, or choose another runtime in the Agent panel.",
+  "assistant.failure.dsh.workspace": "Workspace access was denied. DeepSeek Harness did not start and no generation was submitted. Check read and write access for this account on this folder only, then choose Edit and resend.",
+  "assistant.failure.dsh.launch": "The system blocked dsh before any generation was submitted. Check whether this account can run dsh in this folder, then choose Edit and resend.",
+  "assistant.failure.dsh.sandbox": "A DeepSeek Harness tool could not use the workspace. Check sandbox availability and read/write access to this folder, and review existing jobs before choosing Edit and resend to avoid duplicates.",
   "assistant.failure.cleanup":
     "The Agent CLI process tree may still be running. Check system processes before retrying.",
   "assistant.failure.exit":
