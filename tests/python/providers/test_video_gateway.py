@@ -304,7 +304,8 @@ def unspawned(tmp_path, monkeypatch):
     web.mkdir()
     (web / "index.html").write_text("<!doctype html>")
     monkeypatch.setattr(launcher, "web_root", lambda: web)
-    monkeypatch.setattr(launcher, "data_root", lambda: tmp_path / "data")
+    monkeypatch.setenv("OPENDIRECTOR_DESKTOP_DATA", str(tmp_path / "preferences"))
+    monkeypatch.setenv("OPENDIRECTOR_ROOT", str(tmp_path / "data"))
 
     def refuse(*args, **kwargs):
         raise AssertionError("nothing may be spawned before the gateway configuration is accepted")
