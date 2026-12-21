@@ -229,12 +229,40 @@ def test_moss_space_error_identifies_weight_volume_and_missing_bytes(tmp_path, m
     monkeypatch.setattr(installer, 'model_files', lambda *args: [cached, moss.VAE])
     models.mkdir(parents=True)
     (models / cached.path).write_bytes(b'data')
+    runtime, weights = installer.space_plan([cached, moss.VAE])
+    assert runtime['runtimeBytes'] == 12 << 30 and runtime['weightsBytes'] == runtime['deficitBytes'] == 0
+    assert weights['runtimeBytes'] == 0 and weights['weightsBytes'] == moss.VAE.size
+    assert weights['deficitBytes'] == moss.VAE.size - 100
     with pytest.raises(LocalH3Error) as raised:
         installer.install(accept_license=True)
     assert raised.value.code == 'local_h3_space'
     assert raised.value.params['volume'] == models.resolve().anchor
     assert raised.value.params['freeBytes'] == 100
     assert raised.value.params['requiredBytes'] == moss.VAE.size
+
+
+def test_moss_shared_volume_counts_corrupt_cache_before_setup(tmp_path, monkeypatch):
+    installer = MossInstaller(tmp_path)
+    item = catalog.Artifact('weight', 4, hashlib.sha256(b'data').hexdigest())
+    models = installer.layout.models
+    models.mkdir(parents=True)
+    (models / item.path).write_bytes(b'xxxx')
+    monkeypatch.setattr(MossInstaller, 'platform_ok', True)
+    monkeypatch.setattr(installer, 'model_files', lambda *args: [item])
+    free = (12 << 30) + 4
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: free)
+    row, = installer.space_plan([item])
+    assert row['requiredBytes'] == free and row['deficitBytes'] == 0
+    free -= 1
+    assert installer.space_plan([item])[0]['deficitBytes'] == 1
+    with pytest.raises(LocalH3Error) as error:
+        installer.install(accept_license=True)
+    assert error.value.code == 'local_h3_space'
+    assert not installer.layout.source.exists()
+    assert (models / item.path).read_bytes() == b'xxxx'
+    (models / item.path).write_bytes(b'data')
+    monkeypatch.setattr(installer, 'runtime_ready', lambda: True)
+    assert installer.space_plan([item])[0]['requiredBytes'] == 0
 
 
 def test_moss_install_failure_keeps_child_output(tmp_path, monkeypatch):

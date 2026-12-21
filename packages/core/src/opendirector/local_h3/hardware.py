@@ -38,18 +38,26 @@ def weight_path(root: Path, models: Path, item: catalog.Artifact) -> Path:
     return existing if existing.is_file() and existing.stat().st_size == item.size else primary
 
 
-def installation_space(root: Path, models: Path, files: Iterable[catalog.Artifact],
-                       runtime_ready: bool) -> tuple[Path, int, int]:
+def space_requirements(root: Path, models: Path, files: Iterable[catalog.Artifact],
+                       runtime_ready: bool, *, verify: bool = False) -> list[tuple[Path, int, int, int]]:
     runtime = 0 if runtime_ready else catalog.EXTRA_BYTES
     weights = 0
     for item in files:
         path = weight_path(root, models, item)
-        if not path.is_file() or path.stat().st_size != item.size:
-            weights += modelscope.remaining_bytes(path, item.size, item.sha256)
+        present = (modelscope.verify(path, item.size, item.sha256) if verify else
+                   path.is_file() and path.stat().st_size == item.size)
+        if not present:
+            weights += modelscope.remaining_bytes(models / item.path, item.size, item.sha256)
     runtime_free = local_hardware.disk_free_bytes(root)
     if local_hardware.existing_parent(root).stat().st_dev == local_hardware.existing_parent(models).stat().st_dev:
-        return root, runtime_free, runtime + weights
-    return min(((root, runtime_free, runtime), (models, local_hardware.disk_free_bytes(models), weights)),
+        return [(root, runtime_free, runtime, weights)]
+    return [(root, runtime_free, runtime, 0), (models, local_hardware.disk_free_bytes(models), 0, weights)]
+
+
+def installation_space(root: Path, models: Path, files: Iterable[catalog.Artifact],
+                       runtime_ready: bool, *, verify: bool = False) -> tuple[Path, int, int]:
+    volumes = space_requirements(root, models, files, runtime_ready, verify=verify)
+    return min(((path, free, runtime + weights) for path, free, runtime, weights in volumes),
                key=lambda entry: entry[1] - entry[2])
 
 

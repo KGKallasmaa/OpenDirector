@@ -92,10 +92,17 @@ async def windows(low: bool = False) -> dict[str, str]:
     app.state.local_models.device.update(platform='Windows', arch='AMD64', supported=False)
     local_hardware.host = lambda: local_hardware.Host(system='Windows', arch='AMD64', memory_bytes=64 << 30)
     card = local_hardware.NvidiaGpu(uuid='GPU-A', name='NVIDIA RTX 4090', vram_mb=24576, driver='590.2')
+    local_hardware.disk_free_bytes = lambda _: round(19.1 * (1 << 30)) if low else 80 << 30
     if low:
         card = local_hardware.NvidiaGpu(uuid='GPU-B', name='NVIDIA RTX 3060 Laptop GPU', vram_mb=6144, driver='590.2')
     local_hardware.nvidia_gpus = lambda: (card,)
     return {'platform': 'Windows'}
+
+
+@app.post('/api/local-model-test/space')
+async def free_space():
+    local_hardware.disk_free_bytes = lambda _: 80 << 30
+    return {'ok': True}
 
 
 @app.post('/api/local-model-test/linux')

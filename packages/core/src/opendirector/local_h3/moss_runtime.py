@@ -17,6 +17,7 @@ from opendirector.local_h3.supervisor import Running, Supervisor
 
 class MossInstaller(Installer):
     common = ()
+    verify_space_cache = True
     artifact_url = staticmethod(moss.url)
 
     @staticmethod
@@ -48,6 +49,14 @@ class MossInstaller(Installer):
             return [moss.LORA]
         files = self.profile.artifacts
         return list(files if capabilities and 'accelerated' in capabilities else files[:-1])
+
+    def space_plan(self, files: list[catalog.Artifact]) -> list[dict[str, str | int]]:
+        volumes = hardware.space_requirements(self.layout.root, self.layout.models, files,
+                                              self.runtime_ready(), verify=self.verify_space_cache)
+        return [dict(volume=path.resolve().anchor, runtimeBytes=runtime, weightsBytes=weights,
+                     freeBytes=free, requiredBytes=runtime + weights,
+                     deficitBytes=max(0, runtime + weights - free))
+                for path, free, runtime, weights in volumes]
 
     def check_device(self) -> local_hardware.NvidiaGpu:
         device = self._device() if self.platform_ok else None

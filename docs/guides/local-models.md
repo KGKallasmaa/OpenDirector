@@ -386,6 +386,8 @@ they do not download models or establish GPU compatibility.
 
 ## Generate images with MOSS-Image-SFT on Windows
 
+Before downloading, the setup screen verifies cached weights and lists the additional space needed per drive. A new inference environment reserves 12 GiB. When both folders share a drive, the two requirements are added together. Changing Turbo LoRA recalculates the estimate. Free the indicated space and select **Recheck space** to continue.
+
 On Windows x64, choose **MOSS-Image-SFT** with **ComfyUI · CUDA** in the local model library.
 OpenDirector checks the NVIDIA GPU and driver before setup and checks PyTorch CUDA access at startup.
 Setup selects the diffusion model by GPU memory. A 16 GB or larger card uses BF16.

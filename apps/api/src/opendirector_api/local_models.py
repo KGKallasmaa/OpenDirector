@@ -69,6 +69,15 @@ def local_model_routes(service: LocalModels, engines: LocalEngines, windows: Mos
     async def catalog() -> dict[str, object]:
         return engines.library()
 
+    @router.get('/recipes/{recipe_id}/space')
+    async def space(recipe_id: str, accelerated: bool = True):
+        engine, _ = engines.resolve(recipe_id)
+        if engine is not windows:
+            raise local_error('local_model_recipe')
+        installer = windows.manager.installer
+        files = installer.model_files(['t2i', 'accelerated'] if accelerated else ['t2i'])
+        return await asyncio.to_thread(installer.space_plan, files)
+
     @router.get('/recipes/{recipe_id}/logs')
     async def logs(recipe_id: str, response: Response, attempt: str = Query('', max_length=32),
                    previous: str = Query('', max_length=32),

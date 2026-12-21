@@ -315,6 +315,8 @@ Host 管理带鉴权的回环网关和模型监督进程。网关在转发前检
 
 ## 在 Windows 上使用 MOSS-Image-SFT 文生图
 
+下载前，部署页会校验缓存的权重，按磁盘列出还需多少空间。新推理环境预留 12 GiB，两个目录在同一盘时合并计算。切换 Turbo LoRA 会重新估算。按提示释放空间后，点击「重新检查空间」继续。
+
 在 Windows x64 上打开本地模型库，选择 **MOSS-Image-SFT** 的 **ComfyUI · CUDA** 配置。
 部署前会检查 NVIDIA 显卡和驱动，启动前还会检查 PyTorch 能否使用 CUDA。
 点击「下载并启动」后，OpenDirector 会准备托管的 ComfyUI，从 Hugging Face 下载并校验

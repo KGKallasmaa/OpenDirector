@@ -204,6 +204,20 @@
   opacity: 0.65;
   margin: 0;
 }
+.cw-local-space {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.cw-local-space p {
+  margin: 0;
+}
+.cw-local-space [role="alert"] {
+  color: var(--settings-warning);
+}
 .cw-omni-steps {
   display: flex;
   gap: 22px;

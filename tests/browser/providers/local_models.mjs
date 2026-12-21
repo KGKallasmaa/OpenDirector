@@ -413,7 +413,17 @@ try {
     const profile = dialog.getByText(zh ? "INT8 · 低显存（实验性）" : "INT8 · Low VRAM (experimental)", { exact: true });
     await profile.waitFor();
     await dialog.getByText("12.7 GiB", { exact: true }).waitFor();
+    const space = dialog.getByRole("alert").filter({ hasText: "5.57 GiB" });
+    await space.waitFor();
+    assert.match(await space.innerText(), /12.67 GiB.*12.00 GiB.*24.67 GiB.*19.10 GiB/s);
+    const download = dialog.getByRole("button", { name: zh ? "下载并启动" : "Download and start", exact: true });
+    assert.ok(await download.isDisabled());
+    if (evidence) await page.screenshot({ path: evidence + "/space-" + locale + ".png" });
     await windowsTurbo.uncheck();
+    await dialog.getByRole("alert").filter({ hasText: "5.01 GiB" }).waitFor();
+    await fetch(base + "/api/local-model-test/space", { method: "POST", headers });
+    await dialog.getByRole("button", { name: zh ? "重新检查空间" : "Recheck space" }).click();
+    await space.waitFor({ state: "detached" });
     await dialog.getByText("12.1 GiB", { exact: true }).waitFor();
     assert.ok(await profile.isVisible());
     await dialog.getByText(zh ? "50 步" : "50 steps", { exact: true }).waitFor();

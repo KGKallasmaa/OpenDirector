@@ -155,6 +155,7 @@ def requirements_without_torch(text: str) -> str:
 class Installer:
     capabilities = catalog.CAPABILITIES
     common = catalog.COMMON_ARTIFACTS
+    verify_space_cache = False
 
     @property
     def all_files(self) -> tuple[catalog.Artifact, ...]:
@@ -413,7 +414,8 @@ class Installer:
         if not accept_license:
             raise LocalH3Error('local_h3_license')
         files = self.model_files(capabilities, reference)
-        require_space(*installation_space(self.layout.root, self.layout.models, files, self.runtime_ready()))
+        require_space(*installation_space(self.layout.root, self.layout.models, files, self.runtime_ready(),
+                                          verify=self.verify_space_cache))
         total = catalog.artifact_bytes(files)
         self.layout.ensure()
         state = _read_json(self.layout.state)
