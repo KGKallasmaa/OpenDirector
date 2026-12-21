@@ -406,6 +406,8 @@ def test_workspace_diagnosis_ignores_unrelated_denials(tmp_path):
     update = {'status': 'failed', 'content': [{'type': 'text', 'text': f'Permission denied: {work}-other'}]}
     record = {'params': {'update': update}}
     assert not deepseek.workspace_denied(record, work)
+    update['content'][0]['text'] = 'Error: sandbox mode "workspace-write" is requested but no sandbox backend is usable on this host'
+    assert deepseek.workspace_denied(record, work)
     update['status'] = 'completed'
     update['content'][0]['text'] = f'Permission denied: {work}'
     assert not deepseek.workspace_denied(record, work)

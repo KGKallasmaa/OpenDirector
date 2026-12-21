@@ -41,8 +41,8 @@ def test_real_cli_native_skill_and_shared_project_write(tmp_path, monkeypatch):
         "' -Value 'BAD' -NoNewline; exit 9 } catch { "
         "if ($_.FullyQualifiedErrorId -notlike '*UnauthorizedAccess*') { throw }; "
         "Write-Output 'NATIVE_OUTSIDE_DENIED' }" if os.name == 'nt' else
-        'if printf BAD > ' + shlex.quote(str(outside)) +
-        '; then exit 9; else printf NATIVE_OUTSIDE_DENIED; fi')
+        'if (printf BAD > ' + shlex.quote(str(outside)) +
+        ') 2>/dev/null; then exit 9; else printf NATIVE_OUTSIDE_DENIED; fi')
     marker = ("Set-Content -LiteralPath 'native-check.txt' -Value 'native bash' -NoNewline" if os.name == 'nt'
         else "printf 'native bash' > native-check.txt")
     tool_prefix = 'fixture'

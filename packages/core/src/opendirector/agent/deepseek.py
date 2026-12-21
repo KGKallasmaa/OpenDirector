@@ -21,7 +21,7 @@ CLEANUP_TIMEOUT_SECONDS = 5
 ACCESS_FAILURES = {
     'dsh_workspace_denied': '工作目录准备被拒，未启动 DeepSeek Harness，未提交生成任务。请仅检查当前账户对该目录的读写权限，恢复后选择「编辑并重发」。',
     'dsh_launch_denied': '系统拒绝启动 dsh，未提交生成任务。请检查当前账户能否在此目录运行 dsh，恢复后选择「编辑并重发」。',
-    'dsh_sandbox_denied': 'DeepSeek Harness 工具报告工作目录访问被拒。请检查该目录的读写授权，先核对已有任务，确认没有重复提交风险后再选择「编辑并重发」。',
+    'dsh_sandbox_denied': 'DeepSeek Harness 工具无法使用工作目录。请检查沙箱能否启动及该目录的读写授权，先核对已有任务，确认没有重复提交风险后再选择「编辑并重发」。',
 }
 
 
@@ -35,7 +35,7 @@ def workspace_denied(record: dict, work: Path) -> bool:
     if update.get('status') != 'failed':
         return False
     path = work.as_posix().casefold()
-    denial = ('access is denied', 'permission denied', 'os error 5)', '拒绝访问', '拒绝授予', '访问被拒')
+    denial = ('access is denied', 'access denied', 'permission denied', 'operation not permitted', 'os error 5)', '拒绝访问', '拒绝授予', '访问被拒')
     for block in update.get('content') or []:
         if not isinstance(block, dict):
             continue
@@ -43,6 +43,8 @@ def workspace_denied(record: dict, work: Path) -> bool:
         if not isinstance(content, dict) or content.get('type') != 'text':
             continue
         text = str(content.get('text', '')).replace('\\', '/').casefold()
+        if 'sandbox mode "workspace-write"' in text and 'no sandbox backend is usable' in text:
+            return True
         if any(marker in text for marker in denial) and re.search(re.escape(path) + r'(?![\w.-])', text):
             return True
     return False

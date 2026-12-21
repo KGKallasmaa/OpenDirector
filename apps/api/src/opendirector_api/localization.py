@@ -338,7 +338,7 @@ ENGLISH_BY_CODE = {
     "moss_layout_reference": "MOSS layout JSON does not accept additional text references. Put the requirements in the JSON or remove the text references.",
     "dsh_workspace_denied": "Workspace access was denied. DeepSeek Harness did not start and no generation was submitted. Check read and write access for this account on this folder only, then choose Edit and resend.",
     "dsh_launch_denied": "The system blocked dsh before any generation was submitted. Check whether this account can run dsh in this folder, then choose Edit and resend.",
-    "dsh_sandbox_denied": "A DeepSeek Harness tool reported denied workspace access. Check read and write access for this folder and review existing jobs before choosing Edit and resend to avoid duplicates.",
+    "dsh_sandbox_denied": "A DeepSeek Harness tool could not use the workspace. Check sandbox availability and read/write access to this folder, and review existing jobs before choosing Edit and resend to avoid duplicates.",
     "deepseek_login": "Sign in to DeepSeek Harness, then try again.",
     "antigravity_login": "Antigravity CLI is not signed in or its sign-in expired. Run agy in a terminal to sign in, then try again.",
     "antigravity_models": "Could not read the Antigravity model list. Check the local agy installation.",
