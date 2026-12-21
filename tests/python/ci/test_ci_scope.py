@@ -355,6 +355,9 @@ def test_workflow_wires_every_heavy_lane_to_successful_static_scope():
     assert windows['runs-on'] == 'windows-latest'
     assert any('pytest tests/python/desktop/test_launcher.py' in step.get('run', '') for step in windows['steps'])
     for case in ('test_deepseek_runtime.py::test_install_dsh_while_welcome_is_open',
+                 'test_deepseek_runtime.py::test_workspace_denial_keeps_input_for_explicit_retry',
+                 'test_owner_rights.py::TestWindowsOwnerRights::test_original_root_and_outside_acl_survive',
+                 'test_owner_rights.py::TestWindowsOwnerRights::test_partial_preparation_is_rolled_back',
                  'test_assistant_conversations.py::test_windows_stop_bounds_failed_taskkill',
                  'test_native_runtime.py::test_windows_stop_parent_exits_during_taskkill'):
         assert any(case in step.get('run', '') for step in windows['steps'])

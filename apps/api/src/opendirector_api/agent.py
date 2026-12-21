@@ -947,6 +947,8 @@ def _localized_failure(record: dict, language: str | None) -> dict:
     result = record.copy()
     result['error'] = localized_error_for_language(
         language, chinese=record['error'], status=result.pop('_errorStatus'), code=record['errorCode'])
+    if workspace := result.get('errorWorkspace'):
+        result['error'] += ' ' + workspace
     return result
 
 
@@ -1746,6 +1748,8 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             elif not isinstance(failure, ProjectError):
                 failure = ProjectError('Agent 执行失败，请检查后端日志。', 500)
             error = {'error': str(failure), 'errorCode': failure.code, '_errorStatus': failure.status}
+            if failure.code in {'dsh_workspace_denied', 'dsh_launch_denied', 'dsh_sandbox_denied'} and failure.details:
+                error['errorWorkspace'] = failure.details['workspace']
 
         async def renew_session() -> None:
             """Keep the project writable while a turn outlives the lease it started under."""

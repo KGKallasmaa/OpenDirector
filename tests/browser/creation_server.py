@@ -277,6 +277,9 @@ if args.assistant_fixture:
         if run.runtime == 'codex' and not run.runtime_model:
             yield {'type': 'model', 'model': 'gpt-fixture'}
         prompt = run.messages[-1]['content'].partition('\n')[0]
+        if prompt == '工作区拒绝测试':
+            from opendirector.agent.deepseek import access_failure
+            raise access_failure(run.work_directory(), 'dsh_workspace_denied')
         if '读取本轮附件' in run.messages[-1]['content']:
             gateway = ToolGateway(self.business, run)
             try:

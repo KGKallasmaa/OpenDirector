@@ -31,6 +31,8 @@
 
 **首次连接 DeepSeek Harness Desktop**　OpenDirector 需要使用 `dsh` 命令。在运行 OpenDirector 服务的电脑上打开 DeepSeek Harness，选择「应用 → 管理 dsh 命令 → 安装」。切回「选择已有 Harness」会自动检测，也可以点击「重新检测」。看到可选择状态后点击 DeepSeek Harness。如果提示未登录，在 DeepSeek Harness 中登录后再回来。Windows 还会读取当前用户更新后的 PATH，无需在 OpenDirector 中输入命令。
 
+**能聊天却无法执行命令时**，请查看失败回复中显示的目录。路径从 OpenDirector 状态目录下的 `agent-work` 开始。仅检查当前账户对此目录的读写权限。若系统拒绝启动 dsh，请检查运行该命令的权限。若助手已启动后工具才报错，可能已有其他操作执行，请先核对任务记录。确认安全后，在原消息上选择「编辑并重发」，检查输入再发送。OpenDirector 不会自动重试或要求完全访问权限。
+
 选择外部 Agent harness（Codex、OpenCode、Claude Code、DeepSeek Harness、JiuwenSwarm、Pi、Antigravity 和 WorkBuddy Code）时，OpenDirector 优先检查后端的 `PATH`，再查找常见 CLI 安装目录，包括用户命令目录、npm/nvm、Bun、Volta、Windows Scoop 与 Python Scripts，以及 macOS Homebrew 和用户 Python 命令目录。同时检查 Codex 桌面版、OpenCode 的 `.opencode/bin`、Claude 的 `.claude/local`，Pi 的 `~/.pi/agent/bin`、Antigravity 的 `~/.gemini/bin`、WorkBuddy 桌面应用内置的 CLI 目录，以及配置的 npm、pipx 和 uv 命令目录。检测仅访问已知目录，不扫描整个磁盘；找到 CLI 后仍需检查认证与配置是否就绪。其他安装位置可加入后端的 `PATH`，然后重启后端。
 
 桌面端的**默认智能体**使用内置 Pi 和你在 OpenDirector 保存的语言模型。无需单独安装或登录 Pi，也无需重新填写模型配置。打开原对话，直接发送下一条消息即可。升级后的首次续聊会读取项目中保存的对话，原有轮次仍可查看 OpenCode 轨迹。

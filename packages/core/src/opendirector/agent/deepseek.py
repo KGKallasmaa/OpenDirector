@@ -3,6 +3,7 @@ import asyncio
 from contextlib import suppress
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -16,6 +17,35 @@ from opendirector.domain.projects import ProjectError
 
 
 CLEANUP_TIMEOUT_SECONDS = 5
+
+ACCESS_FAILURES = {
+    'dsh_workspace_denied': '工作目录准备被拒，未启动 DeepSeek Harness，未提交生成任务。请仅检查当前账户对该目录的读写权限，恢复后选择「编辑并重发」。',
+    'dsh_launch_denied': '系统拒绝启动 dsh，未提交生成任务。请检查当前账户能否在此目录运行 dsh，恢复后选择「编辑并重发」。',
+    'dsh_sandbox_denied': 'DeepSeek Harness 工具报告工作目录访问被拒。请检查该目录的读写授权，先核对已有任务，确认没有重复提交风险后再选择「编辑并重发」。',
+}
+
+
+def access_failure(work: Path, code: str) -> ProjectError:
+    directory = Path(*work.parts[-4:]).as_posix() if work.parent.parent.parent.name == 'agent-work' else work.name
+    return ProjectError(ACCESS_FAILURES[code], 403, code=code, details={'workspace': directory})
+
+
+def workspace_denied(record: dict, work: Path) -> bool:
+    update = record['params']['update']
+    if update.get('status') != 'failed':
+        return False
+    path = work.as_posix().casefold()
+    denial = ('access is denied', 'permission denied', 'os error 5)', '拒绝访问', '拒绝授予', '访问被拒')
+    for block in update.get('content') or []:
+        if not isinstance(block, dict):
+            continue
+        content = block.get('content', block)
+        if not isinstance(content, dict) or content.get('type') != 'text':
+            continue
+        text = str(content.get('text', '')).replace('\\', '/').casefold()
+        if any(marker in text for marker in denial) and re.search(re.escape(path) + r'(?![\w.-])', text):
+            return True
+    return False
 
 
 class Client:

@@ -932,6 +932,33 @@ test("assistant_sessions", async () => {
       (chat) => !chat.activeTurnId && chat.messages.at(-1)?.status === "complete", "Complete another turn after cleanup failure");
     assert.equal(resumed.conversationId, interrupted.conversationId);
 
+    await create.click();
+    await until(editorText, (text) => text === "", "Fresh conversation for failed workspace setup");
+    await editor.fill("工作区拒绝测试");
+    await send.click();
+    const blocked = await until(() => api(path),
+      chat => chat.messages.at(-1)?.errorCode === "dsh_workspace_denied" && !chat.activeTurnId,
+      "Persist failed setup before a retry");
+    const directory = "agent-work/" + projectId + "/" + blocked.messages[0].id + "/work";
+    await panel.getByRole("log").getByText(/未启动 DeepSeek Harness/).waitFor();
+    await page.getByRole("button", { name: "EN", exact: true }).click();
+    const error = page.getByRole("log").getByText(/DeepSeek Harness did not start/);
+    await error.waitFor();
+    assert.ok((await error.innerText()).includes(directory));
+    await page.getByRole("button", { name: "中文", exact: true }).click();
+    await page.reload();
+    await page.getByText("已保存到本机", { exact: true }).waitFor();
+    await show();
+    await panel.getByRole("button", { name: "编辑并重发", exact: true }).click();
+    await until(editorText, text => text === "工作区拒绝测试", "Recover the original input");
+    assert.equal((await api(path)).messages.length, 2);
+    await editor.fill("重试同一任务");
+    await send.click();
+    const retried = await until(() => api(path),
+      chat => !chat.activeTurnId && chat.messages.at(-1)?.status === "complete", "Retry after access restored");
+    assert.equal(retried.conversationId, blocked.conversationId);
+    assert.equal(retried.messages.filter(m => m.text === "重试同一任务").length, 1);
+
     assert.deepEqual(errors, []);
     console.log(
       "Assistant sessions: create, switch, rename, delete, reopen, drafts, attachments, model context, streaming guard, retry, undo isolation, narrow layout and screenplay review passed.",
