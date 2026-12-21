@@ -437,13 +437,18 @@ class NativeRuntime:
             server = model_server = model = None
             permissions = AsyncExitStack()
             try:
-                work.mkdir(parents=True, exist_ok=reuse_workspace)
-                if runtime == 'deepseek':
-                    # A fresh tree is initialized before copying files. A saved
-                    # session already has its standing projection; only lease
-                    # its ancestors and validate the populated tree on resume.
-                    await permissions.enter_async_context(native_owner_access(work,
-                        **({'initialized': True} if reuse_workspace else {})))
+                try:
+                    work.mkdir(parents=True, exist_ok=reuse_workspace)
+                    if runtime == 'deepseek':
+                        # A fresh tree is initialized before copying files. A saved
+                        # session already has its standing projection; only lease
+                        # its ancestors and validate the populated tree on resume.
+                        await permissions.enter_async_context(native_owner_access(work,
+                            **({'initialized': True} if reuse_workspace else {})))
+                except PermissionError as error:
+                    if runtime == 'deepseek':
+                        raise deepseek.access_failure(work, 'dsh_workspace_denied') from error
+                    raise
                 if runtime == 'opencode':
                     try:
                         git = await asyncio.create_subprocess_exec(
@@ -728,10 +733,6 @@ class NativeRuntime:
                         run.save_native_session(completed_session, selection,
                             engine_directory=native_work,
                             work_turn_id=UUID(native_work.parent.name))
-            except PermissionError as error:
-                if runtime == 'deepseek' and process is None:
-                    raise deepseek.access_failure(work, 'dsh_workspace_denied') from error
-                raise
             finally:
                 primary = sys.exc_info()[1]
                 if waiting_guard is not None:
