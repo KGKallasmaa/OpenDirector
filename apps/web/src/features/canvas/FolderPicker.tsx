@@ -1,3 +1,4 @@
+import { folderTitles } from "../../backend/folders";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { errorMessage, json, request } from "../../backend/api";
 import type { FolderKey, Listing, Location } from "../../backend/folders";
@@ -61,7 +62,7 @@ export function FolderPicker({ folderKey, busy, saveError, onSelect, onClose }: 
     (hidden || !item.name.startsWith(".")) && item.name.toLowerCase().includes(search),
   ) ?? [];
   const disabled = loading || busy;
-  const title = t(folderKey === "HF_HOME" ? "settings.hfHome" : "settings.workspace");
+  const title = t(folderTitles[folderKey]);
 
   return (
     <dialog className="cw-folder-picker" ref={dialog} aria-labelledby="folder-picker-title"

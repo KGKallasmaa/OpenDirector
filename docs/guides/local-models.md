@@ -12,7 +12,7 @@ Open **Settings → General → Local models folder**. Click **Choose folder**, 
 
 Use **Clear selection** to follow the environment or defaults again. Restart the desktop app or backend service to apply changes. System variables and existing files stay unchanged. H3 and MOSS download new weights to this cache. They can still read matching weights from the installation’s `models` folder when missing from the cache.
 
-Inference runtimes keep their default or explicitly chosen install locations. Changing **Local models folder** affects cache and sign-in locations and leaves existing files in place.
+Choose **Change storage locations** in Windows MOSS setup or open **Settings → General**. Check projects, weights and the ComfyUI runtime separately. Select a trusted private folder for the runtime. MOSS uses its `local-moss-sft` subfolder. Explicit H3 locations still take precedence. With no manual choice the runtime follows `OPENDIRECTOR_LOCAL_MODELS_ROOT` or the default. Check the pending paths and restart Desktop or the backend service. Return to the model to recheck space. Clearing the choice restores the original location. Files stay in place.
 
 ## Model library
 

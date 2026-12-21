@@ -1,3 +1,4 @@
+import { WorkspaceSettings } from "../canvas/WorkspaceSettings";
 import { DeploymentLogs } from "./DeploymentLogs";
 import { useEffect, useState } from "react";
 import { errorMessage } from "../../backend/api.ts";
@@ -475,6 +476,7 @@ export function LocalModelsPanel({
       ? initialKind
       : "all",
   );
+  const [storageOpen, setStorageOpen] = useState(false);
   const [wizard, setWizard] = useState<Selection | null>(null);
   const [view, setView] = useState<
     "library" | "deployments" | "engines" | "weightManager"
@@ -577,7 +579,7 @@ export function LocalModelsPanel({
   });
   const open = (recipe: Selection) => {
     if (recipe.setup === "h3") setDialog("install");
-    else setWizard(recipe);
+    else { setStorageOpen(false); setWizard(recipe); }
   };
 
   function accelerated(recipe: Selection) {
@@ -848,6 +850,18 @@ export function LocalModelsPanel({
                 </button>
               )}
             </div>
+          )}
+          {checkSpace && (
+            <section className="cw-model-storage">
+              <button className="cw-settings-button" aria-expanded={storageOpen}
+                onClick={() => setStorageOpen(!storageOpen)}>
+                {t(storageOpen ? "settings.storageBack" : "settings.storageChange")}
+              </button>
+              {storageOpen && <>
+                <p>{t("settings.storageExplain")}</p>
+                <WorkspaceSettings deployment />
+              </>}
+            </section>
           )}
           {hasMergedLora(wizard.setup, wizard.kind) && (
             <p className="cw-local-note">{t("localModels.cuda.mergeSpace")}</p>

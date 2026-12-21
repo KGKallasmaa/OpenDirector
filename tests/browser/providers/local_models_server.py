@@ -20,6 +20,12 @@ parser.add_argument('--port', type=int, default=8042)
 args = parser.parse_args()
 root = Path(tempfile.mkdtemp(prefix='opendirector-local-models-'))
 os.environ['LOCALAPPDATA'] = str(root)
+os.environ['OPENDIRECTOR_DESKTOP_DATA'] = str(root)
+os.environ['OPENDIRECTOR_LOCAL_MODELS_ROOT'] = str(root / 'engines')
+os.environ['HF_HOME'] = str(root / 'weights')
+os.environ.pop('HF_HUB_CACHE', None)
+for folder in ('engines', 'weights'):
+    (root / folder / 'New disk').mkdir(parents=True)
 os.environ['OPENDIRECTOR_LOCAL_H3_ROOT'] = str(root / 'h3')
 
 
