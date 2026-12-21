@@ -56,10 +56,18 @@ for (const first of [true, false]) {
     state = await command('disconnect')
     assert.ok(!state.connected)
     assert.equal(state.desktopControl.id, id)
-    assert.ok((await listProjects(url, AbortSignal.timeout(15000))).some((row) => row.id === projectId))
+    await assert.rejects(listProjects(url, AbortSignal.timeout(15000)), /changed/)
+    const direct = await fetch(url + '/api/creation/projects?navigation=true', {
+      headers: { 'X-OpenDirector-Request': '1' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000),
+    })
+    assert.ok(direct.ok)
+    assert.ok((await direct.json()).projects.some((row) => row.id === projectId))
     state = await command('desktop', url)
     assert.equal(state.connected.url, url)
     assert.equal(state.desktopControl.id, id)
+    assert.ok((await listProjects(url, AbortSignal.timeout(15000))).some((row) => row.id === projectId))
     state = await command('restartDesktop', { id })
     assert.equal(state.connected.kind, 'desktop')
     assert.notEqual(state.desktopControl.id, id)
