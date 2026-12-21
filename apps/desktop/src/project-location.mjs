@@ -40,7 +40,6 @@ export function projectLocation(userData) {
   };
 }
 
-/** Never start a different catalog silently when the configured drive is offline. */
 export async function startupLocation(userData, dialog, text) {
   for (;;) {
     const location = projectLocation(userData);
