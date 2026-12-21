@@ -119,7 +119,8 @@ jobs:
         run: python -m pytest -q tests/python/agent/test_deepseek_runtime.py::test_install_dsh_while_welcome_is_open
       - name: Verify DSH workspace denial and scoped recovery
         run: >-
-          python -m pytest -q
+          python tests/fixtures/windows_user_workspace.py -q
+          --basetemp="${{ runner.temp }}/dsh-user-${{ github.run_attempt }}"
           tests/python/agent/test_deepseek_runtime.py::test_workspace_denial_keeps_input_for_explicit_retry
           tests/python/agent/test_owner_rights.py::TestWindowsOwnerRights::test_original_root_and_outside_acl_survive
           tests/python/agent/test_owner_rights.py::TestWindowsOwnerRights::test_partial_preparation_is_rolled_back
