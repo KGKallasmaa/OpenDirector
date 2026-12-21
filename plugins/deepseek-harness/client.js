@@ -104,7 +104,14 @@ window.__ModuleLoader__.load({
       installDesktop: ['下载安装', 'Download and install'],
       startDesktop: ['启动并连接', 'Start and connect'],
       desktopPowerOff: ['关闭或重启桌面应用？', 'Quit or restart the desktop app?'],
-      desktopWarning: ['请先保存工作并等待任务完成。', 'Save your work and wait for jobs to finish.'],
+      desktopPowerHint: [
+        '关闭窗口只会隐藏桌面应用，断开 DSH 也不会停止服务。点击开关可退出或重启。',
+        'Closing the window only hides Desktop. Switching services or disconnecting keeps it running. Use the switch to quit or restart.',
+      ],
+      desktopWarning: [
+        '先保存工作，等待任务完成。退出会停止桌面应用及其服务。重启会先退出，若 DSH 原已连接此应用，会尝试重新连接。已保存的工程会保留。',
+        'Save your work and wait for jobs to finish. Quit stops Desktop and its service. Restart quits first and reconnects if previously connected. Saved projects are kept.',
+      ],
       restart: ['重启', 'Restart'],
       stopDesktop: ['确认退出', 'Quit'],
       uninstallDesktop: ['卸载桌面应用', 'Uninstall desktop app'],
@@ -1370,6 +1377,7 @@ window.__ModuleLoader__.load({
                             action,
                           ),
                       ),
+                      desktop && hasPower && powered && h('small', null, t('desktopPowerHint')),
                       fold(
                         removing &&
                           h(

@@ -52,7 +52,16 @@ for (const first of [true, false]) {
     })
     assert.equal((await response.json()).status, 'applied')
     const id = state.desktopControl.id
+    const url = state.connected.url
+    state = await command('disconnect')
+    assert.ok(!state.connected)
+    assert.equal(state.desktopControl.id, id)
+    assert.ok((await listProjects(url, AbortSignal.timeout(15000))).some((row) => row.id === projectId))
+    state = await command('desktop', url)
+    assert.equal(state.connected.url, url)
+    assert.equal(state.desktopControl.id, id)
     state = await command('restartDesktop', { id })
+    assert.equal(state.connected.kind, 'desktop')
     assert.notEqual(state.desktopControl.id, id)
   }
   const info = await connectionInfo('', AbortSignal.timeout(30000))

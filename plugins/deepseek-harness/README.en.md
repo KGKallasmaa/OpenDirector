@@ -114,7 +114,7 @@ To remove a background service installed by DSH, turn it off and select **Uninst
 
 The service menu shows available updates. Wait for jobs to finish, then select **Upgrade now**. For installs and upgrades, DSH resolves the version using the configured indexes. Downloads follow the workspace mirror policy in `download-sources.toml` and fall back to PyPI if a mirror fails.
 
-When DSH can verify the Desktop installation, select **Desktop app** and use its switch to start and connect. To quit or restart, save your work, wait for jobs to finish, then click the switch and choose **Quit** or **Restart**. Once Desktop has quit, select **Uninstall desktop app** and confirm to remove the app. These controls also apply to copies you installed or opened yourself. Your projects, media, and settings stay in place.
+When DSH can verify the Desktop installation, select **Desktop app** and use its switch to start and connect. Closing the window only hides Desktop. Disconnecting leaves it running. Quit stops Desktop and its service. Restart starts a new instance and tries to restore an existing Desktop connection. To quit or restart, save your work, wait for jobs to finish, then click the switch and choose **Quit** or **Restart**. Once Desktop has quit, select **Uninstall desktop app** and confirm to remove the app. These controls also apply to copies you installed or opened yourself. Your projects, media, and settings stay in place.
 
 Older Windows Desktop versions may require **Ctrl+Q** to finish quitting. Refresh DSH after the app exits.
 

@@ -85,6 +85,12 @@ try {
       desktopControl: { ...desktop, state: 'running', unhealthy: true },
     })
     await page.getByText(zh ? '进程运行中 · 服务无响应' : 'Running · Not responding').waitFor()
+    await page.getByText(zh ? /关闭窗口.*断开.*开关.*重启/ : /Closing the window.*disconnecting.*switch.*restart/).waitFor()
+    await power.click()
+    const warning = page.getByRole('alertdialog')
+    await warning.getByText(zh ? /退出.*停止.*重启.*重新连接.*保留/ : /Quit.*stops.*Restart.*reconnects.*kept/).waitFor()
+    await click(zh ? '取消' : 'Cancel')
+    assert.equal(await page.evaluate(() => window.sent), undefined)
     await power.click()
     await click(restart)
     assert.equal((await sent()).action, 'restartDesktop')
