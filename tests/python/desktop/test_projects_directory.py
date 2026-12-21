@@ -41,6 +41,9 @@ def test_custom_projects_root_keeps_state_and_old_projects_in_place(tmp_path):
     base = LocalProjects(data)
     old = CreationProjects(base)
     old_id = create_project(old, 'Default project')
+    original_snapshot = old.snapshot(old_id)
+    original_manifest = base.root / str(old_id) / 'project.json'
+    original_before = original_manifest.read_bytes()
     model = ModelConfigs(data).save('image', 'https://example.test/v1', 'fixture-model', 'fixture-key')
     AppSettings(data).update({'removeWatermark': True})
 
@@ -76,6 +79,31 @@ def test_custom_projects_root_keeps_state_and_old_projects_in_place(tmp_path):
         assert response.status_code == 200, response.text
         assert (local.root / str(api_id) / 'project.json').is_file()
         assert not (base.root / str(api_id)).exists()
+
+    reopened_headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4())}
+    with TestClient(create_app(LocalProjects(data))) as client:
+        reopened = client.post(f'/api/creation/projects/{old_id}/open', headers=reopened_headers)
+        assert reopened.status_code == 200, reopened.text
+        assert reopened.json()['project']['id'] == str(old_id)
+        models = client.get('/api/model-configs', headers={'X-OpenDirector-Request': '1'})
+        assert models.status_code == 200
+        assert [(item['id'], item['url'], item['modelId']) for item in models.json()] == [
+            (model['id'], 'https://example.test/v1', 'fixture-model')]
+        settings = client.get('/api/settings', headers={'X-OpenDirector-Request': '1'})
+        assert settings.status_code == 200
+        assert settings.json()['removeWatermark'] is True
+
+    assert original_manifest.read_bytes() == original_before
+    assert CreationProjects(LocalProjects(data)).snapshot(old_id) == original_snapshot
+    assert ModelConfigs(data).resolve(model['id'], 'image')['apiKey'] == 'fixture-key'
+    assert AppSettings(data).get()['removeWatermark'] is True
+    assert (base.root / str(old_id) / 'project.json').is_file()
+    assert not (base.root / str(new_id)).exists()
+    assert (local.root / str(new_id) / 'project.json').is_file()
+    assert not (local.root / str(old_id)).exists()
+    assert not (local.root / '.opendirector').exists()
+    assert (data / '.opendirector/models.json').is_file()
+    assert (data / '.opendirector/settings.json').is_file()
 
 
 def test_invalid_custom_projects_root_fails_without_falling_back(tmp_path, monkeypatch):
