@@ -123,6 +123,7 @@ try {
     assert.equal(await power.count(), 0)
     await mount(lang, { active: 'local', phase: 'downloading', installation: { updatedAt: Date.now() - 180000 } })
     await page.getByText(zh ? /上次进展.*仍在运行/ : /Last progress.*still running/).waitFor()
+    await page.getByText(zh ? /两分钟.*网络和磁盘/ : /two minutes.*network and disk/i).waitFor()
     assert.equal(await page.getByRole('button', { name: zh ? '安装并启动' : 'Install and start' }).count(), 0)
     await mount(lang, { localError: 'downloadFailed', desktopState: 'uninstalled' })
     await click(zh ? '查看桌面应用' : 'Review desktop app')
