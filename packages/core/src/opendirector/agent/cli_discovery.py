@@ -46,6 +46,27 @@ def workbuddy_candidates(home: Path, platform: str, env: Mapping[str, str]) -> I
     yield from common_candidates('cbc', home, platform, env)
 
 
+def _windows_dsh_bins() -> Iterator[Path]:
+    if os.name != 'nt':
+        return
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Environment') as key:
+            value, kind = winreg.QueryValueEx(key, 'Path')
+        if kind == winreg.REG_EXPAND_SZ:
+            value = winreg.ExpandEnvironmentStrings(value)
+        elif kind != winreg.REG_SZ:
+            return
+        cwd = Path.cwd()
+    except OSError:
+        return
+    for entry in value.split(';'):
+        directory = Path(entry.strip().strip('"'))
+        if (directory.is_absolute() and len(directory.drive) == 2
+                and '..' not in directory.parts and directory != cwd):
+            yield directory
+
+
 def common_candidates(name: str, home: Path, platform: str, env: Mapping[str, str]) -> Iterator[Path]:
     """Only inspect known bin directories and bounded version-manager layouts."""
     bins = [home / '.local/bin', home / '.bun/bin', home / '.volta/bin']
@@ -63,6 +84,8 @@ def common_candidates(name: str, home: Path, platform: str, env: Mapping[str, st
     if platform == 'win32':
         local = Path(env.get('LOCALAPPDATA') or home / 'AppData/Local')
         roaming = Path(env.get('APPDATA') or home / 'AppData/Roaming')
+        if name == 'dsh':
+            bins.extend(_windows_dsh_bins())
         bins.extend((home / 'scoop/shims', roaming / 'npm', home / 'AppData/Roaming/npm'))
         if prefix := env.get('NPM_CONFIG_PREFIX'):
             bins.append(Path(prefix))

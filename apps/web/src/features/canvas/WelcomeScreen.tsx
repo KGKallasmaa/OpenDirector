@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { errorMessage } from "../../backend/api";
 import {
   chatRuntimeInventory, chatRuntimeStatus, conversation, saveChatDraft,
@@ -109,6 +109,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
   const [tasks, setTasks] = useState<Partial<Record<FirstRunMedia, SelectedTask>>>({});
   const [modelSelections, setModelSelections] = useState<Partial<Record<FirstRunMedia, string>>>({});
   const [runtimes, setRuntimes] = useState<RuntimeInfo[]>([]);
+  const recheckDsh = useRef<(() => void) | null>(null);
   const [runtimeAttempt, setRuntimeAttempt] = useState(0);
   const [runtimeLoading, setRuntimeLoading] = useState(false);
   const [runtimeError, setRuntimeError] = useState(false);
@@ -197,9 +198,15 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
   }, [isTaskStep]);
 
   useEffect(() => {
-    if (screen !== "harness") return;
+    if (screen !== "harness") {
+      setRuntimes([]);
+      return;
+    }
     const abort = new AbortController();
-    setRuntimes([]);
+    let checkingDsh = false;
+    const update = (item: RuntimeInfo) => {
+      if (!abort.signal.aborted) setRuntimes(rows => rows.map(row => row.id === item.id ? item : row));
+    };
     setRuntimeLoading(true);
     setRuntimeError(false);
     void (async () => {
@@ -207,20 +214,39 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
         const rows = (await chatRuntimeInventory(projectId, abort.signal)).filter((item) => item.group === "harness");
         if (abort.signal.aborted) return;
         setRuntimes(rows);
+        const dsh = rows.find(item => item.id === "deepseek");
+        const checkDsh = async () => {
+          if (!dsh || checkingDsh || savingNow.current || abort.signal.aborted) return;
+          checkingDsh = true;
+          update({ ...dsh, status: "checking" });
+          const result = await chatRuntimeStatus(projectId, dsh.id, abort.signal, true)
+            .catch(() => ({ ...dsh, available: false, status: "unknown" as const }));
+          update(result);
+          checkingDsh = false;
+        };
+        if (dsh) {
+          recheckDsh.current = checkDsh;
+          window.addEventListener("focus", checkDsh, { signal: abort.signal });
+        }
         await Promise.all(rows.map(async (item) => {
+          if (item.id === "deepseek") return checkDsh();
           if (!item.available || (item.status !== "checking" && runtimeAttempt === 0)) return;
-          const status = await chatRuntimeStatus(projectId, item.id, abort.signal, runtimeAttempt > 0)
-            .catch(() => ({ ...item, status: "unknown" as const }));
-          if (abort.signal.aborted) return;
-          setRuntimes((current) => current.map((row) => row.id === item.id ? status : row));
+          update(await chatRuntimeStatus(projectId, item.id, abort.signal, runtimeAttempt > 0)
+            .catch(() => ({ ...item, status: "unknown" as const })));
         }));
       } catch {
-        if (!abort.signal.aborted) setRuntimeError(true);
+        if (!abort.signal.aborted) {
+          setRuntimes([]);
+          setRuntimeError(true);
+        }
       } finally {
         if (!abort.signal.aborted) setRuntimeLoading(false);
       }
     })();
-    return () => abort.abort();
+    return () => {
+      recheckDsh.current = null;
+      abort.abort();
+    };
   }, [projectId, runtimeAttempt, screen]);
 
   function navigate(next: Screen) {
@@ -542,12 +568,30 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
                     if (item.id === "default") return null;
                     const agent = item.modelSource === "settings" ? agents[0] : undefined;
                     const needsModel = item.status === "ready" && item.modelSource === "settings" && agents.length > 0 && !languagePicked;
-                    return <button key={item.id} className="cw-welcome-option"
-                      disabled={saving || !canUseCatalog || !item.available || item.status !== "ready"}
-                      onClick={() => needsModel ? chooseHarness(item) : void connect(item.label, item.id, agent)}>
-                      <HarnessLogo harness={item.id} />
-                      <span><strong>{item.label}</strong><small key={item.status} className="cw-welcome-runtime-status">{t(needsModel ? "firstRun.harnessNeedsModel" : runtimeStatusKeys[item.status])}</small></span>
-                    </button>;
+                    const dsh = item.id === "deepseek";
+                    const missing = dsh && item.status === "not_installed";
+                    const hint = missing ? "firstRun.dshInstall"
+                      : dsh && item.status === "needs_login" ? "firstRun.dshLogin"
+                      : dsh && item.status === "unknown" ? (item.available ? "firstRun.dshFailed" : "firstRun.harnessFailed")
+                      : null;
+                    const statusKey = missing ? "firstRun.dshMissing"
+                      : needsModel ? "firstRun.harnessNeedsModel" : runtimeStatusKeys[item.status];
+                    return <Fragment key={item.id}>
+                      <button className="cw-welcome-option" aria-describedby={hint ? fieldGroup + "-dsh" : undefined}
+                        disabled={saving || !canUseCatalog || !item.available || item.status !== "ready"}
+                        onClick={() => needsModel ? chooseHarness(item) : void connect(item.label, item.id, agent)}>
+                        <HarnessLogo harness={item.id} />
+                        <span>
+                          <strong>{item.label}</strong>
+                          <small aria-live={dsh ? "polite" : undefined} className="cw-welcome-runtime-status">{t(statusKey)}</small>
+                        </span>
+                      </button>
+                      {hint && <div className="cw-welcome-dsh">
+                        <span id={fieldGroup + "-dsh"}>{t(hint)}</span>
+                        {missing && <details><summary>{t("firstRun.dshHelp")}</summary>{t("firstRun.dshHost")}</details>}
+                        <button type="button" disabled={saving} onClick={() => recheckDsh.current?.()}>{t("firstRun.checkAgain")}</button>
+                      </div>}
+                    </Fragment>;
                   })}
                 </div>
                 {screen === "language" && agents.length > 0 && filteredAgents.length === 0 && (
@@ -563,9 +607,11 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
                   <button className="cw-welcome-secondary" disabled={saving} onClick={() => back()}>{t("firstRun.back")}</button>
                   {screen === "language"
                     ? <button className="cw-welcome-primary" disabled={saving || !canUseCatalog} onClick={() => editModel({ capability: "text_response" })}>{t("firstRun.addLanguageModel")}</button>
-                    : assistant
-                      ? <button className="cw-welcome-primary" disabled={saving} onClick={() => navigate("mode")}>{t("firstRun.continueStep")}</button>
-                      : <button className="cw-welcome-secondary" disabled={saving || runtimeLoading} onClick={() => setRuntimeAttempt((attempt) => attempt + 1)}>{t("modelSetup.retry")}</button>}
+                    : <>
+                      <button className="cw-welcome-secondary" disabled={saving || runtimeLoading || runtimes.some(row => row.id === "deepseek" && row.status === "checking")}
+                        onClick={() => setRuntimeAttempt((attempt) => attempt + 1)}>{t("modelSetup.retry")}</button>
+                      {assistant && <button className="cw-welcome-primary" disabled={saving} onClick={() => navigate("mode")}>{t("firstRun.continueStep")}</button>}
+                    </>}
                 </div>
               </>
             ) : screen === "mode" ? (

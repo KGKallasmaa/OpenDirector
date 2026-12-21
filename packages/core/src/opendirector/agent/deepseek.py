@@ -56,6 +56,8 @@ class Client:
             if record.get('id') != identity:
                 raise ProjectError('DeepSeek Harness ACP 回复标识不匹配。', 502)
             if 'error' in record:
+                if isinstance(record['error'], dict) and record['error'].get('code') == -32000:
+                    raise ProjectError('DeepSeek Harness 需要登录。', 401, code='deepseek_login')
                 raise ProjectError(f"DeepSeek Harness 请求失败（{method}），请检查 CLI 模型与配置。", 502)
             return record['result']
         raise ProjectError('DeepSeek Harness 在回复完成前退出。', 502)
@@ -81,8 +83,8 @@ class Client:
         await self.process.wait()
 
 
-def arguments(private, skill_root=None):
-    binary = cli_executable('dsh')
+def arguments(private, skill_root=None, *, binary=None):
+    binary = binary or cli_executable('dsh')
     if binary is None:
         raise ProjectError('DeepSeek Harness 尚未安装，请安装 dsh CLI。', 503)
     home = Path(os.environ.get('DSH_HOME', Path.home() / '.dsh')).expanduser()
@@ -116,9 +118,9 @@ def command(work, socket, token, bridge_env=None):
     return args, dict(os.environ), None
 
 
-async def model_choices(selected=None):
+async def model_choices(selected=None, *, binary=None):
     with TemporaryDirectory(prefix='od-deepseek-query-') as temporary:
-        process = await asyncio.create_subprocess_exec(*arguments(Path(temporary)), cwd=temporary,
+        process = await asyncio.create_subprocess_exec(*arguments(Path(temporary), binary=binary), cwd=temporary,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, start_new_session=True, limit=8 * 1024 * 1024)
         client = Client(process)

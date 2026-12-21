@@ -29,6 +29,8 @@
 
 首次打开时，在欢迎页选择「开始设置」。为内置助手配置一个语言模型，或选择已有的 Harness。接着勾选一项或多项任务。每个勾选项可以选用已有模型，缺模型时直接显示对应的配置表单。点击「开始创作」后，画布会为每项任务添加一个节点。点「导入素材」可直接选文件，点「打开示例画布」可直接进入可编辑的示例项目，下载进度在第二步显示。取消时会保留已勾选的任务。之后可随时在设置中添加其他模型。
 
+**首次连接 DeepSeek Harness Desktop**　OpenDirector 需要使用 `dsh` 命令。在运行 OpenDirector 服务的电脑上打开 DeepSeek Harness，选择「应用 → 管理 dsh 命令 → 安装」。切回「选择已有 Harness」会自动检测，也可以点击「重新检测」。看到可选择状态后点击 DeepSeek Harness。如果提示未登录，在 DeepSeek Harness 中登录后再回来。Windows 还会读取当前用户更新后的 PATH，无需在 OpenDirector 中输入命令。
+
 选择外部 Agent harness（Codex、OpenCode、Claude Code、DeepSeek Harness、JiuwenSwarm、Pi、Antigravity 和 WorkBuddy Code）时，OpenDirector 优先检查后端的 `PATH`，再查找常见 CLI 安装目录，包括用户命令目录、npm/nvm、Bun、Volta、Windows Scoop 与 Python Scripts，以及 macOS Homebrew 和用户 Python 命令目录。同时检查 Codex 桌面版、OpenCode 的 `.opencode/bin`、Claude 的 `.claude/local`，Pi 的 `~/.pi/agent/bin`、Antigravity 的 `~/.gemini/bin`、WorkBuddy 桌面应用内置的 CLI 目录，以及配置的 npm、pipx 和 uv 命令目录。检测仅访问已知目录，不扫描整个磁盘；找到 CLI 后仍需检查认证与配置是否就绪。其他安装位置可加入后端的 `PATH`，然后重启后端。
 
 桌面端的**默认智能体**使用内置 Pi 和你在 OpenDirector 保存的语言模型。无需单独安装或登录 Pi，也无需重新填写模型配置。打开原对话，直接发送下一条消息即可。升级后的首次续聊会读取项目中保存的对话，原有轮次仍可查看 OpenCode 轨迹。

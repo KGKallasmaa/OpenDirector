@@ -38,11 +38,18 @@ try {
     available: true,
     status: "ready",
   };
+  const missing = { ...codex, id: "deepseek", label: "DeepSeek Harness", available: false, status: "not_installed" };
+  let dsh = missing;
+  let probes = 0;
+  await page.route("**/assistant/runtimes/deepseek/status", route => {
+    probes++;
+    return route.fulfill({ json: dsh });
+  });
   const claude = { ...codex, id: "claude", label: "Claude Code", status: "needs_login" };
   await page.route(/\/assistant\/runtimes\/(codex|claude)\/status$/, (route) =>
     route.fulfill({ json: route.request().url().includes("codex") ? codex : claude }));
   await page.route(/\/assistant\/runtimes\?probe=false$/, (route) =>
-    route.fulfill({ json: [codex, claude] }));
+    route.fulfill({ json: [codex, claude, missing] }));
   await page.route("**/assistant/runtimes/default/status", (route) =>
     route.fulfill({
       json: { ...codex, id: "default", label: "Default", group: "default", modelSource: "settings", modelOverride: false },
@@ -66,6 +73,24 @@ try {
     /needs a language model/,
     "A ready CLI harness must not be marked as needing an in-app language model",
   );
+  const deepseek = welcome.getByRole("button", { name: /^DeepSeek Harness/ });
+  assert.ok(await deepseek.isDisabled());
+  await welcome.getByText(/Apps → Manage dsh command → Install/).waitFor();
+  dsh = { ...missing, available: true, status: "needs_login" };
+  await welcome.getByRole("button", { name: "Check again" }).click();
+  await welcome.getByText(/Sign in to DeepSeek Harness/).waitFor();
+  dsh = { ...dsh, status: "unknown" };
+  await welcome.getByRole("button", { name: "Check again" }).click();
+  await welcome.getByText(/Found dsh but could not verify/).waitFor();
+  dsh = { ...dsh, status: "ready" };
+  const beforeFocus = probes;
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  await deepseek.and(page.locator(":enabled")).waitFor();
+  assert.equal(probes, beforeFocus + 1);
+  assert.doesNotMatch(await welcome.innerText(), /Manage dsh command/);
   await codexRow.click();
   await welcome.getByRole("heading", { name: "Choose how to create", exact: true }).waitFor();
   assert.equal(await welcome.getByRole("searchbox", { name: "Search language models" }).count(), 0);
@@ -81,6 +106,30 @@ try {
   const draft = await assistant.json();
   assert.equal(draft.runtime, "codex");
   assert.equal(draft.modelSelections.agent, undefined);
+
+
+  await page.evaluate(() => localStorage.setItem("opendirector.locale.v1", "zh-CN"));
+  dsh = missing;
+  await page.reload();
+  await welcome.getByRole("button", { name: "开始设置" }).click();
+  await welcome.getByRole("button", { name: "使用已有Harness" }).click();
+  await welcome.getByText(/应用 → 管理 dsh 命令 → 安装/).waitFor();
+  await welcome.getByText("已安装，仍然找不到？").click();
+  await welcome.getByText(/运行 OpenDirector 服务的电脑/).waitFor();
+  dsh = { ...missing, available: true, status: "ready" };
+  await welcome.getByRole("button", { name: "重新检测" }).click();
+  await deepseek.click();
+  await welcome.getByRole("heading", { name: "选择创作方式" }).waitFor();
+  await page.reload();
+  const saved = await page.request.get(base + projectPath + "/assistant", {
+    headers: {
+      ...headers,
+      "X-OpenDirector-Client-Partition": await page.evaluate(() =>
+        localStorage.getItem("opendirector.clientPartition.v1") ?? ""),
+    },
+  });
+  assert.ok(saved.ok(), await saved.text());
+  assert.equal((await saved.json()).runtime, "deepseek");
 
   const pageWithModel = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await pageWithModel.addInitScript(() => {

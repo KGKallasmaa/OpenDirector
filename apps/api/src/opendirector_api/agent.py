@@ -1,7 +1,7 @@
 """Project-scoped assistant persistence and native runtime streaming."""
 import asyncio
 from contextlib import ExitStack, aclosing, asynccontextmanager, contextmanager, nullcontext, suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 import json
 import logging
 import shutil
@@ -1520,8 +1520,8 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
     @router.get('/runtimes/{runtime}/status')
     async def runtime_detail(project_id: UUID, runtime: Runtime):
         await asyncio.to_thread(conversations.path, project_id)
-        item = next(item for item in await runtime_catalog_cached() if item['id'] == runtime)
-        return {**item, 'status': await runtime_status(runtime)}
+        status = await runtime_status(runtime)
+        return {**asdict(runtime_spec(runtime)), 'available': status != 'not_installed', 'status': status}
 
     @router.get('/runtimes/{runtime}/models')
     async def runtime_models(project_id: UUID, runtime: Literal['opencode', 'codex', 'claude', 'jiuwenswarm', 'deepseek', 'pi', 'antigravity', 'workbuddy'], selected: str | None = None):

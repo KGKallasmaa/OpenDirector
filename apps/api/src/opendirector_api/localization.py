@@ -336,6 +336,7 @@ ENGLISH_BY_CODE = {
     "bigmodel_image_prompt": "Enter a GLM-Image prompt.",
     "bigmodel_image_size": "GLM-Image requires a preset size, or dimensions of 1024–2048 in multiples of 32.",
     "moss_layout_reference": "MOSS layout JSON does not accept additional text references. Put the requirements in the JSON or remove the text references.",
+    "deepseek_login": "Sign in to DeepSeek Harness, then try again.",
     "antigravity_login": "Antigravity CLI is not signed in or its sign-in expired. Run agy in a terminal to sign in, then try again.",
     "antigravity_models": "Could not read the Antigravity model list. Check the local agy installation.",
     "antigravity_failed": "Antigravity did not finish this turn. Check its sign-in, the selected model, or the native trace.",

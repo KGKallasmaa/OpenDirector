@@ -38,6 +38,9 @@ if mode == 'initialize_exit' and Path.cwd().name == 'work':
  raise SystemExit(42)
 result(req, dict(protocolVersion=0 if mode=='bad_version' else 1))
 req=read(); assert req['method'] in {'session/new','session/resume'}
+if mode == 'login':
+ write(dict(id=req['id'], error=dict(code=-32000, message='Authentication required')))
+ raise SystemExit
 resumed=req['method']=='session/resume'
 if resumed: assert req['params']['sessionId']==sid
 workspace_marker = Path('.continuation-test')
@@ -273,3 +276,62 @@ def test_initialize_exit_records_stderr(cli, tmp_path, monkeypatch):
         diagnostics = [json.loads(line).get('native', {}) for line in trace.read_text().splitlines()]
         assert any(item.get('exitCode') == 42 and 'ACP startup diagnostic' in item.get('stderr', '')
                    for item in diagnostics)
+
+
+@pytest.mark.merge
+def test_install_dsh_while_welcome_is_open(tmp_path, monkeypatch, request):
+    from opendirector.agent import cli_discovery, runtime
+
+    home = tmp_path / 'new user'
+    home.mkdir()
+    for key in ('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'DSH_HOME', 'PATH'):
+        monkeypatch.setenv(key, str(home))
+    for key in ('UV_TOOL_BIN_DIR', 'PIPX_BIN_DIR', 'NVM_HOME', 'NPM_CONFIG_PREFIX'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(runtime, '_install_cache', {})
+    monkeypatch.setattr(runtime, '_install_flights', {})
+    candidates = cli_discovery.common_candidates
+    def isolated_bins(*args):
+        return (path for path in candidates(*args) if path.is_relative_to(home))
+    monkeypatch.setattr(cli_discovery, 'common_candidates', isolated_bins)
+    folder = home / '.local/bin'
+    if os.name == 'nt':
+        import winreg
+        folder = home / '命令 tools'
+        key_name = 'Software\\OpenDirectorTest-' + str(uuid4())
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_name):
+            pass
+        request.addfinalizer(lambda: winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key_name))
+        open_key = winreg.OpenKey
+
+        def isolated_key(root, name, *args, **kwargs):
+            if root == winreg.HKEY_CURRENT_USER and name == 'Environment':
+                name = key_name
+            return open_key(root, name, *args, **kwargs)
+
+        monkeypatch.setattr(winreg, 'OpenKey', isolated_key)
+    pid = str(uuid4())
+    path = '/api/creation/projects/' + pid
+    with TestClient(create_app(LocalProjects(tmp_path / 'projects')), headers={
+        'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4()),
+    }) as client:
+        assert client.post(path + '/commands', json=dict(type='project.create', projectId=pid,
+            commandId=str(uuid4()), payload={'name': 'Welcome'})).status_code == 200
+        endpoint = path + '/assistant/runtimes'
+        rows = client.get(endpoint + '?probe=false').json()
+        assert next(row for row in rows if row['id'] == 'deepseek')['status'] == 'not_installed'
+        folder.mkdir(parents=True)
+        binary = python_cli(folder / 'dsh', FAKE)
+        if os.name == 'nt':
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_name) as key:
+                winreg.SetValueEx(key, 'Path', 0, winreg.REG_EXPAND_SZ, f'"%USERPROFILE%\\{folder.name}"')
+        row = client.get(endpoint + '/deepseek/status').json()
+        assert row['status'] == 'ready' and row['available'], row
+        assert os.environ['PATH'] == str(home)
+        monkeypatch.setenv('DEEPSEEK_TEST', 'login')
+        assert client.get(endpoint + '/deepseek/status').json()['status'] == 'needs_login'
+        monkeypatch.setenv('DEEPSEEK_TEST', 'bad_version')
+        assert client.get(endpoint + '/deepseek/status').json()['status'] == 'unknown'
+        binary.unlink()
+        row = client.get(endpoint + '/deepseek/status').json()
+        assert row['status'] == 'not_installed' and not row['available'], row
