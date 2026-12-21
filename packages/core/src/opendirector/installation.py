@@ -194,9 +194,11 @@ def legacy_workspace() -> Path | None:
 
 
 def legacy_state_file(repository: Path, filename: str) -> Path | None:
-    if repository.resolve() != default_data_root() or (source := legacy_workspace()) is None:
+    if repository.resolve() != default_data_root():
         return None
-    path = source / '.opendirector' / filename
+    if os.environ.get('OPENDIRECTOR_ROOT') or os.environ.get('OPENDIRECTOR_DESKTOP_DATA'):
+        return None
+    path = folders().base / 'workspace' / '.opendirector' / filename
     return path if not path.is_symlink() and path.parent.resolve() == path.parent and path.is_file() else None
 
 
