@@ -129,6 +129,7 @@ def test_folders_use_manual_choices_only_after_restart_and_clear_to_environment(
     startup_choice.cache_clear()
     assert data_root() == (tmp_path / 'current').resolve()
     assert huggingface_paths() == (tmp_path / 'home', tmp_path / 'weights')
+    assert MossManager().layout.root == (tmp_path / 'old runtime' / 'local-moss-sft').resolve()
 
 
 def test_web_picker_lists_only_folders_and_navigation_does_not_save(tmp_path, monkeypatch):
