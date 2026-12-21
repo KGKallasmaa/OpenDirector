@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import projectFixture from "../../fixtures/creation-project.json" with { type: "json" };
-import type { ProjectSnapshot, Reference } from "../../../apps/web/src/contracts/generated.ts";
+import type { ProjectSnapshot } from "../../../apps/web/src/contracts/generated.ts";
 import { CreationClient } from "../../../apps/web/src/backend/creationClient.ts";
 import { CreationProjection } from "../../../apps/web/src/backend/creationProjection.ts";
 import type { ModelConfig } from "../../../apps/web/src/backend/rules.ts";
@@ -16,7 +16,11 @@ import {
 import { getNodeGenerationSettings } from "../../../apps/web/src/features/canvas/generationSettings.ts";
 import * as canvasInteraction from "../../../apps/web/src/features/canvas/workspaceInteraction.ts";
 import { incomingReferenceNodes } from "../../../apps/web/src/features/canvas/generationReferenceContent.ts";
-import { appendPresetGeneration } from "../../../apps/web/src/features/canvas/linkedResults.ts";
+import {
+  appendPendingResult,
+  appendPresetGeneration,
+  pendingResultNode,
+} from "../../../apps/web/src/features/canvas/linkedResults.ts";
 import {
   imagePresetsFromFields,
   presetImageTitles,
@@ -321,58 +325,15 @@ test("toolbar presets other than four-view drop face emphasis while keeping the 
   );
 });
 
-test("saved preset generation nodes reopen with the preset and can regenerate from the original source", async () => {
+test("toolbar preset generation saves, reopens, keeps or changes the preset, and regenerates from the same source", async () => {
   const fixture = structuredClone(projectFixture) as unknown as ProjectSnapshot;
   const modelId = "00000000-0000-0000-0000-000000000014";
   const model = imageModel(modelId, "fixture/selected-image");
-  const sourceFound = fixture.canvasItems.find(
+  const sourceItem = fixture.canvasItems.find(
     (item) => item.kind === "image" && item.binding.role === "material",
   )!;
-  const sourceItem = { ...sourceFound, title: "人物.png" };
-  const targetItem = fixture.canvasItems.find(
-    (item) => item.kind === "image" && item.binding.role === "generation",
-  )!;
-  const targetBinding = targetItem.binding;
-  if (targetBinding.role !== "generation") return;
-  const targetSpecId = targetBinding.objectRef.id;
-  const specFound = fixture.generationSpecs.find(
-    (item) => item.id === targetSpecId,
-  )!;
-  assert.equal(specFound.kind, "image");
-  if (specFound.kind !== "image") return;
-  const spec = {
-    ...specFound,
-    modelConfigId: modelId,
-    prompt: "",
-    parameters: {
-      ...specFound.parameters,
-      preset: "four-view",
-      faceEmphasis: true,
-    },
-  };
-  const reference: Reference = {
-    id: crypto.randomUUID(),
-    projectId: fixture.project.id,
-    revision: 1,
-    active: true,
-    order: 0,
-    role: "reference",
-    binding: "follow_current",
-    source: { objectType: "canvas_item", id: sourceItem.id },
-    targetSpecId: spec.id,
-  };
-  const snapshot: ProjectSnapshot = {
-    ...fixture,
-    canvasItems: fixture.canvasItems.map((item) =>
-      item.id === sourceItem.id ? sourceItem : item,
-    ),
-    generationSpecs: fixture.generationSpecs.map((item) =>
-      item.id === spec.id ? spec : item,
-    ),
-    references: [reference],
-  };
-  const client = new CreationClient(snapshot.project.id);
-  client.install(snapshot);
+  const client = new CreationClient(fixture.project.id);
+  client.install(fixture);
   client.textContent = async () => "fixture text";
   client.mediaUrl = async () => "blob:fixture-media";
   client.view = async () => ({
@@ -386,51 +347,9 @@ test("saved preset generation nodes reopen with the preset and can regenerate fr
   });
   const projection = new CreationProjection(client);
   const opened = await projection.read();
-  const sourceNode = opened.nodes.find((node) => node.id === sourceItem.id)!;
-  const generationNode = opened.nodes.find((node) => node.id === targetItem.id)!;
-  assert.equal(generationNode.type, "image");
-  assert.equal(generationNode.data.mediaRole, "generation");
-  assert.equal(generationNode.data.settings?.modelConfigId, modelId);
-  assert.equal(generationNode.data.settings?.imagePreset, "four-view");
-  assert.equal(generationNode.data.settings?.faceEmphasis, true);
-  assert.deepEqual(
-    incomingReferenceNodes(opened, generationNode.id).map((node) => node.id),
-    [sourceNode.id],
-  );
-  const incoming = incomingReferenceNodes(opened, generationNode.id);
-  const presetSources = presetReferenceSources({
-    node: generationNode,
-    incoming,
-    assets: [],
-  });
-  const regenerate = serviceGenerationPlan({
-    document: opened,
-    node: generationNode,
-    incoming,
-    models: [model],
-    assets: [],
-    promptPrefix: imagePresetPromptPrefix({
-      node: generationNode,
-      sources: presetSources,
-      models: [model],
-      fields: presetFields,
-    }),
-  });
-  assert.equal(regenerate.status, "ready");
-  if (regenerate.status !== "ready") return;
-  assert.equal(regenerate.request.kind, "image");
-  assert.equal(regenerate.request.config.id, modelId);
-  assert.equal(regenerate.request.prompt, "");
-  assert.equal(regenerate.request.nodeId, generationNode.id);
-  assert.equal(
-    regenerate.request.references.some(
-      (ref) => ref.nodeId === sourceNode.id && !ref.contextOnly,
-    ),
-    true,
-  );
-
   projection.baseline = opened;
-  projection.basis = snapshot;
+  projection.basis = fixture;
+  const sourceNode = opened.nodes.find((node) => node.id === sourceItem.id)!;
   const task = createCanvasToolTask("image-presets", [sourceNode.id], {
     preset: "four-view",
     faceEmphasis: true,
@@ -447,6 +366,9 @@ test("saved preset generation nodes reopen with the preset and can regenerate fr
   });
   assert.equal(created.status, "ready");
   if (created.status !== "ready") return;
+  assert.equal(created.node.data.settings?.imagePreset, "four-view");
+  assert.equal(created.node.data.settings?.faceEmphasis, true);
+  assert.equal(created.node.data.settings?.aspectRatio, "21:9");
   const { operations } = await projection.prepare(created.submissionDocument);
   const specCreate = operations.find((op) => op.type === "generationSpec.create");
   assert.ok(specCreate && specCreate.type === "generationSpec.create");
@@ -458,12 +380,10 @@ test("saved preset generation nodes reopen with the preset and can regenerate fr
   assert.equal(parameters?.preset, "four-view");
   assert.equal(parameters?.faceEmphasis, true);
   assert.equal(parameters?.aspectRatio, "21:9");
-  assert.ok(
-    operations.some(
-      (op) =>
-        op.type === "canvas.show" && op.payload.item.id === created.node.id,
-    ),
-  );
+  const show = operations.find((op) => op.type === "canvas.show");
+  assert.ok(show && show.type === "canvas.show");
+  assert.equal(show.payload.item.id, created.node.id);
+  assert.equal(show.payload.item.title, "人物四视图");
   const referenceAdd = operations.find((op) => op.type === "reference.add");
   assert.ok(referenceAdd && referenceAdd.type === "reference.add");
   const added = referenceAdd.payload.reference;
@@ -473,5 +393,268 @@ test("saved preset generation nodes reopen with the preset and can regenerate fr
   assert.equal(
     "id" in added.source ? added.source.id : undefined,
     sourceNode.id,
+  );
+
+  let applied: ProjectSnapshot = structuredClone(fixture);
+  for (const operation of operations) {
+    if (operation.type === "generationSpec.create") {
+      applied = {
+        ...applied,
+        generationSpecs: [
+          ...applied.generationSpecs,
+          operation.payload.spec as ProjectSnapshot["generationSpecs"][number],
+        ],
+      };
+    } else if (operation.type === "canvas.show") {
+      applied = {
+        ...applied,
+        canvasItems: [
+          ...applied.canvasItems,
+          {
+            ...(operation.payload.item as ProjectSnapshot["canvasItems"][number]),
+            visible: true,
+          },
+        ],
+      };
+    } else if (operation.type === "editor.save") {
+      const saved = operation.payload
+        .document as ProjectSnapshot["editorDocuments"][number];
+      applied = {
+        ...applied,
+        editorDocuments: applied.editorDocuments.some(
+          (document) => document.id === saved.id,
+        )
+          ? applied.editorDocuments.map((document) =>
+              document.id === saved.id ? saved : document,
+            )
+          : [...applied.editorDocuments, saved],
+      };
+    } else if (operation.type === "reference.add") {
+      applied = {
+        ...applied,
+        references: [
+          ...applied.references,
+          {
+            ...operation.payload.reference,
+            revision: 1,
+            active: true,
+          } as ProjectSnapshot["references"][number],
+        ],
+      };
+    } else if (operation.type === "generationSpec.setPrompt") {
+      applied = {
+        ...applied,
+        generationSpecs: applied.generationSpecs.map((spec) =>
+          spec.id === operation.payload.specId
+            ? ({
+                ...spec,
+                prompt: operation.payload.prompt,
+                promptContent: operation.payload.promptContent,
+              } as ProjectSnapshot["generationSpecs"][number])
+            : spec,
+        ),
+      };
+    } else {
+      assert.fail(`unexpected save operation ${operation.type}`);
+    }
+  }
+
+  const reopenedClient = new CreationClient(applied.project.id);
+  reopenedClient.install(applied);
+  reopenedClient.textContent = async () => "fixture text";
+  reopenedClient.mediaUrl = async () => "blob:fixture-media";
+  reopenedClient.view = async () => ({
+    projectId: reopenedClient.id,
+    clientId: "fixture",
+    viewport: { x: 0, y: 0, zoom: 1 },
+    selectedItemIds: [],
+    activeEditorId: null,
+    playheads: [],
+    generationCounts: {},
+  });
+  const reopenedProjection = new CreationProjection(reopenedClient);
+  const reopened = await reopenedProjection.read();
+  const reopenedSource = reopened.nodes.find(
+    (node) => node.id === sourceNode.id,
+  )!;
+  const reopenedNode = reopened.nodes.find(
+    (node) => node.id === created.node.id,
+  )!;
+  assert.equal(reopenedNode.type, "image");
+  assert.equal(reopenedNode.data.mediaRole, "generation");
+  assert.equal(reopenedNode.data.settings?.modelConfigId, modelId);
+  assert.equal(reopenedNode.data.settings?.imagePreset, "four-view");
+  assert.equal(reopenedNode.data.settings?.faceEmphasis, true);
+  assert.equal(reopenedNode.data.settings?.aspectRatio, "21:9");
+  assert.deepEqual(
+    incomingReferenceNodes(reopened, reopenedNode.id).map((node) => node.id),
+    [reopenedSource.id],
+  );
+  assert.equal(
+    reopenedSource.data.taskDraft?.parameters.preset,
+    "four-view",
+  );
+
+  const incoming = incomingReferenceNodes(reopened, reopenedNode.id);
+  const keptSources = presetReferenceSources({
+    node: reopenedNode,
+    incoming,
+    assets: [],
+  });
+  const keptPrefix = imagePresetPromptPrefix({
+    node: reopenedNode,
+    sources: keptSources,
+    models: [model],
+    fields: presetFields,
+  });
+  assert.equal(keptPrefix, "四视图并突出脸部。");
+  const keptPlan = serviceGenerationPlan({
+    document: reopened,
+    node: reopenedNode,
+    incoming,
+    models: [model],
+    assets: [],
+    promptPrefix: keptPrefix,
+  });
+  assert.equal(keptPlan.status, "ready");
+  if (keptPlan.status !== "ready") return;
+  assert.equal(keptPlan.request.kind, "image");
+  assert.equal(keptPlan.request.config.id, modelId);
+  assert.equal(keptPlan.request.nodeId, reopenedNode.id);
+  assert.equal(keptPlan.request.prompt, "");
+  assert.equal(keptPlan.request.aspectRatio, "21:9");
+  assert.equal(
+    keptPlan.request.references.some(
+      (ref) => ref.nodeId === reopenedSource.id && !ref.contextOnly,
+    ),
+    true,
+  );
+
+  const changedDocument = {
+    ...reopened,
+    nodes: reopened.nodes.map((node) =>
+      node.id === reopenedNode.id
+        ? {
+            ...node,
+            data: {
+              ...node.data,
+              settings: {
+                ...node.data.settings!,
+                imagePreset: "three-view",
+                faceEmphasis: false,
+                aspectRatio: "16:9",
+              },
+            },
+          }
+        : node,
+    ),
+  };
+  const changedNode = changedDocument.nodes.find(
+    (node) => node.id === reopenedNode.id,
+  )!;
+  const changedSources = presetReferenceSources({
+    node: changedNode,
+    incoming,
+    assets: [],
+  });
+  const changedPrefix = imagePresetPromptPrefix({
+    node: changedNode,
+    sources: changedSources,
+    models: [model],
+    fields: presetFields,
+  });
+  assert.equal(changedPrefix, "根据参考图生成三视图。");
+  assert.doesNotMatch(changedPrefix ?? "", /脸部/);
+  const changedPlan = serviceGenerationPlan({
+    document: changedDocument,
+    node: changedNode,
+    incoming,
+    models: [model],
+    assets: [],
+    promptPrefix: changedPrefix,
+  });
+  assert.equal(changedPlan.status, "ready");
+  if (changedPlan.status !== "ready") return;
+  assert.equal(changedPlan.request.kind, "image");
+  assert.equal(changedPlan.request.config.id, modelId);
+  assert.equal(changedPlan.request.nodeId, reopenedNode.id);
+  assert.equal(changedPlan.request.prompt, "");
+  assert.equal(changedPlan.request.aspectRatio, "16:9");
+  assert.equal(
+    changedPlan.request.references.some(
+      (ref) => ref.nodeId === reopenedSource.id && !ref.contextOnly,
+    ),
+    true,
+  );
+});
+
+test("multi-output presets keep four prompts and a pending tool result while single-instruction presets create editable generation nodes", () => {
+  const source = sourceImage();
+  const document = { ...createDocument("预设工程"), nodes: [source] };
+  const model = imageModel("image-selected", "fixture/selected-image");
+  const options = presetFields.find((field) => field.key === "preset")!.options!;
+  const origin = {
+    documentId: document.id,
+    nodeId: source.id,
+    kind: source.type,
+    src: source.data.src,
+  };
+  for (const preset of ["storyboard", "multi-camera"]) {
+    const option = options.find((item) => item.value === preset)!;
+    assert.equal(option.prompts?.length, 4);
+    const task = createCanvasToolTask("image-presets", [source.id], { preset });
+    assert.equal(usesPresetGenerationNode(task, presetFields), false);
+    const pending = appendPendingResult(document, origin, "image", option.label);
+    assert.equal(pending.error, undefined);
+    const [pendingId] = pending.ids;
+    assert.ok(pendingId);
+    assert.equal(
+      pendingResultNode(pending.document, pendingId, option.label, "image")?.id,
+      pendingId,
+    );
+    const pendingNode = pending.document.nodes.find(
+      (node) => node.id === pendingId,
+    )!;
+    assert.equal(pendingNode.data.settings?.imagePreset, undefined);
+    assert.equal(Boolean(pendingNode.data.src), false);
+    assert.deepEqual(
+      pending.document.edges.map((edge) => [
+        edge.source,
+        edge.target,
+        edge.intent,
+      ]),
+      [[source.id, pendingId, "post_edit_result"]],
+    );
+  }
+  const singleTask = createCanvasToolTask("image-presets", [source.id], {
+    preset: "four-view",
+    faceEmphasis: true,
+    imageModelConfigId: model.id,
+  });
+  assert.equal(usesPresetGenerationNode(singleTask, presetFields), true);
+  const generated = presetGenerationPlan({
+    document,
+    source,
+    task: singleTask,
+    models: [model],
+    assets: [],
+    title: "人物四视图",
+    fields: presetFields,
+  });
+  assert.equal(generated.status, "ready");
+  if (generated.status !== "ready") return;
+  assert.equal(generated.node.data.mediaRole, "generation");
+  assert.equal(generated.node.data.settings?.imagePreset, "four-view");
+  assert.deepEqual(
+    generated.document.edges.map((edge) => [
+      edge.source,
+      edge.target,
+      edge.intent,
+    ]),
+    [[source.id, generated.node.id, "generation_input"]],
+  );
+  assert.equal(
+    generated.document.edges.some((edge) => edge.intent === "post_edit_result"),
+    false,
   );
 });
