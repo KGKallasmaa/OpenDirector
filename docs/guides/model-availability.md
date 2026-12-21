@@ -129,16 +129,16 @@ Checks and transmission share video parameter preparation for `task`, frame rate
 Declaration and execution observations have independent expiry fields. Expiring a pause restores the still-valid declaration. The interface displays a shared expiry or query failure once and does not repeat it for every operation.
 
 ```sh
-.venv/bin/python -m pytest tests/test_model_availability.py tests/test_capability_acceptance.py -q
-.venv/bin/python -m pytest tests/test_capability_input_projection.py tests/test_vllm_omni_h3.py -q
-.venv/bin/python -m pytest tests/test_image_input_policy.py tests/test_tool_native_mask.py tests/test_request_capability_acceptance.py -q
-.venv/bin/python -m pytest tests/test_tool_model_errors.py tests/test_localization.py -q
-.venv/bin/python -m pytest tests/test_model_configs.py tests/test_model_catalog.py tests/test_creation_generation_service.py tests/test_tool_tasks.py tests/test_assistant_conversations.py tests/test_cli.py -q
-node --test tests/modelAvailability.test.ts
+.venv/bin/python -m pytest tests/python/providers/test_model_availability.py tests/python/providers/test_capability_acceptance.py -q
+.venv/bin/python -m pytest tests/python/providers/test_capability_contract_integration.py tests/python/providers/test_vllm_omni_h3.py -q
+.venv/bin/python -m pytest tests/python/providers/test_bigmodel_image.py tests/python/media_tools/test_tool_native_mask.py tests/python/providers/test_request_capability_acceptance.py -q
+.venv/bin/python -m pytest tests/python/media_tools/test_tool_tasks.py tests/python/docs/test_localization.py -q
+.venv/bin/python -m pytest tests/python/providers/test_model_configs.py tests/python/providers/test_model_catalog.py tests/python/creation/test_creation_generation_service.py tests/python/media_tools/test_tool_tasks.py tests/python/agent/test_assistant_conversations.py tests/python/core/test_cli.py -q
+node --test tests/web/providers/modelAvailability.test.ts
 # With the isolated API and Vite running as described in development validation:
-node tests/browser/capability_discovery.mjs
-node tests/browser/video_capability_roles.mjs
-.venv/bin/python -m pytest tests/test_video_request_projection.py tests/test_video_role_capabilities.py tests/test_video_capability_acceptance.py -q
+node tests/browser/providers/capability_discovery.mjs
+node --test-name-pattern=^video_capability_roles$ tests/browser/providers/happywan.mjs
+.venv/bin/python -m pytest tests/python/providers/test_video_request_projection.py tests/python/providers/test_video_capability_acceptance.py -q
 ```
 
 These tests use isolated configuration/project directories, model doubles and a local HTTP server. They cover identity changes, draft isolation, operation matching, TTL expiration, coalescing, errors, zero-job rejection, local tools and replay. They do not validate real model outputs. See [development validation](../development/validation.md) for browser, contracts and import-layer checks.

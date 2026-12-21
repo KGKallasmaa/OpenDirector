@@ -15,12 +15,12 @@ const locales = [
     lang: "en-US",
     url: new URL("en/", entryUrl).href,
     canonical: new URL("en/", canonicalRoot).href,
-    title: "OpenDirector — Open-Source AI Video Harness & Editor",
-    tagline: /create videos with your AI agent/i,
-    description: /local-first, open-source AI video harness for multimodal creation/i,
-    intro: /local-first.*video harness.*multimodal creation.*canvas.*timeline/i,
+    title: "OpenDirector — Open-Source AI Video Editor",
+    tagline: /turn ideas into videos with AI/i,
+    description: /open-source AI video editor.*replace characters.*MP4/i,
+    intro: /open-source AI video editor.*script.*character.*timeline/i,
     workflowIntro: "Share a project with your agent. Ask the agent to generate assets. You can then edit them on the canvas or timeline.",
-    agentAccess: /any local agent with shell access.*opendirector CLI/i,
+    agentAccess: /Codex.*Claude Code.*opendirector CLI/i,
     leak: /[\u3400-\u9fff]/,
     downloadLabel: "Download OpenDirector",
     guide: "installation.md",
@@ -33,12 +33,12 @@ const locales = [
     lang: "zh-CN",
     url: new URL("zh-cn/", entryUrl).href,
     canonical: new URL("zh-cn/", canonicalRoot).href,
-    title: "OpenDirector — 开源 AI 视频创作工作台与剪辑工具",
-    tagline: /和 Agent 一起创作视频/,
-    description: /本地优先.*开源.*AI.*多模态创作工具.*Video Harness/,
-    intro: /本地优先.*多模态创作工具.*Video Harness.*画布.*时间线/,
+    title: "OpenDirector — 开源 AI 视频创作与剪辑工具",
+    tagline: /和 AI 一起，把想法拍成视频/,
+    description: /开源 AI 视频创作与剪辑工具.*替换角色.*MP4/,
+    intro: /开源 AI 视频创作与剪辑工具.*分镜.*换角色.*时间线/,
     workflowIntro: "和 Agent 共用一个工程。让 Agent 生成素材后，你可以在画布和时间线上继续编辑。",
-    agentAccess: /任何能运行本机命令的 Agent.*opendirector CLI/,
+    agentAccess: /Codex.*Claude Code.*opendirector CLI/,
     leak: englishOnlyPhrases(),
     downloadLabel: "下载 OpenDirector",
     guide: "installation.zh-CN.md",
@@ -54,7 +54,7 @@ const filmUrl = new URL("film/we-can-still-win.mp4", entryUrl).href;
 const motionUrl = new URL("motion/motion-studio-demo.mp4", entryUrl).href;
 const promoUrl = new URL("promo/promo.mp4", entryUrl).href;
 const promoPosterUrl = new URL("promo/poster.jpg", entryUrl).href;
-const sectionIds = ["promo", "workflow", "features", "motion-studio", "film", "news", "install", "community"];
+const sectionIds = ["install", "promo", "workflow", "features", "motion-studio", "film", "news", "community"];
 const viewports = [{ width: 1440, height: 900 }, { width: 820, height: 1180 }, { width: 390, height: 844 }];
 
 function shape(value) {
@@ -88,8 +88,8 @@ function documentLanguage(text) {
 assert.deepEqual(Object.keys(messages["en-US"]).sort(), Object.keys(messages["zh-CN"]).sort());
 assert.deepEqual(shape(messages["en-US"]), shape(messages["zh-CN"]));
 assert.deepEqual(
-  messages["en-US"].features.map(({ icon, span }) => [icon, span]),
-  messages["zh-CN"].features.map(({ icon, span }) => [icon, span]),
+  messages["en-US"].features.map(({ icon, frame }) => [icon, frame]),
+  messages["zh-CN"].features.map(({ icon, frame }) => [icon, frame]),
 );
 assert.deepEqual(
   messages["en-US"].news.map(({ version, date, iso }) => [version, date, iso]),
@@ -126,15 +126,17 @@ async function setPreference(page, value) {
 }
 
 async function checkStaticDownloads(page, locale) {
-  const links = await page.locator(".hero details a[data-system]").all();
+  const links = await page.locator(".hero .actions a[data-system]").all();
   const notes = new Set();
   const official = new Set();
   const downloads = [];
   if (links.length) {
-    await page.locator(".hero summary").click();
+    await page.locator(".hero .actions summary").click();
     for (const link of links) {
       assert.ok(await link.isVisible());
       const href = await link.getAttribute("href");
+      const system = await link.getAttribute("data-system");
+      assert.equal(await link.locator("span").innerText(), messages[locale.lang][system]);
       const asset = new URL(href);
       const detail = await link.locator("small").innerText();
       const isTest = detail.includes(locale.testLabel);
@@ -156,13 +158,11 @@ async function checkStaticDownloads(page, locale) {
       if (!isTest) official.add(notesUrl);
       downloads.push(href);
     }
+    await page.locator(".hero .actions summary").click();
   } else {
-    assert.equal(await page.locator(".hero summary").isVisible(), false);
+    assert.equal(await page.locator(".hero .actions summary").isVisible(), false);
     assert.equal(await page.locator(".hero .actions > a.primary").getAttribute("href"), "#install-heading");
   }
-  const installDownloads = await page.locator(".install .desktop-button[data-system]").evaluateAll(anchors =>
-    anchors.map(anchor => anchor.getAttribute("href")));
-  assert.deepEqual(installDownloads, downloads);
   const footnotes = await page.locator(".footer a[href*='/releases/']").evaluateAll(anchors => anchors.map(a => a.href));
   assert.deepEqual(new Set(footnotes), notes);
   const badge = page.locator(".hero .eyebrow");
@@ -203,7 +203,8 @@ try {
     assert.match(await staticPage.locator(".hero .intro").innerText(), locale.intro);
     assert.equal(await staticPage.locator("p#workflow").innerText(), locale.workflowIntro);
     const featuresText = await staticPage.locator("#features").innerText();
-    assert.match(featuresText, /creative harness/i);
+    assert.match(featuresText, /FastH3/);
+    assert.match(featuresText, /Docker.*NAS/);
     assert.match(featuresText, locale.agentAccess);
     const bodyText = await staticPage.evaluate(() => {
       const clone = document.body.cloneNode(true);
@@ -225,10 +226,14 @@ try {
     assert.match(description ?? "", locale.description);
     assert.match(description, /Kling 4\.5 Preview/);
     assert.equal(await staticPage.locator('meta[property="og:description"]').getAttribute("content"), description);
-    assert.ok((await staticPage.locator(".hero-cloud-models li").allTextContents()).includes("Kling 4.5 Preview"));
-    assert.equal(await staticPage.locator(".card").filter({ hasText: /MOSS-Image.*YuE2-3B/ }).count(), 1);
+    assert.deepEqual(await staticPage.locator(".hero-cloud-models li").allTextContents(),
+      ["HappyWan", "Kling 4.5 Preview", "Seedance 2.6", "MAGI-2", "MiniMax-H3"]);
+    assert.equal(await staticPage.locator(".card").filter({ hasText: /MiniMax H3 Lite.*MOSS-Image.*YuE2-3B/ }).count(), 1);
     descriptions.add(description);
     await assertPageMetadata(staticPage, locale.canonical);
+    assert.equal(await staticPage.locator(".hero + #install + .preview").count(), 1);
+    assert.equal(await staticPage.locator(".sections a").first().getAttribute("href"), "#download");
+    assert.equal(await staticPage.locator(".hero #download .install-choices > *").count(), 2);
     for (const target of ["download", ...sectionIds]) {
       assert.equal(await staticPage.locator(`#${target}`).count(), 1, target);
     }
@@ -238,7 +243,18 @@ try {
     assert.equal(await staticPage.locator(`.hero-cta > a[href="${repository}"]`).count(), 1);
     assert.equal(await staticPage.locator("#workflow-heading, .steps").count(), 0);
     assert.equal(await staticPage.locator(".card").count(), 8);
-    assert.equal(await staticPage.locator(".news-card").count(), messages[locale.lang].news.length);
+    const frames = staticPage.locator(".shot-frame").getByRole("img");
+    assert.equal(await frames.count(), 4);
+    const positions = await frames.evaluateAll(async elements => Promise.all(elements.map(async element => {
+      const style = getComputedStyle(element);
+      const image = new Image();
+      image.src = style.backgroundImage.match(/url\("(.+)"\)/)[1];
+      await image.decode();
+      return style.backgroundPosition;
+    })));
+    assert.equal(new Set(positions).size, 4);
+    assert.deepEqual(await frames.evaluateAll(items => items.map(item => item.getAttribute("aria-label"))),
+      messages[locale.lang].features.filter(item => item.frame).map(item => item.alt));
     assert.equal(await staticPage.locator(".doc-list a").count(), messages[locale.lang].docs.length);
     const documents = await staticPage.locator(".doc-list a").evaluateAll(links => links.map(link => ({
       href: link.getAttribute("href"),
@@ -253,25 +269,49 @@ try {
         assert.ok(title.includes(locale.lang === "zh-CN" ? "英文" : "Chinese"), `${path} needs a language label on ${locale.lang}`);
       }
     }
-    assert.equal(await staticPage.locator(".install .method").count(), 5);
+    assert.equal(await staticPage.locator(".hero #download .agent-install + .actions").count(), 1);
+    const prompt = staticPage.locator(".agent-install details");
+    await prompt.locator("summary").click();
+    assert.equal(await prompt.locator("code").innerText(), messages[locale.lang].installPrompt);
+    await prompt.locator("summary").click();
+    assert.equal(await staticPage.locator(".install details").count(), 4);
+    assert.equal(await staticPage.locator('.hero .download-panel li > * > svg[aria-hidden="true"]').count(), 2);
+    assert.equal(await staticPage.locator('.install summary > svg').count(), 3);
+    await staticPage.locator('.method-plugin summary img[alt=""]').evaluate(image => image.decode());
+    const hasDesktop = await staticPage.locator(".hero .actions a[data-system]").count() > 0;
+    assert.equal(await staticPage.locator(".install .install-snippet:visible").count(), hasDesktop ? 0 : 1);
+    assert.equal(await staticPage.locator(".method-docker a").getAttribute("href"),
+      `${repository}/blob/main/docs/guides/docker${locale.lang === "zh-CN" ? ".zh-CN" : ""}.md`);
+    for (const method of await staticPage.locator(".install details").all()) {
+      const toggle = method.locator("summary");
+      if (await method.evaluate(element => element.open)) await toggle.click();
+      await toggle.click();
+      assert.ok(await method.locator("p").first().isVisible());
+      await toggle.click();
+    }
     assert.equal(
       await staticPage.locator('.install a[href*="/plugins/deepseek-harness/"]').getAttribute("href"),
       `${repository}/blob/main/plugins/deepseek-harness/README${locale.lang === "zh-CN" ? ".zh-CN" : ""}.md`,
     );
-    const pipMethod = staticPage.locator(".install .method").nth(1);
+    const dockerMethod = staticPage.locator(".method-docker");
+    await dockerMethod.locator("summary").click();
+    assert.equal(await dockerMethod.locator(".install-snippet code").textContent(),
+      `git clone ${repository}.git\ncd OpenDirector\ndocker compose up -d`);
+    assert.equal(await dockerMethod.locator("p code").innerText(), "http://127.0.0.1:8000");
+    await dockerMethod.locator("summary").click();
+    const pipMethod = staticPage.locator(".method-pip");
+    await pipMethod.locator("summary").click();
     assert.equal(await pipMethod.locator(".install-snippet code").innerText(), "pip install opendirector");
     assert.equal(await pipMethod.locator("p code").innerText(), "opendirector serve");
+    await staticPage.locator(".method-plugin summary").click();
     const guideImage = staticPage.locator(".install .guide-preview img");
-    assert.equal(await guideImage.evaluate(image => image.naturalWidth), 1600);
+    assert.equal(await guideImage.evaluate(async image => { await image.decode(); return image.naturalWidth; }), 1600);
     assert.equal(await staticPage.locator(".install .guide-preview").isVisible(), false);
     await staticPage.locator(".install .guide-link").hover();
     assert.equal(await staticPage.locator(".install .guide-preview").isVisible(), true);
     assert.equal(await staticPage.locator(".studio-points li").count(), 4);
     assert.equal(await staticPage.locator(".join h3").innerText(), locale.contact);
     assert.equal(await staticPage.locator(".footer-links h3").nth(2).innerText(), locale.contact);
-    for (const card of await staticPage.locator(".news-card").all()) {
-      assert.match(await card.getAttribute("href"), /^https:\/\/github\.com\/ThinkFlowLab\/OpenDirector\/releases\/tag\/v\d+\.\d+\.\d+$/);
-    }
     const heroPosterSize = await staticPage.locator(".hero-backdrop img").evaluate(image => [image.naturalWidth, image.naturalHeight]);
     assert.deepEqual(heroPosterSize, [2720, 1530]);
     assert.equal(await staticPage.locator(".film-player video").evaluate(video => video.src), filmUrl);
@@ -282,7 +322,7 @@ try {
     assert.equal(promoPosterResponse.status(), 200);
     assert.ok((await promoPosterResponse.body()).length > 0);
     assert.equal(
-      await staticPage.locator('.install a[href*="/docs/guides/installation"][href$=".md"]').getAttribute("href"),
+      await staticPage.locator('.hero a[href*="/docs/guides/installation"][href$=".md"]').getAttribute("href"),
       `${repository}/blob/main/docs/guides/${locale.guide}`,
     );
     for (const section of await staticPage.locator("[data-reveal]").all()) {
@@ -290,11 +330,23 @@ try {
     }
     const { downloads, latest } = await checkStaticDownloads(staticPage, locale);
     staticDownloads.set(locale.lang, downloads);
-    if (latest) {
-      const newest = messages[locale.lang].news[0].version;
-      assert.ok(versionOrder.compare(newest, latest) <= 0, `Releases lists ${newest} but the latest release is ${latest}`);
-      if (versionOrder.compare(newest, latest) < 0) {
-        console.warn(`website: the Releases list starts at ${newest}; the latest published release is ${latest}`);
+    const news = messages[locale.lang].news;
+    const releases = staticPage.locator(".news > li");
+    assert.deepEqual(await releases.locator(".version").allTextContents(), news.map(item => item.version));
+    assert.deepEqual(await releases.locator(".summary").allTextContents(), news.map(item => item.body));
+    const highlights = staticPage.locator(".news > li").filter({ hasText: "v0.1.9" }).locator("ul li");
+    assert.equal(await highlights.count(), 6);
+    assert.match(await highlights.nth(4).innerText(), /MiniMax H3 Lite/);
+    for (const [index, { version }] of news.entries()) {
+      assert.match(version, /^v\d+\.\d+\.\d+$/);
+      const items = releases.nth(index).locator("ul li");
+      assert.ok(await items.count() > 0, version);
+      assert.equal(await items.locator("strong").count(), await items.count());
+      const href = await releases.nth(index).locator(".version").getAttribute("href");
+      if (latest && versionOrder.compare(version, latest) <= 0) {
+        assert.equal(href, `${repository}/releases/tag/${version}`);
+      } else {
+        assert.equal(href, `${repository}/releases`);
       }
     }
     const switchLink = languageLink(staticPage, otherLocale);
@@ -428,20 +480,22 @@ try {
     await assertPreference(page, otherLocale.lang);
     await page.goto(locale.url);
     const downloads = staticDownloads.get(locale.lang);
-    const menu = page.locator(".hero summary");
+    await page.evaluate(() => window.scrollTo(0, 300));
+    const menu = page.locator(".scroll-actions summary");
     if (downloads.length) {
       await menu.click();
       assert.equal(await menu.getAttribute("aria-label"), locale.downloadLabel);
-      assert.equal(await page.locator(".hero .actions > a.primary").isVisible(), false);
+      assert.equal(await page.locator(".scroll-actions .actions > a.primary").isVisible(), false);
       for (const downloadUrl of downloads) {
-        assert.equal(await page.locator(`.hero details a[href="${downloadUrl}"]`).isVisible(), true);
+        assert.equal(await page.locator(`.scroll-actions details a[href="${downloadUrl}"]`).isVisible(), true);
       }
       await menu.press("Escape");
-      assert.equal(await page.locator(".hero details").getAttribute("open"), null);
+      assert.equal(await page.locator(".scroll-actions details").getAttribute("open"), null);
     } else {
-      assert.equal(await page.locator(".hero .actions > a.primary").getAttribute("href"), "#install-heading");
+      assert.equal(await page.locator(".scroll-actions .actions > a.primary").getAttribute("href"), "#install-heading");
     }
 
+    await page.evaluate(() => window.scrollTo(0, 0));
     await languageLink(page, locale).click();
     await assertPageLanguage(page, locale);
     await assertPreference(page, locale.lang);
@@ -509,8 +563,9 @@ try {
         innerWidth: window.innerWidth,
       }));
       assert.ok(size.scrollWidth <= size.innerWidth, `${locale.lang} overflows at ${viewport.width}px: ${size.scrollWidth}`);
+      await page.locator(".agent-install summary").click();
       const overflow = await page.evaluate(() => [...document.querySelectorAll("body *")]
-        .filter(element => !element.closest(".opening, .reel") && element.getBoundingClientRect().right > window.innerWidth + 1)
+        .filter(element => (!element.closest(".opening, .reel") || element.closest("#install, #download")) && element.getBoundingClientRect().right > window.innerWidth + 1)
         .map(element => element.className || element.tagName));
       assert.deepEqual(overflow, [], `${locale.lang} reaches past the right edge at ${viewport.width}px`);
       const backdrop = await page.locator(".hero-backdrop").boundingBox();
@@ -522,10 +577,12 @@ try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     await page.goto(locale.url);
     await page.evaluate(() => { document.documentElement.style.scrollBehavior = "auto"; });
-    const install = page.locator("#install .install-methods");
-    assert.equal(await install.evaluate(element => getComputedStyle(element).opacity), "0");
-    await install.scrollIntoViewIfNeeded();
-    await page.waitForFunction(() => getComputedStyle(document.querySelector("#install .install-methods")).opacity === "1");
+    assert.equal(await page.locator("#install .install-methods").evaluate(element => getComputedStyle(element).opacity), "1");
+    const promo = page.locator("#promo .section-head");
+    assert.equal(await promo.evaluate(element => getComputedStyle(element).opacity), "0");
+    await promo.scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => getComputedStyle(document.querySelector("#promo .section-head")).opacity === "1");
+    await page.locator(".method-plugin summary").click();
     const guide = page.locator(".install .guide-link");
     const preview = page.locator(".install .guide-preview");
     const settled = () => page.waitForFunction(() => getComputedStyle(document.querySelector(".install .guide-preview")).transform === "none");
@@ -559,6 +616,7 @@ try {
     const touch = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
     const touchPage = await touch.newPage();
     await touchPage.goto(locale.url);
+    await touchPage.locator(".method-plugin summary").tap();
     const inline = await touchPage.locator(".install .guide-preview").boundingBox();
     assert.ok(inline && inline.x >= 0 && inline.x + inline.width <= 390, `the touch preview stays in the viewport: ${JSON.stringify(inline)}`);
     await touch.close();
@@ -591,30 +649,36 @@ try {
         body: renderDownloadPage(template, releases, locale.lang),
       }));
       await client.goto(locale.url);
+      await client.evaluate(() => window.scrollTo(0, 300));
       const recommended = client.locator(".hero .actions > a.primary");
       await recommended.waitFor({ state: "visible" });
       assert.equal(await recommended.getAttribute("href"), release.url);
       assert.equal(await client.locator(".scroll-actions .actions > a.primary").getAttribute("href"), release.url);
       assert.equal(await client.locator("#download").count(), 1);
-      assert.equal(await client.locator(`.install .desktop-button[data-system="${system}"]`).getAttribute("href"), release.url);
+      assert.equal(await client.locator(`.hero .actions a[data-system="${system}"]`).getAttribute("href"), release.url);
+      assert.equal(await recommended.locator("span").first().evaluate(el => el.firstChild.textContent), messages[locale.lang][`${system}Download`]);
+      const menu = client.locator(".hero .actions summary");
+      await menu.click();
+      assert.equal(await client.locator(".hero .actions a[data-system]:visible").count(), 2);
+      await menu.press("Escape");
       const badge = client.locator(".hero .eyebrow");
       assert.equal(await badge.getAttribute("href"), releases.windows.notes);
       assert.ok((await badge.innerText()).includes(releases.windows.version));
-      const summary = await client.locator(".hero summary").evaluate(element => getComputedStyle(element));
+      const summary = await client.locator(".scroll-actions summary").evaluate(element => getComputedStyle(element));
       assert.equal(summary.backgroundImage, "none");
       assert.equal(summary.backgroundColor, "rgb(255, 90, 77)");
-      await client.locator(".hero summary").click();
-      for (const area of [".hero details", ".scroll-actions", ".method-desktop"]) {
+      await client.locator(".scroll-actions summary").click();
+      for (const area of [".scroll-actions", ".hero .actions", ".method-desktop >"]) {
         const help = client.locator(`${area} a[href$="#macos-first-launch"]`);
         assert.equal(await help.getAttribute("href"),
           `${repository}/blob/main/docs/guides/${locale.guide}#macos-first-launch`);
       }
-      const detail = await client.locator(`.hero details [data-system="${system}"] small`).innerText();
+      const detail = await client.locator(`.scroll-actions details [data-system="${system}"] small`).innerText();
       assert.ok(detail.includes(release.version));
       assert.equal(detail.includes(locale.testLabel), release.test);
       const note = client.getByRole("link", { name: `${platform} ${locale.notesLabel}`, exact: true });
       assert.equal(await note.getAttribute("href"), release.notes);
-      await client.locator(".hero summary").press("Escape");
+      await client.locator(".scroll-actions summary").press("Escape");
     }
     await client.close();
   }
@@ -637,6 +701,10 @@ try {
         body: renderDownloadPage(template, installers, locale.lang),
       }));
       await empty.goto(locale.url);
+      const firstNews = empty.locator(".news .version").first();
+      const newest = messages[locale.lang].news[0].version;
+      assert.equal(await firstNews.textContent(), newest);
+      assert.equal(await firstNews.getAttribute("href"), latest ? `${repository}/releases/tag/${newest}` : `${repository}/releases`);
       if (latest) {
         assert.equal(await empty.locator(".hero .eyebrow").getAttribute("href"), latest.notes);
         assert.ok((await empty.locator(".hero .eyebrow").innerText()).includes(latest.version));
@@ -644,8 +712,9 @@ try {
         assert.equal(await empty.locator(".hero .eyebrow").isVisible(), false);
       }
       if (Object.keys(installers).length) continue;
+      assert.equal(await empty.locator(".scroll-actions .actions > a.primary").getAttribute("href"), "#install-heading");
       assert.equal(await empty.locator(".hero .actions > a.primary").getAttribute("href"), "#install-heading");
-      assert.equal(await empty.locator(".install .desktop-button.is-unavailable").count(), 2);
+      assert.ok(await empty.locator(".method-source .install-snippet").isVisible());
       assert.equal(await empty.locator(".footer a[href*='/releases/']").count(), 0);
     }
   }

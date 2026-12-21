@@ -1,23 +1,29 @@
-from fastapi.testclient import TestClient
 import json
 import logging
 import os
 import shutil
 import stat
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-
+from fastapi.testclient import TestClient
 from opendirector.agent.context import RunContext
+from opendirector.agent.skill_snapshot import _copy_path, copy_skill_tree, prepare_skills
+from opendirector.agent.tools import runtime_instructions
+from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure import agent_work
 from opendirector.infrastructure.agent_work import prune_all, prune_work, remove_project_work
 from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector.installation import builtin_skills
 from opendirector_api.main import create_app
-
+from process_helpers import directory_link
 
 pytestmark = pytest.mark.cpu
 
+
+# Agent work retention
 
 def touch(path, stamp):
     os.utime(path, (stamp, stamp))
@@ -56,7 +62,16 @@ def reference(project, turn):
         'sessionId': 'owned', 'selection': {}, 'messages': 2, 'workTurnId': str(turn)}), encoding='utf-8')
 
 
-def test_prune_keeps_the_newest_turns_and_session_references(tmp_path):
+def test_prune_keeps_the_newest_turns_and_session_references(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prune_keeps_the_newest_turns_and_session_references(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prune_reclaims_the_legacy_project_layout(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prune_reclaims_orphan_runtime_turns(tmp_path)
+
+
+def check_prune_keeps_the_newest_turns_and_session_references(tmp_path):
     project_id = uuid4()
     project = make_project(tmp_path / 'projects', '工程', project_id)
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
@@ -90,7 +105,7 @@ def test_prune_keeps_the_newest_turns_and_session_references(tmp_path):
     assert (state['removedTurns'], state['project']) == (4, project.name)
 
 
-def test_prune_reclaims_the_legacy_project_layout(tmp_path):
+def check_prune_reclaims_the_legacy_project_layout(tmp_path):
     project_id = uuid4()
     project = make_project(tmp_path / 'projects', 'legacy', project_id)
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
@@ -107,7 +122,7 @@ def test_prune_reclaims_the_legacy_project_layout(tmp_path):
     assert not (scope / str(turns[24])).exists()
 
 
-def test_prune_reclaims_orphan_runtime_turns(tmp_path):
+def check_prune_reclaims_orphan_runtime_turns(tmp_path):
     project_id = uuid4()
     project = make_project(tmp_path / 'projects', 'orphan', project_id)
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
@@ -214,8 +229,14 @@ def test_prune_does_not_trust_linked_session_directory(tmp_path):
     assert not (scope / str(turns[0])).exists()
 
 
-@pytest.mark.parametrize('failure', ['parse', 'io'])
-def test_prune_skips_when_a_session_reference_cannot_be_read(tmp_path, monkeypatch, failure):
+def test_prune_skips_when_a_session_reference_cannot_be_read(tmp_path_factory):
+    for failure in ['parse', 'io']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_prune_skips_when_a_session_reference_cannot_be_read(tmp_path, monkeypatch, failure)
+
+
+def check_prune_skips_when_a_session_reference_cannot_be_read(tmp_path, monkeypatch, failure):
     project_id = uuid4()
     project = make_project(tmp_path / 'projects', 'unreadable', project_id)
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
@@ -265,7 +286,16 @@ def test_prune_all_skips_linked_project_directories(tmp_path):
     assert len([path for path in (runtime_root / str(project_id)).iterdir() if path.is_dir()]) == 22
 
 
-def test_prune_all_reclaims_runtime_only_projects(tmp_path):
+def test_prune_all_reclaims_runtime_only_projects(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prune_all_reclaims_runtime_only_projects(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prune_all_survives_non_object_session_json(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prune_skips_project_with_non_object_session_record(tmp_path)
+
+
+def check_prune_all_reclaims_runtime_only_projects(tmp_path):
     projects = tmp_path / 'projects'
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
     project_id = uuid4()
@@ -287,7 +317,7 @@ def test_prune_all_reclaims_runtime_only_projects(tmp_path):
     assert len([path for path in scope.iterdir() if path.is_dir()]) == 20
 
 
-def test_prune_all_survives_non_object_session_json(tmp_path):
+def check_prune_all_survives_non_object_session_json(tmp_path):
     projects = tmp_path / 'projects'
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
     project_id = uuid4()
@@ -315,7 +345,7 @@ def test_prune_all_survives_non_object_session_json(tmp_path):
     assert (healthy_scope / 'prune-state.json').is_file()
 
 
-def test_prune_skips_project_with_non_object_session_record(tmp_path):
+def check_prune_skips_project_with_non_object_session_record(tmp_path):
     project_id = uuid4()
     project = make_project(tmp_path / 'projects', '工程', project_id)
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
@@ -336,7 +366,18 @@ def test_prune_skips_project_with_non_object_session_record(tmp_path):
         assert (project / 'agent-runs' / 'timing' / f'{turn}.json').is_file()
 
 
-def test_prune_all_covers_every_project(tmp_path):
+def test_prune_all_covers_every_project(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prune_all_covers_every_project(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prune_all_skips_duplicate_project_ids(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prune_all_skips_duplicates_with_partial_project_traces(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_startup_prunes_every_project(tmp_path)
+
+
+def check_prune_all_covers_every_project(tmp_path):
     projects = tmp_path / 'projects'
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
     for name in ('one', 'two'):
@@ -353,7 +394,7 @@ def test_prune_all_covers_every_project(tmp_path):
     assert summary['freedBytes'] >= 400
 
 
-def test_prune_all_skips_duplicate_project_ids(tmp_path):
+def check_prune_all_skips_duplicate_project_ids(tmp_path):
     projects = tmp_path / 'projects'
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
     project_id = uuid4()
@@ -369,7 +410,7 @@ def test_prune_all_skips_duplicate_project_ids(tmp_path):
     assert len([path for path in (runtime_root / str(project_id)).iterdir() if path.is_dir()]) == 44
 
 
-def test_prune_all_skips_duplicates_with_partial_project_traces(tmp_path):
+def check_prune_all_skips_duplicates_with_partial_project_traces(tmp_path):
     projects = tmp_path / 'projects'
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
     project_id = uuid4()
@@ -386,7 +427,7 @@ def test_prune_all_skips_duplicates_with_partial_project_traces(tmp_path):
     assert len([path for path in scope.iterdir() if path.is_dir()]) == 22
 
 
-def test_startup_prunes_every_project(tmp_path):
+def check_startup_prunes_every_project(tmp_path):
     store = LocalProjects(tmp_path)
     project_id = uuid4()
     project = make_project(store.root, '工程', project_id)
@@ -403,7 +444,17 @@ def test_startup_prunes_every_project(tmp_path):
     assert (state['projects'], state['removedTurns']) == (1, 2)
 
 
-def test_removing_a_project_drops_only_its_runtime_scope(tmp_path):
+def test_removing_a_project_drops_only_its_runtime_scope(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_removing_a_project_drops_only_its_runtime_scope(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_failed_runtime_scope_removal_is_retried_at_startup(tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_pending_runtime_removal_preserves_a_live_project_scope(tmp_path)
+
+
+def check_removing_a_project_drops_only_its_runtime_scope(tmp_path):
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
     removed_id, kept_id = uuid4(), uuid4()
     make_turn(tmp_path / 'projects' / 'gone', runtime_root / str(removed_id), 0)
@@ -415,7 +466,7 @@ def test_removing_a_project_drops_only_its_runtime_scope(tmp_path):
     assert (runtime_root / str(kept_id) / str(kept) / 'work').is_dir()
 
 
-def test_failed_runtime_scope_removal_is_retried_at_startup(tmp_path, monkeypatch):
+def check_failed_runtime_scope_removal_is_retried_at_startup(tmp_path, monkeypatch):
     projects = tmp_path / 'projects'
     projects.mkdir()
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
@@ -448,7 +499,7 @@ def test_failed_runtime_scope_removal_is_retried_at_startup(tmp_path, monkeypatc
     assert not pending_file.exists()
 
 
-def test_pending_runtime_removal_preserves_a_live_project_scope(tmp_path):
+def check_pending_runtime_removal_preserves_a_live_project_scope(tmp_path):
     projects = tmp_path / 'projects'
     project_id = uuid4()
     project = make_project(projects, 'live', project_id)
@@ -568,7 +619,17 @@ def test_a_copied_project_cannot_resume_another_projects_work(tmp_path):
     assert copied.work_directory(turn) == (runtime_root / str(copy_id) / str(turn) / 'work').resolve()
 
 
-def test_prune_reclaims_external_pi_sessions_with_removed_turns(tmp_path):
+def test_prune_reclaims_external_pi_sessions_with_removed_turns(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prune_reclaims_external_pi_sessions_with_removed_turns(tmp_path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_prune_keeps_pi_sessions_when_workspace_removal_fails(tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prune_reclaims_legacy_external_pi_sessions_with_removed_turns(tmp_path)
+
+
+def check_prune_reclaims_external_pi_sessions_with_removed_turns(tmp_path):
     project_id = uuid4()
     project = make_project(tmp_path / 'projects', 'external-pi', project_id)
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
@@ -594,7 +655,7 @@ def test_prune_reclaims_external_pi_sessions_with_removed_turns(tmp_path):
     assert all(files[turn].is_file() for turn in turns[1:])
 
 
-def test_prune_keeps_pi_sessions_when_workspace_removal_fails(tmp_path, monkeypatch):
+def check_prune_keeps_pi_sessions_when_workspace_removal_fails(tmp_path, monkeypatch):
     project_id = uuid4()
     project = make_project(tmp_path / 'projects', 'external-pi-failure', project_id)
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
@@ -627,7 +688,7 @@ def test_prune_keeps_pi_sessions_when_workspace_removal_fails(tmp_path, monkeypa
     assert not files[turns[1]].exists()
 
 
-def test_prune_reclaims_legacy_external_pi_sessions_with_removed_turns(tmp_path):
+def check_prune_reclaims_legacy_external_pi_sessions_with_removed_turns(tmp_path):
     project_id = uuid4()
     project = make_project(tmp_path / 'projects', 'legacy-pi', project_id)
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
@@ -676,7 +737,15 @@ def test_prune_ignores_linked_legacy_session_directory(tmp_path):
     assert outside.is_file()
 
 
-def test_prune_clears_read_only_files_before_retrying(tmp_path, monkeypatch):
+def test_prune_clears_read_only_files_before_retrying(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_prune_clears_read_only_files_before_retrying(tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_prune_clears_read_only_directories(tmp_path)
+
+
+def check_prune_clears_read_only_files_before_retrying(tmp_path, monkeypatch):
     project_id = uuid4()
     project = make_project(tmp_path / 'projects', 'read-only', project_id)
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
@@ -706,7 +775,7 @@ def test_prune_clears_read_only_files_before_retrying(tmp_path, monkeypatch):
     assert not (scope / str(turn)).exists()
 
 
-def test_prune_clears_read_only_directories(tmp_path):
+def check_prune_clears_read_only_directories(tmp_path):
     project_id = uuid4()
     project = make_project(tmp_path / 'projects', 'read-only-dir', project_id)
     runtime_root = tmp_path / '.opendirector' / 'agent-work'
@@ -793,3 +862,225 @@ def test_prune_removes_a_junction_without_following_it(tmp_path):
     assert stats['removedTurns'] == 1
     assert stats['freedBytes'] == 104
     assert (outside / 'keep.bin').read_bytes() == b'y' * 10_000
+
+
+# Native sessions
+
+# Only an owned, existing turn directory may host a resumed native session.
+
+
+def test_native_session_directory_requires_owned_turn_identity(tmp_path_factory):
+    for location in ['valid', 'outside', 'invalid_turn', 'missing', 'alias', 'absent']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_native_session_directory_requires_owned_turn_identity(tmp_path, location)
+
+
+def check_native_session_directory_requires_owned_turn_identity(tmp_path, location):
+    run = RunContext(runtime='opencode', project_id=uuid4(), turn_id=uuid4(), session=str(uuid4()),
+        conversation_id=uuid4(), directory=tmp_path / 'project', config=None,
+        messages=[{'role': 'user', 'content': 'first'}], selected_skills=[])
+    owned = run.directory / 'agent-runs' / str(uuid4()) / 'work'
+    owned.mkdir(parents=True)
+    candidate = owned
+    if location == 'outside':
+        candidate = tmp_path / 'outside' / 'agent-runs' / str(uuid4()) / 'work'
+        candidate.mkdir(parents=True)
+    elif location == 'invalid_turn':
+        candidate = run.directory / 'agent-runs' / 'not-a-turn' / 'work'
+        candidate.mkdir(parents=True)
+    elif location == 'missing':
+        candidate = run.directory / 'agent-runs' / str(uuid4()) / 'work'
+    elif location == 'alias':
+        candidate = run.directory / 'agent-runs' / str(uuid4()) / 'work'
+        candidate.parent.mkdir()
+        directory_link(candidate, owned)
+    run.save_native_session('owned-session', {}, engine_directory=None if location == 'absent' else candidate)
+    record = run.native_session_path() / 'session.json'
+    before = record.read_bytes()
+    assert run.native_session_directory() == (owned if location == 'valid' else None)
+    assert record.read_bytes() == before
+    assert json.loads(before)['sessionId'] == 'owned-session'
+
+
+def test_a_trimmed_context_does_not_resume_the_saved_session(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_trimmed_context_does_not_resume_the_saved_session(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_native_session_directory_accepts_the_runtime_root(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_native_session_directory_keeps_legacy_project_work(tmp_path)
+
+
+def check_a_trimmed_context_does_not_resume_the_saved_session(tmp_path):
+    fields = dict(runtime='opencode', project_id=uuid4(), turn_id=uuid4(), session=str(uuid4()),
+                  conversation_id=uuid4(), directory=tmp_path / 'project', config=None,
+                  selected_skills=[])
+    first = RunContext(messages=[{'role': 'user', 'content': 'first'}], **fields)
+    first.save_native_session('saved-session', {})
+    resumed = RunContext(messages=[{'role': 'user', 'content': 'first'},
+                                   {'role': 'assistant', 'content': 'reply'},
+                                   {'role': 'user', 'content': 'next'}], **fields)
+    assert resumed.native_session({})['sessionId'] == 'saved-session'
+    trimmed = RunContext(messages=[{'role': 'user', 'content':
+                                    'Earlier 1 turn omitted to fit the context budget.\nnext'}], **fields)
+    assert trimmed.native_session({}) is None
+
+
+def check_native_session_directory_accepts_the_runtime_root(tmp_path):
+    runtime_root = tmp_path / '.opendirector' / 'agent-work'
+    run = RunContext(runtime='opencode', project_id=uuid4(), turn_id=uuid4(), session=str(uuid4()),
+        conversation_id=uuid4(), directory=tmp_path / 'project', runtime_root=runtime_root, config=None,
+        messages=[{'role': 'user', 'content': 'first'}], selected_skills=[])
+    work = run.work_directory()
+    work.mkdir(parents=True)
+    run.save_native_session('owned-session', {}, work_turn_id=run.turn_id)
+
+    assert work == runtime_root / str(run.project_id) / str(run.turn_id) / 'work'
+    assert run.native_session_directory() == work
+
+
+def check_native_session_directory_keeps_legacy_project_work(tmp_path):
+    runtime_root = tmp_path / '.opendirector' / 'agent-work'
+    run = RunContext(runtime='opencode', project_id=uuid4(), turn_id=uuid4(), session=str(uuid4()),
+        conversation_id=uuid4(), directory=tmp_path / 'project', runtime_root=runtime_root, config=None,
+        messages=[{'role': 'user', 'content': 'first'}], selected_skills=[])
+    previous = uuid4()
+    legacy = run.legacy_work_directory(previous)
+    legacy.mkdir(parents=True)
+    run.save_native_session('owned-session', {}, work_turn_id=previous)
+
+    assert run.native_session_directory() == legacy
+
+
+def test_native_session_directory_rejects_linked_work_roots(tmp_path_factory):
+    for location in ['legacy', 'runtime']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        runtime_root = tmp_path / '.opendirector' / 'agent-work'
+        run = RunContext(runtime='opencode', project_id=uuid4(), turn_id=uuid4(), session=str(uuid4()),
+            conversation_id=uuid4(), directory=tmp_path / 'project', runtime_root=runtime_root, config=None,
+            messages=[{'role': 'user', 'content': 'first'}], selected_skills=[])
+        run.directory.mkdir()
+        previous = uuid4()
+        if location == 'legacy':
+            outside = tmp_path / 'outside' / 'agent-runs'
+            (outside / str(previous) / 'work').mkdir(parents=True)
+            directory_link(run.directory / 'agent-runs', outside)
+        else:
+            outside = tmp_path / 'outside'
+            (outside / str(previous) / 'work').mkdir(parents=True)
+            runtime_root.mkdir(parents=True)
+            directory_link(runtime_root / str(run.project_id), outside)
+        run.save_native_session('owned-session', {}, work_turn_id=previous)
+
+        assert run.native_session_directory() is None
+
+
+# Skill snapshot
+
+# Skill snapshots retain real resources without following external aliases.
+
+
+def test_reused_snapshot_rejects_reparse_directories_before_removal(tmp_path_factory):
+    for component in ['.agents', '.agents/skills']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_reused_snapshot_rejects_reparse_directories_before_removal(tmp_path, monkeypatch, component)
+
+
+def check_reused_snapshot_rejects_reparse_directories_before_removal(tmp_path, monkeypatch, component):
+    work = tmp_path / 'work'
+    root = work / '.agents/skills'
+    root.mkdir(parents=True)
+    retained = root / 'retained.txt'
+    retained.write_text('retained')
+    original = Path.lstat
+    def reparse_info(path, *args, **kwargs):
+        info = original(path, *args, **kwargs)
+        if path == work / component:
+            return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=0x400)
+        return info
+    monkeypatch.setattr(Path, 'lstat', reparse_info)
+    with pytest.raises(ProjectError, match='技能快照目录'):
+        prepare_skills(work, [])
+    assert retained.read_text() == 'retained'
+
+
+def test_long_skill_resources_are_copied_but_external_directory_aliases_are_not(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_long_skill_resources_are_copied_but_external_directory_aliases_are_not(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_secondary_native_skill_copy_keeps_long_resources_and_rejects_aliases(tmp_path)
+
+
+def check_long_skill_resources_are_copied_but_external_directory_aliases_are_not(tmp_path):
+    source = tmp_path / 'source'
+    source.mkdir()
+    entry = source / 'SKILL.md'
+    entry.write_text('---\nname: example\ndescription: Fixture\n---\nRead the resource')
+    (source / 'assets').mkdir()
+    resource = 'r' * 100 + '.txt'
+    (source / 'assets' / resource).write_bytes(b'actual resource')
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'private.txt').write_text('private')
+    directory_link(source / 'escape', outside)
+    work = tmp_path / ('w' * max(1, 195 - len(str(tmp_path))))
+    roots = prepare_skills(work, [{'name': 'example', 'filePath': str(entry)}])
+    copied = roots[0] / 'assets' / resource
+    assert len(str(copied)) > 260
+    assert Path(_copy_path(copied)).read_bytes() == b'actual resource'
+    assert not (roots[0] / 'escape').exists()
+    assert (outside / 'private.txt').read_text() == 'private'
+
+
+def check_secondary_native_skill_copy_keeps_long_resources_and_rejects_aliases(tmp_path):
+    source = tmp_path / ('s' * max(1, 190 - len(str(tmp_path))))
+    source.mkdir()
+    resource = source / ('r' * 100 + '.json')
+    Path(_copy_path(resource)).write_bytes(b'{"resource":"actual bytes"}')
+    outside = tmp_path / 'outside'; outside.mkdir()
+    (outside / 'private.txt').write_bytes(b'private')
+    directory_link(source / 'escape', outside)
+    private = tmp_path / ('d' * max(1, 190 - len(str(tmp_path))))
+    copy_skill_tree(source, private)
+    assert len(str(resource)) > 260 and len(str(private / resource.name)) > 260
+    assert Path(_copy_path(private / resource.name)).read_bytes() == Path(_copy_path(resource)).read_bytes()
+    assert not (private / 'escape').exists()
+    assert (outside / 'private.txt').read_bytes() == b'private'
+
+
+def test_storyboard_prompt_routes_shot_lists_to_screenplay(tmp_path_factory):
+    check_storyboard_prompt_routes_shot_lists_to_screenplay()
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_screenplay_snapshot_keeps_shot_list_checks_and_preview_boundary(tmp_path)
+
+
+def check_storyboard_prompt_routes_shot_lists_to_screenplay():
+    prompt = ' '.join(runtime_instructions('default').split())
+    assert 'XLSX/CSV shot list, use the screenplay skill' in prompt
+
+
+def check_screenplay_snapshot_keeps_shot_list_checks_and_preview_boundary(tmp_path):
+    source = builtin_skills() / 'screenplay' / 'SKILL.md'
+    snapshot, = prepare_skills(tmp_path, [{'name': 'screenplay', 'filePath': str(source)}])
+    rules = ' '.join((snapshot / 'SKILL.md').read_text(encoding='utf-8').split())
+
+    assert 'If a shot list exists, follow its order' in rules
+    assert 'Skip totals and unrelated sheets' in rules
+    assert 'original shot IDs, leading zeros and repeated rows' in rules
+    assert 'Map sound cues across their start and end shots' in rules
+    assert '3.5 Chinese characters or 2.5 English words per second' in rules
+    assert 'Group only unresolved choices' in rules
+    assert 'one clarification with sources' in rules
+    assert 'opendirector canvas storyboard-preview --file plan.json' in rules
+    assert 'counting from 1 across all scenes' in rules
+    assert 'Wait for explicit placement approval for that version' in rules
+    assert 'canvas storyboard-place --file draft.json --confirmed-version VERSION' in rules
+    assert 'preview again and request fresh approval' in rules
+    assert '[opendirector-canvas]: #PROJECT_ID/SCENE_ID/SHOT_ID' in rules
+    assert 'canvas storyboard-diff --draft draft.json --version VERSION --file changes.json' in rules
+    assert 'currentRevision as resolvedRevision' in rules
+    assert 'After explicit approval recheck the diff and stop on changes' in rules
+    assert 'Never move, unlock or recreate nodes' in rules
+    assert 'An answer revises the preview only' in rules
+    assert 'separate confirmation of this version before placing text on the canvas' in rules

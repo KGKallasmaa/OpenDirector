@@ -26,6 +26,7 @@ def codex_candidates(home: Path, platform: str, env: Mapping[str, str]) -> Itera
     if platform == 'darwin':
         for apps in (home / 'Applications', Path('/Applications')):
             yield apps / 'Codex.app/Contents/Resources/codex'
+            yield apps / 'ChatGPT.app/Contents/Resources/codex-cli/bin/codex'
 
 
 def workbuddy_candidates(home: Path, platform: str, env: Mapping[str, str]) -> Iterator[Path]:

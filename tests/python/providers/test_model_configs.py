@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import json
 import os
 import threading
@@ -17,19 +18,40 @@ from opendirector_api.main import create_app
 pytestmark = pytest.mark.cpu
 
 
-@pytest.fixture
-def api(tmp_path):
+@contextmanager
+def make_api_case(tmp_path):
     store = LocalProjects(tmp_path)
     headers = {"X-OpenDirector-Request": "1", "X-OpenDirector-Session": str(uuid4())}
     with TestClient(create_app(store), headers=headers) as client:
         yield client, store
 
 
+@pytest.fixture
+def api(tmp_path):
+    with make_api_case(tmp_path) as value:
+        yield value
+
+
 def payload(kind="agent", **changes):
     return {"kind": kind, "url": "https://models.example/v1", "modelId": "demo-model", "apiKey": "test-secret", **changes}
 
 
-def test_four_categories_survive_restart_without_exposing_secrets(api):
+def test_four_categories_survive_restart_without_exposing_secrets(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_four_categories_survive_restart_without_exposing_secrets(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_edit_preserves_blank_key_and_stable_id_then_delete(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_direct_proxy_mode_survives_restart_and_edits_without_changing_credentials(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_batch_service_applies_and_preserves_proxy_mode_for_its_models(api)
+
+
+def check_four_categories_survive_restart_without_exposing_secrets(api):
     client, store = api
     configs = []
     for kind in ("agent", "image", "video", "audio", "agent"):
@@ -63,7 +85,7 @@ def test_model_catalog_reports_storage_readiness(api):
     assert client.get("/api/model-configs").json()[0]["storageReady"] is True
 
 
-def test_edit_preserves_blank_key_and_stable_id_then_delete(api):
+def check_edit_preserves_blank_key_and_stable_id_then_delete(api):
     client, store = api
     config = client.post("/api/model-configs", json=payload()).json()
     path = f"/api/model-configs/{config['id']}"
@@ -83,7 +105,7 @@ def test_edit_preserves_blank_key_and_stable_id_then_delete(api):
     assert client.patch(path, json=payload()).status_code == 404
 
 
-def test_direct_proxy_mode_survives_restart_and_edits_without_changing_credentials(api):
+def check_direct_proxy_mode_survives_restart_and_edits_without_changing_credentials(api):
     client, store = api
     config = client.post('/api/model-configs', json=payload('image', proxyMode='direct')).json()
     assert config['proxyMode'] == 'direct'
@@ -98,7 +120,7 @@ def test_direct_proxy_mode_survives_restart_and_edits_without_changing_credentia
     assert (store.state_dir / 'models.json').read_bytes() == before
 
 
-def test_batch_service_applies_and_preserves_proxy_mode_for_its_models(api):
+def check_batch_service_applies_and_preserves_proxy_mode_for_its_models(api):
     client, store = api
     data = {**payload('image', proxyMode='direct'), 'modelIds': ['image-a', 'image-b']}
     response = client.post('/api/model-configs/batch', json=data)
@@ -155,8 +177,14 @@ def test_model_config_routes_keep_local_request_protection(api):
     assert client.post("/api/model-configs", json=payload(), headers={"X-OpenDirector-Request": ""}).status_code == 403
 
 
-@pytest.mark.parametrize('kind', ['image', 'video'])
-def test_segmentation_protocol_serves_both_tools_without_generation(api, kind):
+def test_segmentation_protocol_serves_both_tools_without_generation(tmp_path_factory):
+    for kind in ['image', 'video']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_api_case(tmp_path) as api:
+            check_segmentation_protocol_serves_both_tools_without_generation(api, kind)
+
+
+def check_segmentation_protocol_serves_both_tools_without_generation(api, kind):
     from opendirector.domain.creation.models import ModelConfigPublic, ModelSnapshot
     from opendirector.integrations.model_adapters import capabilities_of
     from opendirector.integrations.providers import GenerationProviders
@@ -185,21 +213,35 @@ def test_segmentation_protocol_serves_both_tools_without_generation(api, kind):
     assert ModelConfigs(store.repository).resolve(saved['id'], kind)['apiKey'] == 'test-secret'
 
 
-@pytest.mark.parametrize('kind', ['image', 'video'])
-@pytest.mark.parametrize('segmentation', [False, True])
-def test_legacy_sam_configuration_can_be_edited_in_media_category(api, kind, segmentation):
-    client, store = api
-    legacy = client.post('/api/model-configs', json=payload('vision', protocol='vllm_omni', modelId='facebook/sam3')).json()
-    assert client.get('/api/tools').json()['selectionPreview']['available']
-    protocol = 'vllm_omni_segmentation' if segmentation else 'openai' if kind == 'image' else 'vllm_omni'
-    changed = client.patch(f"/api/model-configs/{legacy['id']}", json=payload(kind,
-        protocol=protocol, modelId=legacy['modelId'], apiKey=''))
-    assert changed.status_code == 200, changed.text
-    assert changed.json()['id'] == legacy['id'] and changed.json()['kind'] == kind
-    assert ModelConfigs(store.repository).resolve(legacy['id'], kind)['apiKey'] == 'test-secret'
+def test_legacy_sam_configuration_can_be_edited_in_media_category(tmp_path_factory):
+    for segmentation in [False, True]:
+        for kind in ['image', 'video']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            with make_api_case(tmp_path) as api:
+                client, store = api
+                legacy = client.post('/api/model-configs', json=payload('vision', protocol='vllm_omni', modelId='facebook/sam3')).json()
+                assert client.get('/api/tools').json()['selectionPreview']['available']
+                protocol = 'vllm_omni_segmentation' if segmentation else 'openai' if kind == 'image' else 'vllm_omni'
+                changed = client.patch(f"/api/model-configs/{legacy['id']}", json=payload(kind,
+                    protocol=protocol, modelId=legacy['modelId'], apiKey=''))
+                assert changed.status_code == 200, changed.text
+                assert changed.json()['id'] == legacy['id'] and changed.json()['kind'] == kind
+                assert ModelConfigs(store.repository).resolve(legacy['id'], kind)['apiKey'] == 'test-secret'
 
 
-def test_segmentation_rejects_generation_specific_configuration_and_wrong_categories(api):
+def test_segmentation_rejects_generation_specific_configuration_and_wrong_categories(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_segmentation_rejects_generation_specific_configuration_and_wrong_categories(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_depth_protocol_serves_depth_capture_without_generation(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_score_protocol_transcribes_for_music_without_generating(api)
+
+
+def check_segmentation_rejects_generation_specific_configuration_and_wrong_categories(api):
     client, store = api
     for kind in ('agent', 'audio'):
         assert client.post('/api/model-configs', json=payload(kind, protocol='vllm_omni_segmentation')).status_code == 400
@@ -207,7 +249,7 @@ def test_segmentation_rejects_generation_specific_configuration_and_wrong_catego
     assert ModelConfigs(store.repository).list() == []
 
 
-def test_depth_protocol_serves_depth_capture_without_generation(api):
+def check_depth_protocol_serves_depth_capture_without_generation(api):
     from opendirector.integrations.model_adapters import capabilities_of
     from opendirector.integrations.providers import GenerationProviders
     client, store = api
@@ -230,7 +272,7 @@ def test_depth_protocol_serves_depth_capture_without_generation(api):
     assert ModelConfigs(store.repository).list() == [saved]
 
 
-def test_score_protocol_transcribes_for_music_without_generating(api):
+def check_score_protocol_transcribes_for_music_without_generating(api):
     from opendirector.integrations.model_adapters import capabilities_of
     from opendirector.integrations.providers import GenerationProviders
     client, store = api
@@ -250,21 +292,37 @@ def test_score_protocol_transcribes_for_music_without_generating(api):
     assert [(rules['allowedKinds'], rules['maxAudios']) for rules in music] == [(['audio'], 1), ([], 0)]
 
 
-@pytest.mark.parametrize('kind', ['image', 'video'])
-def test_generation_boundary_rejects_sam_before_creating_a_task(tmp_path, kind):
-    from generation_helpers import new_project, prepared
-    from opendirector.application.creation.creation_generation import CreationGeneration
-    project = new_project(tmp_path)
-    configs = ModelConfigs(tmp_path)
-    generation = CreationGeneration(project[0], configs)
-    sam = configs.save(kind, 'http://fixture.invalid/v1', 'sam3', '',
-        connection_type='self_hosted', protocol='vllm_omni_segmentation')
-    with pytest.raises(ProjectError, match='视觉分割模型'):
-        prepared(generation, project, sam)
-    assert project[0].snapshot(project[1]).jobs == ()
+def test_generation_boundary_rejects_sam_before_creating_a_task(tmp_path_factory):
+    for kind in ['image', 'video']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        from generation_helpers import new_project, prepared
+        from opendirector.application.creation.creation_generation import CreationGeneration
+        project = new_project(tmp_path)
+        configs = ModelConfigs(tmp_path)
+        generation = CreationGeneration(project[0], configs)
+        sam = configs.save(kind, 'http://fixture.invalid/v1', 'sam3', '',
+            connection_type='self_hosted', protocol='vllm_omni_segmentation')
+        with pytest.raises(ProjectError, match='视觉分割模型'):
+            prepared(generation, project, sam)
+        assert project[0].snapshot(project[1]).jobs == ()
 
 
-def test_agent_model_test_uses_draft_without_saving(api, monkeypatch):
+def test_agent_model_test_uses_draft_without_saving(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_agent_model_test_uses_draft_without_saving(api, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_agent_model_test_requires_reply(api, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_discover_models_without_model_id_and_preserve_key(api, monkeypatch)
+
+
+def check_agent_model_test_uses_draft_without_saving(api, monkeypatch):
     from opendirector.integrations.chat_completions import ChatCompletions
 
     client, store = api
@@ -292,7 +350,7 @@ def test_agent_model_test_uses_draft_without_saving(api, monkeypatch):
     assert len(calls) == 1
 
 
-def test_agent_model_test_requires_reply(api, monkeypatch):
+def check_agent_model_test_requires_reply(api, monkeypatch):
     from opendirector.integrations.chat_completions import ChatCompletions
 
     client, _ = api
@@ -307,7 +365,7 @@ def test_agent_model_test_requires_reply(api, monkeypatch):
     assert client.post('/api/model-configs/test-agent', json=payload(kind='image')).status_code == 422
 
 
-def test_discover_models_without_model_id_and_preserve_key(api, monkeypatch):
+def check_discover_models_without_model_id_and_preserve_key(api, monkeypatch):
     client, store = api
     saved = client.post('/api/model-configs', json=payload()).json()
     before = (store.state_dir / 'models.json').read_bytes()
@@ -330,8 +388,15 @@ def test_discover_models_without_model_id_and_preserve_key(api, monkeypatch):
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("protocol", ["omitted", None])
-def test_connection_routes_accept_omitted_and_null_protocol(api, monkeypatch, protocol):
+def test_connection_routes_accept_omitted_and_null_protocol(tmp_path_factory):
+    for protocol in ["omitted", None]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_api_case(tmp_path) as api:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                check_connection_routes_accept_omitted_and_null_protocol(api, monkeypatch, protocol)
+
+
+def check_connection_routes_accept_omitted_and_null_protocol(api, monkeypatch, protocol):
     client, _ = api
 
     async def models(config):
@@ -387,8 +452,12 @@ def test_read_service_models_protocol():
             lambda request: httpx.Response(200, json={'error': {'message': 'Upstream rejected the request'}}))))
 
 
-@pytest.mark.parametrize('kind', ['agent', 'image', 'video', 'audio'])
-def test_every_model_kind_keeps_the_model_list_failure_code(kind):
+def test_every_model_kind_keeps_the_model_list_failure_code():
+    for kind in ['agent', 'image', 'video', 'audio']:
+        check_every_model_kind_keeps_the_model_list_failure_code(kind)
+
+
+def check_every_model_kind_keeps_the_model_list_failure_code(kind):
     import asyncio
     import httpx
     from opendirector.integrations.model_capabilities import read_service_models
@@ -420,7 +489,22 @@ def test_minimax_video_model_list_does_not_contact_provider():
     assert [item['id'] for item in models] == ['MiniMax-H3', 'MiniMax-H3-Highspeed', 'MiniMax-H3-Lite', 'MiniMax-H3-Max']
 
 
-def test_shared_service_batch_persists_one_credential_and_stable_models(api):
+def test_shared_service_batch_persists_one_credential_and_stable_models(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_shared_service_batch_persists_one_credential_and_stable_models(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_shared_service_batch_is_atomic_and_preserves_legacy_identity(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_delete_service_removes_group_atomically(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_batch_edit_legacy_segmentation_preserves_identity(api)
+
+
+def check_shared_service_batch_persists_one_credential_and_stable_models(api):
     client, store = api
     response = client.post('/api/model-configs/batch', json=payload(modelIds=['one', 'two']))
     assert response.status_code == 200, response.text
@@ -448,7 +532,7 @@ def test_shared_service_batch_persists_one_credential_and_stable_models(api):
     assert json.loads(path.read_text())['services'] == {}
 
 
-def test_shared_service_batch_is_atomic_and_preserves_legacy_identity(api):
+def check_shared_service_batch_is_atomic_and_preserves_legacy_identity(api):
     client, store = api
     saved = client.post('/api/model-configs', json=payload(modelId='one')).json()
     path = store.state_dir / 'models.json'
@@ -468,7 +552,7 @@ def test_shared_service_batch_is_atomic_and_preserves_legacy_identity(api):
     assert path.read_bytes() == before
 
 
-def test_delete_service_removes_group_atomically(api):
+def check_delete_service_removes_group_atomically(api):
     client, store = api
     saved = client.post('/api/model-configs/batch', json=payload(modelIds=['one', 'two'])).json()
     other = client.post('/api/model-configs', json=payload(modelId='other')).json()
@@ -479,7 +563,7 @@ def test_delete_service_removes_group_atomically(api):
     assert json.loads((store.state_dir / 'models.json').read_text())['services'] == {}
 
 
-def test_batch_edit_legacy_segmentation_preserves_identity(api):
+def check_batch_edit_legacy_segmentation_preserves_identity(api):
     client, _ = api
     saved = client.post('/api/model-configs', json=payload('vision', protocol='vllm_omni', modelId='facebook/sam3')).json()
     response = client.post('/api/model-configs/batch', json=payload(
@@ -507,21 +591,35 @@ def test_agent_media_inputs_persist_through_batch_edits_and_restart(api):
     assert disabled.json()[0]['inputModalities'] == ['text']
 
 
-@pytest.mark.parametrize('modalities', [[], ['image'], ['text', 'text'], ['text', 'file']])
-def test_invalid_agent_input_modalities_do_not_write(api, modalities):
-    client, store = api
-    response = client.post('/api/model-configs', json=payload(inputModalities=modalities))
-    assert response.status_code in {400, 422}
-    assert ModelConfigs(store.repository).list() == []
+def test_invalid_agent_input_modalities_do_not_write(tmp_path_factory):
+    for modalities in [[], ['image'], ['text', 'text'], ['text', 'file']]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_api_case(tmp_path) as api:
+            client, store = api
+            response = client.post('/api/model-configs', json=payload(inputModalities=modalities))
+            assert response.status_code in {400, 422}
+            assert ModelConfigs(store.repository).list() == []
 
 
-def test_media_generation_model_cannot_declare_agent_modalities(api):
+def test_media_generation_model_cannot_declare_agent_modalities(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_media_generation_model_cannot_declare_agent_modalities(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_batch_model_options_are_independent_and_survive_connection_edits(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_batch_video_cards_keep_distinct_adapter_and_output_settings(api)
+
+
+def check_media_generation_model_cannot_declare_agent_modalities(api):
     client, _ = api
     response = client.post('/api/model-configs', json=payload(kind='image', inputModalities=['text', 'image']))
     assert response.status_code == 400
 
 
-def test_batch_model_options_are_independent_and_survive_connection_edits(api):
+def check_batch_model_options_are_independent_and_survive_connection_edits(api):
     client, store = api
     request = payload(protocol='openai', modelIds=['text-model', 'vision-model'], modelOptions={
         'text-model': {'inputModalities': ['text']},
@@ -542,7 +640,7 @@ def test_batch_model_options_are_independent_and_survive_connection_edits(api):
     assert client.get('/api/model-configs').json() == before
 
 
-def test_batch_video_cards_keep_distinct_adapter_and_output_settings(api):
+def check_batch_video_cards_keep_distinct_adapter_and_output_settings(api):
     client, _ = api
     caps = {'outputs': [{'resolution': '540P', 'durations': [5], 'width': 960, 'height': 540}], 'defaultResolution': '540P', 'defaultDuration': 5}
     response = client.post('/api/model-configs/batch', json=payload('video', protocol='vllm_omni', modelIds=['custom', 'MiniMax-H3'], modelOptions={
@@ -566,7 +664,22 @@ def connection_payload(**changes):
     }
 
 
-def test_connection_saves_every_kind_under_one_provider_id(api):
+def test_connection_saves_every_kind_under_one_provider_id(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_connection_saves_every_kind_under_one_provider_id(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_connection_carries_per_model_options_and_connection_type(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_connection_reports_partial_failure_and_a_retry_reuses_the_same_provider_id(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_rotating_a_connection_credential_updates_every_kind(api)
+
+
+def check_connection_saves_every_kind_under_one_provider_id(api):
     client, store = api
     response = client.post("/api/model-configs/connections", json=connection_payload())
     assert response.status_code == 200, response.text
@@ -582,7 +695,7 @@ def test_connection_saves_every_kind_under_one_provider_id(api):
     assert (store.state_dir / "models.json").read_text().count("test-secret") == 1
 
 
-def test_connection_carries_per_model_options_and_connection_type(api):
+def check_connection_carries_per_model_options_and_connection_type(api):
     client, store = api
     response = client.post("/api/model-configs/connections", json=connection_payload(
         connectionType="self_hosted", apiKey="",
@@ -600,7 +713,7 @@ def test_connection_carries_per_model_options_and_connection_type(api):
     assert not store.root.exists()
 
 
-def test_connection_reports_partial_failure_and_a_retry_reuses_the_same_provider_id(api):
+def check_connection_reports_partial_failure_and_a_retry_reuses_the_same_provider_id(api):
     client, store = api
     response = client.post("/api/model-configs/connections", json=connection_payload(entries=[
         {"kind": "agent", "modelIds": ["chat-a"]},
@@ -623,7 +736,7 @@ def test_connection_reports_partial_failure_and_a_retry_reuses_the_same_provider
     assert {item["providerId"] for item in client.get("/api/model-configs").json()} == {receipt["providerId"]}
 
 
-def test_rotating_a_connection_credential_updates_every_kind(api):
+def check_rotating_a_connection_credential_updates_every_kind(api):
     client, store = api
     receipt = client.post("/api/model-configs/connections", json=connection_payload()).json()
     provider_id = receipt["providerId"]
@@ -672,7 +785,16 @@ def test_deleting_a_connection_during_a_save_cannot_resurrect_it(tmp_path, monke
     assert configs.list() == []
 
 
-def test_connection_rejects_duplicate_kinds_unknown_connections_and_bad_address(api):
+def test_connection_rejects_duplicate_kinds_unknown_connections_and_bad_address(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_connection_rejects_duplicate_kinds_unknown_connections_and_bad_address(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_connection_with_no_saveable_entry_fails_without_writing(api)
+
+
+def check_connection_rejects_duplicate_kinds_unknown_connections_and_bad_address(api):
     client, store = api
     before = (store.state_dir / "models.json").read_bytes() if (store.state_dir / "models.json").exists() else None
     for payload in (
@@ -688,7 +810,7 @@ def test_connection_rejects_duplicate_kinds_unknown_connections_and_bad_address(
     assert (path.read_bytes() if path.exists() else None) == before
 
 
-def test_connection_with_no_saveable_entry_fails_without_writing(api):
+def check_connection_with_no_saveable_entry_fails_without_writing(api):
     client, store = api
     response = client.post("/api/model-configs/connections", json=connection_payload(entries=[
         {"kind": "video", "protocol": "openai", "modelIds": ["video-a"]},
@@ -746,7 +868,22 @@ def test_object_storage_belongs_to_the_provider_account(tmp_path):
         configs.save_storage(other['id'], {'bucket': 'bucket-a', 'token': 'x'})
 
 
-def test_batch_edit_keeps_stored_storage_when_keys_are_not_reentered(api):
+def test_batch_edit_keeps_stored_storage_when_keys_are_not_reentered(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_batch_edit_keeps_stored_storage_when_keys_are_not_reentered(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_batch_storage_is_atomic_and_a_failed_retry_leaves_one_connection(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_storage_settings_are_configured_through_the_api(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_storage_values_are_rejected_when_http_headers_cannot_encode_them(api)
+
+
+def check_batch_edit_keeps_stored_storage_when_keys_are_not_reentered(api):
     client, store = api
     account = {'accessKey': 'ak-probe', 'secretKey': 'sk-probe', 'bucket': 'bucket-a', 'region': 'cn-beijing'}
     saved = client.post('/api/model-configs/batch', json={
@@ -776,7 +913,7 @@ def test_batch_edit_keeps_stored_storage_when_keys_are_not_reentered(api):
     assert ModelConfigs(store.repository).resolve(saved[1]['id'], 'audio')['storage'] == stored
 
 
-def test_batch_storage_is_atomic_and_a_failed_retry_leaves_one_connection(api):
+def check_batch_storage_is_atomic_and_a_failed_retry_leaves_one_connection(api):
     client, store = api
     path = store.state_dir / 'models.json'
     account = {'accessKey': 'ak-probe', 'secretKey': 'sk-probe', 'bucket': 'bucket-a', 'region': 'cn-beijing'}
@@ -800,7 +937,7 @@ def test_batch_storage_is_atomic_and_a_failed_retry_leaves_one_connection(api):
     assert client.get(f"/api/model-services/{models[0]['id']}/storage").json()['configured'] is True
 
 
-def test_storage_settings_are_configured_through_the_api(api):
+def check_storage_settings_are_configured_through_the_api(api):
     client, _ = api
     created = client.post('/api/model-configs', json=payload('audio')).json()
     path = f"/api/model-services/{created['id']}/storage"
@@ -821,7 +958,7 @@ def test_storage_settings_are_configured_through_the_api(api):
     assert client.post(f"/api/model-services/{uuid4()}/storage", json={}).status_code == 404
 
 
-def test_storage_values_are_rejected_when_http_headers_cannot_encode_them(api):
+def check_storage_values_are_rejected_when_http_headers_cannot_encode_them(api):
     client, _ = api
     created = client.post('/api/model-configs', json=payload('audio')).json()
     path = f"/api/model-services/{created['id']}/storage"
@@ -835,7 +972,16 @@ def test_storage_values_are_rejected_when_http_headers_cannot_encode_them(api):
     assert saved.status_code == 200 and saved.json()['configured'] is True
 
 
-def test_happywan_settings_reject_placeholder_workspace_on_save_and_edit(api):
+def test_happywan_settings_reject_placeholder_workspace_on_save_and_edit(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_happywan_settings_reject_placeholder_workspace_on_save_and_edit(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_happywan_legacy_placeholder_service_can_be_listed_and_repaired(api)
+
+
+def check_happywan_settings_reject_placeholder_workspace_on_save_and_edit(api):
     client, _ = api
     valid = payload('video', url='https://llm-example.cn-beijing.maas.aliyuncs.com/api/v1',
                     modelId='happywan', protocol='happywan_video')
@@ -853,7 +999,7 @@ def test_happywan_settings_reject_placeholder_workspace_on_save_and_edit(api):
     assert client.get('/api/model-configs').json()[0]['url'] == valid['url']
 
 
-def test_happywan_legacy_placeholder_service_can_be_listed_and_repaired(api):
+def check_happywan_legacy_placeholder_service_can_be_listed_and_repaired(api):
     client, store = api
     agent_id = client.post('/api/model-configs', json=payload()).json()['id']
     saved = payload('video', url='https://ws-example.ap-southeast-1.maas.aliyuncs.com/api/v1',
@@ -873,43 +1019,51 @@ def test_happywan_legacy_placeholder_service_can_be_listed_and_repaired(api):
     assert updated.json()[0]['url'] == saved['url']
 
 
-@pytest.mark.parametrize('existing', [False, True])
-def test_magi_migration_preserves_private_upload_token_and_source(tmp_path, existing):
-    source = ModelConfigs(tmp_path / 'source')
-    model = source.save('video', 'https://api.openai-next.com', 'magi-2',
-                        'fixture-model-key', protocol='opendev_magi',
-                        next_labs_token='nlab_fixture_upload')
-    original = source.path.read_bytes()
-    destination = tmp_path / 'destination'
-    target = ModelConfigs(destination)
-    if existing:
-        target.save('agent', 'https://models.example/v1', 'demo', 'fixture-agent-key')
-    target.adopt_legacy(source.path)
-    target.adopt_legacy(source.path)
-    reopened = ModelConfigs(destination)
-    private = reopened.resolve(model['id'], 'video')
-    assert private['nextLabsToken'] == 'nlab_fixture_upload'
-    assert private['apiKey'] == 'fixture-model-key'
-    public = reopened.list()
-    assert len(public) == 1 + int(existing)
-    assert 'nlab_fixture_upload' not in json.dumps(public)
-    assert 'fixture-model-key' not in json.dumps(public)
-    assert source.path.read_bytes() == original
+def test_magi_migration_preserves_private_upload_token_and_source(tmp_path_factory):
+    for existing in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        source = ModelConfigs(tmp_path / 'source')
+        model = source.save('video', 'https://api.openai-next.com', 'magi-2',
+                            'fixture-model-key', protocol='opendev_magi',
+                            next_labs_token='nlab_fixture_upload')
+        original = source.path.read_bytes()
+        destination = tmp_path / 'destination'
+        target = ModelConfigs(destination)
+        if existing:
+            target.save('agent', 'https://models.example/v1', 'demo', 'fixture-agent-key')
+        target.adopt_legacy(source.path)
+        target.adopt_legacy(source.path)
+        reopened = ModelConfigs(destination)
+        private = reopened.resolve(model['id'], 'video')
+        assert private['nextLabsToken'] == 'nlab_fixture_upload'
+        assert private['apiKey'] == 'fixture-model-key'
+        public = reopened.list()
+        assert len(public) == 1 + int(existing)
+        assert 'nlab_fixture_upload' not in json.dumps(public)
+        assert 'fixture-model-key' not in json.dumps(public)
+        assert source.path.read_bytes() == original
 
 
-@pytest.mark.parametrize(('capability', 'model_id', 'protocol'), [
-    ('video.matting', 'facebook/sam3', 'vllm_omni_segmentation'),
-    ('video.camera', 'depth-anything/DA3-LARGE-1.1', 'vllm_omni_depth'),
-    ('video.motion_capture', 'depth-anything/Video-Depth-Anything-Small', 'vllm_omni_depth'),
-    ('video.body_capture', 'jetjodh/sam-3d-body-dinov3', 'vllm_omni_bodies'),
-    ('video.edit', 'MiniMaxAI/MiniMax-H3', 'vllm_omni'),
-    ('video.first_frame', 'MiniMaxAI/MiniMax-H3', 'vllm_omni'),
-    ('image.segment', 'facebook/sam3', 'vllm_omni_segmentation'),
-    ('image.edit', 'Qwen/Qwen-Image-2.1', 'openai'),
-    ('image.generate', 'Qwen/Qwen-Image-2.1', 'openai'),
-    ('video.generate', 'MiniMaxAI/MiniMax-H3', 'vllm_omni'),
-])
-def test_connect_tool_checks_then_adds_once(api, monkeypatch, capability, model_id, protocol):
+def test_connect_tool_checks_then_adds_once(tmp_path_factory):
+    for capability, model_id, protocol in [
+        ('video.matting', 'facebook/sam3', 'vllm_omni_segmentation'),
+        ('video.camera', 'depth-anything/DA3-LARGE-1.1', 'vllm_omni_depth'),
+        ('video.motion_capture', 'depth-anything/Video-Depth-Anything-Small', 'vllm_omni_depth'),
+        ('video.body_capture', 'jetjodh/sam-3d-body-dinov3', 'vllm_omni_bodies'),
+        ('video.edit', 'MiniMaxAI/MiniMax-H3', 'vllm_omni'),
+        ('video.first_frame', 'MiniMaxAI/MiniMax-H3', 'vllm_omni'),
+        ('image.segment', 'facebook/sam3', 'vllm_omni_segmentation'),
+        ('image.edit', 'Qwen/Qwen-Image-2.1', 'openai'),
+        ('image.generate', 'Qwen/Qwen-Image-2.1', 'openai'),
+        ('video.generate', 'MiniMaxAI/MiniMax-H3', 'vllm_omni'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_api_case(tmp_path) as api:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                check_connect_tool_checks_then_adds_once(api, monkeypatch, capability, model_id, protocol)
+
+
+def check_connect_tool_checks_then_adds_once(api, monkeypatch, capability, model_id, protocol):
     client, _ = api
 
     async def models(config):
@@ -935,20 +1089,27 @@ def test_connect_tool_checks_then_adds_once(api, monkeypatch, capability, model_
         assert any(first.json()['id'] in [m['id'] for m in tool['models'].get(capability, [])] for tool in catalog['tools'])
 
 
-@pytest.mark.parametrize(('listed', 'matches'), [
-    (['facebook/sam3'], {'video.matting': ['facebook/sam3'], 'video.edit': [], 'video.camera': [],
-                         'video.motion_capture': [], 'video.body_capture': []}),
-    (['facebook/sam3', 'MiniMaxAI/MiniMax-H3', 'FastH3-Omni', 'DA3-LARGE', 'Video-Depth-Anything-Small',
-      'jetjodh/sam-3d-body-dinov3', 'unknown'], {
-         'video.matting': ['facebook/sam3'], 'video.edit': ['MiniMaxAI/MiniMax-H3', 'FastH3-Omni'],
-         'video.first_frame': ['MiniMaxAI/MiniMax-H3'], 'video.camera': ['DA3-LARGE'],
-         'video.motion_capture': ['Video-Depth-Anything-Small'], 'video.body_capture': ['jetjodh/sam-3d-body-dinov3'],
-     }),
-    (['facebook/sam3', 'Qwen/Qwen-Image-2.1', 'Qwen-Image-2.1-Turbo', 'unknown'], {
-         'image.segment': ['facebook/sam3'], 'image.edit': ['Qwen/Qwen-Image-2.1', 'Qwen-Image-2.1-Turbo'],
-     }),
-])
-def test_discover_tool_matches_only_known_models_without_saving(api, monkeypatch, listed, matches):
+def test_discover_tool_matches_only_known_models_without_saving(tmp_path_factory):
+    for listed, matches in [
+        (['facebook/sam3'], {'video.matting': ['facebook/sam3'], 'video.edit': [], 'video.camera': [],
+                             'video.motion_capture': [], 'video.body_capture': []}),
+        (['facebook/sam3', 'MiniMaxAI/MiniMax-H3', 'FastH3-Omni', 'DA3-LARGE', 'Video-Depth-Anything-Small',
+          'jetjodh/sam-3d-body-dinov3', 'unknown'], {
+             'video.matting': ['facebook/sam3'], 'video.edit': ['MiniMaxAI/MiniMax-H3', 'FastH3-Omni'],
+             'video.first_frame': ['MiniMaxAI/MiniMax-H3'], 'video.camera': ['DA3-LARGE'],
+             'video.motion_capture': ['Video-Depth-Anything-Small'], 'video.body_capture': ['jetjodh/sam-3d-body-dinov3'],
+         }),
+        (['facebook/sam3', 'Qwen/Qwen-Image-2.1', 'Qwen-Image-2.1-Turbo', 'unknown'], {
+             'image.segment': ['facebook/sam3'], 'image.edit': ['Qwen/Qwen-Image-2.1', 'Qwen-Image-2.1-Turbo'],
+         }),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_api_case(tmp_path) as api:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                check_discover_tool_matches_only_known_models_without_saving(api, monkeypatch, listed, matches)
+
+
+def check_discover_tool_matches_only_known_models_without_saving(api, monkeypatch, listed, matches):
     client, _ = api
     calls = []
 
@@ -964,7 +1125,18 @@ def test_discover_tool_matches_only_known_models_without_saving(api, monkeypatch
     assert client.get('/api/model-configs').json() == []
 
 
-def test_discover_tool_binds_saved_key_and_honors_existing_adapter(api, monkeypatch):
+def test_discover_tool_binds_saved_key_and_honors_existing_adapter(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_discover_tool_binds_saved_key_and_honors_existing_adapter(api, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_connect_tool_respects_a_saved_adapter_instead_of_claiming_success(api, monkeypatch)
+
+
+def check_discover_tool_binds_saved_key_and_honors_existing_adapter(api, monkeypatch):
     client, store = api
     model = 'MiniMaxAI/MiniMax-H3'
     saved = client.post('/api/model-configs', json=payload(
@@ -990,7 +1162,26 @@ def test_discover_tool_binds_saved_key_and_honors_existing_adapter(api, monkeypa
     assert file.read_bytes() == before
 
 
-def test_connect_tool_reuses_only_original_endpoint_and_preserves_peers(api, monkeypatch):
+def test_connect_tool_reuses_only_original_endpoint_and_preserves_peers(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_connect_tool_reuses_only_original_endpoint_and_preserves_peers(api, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_connect_tool_rejects_unlisted_model_and_changed_source(api, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_tool_setup_rejects_unadvertised_service_before_discovery(api, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_connect_tool_rejects_listed_model_excluded_from_discovery(api, monkeypatch)
+
+
+def check_connect_tool_reuses_only_original_endpoint_and_preserves_peers(api, monkeypatch):
     client, _ = api
     saved = client.post('/api/model-configs/batch', json=payload(
         'video', protocol='vllm_omni_depth', modelIds=['vda', 'other'])).json()
@@ -1013,7 +1204,7 @@ def test_connect_tool_reuses_only_original_endpoint_and_preserves_peers(api, mon
     assert {entry['modelId'] for entry in client.get('/api/model-configs').json()} == {'vda', 'other', 'DA3-LARGE'}
 
 
-def test_connect_tool_rejects_unlisted_model_and_changed_source(api, monkeypatch):
+def check_connect_tool_rejects_unlisted_model_and_changed_source(api, monkeypatch):
     client, store = api
     saved = client.post('/api/model-configs', json=payload('video', protocol='vllm_omni_depth')).json()
     path = '/api/model-configs/connect-tool'
@@ -1037,7 +1228,16 @@ def test_connect_tool_rejects_unlisted_model_and_changed_source(api, monkeypatch
     assert client.get('/api/model-configs').json() == []
 
 
-def test_append_only_preserves_the_service_and_retry_is_a_noop(api):
+def test_append_only_preserves_the_service_and_retry_is_a_noop(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_append_only_preserves_the_service_and_retry_is_a_noop(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_append_only_single_service_cannot_rename_an_existing_model(api)
+
+
+def check_append_only_preserves_the_service_and_retry_is_a_noop(api):
     client, store = api
     path = '/api/model-configs/batch'
     original = payload(modelIds=['one', 'two'], modelOptions={'one': {'inputModalities': ['text', 'image']}},
@@ -1064,7 +1264,7 @@ def test_append_only_preserves_the_service_and_retry_is_a_noop(api):
     assert [item['id'] for item in ModelConfigs(store.repository).list()] == [added['id']]
 
 
-def test_append_only_single_service_cannot_rename_an_existing_model(api):
+def check_append_only_single_service_cannot_rename_an_existing_model(api):
     client, store = api
     saved = client.post('/api/model-configs', json=payload('image', protocol='openai')).json()
     request = payload('image', protocol='openai', appendOnly=True, configId=saved['id'],
@@ -1078,7 +1278,7 @@ def test_append_only_single_service_cannot_rename_an_existing_model(api):
     assert ModelConfigs(store.repository).resolve(added['id'], 'image')['url'] == saved['url']
 
 
-def test_tool_setup_rejects_unadvertised_service_before_discovery(api, monkeypatch):
+def check_tool_setup_rejects_unadvertised_service_before_discovery(api, monkeypatch):
     client, _ = api
     source = client.post('/api/model-configs', json=payload('image', protocol='volcengine')).json()
     monkeypatch.setattr('opendirector.application.providers.model_catalog.read_service_models',
@@ -1089,7 +1289,7 @@ def test_tool_setup_rejects_unadvertised_service_before_discovery(api, monkeypat
     assert len(client.get('/api/model-configs').json()) == 1
 
 
-def test_connect_tool_respects_a_saved_adapter_instead_of_claiming_success(api, monkeypatch):
+def check_connect_tool_respects_a_saved_adapter_instead_of_claiming_success(api, monkeypatch):
     client, store = api
     model = 'MiniMaxAI/MiniMax-H3'
     saved = client.post('/api/model-configs', json=payload(
@@ -1108,7 +1308,7 @@ def test_connect_tool_respects_a_saved_adapter_instead_of_claiming_success(api, 
     assert file.read_bytes() == before
 
 
-def test_connect_tool_rejects_listed_model_excluded_from_discovery(api, monkeypatch):
+def check_connect_tool_rejects_listed_model_excluded_from_discovery(api, monkeypatch):
     client, _ = api
 
     async def models(config):

@@ -304,6 +304,7 @@ export function GenerationReferenceEditor({
     ),
     [],
     check,
+    new Set(incoming.map((source) => source.id)),
   );
   const adoptAsset = async (
     asset: ReferenceAsset,

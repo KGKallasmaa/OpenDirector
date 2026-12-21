@@ -1,150 +1,93 @@
-# OpenDirector for DeepSeek Harness
+# <img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/d5e67bb68f953861d591d3206344b046f3936b79/plugins/deepseek-harness/icon-64.png" width="32" height="32" alt="" /> OpenDirector for DeepSeek Harness
 
-[中文](README.zh-CN.md)
 
-Create media from a DSH conversation, follow generation progress, and open the same project in OpenDirector to keep editing. Generated files, editable generation settings, references, and candidate results stay together in the OpenDirector project.
+[中文](https://github.com/ThinkFlowLab/OpenDirector/blob/main/plugins/deepseek-harness/README.zh-CN.md) · [Watch the demo](https://thinkflowlab.github.io/OpenDirector/en/#promo) · [Watch *We Can Still Win*](https://thinkflowlab.github.io/OpenDirector/en/#film)
 
-## Install and connect
+**Create videos in chat. Make the final cut in OpenDirector.**
 
-Use DSH **0.2.2-rc.1 or newer** with Node.js **24.9.0 or newer** and `pnpm` on `PATH`. Start OpenDirector using the [installation guide](../../docs/guides/installation.md). From this plugin directory, package it and create a Web profile before adding the bundle:
+Give DeepSeek Harness (DSH) a script and ask it to storyboard the scenes, generate clips, and arrange them on a timeline. Open the same project from the sidebar to swap a shot, time the music, and export an MP4.
 
-```sh
-npm pack
-dsh --profile studio --from-default-profile web --dump-config
-dsh plugin --profile studio add ./dsh-opendirector-0.1.0.tgz
-dsh --profile studio
-```
+Generate video with HappyWan, Kling 4.5 Preview, Seedance 2.6, MAGI-2, and MiniMax-H3.
 
-Open the full DSH Web address printed at startup, then choose a workspace and a configured DSH conversation model. Initializing from `web` supplies the chat interface. For an existing Web profile, just run the `plugin ... add` command with its name. Tarball installation, Web chat, and the canvas handoff were verified with DSH 0.2.2-rc.1.
+In DeepSeek Harness Desktop, open **Plugins → Add plugin**, enter `dsh-opendirector`, and select **Install**.
 
-When upgrading a profile that installed `@opendirector/dsh-plugin`, run `dsh plugin --profile studio remove @opendirector/dsh-plugin` before adding the new tarball. Use that profile's name in both commands.
+[![The OpenDirector canvas for We Can Still Win shows the script, six shots, the timeline, and a preview of the film](https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/d5e67bb68f953861d591d3206344b046f3936b79/docs/guides/assets/dota2-short-film-canvas.jpg)](https://thinkflowlab.github.io/OpenDirector/en/#film)
 
-When `baseUrl` is left empty (the default), the plugin automatically discovers a running OpenDirector Desktop instance from `<workspace>/.opendirector/server.json` (defaulting to `http://127.0.0.1:18000` or its stepped port) and falls back to `http://127.0.0.1:8000` for standalone `opendirector serve`. The plugin row is named `opendirector`. DSH calls its eight native tools as part of its own agent loop.
+*We Can Still Win* tells the story of a longtime Dota 2 player in six shots. The filmmakers generated the shots with FastH3 and edited them in OpenDirector. [Watch the film](https://thinkflowlab.github.io/OpenDirector/en/#film) · [See the script and how the team made the film](https://thinkflowlab.github.io/OpenDirector/en/guides/creative-harness/)
 
-For development, install this checkout's dependencies before linking it into an existing profile:
+## Try these prompts in DSH
 
-```sh
-npm install
-dsh plugin --profile studio add /absolute/path/to/OpenDirector/plugins/deepseek-harness
-```
+Open **OpenDirector** in the sidebar. Once you see your projects, return to chat and try a prompt below. Before generating media for the first time, connect a model in OpenDirector under **Settings → Model connections**.
 
-The bundle ships ready-to-run JavaScript and needs no build. Tarball installation installs its dependencies; a linked checkout keeps its own `node_modules`. Neither route requires an npm release or a marketplace listing.
+### 🎬 Make a 30-second coffee ad
 
-## Try a complete workflow
+> Create a project called Corner Café. Plan a 30-second ad that opens with the owner unlocking the café at dawn and ends with the first customer lifting a cup. Cut between close-ups of the grinder, the espresso shot, and the latte art. Show me the storyboard and shot lengths before generating any video. Wait for my approval.
 
-In OpenDirector, configure an image model under **Settings → Model connections** first. The [user guide](../../docs/guides/user-guide.md) explains model connections. The example uses that configured service.
+Generate a few takes of the same shot. Compare them on the canvas and add your favorite to the timeline.
 
-In DSH Web, choose **Create media** in the composer and describe what you want:
+### ✂️ Cut a 15-second teaser
 
-> Create a project called “Moonlit studio”. Use one of my configured image models to make a cinematic moonlit room. Show me the candidate before adopting it.
+> In Corner Café, find the shots of the door opening, the latte art, and the customer taking a sip. Open with the latte art and bring in the door chime on the first frame. Show me a 15-second edit plan. Leave the original timeline intact.
 
-1. DSH uses `opendirector_projects` and `opendirector_project` to create the project and find its image model. It saves a node with `opendirector_create_generation`, submits it with `opendirector_submit`, then checks the job ID with `opendirector_job`.
-2. Once the job succeeds, inspect the saved candidate right in DSH Web. You can also open the project link and find the candidate under **Generation history**. Close the canvas tab before asking DSH to write to the project.
-3. Choose **Adopt** on the candidate card. The action prepares a draft in the same DSH conversation. Review and send it. DSH reads the current revisions and calls `opendirector_adopt_result`.
-4. Follow the `/ai-canvas/<projectId>` link back to the same project. Double-click the image node's title, rename it, and reopen the project to check that the new name and the selected image are still there.
+Replace Corner Café with your project name. Select the project in the sidebar to open its canvas, fine-tune the cuts, move captions, and listen to the mix.
 
-To revise an image, choose **Edit** on its result card. Describe the change on the card and choose **Send request**. Use a model that accepts reference images. DSH uses `sourceResultId` to pin the exact saved image, then creates a separate generation node in the same project. The result card shows the source and candidate together. Both remain available on the canvas. Card actions preserve your current draft and attachments.
+### 🎭 Replace a character in one shot
 
-### Continue a video
+> Check the Corner Café timeline and list the timecodes where the owner appears. I want to replace the owner with the person in my reference photo only in the opening shot. Find the source clip for me.
 
-With a configured MiniMax-H3 vLLM-Omni connection, choose **Animate** on an image result, describe the shot on the card, and send the request. Once the clip is ready, play it in the result card. Choose **Continue** and describe what should happen next. DSH shows the source clip and the continuation together before you decide whether to adopt the new candidate.
+Open the [Character Replacement Workshop](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/character-workshop.md), select the shot and the person to replace, and add your reference photo. Preview the result before choosing which take to keep.
 
-The first job uses `videoMode: first_frame` with the saved image's `sourceResultId`. The next uses `videoMode: continuation` with the saved clip's result ID. The configured backend must still hold that clip's continuation cache. If the cache has expired, DSH shows the job's recovery guidance. Regenerate the source on that backend or choose first-frame or reference mode. Both the existing clip and the failed attempt's inputs stay in the project.
+## Use your own footage and hardware
 
-## Configuration
+- **Edit existing video.** Reshoot part of a scene, remove subtitles, or extend a clip with FastH3 running on vLLM-Omni.
+- **Generate media locally.** Connect [ComfyUI or vLLM-Omni](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/local-models.md) to create visuals, music, and voiceovers.
+- **Edit across devices.** Run OpenDirector on a NAS or Linux server with [Docker](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/docker.md) and connect to it from DSH.
 
-For a separate API address, a Vite frontend, or Chinese tool text, override the row in the profile’s `cordis.patch.yml` or a `--patch` file:
+## Connect to OpenDirector
 
-```yaml
-- id: opendirector
-  config:
-    baseUrl: http://127.0.0.1:8000
-    canvasBaseUrl: http://127.0.0.1:5173
-    locale: en-US
-    requestTimeoutMs: 30000
-```
+DSH looks for a running OpenDirector service in the same workspace first. Desktop and the local service share projects in `~/.opendirector` by default. Each has its own Python environment.
 
-A row override replaces its entire `config`. Loading the plugin validates this configuration without contacting OpenDirector.
+Open the service menu above the project list and choose where your projects live.
 
-| Setting | Default | Purpose |
-| --- | --- | --- |
-| `baseUrl` | `""` (auto-discover Desktop `server.json`, else `http://127.0.0.1:8000`) | OpenDirector API address; HTTP or HTTPS, without credentials, query, or fragment. |
-| `canvasBaseUrl` | same as `baseUrl` | OpenDirector frontend address; project links are appended here. |
-| `locale` | `en-US` | `en-US` or `zh-CN` for tool descriptions, summaries, and errors. |
-| `requestTimeoutMs` | `30000` | Timeout for one request. Media headers and each pending body read have a timeout capped at five seconds. A timeout does not cancel an accepted generation job. |
+| Project location | How to connect |
+| --- | --- |
+| OpenDirector Desktop | Choose **OpenDirector Desktop** and select **Start and connect**. On Apple Silicon Macs and Windows x64, you can also select **Download and install** on first use. |
+| Local service | Install `uv`, `ffmpeg`, and `ffprobe` on macOS or Windows. Choose **Local service → Install and start** to install the latest compatible stable release from PyPI. |
+| NAS or server | Choose **Remote**, enter an authorized HTTPS service address or a local tunnel address, and select **Connect**. Install the OpenDirector CLI on the device running DSH for use in chat. |
 
-## Enable, disable, and remove
+Before setup, the panel shows the latest compatible local service version. The version also appears beside the installation progress. If the lookup fails, select **Check again** or start the installation to retry.
 
-Disable the plugin with this profile override:
+Enter part of a name or ID in **Search projects** and select a result to open the canvas. Start a new DSH chat after switching workspaces. Jobs on the previous service keep running.
 
-```yaml
-- id: opendirector
-  disabled: true
-```
+You can also search in chat.
 
-Set `disabled: false` to enable it again. Live profiles apply the change when they reload; profiles without hot reload need a restart. To uninstall:
+> Find projects with “Café” in the name. List their names and IDs, most recently modified first. Leave the projects closed.
 
-```sh
-dsh plugin --profile <profile> remove dsh-opendirector
-```
+<details>
+<summary>See where to install the plugin in DSH</summary>
 
-Accepted OpenDirector jobs keep running when the DSH plugin is disabled or an agent stops waiting. Re-enable it and use `opendirector_job` to read their saved results.
+![The Add plugin dialog in DeepSeek Harness Desktop with dsh-opendirector entered](https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/3a198ba61cbc3754e6afb5e4da87ca9735269760/docs/guides/assets/dsh-plugin-install.jpg)
 
-## Native tools
+</details>
 
-| Tool | Example request in DSH | What to expect |
-| --- | --- | --- |
-| `opendirector_projects` | “List my projects” or “Create a project called Moonlit studio.” | Project list or create receipt. |
-| `opendirector_project` | “Show Moonlit studio and its configured image models.” | Project, model catalog, current object revisions, and project link. |
-| `opendirector_create_generation` | “Set up an image node for a moonlit room. Wait before generating.” | Editable node and its saved references. |
-| `opendirector_submit` | “Run that image generation.” | Accepted job ID with `candidate_only` selection policy. |
-| `opendirector_job` | “Check the job and show me the saved candidates.” | Job state, candidates, and selection state. |
-| `opendirector_adopt_result` | “Use the candidate I just reviewed as the canvas result.” | Selection receipt, using current spec and canvas revisions. |
-| `opendirector_cancel` | “Cancel this generation and check whether it stopped.” | Cancellation request using the current job revision, then confirmation from a job query. |
-| `opendirector_operation` | “The write timed out. Check its operation ID before retrying.” | Existing write receipt, if available. |
+<details>
+<summary>Open a previous workspace or choose a project directory</summary>
 
-Read spec and canvas revisions from `opendirector_project` and the job revision from `opendirector_job`. `expectedCanvasVersions` contains `{id, revision}` entries for canvas items bound to the target spec. On a revision conflict, reread the project and review the intervening edit before retrying.
+Set `OPENDIRECTOR_ROOT` to your workspace before starting DSH. Earlier installations used `$DSH_HOME/opendirector-connector/workspace`, which defaults to `~/.dsh/opendirector-connector/workspace`. Switching workspaces leaves your projects in place.
 
-Each modifying call takes an explicit UUID `operationId`. Creating a project also takes an explicit UUID `projectId`. Replaying the exact same input preserves its IDs and versions; changing the input requires a new operation after resolving the previous outcome. Child IDs are derived from the operation with UUIDv5.
+</details>
 
-## Editing and task ownership
+<details>
+<summary>Disconnect, stop, uninstall, or upgrade a local service</summary>
 
-Queries work without an edit lease. A write briefly opens its own OpenDirector session, renews it while needed, and releases only that session. If another window owns the project, the tool reports `storage_busy`; save and close that project window before handing editing over to DSH. Read-only queries remain available.
+The service keeps running when you select **Disconnect DSH** or quit DSH. To stop a service that DSH started, wait for jobs to finish, then turn off the local service switch and confirm. If you started the service outside DSH, stop it in the app or terminal you used to start it.
 
-If a write loses its response, its error includes the original `operationId` and the `opendirector_operation` lookup. Check that receipt and the project before deciding whether to replay. An absent receipt alone does not prove that the original request was never accepted.
+To remove a local service installed by DSH, turn it off and select **Uninstall local service**. Check the version, then select **Uninstall**. DSH removes only that runtime and keeps your projects, media, and settings.
 
-If DSH cannot reach OpenDirector, check `baseUrl` and that the server is running. If the job itself fails, read its failure details with `opendirector_job` and correct the configured model, credentials, or input in OpenDirector as indicated. The generation node and previous selection remain available.
+The service menu shows available updates. Wait for jobs to finish, then select **Upgrade now**. For installs and upgrades, DSH resolves the version on the official PyPI index. Downloads follow the workspace mirror policy in `download-sources.toml` and fall back to PyPI if a mirror fails.
 
-Cancellation is an explicit `opendirector_cancel` action. Aborting a tool request or unloading the plugin stops local waiting and never sends `job.cancel`. OpenDirector owns accepted generation jobs, provider cancellation, files, and project history; DSH owns the conversation and planning.
+For Desktop updates, follow the prompts to quit and restart the app. On Windows, press **Ctrl+Q** to quit. Closing the window only hides the app.
 
-## Results and presentation
+</details>
 
-Tools return canonical JSON for programmatic use. Submission, progress, candidate selection, and cancellation render short localized summaries with the project name, useful IDs, next step, and project link. A full project/model read is available when the agent needs it.
-
-DSH Web shows saved images and videos on result cards in the current interface language. Editing and continuation can be sent from the card. **Adopt** prepares a draft for you to review before sending. Once it succeeds, the receipt has a direct link to the editable canvas.
-
-## Development checks
-
-```sh
-npm ci
-npm test
-npm pack --dry-run
-```
-
-Client tests use an injected HTTP transport. The host test loads the plugin with the real Cordis Loader, DSH tools, and Native executor against an isolated HTTP fixture; it covers nullable results, English/Chinese summaries, disable, and re-enable. These checks do not call a real model provider.
-
-To also exercise the real OpenDirector project API, start the existing image-provider fixture from the repository root in a second terminal (with OpenDirector's Python dependencies installed):
-
-```sh
-PYTHONPATH=packages/core/src:apps/api/src python tests/browser/creation_server.py --port 8019
-```
-
-Then, from this package directory after `npm install`, run:
-
-```sh
-node test/creation.integration.mjs
-```
-
-This checks project creation, a saved PNG candidate, result selection and replay, edit-session conflicts, and an accepted job completing while the plugin is disabled. It requires the fixture's health marker before writing. `OPENDIRECTOR_FIXTURE_URL` can select another fixture port; the test uses generated fixture images rather than a model service.
-
-The minimum DSH version is `0.2.2-rc.1`. The release rehearsal checks installation on `0.2.2-rc.1` and `0.2.2-rc.5`. OpenDirector’s own installation requirements are maintained in its installation guide.
+[Make your first short film](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/user-guide.md) · [OpenDirector website](https://thinkflowlab.github.io/OpenDirector/en/) · [GitHub](https://github.com/ThinkFlowLab/OpenDirector)

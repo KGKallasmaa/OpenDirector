@@ -1,4 +1,5 @@
 """Inline editing, direct reference commands and history share one relation."""
+from test_creation_canvas_service import make_project_case
 from uuid import uuid4
 import pytest
 
@@ -63,8 +64,14 @@ def test_empty_structured_prompt_cannot_fall_back_to_deleted_inline_labels(proje
     assert store.snapshot(pid).references[-1].active
 
 
-@pytest.mark.parametrize('binding', ['follow_current', 'pinned'])
-def test_replacing_a_reference_to_the_same_source_commits_as_one_edit(project, binding):
+def test_replacing_a_reference_to_the_same_source_commits_as_one_edit(tmp_path_factory):
+    for binding in ['follow_current', 'pinned']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_replacing_a_reference_to_the_same_source_commits_as_one_edit(project, binding)
+
+
+def check_replacing_a_reference_to_the_same_source_commits_as_one_edit(project, binding):
     store, pid, session = project
     source, _, spec, ref, asset = setup_reference(project)
     if binding == 'pinned':
@@ -110,8 +117,14 @@ def test_hidden_following_and_fixed_versions_survive_source_changes(project):
     assert {value.asset.assetId for value in resolved_inputs(store.snapshot(pid), spec.id)} == {first.id, second.id}
 
 
-@pytest.mark.parametrize('binding', ['follow_current', 'pinned'])
-def test_persisted_editor_undo_restores_same_identity_with_versions(project, binding):
+def test_persisted_editor_undo_restores_same_identity_with_versions(tmp_path_factory):
+    for binding in ['follow_current', 'pinned']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_persisted_editor_undo_restores_same_identity_with_versions(project, binding)
+
+
+def check_persisted_editor_undo_restores_same_identity_with_versions(project, binding):
     store, pid, session = project
     source, target, spec, ref, asset = setup_reference(project)
     if binding == 'pinned':

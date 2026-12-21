@@ -215,6 +215,7 @@ class ComfyEngine:
     def __init__(self, manager: LocalH3Manager, host: LocalModels) -> None:
         self.manager = manager
         self.logs = DeploymentLogs(manager.layout.logs, getattr(self, 'directory_key', 'comfyui-h3-lite'), comfy=True)
+        manager.installer.on_output = self.logs.append_model_line
         self.catalog_revision = 0
         self.device = host.device
         self.configs = host.configs
@@ -277,6 +278,32 @@ class ComfyEngine:
         ):
             raise local_error('local_model_busy')
 
+    def install_runtime(self, capabilities: list[str] | None) -> None:
+        self.logs.mark('environment', begin=True)
+        last = None
+
+        def progress(event):
+            nonlocal last
+            step = event['step']
+            artifact = event.get('artifact', '')
+            key = (step, artifact, event.get('percent', 0) // 5)
+            if key == last:
+                return
+            if step == 'weights':
+                if not last or last[0] != step:
+                    self.logs.mark('download')
+                self.logs.append_model_line(f"weights {artifact} {event['downloaded']}/{event['total']} B")
+            else:
+                self.logs.append_model_line(f'ComfyUI {catalog.COMFYUI_VERSION} [{step}]')
+            last = key
+
+        try:
+            self.manager.installer.install(accept_license=True, capabilities=capabilities, progress=progress)
+        except Exception as error:
+            code = error.code if isinstance(error, LocalH3Error) else type(error).__name__
+            self.logs.append_model_line(f'ERROR [{code}]')
+            raise
+
     def begin_install(self, accept_license: bool, capabilities: list[str]) -> dict[str, bool]:
         if not accept_license:
             error = LocalH3Error('local_h3_license')
@@ -286,9 +313,8 @@ class ComfyEngine:
         self.failure = None
 
         def run() -> None:
-            self.logs.mark('download', begin=True)
             try:
-                self.manager.installer.install(accept_license=True, capabilities=capabilities or None)
+                self.install_runtime(capabilities or None)
                 self.register_connection(None, True)
                 self.logs.mark('stopped')
             except Exception as error:
@@ -441,10 +467,9 @@ class MossEngine(ComfyEngine):
         return record
 
     def install(self, accelerated: bool) -> None:
-        self.logs.mark('download', begin=True)
         try:
             capabilities = ['t2i', 'accelerated'] if accelerated else ['t2i']
-            self.manager.installer.install(accept_license=True, capabilities=capabilities)
+            self.install_runtime(capabilities)
             self.logs.mark('start')
             self.start_and_connect(accelerated)
         except Exception as error:

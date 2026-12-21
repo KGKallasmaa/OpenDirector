@@ -15,6 +15,10 @@ from opendirector.agent.process import terminate
 from opendirector.domain.projects import ProjectError
 
 
+DEFAULT_INITIALIZE_TIMEOUT = 15
+WORKBUDDY_INITIALIZE_TIMEOUT = 30
+
+
 class ModelChoice(BaseModel):
     id: str
     label: str
@@ -135,7 +139,7 @@ async def model_choices(runtime: str) -> list[dict]:
         raise ProjectError('CLI 未返回模型列表。', 503)
 
     try:
-        async with asyncio.timeout(30 if runtime == 'workbuddy' else 15):
+        async with asyncio.timeout(WORKBUDDY_INITIALIZE_TIMEOUT if runtime == 'workbuddy' else DEFAULT_INITIALIZE_TIMEOUT):
             if runtime == 'codex':
                 await request({'id': 1, 'method': 'initialize', 'params': {
                     'clientInfo': {'name': 'opendirector', 'version': '0.1'},

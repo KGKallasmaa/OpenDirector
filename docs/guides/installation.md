@@ -163,29 +163,28 @@ Windows PowerShell:
 ```powershell
 git clone https://github.com/ThinkFlowLab/OpenDirector.git
 cd OpenDirector
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -e .
-opendirector serve
+py -3.12 scripts/install_source.py
+if ($LASTEXITCODE -ne 0) { throw "install_source.py ($LASTEXITCODE)" }
+& .\.venv\Scripts\opendirector.exe serve
 ```
 
-The Windows example uses Python 3.12; replace `py -3.12` with your installed supported version if needed. When using a virtual environment, activate it before installing or starting the application. A virtual environment is also recommended for wheel installs.
+You can replace `py -3.12` with an installed Python 3.11+ interpreter. The script creates or reuses the project’s `.venv` without activation. If pip is missing, it tries `ensurepip` first, then uses the base interpreter’s pip 22.3+ to download pip into the project environment. If both fail, repair your Python installation and retry. Move an invalid environment aside before retrying.
 
-Installation explicitly runs `npm ci`, builds the web application, and verifies bundled OpenCode. No separate npm commands are needed. Source builds require Node.js 24.22.1+, npm, and network access. Use `python -m pip install -v -e .` for full build logs. `serve` only starts the application; it does not download dependencies or build resources.
+Installation explicitly runs `npm ci`, builds the web application, and verifies bundled OpenCode. No separate npm commands are needed. Source builds require Node.js 24.22.1+, npm, and network access. The Windows script enables verbose logs. On macOS/Linux use `python -m pip install -v -e .` in the activated environment for full logs. `serve` only starts the application; it does not download dependencies or build resources.
 
 The same Python distribution supports wheels containing the web application, skills, and platform-specific OpenCode binary, so wheel users do not need Node.js. Once published, install with `python -m pip install opendirector`; until then, obtain a wheel matching your OS and architecture from a trusted project release and run `python -m pip install <wheel-path>`. This does not claim the version is already available on PyPI.
 
 ### 3. Open and update
 
-Open <http://127.0.0.1:8000>. Press `Ctrl+C` to stop; run `opendirector serve` again to restart. Use `opendirector serve --port 8001` for another port or add `--log-level debug` for diagnostics.
+Open <http://127.0.0.1:8000>. Press `Ctrl+C` to stop; repeat the launch command for your platform to restart. Append `--port 8001` for another port or add `--log-level debug` for diagnostics.
 
-In a new terminal, enter the checkout and reactivate the virtual environment: run `source .venv/bin/activate` on macOS/Linux or `.\.venv\Scripts\Activate.ps1` in Windows PowerShell, then run `opendirector serve`. You do not need to recreate the environment each time.
+In a new terminal, enter the checkout. On Windows PowerShell run `& .\.venv\Scripts\opendirector.exe serve` directly. On macOS/Linux run `source .venv/bin/activate` followed by `opendirector serve`.
 
 Source and wheel installs use `~/.opendirector/` by default. Set `OPENDIRECTOR_ROOT` to choose a different data directory, such as a checkout that already contains source-install projects. Application resources are read from the installation.
 
 Frame extraction decodes video in software by default. For source and wheel installs on Apple Silicon Macs, you can try hardware decoding by starting `opendirector serve` with `OPENDIRECTOR_HWACCEL=auto`; unset it or set `off` to return to software. This currently applies to sources with a single H.264 video stream in limited-range 8-bit 4:2:0 (`yuv420p`) without rotation or other stream side data, when the FFmpeg on `PATH` lists `videotoolbox` in `ffmpeg -hwaccels`; other platforms, formats and builds keep software decoding. In the verified samples (B-frames, variable frame rate) with FFmpeg 6.1 and 9.1, extracted frames matched the software result pixel for pixel; rotated sources stay on software decoding. If VideoToolbox is unavailable, FFmpeg's own fallback keeps the operation working; if the hardware run reports errors or its decoded format changes mid-stream, a single software retry within the same time limit replaces its output. The server log records the FFmpeg path and version, the requested decoder and the backend actually confirmed (`videotoolbox`, `software` or `unknown`) with any fallback reason.
 
-After updating source, run `python -m pip install -e .` again before starting. Python source edits take effect directly. For web edits, use `opendirector dev` or reinstall to rebuild the application served by `serve`. See the [validation guide](../development/validation.md) for development checks.
+After updating source, rerun `py -3.12 scripts/install_source.py` on Windows or `python -m pip install -e .` in the activated environment on macOS/Linux before starting. Python source edits take effect directly. For web edits, use `opendirector dev` or reinstall to rebuild the application served by `serve`. See the [validation guide](../development/validation.md) for development checks.
 
 ### Large generated videos
 

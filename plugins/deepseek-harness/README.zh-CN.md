@@ -1,152 +1,93 @@
-# 在 DeepSeek Harness 中使用 OpenDirector
+# <img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/d5e67bb68f953861d591d3206344b046f3936b79/plugins/deepseek-harness/icon-64.png" width="32" height="32" alt="" /> OpenDirector for DeepSeek Harness
 
-[English](README.md)
 
-直接在 DSH 对话中生成素材、跟踪任务，再打开同一个 OpenDirector 工程继续编辑。生成的文件、可编辑的提示词与参数、参考素材和候选结果都保存在该工程中。
+[English](https://github.com/ThinkFlowLab/OpenDirector/blob/main/plugins/deepseek-harness/README.md) · [看产品演示](https://thinkflowlab.github.io/OpenDirector/zh-cn/#promo) · [观看短片《我们还能赢》](https://thinkflowlab.github.io/OpenDirector/zh-cn/#film)
 
-## 安装并连接
+**让 DeepSeek Harness 先剪一版，再到 OpenDirector 里细调。**
 
-使用 **DSH 0.2.2-rc.1 或更新版本**、**Node.js 24.9.0 或更新版本**，并确保 `pnpm` 在 `PATH` 中。先按[安装指南](../../docs/guides/installation.zh-CN.md)启动 OpenDirector，再从本插件目录打包，并先创建带对话界面的 Web profile，再加入插件包：
+把剧本发给 DeepSeek Harness（DSH），让它设计分镜、生成画面，再把镜头排到时间线上。想换个镜头，或让配乐早一点响起？从侧栏打开同一个工程，随时接手剪辑，满意后导出 MP4。
 
-```sh
-npm pack
-dsh --profile studio --from-default-profile web --dump-config
-dsh plugin --profile studio add ./dsh-opendirector-0.1.0.tgz
-dsh --profile studio
-```
+支持 HappyWan、Kling 4.5 Preview、Seedance 2.6、MAGI-2 和 MiniMax-H3 等视频模型。
 
-打开启动时打印的完整 DSH Web 地址，选择工作区和已配置的 DSH 对话模型。先从 `web` 初始化才能得到聊天界面；直接向全新 profile 安装插件只会创建基础组合。已有 Web profile 则只需将 `plugin ... add` 命令中的名称换成它。压缩包安装、Web 对话和画布交接已使用 DSH 0.2.2-rc.1 验证。
+在 DeepSeek Harness 桌面版打开 **插件 → 添加插件**，输入 `dsh-opendirector`，点击 **安装**。
 
-如果旧 profile 装过 `@opendirector/dsh-plugin`，先执行 `dsh plugin --profile studio remove @opendirector/dsh-plugin`，再安装新的 tarball。两条命令都用同一个 profile 名称。
+[![《我们还能赢》的 OpenDirector 工程画布，左侧是剧本，右侧是六个镜头、剪辑时间线和成片预览](https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/d5e67bb68f953861d591d3206344b046f3936b79/docs/guides/assets/dota2-short-film-canvas.jpg)](https://thinkflowlab.github.io/OpenDirector/zh-cn/#film)
 
-当 `baseUrl` 留空（默认）时，插件会自动从 `<workspace>/.opendirector/server.json` 发现运行中的 OpenDirector Desktop 实例（默认 `http://127.0.0.1:18000` 或冲突顺延后的端口），未发现时回退到独立 `opendirector serve` 默认的 `http://127.0.0.1:8000`。插件行名为 `opendirector`，DSH 在自己的对话与规划流程中调用它提供的八个原生工具。
+*《我们还能赢》用六个镜头讲述一位 Dota 2 老玩家的故事。镜头由 FastH3 生成，剪辑在 OpenDirector 中完成。* [看成片](https://thinkflowlab.github.io/OpenDirector/zh-cn/#film) · [看剧本和制作过程](https://thinkflowlab.github.io/OpenDirector/zh-cn/guides/creative-harness/)
 
-开发时，也可以先安装本检出的依赖，再链接到已有 profile：
+## 试着这样跟 DSH 说
 
-```sh
-npm install
-dsh plugin --profile studio add /absolute/path/to/OpenDirector/plugins/deepseek-harness
-```
+在侧栏打开 **OpenDirector**，看到工程列表就可以返回会话了。第一次生成素材前，请在 OpenDirector 的 **设置 → 模型接入** 中配置模型。
 
-包内 JavaScript 可直接运行，无需构建。压缩包安装会安装依赖；链接源码目录则使用该目录自己的 `node_modules`。两种方式都不依赖 npm 发布或市场收录。
+### 🎬 拍一支 30 秒咖啡广告
 
-## 试一次完整创作
+> 新建「咖啡馆」工程，为一家街角咖啡馆设计一支 30 秒广告。天刚亮，店主推开门。接着给磨豆、萃取和拉花几个特写，最后拍第一位客人捧起咖啡。先给我分镜和每个镜头的时长，等我确认后再生成视频。
 
-先在 OpenDirector 的**设置 → 模型连接**中配置一个图片模型。[使用指南](../../docs/guides/user-guide.zh-CN.md)介绍了连接方式，下面的示例会使用该服务。
+同一个镜头可以生成几版。在画布上对比后，挑一版放到时间线上。
 
-在 DSH 网页输入栏点**创作素材**，然后描述你想做什么：
+### ✂️ 把广告剪成 15 秒预告
 
-> 新建一个叫“月光工作室”的工程，用已配置的图片模型生成一个有电影感的月光房间。先给我看候选，再给我画布链接。
+> 在「咖啡馆」工程里找出开门、拉花和客人喝咖啡的镜头。用拉花特写开场，让开门的铃声从第一帧就响起。先列出 15 秒预告的剪辑方案，保留原时间线。
 
-1. DSH 使用 `opendirector_projects` 和 `opendirector_project` 创建工程并找到它的图片模型。随后用 `opendirector_create_generation` 保存节点、用 `opendirector_submit` 提交，再用 `opendirector_job` 查询任务 ID。
-2. 任务成功后，直接在 DSH 网页对话里预览已保存的候选。也可以打开工程链接，在**生成历史**中查看。让 DSH 写入工程前，请关闭画布标签页。
-3. 点候选卡片上的**采用**，在同一 DSH 对话中检查草稿并发送。DSH 会读取当前版本并调用 `opendirector_adopt_result`。
-4. 通过 `/ai-canvas/<projectId>` 链接回到同一工程。双击图像节点标题重命名，然后重新打开该工程，确认新名称和所选图片仍然存在。
+把「咖啡馆」换成你的工程名。在侧栏点击工程名，就能打开画布，调整剪辑点、移动字幕、试听配乐。
 
-工程链接打开后，还可以修改提示词、查看参考、切换候选，并继续编辑同一个工程。
+### 🎭 只换一个镜头里的角色
 
-要修改某张图，点结果卡片上的**改图**，在卡片里描述修改，再点**发送请求**。请选择支持参考图的图片模型。DSH 用 `sourceResultId` 锁定那张已保存的图，再在同一工程内建立独立的生成节点。结果卡片会并排显示原图和修改候选，两张图都可以在画布继续使用。卡片操作会保留已有草稿和附件。
+> 查看「咖啡馆」的时间线，列出店主出镜的镜头和时间码。我想把开门镜头里的店主换成参考图里的人，其他镜头保持原样。先帮我找出对应的素材。
 
-### 续写一段视频
+打开[角色替换工坊](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/character-workshop.zh-CN.md)，选择镜头和要替换的人物，添加参考图，预览结果后再决定用哪一版。
 
-在 OpenDirector 配置 MiniMax-H3 的 vLLM-Omni 连接后，点图片结果上的**转成视频**，在卡片里描述镜头并发送请求。生成后可直接在结果卡片播放。点**续写**并补充下一段要发生什么。续写完成后，DSH 并排显示源片段和续写候选，由你决定是否采用。
+## 用自己的素材和算力创作
 
-首段使用 `videoMode: first_frame` 和原图的 `sourceResultId`，下一段使用 `videoMode: continuation` 和源片段的结果 ID。后端必须保有该片段的接续缓存。缓存失效时，任务会给出恢复建议，可以在该后端重生成源片段，或改用首帧或素材参考模式。已有片段和失败任务的输入仍保存在工程里。
+- **修改已有视频**。用 vLLM-Omni 部署的 FastH3 局部重拍、擦除字幕或续写视频。
+- **在本机生成素材**。接入 [ComfyUI 或 vLLM-Omni](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/local-models.zh-CN.md)，生成画面、音乐和配音。
+- **在多台设备上继续剪辑**。用 [Docker](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/docker.zh-CN.md) 把 OpenDirector 部署到 NAS 或 Linux 服务器，再从 DSH 连接远程服务。
 
-## 配置
+## 连接 OpenDirector
 
-需要不同的 API 地址、Vite 前端地址或中文工具文字时，在 profile 的 `cordis.patch.yml` 或 `--patch` 文件中覆盖该行：
+DSH 会优先连接当前工作区里已启动的服务。桌面版和本地服务默认共享 `~/.opendirector` 里的工程，Python 运行环境各自独立。
 
-```yaml
-- id: opendirector
-  config:
-    baseUrl: http://127.0.0.1:8000
-    canvasBaseUrl: http://127.0.0.1:5173
-    locale: zh-CN
-    requestTimeoutMs: 30000
-```
+打开工程列表上方的服务菜单，选择工程所在的位置。
 
-覆盖会替换整份行配置。插件加载时会校验配置，不会因此访问 OpenDirector。
+| 工程位置 | 操作 |
+| --- | --- |
+| OpenDirector 桌面版 | 选择 **OpenDirector 桌面版**，点击 **启动并连接**。首次使用时，Apple 芯片的 Mac 和 Windows x64 电脑可以直接 **下载安装**。 |
+| 本地服务 | 在 macOS 或 Windows 上安装 `uv`、`ffmpeg` 和 `ffprobe`。选择 **本地服务 → 安装并启动**，从 PyPI 安装适合这台电脑的最新稳定版。 |
+| NAS 或服务器 | 选择 **远程服务**，输入已授权的 HTTPS 服务地址或本地隧道地址，点击 **连接**。在运行 DSH 的设备上安装 OpenDirector CLI，供会话调用。 |
 
-| 配置 | 默认值 | 用途 |
-| --- | --- | --- |
-| `baseUrl` | `""`（自动发现 Desktop `server.json`，否则 `http://127.0.0.1:8000`） | OpenDirector API 地址；支持 HTTP/HTTPS，不带账号密码、查询参数或片段。 |
-| `canvasBaseUrl` | 与 `baseUrl` 相同 | OpenDirector 前端地址，工程链接会追加到此地址后。 |
-| `locale` | `en-US` | 工具描述、摘要和错误支持 `en-US`、`zh-CN`。 |
-| `requestTimeoutMs` | `30000` | 单次请求的超时。媒体响应头和等待下一块数据各最多等五秒。超时不会取消已接受的生成任务。 |
+安装前，面板会显示本地服务的最新兼容版本。安装过程中，进度旁会显示版本号。如果没查到版本，点击 **重新检测**，或直接安装，DSH 会再查一次。
 
-## 启用、停用和卸载
+在 **搜索工程** 中输入部分名称或工程 ID，点击结果打开画布。切换工作区后，新建 DSH 会话继续创作。原服务上的任务会继续运行。
 
-在 profile 中增加以下覆盖即可停用插件：
+也可以直接在会话里查找工程。
 
-```yaml
-- id: opendirector
-  disabled: true
-```
+> 找出名称里带「咖啡馆」的工程，按最近修改时间排序。列出工程名和 ID，先别打开工程。
 
-改为 `disabled: false` 可重新启用。支持热重载的 profile 会在重载时应用变更，其他 profile 需要重启。卸载命令：
+<details>
+<summary>查看 DSH 插件安装截图</summary>
 
-```sh
-dsh plugin --profile <profile> remove dsh-opendirector
-```
+![在 DeepSeek Harness 的添加插件窗口输入 dsh-opendirector](https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/3a198ba61cbc3754e6afb5e4da87ca9735269760/docs/guides/assets/dsh-plugin-install.jpg)
 
-停用插件或停止等待不会中断 OpenDirector 已接受的任务。重新启用后，用 `opendirector_job` 可以继续查询已保存的结果。
+</details>
 
-## 原生工具
+<details>
+<summary>打开原有工作区或指定工程目录</summary>
 
-| 工具 | 在 DSH 中可以这样说 | 预期结果 |
-| --- | --- | --- |
-| `opendirector_projects` | “列出我的工程”或“新建一个叫月光工作室的工程。” | 工程列表或创建回执。 |
-| `opendirector_project` | “显示月光工作室和它已配置的图片模型。” | 工程、模型目录、当前对象版本和工程链接。 |
-| `opendirector_create_generation` | “为月光房间建一个图像节点，先不要生成。” | 可编辑节点及其已保存参考。 |
-| `opendirector_submit` | “运行刚才的图像生成。” | 已接受的 `jobIds`，采用 `candidate_only` 选择策略。 |
-| `opendirector_job` | “检查任务并显示已保存的候选。” | 任务状态、候选和选择状态。 |
-| `opendirector_adopt_result` | “采用我刚才查看的候选作为画布结果。” | 选择回执，使用当前 `expectedSpecRevision` 和 `expectedCanvasVersions`。 |
-| `opendirector_cancel` | “取消这次生成，并确认它是否已停止。” | 使用当前 `expectedJobRevision` 发出取消请求，再通过任务查询确认。 |
-| `opendirector_operation` | “写入超时了，重试前先查一下它的操作 ID。” | 若存在，返回原写入回执。 |
+启动 DSH 前，将 `OPENDIRECTOR_ROOT` 设为工程所在的工作区。旧版 DSH 工作区位于 `$DSH_HOME/opendirector-connector/workspace`，默认路径为 `~/.dsh/opendirector-connector/workspace`。切换目录会保留原位置的工程。
 
-从 `opendirector_project` 读取生成配置和画布版本，从 `opendirector_job` 读取任务版本。`expectedCanvasVersions` 填入绑定到目标生成配置的画布对象 `{id, revision}`。版本冲突时，先重新读取工程并检查期间发生的修改，再决定是否重试。服务端检查版本和锁定；插件不会静默换用新版本覆盖中途发生的修改。
+</details>
 
-每个修改调用显式传入 UUID `operationId`，创建工程还需显式传入 UUID `projectId`。相同输入重放时保留原有身份和版本；先确认旧操作结果，再为变化后的输入使用新操作。子对象身份由操作 UUID 确定性派生。
+<details>
+<summary>断开、关闭、卸载或升级本地服务</summary>
 
-## 编辑权与任务归属
+**断开 DSH 连接** 或退出 DSH 后，服务会继续运行。要停止 DSH 启动的服务，等任务完成后关闭本地服务开关并确认。如果是你自己启动的服务，请在启动它的应用或终端里关闭。
 
-查询不占用编辑会话。写入时，插件短暂打开自己的 OpenDirector 会话，按需续期，最后只释放自己的会话。工程被其他窗口占用时，工具会报告 `storage_busy`；先保存并关闭该工程窗口，再交给 DSH 编辑。只读查询仍然可用。
+要卸载 DSH 安装的本地服务，先关闭服务，再点击 **卸载本地服务**。核对版本号后，点击 **确认卸载**。DSH 只移除这个版本的运行环境，保留工程、素材和设置。
 
-写请求丢失回包时，错误会给出原 `operationId` 和 `opendirector_operation` 查询指引。先核对回执与工程，再决定是否重放；暂时没有回执不能证明原请求没有被接受。
+服务菜单会提示可用更新。等任务完成后，点击 **立即升级**。安装和升级时，DSH 从 PyPI 官方索引确定版本，按工作区 `download-sources.toml` 中的镜像策略下载，镜像失败时回退到官方源。
 
-DSH 无法连接 OpenDirector 时，检查 `baseUrl` 以及服务是否在运行。任务本身失败时，用 `opendirector_job` 读取失败详情，并按提示在 OpenDirector 中修正模型、凭证或输入；生成节点和之前选中的结果仍然保留。
+升级桌面版时，按提示退出并重启应用。在 Windows 上按 **Ctrl+Q** 退出，关闭窗口只会隐藏应用。
 
-取消任务必须明确调用 `opendirector_cancel`。中止工具请求或停用插件只停止本地等待，不会发送 `job.cancel`。已接受的任务、提供方取消、文件和工程历史由 OpenDirector 管理；对话与规划由 DSH 管理。
+</details>
 
-## 结果展示
-
-工具返回结构化 JSON，供程序继续操作。提交、进度、候选选择和取消会展示简短中文或英文摘要，说明工程名称、必要身份、下一步和工程链接；需要检查详细工程或模型时再读取完整数据。
-
-DSH 网页的结果卡片跟随界面语言，展示已保存的图片和视频。改图和续写请求可在卡片里直接发送。点**采用**会填入草稿供你确认，采用成功的回执有直接打开画布的链接。
-
-## 开发检查
-
-```sh
-npm ci
-npm test
-npm pack --dry-run
-```
-
-客户端测试使用可注入的 HTTP 传输替身；宿主测试使用真实 Cordis Loader、DSH 工具和 Native 执行器连接隔离 HTTP 夹具，覆盖可空结果、中英文摘要、停用和重新启用。这些检查不会调用真实模型提供方。
-
-若要同时检查真实 OpenDirector 工程接口，在另一个终端从仓库根目录启动已有图片提供方夹具（先安装 OpenDirector 的 Python 依赖）：
-
-```sh
-PYTHONPATH=packages/core/src:apps/api/src python tests/browser/creation_server.py --port 8019
-```
-
-然后在本插件目录完成 `npm install` 后运行：
-
-```sh
-node test/creation.integration.mjs
-```
-
-这会检查创建工程、PNG候选落盘、采用与重放、编辑会话冲突，以及停用插件期间已接受任务继续完成。脚本先检查隔离夹具标记再写入；用 `OPENDIRECTOR_FIXTURE_URL` 可选择其他夹具端口。图片来自测试夹具，不调用模型服务。
-
-最低支持的 DSH 版本是 `0.2.2-rc.1`。发布演练会在 `0.2.2-rc.1` 和 `0.2.2-rc.5` 上试装。OpenDirector 自身的运行环境要求以安装指南为准。
+[制作第一支短片](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/user-guide.zh-CN.md) · [OpenDirector 官网](https://thinkflowlab.github.io/OpenDirector/zh-cn/) · [GitHub](https://github.com/ThinkFlowLab/OpenDirector)

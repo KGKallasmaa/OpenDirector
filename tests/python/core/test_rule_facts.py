@@ -64,6 +64,7 @@ def test_menu_derivations_follow_published_rules_then_the_catalog():
     rows = {row['name']: row['expected'] for row in derivation_vectors()}
     catalog = ['auto', *VIDEO_ASPECT_RATIOS]
     assert rows == {
+        'openrouter-video-ratios': ['auto', '16:9', '9:16', '1:1'],
         'magi2-image-ratios': ['auto', '16:9', '9:16'],
         'magi2-audio-bytes': 15 * 1024 * 1024,
         'magi2-media-prompt-optional': True,
@@ -85,6 +86,7 @@ def test_menu_derivations_follow_published_rules_then_the_catalog():
         'audio-ratios-are-auto': ['auto'],
         'image-sizes-follow-aspect-and-dedupe': ['auto', '1024x1024'],
         'image-sizes-keep-every-size-for-auto': ['auto', '1024x1024', '1536x1024'],
+        'image-auto-size-only-dedupes-auto': ['auto'],
         'continuation-resolution-is-auto': ['auto'],
         'audio-resolution-is-auto': ['auto'],
         'reference-image-uses-reference-resolutions': ['auto', '480P'],

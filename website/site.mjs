@@ -4,16 +4,14 @@ import "./language.mjs";
 const copy = messages[document.documentElement.lang];
 
 const heroActions = document.querySelector(".hero .actions");
-const installers = new Map([...heroActions.querySelectorAll("a[data-system]")].map(link => [link.dataset.system, link.href]));
+const installers = new Map([...heroActions.querySelectorAll("a[data-system]")].map(link => [link.dataset.system, link]));
 
 const header = document.querySelector(".top");
 const scrollActions = header.querySelector(".scroll-actions");
 const headerActions = heroActions.cloneNode(true);
-headerActions.removeAttribute("id");
 scrollActions.appendChild(headerActions);
 const downloadControls = [heroActions, headerActions].map((actions) => ({
   recommended: actions.querySelector("a.primary"),
-  downloads: actions.querySelector("details"),
   summary: actions.querySelector("summary"),
   compact: actions === headerActions,
 }));
@@ -55,9 +53,15 @@ function updateDownloadButtons(platform) {
     }
     recommended.hidden = !installer;
     if (installer) {
-      recommended.href = installer;
+      recommended.href = installer.href;
       const label = copy[`${platform.system}Download`];
       recommended.textContent = compact ? copy.shortDownload : label;
+      if (!compact) {
+        const text = document.createElement("span");
+        text.textContent = label;
+        text.append(installer.querySelector("small").cloneNode(true));
+        recommended.replaceChildren(installer.querySelector("svg").cloneNode(true), text);
+      }
       recommended.setAttribute("aria-label", label);
     } else {
       recommended.removeAttribute("href");
@@ -67,18 +71,19 @@ function updateDownloadButtons(platform) {
   }
 }
 
-function closeOutsideDownloads(event) {
-  for (const { downloads } of downloadControls) {
+const menus = [...document.querySelectorAll(".install-choices details, .scroll-actions details")];
+function closeOutsideMenus(event) {
+  for (const downloads of menus) {
     if (downloads.open && !downloads.contains(event.target)) downloads.open = false;
   }
 }
-document.addEventListener("pointerdown", closeOutsideDownloads);
-document.addEventListener("focusin", closeOutsideDownloads);
-for (const { downloads, summary } of downloadControls) {
+document.addEventListener("pointerdown", closeOutsideMenus);
+document.addEventListener("focusin", closeOutsideMenus);
+for (const downloads of menus) {
   downloads.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !downloads.open) return;
     downloads.open = false;
-    summary.focus();
+    downloads.querySelector("summary").focus();
   });
 }
 
@@ -209,21 +214,26 @@ reducedMotion.addEventListener("change", runCanvasDemo);
 
 for (const button of document.querySelectorAll("[data-copy]")) {
   const code = button.parentElement.querySelector("code");
+  const label = button.querySelector("small") ?? button;
+  const originalLabel = label.textContent;
+  button.hidden = false;
   let reset;
   button.addEventListener("click", async () => {
     clearTimeout(reset);
     try {
       await navigator.clipboard.writeText(code.textContent);
-      button.textContent = copy.copied;
+      label.textContent = copy.copied;
     } catch {
+      const preview = code.closest("details");
+      if (preview) preview.open = true;
       const range = document.createRange();
       range.selectNodeContents(code);
       const selection = window.getSelection();
       selection.removeAllRanges();
       selection.addRange(range);
-      button.textContent = copy.copyManual;
+      label.textContent = copy.copyManual;
     }
-    reset = setTimeout(() => { button.textContent = copy.copy; }, 1800);
+    reset = setTimeout(() => { label.textContent = originalLabel; }, 1800);
   });
 }
 

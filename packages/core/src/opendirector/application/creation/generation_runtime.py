@@ -33,6 +33,10 @@ def _self_hosted_video(task):
                                         or profile.startswith('vllm-omni-h3') or profile == 'comfyui-h3')
 
 
+def _remote_video(task):
+    return task['kind'] == 'video' and not _self_hosted_video(task)
+
+
 def _execution_timeout(task):
     if task['kind'] == 'audio' and (task.get('referenceInputs') or {}).get('profile') == 'seed-audio':
         return 3600
@@ -133,14 +137,24 @@ class GenerationRuntime(ABC):
             submission = cache.submission()
             if submission:
                 return 'remote' if submission.get('remote') else 'submit'
+        if task.get('protocol') == 'openrouter':
+            submission = cache.submission()
+            if isinstance(submission, dict) and submission.get('external_id'):
+                return 'remote'
         return 'review'
+
+    def _persisted_recovery(self, task, directory):
+        recovery = self.recovery(task, directory)
+        if recovery == 'remote' and not task.get('externalTaskId'):
+            return 'submit'
+        return recovery
 
 
     async def _produce(self, config, task, submitted, result_ready, cache):
         if hasattr(self.provider, 'generate_all'):
             return tuple(await self.provider.generate_all(config, task, submitted,
                 result_ready=result_ready, recovery_cache=cache))
-        if task.get('protocol') in {'higgsfield_open', 'opendev_magi'}:
+        if task.get('protocol') in {'higgsfield_open', 'opendev_magi', 'openrouter'}:
             suffix, data = await self.provider.generate(config, task, submitted,
                 result_ready=result_ready, recovery_cache=cache)
         elif hasattr(self.provider, 'resume_result'):
@@ -210,8 +224,11 @@ class GenerationRuntime(ABC):
             if conflict is not None:
                 raise conflict
 
+        timer = None
+        unbounded_poll = False
+
         async def submitted(external_id, *, request_id=None):
-            nonlocal stage
+            nonlocal stage, unbounded_poll
             task["externalTaskId"] = external_id
             if request_id is not None:
                 task["providerRequestId"] = request_id
@@ -219,9 +236,15 @@ class GenerationRuntime(ABC):
             stage = 'save'
             await save()
             stage = 'submit'
+            if timer is not None and _remote_video(task):
+                timer.reschedule(None)
+                unbounded_poll = True
 
         async def result_ready(suffix, url):
-            nonlocal stage
+            nonlocal stage, unbounded_poll
+            if timer is not None and unbounded_poll:
+                timer.reschedule(asyncio.get_running_loop().time() + _execution_timeout(task))
+                unbounded_poll = False
             stage = 'save'
             if task.get('klingDraftOutput'):
                 await save()
@@ -246,7 +269,11 @@ class GenerationRuntime(ABC):
                     slot = (scheduler.gpu_slot(task['baseURL']) if _self_hosted_video(task)
                             else provider_slot(scheduler, config or task))
                     await slots.enter_async_context(slot)
-                async with asyncio.timeout(_execution_timeout(task)):
+                async with asyncio.timeout(_execution_timeout(task)) as timer:
+                    if (_remote_video(task)
+                            and (mode == 'remote' or mode == 'submit' and task.get('externalTaskId'))):
+                        timer.reschedule(None)
+                        unbounded_poll = True
                     if task.get('phase') in {'download', 'save'}:
                         task['phase'] = 'poll' if task.get('externalTaskId') else 'submit'
                     task.update(status="running", resumeAllowed=False, error=None, errorDetails=None)
@@ -276,6 +303,8 @@ class GenerationRuntime(ABC):
                     await slots.aclose()
                     if asset is None and (isinstance(data, PendingDownload) or cached):
                         stage = 'download'
+                        if unbounded_poll:
+                            timer.reschedule(asyncio.get_running_loop().time() + _execution_timeout(task))
                         async with scheduler.download_slot():
                             if isinstance(data, PendingDownload):
                                 self._phase(task, 'download')
@@ -322,7 +351,9 @@ class GenerationRuntime(ABC):
                     if task.get('protocol') == 'higgsfield_open':
                         await self.provider.cancel(cancel_config, task["externalTaskId"], recovery_cache=cache)
                     else:
-                        await self.provider.cancel(cancel_config, task["externalTaskId"])
+                        result = await self.provider.cancel(cancel_config, task["externalTaskId"])
+                        if result == 'confirmed':
+                            task['remoteCancellation'] = 'confirmed'
                     task["error"] = "已请求取消供应商任务，实际取消与费用以服务控制台为准。"
                 except (ProjectError, OSError) as failure:
                     task["error"] = "本地已停止，供应商取消未确认，请在控制台核对任务。"
@@ -368,7 +399,7 @@ class GenerationRuntime(ABC):
                 try:
                     if task['status'] != 'succeeded':
                         try:
-                            task['recovery'] = self.recovery(task, pinned)
+                            task['recovery'] = self._persisted_recovery(task, pinned)
                         except (ProjectError, OSError):
                             task['recovery'] = 'review'
                         task['resumeAllowed'] = task['recovery'] in {'submit', 'remote', 'download', 'local'}

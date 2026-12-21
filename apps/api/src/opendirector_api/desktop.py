@@ -1,5 +1,6 @@
 """Parent-controlled local API and web host for the desktop application."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 import json
 import logging
@@ -104,14 +105,23 @@ def runtime_check() -> dict[str, str]:
     if not (web_root() / 'index.html').is_file():
         raise RuntimeError('Web resources are missing.')
     commands = {'agent': executable('default'), 'ffmpeg': shutil.which('ffmpeg'), 'ffprobe': shutil.which('ffprobe')}
-    versions = {'python': sys.version.split()[0]}
+    resolved: dict[str, str] = {}
     for name, path in commands.items():
         if not path:
             raise RuntimeError(f'{name} is missing from the bundled runtime.')
+        resolved[name] = path
+
+    def check(name: str, path: str) -> str:
         args, env = version_command(path) if name == 'agent' else ([path, '-version'], None)
         result = subprocess.run(args, env=env,
                                 capture_output=True, text=True, timeout=20, check=True)
-        versions[name] = result.stdout.splitlines()[0]
+        return result.stdout.splitlines()[0]
+
+    versions = {'python': sys.version.split()[0]}
+    with ThreadPoolExecutor(max_workers=len(resolved)) as pool:
+        futures = {name: pool.submit(check, name, path) for name, path in resolved.items()}
+        for name, future in futures.items():
+            versions[name] = future.result()
     return versions
 
 

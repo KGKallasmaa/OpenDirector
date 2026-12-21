@@ -1,4 +1,5 @@
 """Real saved draft/mask -> fixed task input -> atomic publication and reopening."""
+from test_creation_canvas_service import make_project_case
 import asyncio
 from dataclasses import replace
 from io import BytesIO
@@ -59,22 +60,21 @@ def test_result_titles_stay_named_after_their_preset_without_collisions():
     assert result_title(snapshot('超清 4K'), '超清 4K') == '超清 4K 2'
 
 
-@pytest.mark.parametrize('suffix', ['²', '①', '٢', '２'])
-def test_result_titles_treat_unicode_digit_suffixes_as_ordinary_text(suffix):
-    from types import SimpleNamespace
-    from opendirector.application.media_tools.creation_tool_drafts import result_title
+def test_result_titles_treat_unicode_digit_suffixes_as_ordinary_text():
+    for suffix in ['²', '①', '٢', '２']:
+        from types import SimpleNamespace
+        from opendirector.application.media_tools.creation_tool_drafts import result_title
 
-    title = f'Area m {suffix}'
-    snapshot = SimpleNamespace(canvasItems=[
-        SimpleNamespace(id=uuid4(), title=name, visible=True)
-        for name in ['Preset', f'Preset {suffix}', title]
-    ])
-    assert result_title(snapshot, 'Preset') == 'Preset 2'
-    assert result_title(snapshot, title) == f'{title} 2'
+        title = f'Area m {suffix}'
+        snapshot = SimpleNamespace(canvasItems=[
+            SimpleNamespace(id=uuid4(), title=name, visible=True)
+            for name in ['Preset', f'Preset {suffix}', title]
+        ])
+        assert result_title(snapshot, 'Preset') == 'Preset 2'
+        assert result_title(snapshot, title) == f'{title} 2'
 
 
-@pytest.fixture
-def prepared(project, monkeypatch):
+def make_prepared_case(project, monkeypatch):
     store, pid, session = project
     assets = CreationToolAssets(store)
     def imported(name, data):
@@ -106,6 +106,11 @@ def prepared(project, monkeypatch):
     monkeypatch.setitem(TOOLS, 'outpaint', replace(TOOLS['outpaint'], requires=lambda _: (), recipe=recipe))
     service = ToolTasks(store.local, ModelConfigs(store.local.repository), assets, projects=store)
     return store, pid, session, service, value, source, mask, seen
+
+
+@pytest.fixture
+def prepared(project, monkeypatch):
+    return make_prepared_case(project, monkeypatch)
 
 
 def test_draft_snapshot_publication_replay_reopen_and_dependency_protection(prepared):
@@ -154,22 +159,34 @@ def test_draft_snapshot_publication_replay_reopen_and_dependency_protection(prep
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('change', ['revision', 'parameters', 'source', 'mask', 'locked'])
-def test_stale_or_forged_draft_cannot_accept_task(prepared, change):
-    store, pid, session, service, value, _, _, seen = prepared
-    if change == 'revision': value['draft']['editorRevision'] += 1
-    if change == 'parameters': value['parameters'] = {'prompt': 'not saved'}
-    if change == 'source': value['canvas']['sourceNodeIds'] = [str(uuid4())]
-    if change == 'mask': value['maskAssetId'] = value['sourceAssetIds'][0]
-    if change == 'locked':
-        owner = store.snapshot(pid).canvasItems[0]
-        assert send(store, pid, 'canvas.update', session=session, versions=[ver('canvas_item', owner)], itemId=owner.id, locked=True).status == 'applied'
-    with pytest.raises(ProjectError): service._prepare(str(pid), value, session)
-    assert service.list(str(pid)) == [] and seen == []
+def test_stale_or_forged_draft_cannot_accept_task(tmp_path_factory):
+    for change in ['revision', 'parameters', 'source', 'mask', 'locked']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            prepared = make_prepared_case(project, monkeypatch)
+            store, pid, session, service, value, _, _, seen = prepared
+            if change == 'revision': value['draft']['editorRevision'] += 1
+            if change == 'parameters': value['parameters'] = {'prompt': 'not saved'}
+            if change == 'source': value['canvas']['sourceNodeIds'] = [str(uuid4())]
+            if change == 'mask': value['maskAssetId'] = value['sourceAssetIds'][0]
+            if change == 'locked':
+                owner = store.snapshot(pid).canvasItems[0]
+                assert send(store, pid, 'canvas.update', session=session, versions=[ver('canvas_item', owner)], itemId=owner.id, locked=True).status == 'applied'
+            with pytest.raises(ProjectError): service._prepare(str(pid), value, session)
+            assert service.list(str(pid)) == [] and seen == []
 
 
-@pytest.mark.parametrize('title_collision', [False, True])
-def test_source_change_keeps_candidate_then_explicit_adoption_is_independent(prepared, title_collision):
+def test_source_change_keeps_candidate_then_explicit_adoption_is_independent(tmp_path_factory):
+    for title_collision in [False, True]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            prepared = make_prepared_case(project, monkeypatch)
+            check_source_change_keeps_candidate_then_explicit_adoption_is_independent(prepared, title_collision)
+
+
+def check_source_change_keeps_candidate_then_explicit_adoption_is_independent(prepared, title_collision):
     store, pid, session, service, value, source, _, _ = prepared
     async def run():
         try:
@@ -216,8 +233,16 @@ def test_publication_recovers_after_project_commit_before_ledger_ack(prepared, m
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('change', ['target-edit', 'target-lock', 'target-prompt', 'source-hide'])
-def test_explicit_publication_preserves_user_changes_and_replays(prepared, monkeypatch, change):
+def test_explicit_publication_preserves_user_changes_and_replays(tmp_path_factory):
+    for change in ['target-edit', 'target-lock', 'target-prompt', 'source-hide']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            prepared = make_prepared_case(project, monkeypatch)
+            check_explicit_publication_preserves_user_changes_and_replays(prepared, monkeypatch, change)
+
+
+def check_explicit_publication_preserves_user_changes_and_replays(prepared, monkeypatch, change):
     store, pid, session, service, value, _, _, _ = prepared
     async def run():
         try:
@@ -264,8 +289,16 @@ def test_wrong_actual_mask_dimensions_are_rejected_without_acceptance(prepared):
     assert service.list(str(pid)) == []
 
 
-@pytest.mark.parametrize('changed', [False, True])
-def test_accepted_model_selection_is_fixed_and_reconfiguration_cannot_redirect_call(prepared, monkeypatch, changed):
+def test_accepted_model_selection_is_fixed_and_reconfiguration_cannot_redirect_call(tmp_path_factory):
+    for changed in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            prepared = make_prepared_case(project, monkeypatch)
+            check_accepted_model_selection_is_fixed_and_reconfiguration_cannot_redirect_call(prepared, monkeypatch, changed)
+
+
+def check_accepted_model_selection_is_fixed_and_reconfiguration_cannot_redirect_call(prepared, monkeypatch, changed):
     from opendirector.domain.providers.capabilities import MediaResult
     from opendirector.integrations.model_adapters import OpenAIImages
     store, pid, session, service, value, _, _, _ = prepared
@@ -298,32 +331,44 @@ def test_accepted_model_selection_is_fixed_and_reconfiguration_cannot_redirect_c
         finally: await service.close()
     asyncio.run(run())
 
-@pytest.mark.parametrize('edit',['none','move','prompt','lock','upload','hide'])
-def test_unsuccessful_tool_keeps_its_target_and_preserves_user_edits(prepared,edit):
-    store,pid,session,service,value,source,mask,seen=prepared
-    task,_,_=service._prepare(str(pid),value,session)
-    snapshot=store.snapshot(pid)
-    target=snapshot.canvasItems[1]
-    versions=[ver('canvas_item',target)]
-    if edit=='move':assert send(store,pid,'canvas.move',session=session,versions=versions,items=[dict(itemId=target.id,position=dict(x=123,y=45))]).status=='applied'
-    elif edit=='prompt':
-        spec=snapshot.generationSpecs[0]
-        assert send(store,pid,'generationSpec.setPrompt',session=session,versions=[ver('generation_spec',spec)],specId=spec.id,prompt='Keep me').status=='applied'
-    elif edit=='lock':assert send(store,pid,'canvas.update',session=session,versions=versions,itemId=target.id,locked=True).status=='applied'
-    elif edit=='upload':assert send(store,pid,'canvas.materialize',session=session,versions=versions,itemId=target.id,asset=asset_ref(source)).status=='applied'
-    elif edit=='hide':assert send(store,pid,'canvas.hide',session=session,versions=versions,itemId=target.id).status=='applied'
-    task.update(status='cancelled')
-    service._write(service._directory(str(pid)),task)
-    settled=service._settle_terminal(str(pid),task['id'],session)
-    assert settled['placement']=='unplaced'
-    after=store.snapshot(pid)
-    actual=next(i for i in after.canvasItems if i.id==target.id)
-    assert actual.visible==(edit!='hide')
-    assert service._settle_terminal(str(pid),task['id'],session)==settled
-    assert store.snapshot(pid)==after
+def test_unsuccessful_tool_keeps_its_target_and_preserves_user_edits(tmp_path_factory):
+    for edit in ['none','move','prompt','lock','upload','hide']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            prepared = make_prepared_case(project, monkeypatch)
+            store,pid,session,service,value,source,mask,seen=prepared
+            task,_,_=service._prepare(str(pid),value,session)
+            snapshot=store.snapshot(pid)
+            target=snapshot.canvasItems[1]
+            versions=[ver('canvas_item',target)]
+            if edit=='move':assert send(store,pid,'canvas.move',session=session,versions=versions,items=[dict(itemId=target.id,position=dict(x=123,y=45))]).status=='applied'
+            elif edit=='prompt':
+                spec=snapshot.generationSpecs[0]
+                assert send(store,pid,'generationSpec.setPrompt',session=session,versions=[ver('generation_spec',spec)],specId=spec.id,prompt='Keep me').status=='applied'
+            elif edit=='lock':assert send(store,pid,'canvas.update',session=session,versions=versions,itemId=target.id,locked=True).status=='applied'
+            elif edit=='upload':assert send(store,pid,'canvas.materialize',session=session,versions=versions,itemId=target.id,asset=asset_ref(source)).status=='applied'
+            elif edit=='hide':assert send(store,pid,'canvas.hide',session=session,versions=versions,itemId=target.id).status=='applied'
+            task.update(status='cancelled')
+            service._write(service._directory(str(pid)),task)
+            settled=service._settle_terminal(str(pid),task['id'],session)
+            assert settled['placement']=='unplaced'
+            after=store.snapshot(pid)
+            actual=next(i for i in after.canvasItems if i.id==target.id)
+            assert actual.visible==(edit!='hide')
+            assert service._settle_terminal(str(pid),task['id'],session)==settled
+            assert store.snapshot(pid)==after
 
-@pytest.mark.parametrize('status',['failed','cancelled','interrupted'])
-def test_unsuccessful_tool_recovers_ledger_ack_without_hiding_target(prepared,monkeypatch,status):
+def test_unsuccessful_tool_recovers_ledger_ack_without_hiding_target(tmp_path_factory):
+    for status in ['failed','cancelled','interrupted']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            prepared = make_prepared_case(project, monkeypatch)
+            check_unsuccessful_tool_recovers_ledger_ack_without_hiding_target(prepared, monkeypatch, status)
+
+
+def check_unsuccessful_tool_recovers_ledger_ack_without_hiding_target(prepared,monkeypatch,status):
     store,pid,session,service,value,*_=prepared
     task,directory,_=service._prepare(str(pid),value,session)
     task.update(status=status)

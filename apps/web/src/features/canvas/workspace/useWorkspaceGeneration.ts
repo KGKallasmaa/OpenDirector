@@ -208,7 +208,7 @@ export function useWorkspaceGeneration(
     origin: ResultSource,
     _title: string,
     count = 1,
-    baseDocument?: CanvasDocument,
+    baseDocument = historyRef.current.present,
   ): Promise<string[]> => {
     const id = crypto.randomUUID();
     let jobIds: string[] = [];
@@ -227,9 +227,8 @@ export function useWorkspaceGeneration(
     serviceRuns.current.set(id, run);
     refreshRunning();
     try {
-      const current = baseDocument ?? historyRef.current.present;
       const configured = configureServiceGenerationDocument(
-        current,
+        baseDocument,
         request,
         backendCatalog.models,
       );
@@ -657,7 +656,7 @@ export function useWorkspaceGeneration(
       notify(plan.message ?? t("canvas.workspace.error.modelUnavailable"));
       return Promise.resolve<string[]>([]);
     }
-    return runServiceTask(plan.request, plan.origin, plan.label, plan.count);
+    return runServiceTask(plan.request, plan.origin, plan.label, plan.count, document);
   };
   const runPresetGeneration = async (origin: ResultSource, task: CanvasToolTask) => {
     const present = historyRef.current.present;

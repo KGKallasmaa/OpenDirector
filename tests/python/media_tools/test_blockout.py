@@ -1,12 +1,29 @@
+import json
+import subprocess
+
 import numpy as np
 import pytest
-
-from opendirector.media import blockout
-from opendirector.media.blockout import (Camera, component_box, decode_mask, depth_ratio, frame_poses, held_objects,
-                                         keyframes_of, render_frame, scene_proxy, smooth_series, square_intrinsics)
+from opendirector.domain.projects import ProjectError
+from opendirector.media import blockout, processing
+from opendirector.media.blockout import (
+    Camera,
+    component_box,
+    decode_mask,
+    depth_ratio,
+    frame_poses,
+    held_objects,
+    keyframes_of,
+    render_frame,
+    scene_proxy,
+    smooth_series,
+    square_intrinsics,
+)
 from opendirector.media.rasterizer import face_normals, project, rasterize
 
 pytestmark = pytest.mark.cpu
+
+
+# Blockout
 
 K = np.array([[40.0, 0, 20], [0, 40.0, 15], [0, 0, 1]])
 
@@ -35,6 +52,12 @@ def reference(vertices, faces, intrinsics, width, height):
 
 
 def test_rasterizer_matches_a_per_pixel_reference_on_random_triangles():
+    check_rasterizer_matches_a_per_pixel_reference_on_random_triangles()
+    check_rasterizer_interpolates_depth_in_perspective_and_keeps_the_nearest_surface()
+    check_rasterizer_drops_triangles_reaching_behind_the_camera_and_accepts_no_triangles()
+
+
+def check_rasterizer_matches_a_per_pixel_reference_on_random_triangles():
     rng = np.random.default_rng(7)
     centers = rng.uniform([-0.6, -0.45, 1.0], [0.6, 0.45, 3.0], (40, 3))
     vertices = (centers[:, None, :] + rng.normal(0, 0.25, (40, 3, 3))).reshape(-1, 3)
@@ -50,7 +73,7 @@ def test_rasterizer_matches_a_per_pixel_reference_on_random_triangles():
     assert np.array_equal(raster.triangle[covered], owner[covered])
 
 
-def test_rasterizer_interpolates_depth_in_perspective_and_keeps_the_nearest_surface():
+def check_rasterizer_interpolates_depth_in_perspective_and_keeps_the_nearest_surface():
     plane = np.array([[-2.0, -2, 2], [2, -2, 6], [-2, 2, 2], [2, 2, 6]])
     near_card = np.array([[-0.2, -0.2, 1.5], [0.2, -0.2, 1.5], [0, 0.2, 1.5]])
     vertices = np.concatenate([plane, near_card])
@@ -64,7 +87,7 @@ def test_rasterizer_interpolates_depth_in_perspective_and_keeps_the_nearest_surf
     assert raster.depth[15, u] == pytest.approx(plane_depth, rel=1e-4)
 
 
-def test_rasterizer_drops_triangles_reaching_behind_the_camera_and_accepts_no_triangles():
+def check_rasterizer_drops_triangles_reaching_behind_the_camera_and_accepts_no_triangles():
     vertices = np.array([[-1.0, -1, 2], [1, -1, 2], [0, 1, -1]])
     assert (rasterize(vertices, np.array([[0, 1, 2]]), K, 40, 30).triangle < 0).all()
     empty = rasterize(np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64), K, 40, 30)
@@ -129,6 +152,12 @@ def test_masks_decode_column_major_and_boxes_ignore_stray_parts():
 
 
 def test_scene_proxy_cuts_out_people_low_confidence_pixels_and_depth_steps():
+    check_scene_proxy_cuts_out_people_low_confidence_pixels_and_depth_steps()
+    check_held_objects_are_what_is_near_a_person_and_not_behind_them()
+    check_depth_ratio_reads_the_person_pixels_the_body_covers()
+
+
+def check_scene_proxy_cuts_out_people_low_confidence_pixels_and_depth_steps():
     width, height = 64, 48
     camera = Camera(np.array([[50.0, 0, 32], [0, 50, 24], [0, 0, 1]]), np.eye(3), np.zeros(3))
     depth = np.full((height, width), 4.0)
@@ -147,7 +176,7 @@ def test_scene_proxy_cuts_out_people_low_confidence_pixels_and_depth_steps():
     assert (scene.keyframes == 0).all() and np.allclose(np.linalg.norm(scene.normals, axis=1), 1)
 
 
-def test_held_objects_are_what_is_near_a_person_and_not_behind_them():
+def check_held_objects_are_what_is_near_a_person_and_not_behind_them():
     depth = np.full((40, 40), 5.0)
     mask = np.zeros((40, 40), dtype=bool)
     mask[10:30, 15:25] = True
@@ -160,7 +189,7 @@ def test_held_objects_are_what_is_near_a_person_and_not_behind_them():
     assert not held_objects(depth, np.zeros((40, 40), dtype=bool)).any()
 
 
-def test_depth_ratio_reads_the_person_pixels_the_body_covers():
+def check_depth_ratio_reads_the_person_pixels_the_body_covers():
     depth = np.full((10, 10), 3.0)
     mask = np.zeros((10, 10), dtype=bool)
     mask[1:9, 1:9] = True
@@ -200,3 +229,83 @@ def test_render_frame_shades_the_scene_gray_and_tests_body_depth_against_it():
     assert gray.max() - gray.min() < 12 and gray.min() > 100
     empty = render_frame(scene, [], faces, Camera(camera.intrinsics, yaw(180), np.zeros(3)), width, height)
     assert (np.abs(empty.astype(int) - np.round(blockout.BACKGROUND * 255)).max(axis=2) <= 1).all()
+
+
+# Ffmpeg frame sync
+
+# Capability parsing for FFmpeg releases unavailable on the current host.
+#
+# test_tool_tasks exercises actual frame-preserving depth preparation with the
+# installed FFmpeg; these fixtures cover both CLI help formats and old releases.
+
+
+def test_frame_sync_uses_supported_option_and_caches_success():
+    for help_text, expected in [
+        (b'-fps_mode[:<stream_spec>]  set framerate mode\n', '-fps_mode'),
+        (b'-fps_mode[:stream_specifier] fps_mode set framerate mode\n-vsync sync_mode set video sync\n', '-fps_mode'),
+        (b'-vsync sync_mode    set video sync method globally\n', '-vsync'),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_frame_sync_uses_supported_option_and_caches_success(monkeypatch, help_text, expected)
+
+
+def check_frame_sync_uses_supported_option_and_caches_success(monkeypatch, help_text, expected):
+    calls = []
+    def help_output(arguments, *, timeout):
+        calls.append(arguments)
+        assert timeout == 10
+        return help_text
+    processing._FRAME_SYNC.clear()
+    monkeypatch.setattr(processing, '_run', help_output)
+    try:
+        assert processing._frame_sync_option() == expected
+        assert processing._frame_sync_option() == expected
+        assert calls == [['ffmpeg', '-hide_banner', '-h', 'full']]
+    finally:
+        processing._FRAME_SYNC.clear()
+
+
+def test_missing_sync_capability_does_not_assume_legacy_support(monkeypatch):
+    processing._FRAME_SYNC.clear()
+    monkeypatch.setattr(processing, '_run', lambda *args, **kwargs: b'-r rate set frame rate\n')
+    try:
+        with pytest.raises(ProjectError, match='不支持保留视频帧时序'):
+            processing._frame_sync_option()
+    finally:
+        processing._FRAME_SYNC.clear()
+
+
+def test_picture_preserves_variable_frame_timestamps_with_real_ffmpeg(tmp_path):
+    source, output = tmp_path / 'source.mp4', tmp_path / 'picture.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=64x36:rate=10:duration=1',
+                    '-vf', "select='eq(n,0)+eq(n,1)+eq(n,4)+eq(n,8)'", processing._frame_sync_option(),
+                    'passthrough', '-c:v', 'libx264', str(source)], check=True, capture_output=True)
+    processing.picture(source, output, width=128, height=72)
+    for path, size in ((source, (64, 36)), (output, (128, 72))):
+        info = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_frames', '-show_streams',
+                                                  '-of', 'json', str(path)]))
+        assert len(info['streams']) == 1
+        stream = info['streams'][0]
+        assert (stream['width'], stream['height']) == size
+        times = [float(frame['best_effort_timestamp_time']) for frame in info['frames']]
+        assert times == pytest.approx([0, 0.1, 0.4, 0.8], abs=0.0001)
+
+
+def test_matting_keeps_every_video_frame_when_audio_ends_early(tmp_path_factory):
+    for background in ['black', 'transparent']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        from PIL import Image
+
+        source = tmp_path / 'clip.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=64x36:rate=24:duration=1',
+                        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.5', '-c:v', 'libx264', '-c:a', 'aac',
+                        str(source)], check=True, capture_output=True)
+        mask = Image.new('L', (64, 36), 255)
+        for index in range(24):
+            mask.save(tmp_path / f'{index:05d}.png')
+        _, suffix = processing.matte(source, str(tmp_path / '%05d.png'), 24, tmp_path / 'result', background=background)
+        output = tmp_path / f'result.{suffix}'
+        assert processing.frame_count(output) == 24
+        info = processing.video_info(output)
+        assert info['hasAudio'] and info['fps'] == 24
+        assert info['duration'] == pytest.approx(1, abs=1 / 24)

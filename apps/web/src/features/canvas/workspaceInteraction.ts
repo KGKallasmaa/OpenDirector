@@ -22,15 +22,13 @@ import {
   presetSkillText,
   promptWithPreset,
 } from "../assistant/promptSkill.ts";
-import type { ResultSource } from "./linkedResults.ts";
+import { appendPresetGeneration, type ResultSource } from "./linkedResults.ts";
 import {
-  applyCommand,
   createNode,
   derivedNodeTitle,
   takenNodeTitles,
   type CanvasCommand,
   type CanvasDocument,
-  type CanvasEdge,
   type CanvasNode,
   type Point,
 } from "../providers/model.ts";
@@ -40,7 +38,6 @@ import {
   resolveGenerationModel,
 } from "../providers/modelResolution.ts";
 import type { CanvasToolTask, ToolField } from "../media-tools/toolCatalog.ts";
-import { absolutePosition } from "./geometry.ts";
 import { referenceSnapshot } from "./referenceEvidence.ts";
 import { agentGenerationBlocker, agentNodeSettings } from "./textGeneration.ts";
 
@@ -604,44 +601,28 @@ export function presetGenerationPlan(input: {
   settings = {
     ...settings,
     ...(aspectRatio ? { aspectRatio } : {}),
-    imagePreset: preset,
-    faceEmphasis:
-      preset === "four-view" && input.task.parameters.faceEmphasis === true,
   };
-  const documentWithDraft = {
-    ...input.document,
-    nodes: input.document.nodes.map((node) =>
-      node.id === input.source.id
-        ? {
-            ...node,
-            data: { ...node.data, taskDraft: structuredClone(input.task) },
-          }
-        : node,
-    ),
-  };
-  const base = absolutePosition(input.source, documentWithDraft.nodes);
-  const node = createNode(
-    "image",
-    { x: base.x + input.source.width + 100, y: base.y },
+  const appended = appendPresetGeneration(
+    input.document,
     {
-      title: derivedNodeTitle(input.title, takenNodeTitles(input.document)),
-      settings,
+      documentId: input.document.id,
+      nodeId: input.source.id,
+      kind: input.source.type,
+      src: input.source.data.src,
     },
+    derivedNodeTitle(input.title, takenNodeTitles(input.document)),
+    settings,
+    preset,
+    input.task.parameters.faceEmphasis === true,
+    { taskDraft: input.task },
   );
-  const edge: CanvasEdge = {
-    id: crypto.randomUUID(),
-    source: input.source.id,
-    target: node.id,
-    intent: "generation_input",
-  };
-  const document = applyCommand(documentWithDraft, {
-    type: "batch",
-    commands: [
-      { type: "add-nodes", nodes: [node] },
-      { type: "add-edge", edge },
-    ],
-  });
-  const created = document.nodes.find((item) => item.id === node.id)!;
+  if (!appended.ids.length)
+    return { status: "blocked", message: appended.error ?? null };
+  const document = appended.document;
+  const created = document.nodes.find((item) => item.id === appended.ids[0])!;
+  const edge = document.edges.find(
+    (item) => item.source === input.source.id && item.target === created.id,
+  )!;
   const incoming = incomingReferenceNodes(document, created.id, true);
   const sources = presetReferenceSources({
     node: created,

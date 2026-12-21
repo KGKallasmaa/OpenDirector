@@ -16,6 +16,7 @@ import {
 import { getNodeGenerationSettings } from "../../../apps/web/src/features/canvas/generationSettings.ts";
 import * as canvasInteraction from "../../../apps/web/src/features/canvas/workspaceInteraction.ts";
 import { incomingReferenceNodes } from "../../../apps/web/src/features/canvas/generationReferenceContent.ts";
+import { appendPresetGeneration } from "../../../apps/web/src/features/canvas/linkedResults.ts";
 import {
   imagePresetsFromFields,
   presetImageTitles,
@@ -153,6 +154,50 @@ const sourceImage = () =>
     backendAssetId: "asset-source",
     mediaRole: "asset",
   });
+
+test("appendPresetGeneration shares editable preset node creation and keeps the optional source task draft", () => {
+  const source = sourceImage();
+  const document = { ...createDocument("预设工程"), nodes: [source] };
+  const settings = {
+    ...document.settings,
+    mode: "image" as const,
+    modelConfigId: "selected",
+    aspectRatio: "21:9",
+  };
+  const task = createCanvasToolTask("image-presets", [source.id], {
+    preset: "four-view",
+    faceEmphasis: true,
+    imageModelConfigId: "selected",
+  });
+  const result = appendPresetGeneration(
+    document,
+    {
+      documentId: document.id,
+      nodeId: source.id,
+      kind: source.type,
+      src: source.data.src,
+    },
+    "人物四视图",
+    settings,
+    "four-view",
+    true,
+    { taskDraft: task },
+  );
+  const target = result.document.nodes.at(-1)!;
+  assert.equal(target.data.mediaRole, "generation");
+  assert.equal(target.data.settings?.modelConfigId, "selected");
+  assert.equal(target.data.settings?.imagePreset, "four-view");
+  assert.equal(target.data.settings?.faceEmphasis, true);
+  assert.equal(target.data.settings?.aspectRatio, "21:9");
+  assert.deepEqual(
+    result.document.nodes.find((node) => node.id === source.id)?.data.taskDraft,
+    task,
+  );
+  assert.deepEqual(
+    result.document.edges.map((edge) => [edge.source, edge.target, edge.intent]),
+    [[source.id, target.id, "generation_input"]],
+  );
+});
 
 test("toolbar four-view preset creates an editable generation node with source, model, preset and face emphasis", () => {
   const source = sourceImage();

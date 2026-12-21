@@ -68,19 +68,8 @@ export interface ImageActionEditorProps {
   modelSetup?: ToolSetup;
   modelSetupFor?: (capability: string) => ToolSetup | undefined;
 }
-const IMAGE_ACTIONS: readonly CanvasToolId[] = [
-  "smart-edit",
-  "annotation",
-  "outpaint",
-  "image-hd",
-  "cutout",
-  "inpainting-remove",
-  "view-control",
-  "lighting",
-];
-export function isImageActionTool(tool: CanvasToolId): boolean {
-  return IMAGE_ACTIONS.includes(tool);
-}
+import { isImageActionTool } from "./toolCatalog";
+export { isImageActionTool };
 const HANDLES: ExpansionHandle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 const HANDLE_NAMES: Record<ExpansionHandle, MessageKey> = {
   nw: "tools.imageEditor.expand.handle.nw",

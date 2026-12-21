@@ -98,18 +98,9 @@ const empty = (): Conversation => ({
   modelSelections: {},
 });
 
-/** A streaming reply is interrupted unless its turn is still running on the server. */
-function restoreConversation(
-  projectId: string,
-  saved: Conversation,
-  running = false,
-): Conversation {
+function restoreConversation(projectId: string, saved: Conversation): Conversation {
   clearConfirmedTurns(projectId, saved);
-  return {
-    ...restoreAgentSelection(projectId, saved),
-    messages: saved.messages.map(message => message.status === "streaming" && !running
-      ? { ...message, status: "interrupted" } : message),
-  };
+  return restoreAgentSelection(projectId, saved);
 }
 
 export function useAssistantChat(
@@ -257,7 +248,7 @@ export function useAssistantChat(
     void conversation(projectId)
       .then(({ conversation: saved, activeTurnId }) => {
         if (cancelled) return;
-        current.current = restoreConversation(projectId, saved, Boolean(activeTurnId));
+        current.current = restoreConversation(projectId, saved);
         setValue(current.current);
         setLoadedMode(mode);
         // Navigation only detached the previous view; pick the run back up.
@@ -565,7 +556,7 @@ export function useAssistantChat(
           }
         }
         if (saved.conversation.messages.some((message) => message.id === id)) {
-          setValue(restoreConversation(projectId, saved.conversation, Boolean(saved.activeTurnId)));
+          setValue(restoreConversation(projectId, saved.conversation));
           recovered = true;
           return;
         }
@@ -780,7 +771,7 @@ export function useAssistantChat(
   const openConversation = async (id: string, create = false): Promise<boolean> => {
     const { activeTurnId, ...conversation } = await activateConversation(projectId, id, create);
     if (!alive.current) return false;
-    const saved = restoreConversation(projectId, conversation, Boolean(activeTurnId));
+    const saved = restoreConversation(projectId, conversation);
     controller.current?.abort();
     controller.current = null;
     submitting.current = false;

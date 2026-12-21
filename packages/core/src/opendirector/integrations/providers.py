@@ -26,6 +26,7 @@ from opendirector.integrations.happywan_video import HappyWanVideoGeneration
 from opendirector.integrations.higgsfield_open import HiggsfieldOpenGeneration
 from opendirector.integrations.opendev_magi import OpenDevMagiGeneration
 from opendirector.integrations.bigmodel_video import BigModelVideoGeneration
+from opendirector.integrations.openrouter import OpenRouterGeneration
 from opendirector.integrations.vllm_omni import VllmOmniGeneration, download_omni_video, _continuation_failure, _missing_latents, _upload, continuation_rejection, timeline_guide_parts, reference_upload
 from opendirector.integrations.fasth3 import generation_fields as fasth3_generation_fields
 from opendirector.integrations.comfyui import ComfyLocalGeneration, ComfyMossGeneration
@@ -61,6 +62,7 @@ class GenerationProviders(VolcengineGeneration):
         super().__init__(store, transport, poll_interval, retry_delays)
         self.minimax_video = MinimaxVideoGeneration(store, transport, poll_interval, retry_delays)
         self.bigmodel_video = BigModelVideoGeneration(store, transport, poll_interval, retry_delays)
+        self.openrouter = OpenRouterGeneration(store, transport, poll_interval, retry_delays)
         self.happywan_video = HappyWanVideoGeneration(store, transport, retry_delays=retry_delays)
         self.runninghub = RunningHubGeneration(store, transport, poll_interval, retry_delays)
         self.kling_video = KlingVideoGeneration(store, transport, poll_interval, retry_delays)
@@ -78,6 +80,8 @@ class GenerationProviders(VolcengineGeneration):
         self.zhipu_speech = ZhipuSpeech(transport, poll_interval)
 
     def _profile_adapter(self, config):
+        if config and config.get('protocol') == 'openrouter':
+            return self.openrouter
         if config and config.get('protocol') == 'opendev_magi':
             return self.opendev_magi
         if config and config.get('protocol') == 'comfyui':
@@ -143,6 +147,12 @@ class GenerationProviders(VolcengineGeneration):
         return await self.resume_result(config, suffix, url, recovery_cache=cache)
 
     async def resume_result(self, config, suffix, url, *, recovery_cache=None):
+        if (recovery_cache and config and config.get('kind') == 'video' and suffix in {'mp4', 'mov'}
+                and input_rules(config)['profile'] == 'seedance-2.6'):
+            async with download_client(pinned=True, transport=self.transport, trust_env=False,
+                                       timeout=httpx.Timeout(240, connect=15)) as client:
+                return suffix, await self._download(client, url, public_only=True,
+                    video_cache=recovery_cache, suffix=suffix)
         video_cache = (recovery_cache if suffix == 'mp4' and config
                        and config.get('protocol') == 'vllm_omni' and config.get('kind') == 'video' else None)
         # Accepted results remain downloadable after a model leaves the catalog.
@@ -154,6 +164,8 @@ class GenerationProviders(VolcengineGeneration):
         adapter = self._profile_adapter(config)
         if adapter is self.vllm_omni:
             return await adapter.resume_result(config, suffix, url, recovery_cache=video_cache)
+        if adapter is self.openrouter:
+            return await adapter.resume_result(config, suffix, url, recovery_cache=recovery_cache)
         if adapter:
             return await adapter.resume_result(config, suffix, url)
         if config and input_rules(config)['profile'] == 'minimax-h3-image':
@@ -201,6 +213,8 @@ class GenerationProviders(VolcengineGeneration):
 
     async def generate(self, config, task, submitted, *, result_ready=None, recovery_cache=None,
                        extra_ready=None):
+        if config.get('protocol') == 'openrouter':
+            return await self.openrouter.generate(config, task, submitted, result_ready=result_ready, recovery_cache=recovery_cache)
         if config.get('protocol') == 'happywan_video':
             return await self.happywan_video.generate(config, task, submitted, result_ready=result_ready, extra_ready=extra_ready)
         if config.get('protocol') == 'higgsfield_open':

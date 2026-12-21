@@ -1,14 +1,20 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
-import { primeRoutedWorkspace } from "./backend/workspace";
+import { setRequestLocale } from "./backend/api";
+import { primeInitialWorkspace } from "./backend/workspace";
 import AssistantTracePage from "./features/assistant/AssistantTracePage";
 import { I18nProvider } from "./i18n/I18nProvider";
+import { detectLocale } from "./i18n/locale";
+import { setActiveLocale } from "./i18n/messages";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing application root");
+const detectedLocale = detectLocale();
+setActiveLocale(detectedLocale);
+setRequestLocale(detectedLocale);
 const params = new URLSearchParams(window.location.search);
-if (!params.has("traceProject")) primeRoutedWorkspace();
+if (!params.has("traceProject")) primeInitialWorkspace();
 ReactDOM.createRoot(root).render(
   <React.StrictMode>
     <I18nProvider>

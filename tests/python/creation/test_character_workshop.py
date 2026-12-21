@@ -1,11 +1,21 @@
 """Real media and durable project contracts; generation/analysis are explicit doubles."""
+from test_creation_canvas_service import make_project_case
+from collections import OrderedDict
 import asyncio
+import copy
+import functools
+import hashlib
 import json
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
 from uuid import uuid5, uuid4, UUID
 from unittest.mock import AsyncMock
 
 import pytest
-from opendirector.media import character_workshop as media
+from opendirector.infrastructure import creation_uploads, generation_results
+from opendirector.media import character_workshop as media, probe as media_probe
 from opendirector.application.character_workshop import CharacterWorkshop
 from opendirector.application.creation.creation_generation import CreationGeneration
 from opendirector.infrastructure.model_configs import ModelConfigs
@@ -15,74 +25,74 @@ from opendirector.domain.projects import ProjectError
 from test_creation_canvas_service import project, send, ver
 
 
-@pytest.mark.parametrize(('language', 'scope', 'light', 'grip', 'shape'), [
-    ('zh', 'whole', '换入的脸、手和服装承接 <Picture 1>', '手指握姿',
-     ('高度还原对应角色卡的体型', '肩宽、胸腹厚度', '原有姿势、关节位置与支撑点')),
-    ('en', 'whole', 'Every replacement face, hand and garment', 'finger grips',
-     ('closely match each assigned card’s physique', 'shoulder width, torso volume', 'source posture, joint positions and points of support')),
-    ('en', 'face', 'Each edited surface reads under the same on-set light as <Picture 1>',
-     'finger grips', ('Replace only the selected person’s face',)),
-    ('zh', 'head', '替换范围内的表面承接 <Picture 1>', '手指握姿', ('从发根到发尾的全部头发',)),
-])
-def test_guided_keyframe_relights_changed_surfaces_in_the_source_pose(language, scope, light, grip, shape):
-    from opendirector.integrations.character_replacement_prompt import compile_prompt
+def test_guided_keyframe_relights_changed_surfaces_in_the_source_pose():
+    for language, scope, light, grip, shape in [
+        ('zh', 'whole', '换入的脸、手和服装承接 <Picture 1>', '手指握姿',
+         ('高度还原对应角色卡的体型', '肩宽、胸腹厚度', '原有姿势、关节位置与支撑点')),
+        ('en', 'whole', 'Every replacement face, hand and garment', 'finger grips',
+         ('closely match each assigned card’s physique', 'shoulder width, torso volume', 'source posture, joint positions and points of support')),
+        ('en', 'face', 'Each edited surface reads under the same on-set light as <Picture 1>',
+         'finger grips', ('Replace only the selected person’s face',)),
+        ('zh', 'head', '替换范围内的表面承接 <Picture 1>', '手指握姿', ('从发根到发尾的全部头发',)),
+    ]:
+        from opendirector.integrations.character_replacement_prompt import compile_prompt
 
-    mappings = [dict(sourceObjectId='a', label='A', targetImageNumbers=[3], anchors=[dict(inputTime=0)])]
-    objects = [dict(sourceObjectId='a', targetCharacterId='target', sourceDescription='Seated person',
-                    targetDescription='Short hair and dark jacket', temporalObservations=[])]
-    prompt = compile_prompt(objects, mappings, start=0, end=6, seconds=1, frame=True, frame_guide=2,
-                            language=language, scope=scope, pose=('One hand is partly hidden.',), dimmed_guide=True)
-    assert prompt.startswith('<Picture 1>')
-    assert prompt.index('<Picture 2>') < prompt.index('<Picture 3>') < prompt.index(light)
-    if language == 'zh':
-        assert '<Picture 2> 的背景亮度为原帧的 50%' in prompt
-        assert '以 <Picture 1> 的原始画面为准' in prompt
-    else:
-        assert 'The background of <Picture 2> is at 50% of the source brightness' in prompt
-        assert 'Use the unmodified <Picture 1> for exposure' in prompt
-    assert all(detail in prompt for detail in (grip, *shape, 'One hand is partly hidden.'))
-    if scope != 'whole':
-        assert 'closely match each assigned card’s physique' not in prompt
-        assert '高度还原对应角色卡的体型' not in prompt
-    assert '\n' not in prompt
-
-
-@pytest.mark.parametrize(('language', 'first', 'last', 'boundary'), [
-    ('zh', 'B 框', 'A 框', '从发根到发尾的全部头发'),
-    ('en', 'box B', 'box A', 'all hair from roots to tips'),
-])
-def test_compact_keyframe_places_unselected_people_between_their_neighbors(language, first, last, boundary):
-    from opendirector.integrations.character_replacement_prompt import compact_keyframe
-
-    mappings = [
-        dict(label='A', frameCenter=(70, 40), targetImageNumbers=[3], frameDirection='Tilted left.'),
-        dict(label='B', frameCenter=(25, 45), targetImageNumbers=[4], frameDirection='Looking down.'),
-    ]
-    direction = dict(appearance={'A': 'short hair', 'B': 'curly hair'}, replacementDirection='Visible border.',
-                     preserve=[{'after': 'B', 'note': 'Soft silhouette behind both shoulders'}])
-    prompt = compact_keyframe(mappings, direction, 'head', '', language, (1280, 640), dimmed_guide=True)
-    assert prompt.index(first) < prompt.index('<Picture 4>') < prompt.index('Soft silhouette') < prompt.index(last)
-    assert prompt.index(last) < prompt.index('<Picture 3>')
-    assert boundary in prompt and '1280×640' in prompt and '50%' in prompt
-    assert 'physique' not in prompt and '体型' not in prompt
-    if language == 'zh':
-        assert '画内身高和头部尺度' in prompt and '同一次曝光' in prompt
-    else:
-        assert 'apparent height and head scale' in prompt and 'original single exposure' in prompt
+        mappings = [dict(sourceObjectId='a', label='A', targetImageNumbers=[3], anchors=[dict(inputTime=0)])]
+        objects = [dict(sourceObjectId='a', targetCharacterId='target', sourceDescription='Seated person',
+                        targetDescription='Short hair and dark jacket', temporalObservations=[])]
+        prompt = compile_prompt(objects, mappings, start=0, end=6, seconds=1, frame=True, frame_guide=2,
+                                language=language, scope=scope, pose=('One hand is partly hidden.',), dimmed_guide=True)
+        assert prompt.startswith('<Picture 1>')
+        assert prompt.index('<Picture 2>') < prompt.index('<Picture 3>') < prompt.index(light)
+        if language == 'zh':
+            assert '<Picture 2> 的背景亮度为原帧的 50%' in prompt
+            assert '以 <Picture 1> 的原始画面为准' in prompt
+        else:
+            assert 'The background of <Picture 2> is at 50% of the source brightness' in prompt
+            assert 'Use the unmodified <Picture 1> for exposure' in prompt
+        assert all(detail in prompt for detail in (grip, *shape, 'One hand is partly hidden.'))
+        if scope != 'whole':
+            assert 'closely match each assigned card’s physique' not in prompt
+            assert '高度还原对应角色卡的体型' not in prompt
+        assert '\n' not in prompt
 
 
-@pytest.mark.parametrize(('scene', 'same_time', 'locator', 'pose', 'other', 'speech'), [
-    ('输入片段约 7.400 秒，女子开始转位。', '片段内 7.400 秒，女子向右。',
-     '片段内 6.756 秒，女子保持原姿势。', '输入片段 6.756秒时，女子保留原人物的姿态。',
-     '片段内 9.000 秒，男子停止移动。', '约 11.04–12.20 秒，仅 <Subject 1> 跟随原音轨。'),
-    ('At about 7.400s in the input clip, the woman shifts.', 'At input time 7.400s, the woman moves right.',
-     'At input time 6.756s, the woman holds her pose.', 'At input time 6.756s preserve the source posture.',
-     'At input time 9.000s, the man stops moving.', 'At about 11.04–12.20s, only the woman speaks.'),
-])
-def test_h3_writer_keeps_distinct_events_even_when_times_coincide(scene, same_time, locator, pose, other, speech):
-    assert h3_required_times('\n'.join((locator, scene, same_time, other, pose, same_time, speech))) == [
-        locator, scene, same_time, other, speech]
-    assert h3_required_times('\n'.join((locator, same_time, other, pose, speech))) == [locator, same_time, other, speech]
+def test_compact_keyframe_places_unselected_people_between_their_neighbors():
+    for language, first, last, boundary in [
+        ('zh', 'B 框', 'A 框', '从发根到发尾的全部头发'),
+        ('en', 'box B', 'box A', 'all hair from roots to tips'),
+    ]:
+        from opendirector.integrations.character_replacement_prompt import compact_keyframe
+
+        mappings = [
+            dict(label='A', frameCenter=(70, 40), targetImageNumbers=[3], frameDirection='Tilted left.'),
+            dict(label='B', frameCenter=(25, 45), targetImageNumbers=[4], frameDirection='Looking down.'),
+        ]
+        direction = dict(appearance={'A': 'short hair', 'B': 'curly hair'}, replacementDirection='Visible border.',
+                         preserve=[{'after': 'B', 'note': 'Soft silhouette behind both shoulders'}])
+        prompt = compact_keyframe(mappings, direction, 'head', '', language, (1280, 640), dimmed_guide=True)
+        assert prompt.index(first) < prompt.index('<Picture 4>') < prompt.index('Soft silhouette') < prompt.index(last)
+        assert prompt.index(last) < prompt.index('<Picture 3>')
+        assert boundary in prompt and '1280×640' in prompt and '50%' in prompt
+        assert 'physique' not in prompt and '体型' not in prompt
+        if language == 'zh':
+            assert '画内身高和头部尺度' in prompt and '同一次曝光' in prompt
+        else:
+            assert 'apparent height and head scale' in prompt and 'original single exposure' in prompt
+
+
+def test_h3_writer_keeps_distinct_events_even_when_times_coincide():
+    for scene, same_time, locator, pose, other, speech in [
+        ('输入片段约 7.400 秒，女子开始转位。', '片段内 7.400 秒，女子向右。',
+         '片段内 6.756 秒，女子保持原姿势。', '输入片段 6.756秒时，女子保留原人物的姿态。',
+         '片段内 9.000 秒，男子停止移动。', '约 11.04–12.20 秒，仅 <Subject 1> 跟随原音轨。'),
+        ('At about 7.400s in the input clip, the woman shifts.', 'At input time 7.400s, the woman moves right.',
+         'At input time 6.756s, the woman holds her pose.', 'At input time 6.756s preserve the source posture.',
+         'At input time 9.000s, the man stops moving.', 'At about 11.04–12.20s, only the woman speaks.'),
+    ]:
+        assert h3_required_times('\n'.join((locator, scene, same_time, other, pose, same_time, speech))) == [
+            locator, scene, same_time, other, speech]
+        assert h3_required_times('\n'.join((locator, same_time, other, pose, speech))) == [locator, same_time, other, speech]
 
 
 def test_workshop_motion_budget_covers_late_handoffs_and_reveals():
@@ -101,28 +111,28 @@ def test_workshop_motion_budget_covers_late_handoffs_and_reveals():
     assert legacy[-1] == ending
 
 
-@pytest.mark.parametrize('language', ['zh', 'en'])
-def test_h3_group_keeps_intervening_unselected_people_and_their_neighbors_cards(language):
-    from opendirector.application.character_workshop import GROUP_BLOCKING_MAX_LENGTH, observed_scene_milestones
-    from opendirector.integrations.character_replacement_prompt import compile_prompt
+def test_h3_group_keeps_intervening_unselected_people_and_their_neighbors_cards():
+    for language in ['zh', 'en']:
+        from opendirector.application.character_workshop import GROUP_BLOCKING_MAX_LENGTH, observed_scene_milestones
+        from opendirector.integrations.character_replacement_prompt import compile_prompt
 
-    placement = ('[A] stands at the left edge of the front row, with the unmarked performer in the striped shirt '
+        placement = ('[A] stands at the left edge of the front row, with the unmarked performer in the striped shirt '
                  'visible farther back between the two selected people. [B] is on the right at the rail, with a second '
                  'unmarked performer partly covering the right shoulder. Both marked people have their feet on the near step.')
-    cues = observed_scene_milestones([dict(time=2, description=placement), dict(time=3, description='[Z] at the rail')],
-                                     {'A', 'B'}, 5, max_length=GROUP_BLOCKING_MAX_LENGTH)
-    assert cues == [dict(time=2, description=placement)]
-    mappings = [dict(sourceObjectId=label, label=label, targetImageNumbers=numbers, anchors=[dict(inputTime=2)])
-                for label, numbers in [('A', [1, 2]), ('B', [3])]]
-    objects = [dict(sourceObjectId=label, targetCharacterId=label, sourceDescription=locator, targetDescription='Role',
-                    temporalObservations=[]) for label, locator in [('A', 'Performer beside [B]'), ('B', 'Performer at right')]]
-    prompt = compile_prompt(objects, mappings, start=0, end=5, seconds=5, h3=True, language=language, group_blocking=cues)
-    line, = [line for line in prompt.splitlines() if 'striped shirt' in line]
-    assert line.index('<Subject 1> (<Picture 1>)') < line.index('striped shirt') < line.index('<Subject 2> (<Picture 3>)')
-    assert 'second unmarked performer' in line
-    source_line, = [line for line in prompt.splitlines() if 'Performer beside' in line]
-    assert 'Performer beside <Subject 4>' in source_line
-    assert '<Subject 1>' in source_line and '<Picture 1>' in source_line
+        cues = observed_scene_milestones([dict(time=2, description=placement), dict(time=3, description='[Z] at the rail')],
+                                         {'A', 'B'}, 5, max_length=GROUP_BLOCKING_MAX_LENGTH)
+        assert cues == [dict(time=2, description=placement)]
+        mappings = [dict(sourceObjectId=label, label=label, targetImageNumbers=numbers, anchors=[dict(inputTime=2)])
+                    for label, numbers in [('A', [1, 2]), ('B', [3])]]
+        objects = [dict(sourceObjectId=label, targetCharacterId=label, sourceDescription=locator, targetDescription='Role',
+                        temporalObservations=[]) for label, locator in [('A', 'Performer beside [B]'), ('B', 'Performer at right')]]
+        prompt = compile_prompt(objects, mappings, start=0, end=5, seconds=5, h3=True, language=language, group_blocking=cues)
+        line, = [line for line in prompt.splitlines() if 'striped shirt' in line]
+        assert line.index('<Subject 1> (<Picture 1>)') < line.index('striped shirt') < line.index('<Subject 2> (<Picture 3>)')
+        assert 'second unmarked performer' in line
+        source_line, = [line for line in prompt.splitlines() if 'Performer beside' in line]
+        assert 'Performer beside <Subject 4>' in source_line
+        assert '<Subject 1>' in source_line and '<Picture 1>' in source_line
 
 
 @pytest.mark.anyio
@@ -208,22 +218,154 @@ async def workshop_chat(self,config,request):
         preservationRules=[],unresolvedIssues=[]))
 
 
+MEDIA_CACHE_LOCK = threading.Lock()
+MEDIA_CACHES = {name: OrderedDict() for name in ('probe', 'facts', 'detect', 'prepare', 'restore', 'frame')}
+
+
+def cached_media_value(name, key, limit, compute):
+    store = MEDIA_CACHES[name]
+    with MEDIA_CACHE_LOCK:
+        if key in store:
+            store.move_to_end(key)
+            return store[key]
+    value = compute()
+    with MEDIA_CACHE_LOCK:
+        store[key] = value
+        store.move_to_end(key)
+        while len(store) > limit:
+            store.popitem(last=False)
+    return value
+
+
+def file_digest(path):
+    candidate = Path(path)
+    return hashlib.sha256(candidate.read_bytes()).hexdigest() if candidate.is_file() else None
+
+
+@pytest.fixture(autouse=True)
+def fast_workshop_media(monkeypatch):
+    orig_ffmpeg = media.ffmpeg
+    orig_facts = media.facts
+    orig_detect = media.detect
+    orig_prepare = media.prepare
+    orig_restore = media.restore
+    orig_frame = media.frame
+    orig_probe_file = media_probe.probe_file
+    orig_check_output = subprocess.check_output
+
+    def fast_ffmpeg(*args, capture=False):
+        items = list(args)
+        if 'libx264' in items:
+            if '-preset' in items:
+                items[items.index('-preset') + 1] = 'ultrafast'
+            else:
+                index = items.index('libx264') + 1
+                items[index:index] = ['-preset', 'ultrafast']
+        return orig_ffmpeg(*items, capture=capture)
+
+    def fast_probe_file(file, kind, *, include_container=False, include_codecs=False, verify_packets=False):
+        key = file_digest(file)
+        if key is None:
+            return orig_probe_file(file, kind, include_container=include_container,
+                                   include_codecs=include_codecs, verify_packets=verify_packets)
+        return copy.deepcopy(cached_media_value(
+            'probe', (key, kind, include_container, include_codecs, verify_packets), 64,
+            lambda: orig_probe_file(file, kind, include_container=include_container,
+                                    include_codecs=include_codecs, verify_packets=verify_packets),
+        ))
+
+    def fast_facts(path):
+        if media.subprocess.check_output is not orig_check_output:
+            return orig_facts(path)
+        key = file_digest(path)
+        if key is None:
+            return orig_facts(path)
+        return copy.deepcopy(cached_media_value('facts', key, 64, lambda: orig_facts(path)))
+
+    def fast_detect(path, threshold=3., maximum=None):
+        key = file_digest(path)
+        if key is None:
+            return orig_detect(path, threshold=threshold, maximum=maximum)
+        return copy.deepcopy(cached_media_value(
+            'detect', (key, float(threshold), maximum), 64,
+            lambda: orig_detect(path, threshold=threshold, maximum=maximum),
+        ))
+
+    def fast_prepare(source, start, end, seconds, fps, output, *, info=None):
+        key = file_digest(source)
+        if key is None:
+            return orig_prepare(source, start, end, seconds, fps, output, info=info)
+
+        def run():
+            with tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / 'prepared.mp4'
+                orig_prepare(source, start, end, seconds, fps, target, info=info)
+                return target.read_bytes()
+
+        Path(output).write_bytes(cached_media_value(
+            'prepare', (key, float(start), float(end), float(seconds), float(fps)), 32, run,
+        ))
+
+    def fast_restore(raw, duration, fps, output):
+        key = file_digest(raw)
+        if key is None:
+            return orig_restore(raw, duration, fps, output)
+
+        def run():
+            with tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / 'restored.mp4'
+                orig_restore(raw, duration, fps, target)
+                return target.read_bytes()
+
+        Path(output).write_bytes(cached_media_value(
+            'restore', (key, float(duration), float(fps)), 32, run,
+        ))
+
+    def fast_frame(path, time, output, *, start=0, end=None, info=None):
+        key = file_digest(path)
+        if key is None:
+            return orig_frame(path, time, output, start=start, end=end, info=info)
+        suffix = Path(output).suffix
+
+        def run():
+            with tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / ('frame' + (suffix or '.png'))
+                decoded = orig_frame(path, time, target, start=start, end=end, info=info)
+                return decoded, target.read_bytes()
+
+        decoded, data = cached_media_value(
+            'frame', (key, float(time), float(start), None if end is None else float(end), suffix), 128, run,
+        )
+        Path(output).write_bytes(data)
+        return decoded
+
+    monkeypatch.setattr(media, 'ffmpeg', fast_ffmpeg)
+    monkeypatch.setattr(media, 'facts', fast_facts)
+    monkeypatch.setattr(media, 'detect', fast_detect)
+    monkeypatch.setattr(media, 'prepare', fast_prepare)
+    monkeypatch.setattr(media, 'restore', fast_restore)
+    monkeypatch.setattr(media, 'frame', fast_frame)
+    monkeypatch.setattr(media_probe, 'probe_file', fast_probe_file)
+    monkeypatch.setattr(creation_uploads, 'probe_file', fast_probe_file)
+    monkeypatch.setattr(generation_results, 'probe_file', fast_probe_file)
+
+
 @pytest.fixture
 def anyio_backend():
     return 'asyncio'
 
 
-@pytest.mark.parametrize(('duration','cuts','expected'), [
-    (3.3,[2,2.3],[(0,2.3),(2.3,3.3)]),
-    (2,[.3,1.7],[(0,2)]),
-    (.5,[],[(0,.5)]),
-    (1.4,[.3,.6,.9,1.2],[(0,1.4)]),
-])
-def test_short_intervals_cover_every_frame(duration,cuts,expected):
-    segments=media.merge_cuts(duration,cuts)
-    assert [(s['start'],s['end']) for s in segments]==expected
-    assert all(s['end']-s['start']>=.5 for s in segments)
-    assert sorted(c for s in segments for c in s['internalCuts'])==[c for c in cuts if c not in {s['start'] for s in segments}]
+def test_short_intervals_cover_every_frame():
+    for duration, cuts, expected in [
+        (3.3,[2,2.3],[(0,2.3),(2.3,3.3)]),
+        (2,[.3,1.7],[(0,2)]),
+        (.5,[],[(0,.5)]),
+        (1.4,[.3,.6,.9,1.2],[(0,1.4)]),
+    ]:
+        segments=media.merge_cuts(duration,cuts)
+        assert [(s['start'],s['end']) for s in segments]==expected
+        assert all(s['end']-s['start']>=.5 for s in segments)
+        assert sorted(c for s in segments for c in s['internalCuts'])==[c for c in cuts if c not in {s['start'] for s in segments}]
 
 
 def test_short_input_and_maximum_never_drop_tail():
@@ -244,22 +386,22 @@ def test_track_split_quantizes_to_the_same_frame_grid_as_the_canvas():
     assert all(s.resultClips==() for s in edited.segments)
 
 
-@pytest.mark.parametrize('fps', [25, 24000/1001])
-def test_single_frame_split_and_merge(fps):
-    from opendirector.application.workshop_edits import edit
-    from opendirector.domain.creation.character_workshop import CharacterWorkshopData
+def test_single_frame_split_and_merge():
+    for fps in [25, 24000/1001]:
+        from opendirector.application.workshop_edits import edit
+        from opendirector.domain.creation.character_workshop import CharacterWorkshopData
 
-    sid = uuid4()
-    data = CharacterWorkshopData(duration=1, fps=fps, segments=[dict(id=sid, start=0, end=1)])
-    for frame in (2, 1):
-        data = CharacterWorkshopData.model_validate(edit(data, 'split',
-            dict(segmentId=str(sid), time=frame/fps), uuid4()))
-    assert [segment.start for segment in data.segments] == [0, round(1/fps, 6), round(2/fps, 6)]
-    with pytest.raises(ProjectError):
-        edit(data, 'split', dict(segmentId=str(sid), time=.9/fps), uuid4())
-    ids = [str(segment.id) for segment in data.segments[:2]]
-    merged = CharacterWorkshopData.model_validate(edit(data, 'merge', dict(segmentIds=ids), uuid4()))
-    assert merged.segments[0].end == round(2/fps, 6)
+        sid = uuid4()
+        data = CharacterWorkshopData(duration=1, fps=fps, segments=[dict(id=sid, start=0, end=1)])
+        for frame in (2, 1):
+            data = CharacterWorkshopData.model_validate(edit(data, 'split',
+                dict(segmentId=str(sid), time=frame/fps), uuid4()))
+        assert [segment.start for segment in data.segments] == [0, round(1/fps, 6), round(2/fps, 6)]
+        with pytest.raises(ProjectError):
+            edit(data, 'split', dict(segmentId=str(sid), time=.9/fps), uuid4())
+        ids = [str(segment.id) for segment in data.segments[:2]]
+        merged = CharacterWorkshopData.model_validate(edit(data, 'merge', dict(segmentIds=ids), uuid4()))
+        assert merged.segments[0].end == round(2/fps, 6)
 
 
 def test_hidden_candidate_is_not_a_fallback_for_export():
@@ -387,18 +529,34 @@ def test_scene_detection_rejects_unaligned_frame_counts(tmp_path):
         assert exc.value.code == 'workshop_media'
 
 
+@functools.lru_cache(maxsize=16)
+def fixture_media_bytes(seconds: float) -> bytes:
+    with tempfile.TemporaryDirectory() as directory:
+        target = Path(directory) / 'fixture.mp4'
+        media.ffmpeg('-f','lavfi','-i','testsrc2=size=160x96:rate=25','-f','lavfi','-i','sine=frequency=440:sample_rate=48000',
+            '-t',seconds,'-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac',target)
+        return target.read_bytes()
+
+
 def fixture_media(path,seconds=.8):
-    media.ffmpeg('-f','lavfi','-i','testsrc2=size=160x96:rate=25','-f','lavfi','-i','sine=frequency=440:sample_rate=48000',
-        '-t',seconds,'-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac',path)
+    Path(path).write_bytes(fixture_media_bytes(float(seconds)))
+
+
+@functools.lru_cache(maxsize=16)
+def scene_colors_bytes(audio: bool) -> bytes:
+    with tempfile.TemporaryDirectory() as directory:
+        target = Path(directory) / 'scene.mp4'
+        media.ffmpeg('-f','lavfi','-i','color=c=red:s=160x96:r=30:d=0.5',
+            '-f','lavfi','-i','color=c=blue:s=160x96:r=30:d=0.5',
+            '-f','lavfi','-i','color=c=green:s=160x96:r=30:d=0.5',
+            *(['-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=1.5'] if audio else []),
+            '-filter_complex','[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]', '-map','[v]',
+            *(['-map','3:a','-c:a','aac'] if audio else []), '-c:v','libx264','-pix_fmt','yuv420p',target)
+        return target.read_bytes()
 
 
 def scene_colors(path, *, audio=False):
-    media.ffmpeg('-f','lavfi','-i','color=c=red:s=160x96:r=30:d=0.5',
-        '-f','lavfi','-i','color=c=blue:s=160x96:r=30:d=0.5',
-        '-f','lavfi','-i','color=c=green:s=160x96:r=30:d=0.5',
-        *(['-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=1.5'] if audio else []),
-        '-filter_complex','[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]', '-map','[v]',
-        *(['-map','3:a','-c:a','aac'] if audio else []), '-c:v','libx264','-pix_fmt','yuv420p',path)
+    Path(path).write_bytes(scene_colors_bytes(bool(audio)))
 
 
 def center_color(path):
@@ -408,8 +566,13 @@ def center_color(path):
     return max(range(3),key=lambda channel:rgb[channel])
 
 
-@pytest.mark.parametrize('times', [(0, .1, .1, .2, .3), (0, .2, .1, .3)])
-def test_frame_ranges_keep_duplicate_and_out_of_order_timestamps(monkeypatch, times):
+def test_frame_ranges_keep_duplicate_and_out_of_order_timestamps():
+    for times in [(0, .1, .1, .2, .3), (0, .2, .1, .3)]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_frame_ranges_keep_duplicate_and_out_of_order_timestamps(monkeypatch, times)
+
+
+def check_frame_ranges_keep_duplicate_and_out_of_order_timestamps(monkeypatch, times):
     probe = dict(streams=[dict(width=160, height=96, avg_frame_rate='10/1')],
                  frames=[dict(best_effort_timestamp_time=t, duration_time=.1) for t in times])
     monkeypatch.setattr(media.subprocess, 'check_output', lambda *args, **kwargs: json.dumps(probe))
@@ -418,7 +581,14 @@ def test_frame_ranges_keep_duplicate_and_out_of_order_timestamps(monkeypatch, ti
     assert list(media.interval_frames(info, .3)) == [len(times) - 1]
 
 
-def test_frame_sampling_and_reference_exclude_the_next_shot(tmp_path):
+def test_frame_sampling_and_reference_exclude_the_next_shot(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_frame_sampling_and_reference_exclude_the_next_shot(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_frame_indices_survive_color_metadata_changes(tmp_path)
+
+
+def check_frame_sampling_and_reference_exclude_the_next_shot(tmp_path):
     source=tmp_path/'shots.mp4';scene_colors(source)
     sample=tmp_path/'sample.png'
     decoded=media.frame(source,.5-1/30,sample)
@@ -439,7 +609,7 @@ def test_frame_sampling_and_reference_exclude_the_next_shot(tmp_path):
         media.frame(source,2,sample,start=2,end=3)
 
 
-def test_frame_indices_survive_color_metadata_changes(tmp_path):
+def check_frame_indices_survive_color_metadata_changes(tmp_path):
     parts=[]
     for i,color in enumerate(('red','blue')):
         part=tmp_path/f'color-{i}.mp4'
@@ -467,8 +637,13 @@ def test_frame_indices_survive_color_metadata_changes(tmp_path):
     assert center_color(sample)==0
 
 
-@pytest.mark.parametrize(('duration','seconds'), [(1.4, 4), (5, 5)])
-def test_reference_audio_follows_reference_video_clock(tmp_path, duration, seconds):
+def test_reference_audio_follows_reference_video_clock(tmp_path_factory):
+    for duration, seconds in [(1.4, 4), (5, 5)]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_reference_audio_follows_reference_video_clock(tmp_path, duration, seconds)
+
+
+def check_reference_audio_follows_reference_video_clock(tmp_path, duration, seconds):
     from array import array
     import subprocess
 
@@ -503,24 +678,25 @@ def test_whole_action_speed_round_trip_and_audio(tmp_path):
     assert audio.stat().st_size>0
 
 
-@pytest.mark.parametrize(('frames', 'target'), [
-    (12, 4), (72, 4), (96, 4), (124, 5), (345, 14), (480, 14),
-])
-def test_duration_restoration_retimes_the_whole_video_and_preserves_the_tail(tmp_path, frames, target):
-    raw = tmp_path / 'raw.mp4'
-    restored = tmp_path / 'restored.mp4'
-    media.ffmpeg('-f', 'lavfi', '-i', 'color=red:size=64x64:rate=24',
-        '-vf', f"drawbox=c=green:t=fill:enable='gte(n,{frames//2})',drawbox=c=blue:t=fill:enable='gte(n,{frames-4})'",
-        '-frames:v', frames, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', raw)
-    assert media.facts(raw)['duration'] == pytest.approx(frames / 24, abs=1e-6)
-    media.restore(raw, target, 30, restored)
-    info = media.facts(restored)
-    assert info['duration'] == pytest.approx(target, abs=1e-6)
-    assert len(info['times']) == target * 30
-    sample = tmp_path / 'sample.png'
-    for at, color in [(0, 0), (target * .48, 0), (target * .55, 1), (info['times'][-1], 2)]:
-        media.frame(restored, at, sample)
-        assert center_color(sample) == color
+def test_duration_restoration_retimes_the_whole_video_and_preserves_the_tail(tmp_path_factory):
+    for frames, target in [
+        (12, 4), (72, 4), (96, 4), (124, 5), (345, 14), (480, 14),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        raw = tmp_path / 'raw.mp4'
+        restored = tmp_path / 'restored.mp4'
+        media.ffmpeg('-f', 'lavfi', '-i', 'color=red:size=64x64:rate=24',
+            '-vf', f"drawbox=c=green:t=fill:enable='gte(n,{frames//2})',drawbox=c=blue:t=fill:enable='gte(n,{frames-4})'",
+            '-frames:v', frames, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', raw)
+        assert media.facts(raw)['duration'] == pytest.approx(frames / 24, abs=1e-6)
+        media.restore(raw, target, 30, restored)
+        info = media.facts(restored)
+        assert info['duration'] == pytest.approx(target, abs=1e-6)
+        assert len(info['times']) == target * 30
+        sample = tmp_path / 'sample.png'
+        for at, color in [(0, 0), (target * .48, 0), (target * .55, 1), (info['times'][-1], 2)]:
+            media.frame(restored, at, sample)
+            assert center_color(sample) == color
 
 
 def test_variable_frame_rate_scene_cut_uses_actual_presentation_timestamp(tmp_path):
@@ -580,21 +756,28 @@ def setup(project,tmp_path):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('fault','code'), [
-    ('connection', 'workshop_analysis_connect'),
-    ('timeout', 'workshop_analysis_timeout'),
-    ('budget', 'workshop_analysis_budget'),
-    ('unauthorized', 'workshop_analysis_auth'),
-    ('bad_gateway', 'workshop_analysis_response'),
-    ('malformed', 'workshop_analysis_response'),
-    ('length', 'workshop_analysis_incomplete'),
-    ('partial_json', 'workshop_analysis_incomplete'),
-    ('recovered', None),
-    ('qwen_length', None),
-    ('qwen_partial_json', None),
-    ('unresolved', 'workshop_analysis'),
-])
-async def test_analysis_transport_failure_reports_its_cause(project,tmp_path,monkeypatch,fault,code):
+async def test_analysis_transport_failure_reports_its_cause(tmp_path_factory):
+    for fault, code in [
+        ('connection', 'workshop_analysis_connect'),
+        ('timeout', 'workshop_analysis_timeout'),
+        ('budget', 'workshop_analysis_budget'),
+        ('unauthorized', 'workshop_analysis_auth'),
+        ('bad_gateway', 'workshop_analysis_response'),
+        ('malformed', 'workshop_analysis_response'),
+        ('length', 'workshop_analysis_incomplete'),
+        ('partial_json', 'workshop_analysis_incomplete'),
+        ('recovered', None),
+        ('qwen_length', None),
+        ('qwen_partial_json', None),
+        ('unresolved', 'workshop_analysis'),
+    ]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_analysis_transport_failure_reports_its_cause(project, tmp_path, monkeypatch, fault, code)
+
+
+async def check_analysis_transport_failure_reports_its_cause(project,tmp_path,monkeypatch,fault,code):
     import httpx
     from opendirector.application import character_workshop as module
     from opendirector.domain.creation.character_workshop import WorkshopRun
@@ -805,37 +988,44 @@ async def test_anchor_box_can_be_resized_without_reextracting_its_frame(project,
         await action('anchorBox',segmentId=sid,anchorId=str(anchor.id),box=dict(x=.8,y=.5,width=.5,height=.2))
 
 
-@pytest.mark.parametrize('anchor_ids', [
-    ['anchor-a'],
-    [],
-    ['unknown'],
-    ['anchor-a', 'unknown'],
-    ['anchor-a', 'anchor-b'],
-    ['anchor-b'],
-])
-def test_analysis_source_id_recovery_requires_unambiguous_saved_anchors(anchor_ids):
-    from opendirector.application.character_workshop import analysis_source_id_aliases
+def test_analysis_source_id_recovery_requires_unambiguous_saved_anchors():
+    for anchor_ids in [
+        ['anchor-a'],
+        [],
+        ['unknown'],
+        ['anchor-a', 'unknown'],
+        ['anchor-a', 'anchor-b'],
+        ['anchor-b'],
+    ]:
+        from opendirector.application.character_workshop import analysis_source_id_aliases
 
-    expected = {
-        'source-a': {'anchors': [{'id': 'anchor-a'}]},
-        'source-b': {'anchors': [{'id': 'anchor-b'}]},
-    }
-    objects = [
-        {'sourceObjectId': 'wrong-source-a',
-         'anchorPoses': [{'anchorId': anchor, 'description': 'Looks forward'} for anchor in anchor_ids]},
-        {'sourceObjectId': 'source-b'},
-    ]
-    if anchor_ids == ['anchor-a']:
-        assert analysis_source_id_aliases(objects, expected) == {'wrong-source-a': 'source-a'}
-    else:
-        with pytest.raises(ProjectError) as failure:
-            analysis_source_id_aliases(objects, expected)
-        assert failure.value.code == 'workshop_analysis_incomplete'
+        expected = {
+            'source-a': {'anchors': [{'id': 'anchor-a'}]},
+            'source-b': {'anchors': [{'id': 'anchor-b'}]},
+        }
+        objects = [
+            {'sourceObjectId': 'wrong-source-a',
+             'anchorPoses': [{'anchorId': anchor, 'description': 'Looks forward'} for anchor in anchor_ids]},
+            {'sourceObjectId': 'source-b'},
+        ]
+        if anchor_ids == ['anchor-a']:
+            assert analysis_source_id_aliases(objects, expected) == {'wrong-source-a': 'source-a'}
+        else:
+            with pytest.raises(ProjectError) as failure:
+                analysis_source_id_aliases(objects, expected)
+            assert failure.value.code == 'workshop_analysis_incomplete'
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('different_targets,same_person', [(False, True), (True, True), (False, False)])
-async def test_analysis_groups_same_person_into_one_subject(project,tmp_path,monkeypatch,different_targets,same_person):
+async def test_analysis_groups_same_person_into_one_subject(tmp_path_factory):
+    for different_targets, same_person in [(False, True), (True, True), (False, False)]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_analysis_groups_same_person_into_one_subject(project, tmp_path, monkeypatch, different_targets, same_person)
+
+
+async def check_analysis_groups_same_person_into_one_subject(project,tmp_path,monkeypatch,different_targets,same_person):
     service,generation,provider,doc,cid=setup(project,tmp_path)
     pid,eid=doc.projectId,doc.id
     async def action(name,**extra):
@@ -924,8 +1114,15 @@ async def test_analysis_groups_same_person_into_one_subject(project,tmp_path,mon
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('storage_contention', [False, True])
-async def test_durable_direct_generation_candidates_adoption_export_and_recovery(project,tmp_path,monkeypatch,storage_contention):
+async def test_durable_direct_generation_candidates_adoption_export_and_recovery(tmp_path_factory):
+    for storage_contention in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_durable_direct_generation_candidates_adoption_export_and_recovery(project, tmp_path, monkeypatch, storage_contention)
+
+
+async def check_durable_direct_generation_candidates_adoption_export_and_recovery(project,tmp_path,monkeypatch,storage_contention):
     service,generation,provider,doc,cid=setup(project,tmp_path)
     pid,eid=doc.projectId,doc.id
     async def action(name,**extra):
@@ -1034,6 +1231,10 @@ async def test_durable_direct_generation_candidates_adoption_export_and_recovery
 @pytest.mark.anyio
 @pytest.mark.parametrize('on_failure', [None, 'retry', 'skip'])
 async def test_one_step_keyframes_share_clip_analysis_and_keep_unedited_previews(project, tmp_path, monkeypatch, on_failure):
+    await check_one_step_keyframes_share_clip_analysis_and_keep_unedited_previews(project, tmp_path, monkeypatch, on_failure)
+
+
+async def check_one_step_keyframes_share_clip_analysis_and_keep_unedited_previews(project, tmp_path, monkeypatch, on_failure):
     service, generation, provider, doc, cid = setup(project, tmp_path)
     from opendirector.integrations.generation_errors import provider_failure
     from opendirector.integrations.model_adapters import OpenAIChat
@@ -1314,8 +1515,15 @@ def store_jobs(service,pid):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('index','outside','analyzer_model'),[(0,False,None),(1,False,None),(1,True,None),(1,False,'Qwen3.8-27B'),(1,True,'Qwen3.8-27B'),(1,False,'Qwen3.8-Max')])
-async def test_analysis_and_generation_use_only_selected_interval(project,tmp_path,monkeypatch,index,outside,analyzer_model):
+@pytest.mark.parametrize(
+    ('index', 'outside', 'analyzer_model'),
+    [(0, False, None), (1, False, None), (1, True, None), (1, False, 'Qwen3.8-27B'), (1, True, 'Qwen3.8-27B'), (1, False, 'Qwen3.8-Max')],
+)
+async def test_analysis_and_generation_use_only_selected_interval(project, tmp_path, monkeypatch, index, outside, analyzer_model):
+    await check_analysis_and_generation_use_only_selected_interval(project, tmp_path, monkeypatch, index, outside, analyzer_model)
+
+
+async def check_analysis_and_generation_use_only_selected_interval(project,tmp_path,monkeypatch,index,outside,analyzer_model):
     import base64
     from io import BytesIO
     from PIL import Image
@@ -1617,9 +1825,16 @@ async def test_analysis_and_generation_use_only_selected_interval(project,tmp_pa
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('failure_mode', [None, 'workshop_keyframe_prompt_write', 'workshop_prompt_harness',
-                                          'workshop_analysis_timeout', 'workshop_analysis_harness_model'])
+@pytest.mark.parametrize(
+    'failure_mode',
+    [None, 'workshop_keyframe_prompt_write', 'workshop_prompt_harness',
+     'workshop_analysis_timeout', 'workshop_analysis_harness_model'],
+)
 async def test_follow_harness_uses_full_clip_and_keeps_keyframes_when_video_rewrite_fails(project, tmp_path, monkeypatch, failure_mode):
+    await check_follow_harness_uses_full_clip_and_keeps_keyframes_when_video_rewrite_fails(project, tmp_path, monkeypatch, failure_mode)
+
+
+async def check_follow_harness_uses_full_clip_and_keeps_keyframes_when_video_rewrite_fails(project, tmp_path, monkeypatch, failure_mode):
     import base64
     from types import SimpleNamespace
     from opendirector.integrations.model_adapters import OpenAIChat
@@ -1809,6 +2024,10 @@ async def test_batch_admits_all_segments_before_launch_and_replays(project,tmp_p
 @pytest.mark.anyio
 @pytest.mark.parametrize(('legacy', 'upstream_failed'), [(False, False), (True, False), (False, True)])
 async def test_length_split_uses_previous_result_tail_in_reference_mode(project, tmp_path, monkeypatch, legacy, upstream_failed):
+    await check_length_split_uses_previous_result_tail_in_reference_mode(project, tmp_path, monkeypatch, legacy, upstream_failed)
+
+
+async def check_length_split_uses_previous_result_tail_in_reference_mode(project, tmp_path, monkeypatch, legacy, upstream_failed):
     from PIL import Image, ImageChops
 
     service, generation, provider, doc, cid = setup(project, tmp_path)
@@ -1892,49 +2111,56 @@ async def test_length_split_uses_previous_result_tail_in_reference_mode(project,
         await generation.close()
 
 
-@pytest.mark.parametrize(('language', 'card_only', 'legacy', 'old_note', 'previous_note', 'keyframe', 'opening'), [
-    ('zh', '角色卡仅用于提供目标人物的身份和替换范围内的外观。',
-     '参考图片只提供身份和外观，禁止把照片、背景、姿势或构图作为首帧、过场或任何输出帧。',
-     '关键帧外观参考 · <Picture 9> 源自输入片段 0.200 秒处。',
-     '<Picture 9> 用于视频在 0.200 秒处的人物 A, B, C, D, E 的目标身份、替换范围内的外观和相对站位的参考。',
-     '<Picture 6> 用于视频在 3.650 秒处的人物 A, B, C, D, E 的目标身份和相对站位的参考，'
-     '姿势、手与道具的接触、动作时序、镜头构图和打光仍逐时刻沿用 <Video 1>。',
-     '衔接首帧参考 · 用 <Picture 8> 作为本片段第 0.00 秒的首帧参考'),
-    ('en', 'Character cards supply only the target identity and appearance within the replacement scope.',
-     'The pictures provide identity and appearance only. Never output a reference photo, its background, pose, or composition as an opening, transition, or other frame.',
-     'Keyframe appearance reference · <Picture 9> comes from input time 0.200s.',
-     '<Picture 9> is a reference for the target identity, appearance within the edit scope, and relative placement of people A, B, C, D, E at 0.200s in the video.',
-     '<Picture 6> is a reference for the target identity and relative placement of people A, B, C, D, E at 3.650s in the video. '
-     'Continue to follow <Video 1> moment by moment for poses, hand contact with props, action timing, framing, and lighting.',
-     'Opening continuity reference · Use <Picture 8> as the opening-frame reference at 0.00s.'),
-])
-def test_continuity_prompt_preserves_reference_roles_when_rebinding(language, card_only, legacy, old_note, previous_note, keyframe, opening):
-    from opendirector.integrations.character_replacement_prompt import continuity_prompt, keyframe_references, source_view_rule
+def test_continuity_prompt_preserves_reference_roles_when_rebinding():
+    for language, card_only, legacy, old_note, previous_note, keyframe, opening in [
+        ('zh', '角色卡仅用于提供目标人物的身份和替换范围内的外观。',
+         '参考图片只提供身份和外观，禁止把照片、背景、姿势或构图作为首帧、过场或任何输出帧。',
+         '关键帧外观参考 · <Picture 9> 源自输入片段 0.200 秒处。',
+         '<Picture 9> 用于视频在 0.200 秒处的人物 A, B, C, D, E 的目标身份、替换范围内的外观和相对站位的参考。',
+         '<Picture 6> 用于视频在 3.650 秒处的人物 A, B, C, D, E 的目标身份和相对站位的参考，'
+         '姿势、手与道具的接触、动作时序、镜头构图和打光仍逐时刻沿用 <Video 1>。',
+         '衔接首帧参考 · 用 <Picture 8> 作为本片段第 0.00 秒的首帧参考'),
+        ('en', 'Character cards supply only the target identity and appearance within the replacement scope.',
+         'The pictures provide identity and appearance only. Never output a reference photo, its background, pose, or composition as an opening, transition, or other frame.',
+         'Keyframe appearance reference · <Picture 9> comes from input time 0.200s.',
+         '<Picture 9> is a reference for the target identity, appearance within the edit scope, and relative placement of people A, B, C, D, E at 0.200s in the video.',
+         '<Picture 6> is a reference for the target identity and relative placement of people A, B, C, D, E at 3.650s in the video. '
+         'Continue to follow <Video 1> moment by moment for poses, hand contact with props, action timing, framing, and lighting.',
+         'Opening continuity reference · Use <Picture 8> as the opening-frame reference at 0.00s.'),
+    ]:
+        from opendirector.integrations.character_replacement_prompt import continuity_prompt, keyframe_references, source_view_rule
 
-    generated = source_view_rule(language)
-    assert card_only in generated and legacy not in generated
-    draft = f'detailed_description:\r\n{old_note}\r\n{previous_note}\r\n{generated.replace(card_only, legacy)}\r\noverall_soundscape:\r\nFollow the source.'
-    references = [(6, 3.65, 'A, B, C, D, E'), (7, 9.956, 'A, B, C, D, E')]
-    draft = keyframe_references(draft, references, language)
-    current = continuity_prompt(draft, 8, language)
+        generated = source_view_rule(language)
+        assert card_only in generated and legacy not in generated
+        draft = f'detailed_description:\r\n{old_note}\r\n{previous_note}\r\n{generated.replace(card_only, legacy)}\r\noverall_soundscape:\r\nFollow the source.'
+        references = [(6, 3.65, 'A, B, C, D, E'), (7, 9.956, 'A, B, C, D, E')]
+        draft = keyframe_references(draft, references, language)
+        current = continuity_prompt(draft, 8, language)
 
-    details = current.splitlines()
-    assert details[0] == 'detailed_description:'
-    assert details[1].startswith(opening)
-    assert details[2] == keyframe
-    assert details[3] == keyframe.replace('<Picture 6>', '<Picture 7>').replace('3.650', '9.956')
-    assert old_note not in draft and previous_note not in draft
-    assert draft == keyframe_references(draft, references, language)
-    assert card_only in current and legacy not in current
-    assert current == continuity_prompt(current, 8, language)
-    reused = continuity_prompt(current)
-    assert opening not in reused and keyframe in reused and card_only in reused
-    assert keyframe not in keyframe_references(reused, (), language)
+        details = current.splitlines()
+        assert details[0] == 'detailed_description:'
+        assert details[1].startswith(opening)
+        assert details[2] == keyframe
+        assert details[3] == keyframe.replace('<Picture 6>', '<Picture 7>').replace('3.650', '9.956')
+        assert old_note not in draft and previous_note not in draft
+        assert draft == keyframe_references(draft, references, language)
+        assert card_only in current and legacy not in current
+        assert current == continuity_prompt(current, 8, language)
+        reused = continuity_prompt(current)
+        assert opening not in reused and keyframe in reused and card_only in reused
+        assert keyframe not in keyframe_references(reused, (), language)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(('change_rules', 'unsent'), [(False, False), (True, False), (False, True)])
-async def test_video_submit_failure_recovery(project,tmp_path,monkeypatch,change_rules,unsent):
+async def test_video_submit_failure_recovery(tmp_path_factory):
+    for change_rules, unsent in [(False, False), (True, False), (False, True)]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_video_submit_failure_recovery(project, tmp_path, monkeypatch, change_rules, unsent)
+
+
+async def check_video_submit_failure_recovery(project,tmp_path,monkeypatch,change_rules,unsent):
     from opendirector.integrations.generation_errors import transport_failure
     from opendirector.integrations.model_adapters import OpenAIChat
     service,generation,provider,doc,cid=setup(project,tmp_path)
@@ -2046,7 +2272,17 @@ async def test_video_submit_failure_recovery(project,tmp_path,monkeypatch,change
 
 
 @pytest.mark.anyio
-async def test_ark_workshop_freezes_authorized_asset_ids(project, tmp_path, monkeypatch):
+async def test_ark_workshop_freezes_authorized_asset_ids(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_ark_workshop_freezes_authorized_asset_ids(project, tmp_path, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_settings_patch_preserves_existing_workshop_and_replays(project, tmp_path)
+
+
+async def check_ark_workshop_freezes_authorized_asset_ids(project, tmp_path, monkeypatch):
     from PIL import Image
     from opendirector.integrations.model_adapters import OpenAIChat
 
@@ -2107,8 +2343,7 @@ async def test_ark_workshop_freezes_authorized_asset_ids(project, tmp_path, monk
         await generation.close()
 
 
-@pytest.mark.anyio
-async def test_settings_patch_preserves_existing_workshop_and_replays(project,tmp_path):
+async def check_settings_patch_preserves_existing_workshop_and_replays(project,tmp_path):
     service,generation,_,doc,_=setup(project,tmp_path)
     try:
         change=dict(action='settings', operationId=str(uuid4()), revision=doc.revision,
@@ -2141,8 +2376,14 @@ async def test_conflicts_locks_and_unsupported_model_are_preflight(project,tmp_p
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('seconds',[.49,.5])
-async def test_actual_frame_duration_controls_both_entrypoints(project,tmp_path,seconds):
+async def test_actual_frame_duration_controls_both_entrypoints(tmp_path_factory):
+    for seconds in [.49,.5]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_actual_frame_duration_controls_both_entrypoints(project, tmp_path, seconds)
+
+
+async def check_actual_frame_duration_controls_both_entrypoints(project,tmp_path,seconds):
     service,generation,provider,doc,cid=setup(project,tmp_path)
     path=tmp_path/'boundary.mp4'
     media.ffmpeg('-f','lavfi','-i','color=blue:s=64x64:r=100','-t',seconds,'-c:v','libx264','-pix_fmt','yuv420p',path)
@@ -2191,8 +2432,15 @@ async def test_agent_service_shares_revisions_and_locks(project,tmp_path):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('split', [False, True])
-async def test_agent_tool_runs_generation_adoption_and_timeline_return(project,tmp_path,monkeypatch,split):
+async def test_agent_tool_runs_generation_adoption_and_timeline_return(tmp_path_factory):
+    for split in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_agent_tool_runs_generation_adoption_and_timeline_return(project, tmp_path, monkeypatch, split)
+
+
+async def check_agent_tool_runs_generation_adoption_and_timeline_return(project,tmp_path,monkeypatch,split):
     from opendirector.agent.tools import AgentTools
     from opendirector.integrations.model_adapters import OpenAIChat
     service,generation,provider,doc,cid=setup(project,tmp_path)
@@ -2270,7 +2518,18 @@ async def test_agent_tool_runs_generation_adoption_and_timeline_return(project,t
 
 
 @pytest.mark.anyio
-async def test_character_reference_change_invalidates_candidates(project,tmp_path,monkeypatch):
+async def test_character_reference_change_invalidates_candidates(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_character_reference_change_invalidates_candidates(project, tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_binding_change_clears_and_rejects_stale_candidates(project, tmp_path, monkeypatch)
+
+
+async def check_character_reference_change_invalidates_candidates(project,tmp_path,monkeypatch):
     from opendirector.integrations.model_adapters import OpenAIChat
     from PIL import Image
     service,generation,provider,doc,cid=setup(project,tmp_path)
@@ -2355,8 +2614,7 @@ async def test_character_reference_change_invalidates_candidates(project,tmp_pat
         await service.close();await generation.close()
 
 
-@pytest.mark.anyio
-async def test_binding_change_clears_and_rejects_stale_candidates(project,tmp_path,monkeypatch):
+async def check_binding_change_clears_and_rejects_stale_candidates(project,tmp_path,monkeypatch):
     from opendirector.integrations.model_adapters import OpenAIChat
     from PIL import Image
     service,generation,provider,doc,cid=setup(project,tmp_path)
@@ -2436,7 +2694,22 @@ async def test_binding_change_clears_and_rejects_stale_candidates(project,tmp_pa
 
 
 @pytest.mark.anyio
-async def test_delete_anchor_clears_adopted_result(project,tmp_path,monkeypatch):
+async def test_delete_anchor_clears_adopted_result(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_delete_anchor_clears_adopted_result(project, tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_segment_timing_change_clears_adopted_result(project, tmp_path, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        await check_source_change_clears_adopted_result(project, tmp_path, monkeypatch)
+
+
+async def check_delete_anchor_clears_adopted_result(project,tmp_path,monkeypatch):
     from opendirector.integrations.model_adapters import OpenAIChat
     service,generation,provider,doc,cid=setup(project,tmp_path)
     pid=doc.projectId
@@ -2476,8 +2749,7 @@ async def test_delete_anchor_clears_adopted_result(project,tmp_path,monkeypatch)
         await service.close();await generation.close()
 
 
-@pytest.mark.anyio
-async def test_segment_timing_change_clears_adopted_result(project,tmp_path,monkeypatch):
+async def check_segment_timing_change_clears_adopted_result(project,tmp_path,monkeypatch):
     from opendirector.integrations.model_adapters import OpenAIChat
     service,generation,provider,doc,cid=setup(project,tmp_path)
     pid=doc.projectId
@@ -2525,8 +2797,7 @@ async def test_segment_timing_change_clears_adopted_result(project,tmp_path,monk
         await service.close();await generation.close()
 
 
-@pytest.mark.anyio
-async def test_source_change_clears_adopted_result(project,tmp_path,monkeypatch):
+async def check_source_change_clears_adopted_result(project,tmp_path,monkeypatch):
     from opendirector.integrations.model_adapters import OpenAIChat
     service,generation,provider,doc,cid=setup(project,tmp_path)
     pid=doc.projectId
@@ -2661,9 +2932,13 @@ async def test_locked_manual_prompt_generates_without_an_analysis_model(project,
         await service.close();await generation.close()
 
 
-@pytest.mark.parametrize('language', ['zh', 'en'])
-@pytest.mark.parametrize('h3', [True, False])
-def test_view_directions_are_independent_and_keep_scope(language, h3):
+def test_view_directions_are_independent_and_keep_scope():
+    for h3 in [True, False]:
+        for language in ['zh', 'en']:
+            check_view_directions_are_independent_and_keep_scope(language, h3)
+
+
+def check_view_directions_are_independent_and_keep_scope(language, h3):
     from opendirector.integrations.character_replacement_prompt import compile_prompt
     mapping = dict(sourceObjectId='A', label='A', targetImageNumbers=[1], anchors=[dict(inputTime=0)])
     person = dict(sourceObjectId='A', targetCharacterId='B', sourceDescription='Source', targetDescription='Target')
@@ -2766,26 +3041,26 @@ def test_h3_prompt_has_explicit_target_source_mappings_and_converted_times():
     assert '<Subject 1> in place of <Subject 2> passes behind <Subject 1> in place of <Subject 3>.' in same_card
 
 
-@pytest.mark.parametrize(('scope','language','h3','frame','instruction','boundary','contradiction'), [
-    ('face','zh',True,False,'仅用 <Subject 1> 的脸部替换 <Subject 2> 的脸部','保留原发型、发际线、耳朵和头部外轮廓','不要将原人物的脸、头发和衣服转移'),
-    ('head','zh',False,True,'仅用 <Subject 1> 的头部替换 <Subject 2> 的头部','从发根到发尾的全部头发','保持参考图中的脸、发型、体型与服装'),
-    ('face','en',False,True,'replace only the face of <Subject 2>','Preserve the original hair, hairline, ears and outer head silhouette','Keep the target face, hair, physique and clothing'),
-    ('head','en',False,False,'replace only the head of <Subject 2>','Preserve the original neck, body, clothing','Do not transfer the source face, hair or clothing'),
-])
-def test_partial_replacement_preserves_source_appearance_outside_the_region(scope,language,h3,frame,instruction,boundary,contradiction):
-    from opendirector.integrations.character_replacement_prompt import compile_prompt
-    mappings=[dict(sourceObjectId='A',label='A',targetImageNumbers=[2],anchors=[dict(inputTime=0)])]
-    objects=[dict(sourceObjectId='A',targetCharacterId='B',sourceDescription='Source',targetDescription='Target')]
-    prompt=compile_prompt(objects,mappings,start=0,end=1,seconds=4,h3=h3,frame=frame,language=language,scope=scope)
-    assert instruction in prompt and boundary in prompt and contradiction not in prompt
-    if h3 and not frame:
-        assert '替换范围内始终使用同一目标角色的外观，去掉原人物在该范围内的外观' in prompt
-    if frame:
-        assert '<Video 1>' not in prompt
-    else:
-        lip_motion = ('人物口型与 <Video 1> 的原画面保持一致。' if language == 'zh'
-                      else 'Match the characters’ lip movements to the original footage in <Video 1>.')
-        assert prompt.count(lip_motion) == 1
+def test_partial_replacement_preserves_source_appearance_outside_the_region():
+    for scope, language, h3, frame, instruction, boundary, contradiction in [
+        ('face','zh',True,False,'仅用 <Subject 1> 的脸部替换 <Subject 2> 的脸部','保留原发型、发际线、耳朵和头部外轮廓','不要将原人物的脸、头发和衣服转移'),
+        ('head','zh',False,True,'仅用 <Subject 1> 的头部替换 <Subject 2> 的头部','从发根到发尾的全部头发','保持参考图中的脸、发型、体型与服装'),
+        ('face','en',False,True,'replace only the face of <Subject 2>','Preserve the original hair, hairline, ears and outer head silhouette','Keep the target face, hair, physique and clothing'),
+        ('head','en',False,False,'replace only the head of <Subject 2>','Preserve the original neck, body, clothing','Do not transfer the source face, hair or clothing'),
+    ]:
+        from opendirector.integrations.character_replacement_prompt import compile_prompt
+        mappings=[dict(sourceObjectId='A',label='A',targetImageNumbers=[2],anchors=[dict(inputTime=0)])]
+        objects=[dict(sourceObjectId='A',targetCharacterId='B',sourceDescription='Source',targetDescription='Target')]
+        prompt=compile_prompt(objects,mappings,start=0,end=1,seconds=4,h3=h3,frame=frame,language=language,scope=scope)
+        assert instruction in prompt and boundary in prompt and contradiction not in prompt
+        if h3 and not frame:
+            assert '替换范围内始终使用同一目标角色的外观，去掉原人物在该范围内的外观' in prompt
+        if frame:
+            assert '<Video 1>' not in prompt
+        else:
+            lip_motion = ('人物口型与 <Video 1> 的原画面保持一致。' if language == 'zh'
+                          else 'Match the characters’ lip movements to the original footage in <Video 1>.')
+            assert prompt.count(lip_motion) == 1
 
 
 @pytest.mark.anyio
@@ -3035,8 +3310,15 @@ async def test_supplement_anchor_commits_its_selected_material_atomically(projec
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('phase',['analysis','submitted','admission'])
-async def test_cancel_workshop_attempt_before_and_after_provider_submission(project,tmp_path,monkeypatch,phase):
+async def test_cancel_workshop_attempt_before_and_after_provider_submission(tmp_path_factory):
+    for phase in ['analysis','submitted','admission']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            await check_cancel_workshop_attempt_before_and_after_provider_submission(project, tmp_path, monkeypatch, phase)
+
+
+async def check_cancel_workshop_attempt_before_and_after_provider_submission(project,tmp_path,monkeypatch,phase):
     service,generation,provider,doc,cid=setup(project,tmp_path)
     during_analysis=phase=='analysis'
     entered=asyncio.Event()
@@ -3133,6 +3415,10 @@ async def test_workshop_recovers_interrupted_analysis_on_startup(project, tmp_pa
 @pytest.mark.anyio
 @pytest.mark.parametrize('interruption', [None, 'download', 'connect'])
 async def test_locked_workshop_prompt_bypasses_analysis_and_writing(project, tmp_path, monkeypatch, interruption):
+    await check_locked_workshop_prompt_bypasses_analysis_and_writing(project, tmp_path, monkeypatch, interruption)
+
+
+async def check_locked_workshop_prompt_bypasses_analysis_and_writing(project, tmp_path, monkeypatch, interruption):
     from filelock import Timeout as StorageLockTimeout
     from opendirector.integrations.generation_errors import transport_failure
 
@@ -3400,7 +3686,22 @@ def test_workshop_publish_requires_prepared_render_timeline(project, tmp_path):
 
 
 @pytest.mark.anyio
-async def test_repeat_export_creates_a_new_timeline_without_overwriting_edits(project, tmp_path):
+async def test_repeat_export_creates_a_new_timeline_without_overwriting_edits(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_repeat_export_creates_a_new_timeline_without_overwriting_edits(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_export_to_timeline_keeps_editable_source_spans_and_audio(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_download_receipt_pins_timeline_and_rejects_superseded_replay(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    await check_download_builds_result_timeline_without_a_canvas_node(project, tmp_path)
+
+
+async def check_repeat_export_creates_a_new_timeline_without_overwriting_edits(project, tmp_path):
     service, doc, segments, before = export_fixture(project, tmp_path)
     store, pid, session = project
 
@@ -3441,8 +3742,7 @@ async def test_repeat_export_creates_a_new_timeline_without_overwriting_edits(pr
     assert newer.id != timeline.id and len(newer.data.tracks[0].clips) == 2
 
 
-@pytest.mark.anyio
-async def test_export_to_timeline_keeps_editable_source_spans_and_audio(project,tmp_path):
+async def check_export_to_timeline_keeps_editable_source_spans_and_audio(project,tmp_path):
     service, doc, segments, before = export_fixture(project, tmp_path)
     pid = doc.projectId
     doc=await service.action(pid,doc.id,dict(action='exportTimeline',operationId=str(uuid4()),revision=doc.revision),project[2])
@@ -3469,8 +3769,7 @@ async def test_export_to_timeline_keeps_editable_source_spans_and_audio(project,
     assert timeline.inputConnections[0].slotId==track.clips[0].id
     assert timeline.inputConnections[0].asset==track.clips[0].resource.asset
 
-@pytest.mark.anyio
-async def test_download_receipt_pins_timeline_and_rejects_superseded_replay(project, tmp_path):
+async def check_download_receipt_pins_timeline_and_rejects_superseded_replay(project, tmp_path):
     service, doc, segments, _ = export_fixture(project, tmp_path)
     pid = doc.projectId
     first = dict(action='download', operationId=str(uuid4()), revision=doc.revision)
@@ -3494,8 +3793,7 @@ async def test_download_receipt_pins_timeline_and_rejects_superseded_replay(proj
     assert exc.value.code == 'workshop_conflict'
 
 
-@pytest.mark.anyio
-async def test_download_builds_result_timeline_without_a_canvas_node(project,tmp_path):
+async def check_download_builds_result_timeline_without_a_canvas_node(project,tmp_path):
     service, doc, segments, before = export_fixture(project, tmp_path)
     pid = doc.projectId
     operation=dict(action='download',operationId=str(uuid4()),revision=doc.revision,language='zh')
@@ -3515,8 +3813,13 @@ async def test_download_builds_result_timeline_without_a_canvas_node(project,tmp
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('invalid', ['wrong_id', 'duplicate', 'missing', 'own_reference', 'own_section'])
-async def test_prompt_writer_keeps_reference_and_identity_slots_authoritative(monkeypatch, invalid):
+async def test_prompt_writer_keeps_reference_and_identity_slots_authoritative():
+    for invalid in ['wrong_id', 'duplicate', 'missing', 'own_reference', 'own_section']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            await check_prompt_writer_keeps_reference_and_identity_slots_authoritative(monkeypatch, invalid)
+
+
+async def check_prompt_writer_keeps_reference_and_identity_slots_authoritative(monkeypatch, invalid):
     from opendirector.integrations import workshop_prompt_writer as writer
 
     payload = {'entries': [{'id': 'existing-track'}]}
@@ -3536,8 +3839,13 @@ async def test_prompt_writer_keeps_reference_and_identity_slots_authoritative(mo
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('failure_mode', ['json', 'length', 'validation'])
-async def test_prompt_writer_retries_rejected_output_without_changing_the_inputs(monkeypatch, failure_mode):
+async def test_prompt_writer_retries_rejected_output_without_changing_the_inputs():
+    for failure_mode in ['json', 'length', 'validation']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            await check_prompt_writer_retries_rejected_output_without_changing_the_inputs(monkeypatch, failure_mode)
+
+
+async def check_prompt_writer_retries_rejected_output_without_changing_the_inputs(monkeypatch, failure_mode):
     from opendirector.domain.generation import GenerationError, GenerationFailure
     from opendirector.integrations import workshop_prompt_writer as writer
 

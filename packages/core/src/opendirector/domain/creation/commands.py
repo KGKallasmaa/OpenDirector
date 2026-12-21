@@ -685,6 +685,8 @@ IssueCode = Literal[TimelineIssueCode, 'invalid_input', 'canvas_position_space_r
                     'h3_timeline_guides_source_limit', 'keyframe_unsupported', 'keyframe_mode', 'keyframe_kind', 'keyframe_count', 'keyframe_needs_reference', 'keyframe_time', 'keyframe_image',
                     'bigmodel_video_model', 'bigmodel_video_output', 'bigmodel_video_image',
                     'bigmodel_video_frames', 'bigmodel_video_prompt', 'bigmodel_video_cancel',
+                    'openrouter_model', 'openrouter_output', 'openrouter_parameters', 'openrouter_image',
+                    'openrouter_frames', 'openrouter_media', 'openrouter_prompt', 'openrouter_video_cancel',
                     'runninghub_model', 'runninghub_prompt', 'runninghub_aspect', 'runninghub_output', 'runninghub_frames',
                     'draft_expired', 'draft_final_exists', 'higgsfield_draft_account', 'runninghub_cancel', 'runninghub_draft', 'runninghub_expired', 'runninghub_account',
                     'kling_preview_mode', 'kling_preview_prompt', 'kling_draft_account', 'kling_model', 'kling_mode', 'kling_image', 'kling_frames', 'kling_prompt', 'kling_aspect', 'kling_output', 'kling_cancel',

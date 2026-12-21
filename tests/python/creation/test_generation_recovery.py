@@ -42,10 +42,14 @@ def png():
     return stream.getvalue()
 
 
-@pytest.fixture
-def context(tmp_path):
+def make_context_case(tmp_path):
     store, pid, session = new_project(tmp_path, '恢复核对')
     return store, session, {'id': str(pid)}, ModelConfigs(tmp_path)
+
+
+@pytest.fixture
+def context(tmp_path):
+    return make_context_case(tmp_path)
 
 
 @pytest.fixture
@@ -62,8 +66,14 @@ def prepared(generation, project, session, config, kind='image'):
     return prepare_command(generation, (generation.projects, project['id'], session), config, kind=kind, prompt='制作测试素材')
 
 
-@pytest.mark.parametrize('kind', ['image', 'video', 'audio', 'text'])
-def test_unknown_submission_is_never_reposted_on_restart_or_manual_recovery(context, kind):
+def test_unknown_submission_is_never_reposted_on_restart_or_manual_recovery(tmp_path_factory):
+    for kind in ['image', 'video', 'audio', 'text']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        context = make_context_case(tmp_path)
+        check_unknown_submission_is_never_reposted_on_restart_or_manual_recovery(context, kind)
+
+
+def check_unknown_submission_is_never_reposted_on_restart_or_manual_recovery(context, kind):
     store, session, project, configs = context
     config = configs.save('agent' if kind == 'text' else kind, 'https://ark.test', 'seed-tts-2.0' if kind == 'audio' else kind, 'private')
     requests = []
@@ -130,13 +140,21 @@ def test_known_video_requeries_same_id_after_exhausted_poll_retries(context, vid
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('failure', ['empty', 'truncated', 'faststart', 'short', 'partial', 'image'])
-def test_invalid_video_stream_recovers_original_job_without_resubmission(context, video, failure, tmp_path):
+def test_invalid_video_stream_recovers_original_job_without_resubmission(tmp_path_factory, video):
+    for failure in ['empty', 'truncated', 'faststart', 'short', 'partial', 'image']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        context = make_context_case(tmp_path)
+        check_invalid_video_stream_recovers_original_job_without_resubmission(context, video, failure, tmp_path)
+
+
+def check_invalid_video_stream_recovers_original_job_without_resubmission(context, video, failure, tmp_path):
     store, session, project, configs = context
     config = configs.save('video', 'https://ark.test', 'video', 'private')
     if failure == 'faststart':
         path = tmp_path / 'faststart.mp4'
-        subprocess.run(['ffmpeg', '-v', 'error', '-i', str(tmp_path / 'fixture.mp4'),
+        source = tmp_path / 'source.mp4'
+        source.write_bytes(video)
+        subprocess.run(['ffmpeg', '-v', 'error', '-i', str(source),
                         '-c', 'copy', '-movflags', '+faststart', str(path)], check=True)
         video = path.read_bytes()
     url = 'https://cdn.test/result?signature=private'
@@ -279,8 +297,14 @@ def test_a_download_retry_resumes_recorded_sibling_artifacts(context):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('configuration_change', ['changed', 'deleted'])
-def test_image_download_recovers_from_private_locator_without_resubmitting(context, configuration_change):
+def test_image_download_recovers_from_private_locator_without_resubmitting(tmp_path_factory):
+    for configuration_change in ['changed', 'deleted']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        context = make_context_case(tmp_path)
+        check_image_download_recovers_from_private_locator_without_resubmitting(context, configuration_change)
+
+
+def check_image_download_recovers_from_private_locator_without_resubmitting(context, configuration_change):
     store, session, project, configs = context
     config = configs.save('image', 'https://ark.test', 'image', 'private')
     calls, healthy = [], False
@@ -322,9 +346,15 @@ def test_image_download_recovers_from_private_locator_without_resubmitting(conte
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('configuration_change', ['changed', 'deleted'])
-@pytest.mark.parametrize('redirect', [False, True])
-def test_self_hosted_download_recovery_keeps_origin_without_credentials_or_redirects(context, configuration_change, redirect):
+def test_self_hosted_download_recovery_keeps_origin_without_credentials_or_redirects(tmp_path_factory):
+    for redirect in [False, True]:
+        for configuration_change in ['changed', 'deleted']:
+            tmp_path = tmp_path_factory.mktemp('case')
+            context = make_context_case(tmp_path)
+            check_self_hosted_download_recovery_keeps_origin_without_credentials_or_redirects(context, configuration_change, redirect)
+
+
+def check_self_hosted_download_recovery_keeps_origin_without_credentials_or_redirects(context, configuration_change, redirect):
     store, session, project, configs = context
     config = configs.save('image', 'http://127.0.0.1:9000/v1', 'custom-image', 'original-key',
                           connection_type='self_hosted', protocol='openai')
@@ -370,8 +400,15 @@ def test_self_hosted_download_recovery_keeps_origin_without_credentials_or_redir
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('failure', ['before_publish', 'after_publish', 'receipt'])
-def test_saved_results_recover_locally_without_duplicate_assets_or_adoption(context, monkeypatch, failure):
+def test_saved_results_recover_locally_without_duplicate_assets_or_adoption(tmp_path_factory):
+    for failure in ['before_publish', 'after_publish', 'receipt']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        context = make_context_case(tmp_path)
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_saved_results_recover_locally_without_duplicate_assets_or_adoption(context, monkeypatch, failure)
+
+
+def check_saved_results_recover_locally_without_duplicate_assets_or_adoption(context, monkeypatch, failure):
     store, session, project, configs = context
     config = configs.save('image', 'https://unused.test', 'image', 'private')
     class Provider:
@@ -740,8 +777,13 @@ def test_saved_omni_video_recovers_without_resubmitting(context, video, model, s
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("result", ["equal", "early_over", "interrupted", "cancelled"])
-def test_generated_video_stream_checkpoint(tmp_path, video, result):
+def test_generated_video_stream_checkpoint(tmp_path_factory, video):
+    for result in ["equal", "early_over", "interrupted", "cancelled"]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_generated_video_stream_checkpoint(tmp_path, video, result)
+
+
+def check_generated_video_stream_checkpoint(tmp_path, video, result):
     from opendirector.domain.projects import ProjectError
 
     cache = GenerationResults(tmp_path, str(uuid4()), video_limit_mib=lambda: 1)

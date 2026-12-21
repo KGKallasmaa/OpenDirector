@@ -1,21 +1,18 @@
-"""C04 real bytes, scoped staging and recoverable asset registration."""
-from io import BytesIO
+from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
+import wave
+from io import BytesIO
+from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
-import wave
 from zipfile import ZipFile
 
-from fastapi.testclient import TestClient
-from PIL import Image
 import pytest
-
 from docx_fixture import docx_bytes
-from xlsx_fixture import xlsx
+from fastapi.testclient import TestClient
 from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.domain.creation.assets import AssetProvenance, AssetRef
 from opendirector.domain.creation.commands import parse_command
@@ -25,11 +22,18 @@ from opendirector.infrastructure.creation_files import upload_directory
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.creation_uploads import CreationUploads, inspect_file, upload_asset_id
 from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector.media.filenames import with_extension
 from opendirector_api.main import create_app
+from PIL import Image
 from project_paths import project_dir
-
+from xlsx_fixture import xlsx
 
 pytestmark = pytest.mark.cpu
+
+
+# Creation assets
+
+# C04 real bytes, scoped staging and recoverable asset registration.
 
 
 def command(project_id, kind='project.create', **payload):
@@ -42,13 +46,17 @@ def png():
     return buffer.getvalue()
 
 
-@pytest.fixture
-def storage(tmp_path):
+def make_storage_case(tmp_path):
     projects = CreationProjects(LocalProjects(tmp_path))
     project_id, session = uuid4(), str(uuid4())
     projects.execute(command(project_id, name='Assets'))
     projects.open(project_id, session)
     return projects, project_id, session
+
+
+@pytest.fixture
+def storage(tmp_path):
+    return make_storage_case(tmp_path)
 
 
 @pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='requires local FFmpeg')
@@ -92,7 +100,16 @@ def ref(asset):
     return AssetRef(assetId=asset.id, revision=asset.revision, fingerprint=asset.fingerprint, kind=asset.kind)
 
 
-def test_staging_does_not_publish_and_import_survives_restart_and_project_rename(storage):
+def test_staging_does_not_publish_and_import_survives_restart_and_project_rename(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    storage = make_storage_case(tmp_path)
+    check_staging_does_not_publish_and_import_survives_restart_and_project_rename(storage)
+    tmp_path = tmp_path_factory.mktemp('case')
+    storage = make_storage_case(tmp_path)
+    check_same_handle_does_not_register_twice_and_conflicting_command_identity_is_rejected(storage)
+
+
+def check_staging_does_not_publish_and_import_survives_restart_and_project_rename(storage):
     projects, project_id, session = storage
     info = upload(storage)
     assert info.status == 'ready' and (info.metadata.width, info.metadata.height) == (13, 7)
@@ -116,7 +133,7 @@ def test_staging_does_not_publish_and_import_survives_restart_and_project_rename
     assert project_dir(restored, project_id) == projects.root / str(project_id)
 
 
-def test_same_handle_does_not_register_twice_and_conflicting_command_identity_is_rejected(storage):
+def check_same_handle_does_not_register_twice_and_conflicting_command_identity_is_rejected(storage):
     projects, project_id, session = storage
     asset, operation, info = import_asset(storage)
     receipt = projects.execute(operation, session=session)
@@ -131,8 +148,14 @@ def test_same_handle_does_not_register_twice_and_conflicting_command_identity_is
     assert len(projects.changes(project_id)['events']) == 2
 
 
-@pytest.mark.parametrize('stage', ['journaled', 'directory_ready', 'asset_installed', 'files_installed', 'bundle_written', 'directory_moved', 'published', 'finished'])
-def test_file_and_asset_receipt_recover_together_after_each_commit_interruption(storage, stage):
+def test_file_and_asset_receipt_recover_together_after_each_commit_interruption(tmp_path_factory):
+    for stage in ['journaled', 'directory_ready', 'asset_installed', 'files_installed', 'bundle_written', 'directory_moved', 'published', 'finished']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        storage = make_storage_case(tmp_path)
+        check_file_and_asset_receipt_recover_together_after_each_commit_interruption(storage, stage)
+
+
+def check_file_and_asset_receipt_recover_together_after_each_commit_interruption(storage, stage):
     projects, project_id, session = storage
     info = upload(storage)
     operation = import_command(project_id, info)
@@ -153,7 +176,21 @@ def test_file_and_asset_receipt_recover_together_after_each_commit_interruption(
     stream.close()
 
 
-def test_install_failure_leaves_no_partial_asset_and_can_retry_from_journal(storage, monkeypatch):
+def test_install_failure_leaves_no_partial_asset_and_can_retry_from_journal(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        storage = make_storage_case(tmp_path)
+        check_install_failure_leaves_no_partial_asset_and_can_retry_from_journal(storage, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        storage = make_storage_case(tmp_path)
+        check_media_reads_use_the_committed_head_without_replaying_history(storage, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    storage = make_storage_case(tmp_path)
+    check_pending_or_corrupt_files_cannot_be_exposed_as_a_committed_asset(storage)
+
+
+def check_install_failure_leaves_no_partial_asset_and_can_retry_from_journal(storage, monkeypatch):
     from opendirector.infrastructure import creation_files
     projects, project_id, session = storage
     info = upload(storage)
@@ -170,7 +207,7 @@ def test_install_failure_leaves_no_partial_asset_and_can_retry_from_journal(stor
     assert len(projects.snapshot(project_id).assets) == 1
 
 
-def test_media_reads_use_the_committed_head_without_replaying_history(storage, monkeypatch):
+def check_media_reads_use_the_committed_head_without_replaying_history(storage, monkeypatch):
     projects, project_id, session = storage
     info = upload(storage)
     projects.execute(import_command(project_id, info), session=session)
@@ -181,7 +218,7 @@ def test_media_reads_use_the_committed_head_without_replaying_history(storage, m
     assert asset.fingerprint == info.fingerprint
 
 
-def test_pending_or_corrupt_files_cannot_be_exposed_as_a_committed_asset(storage):
+def check_pending_or_corrupt_files_cannot_be_exposed_as_a_committed_asset(storage):
     projects, project_id, session = storage
     info = upload(storage)
     operation = import_command(project_id, info)
@@ -305,6 +342,7 @@ def test_missing_and_changed_files_never_return_empty_or_wrong_content(storage):
 
 def test_symlinked_content_and_asset_paths_are_rejected_without_external_writes(storage, tmp_path):
     import os
+
     from process_helpers import directory_link
     projects, project_id, session = storage
     info = upload(storage)
@@ -359,7 +397,16 @@ def test_video_metadata_uses_actual_dimensions_duration_and_audio_tracks(storage
     assert asset.metadata.frameRate == 10 and asset.metadata.hasAudio is False
 
 
-def test_trusted_agent_text_records_actual_run_without_a_fictitious_job(storage):
+def test_trusted_agent_text_records_actual_run_without_a_fictitious_job(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    storage = make_storage_case(tmp_path)
+    check_trusted_agent_text_records_actual_run_without_a_fictitious_job(storage)
+    tmp_path = tmp_path_factory.mktemp('case')
+    storage = make_storage_case(tmp_path)
+    check_trusted_editor_output_is_registered_with_document_version_and_source_asset(storage, tmp_path)
+
+
+def check_trusted_agent_text_records_actual_run_without_a_fictitious_job(storage):
     projects, project_id, session = storage
     from opendirector.domain.creation.models import ModelSnapshot
     model = ModelSnapshot(modelConfigId=uuid4(), kind='agent', modelId='agent', url='http://model.test/v1', protocol='openai', connectionType='api')
@@ -371,7 +418,7 @@ def test_trusted_agent_text_records_actual_run_without_a_fictitious_job(storage)
     assert snapshot.assets[0].provenance == provenance and snapshot.jobs == ()
 
 
-def test_trusted_editor_output_is_registered_with_document_version_and_source_asset(storage, tmp_path):
+def check_trusted_editor_output_is_registered_with_document_version_and_source_asset(storage, tmp_path):
     projects, project_id, session = storage
     original, _, _ = import_asset(storage)
     doc_id = uuid4()
@@ -444,11 +491,17 @@ def test_large_project_file_is_not_restricted_by_chat_attachment_limit(storage):
     assert (project_dir(projects, project_id) / 'assets' / str(upload_asset_id(project_id, handle))).stat().st_size == info.metadata.size
 
 
-@pytest.fixture
-def api(storage):
+@contextmanager
+def make_api_case(storage):
     projects, project_id, session = storage
     with TestClient(create_app(projects.local), headers={'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session}) as client:
         yield client, f'/api/creation/projects/{project_id}', projects, project_id
+
+
+@pytest.fixture
+def api(storage):
+    with make_api_case(storage) as value:
+        yield value
 
 
 def api_upload(client, base, *, data=None, name='frame.png'):
@@ -470,8 +523,15 @@ def upload_document(client, base, data, name='留灯.docx', locale='zh-CN'):
     return handle, response
 
 
-@pytest.mark.parametrize('options', [{'encoding': 'utf-16'}, {'cp437_extra_without_utf8_flag': True}])
-def test_docx_upload_and_read_agree(api, options):
+def test_docx_upload_and_read_agree(tmp_path_factory):
+    for options in [{'encoding': 'utf-16'}, {'cp437_extra_without_utf8_flag': True}]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        storage = make_storage_case(tmp_path)
+        with make_api_case(storage) as api:
+            check_docx_upload_and_read_agree(api, options)
+
+
+def check_docx_upload_and_read_agree(api, options):
     client, base, projects, project_id = api
     data = docx_bytes('<w:p><w:r><w:t>第二场 老林：爸，回家吧。</w:t></w:r></w:p>', **options)
     if options.get('cp437_extra_without_utf8_flag'):
@@ -498,16 +558,23 @@ def test_docx_upload_and_read_agree(api, options):
     assert projects.snapshot(project_id) == before
 
 
-@pytest.mark.parametrize('case,code,status,chinese,english', [
-    ('corrupt', 'docx_invalid', 422, ('无法解析此文件', '另存为未加密的副本'), ('Cannot parse this file', 'unencrypted DOCX')),
-    ('spoof', 'docx_invalid', 422, ('无法解析此文件', '另存为未加密的副本'), ('Cannot parse this file', 'unencrypted DOCX')),
-    ('nested', 'docx_invalid', 422, ('无法解析此文件', '另存为未加密的副本'), ('Cannot parse this file', 'unencrypted DOCX')),
-    ('empty', 'docx_empty', 422, ('未找到可读的正文段落', '转为正文'), ('No readable DOCX body paragraphs', 'body paragraphs')),
-    ('text_limit', 'docx_text_limit', 413, ('文档读取结果超过 65,536 字节', '按场次拆分'), ('DOCX content exceeds 64 KiB', 'Split the script by scene')),
-    ('xml_limit', 'docx_size_limit', 413, ('内部数据超出读取限制', '压缩图片或拆分'), ('internal XML exceeds the read limit', 'Compress images or split')),
-    ('file_limit', 'docx_size_limit', 413, ('超出读取限制', '压缩图片或拆分'), ('exceeds the read limit', 'Compress images or split')),
-])
-def test_docx_upload_admission_rejects_invalid_content_in_both_languages(api, case, code, status, chinese, english):
+def test_docx_upload_admission_rejects_invalid_content_in_both_languages(tmp_path_factory):
+    for case, code, status, chinese, english in [
+        ('corrupt', 'docx_invalid', 422, ('无法解析此文件', '另存为未加密的副本'), ('Cannot parse this file', 'unencrypted DOCX')),
+        ('spoof', 'docx_invalid', 422, ('无法解析此文件', '另存为未加密的副本'), ('Cannot parse this file', 'unencrypted DOCX')),
+        ('nested', 'docx_invalid', 422, ('无法解析此文件', '另存为未加密的副本'), ('Cannot parse this file', 'unencrypted DOCX')),
+        ('empty', 'docx_empty', 422, ('未找到可读的正文段落', '转为正文'), ('No readable DOCX body paragraphs', 'body paragraphs')),
+        ('text_limit', 'docx_text_limit', 413, ('文档读取结果超过 65,536 字节', '按场次拆分'), ('DOCX content exceeds 64 KiB', 'Split the script by scene')),
+        ('xml_limit', 'docx_size_limit', 413, ('内部数据超出读取限制', '压缩图片或拆分'), ('internal XML exceeds the read limit', 'Compress images or split')),
+        ('file_limit', 'docx_size_limit', 413, ('超出读取限制', '压缩图片或拆分'), ('exceeds the read limit', 'Compress images or split')),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        storage = make_storage_case(tmp_path)
+        with make_api_case(storage) as api:
+            check_docx_upload_admission_rejects_invalid_content_in_both_languages(api, case, code, status, chinese, english)
+
+
+def check_docx_upload_admission_rejects_invalid_content_in_both_languages(api, case, code, status, chinese, english):
     client, base, projects, project_id = api
     if case == 'corrupt':
         data = b'not a DOCX archive'
@@ -553,12 +620,15 @@ def test_table_only_docx_upload(api):
     assert response.json()['kind'] == 'file'
 
 
-@pytest.mark.parametrize('first_field', [b'true', b'GIF89a'])
-def test_chat_csv_validates_before_media_signature_detection(api, first_field):
-    client, base, _, _ = api
-    _, response = upload_document(client, base, first_field + b',07,07\nfalse,08,08\n', 'audio.CSV')
-    assert response.status_code == 200, response.text
-    assert response.json()['metadata']['mimeType'] == 'text/csv'
+def test_chat_csv_validates_before_media_signature_detection(tmp_path_factory):
+    for first_field in [b'true', b'GIF89a']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        storage = make_storage_case(tmp_path)
+        with make_api_case(storage) as api:
+            client, base, _, _ = api
+            _, response = upload_document(client, base, first_field + b',07,07\nfalse,08,08\n', 'audio.CSV')
+            assert response.status_code == 200, response.text
+            assert response.json()['metadata']['mimeType'] == 'text/csv'
 
 
 def test_spreadsheet_upload_validates_before_registration(api):
@@ -604,7 +674,18 @@ def test_canvas_thumbnail_retains_local_protection_and_project_scope(api):
     assert client.get(url.replace(str(pid), str(other))).status_code == 404
 
 
-def test_public_upload_metadata_content_ranges_and_replay(api):
+def test_public_upload_metadata_content_ranges_and_replay(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    storage = make_storage_case(tmp_path)
+    with make_api_case(storage) as api:
+        check_public_upload_metadata_content_ranges_and_replay(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    storage = make_storage_case(tmp_path)
+    with make_api_case(storage) as api:
+        check_public_sources_and_file_paths_cannot_be_forged(api)
+
+
+def check_public_upload_metadata_content_ranges_and_replay(api):
     client, base, projects, _ = api
     info, body, asset_id = api_upload(client, base)
     asset = client.get(base + '/assets/' + asset_id).json()
@@ -630,7 +711,7 @@ def test_public_upload_metadata_content_ranges_and_replay(api):
     assert len(client.get(base + '/assets').json()) == 1
 
 
-def test_public_sources_and_file_paths_cannot_be_forged(api):
+def check_public_sources_and_file_paths_cannot_be_forged(api):
     client, base, projects, _ = api
     project_id = base.rsplit('/', 1)[-1]
     for extra in [dict(provenance=dict(source='generated', jobId=str(uuid4()))), dict(path='/etc/passwd'), dict(apiKey='private-test-key')]:
@@ -641,11 +722,18 @@ def test_public_sources_and_file_paths_cannot_be_forged(api):
     assert client.put(base + '/uploads/' + str(uuid4()), content=png(), headers={'X-Asset-Name': 'wrong.png', 'X-Asset-Kind': 'video'}).status_code == 400
 
 
-@pytest.mark.parametrize('name, kind, data', [
-    ('frame.png', 'image', None),
-    ('archive.csv', 'file', b'07,shot\n' * 10000),
-])
-def test_copy_stages_another_projects_asset_on_the_server(api, name, kind, data):
+def test_copy_stages_another_projects_asset_on_the_server(tmp_path_factory):
+    for name, kind, data in [
+        ('frame.png', 'image', None),
+        ('archive.csv', 'file', b'07,shot\n' * 10000),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        storage = make_storage_case(tmp_path)
+        with make_api_case(storage) as api:
+            check_copy_stages_another_projects_asset_on_the_server(api, name, kind, data)
+
+
+def check_copy_stages_another_projects_asset_on_the_server(api, name, kind, data):
     client, base, projects, source_id = api
     content = png() if data is None else data
     client.headers['X-Asset-Kind'] = kind
@@ -750,6 +838,7 @@ def test_clipboard_image_without_suffix_is_inspected_from_its_bytes(api):
 
 def test_interrupted_http_upload_releases_lock_and_partial_bytes(storage):
     import asyncio
+
     import httpx
     from starlette.requests import ClientDisconnect
     projects, project_id, session = storage
@@ -801,8 +890,15 @@ def test_canvas_thumbnail_uses_the_committed_head_but_checks_asset_bytes(storage
         service.canvas_thumbnail(pid, asset.id)
 
 
-@pytest.mark.parametrize('external_move', [True, False])
-def test_canvas_thumbnail_pins_across_rename_and_retries_external_move(storage, monkeypatch, external_move):
+def test_canvas_thumbnail_pins_across_rename_and_retries_external_move(tmp_path_factory):
+    for external_move in [True, False]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            storage = make_storage_case(tmp_path)
+            check_canvas_thumbnail_pins_across_rename_and_retries_external_move(storage, monkeypatch, external_move)
+
+
+def check_canvas_thumbnail_pins_across_rename_and_retries_external_move(storage, monkeypatch, external_move):
     projects, pid, session = storage
     asset, _, _ = import_asset(storage)
     revision = projects.snapshot(pid).project.revision
@@ -837,7 +933,16 @@ def test_canvas_thumbnail_pins_across_rename_and_retries_external_move(storage, 
         assert checked == [old_path]
 
 
-def test_canvas_thumbnail_does_not_authorize_reading_originals_or_writes_on_a_broken_chain(storage):
+def test_canvas_thumbnail_does_not_authorize_reading_originals_or_writes_on_a_broken_chain(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    storage = make_storage_case(tmp_path)
+    check_canvas_thumbnail_does_not_authorize_reading_originals_or_writes_on_a_broken_chain(storage)
+    tmp_path = tmp_path_factory.mktemp('case')
+    storage = make_storage_case(tmp_path)
+    check_thumbnail_is_bounded_cached_and_revalidates_source(storage)
+
+
+def check_canvas_thumbnail_does_not_authorize_reading_originals_or_writes_on_a_broken_chain(storage):
     projects, pid, session = storage
     folder, original = projects._published_manifest(pid)
     asset, _, _ = import_asset(storage)
@@ -859,7 +964,7 @@ def test_canvas_thumbnail_does_not_authorize_reading_originals_or_writes_on_a_br
     assert cold.canvas_read_basis(pid)[0].project.name == 'Assets'
 
 
-def test_thumbnail_is_bounded_cached_and_revalidates_source(storage):
+def check_thumbnail_is_bounded_cached_and_revalidates_source(storage):
     projects, pid, _ = storage
     output = BytesIO()
     Image.new('RGB', (1800, 1200), 'orange').save(output, format='PNG')
@@ -903,7 +1008,16 @@ def test_cold_large_video_thumbnail_seeks_without_a_temporary_copy(storage, tmp_
         assert image.format == 'WEBP' and image.size == (64, 48)
 
 
-def test_media_read_basis_cannot_cross_projects(storage):
+def test_media_read_basis_cannot_cross_projects(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    storage = make_storage_case(tmp_path)
+    check_media_read_basis_cannot_cross_projects(storage)
+    tmp_path = tmp_path_factory.mktemp('case')
+    storage = make_storage_case(tmp_path)
+    check_media_reads_replay_a_chain_once_and_keep_rejecting_a_damaged_ancestor(storage)
+
+
+def check_media_read_basis_cannot_cross_projects(storage):
     projects, pid, _ = storage
     asset, _, _ = import_asset(storage)
     snapshot = projects.snapshot(pid)
@@ -929,7 +1043,7 @@ def test_imported_assets_record_the_archive_source_they_came_from():
         AssetProvenance(source='generated', importedFrom='generated')
 
 
-def test_media_reads_replay_a_chain_once_and_keep_rejecting_a_damaged_ancestor(storage):
+def check_media_reads_replay_a_chain_once_and_keep_rejecting_a_damaged_ancestor(storage):
     projects, project_id, _ = storage
     asset, *_ = import_asset(storage)
     replays = []
@@ -952,3 +1066,17 @@ def test_media_reads_replay_a_chain_once_and_keep_rejecting_a_damaged_ancestor(s
     with pytest.raises(ProjectError) as damaged:
         CreationAssets(cold).open_media(project_id, asset.id)
     assert damaged.value.code == 'storage_unavailable'
+
+
+# Asset names
+
+def test_output_name_does_not_append_an_existing_extension():
+    for name, suffix, expected in [
+        ('原版', 'mp4', '原版.mp4'),
+        ('原版.mp4', 'mp4', '原版.mp4'),
+        ('原版.mp4.mp4', 'mp4', '原版.mp4'),
+        ('女王.JPG.jpg', 'jpg', '女王.jpg'),
+        ('notes.v1', 'md', 'notes.v1.md'),
+        ('', 'png', '素材.png'),
+    ]:
+        assert with_extension(name, suffix) == expected

@@ -1,22 +1,39 @@
-"""The video gateway rewrites listed models and relays everything else untouched."""
+import asyncio
 import json
 import os
-from pathlib import Path
 import socket
 import subprocess
 import sys
 import time
+from email.parser import BytesParser
+from email.policy import default
+from pathlib import Path
 from urllib.parse import parse_qsl
+from uuid import uuid4
 
 import httpx
 import pytest
-from starlette.testclient import TestClient
-
+from generation_helpers import new_project, prepared
 from opendirector import launcher
 from opendirector import video_gateway as gateway
-
+from opendirector.application.creation.creation_generation import CreationGeneration
+from opendirector.domain.input_rules import input_rules
+from opendirector.domain.media.video_output import apply_video_resolution, h3_output_size
+from opendirector.domain.projects import ProjectError
+from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector.infrastructure.model_configs import ModelConfigs
+from opendirector.integrations.providers import GenerationProviders
+from opendirector.integrations.vllm_omni import VllmOmniGeneration
+from starlette.testclient import TestClient
 
 pytestmark = pytest.mark.cpu
+
+
+# Video gateway
+
+# The video gateway rewrites listed models and relays everything else untouched.
+
+
 ROOT = Path(__file__).resolve().parents[3]
 EXAMPLE = ROOT / "tools/video-gateway/video-gateway.example.yaml"
 
@@ -70,25 +87,25 @@ def test_multipart_round_trip_keeps_files_byte_for_byte():
     assert again[0][3] == b"served" and again[2][3] == payload and again[-1][0] == "lora"
 
 
-@pytest.mark.parametrize("text, message", [
-    ("- not a mapping", "must be a mapping"),
-    ("models: {}", "`default_backend` must be the URL"),
-    ("default_backend: http://d\nlisten: {port: '8101'}", "`listen.port` must be a port number"),
-    ("default_backend: http://d\nmodels:\n  a: {set: {}}", "'a' needs a `backend`"),
-    ("default_backend: http://d\nmodels:\n  a: {backend: http://b, stepz: 4}", "unknown keys: stepz"),
-    ("default_backend: http://d\nmodels:\n  a: {backend: http://b, lora: {name: n}}", "`lora` needs `name` and `path`"),
-    ("default_backend: http://d\nmodels:\n  a: {backend: '127.0.0.1:8091'}", "'a' needs a `backend` URL that starts with http"),
-    ("default_backend: http://d\nmodels:\n  a: {backend: http://b, 7: x}", "unknown keys: 7"),
-    ("default_backend: http://d\nmodels:\n  a: {backend: http://b, lora: {name: n, path: p, scale: strong}}", "`lora.scale` must be a number"),
-    ("default_backend: http://d\nmodels:\n  a: {backend: http://b, lora: {name: n, path: p, scale: }}", "`lora.scale` must be a number"),
-    ("default_backend: http://d\nmodels:\n  a: {backend: http://b, set: {negative_prompt: }}", "`set.negative_prompt` has no value"),
-], ids=["not-a-mapping", "no-default-backend", "text-port", "no-backend", "unknown-key", "lora-without-path",
-        "backend-without-scheme", "non-text-key", "text-scale", "empty-scale", "empty-set-value"])
-def test_config_errors_name_the_problem(tmp_path, text, message):
-    path = tmp_path / "video-gateway.yaml"
-    path.write_text(text)
-    with pytest.raises(gateway.ConfigError, match=message):
-        gateway.load(path)
+def test_config_errors_name_the_problem(tmp_path_factory):
+    for text, message in [
+        ("- not a mapping", "must be a mapping"),
+        ("models: {}", "`default_backend` must be the URL"),
+        ("default_backend: http://d\nlisten: {port: '8101'}", "`listen.port` must be a port number"),
+        ("default_backend: http://d\nmodels:\n  a: {set: {}}", "'a' needs a `backend`"),
+        ("default_backend: http://d\nmodels:\n  a: {backend: http://b, stepz: 4}", "unknown keys: stepz"),
+        ("default_backend: http://d\nmodels:\n  a: {backend: http://b, lora: {name: n}}", "`lora` needs `name` and `path`"),
+        ("default_backend: http://d\nmodels:\n  a: {backend: '127.0.0.1:8091'}", "'a' needs a `backend` URL that starts with http"),
+        ("default_backend: http://d\nmodels:\n  a: {backend: http://b, 7: x}", "unknown keys: 7"),
+        ("default_backend: http://d\nmodels:\n  a: {backend: http://b, lora: {name: n, path: p, scale: strong}}", "`lora.scale` must be a number"),
+        ("default_backend: http://d\nmodels:\n  a: {backend: http://b, lora: {name: n, path: p, scale: }}", "`lora.scale` must be a number"),
+        ("default_backend: http://d\nmodels:\n  a: {backend: http://b, set: {negative_prompt: }}", "`set.negative_prompt` has no value"),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        path = tmp_path / "video-gateway.yaml"
+        path.write_text(text)
+        with pytest.raises(gateway.ConfigError, match=message):
+            gateway.load(path)
 
 
 def test_the_example_configuration_loads():
@@ -126,7 +143,18 @@ def test_backends_are_reached_directly_whatever_proxy_the_environment_names(tmp_
     assert gateway.Gateway(config).client.trust_env is False
 
 
-def test_an_unlisted_model_reaches_the_default_backend_byte_for_byte(tmp_path):
+def test_an_unlisted_model_reaches_the_default_backend_byte_for_byte(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_an_unlisted_model_reaches_the_default_backend_byte_for_byte(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_listed_model_is_rewritten_and_sent_to_its_own_backend(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_urlencoded_request_for_a_listed_model_is_rewritten(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_a_body_the_gateway_cannot_read_goes_to_the_default_backend_untouched(tmp_path)
+
+
+def check_an_unlisted_model_reaches_the_default_backend_byte_for_byte(tmp_path):
     client, seen, _ = served(tmp_path)
     request = httpx.Request("POST", "http://x/v1/videos", data={"model": "native-model", "num_inference_steps": "8", "lora": "{}"},
                             files={"input_references": ("a.png", b"\x89PNG-bytes", "image/png")})
@@ -140,7 +168,7 @@ def test_an_unlisted_model_reaches_the_default_backend_byte_for_byte(tmp_path):
     assert seen[-1][:2] == ("default", "/v1/videos/job-default")
 
 
-def test_a_listed_model_is_rewritten_and_sent_to_its_own_backend(tmp_path):
+def check_a_listed_model_is_rewritten_and_sent_to_its_own_backend(tmp_path):
     client, seen, _ = served(tmp_path)
     request = httpx.Request("POST", "http://x/v1/videos", data={"model": "listed", "num_inference_steps": "8"},
                             files={"input_references": ("a.png", b"\x89PNG-bytes", "image/png")})
@@ -168,7 +196,7 @@ def test_repeated_and_typed_text_parts_survive_a_rewrite(tmp_path):
     assert next(head for name, _, head, _ in sent if name == "extra_params") == typed
 
 
-def test_a_urlencoded_request_for_a_listed_model_is_rewritten(tmp_path):
+def check_a_urlencoded_request_for_a_listed_model_is_rewritten(tmp_path):
     client, seen, _ = served(tmp_path)
     client.post("/v1/videos", content=b"model=listed&num_inference_steps=8&prompt=a+b%26c&tag=1&tag=2",
                 headers={"content-type": "application/x-www-form-urlencoded"})
@@ -178,7 +206,7 @@ def test_a_urlencoded_request_for_a_listed_model_is_rewritten(tmp_path):
     assert json.loads(dict(sent)["lora"])["name"] == "n"
 
 
-def test_a_body_the_gateway_cannot_read_goes_to_the_default_backend_untouched(tmp_path):
+def check_a_body_the_gateway_cannot_read_goes_to_the_default_backend_untouched(tmp_path):
     client, seen, _ = served(tmp_path)
     body = b"\xff\xfe not a form"
     client.post("/v1/videos", content=body, headers={"content-type": "application/octet-stream"})
@@ -206,14 +234,19 @@ def unreachable(request):
     raise httpx.ConnectError("refused", request=request)
 
 
-@pytest.mark.parametrize("default", [
-    lambda request: httpx.Response(404, stream=httpx.ByteStream(b"{}")),
-    lambda request: httpx.Response(401, stream=httpx.ByteStream(b"{}")),
-    lambda request: httpx.Response(503, stream=httpx.ByteStream(b"{}")),
-    unreachable,
-], ids=["unknown-there", "refused-there", "failing-there", "down"])
-@pytest.mark.parametrize("method", ["GET", "DELETE"])
-def test_after_a_restart_a_job_is_found_on_the_backend_that_answers_for_it(tmp_path, default, method):
+def test_after_a_restart_a_job_is_found_on_the_backend_that_answers_for_it(tmp_path_factory):
+    for method in ["GET", "DELETE"]:
+        for default in [
+        lambda request: httpx.Response(404, stream=httpx.ByteStream(b"{}")),
+        lambda request: httpx.Response(401, stream=httpx.ByteStream(b"{}")),
+        lambda request: httpx.Response(503, stream=httpx.ByteStream(b"{}")),
+        unreachable,
+    ]:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_after_a_restart_a_job_is_found_on_the_backend_that_answers_for_it(tmp_path, default, method)
+
+
+def check_after_a_restart_a_job_is_found_on_the_backend_that_answers_for_it(tmp_path, default, method):
     client, seen = restarted(tmp_path, default)
     response = client.request(method, "/v1/videos/job-special", headers={"authorization": "Bearer key"})
     assert response.status_code == 200
@@ -319,7 +352,14 @@ def test_in_development_the_gateway_port_cannot_be_the_web_port(tmp_path):
     assert launcher.video_gateway_listen(config, {free_port()}) == ("127.0.0.1", web_port)
 
 
-def test_the_module_entry_point_serves_the_configured_models(tmp_path):
+def test_the_module_entry_point_serves_the_configured_models(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_the_module_entry_point_serves_the_configured_models(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_the_module_entry_point_rejects_a_broken_configuration(tmp_path)
+
+
+def check_the_module_entry_point_serves_the_configured_models(tmp_path):
     """The command the launcher runs, as a real process: it listens where the file says and answers."""
     port = free_port()
     config = tmp_path / "video-gateway.yaml"
@@ -342,8 +382,261 @@ def test_the_module_entry_point_serves_the_configured_models(tmp_path):
         process.wait(timeout=10)
 
 
-def test_the_module_entry_point_rejects_a_broken_configuration(tmp_path):
+def check_the_module_entry_point_rejects_a_broken_configuration(tmp_path):
     config = tmp_path / "video-gateway.yaml"
     config.write_text("models: {}\n")
     result = subprocess.run([sys.executable, "-m", "opendirector.video_gateway", str(config)], capture_output=True, text=True, timeout=60)
     assert result.returncode != 0 and "`default_backend` must be the URL" in result.stderr
+
+
+# Video resolution
+
+def test_native_h3_resolutions_use_valid_buckets_and_32_pixel_alignment():
+    for resolution, ratio, expected in [
+        ('480P', '16:9', '832x480'), ('480P', '9:16', '480x832'),
+        ('768P', '16:9', '1344x768'), ('768P', '9:16', '768x1344'),
+        ('768P', '1:1', '768x768'), ('768P', '4:3', '1024x768'),
+        ('480P', '3:4', '480x640'), ('768P', '21:9', '1792x768'),
+    ]:
+        assert h3_output_size(resolution, ratio) == expected
+        assert all(int(edge) % 32 == 0 for edge in expected.split('x'))
+
+
+def prepare(tmp_path, *, resolution=None, model='FastH3-Omni-3090', references=(), duration_seconds=None, **model_options):
+    project = new_project(tmp_path)
+    configs = ModelConfigs(tmp_path)
+    config = configs.save('video', 'http://model.test/v1', model, '', connection_type='self_hosted', **model_options)
+    runner = CreationGeneration(project[0], configs)
+    parameters = dict(videoMode='reference', aspectRatio='16:9', resolution='auto' if resolution in (None, '自动') else resolution)
+    if duration_seconds is not None: parameters['durationSeconds'] = duration_seconds
+    task, _, private = prepared(runner, project, config, parameters=parameters, references=references, prompt='山间日出')
+    return runner.store, task, private
+
+
+def test_panel_duration_survives_api_receipt_and_actual_video_request(tmp_path_factory):
+    for seconds, long_video in [
+        (4, False), (4.33, False), (107 / 24, False), (7, False), (10, False), (15, False),
+        (15, True), (15.01, True), (20, True), (30, True),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_panel_duration_survives_api_receipt_and_actual_video_request(tmp_path, seconds, long_video)
+
+
+def check_panel_duration_survives_api_receipt_and_actual_video_request(tmp_path, seconds, long_video):
+    options = dict(video_adapter='fasth3', video_capabilities={
+        'outputs': [{'resolution': '480P', 'durations': list(range(4, 31))}],
+        'dimensionStep': 32,
+    }) if long_video else {}
+    store, task, config = prepare(tmp_path, resolution='480P', duration_seconds=seconds, **options)
+    assert task['parameters']['duration'] == seconds
+    assert task['parameters']['num_frames'] == round(seconds * 24)
+    assert task['parameters']['fps'] == 24
+    posts = []
+    def handle(request):
+        if request.method == 'POST':
+            content = BytesParser(policy=default).parsebytes(
+                ('Content-Type: ' + request.headers['content-type'] + '\r\n\r\n').encode() + request.content)
+            fields = {part.get_param('name', header='content-disposition'): part.get_payload(decode=True).decode()
+                      for part in content.iter_parts() if part.get_filename() is None}
+            assert fields['fps'] == '24'
+            assert 'seconds' not in fields
+            extra = json.loads(fields['extra_params'])
+            if seconds > 15:
+                assert 'num_frames' not in fields
+                assert fields['quality'] == 'lossless'
+                assert extra['duration'] == seconds
+                assert extra['long_video'] is True
+                assert extra['long_video_mode'] == 'continuation'
+                assert extra['preencode_mp4'] is True
+            else:
+                assert fields['num_frames'] == str(round(seconds * 24))
+                assert 'quality' not in fields
+                assert extra == {'task': 'ref2va', 'audio_flow_shift': 3}
+            posts.append(fields)
+            return httpx.Response(200, json={'id': 'original-duration-task'})
+        if request.url.path.endswith('/content'): return httpx.Response(200, content=b'fixture-video')
+        return httpx.Response(200, json={'id': 'original-duration-task', 'status': 'completed'})
+    async def run():
+        async def submitted(value): assert value == 'original-duration-task'
+        provider = GenerationProviders(store, httpx.MockTransport(handle), poll_interval=0)
+        assert await provider.generate(config, task, submitted) == ('mp4', b'fixture-video')
+        # Recovery keeps the original duration and remote ID without reposting.
+        assert await provider.generate(config, {**task, 'externalTaskId': 'original-duration-task'}, submitted) == ('mp4', b'fixture-video')
+        assert len(posts) == 1
+    asyncio.run(run())
+
+
+def test_automatic_requests_keep_fasth3_480p_default(tmp_path_factory):
+    for resolution in [None, '自动', 'auto']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        _, task, _ = prepare(tmp_path, resolution=resolution)
+        assert task['parameters']['size'] == '832x480'
+        assert task['parameters']['resolution'] == '480p'
+
+
+def test_selection_survives_api_task_snapshot_and_actual_fasth3_multipart(tmp_path_factory):
+    for resolution, expected in [('480P', '832x480'), ('768P', '1344x768')]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        check_selection_survives_api_task_snapshot_and_actual_fasth3_multipart(tmp_path, resolution, expected)
+
+
+def check_selection_survives_api_task_snapshot_and_actual_fasth3_multipart(tmp_path, resolution, expected):
+    store, task, config = prepare(tmp_path, resolution=resolution)
+    assert task['parameters']['size'] == expected
+    assert task['parameters']['resolution'] == resolution.lower()
+    posts = []
+    def handle(request):
+        if request.method == 'POST':
+            content = BytesParser(policy=default).parsebytes(
+                ('Content-Type: ' + request.headers['content-type'] + '\r\n\r\n').encode() + request.content)
+            fields = {part.get_param('name', header='content-disposition'): part.get_payload(decode=True).decode()
+                      for part in content.iter_parts() if part.get_filename() is None}
+            assert fields['size'] == expected
+            assert fields['num_inference_steps'] == '8'
+            posts.append(fields)
+            return httpx.Response(200, json={'id': 'existing-test'})
+        if request.url.path.endswith('/content'): return httpx.Response(200, content=b'fixture-video')
+        return httpx.Response(200, json={'id': 'existing-test', 'status': 'completed'})
+    async def run():
+        accepted = []
+        async def submitted(value): accepted.append(value)
+        provider = GenerationProviders(store, httpx.MockTransport(handle), poll_interval=0)
+        assert await provider.generate(config, task, submitted) == ('mp4', b'fixture-video')
+        assert accepted == ['existing-test']
+        # Resuming must query the original job, even if a new form would be possible.
+        assert await provider.generate(config, {**task, 'externalTaskId': 'existing-test'}, submitted) == ('mp4', b'fixture-video')
+        assert len(posts) == 1
+    asyncio.run(run())
+
+
+def test_explicit_ratio_wins_over_references_and_automatic_fit_prefers_video():
+    config = {'kind': 'video', 'protocol': 'vllm_omni', 'modelId': 'FastH3-Omni', 'url': 'http://model.test/v1'}
+    node = {'videoMode': 'reference', 'referenceIds': ['photo', 'video']}
+    records = {'photo': {'kind': 'image', 'width': 512, 'height': 1024},
+               'video': {'kind': 'video', 'width': 1920, 'height': 1080}}
+    parameters = {}
+    apply_video_resolution(parameters, node, records, config, {'resolution': '768P', 'aspectRatio': '9:16'})
+    assert parameters['size'] == '768x1344'
+    apply_video_resolution(parameters, node, records, config, {'resolution': '768P', 'aspectRatio': 'adaptive'})
+    assert parameters['size'] == '1344x768'
+    records['video'].update(width=1080, height=1920)
+    apply_video_resolution(parameters, node, records, config, {'resolution': '768P', 'aspectRatio': '16:9'})
+    assert parameters['size'] == '1344x768'
+    apply_video_resolution(parameters, node, records, config, {'resolution': '768P'})
+    assert parameters['size'] == '768x1344'
+    assert records['photo']['width'] == 512  # Source/reference dimensions remain untouched.
+
+
+def test_unsupported_h3_resolutions_are_rejected_before_task_acceptance(tmp_path_factory):
+    for resolution in ['720P', '1080P', '4K']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with pytest.raises(ProjectError, match='输出分辨率'):
+            prepare(tmp_path, resolution=resolution)
+        assert not list(tmp_path.glob('projects/*/tasks/*.json'))
+
+
+def test_native_h3_explicit_resolution_reaches_form_and_continuation_stays_automatic(tmp_path):
+    _, task, config = prepare(tmp_path, resolution='768P', model='MiniMaxAI/MiniMax-H3')
+    prepared = {'prompt': '山间日出', 'images': [], 'audios': [], 'continueSize': None}
+    fields, _ = VllmOmniGeneration(None).form(config, task, prepared)
+    assert fields['size'] == '1344x768'
+    with pytest.raises(ProjectError, match='接续沿用'):
+        apply_video_resolution({}, {'videoMode': 'continuation', 'referenceIds': []}, {}, config, {'resolution': '768P'})
+
+
+def test_seedance_maps_resolution_and_rejects_1080p_image_reference():
+    config = {'kind': 'video', 'protocol': 'volcengine', 'modelId': 'doubao-seedance-2.0',
+              'url': 'https://ark.cn-beijing.volces.com/api/plan/v3'}
+    assert input_rules(config)['outputResolutions'] == ['480P', '720P', '1080P', '4K']
+    node = {'videoMode': 'reference', 'referenceIds': ['photo']}
+    records = {'photo': {'kind': 'image', 'width': 512, 'height': 512}}
+    with pytest.raises(ProjectError, match='图片参考模式'):
+        apply_video_resolution({}, node, records, config, {'resolution': '1080P'})
+    for resolution in ('480P', '720P', '4K'):
+        parameters = {}
+        apply_video_resolution(parameters, node, records, config, {'resolution': resolution})
+        assert parameters == {'resolution': resolution.lower()}
+    parameters = {}
+    apply_video_resolution(parameters, {**node, 'referenceIds': []}, {}, config, {'resolution': '1080P'})
+    assert parameters == {'resolution': '1080p'}
+
+
+def test_seedance_mini_declares_the_720p_ladder_and_4_to_15_seconds():
+    for model in ['doubao-seedance-2.0-mini', 'doubao-seedance-2-0-mini', 'doubao-seedance-2-0-mini-260615']:
+        config = {'kind': 'video', 'protocol': 'volcengine', 'modelId': model,
+                  'url': 'https://ark.cn-beijing.volces.com/api/plan/v3'}
+        rules = input_rules(config)
+        assert rules['profile'] == 'seedance-2.0'
+        assert rules['outputResolutions'] == ['480P', '720P']
+        assert rules['videoCapabilities']['outputs'] == [
+            {'resolution': '480P', 'durations': list(range(4, 16))},
+            {'resolution': '720P', 'durations': list(range(4, 16))},
+        ]
+        with pytest.raises(ProjectError, match='不支持所选分辨率'):
+            apply_video_resolution({}, {'videoMode': 'reference', 'referenceIds': []}, {}, config, {'resolution': '1080P'})
+        parameters = {}
+        apply_video_resolution(parameters, {'videoMode': 'reference', 'referenceIds': []}, {}, config,
+                               {'resolution': '720P', 'durationSeconds': 12})
+        assert parameters == {'resolution': '720p'}
+
+
+def test_seedance_fast_keeps_the_base_ladder_for_future_ids():
+    config = {'kind': 'video', 'protocol': 'volcengine', 'modelId': 'doubao-seedance-2.0',
+              'url': 'https://ark.cn-beijing.volces.com/api/plan/v3'}
+    fast = {**config, 'modelId': 'doubao-seedance-2.0-fast'}
+    assert input_rules(fast)['outputResolutions'] == ['480P', '720P']
+    assert input_rules(config)['outputResolutions'] == ['480P', '720P', '1080P', '4K']
+
+
+def test_seedance_resolution_is_forwarded_in_the_provider_json(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_seedance_resolution_is_forwarded_in_the_provider_json(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_seedance_sends_whole_seconds_because_ark_rejects_floats(tmp_path)
+
+
+def check_seedance_resolution_is_forwarded_in_the_provider_json(tmp_path):
+    store = LocalProjects(tmp_path)
+    config = {'kind': 'video', 'protocol': 'volcengine', 'modelId': 'doubao-seedance-2.0',
+              'url': 'https://ark.cn-beijing.volces.com/api/plan/v3', 'apiKey': 'fixture-key'}
+    task = {'kind': 'video', 'projectId': str(uuid4()), 'prompt': '山间日出',
+            'referenceIds': [], 'videoMode': 'reference', 'parameters': {'resolution': '4k'}}
+    posts = []
+    def handle(request):
+        if request.method == 'POST':
+            import json
+            posts.append(json.loads(request.content))
+            return httpx.Response(200, json={'id': 'original-task'})
+        if request.url.host == 'cdn.test': return httpx.Response(200, content=b'fixture-video')
+        return httpx.Response(200, json={'status': 'succeeded', 'content': {'video_url': 'https://cdn.test/result'}})
+    async def run():
+        async def submitted(value): assert value == 'original-task'
+        provider = GenerationProviders(store, httpx.MockTransport(handle), poll_interval=0)
+        assert await provider.generate(config, task, submitted) == ('mp4', b'fixture-video')
+    asyncio.run(run())
+    assert len(posts) == 1 and posts[0]['resolution'] == '4k'
+
+
+def check_seedance_sends_whole_seconds_because_ark_rejects_floats(tmp_path):
+    # The editor stores durationSeconds as 4.0; Ark answers InvalidParameter for
+    # that JSON number, so the adapter has to submit 4.
+    store = LocalProjects(tmp_path)
+    config = {'kind': 'video', 'protocol': 'volcengine', 'modelId': 'doubao-seedance-2.0-mini',
+              'url': 'https://ark.cn-beijing.volces.com/api/plan/v3', 'apiKey': 'fixture-key'}
+    task = {'kind': 'video', 'projectId': str(uuid4()), 'prompt': '小猫奔跑',
+            'referenceIds': [], 'videoMode': 'reference',
+            'parameters': {'duration': 4.0, 'ratio': '16:9', 'generate_audio': True, 'watermark': False}}
+    posts = []
+    def handle(request):
+        if request.method == 'POST':
+            import json
+            posts.append(json.loads(request.content))
+            return httpx.Response(200, json={'id': 'task-1'})
+        if request.url.host == 'cdn.test': return httpx.Response(200, content=b'fixture-video')
+        return httpx.Response(200, json={'status': 'succeeded', 'content': {'video_url': 'https://cdn.test/result'}})
+    async def run():
+        async def submitted(value): assert value == 'task-1'
+        provider = GenerationProviders(store, httpx.MockTransport(handle), poll_interval=0)
+        assert await provider.generate(config, task, submitted) == ('mp4', b'fixture-video')
+    asyncio.run(run())
+    assert posts[0]['duration'] == 4 and type(posts[0]['duration']) is int

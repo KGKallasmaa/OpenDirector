@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/guides/assets/opendirector-creative-harness.jpg" alt="OpenDirector — The Open-Source Creative Harness, with seven agent integrations and local and online models" width="900" />
+  <img src="docs/guides/assets/opendirector-creative-harness.jpg" alt="OpenDirector — The Open-Source Creative Harness, with eight agent integrations and local and online models" width="900" />
 </p>
 
 <p align="center">
@@ -62,11 +62,12 @@
 
 ---
 
-OpenDirector is a local-first, open-source AI video harness for multimodal creation on desktop and in the browser. Generate assets with an agent, choose the versions you want, and edit them on the timeline before you export an MP4.
+**OpenDirector is an open-source AI video editor.** Start with a script or a clip. Ask your AI agent to storyboard a scene, generate shots, or replace a character. Take over at any point to rewrite dialogue, choose takes, and cut them together on the timeline before exporting an MP4.
 
-Connect a self-hosted vLLM-Omni service or use commercial cloud APIs for Seedance 2.5, HappyWan, Kling 4.5 Preview, Kling 4.0, MAGI-2, and MiniMax-H3.
-
-[Local models](docs/guides/local-models.md) include [MiniMax H3 Lite](https://thinkflowlab.github.io/OpenDirector/en/guides/local-minimax-h3/), MOSS-Image, YuE2-3B, Breeze-TTS-2, MOSS-TTS-Nano, Qwen3-ASR, and MOSS-Transcribe-Diarize, depending on your platform and hardware.
+- **Generate video** with HappyWan, Kling 4.5 Preview, Seedance 2.6, MAGI-2, and MiniMax-H3 in the same project.
+- **Edit existing footage** in the [Character Replacement Workshop](docs/guides/character-workshop.md), or use FastH3 on vLLM-Omni to reshoot part of a clip, remove subtitles, or extend a shot.
+- **Create locally** with [local models](docs/guides/local-models.md) running on ComfyUI or vLLM-Omni. Generate video, images, music, and speech.
+- **Choose where to work.** Use the desktop app or deploy OpenDirector on your NAS or Linux server with [Docker](docs/guides/docker.md) and edit in your browser.
 
 You and your agent work on the same editable project. Switch between **Chat** and **Canvas**, or let any local agent that can run shell commands use the [`opendirector` CLI](docs/guides/cli.md) to work on that project.
 
@@ -85,10 +86,30 @@ OpenDirector’s creative harness connects the app and CLI to a local Project Ho
 
 ## News 🔥
 
-- [2026/12/11] We released [v0.1.8](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.8), adding structure references and video blockouts to guide the motion and camera of a regenerated clip. It also adds local MiniMax H3 Lite deployment, targeted edits in Motion Studio, and Seed Audio 1.5 text-to-audio generation.
-- [2026/12/04] We released [v0.1.7](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.7), introducing **Motion Studio**, a declarative web motion graphics editor with headless MP4 rendering and a CLI. It also adds Chat and Canvas modes, video import from links, version comparison and export, and local video compression.
-- [2026/11/21] We released [v0.1.5](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.5), adding desktop installers for macOS (Apple Silicon) and Windows (x64), plus downloadable example canvases.
-- [2026/11/06] We released [v0.1.0](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.0), the first OpenDirector release. It includes AI generation, asset management on the canvas, media editing, and export from the timeline.
+- [2026/12/21] We released [v0.1.9](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.9) with new ways to generate, edit, and create videos locally.
+  - 🎬 **Video models**. Generate shots with HappyWan, Kling 4.5 Preview, or Seedance 2.6. Use HappyWan Prime for 4K HDR.
+  - 🎭 **Character Replacement Workshop**. Detect cuts automatically, replace a character in selected shots, and keep the rest of the footage.
+  - ✂️ **AI video editing**. Edit multiple shots with HappyWan Edit, reshoot a region, remove subtitles, or extend a clip.
+  - 📝 **Script to storyboard**. Import a Word script and turn it into an editable storyboard, ready to generate shot by shot.
+  - 💻 **Local AI creation**. Run MiniMax H3 Lite for video and other models for images, music, and speech with ComfyUI or vLLM-Omni.
+  - 📦 **NAS deployment**. Run OpenDirector on your NAS or home server with Docker and edit in your browser.
+- [2026/12/11] We released [v0.1.8](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.8) with new ways to carry movement and camera angles into a new shot.
+  - 🎥 **Structure references and blockouts**. Use the movement and camera angles from a reference clip to guide a new shot.
+  - 💻 **Local video generation**. Run MiniMax H3 Lite on your Windows PC to generate video locally.
+  - ✨ **Motion Studio**. Select the part of a motion graphic you want to change and keep the rest intact.
+  - 🎧 **Text to audio**. Describe the sound you want and generate it with Seed Audio 1.5.
+- [2026/12/04] We released [v0.1.7](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.7) with Motion Studio for creating motion graphics.
+  - ✨ **Motion graphics**. Edit motion graphics in your browser or render an MP4 from the command line.
+  - 💬 **Chat and Canvas**. Describe your idea in Chat, then switch to Canvas to refine it by hand.
+  - 🔗 **Video import**. Paste a web link to bring a video into your project.
+  - 🎞️ **Compare and export**. Compare takes, export your favorite, and compress the video locally.
+- [2026/11/21] We released [v0.1.5](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.5) for Mac and Windows.
+  - 🖥️ **Desktop installers**. Install the app on a Mac with Apple silicon or a Windows x64 PC.
+  - 🎬 **Example canvas**. Import the sample canvas in one click, explore the shots, and make your own version.
+- [2026/11/06] We released [v0.1.0](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.0) with the tools to take a video from the first asset to the final cut.
+  - 🎨 **AI generation**. Generate assets for your video with AI.
+  - ✂️ **Canvas editing**. Organize and edit your media on the canvas.
+  - 🎬 **Timeline export**. Arrange your shots on the timeline and export the finished video.
 
 ## Overview
 
@@ -131,10 +152,10 @@ If macOS can’t verify OpenDirector or says it’s damaged, follow the [macOS f
 
 ### Install with AI
 
-Send the installation prompt below to your AI assistant.
+Send this prompt to an assistant with terminal access.
 
 ```text
-Install and start OpenDirector for me by following this skill: https://github.com/ThinkFlowLab/OpenDirector/blob/main/.agents/skills/install-opendirector/SKILL.md
+Install and start OpenDirector using https://github.com/ThinkFlowLab/OpenDirector/blob/main/skills/opendirector/SKILL.md
 ```
 
 ### Manual installation
@@ -152,11 +173,9 @@ Open the address printed by `opendirector serve`. For video processing, install 
 
 #### Install the DeepSeek Harness plugin
 
-Start OpenDirector. In DeepSeek Harness Desktop, open **Plugins** and select **Add plugin**. Enter `dsh-opendirector`, choose **Official npm registry**, and select **Install**.
+In DeepSeek Harness Desktop, open **Plugins** and select **Add plugin**. Enter `dsh-opendirector` and select **Install**.
 
 <img src="docs/guides/assets/dsh-plugin-install.jpg" alt="The Add plugin dialog in DeepSeek Harness Desktop with dsh-opendirector entered" width="900" />
-
-*The Add plugin dialog. Select **Official npm registry** as the install source.*
 
 #### Install from source
 
@@ -182,10 +201,11 @@ To use AI chat and generation, configure a service in **Settings → Model conne
 ## Documentation
 
 - [Installation and updates](docs/guides/installation.md) — Prerequisites, platform instructions, startup, and updates.
+- [Run MiniMax H3 Lite on Windows](https://thinkflowlab.github.io/OpenDirector/en/guides/local-minimax-h3/) — Generate video on your own hardware.
 - [User guide](docs/guides/user-guide.md) — Creation modes, model connections, AI collaboration, canvas, media editing, and export.
 - [Troubleshooting](docs/guides/user-guide.md#troubleshooting) — Installation, proxy/network settings, generation, saving, and export issues.
 - [Business CLI (Chinese)](docs/guides/cli.md) — Drive projects and Motion Studio from a terminal or Agent Shell.
-- [DeepSeek Harness plugin](plugins/deepseek-harness/README.md) — Generate media from DSH, track jobs, and continue editing in OpenDirector.
+- [DeepSeek Harness plugin](plugins/deepseek-harness/README.md) — Connect to OpenDirector, find a project in DSH, and open its canvas.
 - [Documentation index (Chinese)](docs/README.md) — Architecture, development, and validation documents.
 
 ## Community

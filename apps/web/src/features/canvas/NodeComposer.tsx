@@ -86,6 +86,7 @@ import {
 import { AudioTaskPicker } from "./AudioTaskPicker";
 import { SeedVideoLink } from "./SeedVideoLink";
 import { GenerationComposerShell } from "./GenerationComposerShell";
+import { SeedanceControls } from "./SeedanceControls";
 import { useI18n } from "../../i18n/I18nProvider";
 import {
   generationEditIdentity,
@@ -652,12 +653,13 @@ export function NodeComposer({
         ? { min: MUSIC_SECONDS.min, max: MUSIC_SECONDS.max, step: 1 }
         : model?.duration;
   const serviceModes = config?.inputRules.videoModes ?? [];
+  const seedance26 = mode === "video" && config?.inputRules.profile === "seedance-2.6";
   const happywan = mode === "video" && config?.protocol === "happywan_video";
   const fourK = happywan4K(settings, config);
   const hasFrame = firstLast && [...incomingNodes, ...(pinnedPrecheck ?? [])].some((node) => node.data.kind === "image");
-  const videoEdit = settings.videoMode === "edit";
-  const adaptiveVideo = videoEdit || settings.videoMode === "extend";
-  const autoVideoDuration = happywan && (videoEdit || settings.videoAutoDuration);
+  const videoEdit = settings.videoMode === "edit" || (seedance26 && settings.seedance?.taskType === "edit");
+  const adaptiveVideo = videoEdit || (seedance26 && settings.seedance?.taskType === "extend") || settings.videoMode === "extend";
+  const autoVideoDuration = (happywan || seedance26) && (videoEdit || settings.videoAutoDuration);
   const supportsControl = mode === "video" && serviceModes.includes("control");
   // The adapter derives duration from the control clip and aligns to model frames.
   const followsControl =
@@ -700,7 +702,8 @@ export function NodeComposer({
       ? !(value === "continuation" || value === "control" || value === "edit" || value === "extend"
           ? serviceModes.includes(value)
           : value === "first-last"
-            ? serviceModes.includes("first_frame")
+            ? serviceModes.includes("first_frame") &&
+              config?.inputRules.frameRoles?.length !== 0
             : serviceModes.includes("reference") ||
               serviceModes.includes("first_frame"))
       : Boolean(model?.videoModes && !model.videoModes.includes(value)));
@@ -1920,7 +1923,7 @@ export function NodeComposer({
               />
             </label>
           )}
-          {happywan && (
+          {(happywan || seedance26) && (
             <label className="cw-audio-toggle">
               <span>{t("generation.duration.autoVideo")}</span>
               <input type="checkbox" checked={Boolean(autoVideoDuration)} disabled={videoEdit || running || optimizing}
@@ -2041,7 +2044,11 @@ export function NodeComposer({
               </div>
             </div>
           )}
-          {happywan && (
+          {seedance26 && (
+            <SeedanceControls value={settings.seedance} reference={!firstLast}
+              onChange={(seedance) => updateSettings({ seedance })} />
+          )}
+          {(happywan || seedance26) && (
             <div className="cw-parameter-section">
               <label className="cw-field-label">
                 {t("generation.videoOutputFormat")}
@@ -2198,6 +2205,7 @@ export function NodeComposer({
             (!backend ||
               config?.protocol === "volcengine" ||
               (config?.protocol === "higgsfield_open" && config.inputRules.generateAudioOptions?.includes(false)) ||
+              config?.protocol === "openrouter" ||
               config?.protocol === "opendev_magi") && (
               <label className="cw-audio-toggle">
                 <span>

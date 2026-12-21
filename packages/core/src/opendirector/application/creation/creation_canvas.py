@@ -96,6 +96,19 @@ def current_asset(snapshot, item):
     return None
 
 
+def asset_agent_run_id(snapshot, asset):
+    provenance = asset.provenance
+    run_id = getattr(provenance, 'agentRunId', None)
+    if run_id:
+        return str(run_id)
+    job_id = getattr(provenance, 'jobId', None)
+    if not job_id:
+        return ''
+    job = next((value for value in (getattr(snapshot, 'jobs', ()) or ())
+                if str(getattr(value, 'id', '')) == str(job_id)), None)
+    return str(getattr(job, 'agentRunId', '') or '') if job is not None else ''
+
+
 def resolve_reference(snapshot, reference):
     """Resolve one level only: hidden/current and cyclic sources are ordinary reads."""
     assets = {a.id: a for a in snapshot.assets}

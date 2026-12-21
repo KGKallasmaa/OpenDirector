@@ -1,4 +1,4 @@
-import type { VideoAdapter, VideoCapabilities } from "./rules.ts";
+import type { ModelConfig, VideoAdapter, VideoCapabilities } from "./rules.ts";
 import { tNow } from "../i18n/messages.ts";
 
 export interface VideoOutputDraft {
@@ -42,6 +42,7 @@ export function createVideoCapabilities(
   defaultDuration: number,
   dimensionStep: VideoCapabilities["dimensionStep"],
   adapter: VideoAdapter = "auto",
+  protocol?: ModelConfig["protocol"],
 ): VideoCapabilities {
   if (!rows.length || rows.length > 20)
     throw new Error(tNow("errors.videoCapabilities.outputCount"));
@@ -53,6 +54,11 @@ export function createVideoCapabilities(
     )
       throw new Error(tNow("errors.videoCapabilities.resolutionName"));
     const durations = parseVideoSeconds(row.seconds);
+    if (protocol === "openrouter") {
+      if (row.width.trim() || row.height.trim())
+        throw new Error(tNow("errors.videoCapabilities.pixelUnsupported"));
+      return { resolution, durations };
+    }
     if (Boolean(row.width.trim()) !== Boolean(row.height.trim()))
       throw new Error(tNow("errors.videoCapabilities.pixelPair"));
     if (!row.width.trim()) {

@@ -26,6 +26,8 @@ colorama==0.4.6 ; sys_platform == 'win32'
     #   typer
 distlib==0.4.4
     # via opendirector (pyproject.toml)
+execnet==2.1.2
+    # via pytest-xdist
 fastapi==0.143.2
     # via opendirector (pyproject.toml)
 filelock==3.32.7
@@ -51,7 +53,9 @@ import-linter==2.16
 iniconfig==2.3.1
     # via pytest
 markdown-it-py==4.2.0
-    # via rich
+    # via
+    #   opendirector (pyproject.toml)
+    #   rich
 mdurl==0.1.2
     # via markdown-it-py
 numpy==2.5.5
@@ -69,7 +73,9 @@ pillow==13.0.0
 pillow-heif==1.8.1
     # via opendirector (pyproject.toml)
 pluggy==1.7.0
-    # via pytest
+    # via
+    #   pytest
+    #   pytest-xdist
 pydantic==2.14.1
     # via
     #   opendirector (pyproject.toml)
@@ -81,6 +87,10 @@ pygments==2.21.0
     #   pytest
     #   rich
 pytest==9.1.1
+    # via
+    #   opendirector (pyproject.toml)
+    #   pytest-xdist
+pytest-xdist==3.9.0
     # via opendirector (pyproject.toml)
 python-multipart==0.0.33
     # via opendirector (pyproject.toml)

@@ -9,13 +9,15 @@ def connection_fields(kind, connection_type='api', protocol=None, auth_mode=None
         raise ProjectError('无效的接入方式。')
     protocol = protocol or ('openai' if kind == 'agent' or connection_type == 'self_hosted' and kind not in {'video', 'vision'}
                             else 'vllm_omni' if connection_type == 'self_hosted' else 'volcengine')
-    allowed = {'agent': {'openai'}, 'image': {'openai', 'volcengine', 'vllm_omni_segmentation', 'comfyui'},
-               'video': {'higgsfield_open', 'opendev_magi', 'bigmodel_video', 'happywan_video', 'runninghub', 'kling_video', 'minimax_video_v2', 'vllm_omni', 'volcengine', 'vllm_omni_segmentation', 'vllm_omni_depth', 'vllm_omni_bodies', 'comfyui'},
+    allowed = {'agent': {'openai'}, 'image': {'openai', 'volcengine', 'openrouter', 'vllm_omni_segmentation', 'comfyui'},
+               'video': {'openrouter', 'higgsfield_open', 'opendev_magi', 'bigmodel_video', 'happywan_video', 'runninghub', 'kling_video', 'minimax_video_v2', 'vllm_omni', 'volcengine', 'vllm_omni_segmentation', 'vllm_omni_depth', 'vllm_omni_bodies', 'comfyui'},
                'audio': {'openai', 'volcengine', 'vllm_omni_music', 'vllm_omni_score', 'vllm_omni_asr'}, 'vision': {'vllm_omni'}}
     auth_mode = auth_mode or ('none' if connection_type == 'self_hosted' else 'bearer')
     proxy_mode = proxy_mode if proxy_mode is not None else 'system'
     if protocol == 'runninghub' and (auth_mode != 'bearer' or connection_type != 'api'):
         raise ProjectError('请选择 RunningHub 的可灵 4.5 Preview 及官方 API 地址。', 422, code='runninghub_model')
+    if protocol == 'openrouter' and (auth_mode != 'bearer' or connection_type != 'api'):
+        raise ProjectError('OpenRouter 接口需使用 API 密钥鉴权的服务商连接。', 422, code='openrouter_model')
     if protocol not in allowed.get(kind, set()) or auth_mode not in {'bearer', 'none'} or proxy_mode not in {'system', 'direct'}:
         raise ProjectError('接口协议或鉴权方式与模型类别不兼容。')
     return {'connectionType': connection_type, 'protocol': protocol, 'authMode': auth_mode, 'proxyMode': proxy_mode}

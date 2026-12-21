@@ -1,35 +1,44 @@
+from contextlib import contextmanager
 import asyncio
-from itertools import combinations
 import json
-from legacy_fixtures import legacy_project
-from project_paths import project_dir
-from uuid import UUID, uuid4
 import shutil
 import subprocess
+from itertools import combinations
+from uuid import UUID, uuid4
 
+import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 from filelock import Timeout
-import pytest
-
+from legacy_fixtures import legacy_project
 from opendirector.domain.creation.commands import parse_command
+from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure import creation_projects
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector.infrastructure.rename import rename_path
 from opendirector_api.creation import creation_routes
 from opendirector_api.event_hub import ProjectEventHub, probe_db_data_version, probe_manifest_stat
 from opendirector_api.main import create_app
-
+from project_paths import project_dir
 
 pytestmark = pytest.mark.cpu
 
 
-@pytest.fixture
-def api(tmp_path):
+# Creation API
+
+@contextmanager
+def make_api_case(tmp_path):
     local = LocalProjects(tmp_path)
     headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4())}
     with TestClient(create_app(local), headers=headers) as client:
         yield client, local
+
+
+@pytest.fixture
+def api(tmp_path):
+    with make_api_case(tmp_path) as value:
+        yield value
 
 
 def create(client, name='New project'):
@@ -96,7 +105,16 @@ def test_conflicting_command_id_and_stale_version_have_distinct_outcomes(api):
     assert client.get(path).json()['project']['revision'] == 1
 
 
-def test_api_exposes_only_implemented_commands_and_never_accepts_snapshot_replacement(api):
+def test_api_exposes_only_implemented_commands_and_never_accepts_snapshot_replacement(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_api_exposes_only_implemented_commands_and_never_accepts_snapshot_replacement(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_asset_list_accepts_visibility_filter_and_rejects_usage_values_in_its_place(api)
+
+
+def check_api_exposes_only_implemented_commands_and_never_accepts_snapshot_replacement(api):
     client, _ = api
     path, command, _ = create(client)
     unsupported = dict(type='project.restore', commandId=str(uuid4()), projectId=command['projectId'], payload={},
@@ -135,8 +153,18 @@ def test_navigation_catalog_defers_commit_checks_to_open(api):
     assert full['unreadable'][0]['id'] == command['projectId']
 
 
+def test_lock_timeout_has_a_retryable_code_without_hiding_other_conflicts(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_lock_timeout_has_a_retryable_code_without_hiding_other_conflicts(api, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_disk_failure_has_no_premature_event_and_retry_recovers_same_receipt(api, monkeypatch)
 
-def test_lock_timeout_has_a_retryable_code_without_hiding_other_conflicts(api, monkeypatch):
+
+def check_lock_timeout_has_a_retryable_code_without_hiding_other_conflicts(api, monkeypatch):
     from filelock import FileLock
     client, local = api
     path = local.state_dir / 'catalog.lock'
@@ -222,7 +250,7 @@ def test_views_queries_and_revision_scoped_history_do_not_replace_business_state
     assert client.post(path + '/commands', json=forged).status_code == 403
 
 
-def test_disk_failure_has_no_premature_event_and_retry_recovers_same_receipt(api, monkeypatch):
+def check_disk_failure_has_no_premature_event_and_retry_recovers_same_receipt(api, monkeypatch):
     client, _ = api
     path, command, _ = create(client)
     change = rename(command)
@@ -268,7 +296,7 @@ def test_app_assembly_recovers_a_previously_interrupted_commit(tmp_path):
         assert client.get(path + '/receipts/' + str(command.commandId)).json()['status'] == 'applied'
 
 
-def test_asset_list_accepts_visibility_filter_and_rejects_usage_values_in_its_place(api):
+def check_asset_list_accepts_visibility_filter_and_rejects_usage_values_in_its_place(api):
     client, _ = api
     path, command, _ = create(client)
     assert client.post(path + '/open').status_code == 200
@@ -488,7 +516,22 @@ def test_run_layout_reflows_subsequent_rows_after_children_grow(api):
     assert _canvas_items(client.get(path).json()) == after
 
 
-def test_run_layout_respects_locked_runs_and_ordinary_root_items(api):
+def test_run_layout_respects_locked_runs_and_ordinary_root_items(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_run_layout_respects_locked_runs_and_ordinary_root_items(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_run_layout_rejects_intersecting_locked_runs_atomically(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_run_layout_shares_material_but_rejects_shared_editable_objects(api)
+    tmp_path = tmp_path_factory.mktemp('case')
+    with make_api_case(tmp_path) as api:
+        check_run_layout_rejects_unrepresentable_placement(api)
+
+
+def check_run_layout_respects_locked_runs_and_ordinary_root_items(api):
     client, _ = api
     path, command, _ = create(client)
     project_id = command['projectId']
@@ -532,7 +575,7 @@ def test_run_layout_respects_locked_runs_and_ordinary_root_items(api):
     assert _canvas_items(client.get(path).json()) == after
 
 
-def test_run_layout_rejects_intersecting_locked_runs_atomically(api):
+def check_run_layout_rejects_intersecting_locked_runs_atomically(api):
     client, _ = api
     path, command, _ = create(client)
     project_id = command['projectId']
@@ -553,7 +596,7 @@ def test_run_layout_rejects_intersecting_locked_runs_atomically(api):
     assert _canvas_items(client.get(path).json()) == {}
 
 
-def test_run_layout_shares_material_but_rejects_shared_editable_objects(api):
+def check_run_layout_shares_material_but_rejects_shared_editable_objects(api):
     client, _ = api
     path, command, _ = create(client)
     project_id = command['projectId']
@@ -600,7 +643,7 @@ def test_run_layout_shares_material_but_rejects_shared_editable_objects(api):
         assert client.get(path).json() == before
 
 
-def test_run_layout_rejects_unrepresentable_placement(api):
+def check_run_layout_rejects_unrepresentable_placement(api):
     client, _ = api
     path, command, _ = create(client)
     project_id = command['projectId']
@@ -803,8 +846,14 @@ def test_probe_db_data_version_and_manifest_stat_detect_cross_process_mutations(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize('commit_during_subscribe', [False, True])
-async def test_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_path, monkeypatch, commit_during_subscribe):
+async def test_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_path_factory):
+    for commit_during_subscribe in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            await check_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_path, monkeypatch, commit_during_subscribe)
+
+
+async def check_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp_path, monkeypatch, commit_during_subscribe):
     local = LocalProjects(tmp_path)
     app = create_app(local)
     hub: ProjectEventHub = app.state.event_hub
@@ -999,8 +1048,15 @@ async def test_subscription_follows_project_when_another_project_reuses_its_old_
         await stream.aclose()
 
 
-@pytest.mark.parametrize('endpoint', ['open', 'open-canvas'])
-def test_reloaded_editor_survives_inflight_open_from_previous_page(api, monkeypatch, endpoint):
+def test_reloaded_editor_survives_inflight_open_from_previous_page(tmp_path_factory):
+    for endpoint in ['open', 'open-canvas']:
+        tmp_path = tmp_path_factory.mktemp('case')
+        with make_api_case(tmp_path) as api:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                check_reloaded_editor_survives_inflight_open_from_previous_page(api, monkeypatch, endpoint)
+
+
+def check_reloaded_editor_survives_inflight_open_from_previous_page(api, monkeypatch, endpoint):
     client, local = api
     path, command, _ = create(client)
     session = client.headers['X-OpenDirector-Session']
@@ -1050,3 +1106,55 @@ def test_old_pagehide_and_disconnect_cannot_release_reloaded_editor(api):
     assert client.get(path + '/edit-session').json() == {'mode': 'preview'}
     with local.transaction() as db:
         assert not db.execute('SELECT 1 FROM session_streams').fetchone()
+
+
+# Rename
+
+def test_native_rename_never_replaces_even_an_empty_destination(tmp_path):
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.mkdir()
+    target.mkdir()
+    (source / "keep").write_text("original")
+    with pytest.raises((ProjectError, OSError)):
+        rename_path(source, target)
+    assert (source / "keep").read_text() == "original"
+    assert target.is_dir()
+
+
+def test_rename_without_noreplace_support_still_never_replaces(tmp_path_factory):
+    for directory in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            check_rename_without_noreplace_support_still_never_replaces(tmp_path, monkeypatch, directory)
+
+
+def check_rename_without_noreplace_support_still_never_replaces(tmp_path, monkeypatch, directory):
+    """NFS rejects RENAME_NOREPLACE with EINVAL; files fall back to link+unlink, directories to a checked rename."""
+    import ctypes
+    import errno
+
+    from opendirector.infrastructure import rename
+
+    class Library:
+        def __init__(self, *args, **kwargs):
+            def unsupported(*arguments):
+                ctypes.set_errno(errno.EINVAL)
+                return -1
+            self.renameat2 = self.renamex_np = unsupported
+
+    monkeypatch.setattr(rename.ctypes, "CDLL", Library)
+    source, target = tmp_path / "source", tmp_path / "target"
+    if directory:
+        source.mkdir()
+        (source / "keep").write_text("original")
+    else:
+        source.write_text("original")
+    rename_path(source, target)
+    assert not source.exists() and ((target / "keep") if directory else target).read_text() == "original"
+    if directory:
+        source.mkdir()
+    else:
+        source.write_text("new")
+    with pytest.raises(ProjectError, match="已存在"):
+        rename_path(source, target)
+    assert source.exists() and ((target / "keep") if directory else target).read_text() == "original"

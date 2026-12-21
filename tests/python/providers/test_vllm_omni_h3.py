@@ -82,31 +82,31 @@ def test_h3_profile_follows_the_served_model_on_any_host():
     assert providers._profile_adapter({**H3, 'url': 'https://ark.cn-beijing.volces.com/api/plan/v3', 'modelId': 'doubao-seedance-2.0'}) is None
 
 
-@pytest.mark.parametrize('seconds,frames', [(4, 96), (107 / 24, 107), (4.5, 108), (5, 120), (10, 240), (14.375, 345), (15, 360), (124.5 / 24, 124)])
-def test_seconds_convert_to_requested_frames(seconds, frames):
-    assert video_frame_parameters(seconds) == {'fps': 24, 'num_frames': frames}
+def test_seconds_convert_to_requested_frames():
+    for seconds, frames in [(4, 96), (107 / 24, 107), (4.5, 108), (5, 120), (10, 240), (14.375, 345), (15, 360), (124.5 / 24, 124)]:
+        assert video_frame_parameters(seconds) == {'fps': 24, 'num_frames': frames}
 
 
 def prepared(images=(), audios=(), continue_from=None, size=None):
     return {'prompt': '画面', 'images': list(images), 'audios': list(audios), 'continueFrom': continue_from, 'continueSize': size}
 
 
-@pytest.mark.parametrize('mode,refs,extra,files', [
-    ('first_frame', prepared(), {'task': 't2va', 'aspect_ratio': '9:16'}, []),
-    ('first_frame', prepared([data_uri(png(), 'image/png')]), {'task': 'fl2va'}, [('input_reference', 'first_frame.png', 'image/png')]),
-    ('reference', prepared([data_uri(png(), 'image/png')], [data_uri(b'ID3', 'audio/mpeg')]), {'task': 'ref2va'},
-     [('input_references', 'image_1.png', 'image/png'), ('input_references', 'audio_1.mp3', 'audio/mpeg')]),
-    ('continuation', prepared([data_uri(png(), 'image/png')], continue_from='video_gen_a', size=(1344, 768)),
-     {'task': 'ref2va', 'continue_from': 'video_gen_a'}, [('input_references', 'image_1.png', 'image/png')]),
-])
-def test_request_form_per_mode(mode, refs, extra, files):
-    task = {'videoMode': mode, 'parameters': {'duration': 5, 'ratio': '9:16'}}
-    fields, uploads = VllmOmniGeneration(None).form(H3, task, refs)
-    assert json.loads(fields['extra_params']) == extra
-    assert fields['model'] == 'MiniMaxAI/MiniMax-H3' and fields['fps'] == '24'
-    assert [(name, upload[0], upload[2]) for name, upload in uploads] == files
-    assert fields['num_frames'] == '120' and 'quality' not in fields
-    assert fields.get('size') == ('1344x768' if mode == 'continuation' else None)
+def test_request_form_per_mode():
+    for mode, refs, extra, files in [
+        ('first_frame', prepared(), {'task': 't2va', 'aspect_ratio': '9:16'}, []),
+        ('first_frame', prepared([data_uri(png(), 'image/png')]), {'task': 'fl2va'}, [('input_reference', 'first_frame.png', 'image/png')]),
+        ('reference', prepared([data_uri(png(), 'image/png')], [data_uri(b'ID3', 'audio/mpeg')]), {'task': 'ref2va'},
+         [('input_references', 'image_1.png', 'image/png'), ('input_references', 'audio_1.mp3', 'audio/mpeg')]),
+        ('continuation', prepared([data_uri(png(), 'image/png')], continue_from='video_gen_a', size=(1344, 768)),
+         {'task': 'ref2va', 'continue_from': 'video_gen_a'}, [('input_references', 'image_1.png', 'image/png')]),
+    ]:
+        task = {'videoMode': mode, 'parameters': {'duration': 5, 'ratio': '9:16'}}
+        fields, uploads = VllmOmniGeneration(None).form(H3, task, refs)
+        assert json.loads(fields['extra_params']) == extra
+        assert fields['model'] == 'MiniMaxAI/MiniMax-H3' and fields['fps'] == '24'
+        assert [(name, upload[0], upload[2]) for name, upload in uploads] == files
+        assert fields['num_frames'] == '120' and 'quality' not in fields
+        assert fields.get('size') == ('1344x768' if mode == 'continuation' else None)
 
 
 class FakeOmni:
@@ -139,10 +139,14 @@ class FakeOmni:
         return httpx.Response(200, json={'id': job, 'status': 'completed'})
 
 
-@pytest.fixture
-def project(tmp_path):
+def make_project_case(tmp_path):
     store, pid, session = new_project(tmp_path, '接续测试')
     return store, {'id': str(pid)}, session, CreationToolAssets(store)
+
+
+@pytest.fixture
+def project(tmp_path):
+    return make_project_case(tmp_path)
 
 
 @pytest.mark.skipif(not shutil.which('ffmpeg'), reason='media fixtures require ffmpeg')
@@ -232,25 +236,27 @@ def test_canvas_continues_a_previous_h3_clip_by_its_job_id(project, tmp_path):
         probe.close()
 
 
-@pytest.mark.parametrize('size,error_code', [
-    ((250, 450), 'reference_image_too_small'), ((256, 450), None), ((256, 800), 'reference_invalid'),
-])
-def test_fasth3_preflight_checks_imported_reference_image_geometry(project, size, error_code):
-    store, value, session, canvas = project
-    image = io.BytesIO()
-    Image.new('RGB', size).save(image, format='PNG')
-    asset = canvas.import_file(value['id'], str(uuid4()), 'portrait.png', image.getvalue(), session)
-    manager = CreationGeneration(store, ModelConfigs(store.local.repository))
-    adapter = VllmOmniGeneration(manager.store)
-    config = {**H3, 'modelId': 'FastH3-Omni'}
-    spec = dict(kind='video', prompt='Replace the assigned person.', promptContent=None,
-                referenceIds=[asset['id']], videoMode='reference')
-    if error_code is None:
-        assert len(adapter.prepare_inputs(value['id'], spec, config)['references']) == 1
-    else:
-        with pytest.raises(ProjectError, match='256') as failure:
-            adapter.prepare_inputs(value['id'], spec, config)
-        assert failure.value.code == error_code
+def test_fasth3_preflight_checks_imported_reference_image_geometry(tmp_path_factory):
+    for size, error_code in [
+        ((250, 450), 'reference_image_too_small'), ((256, 450), None), ((256, 800), 'reference_invalid'),
+    ]:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        store, value, session, canvas = project
+        image = io.BytesIO()
+        Image.new('RGB', size).save(image, format='PNG')
+        asset = canvas.import_file(value['id'], str(uuid4()), 'portrait.png', image.getvalue(), session)
+        manager = CreationGeneration(store, ModelConfigs(store.local.repository))
+        adapter = VllmOmniGeneration(manager.store)
+        config = {**H3, 'modelId': 'FastH3-Omni'}
+        spec = dict(kind='video', prompt='Replace the assigned person.', promptContent=None,
+                    referenceIds=[asset['id']], videoMode='reference')
+        if error_code is None:
+            assert len(adapter.prepare_inputs(value['id'], spec, config)['references']) == 1
+        else:
+            with pytest.raises(ProjectError, match='256') as failure:
+                adapter.prepare_inputs(value['id'], spec, config)
+            assert failure.value.code == error_code
 
 
 def test_other_models_keep_rejecting_video_references(project):
@@ -298,6 +304,23 @@ def test_t2va_sends_aspect_ratio_with_and_without_size():
     assert extra == {'task': 't2va', 'aspect_ratio': '16:9'}
     _, extra = generation_fields(sized_parameters, 'first_frame', has_images=True)
     assert extra == {'task': 'fl2va'}
+
+
+@pytest.mark.parametrize('option', ['-fps_mode', '-vsync'])
+def test_guide_extraction_uses_supported_frame_sync(monkeypatch, option):
+    from opendirector.media import processing
+
+    def run(args, *, timeout):
+        if '-h' in args:
+            return f'{option} sync mode'.encode()
+        assert [arg for arg in args if arg in ('-fps_mode', '-vsync')] == [option]
+        assert args[args.index(option) + 1] == 'passthrough'
+        Path(args[-1] % 1).write_bytes(b'first')
+        Path(args[-1] % 2).write_bytes(b'last')
+
+    monkeypatch.setattr(processing, '_FRAME_SYNC', [])
+    monkeypatch.setattr(processing, '_run', run)
+    assert processing.extract_video_frames(b'video', (21, 0)) == (b'last', b'first')
 
 
 @pytest.mark.skipif(not shutil.which('ffmpeg'), reason='media fixtures require ffmpeg')
@@ -462,8 +485,13 @@ def test_slow_h3_guide_extraction_keeps_peer_generation_and_cancel_responsive(mo
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('guided', [False, True])
-def test_h3_segments_require_a_source_before_dispatch_but_allow_incomplete_preview(monkeypatch, guided):
+def test_h3_segments_require_a_source_before_dispatch_but_allow_incomplete_preview():
+    for guided in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            check_h3_segments_require_a_source_before_dispatch_but_allow_incomplete_preview(monkeypatch, guided)
+
+
+def check_h3_segments_require_a_source_before_dispatch_but_allow_incomplete_preview(monkeypatch, guided):
     loaded = []
 
     class Store:

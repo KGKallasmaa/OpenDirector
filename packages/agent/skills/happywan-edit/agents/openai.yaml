@@ -1,0 +1,4 @@
+interface:
+  display_name: "HappyWan Edit"
+  short_description: "Edit source video in OpenDirector with HappyWan"
+  default_prompt: "Use $happywan-edit to plan a source-video edit, check timing and estimate costs before generation."

@@ -56,7 +56,7 @@
 /.gitmodules                           @tzhouam @allendyu
 /apps/web/src/desktop.ts                        @tzhouam @allendyu
 /apps/web/src/desktop-chrome.css                @tzhouam @allendyu
-/.agents/skills/install-opendirector/  @tzhouam @allendyu
+/skills/opendirector/  @tzhouam @allendyu
 
 # canvas 画布
 /apps/web/src/features/canvas/  @princepride @Probiotics5333 @allendyu

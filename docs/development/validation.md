@@ -138,9 +138,9 @@ The reusable workflow's `static-checks` defaults to false and is enabled by `ci.
 
 [`ci.yml`](../../.github/workflows/ci.yml), [`codeql.yml`](../../.github/workflows/codeql.yml) and [`dsh-plugin.yml`](../../.github/workflows/dsh-plugin.yml) handle `merge_group: checks_requested` targeting main. Default checkout tests GitHub's combined SHA, not the final PR's head. Static checks remain inside the single reusable Release checks workflow. Queue runs are isolated by `run_id` and are not cancelled by PR updates. See [GitHub merge_group](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#merge_group).
 
-DSH 工作流对 PR、main push 及合并组合均返回稳定的 `tests` 结果；移除事件级 `paths` 过滤，以免 required check 永久等待。在任务内用 `select_checks.py --dsh` 比较整个事件差异，仅插件目录、DSH 工作流、`.nvmrc` 或范围选择脚本有变更时安装和运行插件测试。重命名检查新旧两侧；差异为空、基线未知、队列 SHA 不匹配或比较失败时都运行插件测试。无相关变更时任务成功并在 summary 中报告跳过依据，不把失败或取消改写为成功。
+DSH 工作流对 PR、main push 及合并组合均返回稳定的 `tests` 结果；移除事件级 `paths` 过滤，以免 required check 永久等待。在任务内用 `select_checks.py --dsh` 比较整个事件差异，仅插件目录、DSH 工作流、安装验证脚本或范围选择脚本有变更时运行插件测试并试装打包产物。重命名检查新旧两侧；差异为空、基线未知、队列 SHA 不匹配或比较失败时都运行插件测试。无相关变更时任务成功并在 summary 中报告跳过依据，不把失败或取消改写为成功。
 
-DSH reports a stable `tests` result on PRs, main pushes and merge groups. Event-level `paths` filters are removed to avoid a required check remaining pending. Inside the job, `select_checks.py --dsh` compares the entire event diff and installs/runs plugin tests only for changes to the plugin directory, DSH workflow, `.nvmrc` or selector script. Both sides of renames count. Empty diffs, unknown baselines, mismatched queue SHAs and comparison errors run plugin tests. Unrelated changes produce a successful job with a summary explaining the skip; failures and cancellations are not rewritten as success.
+DSH reports a stable `tests` result on PRs, main pushes and merge groups. Event-level `paths` filters are removed to avoid a required check remaining pending. Inside the job, `select_checks.py --dsh` compares the entire event diff and runs plugin tests and installs the tarball for changes to the plugin directory, DSH workflows, installation check or selector script. Both sides of renames count. Empty diffs, unknown baselines, mismatched queue SHAs and comparison errors run plugin tests. Unrelated changes produce a successful job with a summary explaining the skip; failures and cancellations are not rewritten as success.
 
 本地真实 Git 仓库测试覆盖“前序代码/插件 PR + 最后纯文档 PR”、纯文档组合、分叉/缺失/错配 SHA、重命名、选择结果到汇总结果的传递。它们不等于真实合并队列验收；在 PR7 强制规则前，需在 GitHub 验证并发组合、纯文档组合、失败阻止合入及所有 required check 的实际名称。main、手动及 nightly 仍保留现有完整门槛，PR/队列也未切换 Python 分层筛选。
 
@@ -455,6 +455,14 @@ L1–L4 的自动检查不调用付费模型、不依赖真实服务；真实凭
 [`tests/browser/manifest.json`](../../tests/browser/manifest.json) 是浏览器脚本 lane 归属与运行要求的唯一来源：`gate`（PR 门禁）、`extended`（nightly 普通隔离服务）、`extendedFixture`（nightly 独立 fixture 服务）、`production`（生产构建，要求 `previewSafe`）、`perf`（性能与输出验证）、`manual`（需要可见桌面或独立平台 wheel 的人工触发验收）。`npm run check:browser-manifest`（Release checks 独立步骤）校验磁盘与清单一一对应、fixture 与 previewSafe 声明与源码一致、manifest 的 gate 集合与 release-checks.yml 实际调用一致；nightly 从清单派生各 lane 列表。新增浏览器脚本登记清单即可，不修改工作流列表。
 
 `mp4_render_probe.mjs` 与 `reference_drag_performance.mjs` 需要导入 `/src/*.ts`，只在 dev server 上运行；`vite preview` lane 只运行不导入 `/src` 的脚本。需要 `--assistant-fixture` 的浏览器脚本不属于普通隔离服务阶段。
+
+同一文件可登记多个独立场景。每个 `scenario` 与顶层 `test("场景名", …)` 同名，使用小写英文字母、数字和下划线。运行器为每个场景启动独立进程，按场景名记录日志和结果。在对应的隔离服务启动后，可单独运行一个场景。
+
+A file can contain several independent scenarios. Each `scenario` matches a top-level test name using lowercase letters, digits and underscores. The runner starts a separate process per scenario and uses its name for logs and reports. With the corresponding isolated services running, select one scenario with the following command.
+
+```sh
+node --test-name-pattern='^canvas_keyboard$' tests/browser/canvas/canvas_keyboard.mjs
+```
 
 `extendedHttpFixture` 使用独立 API `:8021` 和网页 `:5181`，API 同时启用 `--http-generation-fixture --assistant-fixture`。需要 HTTP 生成适配器的脚本声明 `httpGenerationFixture: true`，需要助手替身的脚本另声明 `fixture: true`。原有 `extendedFixture` 保留 API `:8020`、网页 `:5180` 和普通生成替身。两组执行前均运行 `node scripts/check-browser-manifest.mjs --lane <lane>`；检查根据清单要求读取实际服务状态，并确认网页代理与直接 API 请求使用同一个隔离服务。
 

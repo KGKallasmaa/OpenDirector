@@ -15,6 +15,9 @@ from opendirector.agent.cli_discovery import cli_executable
 from opendirector.domain.projects import ProjectError
 
 
+CLEANUP_TIMEOUT_SECONDS = 5
+
+
 class Client:
     def __init__(self, process, observe=None):
         self.process = process
@@ -59,7 +62,7 @@ class Client:
 
     async def initialize(self, work, servers, session_id=None):
         result = await self.request('initialize', {'protocolVersion': 1,
-            'clientInfo': {'name': 'opendirector', 'version': '0.1.8'}, 'clientCapabilities': {}})
+            'clientInfo': {'name': 'opendirector', 'version': '0.1.9'}, 'clientCapabilities': {}})
         if result['protocolVersion'] != 1:
             raise ProjectError('DeepSeek Harness 不支持 ACP v1，请更新 CLI。', 503)
         params = {'cwd': str(work), 'mcpServers': servers}
@@ -165,7 +168,7 @@ async def run(process, work, blocks, model, thinking, server, observe, session_i
                 await client.write({'jsonrpc': '2.0', 'method': 'session/cancel', 'params': {'sessionId': client.session}})
             await client.close()
         with suppress(TimeoutError, OSError, ProjectError, ValueError):
-            await asyncio.wait_for(cleanup(), 5)
+            await asyncio.wait_for(cleanup(), CLEANUP_TIMEOUT_SECONDS)
         await terminate(process, group=True)
 
 

@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import sys
 from types import SimpleNamespace
 
 import httpx
@@ -163,6 +164,9 @@ def test_moss_lifecycle_with_range_download_and_persisted_modes(tmp_path, monkey
         assert not engine.installing
         record = asyncio.run(engines.deployment(moss.RECIPE_ID))
         assert record['state'] == 'ready'
+        logs = asyncio.run(engines.logs(moss.RECIPE_ID, '', (), ''))
+        assert [part['phase'] for part in logs['parts']] == ['environment', 'download', 'start', 'service']
+        assert any(files[0].path in text for _, text in logs['parts'][1]['rows'])
         assert engine.cached_weight().inUse
         with pytest.raises(ProjectError) as busy:
             asyncio.run(engine.remove_cached_weight())
@@ -209,6 +213,21 @@ def test_moss_deployment_progress(tmp_path, step, state):
     if step == 'weights':
         assert record['progress']['completedBytes'] == 12
         assert record['progress']['totalBytes'] == 24
+
+
+def test_moss_install_failure_keeps_child_output(tmp_path, monkeypatch):
+    engine = engine_for(tmp_path)
+    installer = engine.manager.installer
+
+    def fail(**kwargs):
+        installer._run([sys.executable, '-c', 'import sys; sys.exit("ERROR: missing wheel")'])
+
+    monkeypatch.setattr(installer, 'install', fail)
+    engine.install(False)
+    logs = asyncio.run(LocalEngines(engine).logs(moss.RECIPE_ID, '', (), ''))
+    assert logs['options'][0]['error'] == 'local_model_runtime'
+    assert logs['parts'][0]['rows'] == [
+        ['error', 'ERROR: missing wheel'], ['error', 'ERROR [local_h3_python]']]
 
 
 def test_moss_bad_hash_does_not_publish_weights(tmp_path, monkeypatch):

@@ -18,48 +18,48 @@ def request(language: str):
     return SimpleNamespace(headers={"accept-language": language})
 
 
-@pytest.mark.parametrize(('code', 'chinese', 'english'), [
-    ('ask_mode_runtime_unsupported', '当前 Agent 运行时暂不支持询问模式。',
-     'This Agent runtime does not support Ask mode. Choose a runtime that supports Ask mode.'),
-    ('task_conversation_changed', '请切回任务所属对话后再继续。',
-     'Switch back to the conversation that owns this task before continuing.'),
-    ('task_waiting_input', '当前任务已有待回答的问题，请等待用户回答后再继续。',
-     'This task already has an unanswered question. Wait for the answer before continuing.'),
-    ('decision_answer_conflict', '该问题已在其他页面提交了不同答案，已展示当前保存的结果。',
-     'A different answer was already submitted for this question. Review the saved answer before continuing.'),
-    ('decision_version_invalidated', '该问题已失效。请查看当前任务状态后再继续。',
-     'This question is no longer valid. Check the current task status before continuing.'),
-    ('plan_revision_stale', '计划版本已变更，请按最新版本调整。',
-     'This turn or plan revision is no longer current. Check the current task status before continuing.'),
-    ('plan_revision_stale', '此回合已无权更新任务，请查看当前任务状态。',
-     'This turn or plan revision is no longer current. Check the current task status before continuing.'),
-    ('plan_confirmation_required', '当前计划不能调整。',
-     'Check the current plan status and complete any required confirmation before continuing.'),
-    ('plan_step_reexecution_required', '修订可能重做已执行的写入。请先确认要沿用或重做的步骤。',
-     'This revision may repeat a write. Confirm which executed steps to keep or run again before revising the plan.'),
-    ('continuation_status_unknown', '原操作状态待核对，暂不能执行新版计划。',
-     'Verify the status of the previous operation before running a revised plan.'),
-])
-def test_decision_errors_are_localized_by_code(code, chinese, english):
-    assert localized_error(request('zh-CN'), chinese=chinese, status=409, code=code) == chinese
-    assert localized_error(request('en-US'), chinese=chinese, status=409, code=code) == english
+def test_decision_errors_are_localized_by_code():
+    for code, chinese, english in [
+        ('ask_mode_runtime_unsupported', '当前 Agent 运行时暂不支持询问模式。',
+         'This Agent runtime does not support Ask mode. Choose a runtime that supports Ask mode.'),
+        ('task_conversation_changed', '请切回任务所属对话后再继续。',
+         'Switch back to the conversation that owns this task before continuing.'),
+        ('task_waiting_input', '当前任务已有待回答的问题，请等待用户回答后再继续。',
+         'This task already has an unanswered question. Wait for the answer before continuing.'),
+        ('decision_answer_conflict', '该问题已在其他页面提交了不同答案，已展示当前保存的结果。',
+         'A different answer was already submitted for this question. Review the saved answer before continuing.'),
+        ('decision_version_invalidated', '该问题已失效。请查看当前任务状态后再继续。',
+         'This question is no longer valid. Check the current task status before continuing.'),
+        ('plan_revision_stale', '计划版本已变更，请按最新版本调整。',
+         'This turn or plan revision is no longer current. Check the current task status before continuing.'),
+        ('plan_revision_stale', '此回合已无权更新任务，请查看当前任务状态。',
+         'This turn or plan revision is no longer current. Check the current task status before continuing.'),
+        ('plan_confirmation_required', '当前计划不能调整。',
+         'Check the current plan status and complete any required confirmation before continuing.'),
+        ('plan_step_reexecution_required', '修订可能重做已执行的写入。请先确认要沿用或重做的步骤。',
+         'This revision may repeat a write. Confirm which executed steps to keep or run again before revising the plan.'),
+        ('continuation_status_unknown', '原操作状态待核对，暂不能执行新版计划。',
+         'Verify the status of the previous operation before running a revised plan.'),
+    ]:
+        assert localized_error(request('zh-CN'), chinese=chinese, status=409, code=code) == chinese
+        assert localized_error(request('en-US'), chinese=chinese, status=409, code=code) == english
 
 
-@pytest.mark.parametrize(('status', 'code', 'chinese', 'english'), [
-    (409, 'decision_not_answered', '当前问题尚未保存答案，无法接续。',
-     'Submit an answer to this question before resuming the task.'),
-    (409, 'plan_missing', '当前任务尚无可确认的计划版本。',
-     'The task has no plan to confirm. Save the plan first.'),
-    (422, 'plan_step_kind_mismatch', '只有检查步骤可以登记检查结果。',
-     'Only inspection steps can record an inspection result.'),
-    (409, 'continuation_resume_failed', '接续启动失败。',
-     'The assistant could not start the continuation. Retry using the saved answer.'),
-    (409, 'continuation_plan_missing', '接续没有保存新版计划。',
-     'The assistant did not save an updated plan. Retry using the saved answer.'),
-])
-def test_execution_errors_are_localized_by_code(status, code, chinese, english):
-    assert localized_error(request('zh-CN'), chinese=chinese, status=status, code=code) == chinese
-    assert localized_error(request('en-US'), chinese=chinese, status=status, code=code) == english
+def test_execution_errors_are_localized_by_code():
+    for status, code, chinese, english in [
+        (409, 'decision_not_answered', '当前问题尚未保存答案，无法接续。',
+         'Submit an answer to this question before resuming the task.'),
+        (409, 'plan_missing', '当前任务尚无可确认的计划版本。',
+         'The task has no plan to confirm. Save the plan first.'),
+        (422, 'plan_step_kind_mismatch', '只有检查步骤可以登记检查结果。',
+         'Only inspection steps can record an inspection result.'),
+        (409, 'continuation_resume_failed', '接续启动失败。',
+         'The assistant could not start the continuation. Retry using the saved answer.'),
+        (409, 'continuation_plan_missing', '接续没有保存新版计划。',
+         'The assistant did not save an updated plan. Retry using the saved answer.'),
+    ]:
+        assert localized_error(request('zh-CN'), chinese=chinese, status=status, code=code) == chinese
+        assert localized_error(request('en-US'), chinese=chinese, status=status, code=code) == english
 
 
 def test_blank_custom_answer_validation_is_localized():
@@ -116,6 +116,12 @@ def test_model_list_failure_keeps_status_url_and_cause() -> None:
 
 
 def test_a_side_artifact_is_refused_in_the_interface_language():
+    check_a_side_artifact_is_refused_in_the_interface_language()
+    check_a_video_reference_is_refused_in_the_interface_language()
+    check_a_delete_in_flight_is_reported_in_the_interface_language()
+
+
+def check_a_side_artifact_is_refused_in_the_interface_language():
     for code, chinese, english in [
         ('result_not_adoptable', '附加产物（音轨、字幕）不能替代主结果采用。',
          'A side artifact such as an audio track or subtitle cannot replace the adopted result. '
@@ -125,7 +131,7 @@ def test_a_side_artifact_is_refused_in_the_interface_language():
         assert localized_error(request('zh-CN'), chinese=chinese, status=422, code=code) == chinese
 
 
-def test_a_video_reference_is_refused_in_the_interface_language():
+def check_a_video_reference_is_refused_in_the_interface_language():
     for code, chinese, english in [
         ('audio_reference_video', '参考视频需为 MP4 或 MOV，时长 4 秒至 6 分钟。',
          'A video reference must be MP4 or MOV, 4 seconds to 6 minutes.'),
@@ -145,6 +151,13 @@ def test_a_video_reference_is_refused_in_the_interface_language():
 
 
 def test_seed_audio_storage_errors_have_english_copy():
+    check_seed_audio_storage_errors_have_english_copy()
+    check_matting_error_codes_remain_localized_when_backend_copy_changes()
+    check_structure_reference_error_codes_have_english_copy()
+    check_blockout_error_codes_have_english_copy()
+
+
+def check_seed_audio_storage_errors_have_english_copy():
     for code, expected in [
         ('seed_audio_storage', 'Configure the model account object storage'),
         ('seed_audio_storage_rejected', 'Object storage rejected the upload'),
@@ -163,7 +176,7 @@ def test_accept_language_uses_the_primary_language() -> None:
     assert wants_english(request("")) is False
 
 
-def test_matting_error_codes_remain_localized_when_backend_copy_changes() -> None:
+def check_matting_error_codes_remain_localized_when_backend_copy_changes() -> None:
     for code, expected in [
         ('tool_concept_translation', 'short English subject description'),
         ('tool_no_video_match', 'not found in the video'),
@@ -172,7 +185,7 @@ def test_matting_error_codes_remain_localized_when_backend_copy_changes() -> Non
         assert localized_error(request('zh-CN'), chinese='更新后的中文', status=422, code=code) == '更新后的中文'
 
 
-def test_structure_reference_error_codes_have_english_copy() -> None:
+def check_structure_reference_error_codes_have_english_copy() -> None:
     for code, expected in [
         ('tool_structure_reference_duration', 'no longer than 30 seconds'),
         ('tool_structure_reference_frames', 'at most 2048 frames'),
@@ -182,7 +195,7 @@ def test_structure_reference_error_codes_have_english_copy() -> None:
         assert localized_error(request('zh-CN'), chinese='更新后的中文', status=422, code=code) == '更新后的中文'
 
 
-def test_blockout_error_codes_have_english_copy() -> None:
+def check_blockout_error_codes_have_english_copy() -> None:
     for code, expected in [
         ('tool_blockout_duration', 'no longer than 30 seconds'),
         ('tool_blockout_frames', 'at most 2048 frames'),
@@ -208,7 +221,12 @@ def test_chinese_and_english_messages_do_not_mix() -> None:
     )
 
 
-def test_specific_code_wins_and_generic_code_falls_back_to_status() -> None:
+def test_specific_code_wins_and_generic_code_falls_back_to_status():
+    check_specific_code_wins_and_generic_code_falls_back_to_status()
+    check_size_and_timeout_statuses_are_more_specific_than_generic_codes()
+
+
+def check_specific_code_wins_and_generic_code_falls_back_to_status() -> None:
     assert localized_error(
         request("en-US"), chinese="中文", status=422, code="invalid_input"
     ).startswith("The request is invalid")
@@ -224,7 +242,7 @@ def test_specific_code_wins_and_generic_code_falls_back_to_status() -> None:
     )
 
 
-def test_size_and_timeout_statuses_are_more_specific_than_generic_codes() -> None:
+def check_size_and_timeout_statuses_are_more_specific_than_generic_codes() -> None:
     assert (
         localized_error(
             request("en-US"), chinese="中文", status=413, code="invalid_input"
@@ -251,7 +269,7 @@ def test_command_conflict_and_missing_receipt_localize_in_both_languages() -> No
     assert localized_error(request("zh-CN"), chinese="没有该命令的已提交回执。", status=404, code="missing_receipt") == "没有该命令的已提交回执。"
 
 
-def test_a_delete_in_flight_is_reported_in_the_interface_language() -> None:
+def check_a_delete_in_flight_is_reported_in_the_interface_language() -> None:
     chinese = '这条对话正在删除，请稍后重试。'
     assert localized_error(request('zh-CN'), chinese=chinese, status=409) == chinese
     assert (

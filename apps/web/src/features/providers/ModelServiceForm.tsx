@@ -1,4 +1,5 @@
 import { ProviderPicker } from "./ProviderPicker";
+import "./model-settings.css";
 import {
   useEffect,
   useId,
@@ -25,6 +26,7 @@ import { ModelCapabilityCard } from "./ModelCapabilityCard";
 import { ModelRowDetails } from "./ModelRowDetails";
 import {
   PROVIDER_PRESETS,
+  discoveredModelSelection,
   matchingConnections,
   needsObjectStorage,
   providerPresetFor,
@@ -75,7 +77,7 @@ export function ModelServiceForm({
   catalog: BackendModels;
   capability?: FirstRunCapability;
   onClose: () => void;
-  onSaved?: (models: ModelConfig[]) => void;
+  onSaved?: (models: ModelConfig[], primary?: ModelConfig) => void;
   cancelButtonRef?: Ref<HTMLButtonElement>;
   onLockChange?: (capability: FirstRunCapability, locked: boolean) => void;
   multiModal?: boolean;
@@ -113,6 +115,7 @@ export function ModelServiceForm({
     inputModalities:
       kind === "agent" ? (existing ? existing.inputModalities ?? ["text"] : ["text", "image"]) : undefined,
   }, connection);
+  const [primaryModelId, setPrimaryModelId] = useState("");
   const [selectedModels, setSelectedModels] = useState<string[]>(() =>
     existing
       ? catalog.models
@@ -171,13 +174,20 @@ export function ModelServiceForm({
     };
   }, [connectionId]);
   const continuesSetup = capability === "text_response" && Boolean(onSaved);
+  const choosePrimary = continuesSetup && kind === "agent";
+  const currentPrimary = selectedModels.includes(primaryModelId)
+    ? primaryModelId
+    : selectedModels[0] ?? "";
   const selectedTestFailed = continuesSetup && selectedModels.some((id) => results[id]?.status === "failed");
   const segmentation = value.protocol === "vllm_omni_segmentation";
   const depth = value.protocol === "vllm_omni_depth";
   const score = value.protocol === "vllm_omni_score";
   const bodies = value.protocol === "vllm_omni_bodies";
   const preset = PROVIDER_PRESETS.find((item) => item.id === presetId);
-  const mediaPresetModels = kind === "agent" ? undefined : preset?.modelsByKind?.[kind];
+  const mediaPresetModels =
+    kind === "agent" || value.protocol === "openrouter"
+      ? undefined
+      : preset?.modelsByKind?.[kind];
   const bailian = value.protocol === "happywan_video";
   const fetchPrerequisite = bailian && !workspace
     ? "models.service.bailianWorkspaceRequired"
@@ -207,17 +217,19 @@ export function ModelServiceForm({
       if (!current) return current;
       const hasAttempt =
         current.receipts.length > 0 || Object.keys(current.pending).length > 0;
+      const draft = hasAttempt && current.draft
+        ? {
+            url: current.draft.url,
+            apiKey: current.draft.apiKey,
+            authMode: current.draft.authMode,
+            connectionType: current.draft.connectionType,
+          }
+        : undefined;
       return {
         receipts: current.receipts,
         pending: current.pending,
-        draft: hasAttempt && current.draft
-          ? {
-              url: current.draft.url,
-              apiKey: current.draft.apiKey,
-              authMode: current.draft.authMode,
-              connectionType: current.draft.connectionType,
-            }
-          : undefined,
+        draft,
+        kinds: draft ? current.kinds : undefined,
       };
     });
   const update = (patch: ConnectionPatch) => {
@@ -261,7 +273,9 @@ export function ModelServiceForm({
         models.length > 0 &&
         models.length <= 200
       ) {
-        setSelectedModels(models);
+        setSelectedModels(
+          discoveredModelSelection(value.protocol, selectedModels, models),
+        );
       }
       setLoaded(true);
       setConnectionOpen(false);
@@ -318,7 +332,10 @@ export function ModelServiceForm({
         storageNeeded && storageEntered ? storage : null,
         appendOnly,
       );
-      if (onSaved) onSaved(saved);
+      const primary = choosePrimary
+        ? saved.find((model) => model.modelId === currentPrimary) ?? saved[0]
+        : undefined;
+      if (onSaved) onSaved(saved, primary);
       else onClose();
     } catch (failure) {
       setError(errorMessage(failure));
@@ -331,6 +348,15 @@ export function ModelServiceForm({
     const preset = PROVIDER_PRESETS.find((item) => item.id === id);
     setPresetId(id);
     setProtocolChosen(true);
+    if (mode === "manage" && kind === "video" && id === "vllm-omni-video" &&
+        connection?.connectionType === "self_hosted" && connection.protocol === "comfyui" &&
+        !connection.localCapabilities) {
+      update({ protocol: "vllm_omni" });
+      setConnectionOpen(true);
+      setLoaded(false);
+      setDiscoveryError("");
+      return;
+    }
     setConnection(undefined);
     const presetModels = [...(preset?.modelsByKind?.[kind] ?? [])];
     setSelectedModels(presetModels);
@@ -654,6 +680,9 @@ export function ModelServiceForm({
         {value.protocol === "higgsfield_open" && (
           <p className="cw-model-note">{t("models.service.higgsfieldNote")}</p>
         )}
+        {value.protocol === "openrouter" && (
+          <p className="cw-model-note">{t("models.service.openrouterNote")}</p>
+        )}
         <ModelPicker
           modelPlaceholder={t("models.service.modelPlaceholder")}
           available={modelIds}
@@ -673,6 +702,8 @@ export function ModelServiceForm({
           }}
           onTest={kind === "agent" ? (id) => void test(id) : undefined}
           results={results}
+          primary={choosePrimary ? currentPrimary : undefined}
+          onPrimaryChange={choosePrimary ? setPrimaryModelId : undefined}
           compact
           renderRowTest={(id) => (
             <ModelRowDetails
@@ -728,9 +759,12 @@ export function ModelServiceForm({
             (selectedModels.length > 200
               ? t("models.service.tooManyModels")
               : selectedModels.length
-                ? t("models.service.willEnable", {
-                    count: selectedModels.length,
-                  })
+                ? t(
+                    choosePrimary
+                      ? "models.service.willEnableCurrent"
+                      : "models.service.willEnable",
+                    { count: selectedModels.length, model: currentPrimary },
+                  )
                 : t("models.service.selectAtLeastOne"))}
         </div>
         {!existing && multiModal && !connection && (

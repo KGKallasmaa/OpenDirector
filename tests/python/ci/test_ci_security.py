@@ -62,22 +62,22 @@ def test_source_analysis_uses_pinned_actions_and_limited_permissions(workflow):
     assert 'secrets.' not in str(job)
 
 
-@pytest.mark.parametrize('status', ['success', 'failure', 'cancelled', 'skipped', 'timed_out', '', 'unknown', None])
-def test_actual_aggregate_command_rejects_every_unsettled_result(workflow, status):
-    job = workflow['jobs']['checks']
-    assert job['name'] == 'CodeQL / checks'
-    assert job['if'] == 'always()' and job['needs'] == 'analyze'
-    assert 'continue-on-error' not in job
-    step = job['steps'][0]
-    assert step['env'] == {'ANALYSIS_RESULT': '${{ needs.analyze.result }}'}
-    assert 'if' not in step and 'continue-on-error' not in step
-    args = shlex.split(step['run'])
-    assert args[:2] == ['python', '-c']
-    env = {**os.environ, 'PYTHONIOENCODING': 'utf-8'}
-    env.pop('ANALYSIS_RESULT', None)
-    if status is not None:
-        env['ANALYSIS_RESULT'] = status
-    result = subprocess.run([sys.executable, *args[1:]], env=env,
-                            capture_output=True, text=True, encoding='utf-8', timeout=10)
-    assert (result.returncode == 0) == (status == 'success'), result.stderr
-    assert 'CodeQL analysis' in result.stdout
+def test_actual_aggregate_command_rejects_every_unsettled_result(workflow):
+    for status in ['success', 'failure', 'cancelled', 'skipped', 'timed_out', '', 'unknown', None]:
+        job = workflow['jobs']['checks']
+        assert job['name'] == 'CodeQL / checks'
+        assert job['if'] == 'always()' and job['needs'] == 'analyze'
+        assert 'continue-on-error' not in job
+        step = job['steps'][0]
+        assert step['env'] == {'ANALYSIS_RESULT': '${{ needs.analyze.result }}'}
+        assert 'if' not in step and 'continue-on-error' not in step
+        args = shlex.split(step['run'])
+        assert args[:2] == ['python', '-c']
+        env = {**os.environ, 'PYTHONIOENCODING': 'utf-8'}
+        env.pop('ANALYSIS_RESULT', None)
+        if status is not None:
+            env['ANALYSIS_RESULT'] = status
+        result = subprocess.run([sys.executable, *args[1:]], env=env,
+                                capture_output=True, text=True, encoding='utf-8', timeout=10)
+        assert (result.returncode == 0) == (status == 'success'), result.stderr
+        assert 'CodeQL analysis' in result.stdout

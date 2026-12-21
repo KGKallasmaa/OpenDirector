@@ -694,13 +694,15 @@ def test_installer_child_processes_detach_stdin(tmp_path, monkeypatch):
     python = installer.layout.python
     python.parent.mkdir(parents=True, exist_ok=True)
     python.touch()
+    import sys
     calls = []
+    popen = subprocess.Popen
 
-    def fake_run(args, **kwargs):
+    def capture(args, **kwargs):
         calls.append(kwargs)
-        return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+        return popen([sys.executable, '-c', 'pass'], **kwargs)
 
-    monkeypatch.setattr(module.subprocess, 'run', fake_run)
+    monkeypatch.setattr(module.subprocess, 'Popen', capture)
     installer._run(['python', '-m', 'pip', '--version'])
     assert installer._imports('torch') is True
     assert len(calls) == 2

@@ -32,6 +32,10 @@ try {
     id: "codex", label: "Codex", group: "harness", modelSource: "cli",
     modelOverride: true, available: true, status: "ready",
   };
+  const opencode = {
+    id: "opencode", label: "OpenCode", group: "harness", modelSource: "settings",
+    modelOverride: false, available: true, status: "ready",
+  };
   const claude = { ...codex, id: "claude", label: "Claude Code", status: "needs_login" };
   const defaultAgent = { ...codex, id: "default", label: "Default", group: "default", modelSource: "settings", modelOverride: false };
   const slowHarness = { ...codex, id: "deepseek", label: "DeepSeek Harness", status: "checking" };
@@ -41,9 +45,9 @@ try {
     await route.fulfill({ json: { ...slowHarness, status: "unknown" } }).catch(() => {});
   });
   await page.route(/\/assistant\/runtimes\?probe=false$/, (route) =>
-    route.fulfill({ json: [slowHarness, { ...codex, status: "checking" }, claude] }));
-  await page.route(/\/assistant\/runtimes\/(codex|claude)\/status$/, (route) =>
-    route.fulfill({ json: route.request().url().includes("codex") ? codex : claude }));
+    route.fulfill({ json: [slowHarness, { ...codex, status: "checking" }, opencode, claude] }));
+  await page.route(/\/assistant\/runtimes\/(codex|opencode|claude)\/status$/, (route) =>
+    route.fulfill({ json: route.request().url().includes("codex") ? codex : route.request().url().includes("opencode") ? opencode : claude }));
   await page.route("**/assistant/runtimes/default/status", (route) => route.fulfill({ json: defaultAgent }));
   const languageModel = `first-run-agent-${projectId.slice(0, 8)}`;
   const videoModels = ["alpha", "beta"].map((suffix) => `first-run-video-${projectId.slice(0, 8)}-${suffix}`);
@@ -363,13 +367,20 @@ try {
   await assistantTitle.waitFor();
   await welcome.getByRole("button", { name: "Use an existing harness", exact: true }).click();
   await welcome.getByRole("button", { name: /^Codex/ }).click();
+  await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
+  const cliHarnessAssistant = await page.request.get(base + projectPath + "/assistant", { headers });
+  assert.ok(cliHarnessAssistant.ok(), await cliHarnessAssistant.text());
+  assert.equal((await cliHarnessAssistant.json()).runtime, "codex");
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
+  await welcome.getByRole("button", { name: /^OpenCode/ }).click();
   const harnessLanguage = welcome.getByRole("searchbox", { name: "Search language models" });
   await harnessLanguage.waitFor();
   await welcome.getByRole("button", { name: new RegExp(`^${languageModel}`) }).click();
   await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
   const harnessAssistant = await page.request.get(base + projectPath + "/assistant", { headers });
   assert.ok(harnessAssistant.ok(), await harnessAssistant.text());
-  assert.equal((await harnessAssistant.json()).runtime, "codex");
+  assert.equal((await harnessAssistant.json()).runtime, "opencode");
   assert.equal((await harnessAssistant.json()).modelSelections.agent, savedLanguage.id);
   await welcome.getByRole("button", { name: "Back", exact: true }).click();
   await harnessLanguage.waitFor();

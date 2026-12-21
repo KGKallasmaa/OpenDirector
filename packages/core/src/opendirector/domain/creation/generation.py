@@ -61,7 +61,22 @@ class VideoReferenceUrl(Contract):
         description='Public HTTPS media URL readable without signing in.')
 
 
+class ArkMedia(Contract):
+    role: Literal['first_frame', 'last_frame', 'reference_image', 'reference_video', 'reference_audio'] = Field(description='Ark input role.')
+    uri: str = Field(pattern=r'^asset://[A-Za-z0-9_-]+$', max_length=256, description='Approved Ark library asset URI, not a local project asset ID.')
+
+
+class SeedanceOptions(Contract):
+    arkMedia: tuple[ArkMedia, ...] = Field(default=(), max_length=50, description='Existing Ark library references, appended after local references.')
+    priority: int = Field(default=0, strict=True, ge=0, le=9, description='Remote queue priority within the endpoint.')
+    taskType: Literal['auto', 'reference', 'edit', 'extend'] = Field(default='auto', description='Reference intent. Edit and extend require a video and follow its ratio. Edit also follows its duration.')
+    webSearch: bool = Field(default=False, description='Allow Ark to search the web.')
+    expiresAfter: int = Field(default=172800, strict=True, ge=3600, le=259200, description='Remote task lifetime in seconds.')
+
+
 class VideoParameters(Contract):
+    seedance: SeedanceOptions | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Volcano Ark Seedance 2.6 only. Use reference mode for explicit reference, edit or extend.')
     h3Segment: H3Segment | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Native H3 source-video segment and optional timeline guides.')
     seed: int | None = Field(default=None, strict=True, ge=0, le=2**31 - 1, exclude_if=lambda value: value is None,
@@ -565,7 +580,7 @@ def execution_spec(spec, references, rules):
     mode = effective_video_mode({
         'mode': spec.parameters.videoMode,
         'allowedModes': rules.videoModes,
-        'hasNonTextMedia': bool(spec.parameters.referenceMediaUrls) or any(
+        'hasNonTextMedia': bool(spec.parameters.referenceMediaUrls or (spec.parameters.seedance and spec.parameters.seedance.arkMedia)) or any(
             ref.transmission != 'context_only' and ref.asset.kind != 'text' for ref in references),
         'configured': True,
     })
@@ -754,7 +769,34 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
     if keyframes:
         validate_keyframes(spec, rules, keyframes, has_reference=any(ref.asset.kind in {'image', 'video'} for ref in transmitted))
     params = spec.parameters
-    if rules.profile == 'happywan':
+    if params.seedance is not None and rules.profile != 'seedance-2.6':
+        raise ProjectError('这些参数仅适用于火山方舟 Seedance 2.6。', 422, code='seedance_model')
+    if rules.profile == 'seedance-2.6':
+        options = params.seedance or SeedanceOptions()
+        remote = [item.role for item in options.arkMedia]
+        if params.videoMode == 'first_frame':
+            slots = ['first_frame' if ref.role == 'reference' else ref.role
+                     for ref in transmitted if ref.asset.kind == 'image'] + remote
+            if (set(slots) - {'first_frame', 'last_frame'} or len(slots) != len(set(slots))
+                    or submitting and 'last_frame' in slots and 'first_frame' not in slots):
+                raise ProjectError('首尾帧模式需要一张首帧，可额外指定一张尾帧。', 422, code='seedance_frames')
+        elif any(role in {'first_frame', 'last_frame'} for role in remote):
+            raise ProjectError('首尾帧素材需要使用首尾帧模式。', 422, code='seedance_frames')
+        for kind, maximum in [('image', rules.maxImages), ('video', rules.maxVideos), ('audio', rules.maxAudios)]:
+            if kinds.count(kind) + remote.count('reference_' + kind) > maximum:
+                raise ProjectError('本地与方舟参考合计最多 30 张图片、10 段视频、10 段音频。', 422, code='seedance_count')
+        if params.aspectRatio and params.aspectRatio not in rules.aspectRatios:
+            raise ProjectError('请选择 Seedance 2.6 支持的画幅比例。', 422, code='seedance_ratio')
+        if options.taskType != 'auto' and (params.videoMode != 'reference' or
+                submitting and not remote and not any(ref.asset.kind in {'image', 'video', 'audio'} for ref in transmitted)):
+            raise ProjectError('请切换到素材参考模式并添加参考素材。', 422, code='seedance_reference')
+        if submitting and options.taskType in {'edit', 'extend'}:
+            minimum = 4 if options.taskType == 'edit' else 2
+            if 'reference_video' not in remote and not any(ref.asset.kind == 'video' and (ref.metadata.durationSeconds or 0) >= minimum for ref in transmitted):
+                raise ProjectError('编辑需要至少一段 4–30 秒的视频，延长需要至少一段 2–30 秒的视频。', 422, code='seedance_video')
+        if params.dynamicRange:
+            raise ProjectError('当前模型不支持所选的智能时长或产物选项。', 422, code='happywan_options')
+    elif rules.profile == 'happywan':
         from opendirector.domain.providers.happywan import validate_intent
         validate_intent(params.model_dump(), [ref.asset.kind for ref in transmitted], submitting=submitting,
                         model=model.modelId, default=rules.videoCapabilities.defaultResolution if rules.videoCapabilities else '1080P')

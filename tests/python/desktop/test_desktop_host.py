@@ -4,6 +4,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 
 from fastapi.testclient import TestClient
 import pytest
@@ -14,6 +15,7 @@ from opendirector_api.desktop import (
     bind_local_listener,
     remove_server_discovery,
     resolve_preferred_port,
+    runtime_check,
     write_server_discovery,
 )
 from opendirector_api.main import create_app
@@ -24,7 +26,17 @@ from opendirector.infrastructure.local_projects import LocalProjects
 pytestmark = pytest.mark.cpu
 
 
-def test_desktop_local_api_protects_cross_origin_while_allowing_local_clients(tmp_path):
+def test_desktop_local_api_protects_cross_origin_while_allowing_local_clients(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_desktop_local_api_protects_cross_origin_while_allowing_local_clients(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_browser_update_requests_share_desktop_state_without_opening_links(tmp_path)
+    check_desktop_bind_local_listener_steps_past_busy_ports()
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_desktop_host_serves_local_web_and_api_with_port_stepping_end_to_end(tmp_path)
+
+
+def check_desktop_local_api_protects_cross_origin_while_allowing_local_clients(tmp_path):
     with TestClient(create_app(LocalProjects(tmp_path))) as client:
         assert client.get('/api/health').status_code == 403
         assert client.get(
@@ -36,7 +48,7 @@ def test_desktop_local_api_protects_cross_origin_while_allowing_local_clients(tm
         assert client.get('/api/creation/projects', headers=headers).status_code == 200
 
 
-def test_browser_update_requests_share_desktop_state_without_opening_links(tmp_path):
+def check_browser_update_requests_share_desktop_state_without_opening_links(tmp_path):
     calls = []
 
     async def updates(action, value):
@@ -72,7 +84,7 @@ def test_standalone_web_preferences_survive_restart_but_dev_is_manual(tmp_path, 
             assert not client.post('/api/updates/automatic', json={'enabled': development == '1'}).json()['automatic']
 
 
-def test_desktop_bind_local_listener_steps_past_busy_ports():
+def check_desktop_bind_local_listener_steps_past_busy_ports():
     occupants: list[socket.socket] = []
     try:
         first = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -110,6 +122,52 @@ def test_desktop_resolve_preferred_port_defaults_to_18000(monkeypatch):
     assert resolve_preferred_port() == 18123
     monkeypatch.setenv('OPENDIRECTOR_DESKTOP_PORT', 'not-a-port')
     assert resolve_preferred_port() == 18000
+
+
+def test_desktop_runtime_check_returns_versions_and_rejects_missing_command(monkeypatch, tmp_path):
+    import opendirector.agent.native as agent_native
+    import opendirector.installation as installation
+    import opendirector_api.desktop as desktop
+
+    (tmp_path / 'index.html').write_text('<!doctype html>', encoding='utf-8')
+    monkeypatch.setattr(installation, 'web_root', lambda: tmp_path)
+    monkeypatch.setattr(agent_native, 'executable', lambda _name: '/fake/agent')
+    monkeypatch.setattr(agent_native, 'version_command', lambda path: ([path, '--version'], {'OD_TEST': '1'}))
+    monkeypatch.setattr(desktop.shutil, 'which', lambda name: f'/fake/{name}')
+
+    outputs = {
+        '/fake/agent': 'agent 1.2.3\nextra line\n',
+        '/fake/ffmpeg': 'ffmpeg version 7.0\nbuilt with clang\n',
+        '/fake/ffprobe': 'ffprobe version 7.0\nbuilt with clang\n',
+    }
+
+    barrier = threading.Barrier(3, timeout=2)
+
+    def fake_run(args, *, env, capture_output, text, timeout, check):
+        barrier.wait()
+        assert capture_output is True
+        assert text is True
+        assert timeout == 20
+        assert check is True
+        if args[0] == '/fake/agent':
+            assert args == ['/fake/agent', '--version']
+            assert env == {'OD_TEST': '1'}
+        else:
+            assert args[1:] == ['-version']
+            assert env is None
+        return subprocess.CompletedProcess(args, 0, stdout=outputs[args[0]], stderr='')
+
+    monkeypatch.setattr(desktop.subprocess, 'run', fake_run)
+    assert runtime_check() == {
+        'python': sys.version.split()[0],
+        'agent': 'agent 1.2.3',
+        'ffmpeg': 'ffmpeg version 7.0',
+        'ffprobe': 'ffprobe version 7.0',
+    }
+
+    monkeypatch.setattr(desktop.shutil, 'which', lambda name: None if name == 'ffmpeg' else f'/fake/{name}')
+    with pytest.raises(RuntimeError, match='ffmpeg is missing from the bundled runtime.'):
+        runtime_check()
 
 
 def test_desktop_server_discovery_write_and_owned_cleanup(tmp_path):
@@ -156,7 +214,7 @@ def test_desktop_rejects_bad_parent_handshake_without_starting(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
-def test_desktop_host_serves_local_web_and_api_with_port_stepping_end_to_end(tmp_path):
+def check_desktop_host_serves_local_web_and_api_with_port_stepping_end_to_end(tmp_path):
     dist = tmp_path / 'dist'
     dist.mkdir()
     (dist / 'index.html').write_text('<!doctype html><title>OpenDirector</title>', encoding='utf-8')
@@ -242,7 +300,14 @@ def test_desktop_host_serves_local_web_and_api_with_port_stepping_end_to_end(tmp
             process.wait(timeout=5)
 
 
-def test_lan_workspace_requires_tls_credentials_and_exact_origin(tmp_path):
+def test_lan_workspace_requires_tls_credentials_and_exact_origin(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_lan_workspace_requires_tls_credentials_and_exact_origin(tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    check_ssh_listener_serves_authenticated_api_and_closes_with_workspace(tmp_path)
+
+
+def check_lan_workspace_requires_tls_credentials_and_exact_origin(tmp_path):
     password = 'a' * 40
     with pytest.raises(ValueError):
         LanAccess('0.0.0.0', 18000, password.encode())
@@ -301,7 +366,7 @@ def test_ssh_browser_port_keeps_lan_and_tunnel_authorities_separate():
     assert status(credentials=()) == status(credentials=(auth, auth)) == 401
 
 
-def test_ssh_listener_serves_authenticated_api_and_closes_with_workspace(tmp_path):
+def check_ssh_listener_serves_authenticated_api_and_closes_with_workspace(tmp_path):
     import asyncio
 
     import httpx

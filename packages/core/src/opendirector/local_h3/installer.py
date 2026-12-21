@@ -149,19 +149,26 @@ class Installer:
         self.layout = Layout(Path(root) if root else default_root())
         self.python = python or sys.executable
         self._client = client
+        self.on_output: Callable[[str], None] | None = None
 
     @property
     def platform_ok(self) -> bool:
         return catalog.supported_host(platform.system(), platform.machine())
 
-    def _run(self, args, cwd: Path | None = None) -> subprocess.CompletedProcess:
-        process = subprocess.run([str(item) for item in args], cwd=str(cwd) if cwd else None,
-                                 capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                 env={**os.environ, 'PYTHONIOENCODING': 'utf-8', 'PIP_DISABLE_PIP_VERSION_CHECK': '1'})
-        if process.returncode != 0:
-            detail = (process.stderr or process.stdout or '').strip().splitlines()
-            raise LocalH3Error('local_h3_python', detail=detail[-1] if detail else f'exit {process.returncode}')
-        return process
+    def _run(self, args, cwd: Path | None = None) -> None:
+        env = {**os.environ, 'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1',
+               'PIP_DISABLE_PIP_VERSION_CHECK': '1'}
+        detail = ''
+        with subprocess.Popen([str(item) for item in args], cwd=str(cwd) if cwd else None,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                              encoding='utf-8', errors='replace', env=env) as process:
+            for line in process.stdout:
+                if line.strip():
+                    detail = line.strip()
+                    if self.on_output:
+                        self.on_output(line.rstrip())
+        if process.returncode:
+            raise LocalH3Error('local_h3_python', detail=detail or f'exit {process.returncode}')
 
     def _from_sources(self, name, sample, transfer):
         route = SourceRoute(config_root(), name, sample)

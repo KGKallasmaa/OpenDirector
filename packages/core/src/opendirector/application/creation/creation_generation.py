@@ -203,6 +203,8 @@ class CreationGeneration(GenerationRuntime):
             if content is not None:
                 content.insert(0, dict(type='text', text=prefix + ('\n\n' if content else '')))
         adapter_content = {}
+        if spec.kind == 'video' and spec.parameters.seedance:
+            adapter_content['arkMedia'] = [item.model_dump() for item in spec.parameters.seedance.arkMedia]
         if job.runningHubSucceededAt:
             adapter_content['runningHubSucceededAt'] = job.runningHubSucceededAt.isoformat()
         if spec.kind == 'video' and spec.arkReferenceAssetIds:
@@ -234,6 +236,12 @@ class CreationGeneration(GenerationRuntime):
             'video': {'duration': 5, 'ratio': 'adaptive', 'generate_audio': True},
             'audio': {'speaker': 'zh_female_vv_uranus_bigtts', 'audio_params': {'format': 'mp3', 'sample_rate': 24000}}}[spec.kind]
         intent = spec.parameters.model_dump(exclude_none=True)
+        if config['protocol'] == 'openrouter':
+            from opendirector.domain.providers import openrouter
+            if spec.kind == 'image':
+                return openrouter.image_parameters(config, intent)
+            if spec.kind == 'video':
+                return openrouter.video_parameters(config, intent)
         if spec.kind == 'video' and config['protocol'] == 'opendev_magi':
             from opendirector.domain.providers.opendev_magi import parameters as opendev_magi_parameters
             return opendev_magi_parameters(config, intent)
@@ -354,6 +362,28 @@ class CreationGeneration(GenerationRuntime):
                 # 2.5 rejects an explicit ratio on first/last frames: the keyframe
                 # image decides the output ratio, so the request must say adaptive.
                 params['ratio'] = 'adaptive'
+            if rules['profile'] == 'seedance-2.6':
+                options = spec.parameters.seedance
+                params.update(output_format=spec.parameters.outputFormat or 'mp4',
+                              return_last_frame=spec.parameters.returnLastFrame)
+                if spec.parameters.autoDuration:
+                    params['duration'] = -1
+                if node['videoMode'] == 'first_frame' and any(records[key]['kind'] == 'image' for key in node['referenceIds']):
+                    params['ratio'] = 'adaptive'
+                if options:
+                    if options.arkMedia and node['videoMode'] == 'first_frame':
+                        params['ratio'] = 'adaptive'
+                    if options.priority:
+                        params['priority'] = options.priority
+                    if options.taskType != 'auto':
+                        params['omni_reference_task_type'] = options.taskType
+                    if options.taskType in {'edit', 'extend'}:
+                        params['ratio'] = 'adaptive'
+                    if options.taskType == 'edit':
+                        params['duration'] = -1
+                    if options.webSearch:
+                        params['tools'] = [{'type': 'web_search'}]
+                    params['execution_expires_after'] = options.expiresAfter
             output = dict(intent)
             if output.get('resolution') == 'auto' and output.get('aspectRatio') and rules['profile'] in {'standard-video', 'fasth3-omni', 'vllm-omni-h3'}:
                 if node.get('videoMode') == 'continuation':
@@ -401,7 +431,7 @@ class CreationGeneration(GenerationRuntime):
             profile = input_rules(config)['profile']
             return dict(kind=kind, size=parameters['size'],
                 quality=parameters.get('quality', 'auto'),
-                responseFormat='b64_json' if profile in {'vllm-omni-image', 'vllm-omni-qwen-image'} else 'url' if config['protocol'] == 'volcengine' or profile in {'moss-image', 'minimax-h3-image', 'bigmodel-glm-image'} else None,
+                responseFormat='b64_json' if profile in {'vllm-omni-image', 'vllm-omni-qwen-image'} else 'url' if config['protocol'] == 'volcengine' or profile in {'moss-image', 'minimax-h3-image', 'bigmodel-glm-image', 'openrouter-image'} else None,
                 outputFormat='png', watermark=parameters.get('watermark_enabled', parameters.get('watermark')),
                 numInferenceSteps=parameters.get('num_inference_steps'), guidanceScale=parameters.get('guidance_scale'))
         if kind == 'audio' and parameters.get('creation_type') == 'music':
@@ -434,6 +464,8 @@ class CreationGeneration(GenerationRuntime):
             return dict(kind=kind, durationSeconds=None if parameters['duration'] == -1 else parameters['duration'],
                         resolution=parameters['resolution'], watermark=parameters['watermark'],
                         generateAudio=parameters['audio'])
+        if parameters.get('duration') == -1:
+            parameters = {k: v for k, v in parameters.items() if k != 'duration'}
         mapping = {'durationSeconds': 'duration', 'size': 'size', 'resolution': 'resolution', 'fps': 'fps',
             'numFrames': 'num_frames', 'numInferenceSteps': 'num_inference_steps', 'guidanceScale': 'guidance_scale',
             'seed': 'seed', 'watermark': 'watermark', 'generateAudio': 'generate_audio'}
@@ -517,6 +549,12 @@ class CreationGeneration(GenerationRuntime):
                 elif requested_mode != 'submit-explicit':
                     if requested_mode != 'submit' or await retry_storage_lock(self._dispatch_requires_explicit_recovery, latest):
                         return
+            if requested_mode == 'download' and mode == 'remote':
+                fallback = await self._openrouter_signed_download(task, latest, pinned, mode)
+                if fallback is None:
+                    return
+                mode = 'download'
+                config = {**fallback, 'proxyMode': latest.inputSnapshot.model.proxyMode}
             if mode not in {'submit', 'remote', 'download', 'local'} or latest.cancelRequested and (latest.remoteCancellation == 'confirmed' or mode == 'submit'):
                 return
             if mode in {'submit', 'remote'} and config is None:
@@ -1138,7 +1176,8 @@ class CreationGeneration(GenerationRuntime):
             changes['remoteCancellation'] = ('unknown' if task.get('errorDetails') else 'requested') if task.get('externalTaskId') else 'not_requested'
             if changes['recovery'] == 'submit':
                 changes['resumeAllowed'] = False
-        if job.cancelRequested and (task.get('errorDetails') or {}).get('providerStatus') == 'cancelled':
+        if job.cancelRequested and (task.get('remoteCancellation') == 'confirmed'
+                or (task.get('errorDetails') or {}).get('providerStatus') == 'cancelled'):
             changes.update(status='cancelled', remoteCancellation='confirmed', resumeAllowed=False, recovery='retry')
         updated = Job.model_validate({**job.model_dump(), **changes, 'revision': job.revision + 1})
         if updated.model_copy(update={'revision': job.revision}) == job:
@@ -1314,6 +1353,20 @@ class CreationGeneration(GenerationRuntime):
             position={'x': x, 'y': y}, width=width, height=height, parentId=origin.parentId,
             binding={'role': 'material', 'objectRef': asset_ref(asset)})
 
+    @staticmethod
+    async def _openrouter_signed_download(task, job, pinned, mode):
+        if task.get('protocol') != 'openrouter' or mode != 'remote':
+            return None
+        from opendirector.integrations.openrouter import is_credential_free_result_url
+        snapshot_config = {**job.inputSnapshot.model.model_dump(mode='json'), 'apiKey': '', 'authMode': 'none'}
+        try:
+            metadata = await asyncio.to_thread(gateway().results(pinned, task['id']).metadata)
+        except ProjectError:
+            return None
+        if metadata and is_credential_free_result_url(metadata.get('url'), snapshot_config):
+            return snapshot_config
+        return None
+
     async def recover(self, project_id, job_id, session=None, *, explicit=False, wait=False, allow_submit=True, queued_only=False):
         job = await retry_storage_lock(self.get_job, project_id, job_id)
         if job is None or job.status == 'succeeded':
@@ -1379,9 +1432,13 @@ class CreationGeneration(GenerationRuntime):
                     # Keep the accepted adapter and download policy without current credentials.
                     config = {**job.inputSnapshot.model.model_dump(mode='json'), 'apiKey': '', 'authMode': 'none'}
                 else:
-                    task.update(status='interrupted', recovery='review', resumeAllowed=False)
-                    await asyncio.to_thread(self.checkpoint, project_id, task, pinned)
-                    return job
+                    fallback = await self._openrouter_signed_download(task, job, pinned, mode)
+                    if fallback is not None:
+                        mode, config = 'download', fallback
+                    else:
+                        task.update(status='interrupted', recovery='review', resumeAllowed=False)
+                        await asyncio.to_thread(self.checkpoint, project_id, task, pinned)
+                        return job
         if config is not None:
             config = {**config, 'proxyMode': job.inputSnapshot.model.proxyMode}
         launch_mode = mode
@@ -1413,7 +1470,9 @@ class CreationGeneration(GenerationRuntime):
                     raise ProjectError('原模型配置已变化，供应商取消未确认。', 409)
                 trace_token = MODEL_JOB_CONTEXT.set((str(project_id), str(job_id)))
                 try:
-                    await self.provider.cancel(config, job.externalTaskId)
+                    result = await self.provider.cancel(config, job.externalTaskId)
+                    if result == 'confirmed':
+                        task['remoteCancellation'] = 'confirmed'
                 finally:
                     MODEL_JOB_CONTEXT.reset(trace_token)
                 task.update(status='cancelled', recovery='remote', resumeAllowed=True, errorDetails=None)
@@ -1428,7 +1487,7 @@ class CreationGeneration(GenerationRuntime):
             task = self.task(job)
             if stopped_before_dispatch:
                 task['errorDetails'] = None
-            task.update(status='cancelled', recovery=self.recovery(task, str(self.directory(project_id))), resumeAllowed=False)
+            task.update(status='cancelled', recovery=self._persisted_recovery(task, str(self.directory(project_id))), resumeAllowed=False)
             self.checkpoint(project_id, task, str(self.directory(project_id)))
         self.cancelled.discard(job_id)
 

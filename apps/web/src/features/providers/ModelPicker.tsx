@@ -23,6 +23,8 @@ export function ModelPicker({
   onTest,
   results,
   renderRowTest,
+  primary,
+  onPrimaryChange,
   compact = false,
 }: {
   modelPlaceholder: string;
@@ -39,6 +41,8 @@ export function ModelPicker({
   onTest?: (id: string) => void;
   results: Record<string, ModelTestResult>;
   renderRowTest?: (id: string) => ReactNode;
+  primary?: string;
+  onPrimaryChange?: (id: string) => void;
   compact?: boolean;
 }) {
   const t = useT();
@@ -306,6 +310,21 @@ export function ModelPicker({
                         : t("generation.picker.test")}
                   </span>
                 </button>
+              )}
+              {onPrimaryChange && isSelected && (
+                <span className="cw-model-current">
+                  <label>
+                    <input
+                      type="radio"
+                      name={`${manualFieldId}-current`}
+                      checked={primary === id}
+                      disabled={disabled}
+                      aria-label={t("generation.picker.currentAria", { id })}
+                      onChange={() => onPrimaryChange(id)}
+                    />
+                    <span>{t("generation.picker.current")}</span>
+                  </label>
+                </span>
               )}
               {isSelected && renderRowTest?.(id)}
               {results[id]?.status === "failed" && (

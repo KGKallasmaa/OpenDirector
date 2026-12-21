@@ -1,3 +1,4 @@
+from test_creation_canvas_service import make_project_case
 from uuid import uuid4
 import pytest
 
@@ -13,10 +14,16 @@ from test_creation_canvas_service import project, media, send, text_material, ve
 pytestmark = pytest.mark.cpu
 
 
-@pytest.mark.parametrize('transition', ['undo', 'redo'])
-@pytest.mark.parametrize('locked_owner', ['node', 'parent', 'second_owner'])
-@pytest.mark.parametrize('actor', ['ui', 'agent'])
-def test_timeline_text_history_rechecks_all_current_owner_locks(project, tmp_path, transition, locked_owner, actor):
+def test_timeline_text_history_rechecks_all_current_owner_locks(tmp_path_factory):
+    for actor in ['ui', 'agent']:
+        for locked_owner in ['node', 'parent', 'second_owner']:
+            for transition in ['undo', 'redo']:
+                tmp_path = tmp_path_factory.mktemp('case')
+                project = make_project_case(tmp_path)
+                check_timeline_text_history_rechecks_all_current_owner_locks(project, tmp_path, transition, locked_owner, actor)
+
+
+def check_timeline_text_history_rechecks_all_current_owner_locks(project, tmp_path, transition, locked_owner, actor):
     from test_timeline_fonts import timeline_document
     store, pid, session = project
     document, _, _ = timeline_document(project, tmp_path)
@@ -52,7 +59,20 @@ def test_timeline_text_history_rechecks_all_current_owner_locks(project, tmp_pat
     assert store.snapshot(pid) == before
 
 
-def test_history_allows_lock_unlock_and_unrelated_edits_with_locked_timeline(project, tmp_path):
+def test_history_allows_lock_unlock_and_unrelated_edits_with_locked_timeline(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_history_allows_lock_unlock_and_unrelated_edits_with_locked_timeline(project, tmp_path)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_shared_editor_history_checks_attached_media_owner_lock(project)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_history_reads_take_the_catalog_lock_only_to_resolve_the_head(project, monkeypatch)
+
+
+def check_history_allows_lock_unlock_and_unrelated_edits_with_locked_timeline(project, tmp_path):
     from test_timeline_fonts import timeline_document
     store, pid, session = project
     document, _, _ = timeline_document(project, tmp_path)
@@ -83,7 +103,7 @@ def test_history_allows_lock_unlock_and_unrelated_edits_with_locked_timeline(pro
     assert owner().locked
 
 
-def test_shared_editor_history_checks_attached_media_owner_lock(project):
+def check_shared_editor_history_checks_attached_media_owner_lock(project):
     store, pid, session = project
     item, _ = media(project, kind='image')
     doc_id = uuid4()
@@ -107,7 +127,7 @@ def test_shared_editor_history_checks_attached_media_owner_lock(project):
     assert store.snapshot(pid) == before
 
 
-def test_history_reads_take_the_catalog_lock_only_to_resolve_the_head(project, monkeypatch):
+def check_history_reads_take_the_catalog_lock_only_to_resolve_the_head(project, monkeypatch):
     store, pid, session = project
     item, _ = media(project)
     for x in (10, 20):
@@ -215,8 +235,15 @@ def test_history_toolbar_avoids_deep_copies_and_replay_reads_history_once(projec
     assert copied == []
 
 
-@pytest.mark.parametrize('verify_bytes', [False, True])
-def test_warm_writes_reuse_validated_history_and_keep_idempotent_receipts(project, monkeypatch, verify_bytes):
+def test_warm_writes_reuse_validated_history_and_keep_idempotent_receipts(tmp_path_factory):
+    for verify_bytes in [False, True]:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project = make_project_case(tmp_path)
+            check_warm_writes_reuse_validated_history_and_keep_idempotent_receipts(project, monkeypatch, verify_bytes)
+
+
+def check_warm_writes_reuse_validated_history_and_keep_idempotent_receipts(project, monkeypatch, verify_bytes):
     from opendirector.infrastructure.creation_projects import CommitRecord
     store, pid, session = project
     store._verify_record_bytes = verify_bytes
@@ -274,7 +301,16 @@ def deletion(project, asset, preview):
         expectedPreview=preview['fingerprint'], payload=dict(assetIds=[asset.id], clearHistory=preview['clearsAllUndoRedo'])))
 
 
-def test_delete_preview_protects_visible_and_undo_then_clears_only_canvas_undo(project):
+def test_delete_preview_protects_visible_and_undo_then_clears_only_canvas_undo(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_delete_preview_protects_visible_and_undo_then_clears_only_canvas_undo(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_delete_expired_preview_and_restart_after_publication(project)
+
+
+def check_delete_preview_protects_visible_and_undo_then_clears_only_canvas_undo(project):
     store, pid, session = project
     item, asset = text_material(project)
     history = CreationHistory(store)
@@ -293,7 +329,7 @@ def test_delete_preview_protects_visible_and_undo_then_clears_only_canvas_undo(p
     assert store.execute(command, session=session) == receipt
 
 
-def test_delete_expired_preview_and_restart_after_publication(project):
+def check_delete_expired_preview_and_restart_after_publication(project):
     store, pid, session = project
     item, asset = text_material(project)
     history = CreationHistory(store)
@@ -318,7 +354,23 @@ def test_delete_expired_preview_and_restart_after_publication(project):
     assert restarted.execute(command, session=session).status == 'applied'
 
 
-def test_asset_list_uses_hidden_current_and_history_usage_is_authoritative(project):
+def test_asset_list_uses_hidden_current_and_history_usage_is_authoritative(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_asset_list_uses_hidden_current_and_history_usage_is_authoritative(project)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_asset_list_batches_history_and_tool_dependencies_without_stale_usage(project, monkeypatch)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_asset_list_visibility_uses_all_owners_and_group_visibility_before_paging(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_asset_categories_include_subject_and_timeline_nodes_with_counts_before_paging(project)
+
+
+def check_asset_list_uses_hidden_current_and_history_usage_is_authoritative(project):
     store, pid, session = project
     item, asset = text_material(project)
     assert send(store, pid, 'canvas.hide', session=session, versions=[ver('canvas_item', item)], itemId=item.id).status == 'applied'
@@ -328,7 +380,22 @@ def test_asset_list_uses_hidden_current_and_history_usage_is_authoritative(proje
     assert listing['items'][0]['usage']['used']
 
 
-def test_undo_material_binding_restores_empty_without_deleting_immutable_asset(project):
+def test_undo_material_binding_restores_empty_without_deleting_immutable_asset(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_undo_material_binding_restores_empty_without_deleting_immutable_asset(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_reference_remove_undo_retains_identity_and_monotonic_revision(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_stack_document_retains_hidden_material_even_after_clearing_undo(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_asset_used_only_by_an_active_pinned_reference_stays_listed_after_becoming_a_source(project)
+
+
+def check_undo_material_binding_restores_empty_without_deleting_immutable_asset(project):
     store, pid, session = project
     item, asset = text_material(project)
     materialize = next(record for record in store.history(pid) if record.command.type == 'canvas.materialize')
@@ -341,7 +408,7 @@ def test_undo_material_binding_restores_empty_without_deleting_immutable_asset(p
     assert store.snapshot(pid).canvasItems[0].binding.role == 'material'
 
 
-def test_reference_remove_undo_retains_identity_and_monotonic_revision(project):
+def check_reference_remove_undo_retains_identity_and_monotonic_revision(project):
     store, pid, session = project
     source, _ = text_material(project)
     target, spec = media(project)
@@ -360,7 +427,7 @@ def test_reference_remove_undo_retains_identity_and_monotonic_revision(project):
     assert send(store, pid, 'reference.remove', session=session, versions=[ver('reference', ref)], referenceId=ref.id).status == 'rejected'
 
 
-def test_stack_document_retains_hidden_material_even_after_clearing_undo(project):
+def check_stack_document_retains_hidden_material_even_after_clearing_undo(project):
     store, pid, session = project
     item, asset = text_material(project)
     assert send(store, pid, 'canvas.hide', session=session, versions=[ver('canvas_item', item)], itemId=item.id).status == 'applied'
@@ -371,7 +438,7 @@ def test_stack_document_retains_hidden_material_even_after_clearing_undo(project
     assert any(reason['type'] == 'editor_document' for reason in preview['usage'][0]['reasons'])
 
 
-def test_asset_list_batches_history_and_tool_dependencies_without_stale_usage(project, monkeypatch):
+def check_asset_list_batches_history_and_tool_dependencies_without_stale_usage(project, monkeypatch):
     from opendirector.infrastructure.creation_projects import durable_json
     from opendirector.ports.gateway import gateway
 
@@ -429,7 +496,7 @@ def test_asset_list_batches_history_and_tool_dependencies_without_stale_usage(pr
     assert {row['asset'].id for row in refreshed['items']} == {tool_input.id, unused.id}
 
 
-def test_asset_list_visibility_uses_all_owners_and_group_visibility_before_paging(project):
+def check_asset_list_visibility_uses_all_owners_and_group_visibility_before_paging(project):
     store, pid, session = project
     item, asset = text_material(project)
     service = CreationHistory(store)
@@ -459,7 +526,7 @@ def test_asset_list_visibility_uses_all_owners_and_group_visibility_before_pagin
     assert service.asset_list(pid, visibility='visible', text='SECOND')['items'][0]['asset'].id == asset.id
 
 
-def test_asset_categories_include_subject_and_timeline_nodes_with_counts_before_paging(project):
+def check_asset_categories_include_subject_and_timeline_nodes_with_counts_before_paging(project):
     from io import BytesIO
     from PIL import Image
     from opendirector.application.library.creation_assets import CreationAssets
@@ -515,7 +582,7 @@ def test_asset_categories_include_subject_and_timeline_nodes_with_counts_before_
     assert service.asset_list(pid, category='subject', text='empty', visibility='visible')['total'] == 0
 
 
-def test_asset_used_only_by_an_active_pinned_reference_stays_listed_after_becoming_a_source(project):
+def check_asset_used_only_by_an_active_pinned_reference_stays_listed_after_becoming_a_source(project):
     from opendirector.application.creation.creation_canvas import asset_ref
     store, pid, session = project
     assert send(store, pid, 'asset.writeText', session=session, name='pinned.md', text='fixed').status == 'applied'
@@ -555,7 +622,18 @@ def test_asset_used_only_by_an_active_pinned_reference_stays_listed_after_becomi
     assert service.usage(store.snapshot(pid), source.id)['used']
 
 
-def test_node_reference_catalog_reads_only_the_chosen_nodes_media(project, monkeypatch):
+def test_node_reference_catalog_reads_only_the_chosen_nodes_media(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_node_reference_catalog_reads_only_the_chosen_nodes_media(project, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project = make_project_case(tmp_path)
+        check_reference_catalog_checks_files_against_its_one_snapshot(project, monkeypatch)
+
+
+def check_node_reference_catalog_reads_only_the_chosen_nodes_media(project, monkeypatch):
     store, pid, _ = project
     first, first_asset = text_material(project, title='First')
     text_material(project, title='Second')
@@ -575,7 +653,7 @@ def test_node_reference_catalog_reads_only_the_chosen_nodes_media(project, monke
     assert not service.reference_catalog(pid, [first.id])[0]['available']
 
 
-def test_reference_catalog_checks_files_against_its_one_snapshot(project, monkeypatch):
+def check_reference_catalog_checks_files_against_its_one_snapshot(project, monkeypatch):
     store, pid, _ = project
     text_material(project, title='First')
     text_material(project, title='Second')

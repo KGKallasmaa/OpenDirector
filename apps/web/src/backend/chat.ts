@@ -3,6 +3,7 @@ import type { ReferenceContent } from "../features/assistant/chatReferenceConten
 import { defaultTranslate } from "../features/assistant/assistantTranslate.ts";
 import type { Translate } from "../i18n/I18nProvider.tsx";
 import { headers, json, request, responseError, storageRequest } from "./api.ts";
+import type { ChatCanvasLink, ChatCanvasLinkCandidate } from "../contracts/generated.ts";
 
 export type AgentRuntime =
   | "default"
@@ -81,8 +82,10 @@ export interface InheritedJob {
   name: string;
   jobId: string | null;
 }
+export type { ChatCanvasLink, ChatCanvasLinkCandidate };
 export interface ChatMessage {
   traceEngine?: "pi";
+  canvasLinks?: ChatCanvasLink[];
   revisionOf?: string;
   inheritedJobs?: InheritedJob[];
   publishedTimelines?: {
@@ -226,6 +229,19 @@ function normalizeConversation<T extends Conversation>(value: T): T {
 }
 
 const path = (id: string) => `/creation/projects/${id}/assistant`;
+export const resolveCanvasLink = (
+  projectId: string,
+  link: Pick<ChatCanvasLink, "target" | "turnId" | "nodeId" | "assetId">,
+) =>
+  request<ChatCanvasLink>(
+    path(projectId) + "/canvas-links/resolve",
+    json("POST", {
+      target: link.target,
+      turnId: link.turnId,
+      nodeId: link.nodeId,
+      assetId: link.assetId,
+    }),
+  );
 export const conversations = (id: string, signal?: AbortSignal) =>
   request<{ activeId: string; items: ConversationSummary[] }>(
     path(id) + "/conversations",

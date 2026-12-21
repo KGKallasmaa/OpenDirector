@@ -27,6 +27,14 @@ def generation_capability_parameters(config, kind, parameters, *, has_images=Fal
             if profile == 'vllm-omni-image':
                 from opendirector.integrations.vllm_omni_image import SAMPLING_FIELDS
                 result.update({key: parameters[key] for key in SAMPLING_FIELDS if key in parameters})
+        elif profile == 'openrouter-image':
+            result = dict(
+                n=1,
+                output_format=parameters.get('output_format', 'png'),
+                response_format=parameters.get('response_format', 'url'),
+            )
+            if parameters.get('aspect_ratio'):
+                result['aspect_ratio'] = parameters['aspect_ratio']
         else:
             # The generic OpenAI generation provider does not transmit its
             # internal response_format/output_format preparation defaults.
@@ -35,7 +43,7 @@ def generation_capability_parameters(config, kind, parameters, *, has_images=Fal
                 result['quality'] = parameters['quality']
             if profile == 'moss-image':
                 result.update(response_format='url', prompt_enhance=False)
-        if not has_images:
+        if not has_images and profile != 'openrouter-image':
             result['n'] = 1
     elif kind == 'audio':
         result = dict(response_format='mp3')

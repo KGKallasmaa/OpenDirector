@@ -376,6 +376,52 @@
 .cw-assistant-message-text {
   white-space: pre-wrap;
 }
+.cw-chat-canvas-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--chat-border);
+  border-radius: 10px;
+  background: var(--chat-hover);
+}
+.cw-chat-canvas-link p {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--chat-muted);
+  font-size: 12px;
+}
+.cw-chat-canvas-link ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cw-chat-canvas-link button {
+  max-width: 100%;
+  padding: 5px 11px;
+  border: 1px solid var(--chat-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--chat-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.cw-chat-canvas-link button:hover,
+.cw-chat-canvas-link button:focus-visible {
+  background: var(--chat-border);
+}
+.cw-chat-canvas-link button:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: 2px;
+}
 .cw-chat-suggestions {
   display: flex;
   flex-wrap: wrap;

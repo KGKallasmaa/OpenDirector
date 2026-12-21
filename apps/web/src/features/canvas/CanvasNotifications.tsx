@@ -2,22 +2,29 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CanvasIcon } from "./CanvasIcon";
 import { useT } from "../../i18n/I18nProvider";
 
+export interface CanvasNotificationAction {
+  label: string;
+  onClick: () => void;
+}
+
 interface CanvasNotification {
   id: number;
   message: string;
   /** A failure, drawn in the danger colour and announced as an alert. */
   error?: boolean;
+  action?: CanvasNotificationAction;
 }
 
 export function useCanvasNotifications() {
   const [notifications, setNotifications] = useState<CanvasNotification[]>([]);
   const sequence = useRef(0);
-  const notify = useCallback((message: string, options?: { error?: boolean }) => {
+  const notify = useCallback((message: string, options?: { error?: boolean; action?: CanvasNotificationAction }) => {
     if (!message) return;
     const notification = {
       id: ++sequence.current,
       message,
       ...(options?.error ? { error: true } : {}),
+      ...(options?.action ? { action: options.action } : {}),
     };
     setNotifications((current) => [...current, notification]);
   }, []);
@@ -44,7 +51,7 @@ function Notification({
   );
 
   useEffect(() => {
-    if (paused || exiting) return;
+    if (paused || exiting || notification.action) return;
     const started = Date.now();
     const timer = setTimeout(() => setExiting(true), remaining.current);
     return () => {
@@ -54,7 +61,7 @@ function Notification({
         remaining.current - (Date.now() - started),
       );
     };
-  }, [paused, exiting]);
+  }, [paused, exiting, notification.action]);
 
   useEffect(() => {
     if (!exiting) return;
@@ -82,6 +89,18 @@ function Notification({
           >
             {notification.message}
           </span>
+          {notification.action && (
+            <button
+              type="button"
+              className="cw-toast-action"
+              onClick={() => {
+                notification.action!.onClick();
+                setExiting(true);
+              }}
+            >
+              {notification.action.label}
+            </button>
+          )}
           <button
             type="button"
             className="cw-toast-close"

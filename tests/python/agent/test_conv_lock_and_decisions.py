@@ -1,27 +1,36 @@
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
-from contextlib import contextmanager
 import json
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
+from contextlib import contextmanager
 from uuid import uuid4, uuid5
 
-from fastapi.testclient import TestClient
 import pytest
-
-from opendirector.agent.decisions import (
-    AnswerItemInput, AskUserInput, DecisionAnswerSubmit, DecisionStore, PlanAdjustInput, UpdatePlanInput,
-)
+from fastapi.testclient import TestClient
 from opendirector.agent import conversations as disk_store
+from opendirector.agent.decisions import (
+    AnswerItemInput,
+    AskUserInput,
+    DecisionAnswerSubmit,
+    DecisionStore,
+    PlanAdjustInput,
+    UpdatePlanInput,
+)
+from opendirector.agent.tools import command_help
 from opendirector.application.creation.creation_history import CreationHistory
-from opendirector.domain.creation.commands import parse_command
+from opendirector.domain.creation.commands import COMMAND_MODELS, parse_command
+from opendirector.domain.creation.validation import ContractError, validate_command
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure import local_projects
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector_api.agent import Conversations, Draft
 from opendirector_api.main import create_app
+from pydantic import ValidationError
+from test_creation_canvas_service import media, send, ver
 
-pytestmark = pytest.mark.cpu
+# Conv lock and decisions
 
 SAMPLE_QUESTION = {
     'id': 'duration',
@@ -33,8 +42,7 @@ SAMPLE_QUESTION = {
 }
 
 
-@pytest.fixture
-def project_env(tmp_path):
+def make_project_env_case(tmp_path):
     projects = CreationProjects(LocalProjects(tmp_path))
     pid, session = uuid4(), str(uuid4())
     receipt = projects.execute(parse_command({
@@ -46,6 +54,11 @@ def project_env(tmp_path):
     assert receipt.status == 'applied'
     projects.open(pid, session)
     return projects, pid, session
+
+
+@pytest.fixture
+def project_env(tmp_path):
+    return make_project_env_case(tmp_path)
 
 
 def _write_text_asset(projects: CreationProjects, pid, session: str, name: str):
@@ -72,7 +85,25 @@ def _delete_asset(projects: CreationProjects, pid, session: str, asset):
     assert receipt.status == 'applied'
 
 
-def test_conversations_and_decision_store_bypass_catalog_lock(project_env):
+@pytest.mark.cpu
+def test_conversations_and_decision_store_bypass_catalog_lock(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project_env = make_project_env_case(tmp_path)
+    check_conversations_and_decision_store_bypass_catalog_lock(project_env)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project_env = make_project_env_case(tmp_path)
+    check_narrowed_decision_1_allows_draft_under_l2_and_serializes_snapshot_reads(project_env)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project_env = make_project_env_case(tmp_path)
+        check_editor_close_before_draft_write_rejects_stale_draft(project_env, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project_env = make_project_env_case(tmp_path)
+        check_editor_close_waits_for_inflight_draft_write_to_finish(project_env, monkeypatch)
+
+
+def check_conversations_and_decision_store_bypass_catalog_lock(project_env):
     projects, pid, session = project_env
     conversations = Conversations(projects)
     store = DecisionStore(projects)
@@ -122,7 +153,7 @@ def test_conversations_and_decision_store_bypass_catalog_lock(project_env):
         holder.result(timeout=5)
 
 
-def test_narrowed_decision_1_allows_draft_under_l2_and_serializes_snapshot_reads(project_env):
+def check_narrowed_decision_1_allows_draft_under_l2_and_serializes_snapshot_reads(project_env):
     projects, pid, session = project_env
     conversations = Conversations(projects)
 
@@ -186,7 +217,7 @@ def test_narrowed_decision_1_allows_draft_under_l2_and_serializes_snapshot_reads
         assert any(m['id'] == str(rev_turn) for m in rev_result['messages'])
 
 
-def test_editor_close_before_draft_write_rejects_stale_draft(project_env, monkeypatch):
+def check_editor_close_before_draft_write_rejects_stale_draft(project_env, monkeypatch):
     projects, pid, session = project_env
     conversations = Conversations(projects)
     conversations.update(pid, session, draft=Draft(draft='Before close'))
@@ -211,7 +242,7 @@ def test_editor_close_before_draft_write_rejects_stale_draft(project_env, monkey
     assert conversations.update(pid)['draft'] == 'Before close'
 
 
-def test_editor_close_waits_for_inflight_draft_write_to_finish(project_env, monkeypatch):
+def check_editor_close_waits_for_inflight_draft_write_to_finish(project_env, monkeypatch):
     projects, pid, session = project_env
     conversations = Conversations(projects)
 
@@ -244,8 +275,7 @@ def test_editor_close_waits_for_inflight_draft_write_to_finish(project_env, monk
     assert conversations.update(pid)['draft'] == 'Committed before close'
 
 
-@pytest.fixture
-def pending_answer(project_env):
+def make_pending_answer_case(project_env):
     projects, pid, session = project_env
     store = DecisionStore(projects)
     tid = uuid4()
@@ -257,8 +287,22 @@ def pending_answer(project_env):
     return store, tid, (pid, session, question['decision']['requestId'], submission)
 
 
-@pytest.mark.parametrize('pause_at', ['_current', '_read_raw', '_decision_is_current'])
-def test_decision_preparation_allows_other_project_draft(project_env, pending_answer, monkeypatch, pause_at):
+@pytest.fixture
+def pending_answer(project_env):
+    return make_pending_answer_case(project_env)
+
+
+@pytest.mark.cpu
+def test_decision_preparation_allows_other_project_draft(tmp_path_factory):
+    for pause_at in ['_current', '_read_raw', '_decision_is_current']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project_env = make_project_env_case(tmp_path)
+            pending_answer = make_pending_answer_case(project_env)
+            check_decision_preparation_allows_other_project_draft(project_env, pending_answer, monkeypatch, pause_at)
+
+
+def check_decision_preparation_allows_other_project_draft(project_env, pending_answer, monkeypatch, pause_at):
     projects, pid, _ = project_env
     store, tid, args = pending_answer
     other_pid, other_session = uuid4(), str(uuid4())
@@ -290,9 +334,18 @@ def test_decision_preparation_allows_other_project_draft(project_env, pending_an
     assert store.get_task(pid, tid)['stage'] == 'answer_saved'
 
 
-@pytest.mark.parametrize('operation', ['draft', 'answer'])
-@pytest.mark.parametrize('pause_at', ['dump', 'fsync'])
-def test_other_project_saves_during_staging(project_env, pending_answer, monkeypatch, operation, pause_at):
+@pytest.mark.cpu
+def test_other_project_saves_during_staging(tmp_path_factory):
+    for pause_at in ['dump', 'fsync']:
+        for operation in ['draft', 'answer']:
+            with pytest.MonkeyPatch.context() as monkeypatch:
+                tmp_path = tmp_path_factory.mktemp('case')
+                project_env = make_project_env_case(tmp_path)
+                pending_answer = make_pending_answer_case(project_env)
+                check_other_project_saves_during_staging(project_env, pending_answer, monkeypatch, operation, pause_at)
+
+
+def check_other_project_saves_during_staging(project_env, pending_answer, monkeypatch, operation, pause_at):
     projects, pid, session = project_env
     store, tid, args = pending_answer
     conversations = Conversations(projects)
@@ -333,8 +386,17 @@ def test_other_project_saves_during_staging(project_env, pending_answer, monkeyp
         assert store.get_task(pid, tid)['stage'] == 'answer_saved'
 
 
-@pytest.mark.parametrize('operation', ['draft', 'answer'])
-def test_close_during_staging_discards_temporary_file(project_env, pending_answer, monkeypatch, operation):
+@pytest.mark.cpu
+def test_close_during_staging_discards_temporary_file(tmp_path_factory):
+    for operation in ['draft', 'answer']:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            tmp_path = tmp_path_factory.mktemp('case')
+            project_env = make_project_env_case(tmp_path)
+            pending_answer = make_pending_answer_case(project_env)
+            check_close_during_staging_discards_temporary_file(project_env, pending_answer, monkeypatch, operation)
+
+
+def check_close_during_staging_discards_temporary_file(project_env, pending_answer, monkeypatch, operation):
     projects, pid, session = project_env
     store, _, args = pending_answer
     conversations = Conversations(projects)
@@ -367,6 +429,7 @@ def test_close_during_staging_discards_temporary_file(project_env, pending_answe
     assert {p.relative_to(folder): p.read_bytes() for p in folder.rglob('*') if p.is_file()} == before
 
 
+@pytest.mark.cpu
 def test_plan_adjustment_rechecks_lease_after_evaluation(project_env, monkeypatch):
     projects, pid, session = project_env
     store = DecisionStore(projects)
@@ -387,6 +450,7 @@ def test_plan_adjustment_rechecks_lease_after_evaluation(project_env, monkeypatc
     assert store.get_task(pid, tid) == original
 
 
+@pytest.mark.cpu
 def test_session_close_waits_for_answer_publication(project_env, pending_answer, monkeypatch):
     projects, pid, session = project_env
     store, tid, args = pending_answer
@@ -417,7 +481,19 @@ def test_session_close_waits_for_answer_publication(project_env, pending_answer,
     assert exc.value.code == 'session_expired'
 
 
-def test_l3_never_inverts_into_l2_even_on_missing_project(project_env, monkeypatch):
+@pytest.mark.cpu
+def test_l3_never_inverts_into_l2_even_on_missing_project(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project_env = make_project_env_case(tmp_path)
+        check_l3_never_inverts_into_l2_even_on_missing_project(project_env, monkeypatch)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        tmp_path = tmp_path_factory.mktemp('case')
+        project_env = make_project_env_case(tmp_path)
+        check_public_state_reevaluates_under_l2_l3_without_clobbering_concurrent_write(project_env, monkeypatch)
+
+
+def check_l3_never_inverts_into_l2_even_on_missing_project(project_env, monkeypatch):
     projects, pid, _ = project_env
     conversations = Conversations(projects)
     store = DecisionStore(projects)
@@ -478,7 +554,7 @@ def test_l3_never_inverts_into_l2_even_on_missing_project(project_env, monkeypat
     assert store.public_state(pid, uuid5(pid, 'assistant')) == {'tasks': [], 'decisions': []}
 
 
-def test_public_state_reevaluates_under_l2_l3_without_clobbering_concurrent_write(project_env, monkeypatch):
+def check_public_state_reevaluates_under_l2_l3_without_clobbering_concurrent_write(project_env, monkeypatch):
     projects, pid, session = project_env
     store = DecisionStore(projects)
     cid = uuid5(pid, 'assistant')
@@ -517,3 +593,100 @@ def test_public_state_reevaluates_under_l2_l3_without_clobbering_concurrent_writ
     assert str(tid) in persisted['tasks']
     assert str(concurrent_tid) in persisted['tasks']
     assert persisted['decisions'][recorded['decision']['requestId']]['status'] == 'invalidated'
+
+
+# A2 repros
+
+def make_project_case(tmp_path):
+    store = CreationProjects(LocalProjects(tmp_path))
+    pid, session = uuid4(), str(uuid4())
+    assert send(store, pid, 'project.create', name='week1 repro').status == 'applied'
+    store.open(pid, session)
+    return store, pid, session
+
+
+@pytest.fixture
+def project(tmp_path):
+    return make_project_case(tmp_path)
+
+
+def _submit(project, versions):
+    store, pid, _ = project
+    item, spec = media(project, purpose='generation')
+    return store, item, spec, dict(commandId=uuid4(), projectId=pid, type='generation.submit',
+        expectedVersions=[ver(kind, obj) for kind, obj in versions(item, spec)],
+        payload=dict(specId=spec.id, expectedSpecRevision=spec.revision, originItemId=item.id))
+
+
+def test_a2_submit_reports_all_missing_versions_at_once(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_a2_submit_reports_all_missing_versions_at_once(project)
+    tmp_path = tmp_path_factory.mktemp('case')
+    project = make_project_case(tmp_path)
+    check_a2_missing_precondition_is_not_reported_as_conflict(project)
+
+
+def check_a2_submit_reports_all_missing_versions_at_once(project):
+    store, item, spec, raw = _submit(project, lambda item, spec: [])
+    with pytest.raises(ValidationError) as first:
+        parse_command(raw)
+    stage1 = '; '.join(e['msg'] for e in first.value.errors())
+    assert {e['type'] for e in first.value.errors()} == {'version_required'}
+    store, item, spec, raw = _submit(project, lambda item, spec: [
+        (kind, obj) for kind, obj in [('generation_spec', spec), ('canvas_item', item)] if f'"{kind}"' in stage1])
+    stage2 = None
+    try:
+        validate_command(parse_command(raw), store.snapshot(project[1]))
+    except ContractError as error:
+        stage2 = (error.issue.code, str(error))
+    assert 'canvas_item' in stage1 and stage2 is None, (
+        f'stage 1 says: {stage1!r}; '
+        f'after fixing it, stage 2 rejects with {stage2!r}')
+
+
+def check_a2_missing_precondition_is_not_reported_as_conflict(project):
+    store, item, spec, raw = _submit(project, lambda item, spec: [('generation_spec', spec)])
+    with pytest.raises(ContractError) as error:
+        validate_command(parse_command(raw), store.snapshot(project[1]))
+    assert error.value.issue.code == 'version_required' and 'canvas_item' in str(error.value), (
+        f'a version that was never supplied is reported as {error.value.issue.code!r}: {error.value}')
+
+
+def test_a2_submit_help_example_lists_every_required_version():
+    check_a2_submit_help_example_lists_every_required_version()
+    check_a2_invalid_help_field_points_to_nearest_valid_path()
+
+
+def check_a2_submit_help_example_lists_every_required_version():
+    help_text = command_help(COMMAND_MODELS['generation.submit'].model_json_schema(), '', uuid4())
+    kinds = {v['objectType'] for v in help_text['example'].get('expectedVersions', [])}
+    assert {'generation_spec', 'canvas_item'} <= kinds, f'help example expectedVersions covers only {sorted(kinds)}'
+
+
+def check_a2_invalid_help_field_points_to_nearest_valid_path():
+    schema = COMMAND_MODELS['canvas.createGeneration'].model_json_schema()
+    try:
+        result = command_help(schema, 'spec', uuid4())
+    except Exception as error:
+        result = {'error': str(error)}
+    assert 'payload.spec' in str(result), f'guessing "spec" returns {str(result)[:200]!r}'
+
+
+def test_a2_move_only_update_points_to_canvas_move(project):
+    store, pid, session = project
+    item, _ = media(project)
+    receipt = None
+    try:
+        receipt = send(store, pid, 'canvas.update', session=session, versions=[ver('canvas_item', item)],
+                       itemId=item.id, position=dict(x=10, y=20))
+        message = ' '.join(i.message for i in receipt.issues)
+    except ValidationError as error:
+        message = '; '.join(e['msg'] for e in error.errors())
+    assert 'canvas.move' in message or 'canvas move' in message, f'moving with canvas.update says: {message[-160:]!r}'
+
+
+def test_a2_rate_limit_suggestion_does_not_imply_quota():
+    from opendirector.integrations import generation_errors
+    text = ' '.join(generation_errors._REASONS['rate_limit'])
+    assert '额度' not in text, f'429 suggestion reads: {text!r}'
