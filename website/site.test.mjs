@@ -291,7 +291,7 @@ try {
     }
     assert.equal(
       await staticPage.locator('.install a[href*="/plugins/deepseek-harness/"]').getAttribute("href"),
-      `${repository}/blob/main/plugins/deepseek-harness/README${locale.lang === "zh-CN" ? ".zh-CN" : ""}.md`,
+      `${repository}/blob/main/plugins/deepseek-harness/README${locale.lang === "zh-CN" ? "" : ".en"}.md`,
     );
     const dockerMethod = staticPage.locator(".method-docker");
     await dockerMethod.locator("summary").click();

@@ -1,105 +1,125 @@
-# <img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/d5e67bb68f953861d591d3206344b046f3936b79/plugins/deepseek-harness/icon-64.png" width="32" height="32" alt="" /> OpenDirector for DeepSeek Harness
+# <img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/d5e67bb68f953861d591d3206344b046f3936b79/plugins/deepseek-harness/icon-64.png" width="32" height="32" alt="" /> OpenDirector
 
+**和你的 DeepSeek Harness 一起做视频。**
 
-[中文](https://github.com/ThinkFlowLab/OpenDirector/blob/main/plugins/deepseek-harness/README.zh-CN.md) · [Watch the demo](https://thinkflowlab.github.io/OpenDirector/en/#promo) · [Watch *We Can Still Win*](https://thinkflowlab.github.io/OpenDirector/en/#film)
+OpenDirector 是一款开源 AI 视频创作与剪辑工具。让 DSH 把剧本拆成分镜，逐镜生成视频。你在画布上挑好喜欢的版本，再回到对话里说「用我刚选的镜头剪一支 15 秒预告」。你和 DSH 始终在同一个工程里创作。
 
-**Create videos in chat. Make the final cut in OpenDirector.**
+[看产品演示](https://thinkflowlab.github.io/OpenDirector/zh-cn/#promo) · [English](https://github.com/ThinkFlowLab/OpenDirector/blob/main/plugins/deepseek-harness/README.en.md)
 
-Give DeepSeek Harness (DSH) a script and ask it to storyboard the scenes, generate clips, and arrange them on a timeline. Open the same project from the sidebar to swap a shot, time the music, and export an MP4.
+<a href="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-01.png"><img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-01.png" width="32%" alt="OpenDirector v0.1.9 的模型、编辑与 Agent 协作能力" /></a>
+<a href="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-02.png"><img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-02.png" width="32%" alt="《玉子市场》单人和双人镜头替换前后对比" /></a>
+<a href="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-03.png"><img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-03.png" width="32%" alt="角色替换工坊中的三组角色参考图" /></a>
 
-Generate video with HappyWan, Kling 4.5 Preview, Seedance 2.6, MAGI-2, and MiniMax-H3.
+《玉子市场》角色替换实测 · 用 HappyWan Edit 替换 45 秒片段中的三位角色。点击图片查看原片和替换效果。
 
-In DeepSeek Harness Desktop, open **Plugins → Add plugin**, enter `dsh-opendirector`, and select **Install**.
+- **前沿视频模型** · HappyWan、Kling 4.5 Preview、Seedance 2.6、MAGI-2、Meta Muse Video 2
+- **AI 视频编辑** · 替换角色、同时修改多个镜头、局部重拍或擦除字幕
+- **本地 AI 创作** · 通过 ComfyUI 或 vLLM-Omni 接入 MiniMax H3 Lite、MOSS-Image、YuE2 等模型
+- **对话与画布** · 从 DSH 侧栏打开工程，调整镜头、配乐和字幕，剪好后导出 MP4
 
-[![The OpenDirector canvas for We Can Still Win shows the script, six shots, the timeline, and a preview of the film](https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/d5e67bb68f953861d591d3206344b046f3936b79/docs/guides/assets/dota2-short-film-canvas.jpg)](https://thinkflowlab.github.io/OpenDirector/en/#film)
+视频模型需在 OpenDirector 中另行配置。云端服务可能收费，本地模型受平台和硬件限制。
 
-*We Can Still Win* tells the story of a longtime Dota 2 player in six shots. The filmmakers generated the shots with FastH3 and edited them in OpenDirector. [Watch the film](https://thinkflowlab.github.io/OpenDirector/en/#film) · [See the script and how the team made the film](https://thinkflowlab.github.io/OpenDirector/en/guides/creative-harness/)
+## 安装插件，试剪一支咖啡广告
 
-## Try these prompts in DSH
+1. 在 DeepSeek Harness 桌面版选择 **插件 → 添加插件**，输入 `dsh-opendirector`，点击 **安装**。
+2. 在侧栏打开 **OpenDirector**。如果没看到工程列表，先[连接 OpenDirector](#连接-opendirector)。
+3. 回到会话，先让 DSH 给你看分镜。
 
-Open **OpenDirector** in the sidebar. Once you see your projects, return to chat and try a prompt below. Before generating media for the first time, connect a model in OpenDirector under **Settings → Model connections**.
+> 新建「咖啡馆」工程，帮我做一支 30 秒的广告。拍店主开门、磨豆、拉花，最后是客人喝下第一口咖啡。先给我看分镜和时长，等我确认再生成视频。
 
-### 🎬 Make a 30-second coffee ad
+生成视频前，先在 OpenDirector 的 **设置 → 模型接入** 中配置视频模型。确认分镜后，让 DSH 生成镜头，按顺序排到时间线上。
 
-> Create a project called Corner Café. Plan a 30-second ad that opens with the owner unlocking the café at dawn and ends with the first customer lifting a cup. Cut between close-ups of the grinder, the espresso shot, and the latte art. Show me the storyboard and shot lengths before generating any video. Wait for my approval.
+<details>
+<summary>更多示例：剪预告片、替换角色</summary>
 
-Generate a few takes of the same shot. Compare them on the canvas and add your favorite to the timeline.
+### ✂️ 把广告剪成 15 秒预告
 
-### ✂️ Cut a 15-second teaser
+> 在「咖啡馆」工程里找出开门、拉花和客人喝咖啡的镜头。用拉花特写开场，让开门的铃声从第一帧就响起。先列出 15 秒预告的剪辑方案，保留原时间线。
 
-> In Corner Café, find the shots of the door opening, the latte art, and the customer taking a sip. Open with the latte art and bring in the door chime on the first frame. Show me a 15-second edit plan. Leave the original timeline intact.
+把「咖啡馆」换成你的工程名。在侧栏点击工程名，就能打开画布，调整剪辑点、移动字幕、试听配乐。
 
-Replace Corner Café with your project name. Select the project in the sidebar to open its canvas, fine-tune the cuts, move captions, and listen to the mix.
+### 🎭 只换一个镜头里的角色
 
-### 🎭 Replace a character in one shot
+> 查看「咖啡馆」的时间线，列出店主出镜的镜头和时间码。我想把开门镜头里的店主换成参考图里的人，其他镜头保持原样。先帮我找出对应的素材。
 
-> Check the Corner Café timeline and list the timecodes where the owner appears. I want to replace the owner with the person in my reference photo only in the opening shot. Find the source clip for me.
+打开[角色替换工坊](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/character-workshop.zh-CN.md)，选择镜头和要替换的人物，添加参考图，预览结果后再决定用哪一版。
 
-Open the [Character Replacement Workshop](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/character-workshop.md), select the shot and the person to replace, and add your reference photo. Preview the result before choosing which take to keep.
+</details>
 
-## Use your own footage and hardware
+## 看一支完整短片
 
-- **Edit existing video.** Reshoot part of a scene, remove subtitles, or extend a clip with FastH3 running on vLLM-Omni.
-- **Generate media locally.** Connect [ComfyUI or vLLM-Omni](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/local-models.md) to create visuals, music, and voiceovers.
-- **Edit across devices.** Run OpenDirector on a NAS or Linux server with [Docker](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/docker.md) and connect to it from DSH.
+[![《我们还能赢》的 OpenDirector 工程画布，左侧是剧本，右侧是六个镜头、剪辑时间线和成片预览](https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/d5e67bb68f953861d591d3206344b046f3936b79/docs/guides/assets/dota2-short-film-canvas.jpg)](https://thinkflowlab.github.io/OpenDirector/zh-cn/#film)
 
-## Connect to OpenDirector
+《我们还能赢》的六个镜头由 FastH3 生成，在 OpenDirector 中剪辑。[看剧本和制作过程](https://thinkflowlab.github.io/OpenDirector/zh-cn/guides/creative-harness/)
 
-DSH looks for a running OpenDirector service in the same workspace first. The desktop app and background service share projects in `~/.opendirector` by default. Each has its own Python environment. You can install both. If the other service occupies the workspace, connect to it explicitly or stop it before starting the selected service.
+## 用自己的素材和算力创作
 
-Open the service menu above the project list and choose where your projects live.
+- **修改已有视频**。用 vLLM-Omni 部署的 FastH3 局部重拍、擦除字幕或续写视频。
+- **在本机生成素材**。接入 [ComfyUI 或 vLLM-Omni](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/local-models.zh-CN.md)，生成画面、音乐和配音。
+- **在多台设备上继续剪辑**。用 [Docker](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/docker.zh-CN.md) 把 OpenDirector 部署到 NAS 或 Linux 服务器，再从 DSH 连接远程服务。
 
-| Project location | How to connect |
+## 连接 OpenDirector
+
+DSH 会优先连接当前工作区里已启动的服务。桌面应用和后台服务默认共享 `~/.opendirector` 里的工程，Python 运行环境各自独立。 两种版本可以同时安装。指定启动时，如果另一种服务已占用工作区，请连接已有服务，或先关闭它再启动所选版本。
+
+打开工程列表上方的服务菜单，选择工程所在的位置。
+
+| 工程位置 | 操作 |
 | --- | --- |
-| Desktop app | Choose **Desktop app** and turn on the switch. If it is already running, select **Connect**. On Apple Silicon Macs and Windows x64, you can also select **Download and install** on first use. |
-| Background service | On Windows x64 and Apple silicon Macs, setup downloads missing tools (uv, Python 3.12, FFmpeg and ffprobe) without changing the system PATH. Other platforms require preinstalled uv, FFmpeg and ffprobe. Choose **Background service → Install and start** to install the latest compatible stable release from PyPI. |
-| NAS or server | Choose **Remote service**, enter an authorized HTTPS service address or a local tunnel address, and select **Connect**. Install the OpenDirector CLI on the device running DSH for use in chat. |
-
-Both installers read `~/.opendirector/.opendirector/local-inference/download-sources.toml` or the equivalent file in your local inference directory. The default ranks sources by response time. Use `prefer-mirrors` to try mirrors first, `custom` to use your lists and original sources, or `official-only` to disable mirrors. Invalid settings select official sources only.
-
-Use `pypi` for uv and locked package files, `pip` for version lookup and dependency resolution, `python` for the interpreter, and `github` for media tools. The plugin adds TUNA and Aliyun indexes, npmmirror Python distributions, and the gh-proxy.com media download proxy by default. Each custom list replaces the defaults for that category. Mirrors see your requests. Use trusted indexes because they supply package versions and hashes. The plugin pins SHA-256 hashes for uv and the media tools.
-
-Desktop release discovery and downloads follow the same policy regardless of interface language. AtomGit and GitHub are available by default. Custom GitHub proxies can serve installer bytes. Only publisher checksums are accepted. Official-only and custom proxy setups require GitHub access for verification.
-
-Before setup, the panel shows the latest compatible background service version. The version also appears beside the installation progress. If the lookup fails, select **Check again** or start the installation to retry.
-
-Enter part of a name or ID in **Search projects** and select a result to open the canvas. Start a new DSH chat after switching workspaces. Jobs on the previous service keep running.
-
-You can also search in chat.
-
-> Find projects with “Café” in the name. List their names and IDs, most recently modified first. Leave the projects closed.
+| 桌面应用 | 选择 **桌面应用**，打开开关即可启动。若已运行，点击 **连接**。首次使用时，Apple 芯片的 Mac 和 Windows x64 电脑可以直接 **下载安装**。 |
+| 后台服务 | Windows x64 和 Apple 芯片 Mac 会自动下载缺少的 uv、Python 3.12、FFmpeg 和 ffprobe，不修改系统 PATH。其他平台需预装 uv、FFmpeg 和 ffprobe。选择 **后台服务 → 安装并启动**，从 PyPI 安装适合这台电脑的最新稳定版。 |
+| NAS 或服务器 | 选择 **远程服务**，输入已授权的 HTTPS 服务地址或本地隧道地址，点击 **连接**。在运行 DSH 的设备上安装 OpenDirector CLI，供会话调用。 |
 
 <details>
-<summary>See where to install the plugin in DSH</summary>
+<summary>下载源与安装校验</summary>
 
-![The Add plugin dialog in DeepSeek Harness Desktop with dsh-opendirector entered](https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/3a198ba61cbc3754e6afb5e4da87ca9735269760/docs/guides/assets/dsh-plugin-install.jpg)
+后台服务和桌面应用沿用 `~/.opendirector/.opendirector/local-inference/download-sources.toml` 的下载策略。自定义工作区时使用对应的本地推理目录。默认按响应时间排序，`prefer-mirrors` 优先镜像，`custom` 仅使用自定义镜像和官方源，`official-only` 禁用镜像。配置无效时仅使用官方源。
+
+插件使用 `pypi` 下载 uv 和已锁定的官方包文件，使用 `pip` 查询版本和解析依赖，使用 `python` 下载解释器，使用 `github` 下载媒体工具。插件默认补充清华和阿里云索引、npmmirror 的 Python 发行文件和 gh-proxy.com 的媒体工具代理。自定义列表按类别替换默认值。镜像可以看到下载请求。索引决定依赖版本和哈希，请仅使用可信索引。uv 和媒体工具使用插件内置的 SHA-256 校验。
+
+桌面应用按同一策略查询版本、下载安装包。默认可用 AtomGit 和 GitHub，切换界面语言不改变下载源。自定义 GitHub 代理可传输安装包，校验值必须来自发布方。仅使用官方源或自定义代理时，需能访问 GitHub 获取校验值。
+
+</details>
+
+安装前，面板会显示后台服务的最新兼容版本。安装过程中，进度旁会显示版本号。如果没查到版本，点击 **重新检测**，或直接安装，DSH 会再查一次。
+
+在 **搜索工程** 中输入部分名称或工程 ID，点击结果打开画布。切换工作区后，新建 DSH 会话继续创作。原服务上的任务会继续运行。
+
+也可以直接在会话里查找工程。
+
+> 找出名称里带「咖啡馆」的工程，按最近修改时间排序。列出工程名和 ID，先别打开工程。
+
+<details>
+<summary>查看 DSH 插件安装截图</summary>
+
+![在 DeepSeek Harness 的添加插件窗口输入 dsh-opendirector](https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/3a198ba61cbc3754e6afb5e4da87ca9735269760/docs/guides/assets/dsh-plugin-install.jpg)
 
 </details>
 
 <details>
-<summary>Open a previous workspace or choose a project directory</summary>
+<summary>打开原有工作区或指定工程目录</summary>
 
-Set `OPENDIRECTOR_ROOT` to your workspace before starting DSH. Earlier installations used `$DSH_HOME/opendirector-connector/workspace`, which defaults to `~/.dsh/opendirector-connector/workspace`. Switching workspaces leaves your projects in place.
+启动 DSH 前，将 `OPENDIRECTOR_ROOT` 设为工程所在的工作区。旧版 DSH 工作区位于 `$DSH_HOME/opendirector-connector/workspace`，默认路径为 `~/.dsh/opendirector-connector/workspace`。切换目录会保留原位置的工程。
 
 </details>
 
 <details>
-<summary>Disconnect, stop, uninstall, or upgrade the background service or Desktop</summary>
+<summary>断开、关闭、卸载或升级后台服务和桌面应用</summary>
 
-The service keeps running when you select **Disconnect DSH** or quit DSH. To stop a service that DSH started, wait for jobs to finish, then turn off the background service switch and confirm. If you started the service outside DSH, stop it in the app or terminal you used to start it.
+**断开 DSH 连接** 或退出 DSH 后，服务会继续运行。要停止 DSH 启动的服务，等任务完成后关闭后台服务开关并确认。如果是你自己启动的服务，请在启动它的应用或终端里关闭。
 
-**Restart** stops the original process first. Connecting does not grant control. To control a Desktop instance launched elsewhere, confirm **Manage desktop app**. After an interruption, check the current state before retrying.
+选择 **重启** 会先关闭原进程。连接外部服务不会自动获得控制权。要管理从其他地方启动的桌面应用，先确认 **接管桌面应用**。操作中断后，请检查当前状态再重试。
 
-To remove a background service installed by DSH, turn it off and select **Uninstall background service**. Check the version, then select **Uninstall**. DSH removes only that runtime and keeps your projects, media, and settings.
+要卸载 DSH 安装的后台服务，先关闭服务，再点击 **卸载后台服务**。核对版本号后，点击 **确认卸载**。DSH 只移除这个版本的运行环境，保留工程、素材和设置。
 
-The service menu shows available updates. Wait for jobs to finish, then select **Upgrade now**. For installs and upgrades, DSH resolves the version using the configured indexes. Downloads follow the workspace mirror policy in `download-sources.toml` and fall back to PyPI if a mirror fails.
+服务菜单会提示可用更新。等任务完成后，点击 **立即升级**。安装和升级时，DSH 从配置的索引确定版本，按工作区 `download-sources.toml` 中的镜像策略下载，镜像失败时回退到官方源。
 
-When DSH can verify the Desktop installation, select **Desktop app** and use its switch to start and connect. To quit or restart, save your work, wait for jobs to finish, then click the switch and choose **Quit** or **Restart**. Once Desktop has quit, select **Uninstall desktop app** and confirm to remove the app. These controls also apply to copies you installed or opened yourself. Your projects, media, and settings stay in place.
+DSH 验证桌面应用安装后，选择 **桌面应用**，打开开关即可启动并连接。要退出或重启，先保存工作并等待任务完成，再点击开关，选择 **确认退出** 或 **重启**。退出后，点击 **卸载桌面应用** 并确认即可移除应用。上述操作也适用于你手动安装或启动的桌面应用。工程、素材和设置会保留。
 
-Older Windows Desktop versions may require **Ctrl+Q** to finish quitting. Refresh DSH after the app exits.
+旧版 Windows 桌面应用可能需要按 **Ctrl+Q** 才能退出。退出后在 DSH 中重新检测。
 
-Both installations stay off when updated while stopped. Follow the quit prompt when updating a running Desktop instance. On Windows, use **Ctrl+Q**. Connect any drive containing your custom project folder before uninstalling so DSH can verify its location.
+两个版本都可在停止时升级，升级后保持停止。运行中升级桌面应用时，请按提示退出，Windows 可用 **Ctrl+Q**。卸载前请接入存放自定义工程目录的磁盘，以便 DSH 检查工程位置。
 
 </details>
 
-[Make your first short film](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/user-guide.md) · [OpenDirector website](https://thinkflowlab.github.io/OpenDirector/en/) · [GitHub](https://github.com/ThinkFlowLab/OpenDirector)
+[制作第一支短片](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/user-guide.zh-CN.md) · [OpenDirector 官网](https://thinkflowlab.github.io/OpenDirector/zh-cn/) · [GitHub](https://github.com/ThinkFlowLab/OpenDirector)

@@ -205,7 +205,7 @@ opendirector serve
 - [使用指南](docs/guides/user-guide.zh-CN.md) — 创作模式、模型接入、AI 协作、画布、媒体编辑与导出。
 - [故障排查](docs/guides/user-guide.zh-CN.md#故障排查) — 安装、网络与代理直连、生成、保存与导出问题。
 - [业务 CLI](docs/guides/cli.md) — 通过终端或 Agent Shell 操作工程与 Motion Studio。
-- [DeepSeek Harness 插件](plugins/deepseek-harness/README.zh-CN.md) — 连接 OpenDirector，在 DSH 中查找工程并打开画布。
+- [DeepSeek Harness 插件](plugins/deepseek-harness/README.md) — 连接 OpenDirector，在 DSH 中查找工程并打开画布。
 - [文档索引](docs/README.md) — 架构、开发与验证文档。
 
 ## 社区交流

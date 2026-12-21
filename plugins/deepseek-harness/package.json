@@ -1,7 +1,7 @@
 {
   "name": "dsh-opendirector",
   "version": "0.2.4",
-  "description": "Connect DeepSeek Harness to OpenDirector, search projects and use the OpenDirector CLI.",
+  "description": "让 DSH 把剧本拆成分镜、生成视频，再到 OpenDirector 换角色、剪片。支持可灵、Seedance 和本地模型。 Storyboard and generate clips with DSH, then swap characters and edit in OpenDirector with cloud or local models.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -38,7 +38,7 @@
     "windows-upgrade.js",
     "runtime-tools.js",
     "updates.js",
-    "README.zh-CN.md",
+    "README.en.md",
     "sources.js"
   ],
   "scripts": {

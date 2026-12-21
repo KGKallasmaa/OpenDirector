@@ -205,7 +205,7 @@ To use AI chat and generation, configure a service in **Settings → Model conne
 - [User guide](docs/guides/user-guide.md) — Creation modes, model connections, AI collaboration, canvas, media editing, and export.
 - [Troubleshooting](docs/guides/user-guide.md#troubleshooting) — Installation, proxy/network settings, generation, saving, and export issues.
 - [Business CLI (Chinese)](docs/guides/cli.md) — Drive projects and Motion Studio from a terminal or Agent Shell.
-- [DeepSeek Harness plugin](plugins/deepseek-harness/README.md) — Connect to OpenDirector, find a project in DSH, and open its canvas.
+- [DeepSeek Harness plugin](plugins/deepseek-harness/README.en.md) — Connect to OpenDirector, find a project in DSH, and open its canvas.
 - [Documentation index (Chinese)](docs/README.md) — Architecture, development, and validation documents.
 
 ## Community
