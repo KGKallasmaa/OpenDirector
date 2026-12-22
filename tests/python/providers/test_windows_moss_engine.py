@@ -233,7 +233,7 @@ def test_moss_deployment_progress(tmp_path, step, state):
         assert record['progress']['totalBytes'] == 24
 
 
-def test_pip_transfer_reports_current_file_and_resets_on_retry(tmp_path, monkeypatch):
+def test_portable_transfer_reports_current_file_and_resets_on_retry(tmp_path, monkeypatch):
     from opendirector.local_h3 import installer as module
 
     engine = engine_for(tmp_path)
@@ -241,42 +241,24 @@ def test_pip_transfer_reports_current_file_and_resets_on_retry(tmp_path, monkeyp
     installer = engine.manager.installer
     attempts = []
 
-    def snapshot():
-        return asyncio.run(engine.deployment(moss.RECIPE_ID))['progress']
-
-    def run(args):
-        assert args[args.index('--progress-bar') + 1] == 'raw'
-        attempts.append(snapshot())
-        assert attempts[-1]['phase'] == 'installing_dependencies'
-        assert 'completedBytes' not in attempts[-1]
-        stream = installer.transfer
-        assert not stream.consume('Downloading https://user:secret@cdn.test/torch-2%2Bcu.whl?token=secret')
-        assert stream.consume('Progress 0 of 400')
-        assert stream.consume('Progress 100 of 400')
-        current = snapshot()
-        assert current['artifact'] == 'torch-2+cu.whl'
-        assert current['fileHost'] == 'cdn.test' and 'secret' not in str(current)
-        assert current['completedBytes'] == 100 and current['totalBytes'] == 400
-        assert current['percent'] == 25 and current['phase'] == 'downloading_package'
-        assert stream.consume('Progress 0 of 0')
-        assert snapshot()['bytesPerSecond'] is None
+    def transfer(client, url, target, *, size, sha256, progress):
+        progress(0, size)
+        progress(100, size)
+        current = asyncio.run(engine.deployment(moss.RECIPE_ID))['progress']
+        assert current['artifact'] == module.PORTABLE.filename
+        assert current['completedBytes'] == 100 and current['totalBytes'] == size
+        assert current['phase'] == 'downloading_package' and 'secret' not in str(current)
+        attempts.append(current['sourceHost'])
         if len(attempts) == 1:
-            raise LocalH3Error('local_h3_python', detail='fixture')
+            raise LocalH3Error('local_h3_download', path=target.name)
 
-    endpoints = iter(['https://secret@mirror.test/simple', 'https://official.test/simple'])
-
-    async def next_source(self, **kwargs):
-        return next(endpoints)
-
-    monkeypatch.setattr(module.SourceRoute, 'select', next_source)
-    monkeypatch.setattr(installer, '_run', run)
+    monkeypatch.setattr(module.modelscope, 'download', transfer)
     with pytest.raises(LocalH3Error):
-        installer._pip('pip', installer._package_index('pip'), 'fixture', progress=('--progress-bar', 'raw'))
-    assert len(attempts) == 1
-    assert installer.transfer is None and not installer.source_host
-    installer._pip('pip', installer._package_index('pip'), 'fixture', progress=('--progress-bar', 'raw'))
-    assert [item['sourceHost'] for item in attempts] == ['mirror.test', 'official.test']
-    assert installer.transfer is None and not installer.source_host
+        installer._package(None, 'https://secret@mirror.test/', module.PORTABLE, tmp_path)
+    assert installer.transfer is None
+    installer._package(None, 'https://official.test/', module.PORTABLE, tmp_path)
+    assert attempts == ['mirror.test', 'official.test']
+    assert installer.transfer is None
 
 
 def test_moss_space_error_identifies_weight_volume_and_missing_bytes(tmp_path, monkeypatch):

@@ -117,13 +117,13 @@ export async function fetchInstaller(dir, version, platform, policy, progress, g
   try {
     await get(publisher + suffix + '.sha256', file + '.sha256', 1024)
     await get(base + suffix, file, 2 ** 31, (data) => progress('desktopDownload', data))
+    progress('desktopVerifyProgress')
+    await verifyImage(file, await readFile(file + '.sha256', 'utf8'))
+    return file
   } catch (error) {
     failedSource(sources, 'desktop', base)
     throw error
   }
-  progress('desktopVerifyProgress')
-  await verifyImage(file, await readFile(file + '.sha256', 'utf8'))
-  return file
 }
 
 export async function inspectBundle(path, version) {

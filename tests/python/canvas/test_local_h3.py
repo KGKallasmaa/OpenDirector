@@ -369,14 +369,6 @@ def test_adapter_requires_installed_runtime():
     assert error.value.code == 'local_h3_not_installed'
 
 
-def test_requirements_keep_torchsde():
-    from opendirector.local_h3.installer import requirements_without_torch
-
-    filtered = requirements_without_torch('torch\ntorchvision\ntorchsde==0.2.6\n# comment\ntorchaudio\n')
-    assert 'torchsde==0.2.6' in filtered
-    assert 'torch\n' not in filtered and 'torchvision' not in filtered and 'torchaudio' not in filtered
-
-
 @pytest.mark.parametrize('ram_gib,vram_mb,has_low_ram,has_low_vram', [
     (32, 8151, True, True), (64, 24576, False, False), (32, 24576, True, False),
 ])
@@ -756,9 +748,9 @@ def test_installer_child_processes_detach_stdin(tmp_path, monkeypatch):
         return popen([sys.executable, '-c', 'pass'], **kwargs)
 
     monkeypatch.setattr(module.subprocess, 'Popen', capture)
-    installer._run(['python', '-m', 'pip', '--version'])
-    assert installer._imports('torch') is True
-    assert len(calls) == 2
+    installer.ensure_env()
+    assert installer.env_ready()
+    assert len(calls) == 1
     assert all(call['stdin'] is subprocess.DEVNULL for call in calls)
 
 

@@ -18,13 +18,13 @@ try {
   await dialog.getByRole('tab', { name: 'Local models', exact: true }).click();
   const card = dialog.locator('.cw-local-card').filter({ hasText: 'MOSS-Image-SFT' }).filter({ hasText: 'ComfyUI · CUDA' });
   await card.getByRole('button', { name: 'Set up model' }).click();
-  await dialog.getByRole('switch', { name: 'Turbo LoRA' }).uncheck();
+  assert.ok(await dialog.getByRole('switch', { name: 'Turbo LoRA' }).isChecked());
   const action = page.waitForResponse('**/api/local-models/recipes/moss-image-sft-comfyui/actions');
   await dialog.getByRole('button', { name: 'Download and start' }).click();
   const accepted = await action;
   assert.ok(accepted.ok(), await accepted.text());
   const result = dialog.getByRole('button', { name: /^(Done|Retry)$/ });
-  await result.waitFor({ timeout: 180000 });
+  await result.waitFor({ timeout: 900000 });
   assert.equal((await result.innerText()).trim(), 'Done');
   await result.click();
   await card.getByText('Running', { exact: true }).waitFor();

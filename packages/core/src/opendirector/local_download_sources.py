@@ -152,6 +152,9 @@ async def endpoint_probe(client, name, endpoint, sample, timeout):
                 if name not in ('pip', 'torch-cu130') and 'text/html' in response.headers.get('content-type', ''):
                     return None
                 async for block in response.aiter_bytes(4):
+                    if name == 'comfyui-portable':
+                        if response.status_code != 206 or block != b'7z\xbc\xaf':
+                            return None
                     if name != 'github' or block == b'PK\x03\x04':
                         return time.monotonic() - start
                     break

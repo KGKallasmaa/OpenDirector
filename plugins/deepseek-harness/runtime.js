@@ -522,22 +522,18 @@ async function prepareRuntime(dir, requestedVersion, progress) {
   installingVersion = version
   progress?.(phase, version)
   const index = await selectSource(policy, 'pip', '/opendirector/')
-  await run(
-    layout(dir).python,
-    [
-      '-I',
-      fileURLToPath(new URL('./install.py', import.meta.url)),
-      version,
-      config,
-      uv,
-      index,
-      policy.selections.get('pypi') ?? '',
-    ],
-    {
-      ...options,
-      timeout: 600000,
-    },
-  )
+  const prefix = policy.selections.get('pypi')
+  try {
+    await run(
+      layout(dir).python,
+      ['-I', fileURLToPath(new URL('./install.py', import.meta.url)), version, config, uv, index, prefix ?? ''],
+      { ...options, timeout: 600000 },
+    )
+  } catch (error) {
+    failedSource(policy, 'pip', index)
+    if (prefix) failedSource(policy, 'pypi', prefix)
+    throw error
+  }
   phase = 'checkingRuntime'
   progress?.(phase, installingVersion)
   if (installedVersion(dir) !== version) throw Error('installFailed')

@@ -8,12 +8,12 @@ import platform
 import re
 import shutil
 import subprocess
-import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -24,9 +24,11 @@ from opendirector.local_h3.errors import LocalH3Error
 from opendirector.local_model_paths import huggingface_paths
 from opendirector.local_h3.hardware import installation_space, require_space, weight_path
 
-TORCH_VERSION = '2.13.0+cu130'
-TORCHVISION_VERSION = '0.28.0+cu130'
-TORCHAUDIO_VERSION = '2.11.0+cu130'
+EXTRACTOR = catalog.Artifact('ip7z/7zip/releases/download/26.06/7zr.exe', 600064,
+                             'e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc')
+PORTABLE = catalog.Artifact(
+    f'Comfy-Org/ComfyUI/releases/download/v{catalog.COMFYUI_VERSION}/ComfyUI_windows_portable_nvidia.7z',
+    2061674932, 'e9b0c0ca2cb171082f814489e106e377aaa20034aa3a9acb3ffd32667e95405d')
 
 
 @dataclass
@@ -35,11 +37,11 @@ class Layout:
     models: Path = field(default_factory=lambda: huggingface_paths()[1])
 
     @property
-    def source(self) -> Path: return self.root / 'runtime' / 'comfyui'
+    def portable(self) -> Path: return self.root / 'runtime' / f'portable-{catalog.COMFYUI_VERSION}'
     @property
-    def venv(self) -> Path: return self.root / 'runtime' / 'venv'
+    def source(self) -> Path: return self.portable / 'ComfyUI'
     @property
-    def python(self) -> Path: return self.venv / 'Scripts' / 'python.exe'
+    def python(self) -> Path: return self.portable / 'python_embeded' / 'python.exe'
 
     def temporary_env(self) -> dict[str, str]:
         directory = (self.root / 'runtime' / 'tmp').absolute()
@@ -150,14 +152,6 @@ def default_root() -> Path:
     return managed_runtime_root('local-h3')
 
 
-def requirements_without_torch(text: str) -> str:
-    """Drop the torch wheels installed from the CUDA index, keep torchsde etc."""
-    lines = [line for line in text.splitlines()
-             if line.strip() and line.strip() not in {'torch', 'torchvision', 'torchaudio'}
-             and not line.strip().startswith('#')]
-    return '\n'.join(lines) + '\n'
-
-
 def source_host(url: str) -> str:
     try:
         host = urlsplit(url).hostname or ''
@@ -166,29 +160,14 @@ def source_host(url: str) -> str:
     return host if re.fullmatch(r'[a-z0-9.:-]{1,253}', host) else ''
 
 
-class PipTransfer:
-    """Read pip's raw progress stream without publishing index URLs or credentials."""
-
-    def __init__(self, index: str):
-        self.index = source_host(index)
-        self.artifact = ''
-        self.file_host = ''
+class PackageTransfer:
+    def __init__(self, url):
+        self.index = source_host(url)
+        self.artifact = urlsplit(url).path.rsplit('/', 1)[-1]
         self.snapshot = None
         self.previous = None
 
-    def consume(self, line: str) -> bool:
-        if line.startswith('Downloading '):
-            link = line.split()[1]
-            self.file_host = source_host(link)
-            filename = unquote(link.split('?')[0].split('#')[0].rsplit('/', 1)[-1])
-            self.artifact = filename if re.fullmatch(r'[\w.+-]{1,200}\.(?:whl|zip|tar\.gz)', filename) else ''
-            self.previous = self.snapshot = None
-        match = re.fullmatch(r'Progress (\d+) of (\d+)', line)
-        if not match:
-            if line and self.snapshot:
-                self.previous = self.snapshot = None
-            return False
-        done, total = map(int, match.groups())
+    def update(self, done, total):
         now = time.monotonic()
         stamp = int(time.time() * 1000)
         previous = self.previous
@@ -199,11 +178,10 @@ class PipTransfer:
             started = previous[3]
         self.previous = (done, total, now, started)
         self.snapshot = dict(step='package', phase='downloading_package', artifact=self.artifact, sourceHost=self.index,
-                             fileHost=self.file_host,
+                             fileHost=self.index,
                              completedBytes=done, totalBytes=total, bytesPerSecond=speed,
                              phaseStartedAt=started, sampledAt=stamp,
                              percent=min(100, done * 100 // total) if total else 0)
-        return True
 
 
 class Installer:
@@ -218,12 +196,11 @@ class Installer:
     def artifact_url(self, artifact: catalog.Artifact) -> str:
         return modelscope.resolve_url(catalog.MODELSCOPE_REPO, catalog.MODELSCOPE_REVISION, artifact.path)
 
-    def __init__(self, root: Path | None = None, *, python: str | None = None, client: httpx.Client | None = None):
+    def __init__(self, root: Path | None = None, *, client: httpx.Client | None = None):
         self.layout = Layout(Path(root) if root else default_root())
-        self.python = python or sys.executable
         self._client = client
         self.on_output: Callable[[str], None] | None = None
-        self.transfer: PipTransfer | None = None
+        self.transfer: PackageTransfer | None = None
         self.source_host = ''
 
     @property
@@ -232,15 +209,12 @@ class Installer:
 
     def _run(self, args, cwd: Path | None = None) -> str:
         env = {**os.environ, **self.layout.temporary_env(),
-               'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1',
-               'PIP_DISABLE_PIP_VERSION_CHECK': '1'}
+               'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1'}
         detail = ''
         with subprocess.Popen([str(item) for item in args], cwd=str(cwd) if cwd else None,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                               encoding='utf-8', errors='replace', env=env) as process:
             for line in process.stdout:
-                if self.transfer and self.transfer.consume(line.strip()):
-                    continue
                 if line.strip():
                     detail = line.strip()
                     if self.on_output:
@@ -256,49 +230,62 @@ class Installer:
             if self.on_output and self.source_host:
                 self.on_output(f'{route.name} · {self.source_host}')
             return transfer(endpoint)
-        except (LocalH3Error, httpx.HTTPError) as error:
-            if getattr(getattr(error, 'response', None), 'status_code', None) != 404:
-                route.failed()
+        except (LocalH3Error, httpx.HTTPError):
+            route.failed()
             raise
         finally:
             self.source_host = ''
 
-    def ensure_source(self) -> str:
-        source = self.layout.source
-        if (source / 'main.py').is_file():
-            return self._version()
-        source.parent.mkdir(parents=True, exist_ok=True)
-
-        def checkout(mirror):
-            if source.exists():
-                shutil.rmtree(source, ignore_errors=True)
-            try:
-                self._run(['git', '-c', 'http.sslBackend=openssl', '-c', 'http.version=HTTP/1.1',
-                           'clone', '--no-checkout', '--depth', '1', mirror, source])
-                self._run(['git', '-C', source, 'fetch', '--depth', '1', 'origin', catalog.COMFYUI_COMMIT])
-                self._run(['git', '-C', source, 'checkout', '--detach', catalog.COMFYUI_COMMIT])
-                return self._version()
-            except (LocalH3Error, OSError) as error:
-                raise LocalH3Error('local_h3_source', detail=str(error)) from error
-
-        route = SourceRoute(config_root(), 'comfyui', '/info/refs?service=git-upload-pack')
-        return self._from_source(route, checkout)
-
-    def _package_index(self, name: str) -> str:
-        sample = '/torch/' if name == 'torch-cu130' else '/pip/'
-        return asyncio.run(SourceRoute(config_root(), name, sample).select())
-
-    def _pip(self, name, index, *args, progress=()):
-        self.source_host = source_host(index)
-        self.transfer = PipTransfer(index)
+    def _package(self, client, endpoint, artifact, directory):
+        url = ORIGINS['github'] + artifact.path
+        if endpoint != ORIGINS['comfyui-portable']:
+            url = endpoint + '/' + url
+        target = directory / artifact.filename
+        self.transfer = PackageTransfer(url)
         try:
-            if self.on_output and self.source_host:
-                self.on_output(f'{name} · {self.source_host}')
-            self._run([self.layout.python, '-m', 'pip', 'install', *progress,
-                       '--index-url', index, *args])
+            modelscope.download(client, url, target, size=artifact.size, sha256=artifact.sha256,
+                                progress=self.transfer.update)
         finally:
             self.transfer = None
-            self.source_host = ''
+        return target
+
+    def ensure_source(self) -> str:
+        layout = self.layout
+        if self.runtime_ready():
+            return self._version()
+        directory = layout.portable.parent
+        directory.mkdir(parents=True, exist_ok=True)
+        route = SourceRoute(config_root(), 'comfyui-portable', '/' + ORIGINS['github'] + PORTABLE.path)
+
+        def prepare(endpoint):
+            client, owned = self._client_or_new()
+            try:
+                extractor = self._package(client, endpoint, EXTRACTOR, directory)
+                package = self._package(client, endpoint, PORTABLE, directory)
+            finally:
+                if owned:
+                    client.close()
+            with tempfile.TemporaryDirectory(dir=directory) as stage:
+                self._run([extractor, 'x', '-y', '-bsp0', '-o' + stage, package])
+                bundle = Path(stage) / 'ComfyUI_windows_portable'
+                if not (bundle / 'ComfyUI/main.py').is_file() or not (bundle / 'python_embeded/python.exe').is_file():
+                    raise LocalH3Error('local_h3_source', detail=package.name)
+                previous = Path(stage) / 'incomplete'
+                if layout.portable.exists():
+                    layout.portable.rename(previous)
+                try:
+                    bundle.rename(layout.portable)
+                except OSError:
+                    if previous.exists():
+                        previous.rename(layout.portable)
+                    raise
+            package.unlink(missing_ok=True)
+            return self._version()
+
+        try:
+            return self._from_source(route, prepare)
+        except (OSError, httpx.HTTPError) as error:
+            raise LocalH3Error('local_h3_source', detail=type(error).__name__) from error
 
     def _version(self) -> str:
         path = self.layout.source / 'comfyui_version.py'
@@ -315,62 +302,14 @@ class Installer:
                 and self._version() == catalog.COMFYUI_VERSION and self.env_ready())
 
     def env_ready(self) -> bool:
-        return self.layout.python.is_file() and (self.layout.venv / 'torch-installed.txt').is_file() \
-            and (self.layout.venv / 'requirements-installed.txt').is_file()
-
-    def _imports(self, module: str) -> bool:
-        if not self.layout.python.is_file():
-            return False
-        probe = subprocess.run([str(self.layout.python), '-I', '-c', f'import {module}'], capture_output=True,
-                               text=True, stdin=subprocess.DEVNULL, env={**os.environ, **self.layout.temporary_env()})
-        return probe.returncode == 0
-
-    def ensure_venv(self) -> tuple[str | None, str]:
-        layout = self.layout
-        if not layout.python.is_file():
-            self._run([self.python, '-m', 'uv', 'venv', '--python', self.python, layout.venv])
-        probe = [layout.python, '-I', '-X', 'utf8', '-m', 'pip', '--version']
-        installed = self._imports('pip')
-        if installed or self._imports('ensurepip'):
-            if not installed:
-                self._run([layout.python, '-I', '-X', 'utf8', '-m', 'ensurepip', '--upgrade'])
-            try:
-                return None, self._run(probe)
-            except LocalH3Error:
-                pass
-        index = self._package_index('pip')
-        self._run([self.python, '-m', 'uv', 'pip', 'install', '--python', layout.python,
-                   '--reinstall', '--index-url', index, 'pip'])
-        return index, self._run(probe)
+        return self.layout.python.is_file() and (self.layout.portable / 'ready').is_file()
 
     def ensure_env(self) -> None:
-        layout = self.layout
-        pip_index, version = self.ensure_venv()
-        torch_marker = layout.venv / 'torch-installed.txt'
-        if not torch_marker.is_file() and self._imports('torch'):
-            torch_marker.write_text('preinstalled', encoding='utf-8')
-        need_torch = not torch_marker.is_file()
-        need_requirements = not (layout.venv / 'requirements-installed.txt').is_file()
-
-        major = re.match(r'pip (\d+)\.', version or '')
-        progress = ('--progress-bar', 'raw') if major and int(major[1]) >= 25 else ()
-        if need_requirements and not pip_index:
-            pip_index = self._package_index('pip')
-        if need_torch:
-            torch_index = self._package_index('torch-cu130')
-
-        if need_torch:
-            self._pip('torch-cu130', torch_index,
-                      f'torch=={TORCH_VERSION}', f'torchvision=={TORCHVISION_VERSION}',
-                      f'torchaudio=={TORCHAUDIO_VERSION}', progress=progress)
-            torch_marker.write_text(TORCH_VERSION, encoding='utf-8')
-        if need_requirements:
-            requirements = layout.source / 'requirements.txt'
-            filtered = layout.venv / 'requirements-no-torch.txt'
-            filtered.write_text(requirements_without_torch(requirements.read_text(encoding='utf-8')),
-                                encoding='utf-8')
-            self._pip('pip', pip_index, '-r', filtered, progress=progress)
-            (layout.venv / 'requirements-installed.txt').write_text(requirements.read_text(encoding='utf-8'), encoding='utf-8')
+        marker = self.layout.portable / 'ready'
+        marker.unlink(missing_ok=True)
+        self._run([self.layout.python, '-s', '-X', 'utf8', '-c',
+                   'import torch, torchvision, torchaudio; print(torch.__version__, torch.version.cuda)'])
+        marker.touch()
 
     def _client_or_new(self) -> tuple[httpx.Client, bool]:
         if self._client is not None:

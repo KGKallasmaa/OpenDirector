@@ -29,6 +29,10 @@ mirrors = ["https://hf-mirror.com"]
 official = "https://modelscope.cn"
 mirrors = []
 
+[sources.comfyui-portable]
+official = "https://github.com"
+mirrors = ["https://gh-proxy.com"]
+
 [sources.comfyui]
 official = "https://github.com/comfyanonymous/ComfyUI.git"
 mirrors = [

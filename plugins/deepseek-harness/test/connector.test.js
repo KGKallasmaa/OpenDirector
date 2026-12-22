@@ -552,8 +552,13 @@ test('desktop download stops on transport or digest failure', async (t) => {
   assert.deepEqual(hosts, ['atomgit.com'])
   hosts.length = 0
   bad = true
+  policy.cooldown = 60
   await assert.rejects(attempt(), /desktopVerify/)
   assert.deepEqual(hosts, ['atomgit.com', 'atomgit.com'])
+  hosts.length = 0
+  bad = false
+  await attempt()
+  assert.deepEqual(hosts, ['github.com', 'github.com'])
 })
 
 test('Windows upgrade checks process identity, respects quit cancellation and verifies restart or recovery', async () => {

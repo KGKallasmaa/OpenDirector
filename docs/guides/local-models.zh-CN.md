@@ -245,13 +245,12 @@ mirrors = ["https://pypi.tuna.tsinghua.edu.cn/packages/"]
 | `python` | CUDA 环境的 uv 托管 CPython 发行文件下载前缀 |
 | `huggingface` | 支持 Hub API 和 resolve 的端点，覆盖快照、附属模型、适配器和 Windows MOSS |
 | `modelscope` | 下载 H3 权重的 ModelScope 站点根地址 |
-| `comfyui` | 完整 Git 克隆地址，默认 GitCode、Gitee |
-| `pip`、`torch-cu130` | Windows pip 软件包索引和 CUDA wheel 索引 |
+| `comfyui-portable` | 在完整 GitHub 发布文件地址前添加的代理前缀，默认 gh-proxy.com |
 
 同步锁定依赖时先尝试离线缓存。优先探测离线同步报告缺失的锁定文件，
 无法确定文件时优先选取通用 wheel。uv 仍校验锁文件中的哈希。
 Hub 快照探测会核对版本元数据并抽测文件。CDN 重定向仍可能访问上游。
-Windows 权重下载校验大小和 SHA-256，Git 检出固定提交。
+Windows 权重、7zr 和 ComfyUI 官方 NVIDIA 便携包均校验大小和 SHA-256。自动模式会通过代理探测便携包的分段下载，探测失败则直连 GitHub。校验通过后才解压。
 这些配置不改变桌面更新链接或远程生成服务。
 
 ## 开发与配置

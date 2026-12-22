@@ -285,14 +285,13 @@ mirrors = ["https://pypi.tuna.tsinghua.edu.cn/packages/"]
 | `python` | uv managed CPython release download prefix for CUDA |
 | `huggingface` | Hub API and resolve endpoint for snapshots, dependencies, adapters and Windows MOSS |
 | `modelscope` | ModelScope base URL for H3 files |
-| `comfyui` | Full Git clone URL. Defaults to GitCode and Gitee |
-| `pip`, `torch-cu130` | Windows pip simple index and CUDA wheel index respectively |
+| `comfyui-portable` | Proxy prefix for the full GitHub release URL. Defaults to gh-proxy.com |
 
 Frozen sync tries the offline cache first. It probes the missing locked file
 if known, otherwise a universal wheel. uv checks the locked hashes.
 Hub snapshot probes check revision metadata and sample a file.
 A CDN redirect can still reach an upstream host. Windows downloads check size and
-SHA-256, and Git checkout uses the pinned commit. These settings do not change
+SHA-256. For ComfyUI, setup probes a byte range of the official NVIDIA archive through the proxy and uses GitHub directly if the probe fails in auto mode. It verifies both 7zr and the archive before extraction. These settings do not change
 desktop update links or remote generation services.
 
 ## Development and configuration

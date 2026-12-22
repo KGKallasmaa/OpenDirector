@@ -363,7 +363,7 @@ class LocalInferenceBackend:
         def progress(value):
             if 'sourceFailure' not in value:
                 on_progress(value)
-            elif value['sourceFailure'] != 404:
+            else:
                 route.failed()
 
         await self._run([self.python, '-I', '-B', WORKER, *args], env=env,

@@ -540,84 +540,66 @@ def test_windows_weights_probe_once_for_multiple_files(tmp_path, monkeypatch):
     assert events == ['probe', 'a.bin', 'b.bin']
 
 
-@pytest.mark.parametrize('name', ['pip', 'torch-cu130'])
-def test_windows_index_is_fixed_until_explicit_retry(tmp_path, monkeypatch, name):
+def test_portable_rejects_corruption_and_retries_without_touching_weights(tmp_path, monkeypatch):
+    import httpx
+    from opendirector.local_h3 import catalog, installer as module
     from opendirector.local_h3.errors import LocalH3Error
-    from opendirector.local_h3.installer import Installer
 
     monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
-    first, second = sources.policy_for(tmp_path).mirrors[name]
-    installer = Installer(tmp_path / 'windows')
-    layout = installer.layout
-    layout.python.parent.mkdir(parents=True)
-    layout.python.touch()
-    layout.source.mkdir(parents=True)
-    (layout.source / 'requirements.txt').write_text('numpy\n')
-    marker = 'torch-installed.txt' if name == 'pip' else 'requirements-installed.txt'
-    (layout.venv / marker).touch()
-    attempts = []
-    probes = []
+    monkeypatch.setenv('HF_HOME', str(tmp_path / 'weights'))
+    monkeypatch.delenv('HF_HUB_CACHE', raising=False)
+    monkeypatch.setattr(module, 'EXTRACTOR', catalog.Artifact('7zr.exe', 2, hashlib.sha256(b'MZ').hexdigest()))
+    monkeypatch.setattr(module, 'PORTABLE', catalog.Artifact('runtime.7z', 4, hashlib.sha256(b'good').hexdigest()))
+    requests = []
 
-    async def probe(client, family, endpoint, sample, timeout):
-        assert family == name
-        probes.append(endpoint)
-        return None if attempts else {first: .3, second: .1}[endpoint]
+    async def probe(client, name, endpoint, sample, timeout):
+        assert name == 'comfyui-portable' and sample == '/https://github.com/runtime.7z'
+        return 0.1
 
-    def run(args):
-        if '--version' in args:
-            return 'pip 24.0'
-        assert '--progress-bar' not in args
-        attempts.append(args[args.index('--index-url') + 1])
-        if len(attempts) == 1:
-            raise LocalH3Error('local_h3_python', detail='hash mismatch')
+    def serve(request):
+        mirror = request.url.host == 'gh-proxy.com'
+        data = b'MZ' if request.url.path.endswith('.exe') else (b'bad!' if mirror else b'good')
+        if request.headers['range'] == 'bytes=0-0':
+            return httpx.Response(206, headers={'content-range': f'bytes 0-0/{len(data)}'}, content=data[:1])
+        requests.append((request.url.host, request.url.path.split('/')[-1]))
+        return httpx.Response(206, content=data)
 
     monkeypatch.setattr(sources, 'endpoint_probe', probe)
-    monkeypatch.setattr(installer, '_imports', lambda module: module == 'pip')
-    monkeypatch.setattr(installer, '_run', run)
-    with pytest.raises(LocalH3Error):
+    with httpx.Client(transport=httpx.MockTransport(serve)) as client:
+        installer = module.Installer(tmp_path / 'windows', client=client)
+        layout = installer.layout
+        layout.ensure()
+        weight = layout.models / 'keep'
+        weight.write_bytes(b'weight')
+        incomplete = layout.root / 'runtime/venv/Scripts/python.exe'
+        incomplete.parent.mkdir(parents=True)
+        incomplete.touch()
+
+        def run(args):
+            if args[1] == 'x':
+                assert args[-1].read_bytes() == b'good'
+                folder = Path(args[-2][2:]) / 'ComfyUI_windows_portable'
+                (folder / 'ComfyUI').mkdir(parents=True)
+                (folder / 'ComfyUI/main.py').touch()
+                (folder / 'ComfyUI/comfyui_version.py').write_text(f'__version__ = "{catalog.COMFYUI_VERSION}"')
+                (folder / 'python_embeded').mkdir()
+                (folder / 'python_embeded/python.exe').touch()
+            else:
+                assert args[0] == layout.python and args[0] != incomplete
+
+        monkeypatch.setattr(installer, '_run', run)
+        with pytest.raises(LocalH3Error) as error:
+            installer.ensure_source()
+        assert error.value.code == 'local_h3_integrity'
+        assert not layout.portable.exists() and not installer.runtime_ready()
+        assert requests == [('gh-proxy.com', '7zr.exe'), ('gh-proxy.com', 'runtime.7z')]
+        assert installer.ensure_source() == catalog.COMFYUI_VERSION
+        assert not installer.runtime_ready()
         installer.ensure_env()
-    assert attempts == [second]
-    assert probes == [first, second]
-    installer.ensure_env()
-    assert attempts == [second, sources.ORIGINS[name]]
-    assert probes == [first, second] * 2
-    installer.ensure_env()
-    assert probes == [first, second] * 2
-
-
-@pytest.mark.parametrize('bundled_ensurepip', [True, False])
-def test_windows_environment_selects_indexes_before_download(tmp_path, monkeypatch, bundled_ensurepip):
-    from opendirector.local_h3.installer import Installer
-
-    installer = Installer(tmp_path / 'windows')
-    layout = installer.layout
-    layout.source.mkdir(parents=True)
-    (layout.source / 'requirements.txt').write_text('numpy\n')
-    events = []
-
-    def index(name):
-        events.append(('select', name))
-        return sources.ORIGINS[name]
-
-    def run(args):
-        if '--version' in args:
-            return 'pip 24.0' if bundled_ensurepip else 'pip 25.0.1'
-        if args[1:4] == ['-m', 'pip', 'install']:
-            assert ('raw' in args) == (not bundled_ensurepip)
-        if '--index-url' in args:
-            events.append(('install', args[args.index('--index-url') + 1]))
-        elif args[1:4] == ['-m', 'uv', 'venv']:
-            layout.python.parent.mkdir(parents=True)
-            layout.python.touch()
-
-    monkeypatch.setattr(installer, '_imports', lambda module: bundled_ensurepip and module == 'ensurepip')
-    monkeypatch.setattr(installer, '_package_index', index)
-    monkeypatch.setattr(installer, '_run', run)
-    installer.ensure_env()
-    bootstrap = [] if bundled_ensurepip else [('install', sources.ORIGINS['pip'])]
-    assert events == [('select', 'pip'), *bootstrap, ('select', 'torch-cu130'),
-                      ('install', sources.ORIGINS['torch-cu130']),
-                      ('install', sources.ORIGINS['pip'])]
+        assert installer.runtime_ready()
+        installer.ensure_source()
+        assert requests[2:] == [('github.com', 'runtime.7z')]
+        assert weight.read_bytes() == b'weight' and incomplete.exists()
 
 
 def test_comfyui_children_use_writable_model_temp_without_changing_host(tmp_path, monkeypatch):
@@ -642,35 +624,18 @@ with tempfile.TemporaryDirectory() as directory:
         assert all(os.environ[key] == str(blocked) for key in keys)
 
 
-def test_comfyui_and_pip_route_through_same_config(tmp_path, monkeypatch):
-    from opendirector.local_h3 import catalog
-    from opendirector.local_h3.errors import LocalH3Error
-    from opendirector.local_h3.installer import Installer
+def test_portable_probe_requires_a_partial_7z_response():
+    import httpx
 
-    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
-    (tmp_path / 'download-sources.toml').write_text(
-        '[policy]\nmode="custom"\n[sources.comfyui]\nmirrors=["https://git.test/project.git"]'
-        '\n[sources.pip]\nmirrors=["https://packages.test/simple"]')
-    installer = Installer(tmp_path / 'windows')
-    commands = []
+    async def measure(status, data):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda request: httpx.Response(status, content=data)
+        )) as client:
+            return await sources.endpoint_probe(client, 'comfyui-portable', 'https://proxy.test/', 'runtime.7z', 1)
 
-    async def probe(*args):
-        return .1
-
-    def run(args):
-        commands.append(args)
-        if 'https://git.test/project.git' in args:
-            raise LocalH3Error('local_h3_python', detail='fixture')
-
-    monkeypatch.setattr(sources, 'endpoint_probe', probe)
-    monkeypatch.setattr(installer, '_run', run)
-    with pytest.raises(LocalH3Error):
-        installer.ensure_source()
-    assert [args[-2] for args in commands if 'clone' in args] == ['https://git.test/project.git']
-    installer.ensure_source()
-    assert commands[-1][-1] == catalog.COMFYUI_COMMIT
-    installer._pip('pip', installer._package_index('pip'), 'pip')
-    assert commands[-1][-2] == 'https://packages.test/simple'
+    assert asyncio.run(measure(206, b'7z\xbc\xaf')) is not None
+    assert asyncio.run(measure(200, b'7z\xbc\xaf')) is None
+    assert asyncio.run(measure(206, b'html')) is None
 
 
 def test_managed_python_uses_one_uv_release_path(tmp_path, monkeypatch):
@@ -763,65 +728,3 @@ def test_shared_worker_missing_httpx_requires_targeted_repair(tmp_path, monkeypa
     monkeypatch.setattr(backend, '_run', run)
     asyncio.run(backend.prepare(backend.spec))
     assert 'verify' in calls[-1] and backend.runtime_intact()
-
-
-def test_comfyui_environment_uses_uv_when_interpreter_has_no_pip(tmp_path, monkeypatch):
-    from opendirector.local_h3.installer import Installer
-
-    installer = Installer(tmp_path / 'windows')
-    layout = installer.layout
-    layout.source.mkdir(parents=True)
-    (layout.source / 'requirements.txt').write_text('numpy\n', encoding='utf-8')
-    commands = []
-
-    def run(args):
-        commands.append([str(item) for item in args])
-        if list(map(str, args[1:4])) == ['-m', 'uv', 'venv']:
-            layout.python.parent.mkdir(parents=True, exist_ok=True)
-            layout.python.touch()
-
-    monkeypatch.setattr(installer, '_run', run)
-    monkeypatch.setattr(installer, '_imports', lambda module: False)
-    monkeypatch.setattr(installer, '_package_index', sources.ORIGINS.__getitem__)
-    installer.ensure_env()
-
-    assert not any(command[1:3] == ['-m', 'venv'] for command in commands)
-    assert not any('ensurepip' in command for command in commands)
-    venv_command = next(command for command in commands if command[2:4] == ['uv', 'venv'])
-    assert venv_command[:4] == [installer.python, '-m', 'uv', 'venv']
-    assert venv_command[venv_command.index('--python') + 1] == installer.python
-    installs = [command for command in commands if command[2:4] == ['uv', 'pip']]
-    assert installs
-    assert all(command[command.index('--python') + 1] == str(layout.python) for command in installs)
-    assert any(command[-1] == 'pip' for command in installs)
-    installs = [command for command in commands if command[1:3] == ['-m', 'pip']]
-    assert any('torch==' in ' '.join(command) for command in installs)
-    assert any(str(layout.venv / 'requirements-no-torch.txt') in command for command in installs)
-    assert (layout.venv / 'torch-installed.txt').is_file()
-    assert (layout.venv / 'requirements-installed.txt').is_file()
-
-
-def test_comfyui_environment_recovers_existing_venv_without_pip(tmp_path, monkeypatch):
-    from opendirector.local_h3.installer import Installer
-
-    installer = Installer(tmp_path / 'windows')
-    layout = installer.layout
-    layout.python.parent.mkdir(parents=True, exist_ok=True)
-    layout.python.touch()
-    layout.source.mkdir(parents=True)
-    (layout.source / 'requirements.txt').write_text('numpy\n', encoding='utf-8')
-    commands = []
-
-    def run(args):
-        commands.append([str(item) for item in args])
-
-    monkeypatch.setattr(installer, '_run', run)
-    monkeypatch.setattr(installer, '_imports', lambda module: False)
-    monkeypatch.setattr(installer, '_package_index', sources.ORIGINS.__getitem__)
-    installer.ensure_env()
-
-    assert not any(command[2:4] == ['uv', 'venv'] for command in commands)
-    installs = [command for command in commands if command[2:4] == ['uv', 'pip']]
-    assert installs
-    assert installs[0][-1] == 'pip'
-    assert all(command[command.index('--python') + 1] == str(layout.python) for command in installs)
