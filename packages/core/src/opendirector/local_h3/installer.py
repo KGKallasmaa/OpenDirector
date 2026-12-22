@@ -230,7 +230,7 @@ class Installer:
     def platform_ok(self) -> bool:
         return catalog.supported_host(platform.system(), platform.machine())
 
-    def _run(self, args, cwd: Path | None = None) -> None:
+    def _run(self, args, cwd: Path | None = None) -> str:
         env = {**os.environ, **self.layout.temporary_env(),
                'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1',
                'PIP_DISABLE_PIP_VERSION_CHECK': '1'}
@@ -247,6 +247,7 @@ class Installer:
                         self.on_output(line.rstrip())
         if process.returncode:
             raise LocalH3Error('local_h3_python', detail=detail or f'exit {process.returncode}')
+        return detail
 
     def _from_source(self, route, transfer):
         endpoint = asyncio.run(route.select())
@@ -287,13 +288,13 @@ class Installer:
         sample = '/torch/' if name == 'torch-cu130' else '/pip/'
         return asyncio.run(SourceRoute(config_root(), name, sample).select())
 
-    def _pip(self, name, index, *args):
+    def _pip(self, name, index, *args, progress=()):
         self.source_host = source_host(index)
         self.transfer = PipTransfer(index)
         try:
             if self.on_output and self.source_host:
                 self.on_output(f'{name} · {self.source_host}')
-            self._run([self.layout.python, '-m', 'pip', 'install', '--progress-bar', 'raw',
+            self._run([self.layout.python, '-m', 'pip', 'install', *progress,
                        '--index-url', index, *args])
         finally:
             self.transfer = None
@@ -337,7 +338,6 @@ class Installer:
             index = self._package_index('pip')
             self._run([self.python, '-m', 'uv', 'pip', 'install', '--python', layout.python,
                        '--index-url', index, 'pip'])
-        self._run([layout.python, '-I', '-m', 'pip', '--version'])
         return index
 
     def ensure_env(self) -> None:
@@ -349,6 +349,9 @@ class Installer:
         need_torch = not torch_marker.is_file()
         need_requirements = not (layout.venv / 'requirements-installed.txt').is_file()
 
+        version = self._run([layout.python, '-I', '-m', 'pip', '--version'])
+        major = re.match(r'pip (\d+)\.', version or '')
+        progress = ('--progress-bar', 'raw') if major and int(major[1]) >= 25 else ()
         if need_requirements and not pip_index:
             pip_index = self._package_index('pip')
         if need_torch:
@@ -357,14 +360,14 @@ class Installer:
         if need_torch:
             self._pip('torch-cu130', torch_index,
                       f'torch=={TORCH_VERSION}', f'torchvision=={TORCHVISION_VERSION}',
-                      f'torchaudio=={TORCHAUDIO_VERSION}')
+                      f'torchaudio=={TORCHAUDIO_VERSION}', progress=progress)
             torch_marker.write_text(TORCH_VERSION, encoding='utf-8')
         if need_requirements:
             requirements = layout.source / 'requirements.txt'
             filtered = layout.venv / 'requirements-no-torch.txt'
             filtered.write_text(requirements_without_torch(requirements.read_text(encoding='utf-8')),
                                 encoding='utf-8')
-            self._pip('pip', pip_index, '-r', filtered)
+            self._pip('pip', pip_index, '-r', filtered, progress=progress)
             (layout.venv / 'requirements-installed.txt').write_text(requirements.read_text(encoding='utf-8'), encoding='utf-8')
 
     def _client_or_new(self) -> tuple[httpx.Client, bool]:

@@ -258,10 +258,10 @@ def test_pip_transfer_reports_current_file_and_resets_on_retry(tmp_path, monkeyp
     monkeypatch.setattr(module.SourceRoute, 'select', next_source)
     monkeypatch.setattr(installer, '_run', run)
     with pytest.raises(LocalH3Error):
-        installer._pip('pip', installer._package_index('pip'), 'fixture')
+        installer._pip('pip', installer._package_index('pip'), 'fixture', progress=('--progress-bar', 'raw'))
     assert len(attempts) == 1
     assert installer.transfer is None and not installer.source_host
-    installer._pip('pip', installer._package_index('pip'), 'fixture')
+    installer._pip('pip', installer._package_index('pip'), 'fixture', progress=('--progress-bar', 'raw'))
     assert [item['sourceHost'] for item in attempts] == ['mirror.test', 'official.test']
     assert installer.transfer is None and not installer.source_host
 

@@ -564,6 +564,9 @@ def test_windows_index_is_fixed_until_explicit_retry(tmp_path, monkeypatch, name
         return None if attempts else {first: .3, second: .1}[endpoint]
 
     def run(args):
+        if '--version' in args:
+            return 'pip 24.0'
+        assert '--progress-bar' not in args
         attempts.append(args[args.index('--index-url') + 1])
         if len(attempts) == 1:
             raise LocalH3Error('local_h3_python', detail='hash mismatch')
@@ -597,6 +600,10 @@ def test_windows_environment_selects_indexes_before_download(tmp_path, monkeypat
         return sources.ORIGINS[name]
 
     def run(args):
+        if '--version' in args:
+            return 'pip 24.0' if bundled_ensurepip else 'pip 25.0.1'
+        if args[1:4] == ['-m', 'pip', 'install']:
+            assert ('raw' in args) == (not bundled_ensurepip)
         if '--index-url' in args:
             events.append(('install', args[args.index('--index-url') + 1]))
         elif args[1:4] == ['-m', 'uv', 'venv']:
