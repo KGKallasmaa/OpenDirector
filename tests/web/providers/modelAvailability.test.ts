@@ -28,7 +28,7 @@ import {
   availabilitySummary,
   presentedAvailability,
 } from "../../../apps/web/src/features/providers/availabilityPresentation.ts";
-import { formatTransferBytes, localProgressMetrics } from "../../../apps/web/src/backend/localModelProgress.ts";
+import { comfySetupStage, formatTransferBytes, localProgressMetrics } from "../../../apps/web/src/backend/localModelProgress.ts";
 import type { LocalDeployment } from "../../../apps/web/src/backend/localModels.ts";
 
 // Model Availability
@@ -680,6 +680,18 @@ test("saved catalogs and selectors keep a failed query past the retry window", (
 });
 
 // Local Model Progress
+test("ComfyUI setup stages follow the operation, independent of file percentages", () => {
+  const stage = (state: LocalDeployment["state"], phase: string, percent: number) =>
+    comfySetupStage({ state, progress: { phase, percent }, installed: false } as LocalDeployment);
+  assert.equal(stage("preparing", "creating_environment", 0), 1);
+  assert.equal(stage("downloading", "downloading_package", 100), 1);
+  assert.equal(stage("downloading", "downloading_package", 0), 1);
+  assert.equal(stage("downloading", "downloading_weights", 100), 2);
+  assert.equal(stage("starting", "launching_process", 0), 3);
+  assert.equal(stage("failed", "downloading_package", 50), null);
+  assert.equal(stage("ready", "launching_process", 100), null);
+});
+
 test("Local Model Progress — localProgressMetrics", () => {
   // download metrics use bytes and expire a stale transfer rate
   {

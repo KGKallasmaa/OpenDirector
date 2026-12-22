@@ -1560,3 +1560,39 @@ def test_shared_runtime_repair_waits_for_active_model_then_retries(tmp_path):
         assert client.post(f"/api/local-models/{first['id']}/stop").status_code == 204
         assert deploy(client, 'yue2-3b')['id'] == second['id']
         assert backend.prepare_calls == 2 and service.runtime_state == 'ready'
+
+
+def test_comfyui_deployment_logs_split_install_and_service_output(tmp_path):
+    from opendirector.application.providers.deployment_logs import DeploymentLogs
+
+    logs = DeploymentLogs(tmp_path, 'moss-image-sft-comfyui', comfy=True)
+    logs.mark('environment', begin=True)
+    (tmp_path / 'runtime.log').write_text('$ uv pip install torch\nResolved 3 packages\n', encoding='utf-8')
+    logs.mark('download')
+    with (tmp_path / 'runtime.log').open('a', encoding='utf-8') as stream:
+        stream.write('weights: model.safetensors: ready\n')
+    logs.mark('service')
+    (tmp_path / 'comfyui.log').write_text('Starting server\n', encoding='utf-8')
+    data = logs.read()
+    assert [part['phase'] for part in data['parts']] == ['environment', 'download', 'service']
+    assert [part['file'] for part in data['parts']] == ['runtime.log', 'runtime.log', 'comfyui.log']
+    assert data['parts'][0]['rows'] == [['info', '$ uv pip install torch'], ['info', 'Resolved 3 packages']]
+    assert data['parts'][1]['rows'] == [['info', 'weights: model.safetensors: ready']]
+    assert data['parts'][2]['rows'] == [['info', 'Starting server']]
+
+
+def test_interrupted_comfy_attempt_keeps_original_log_after_upgrade(tmp_path):
+    from opendirector.application.providers.deployment_logs import DeploymentLogs
+
+    logs = DeploymentLogs(tmp_path, 'moss-image-sft-comfyui', comfy=True)
+    previous = 'a' * 32
+    logs.index.write_text(json.dumps([dict(id=previous, started=1, parts=[
+        dict(phase='environment', start=0, end=4), dict(phase='download', start=4)])]))
+    (tmp_path / 'comfyui.log').write_bytes(b'old\nweights\n')
+    logs.mark('environment', begin=True)
+    logs.append_runtime_line('new environment')
+    with (tmp_path / 'comfyui.log').open('ab') as stream:
+        stream.write(b'new server\n')
+    assert logs.read()['parts'][0]['rows'] == [['info', 'new environment']]
+    assert [part['rows'] for part in logs.read(previous)['parts']] == [
+        [['info', 'old']], [['info', 'weights']]]

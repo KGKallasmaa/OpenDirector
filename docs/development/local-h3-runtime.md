@@ -1,17 +1,13 @@
 # Local H3 runtime
 
-OpenDirector can run MiniMax H3 on the user's own Windows machine. The runtime
-is a managed ComfyUI installation with MiniMax H3 weights downloaded from
-ModelScope. Everything is public: ComfyUI 0.47.0 (GPL-3.0), the Comfy-Org
-MiniMax H3 redistribution on ModelScope, PyTorch 2.13.0+cu130 from the PyTorch
-index, and the ComfyUI Python requirements from PyPI.
+On Windows, H3 and MOSS each install the official ComfyUI 0.49.0 NVIDIA portable build in a separate directory. It includes Python 3.13 and PyTorch 2.14.1+cu130. No system Git, Python or pip is required. H3 weights come from ModelScope.
 
 ## What gets installed
 
 | Component | Source | Size |
 | --- | --- | --- |
-| ComfyUI source (pinned commit) | gitcode / gitee / github mirrors | ~150 MB |
-| Python environment (`torch 2.13.0+cu130`, ComfyUI requirements) | PyTorch index + PyPI | ~3 GB |
+| ComfyUI NVIDIA portable | GitHub Releases or gh-proxy.com | ~2.06 GB download, ~4.6 GB extracted |
+| App-local C++ runtime | Pinned `msvc-runtime 14.51.36231` from PyPI. Verify size and SHA-256 and extract only three DLLs beside embedded Python | ~2 MB download |
 | Diffusion model `minimax_h3_fl2va_pruned_w6a8` | `Comfy-Org/minimax-H3` on ModelScope | 15.98 GB |
 | Text encoder `qwen3vl_32b_minimax_h3_nvfp4_awq` | ModelScope | 15.69 GB |
 | Video VAE `minimax_h3_video_vae_int8_convrot` | ModelScope | 2.81 GB |
@@ -33,7 +29,7 @@ pinned SHA-256 before a file is promoted out of its `.part` name.
   outputs).
 - An NVIDIA driver recent enough for CUDA 13 (the runtime bundles the CUDA
   libraries through PyTorch; the CUDA toolkit is not required).
-- Network access to ModelScope, PyPI and the PyTorch wheel index for the first
+- Network access to ModelScope, PyPI and GitHub Releases or its proxy for the first
   install. Generation is fully local afterwards.
 
 ## Installing and running

@@ -102,7 +102,7 @@ When installing the background service, reopen the panel to see the current stag
 <details>
 <summary>Download sources and installer verification</summary>
 
-Both installers read `~/.opendirector/.opendirector/local-inference/download-sources.toml` or the equivalent file in your local inference directory. The default ranks sources by response time. Use `prefer-mirrors` to try mirrors first, `custom` to use your lists and original sources, or `official-only` to disable mirrors. Invalid settings select official sources only.
+Both installers read `~/.opendirector/.opendirector/local-inference/download-sources.toml` or the equivalent file in your local inference directory. Each task selects one source per category before its first transfer. The default and `prefer-mirrors` select the fastest responsive mirror or the official source if none respond. Use `custom` to use your lists and original sources, or `official-only` to disable mirrors. Invalid settings select official sources only.
 
 Use `pypi` for uv and locked package files, `pip` for version lookup and dependency resolution, `python` for the interpreter, and `github` for media tools. The plugin adds TUNA and Aliyun indexes, npmmirror Python distributions, and the gh-proxy.com media download proxy by default. Each custom list replaces the defaults for that category. Mirrors see your requests. Use trusted indexes because they supply package versions and hashes. The plugin pins SHA-256 hashes for uv and the media tools.
 
@@ -132,7 +132,7 @@ The service keeps running when you select **Disconnect DSH** or quit DSH. To sto
 
 To remove a background service installed by DSH, turn it off and select **Uninstall background service**. Check the version, then select **Uninstall**. DSH removes only that runtime and keeps your projects, media, and settings.
 
-The service menu shows available updates. Wait for jobs to finish, then select **Upgrade now**. For installs and upgrades, DSH resolves the version using the configured indexes. Downloads follow the workspace mirror policy in `download-sources.toml` and fall back to PyPI if a mirror fails.
+The service menu shows available updates. Wait for jobs to finish, then select **Upgrade now**. For installs and upgrades, DSH resolves the version using the configured indexes. Downloads follow the workspace mirror policy in `download-sources.toml`. A failed transfer stops the task. Retry to select a source again.
 
 When DSH can verify the Desktop installation, select **Desktop app** and use its switch to start and connect. Closing the window only hides Desktop. Disconnecting leaves it running. Quit stops Desktop and its service. Restart starts a new instance and tries to restore an existing Desktop connection. To quit or restart, save your work, wait for jobs to finish, then click the switch and choose **Quit** or **Restart**. Once Desktop has quit, select **Uninstall desktop app** and confirm to remove the app. These controls also apply to copies you installed or opened yourself. Your projects, media, and settings stay in place.
 

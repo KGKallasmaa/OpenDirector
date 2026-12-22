@@ -11,8 +11,7 @@ from dataclasses import dataclass
 
 from opendirector.domain.providers.local_catalog import Recipe
 
-COMFYUI_VERSION = '0.47.0'
-COMFYUI_COMMIT = '8624999ebff41d7977b60bdb40a8726f36f24aab'
+COMFYUI_VERSION = '0.49.0'
 MODELSCOPE_REPO = 'Comfy-Org/minimax-H3'
 MODELSCOPE_REVISION = 'master'
 

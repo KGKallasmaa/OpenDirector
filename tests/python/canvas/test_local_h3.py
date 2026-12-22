@@ -158,7 +158,7 @@ def test_download_rejects_an_unknown_range_total_before_fetching_ranges(tmp_path
     assert calls == ['bytes=0-0']
 
 
-def test_an_unknown_range_total_falls_back_to_the_next_source(tmp_path, monkeypatch):
+def test_an_unknown_range_total_stops_until_explicit_retry(tmp_path, monkeypatch):
     from opendirector import local_download_sources as sources
     from opendirector.local_h3 import catalog
     from opendirector.local_h3.installer import Installer
@@ -195,6 +195,9 @@ def test_an_unknown_range_total_falls_back_to_the_next_source(tmp_path, monkeypa
     monkeypatch.setattr(sources, 'endpoint_probe', probe)
     with httpx.Client(transport=httpx.MockTransport(fetch), follow_redirects=True) as client:
         installer._client = client
+        with pytest.raises(LocalH3Error):
+            installer.ensure_models()
+        assert requests == [('backup.test', 'bytes=0-0')]
         results = installer.ensure_models()
 
     assert results == {'model.bin': 'downloaded'}
@@ -364,14 +367,6 @@ def test_adapter_requires_installed_runtime():
     with pytest.raises(ProjectError) as error:
         ComfyLocalGeneration(None, manager=Manager()).validate('video', {})
     assert error.value.code == 'local_h3_not_installed'
-
-
-def test_requirements_keep_torchsde():
-    from opendirector.local_h3.installer import requirements_without_torch
-
-    filtered = requirements_without_torch('torch\ntorchvision\ntorchsde==0.2.6\n# comment\ntorchaudio\n')
-    assert 'torchsde==0.2.6' in filtered
-    assert 'torch\n' not in filtered and 'torchvision' not in filtered and 'torchaudio' not in filtered
 
 
 @pytest.mark.parametrize('ram_gib,vram_mb,has_low_ram,has_low_vram', [
@@ -725,6 +720,8 @@ def test_supervisor_detaches_runtime_from_inherited_stdin(tmp_path, monkeypatch)
     started = running.start(timeout=5)
 
     assert started.pid == 4242 and started.port == 18188
+    for key in ('TMPDIR', 'TEMP', 'TMP'):
+        assert captured['env'][key] == str(tmp_path / 'runtime' / 'tmp')
     assert captured['stdin'] is subprocess.DEVNULL
     args = captured['args']
     assert args[args.index('--models-directory') + 1] == str(tmp_path / 'hub')
@@ -742,6 +739,8 @@ def test_installer_child_processes_detach_stdin(tmp_path, monkeypatch):
     python = installer.layout.python
     python.parent.mkdir(parents=True, exist_ok=True)
     python.touch()
+    for name in module.MSVC_LIBRARIES:
+        python.with_name(name).touch()
     import sys
     calls = []
     popen = subprocess.Popen
@@ -751,9 +750,9 @@ def test_installer_child_processes_detach_stdin(tmp_path, monkeypatch):
         return popen([sys.executable, '-c', 'pass'], **kwargs)
 
     monkeypatch.setattr(module.subprocess, 'Popen', capture)
-    installer._run(['python', '-m', 'pip', '--version'])
-    assert installer._imports('torch') is True
-    assert len(calls) == 2
+    installer.ensure_env()
+    assert installer.env_ready()
+    assert len(calls) == 1
     assert all(call['stdin'] is subprocess.DEVNULL for call in calls)
 
 

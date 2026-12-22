@@ -5,13 +5,16 @@ import asyncio
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
-import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
+from zipfile import ZipFile
 
 import httpx
 
@@ -22,9 +25,16 @@ from opendirector.local_h3.errors import LocalH3Error
 from opendirector.local_model_paths import huggingface_paths
 from opendirector.local_h3.hardware import installation_space, require_space, weight_path
 
-TORCH_VERSION = '2.13.0+cu130'
-TORCHVISION_VERSION = '0.28.0+cu130'
-TORCHAUDIO_VERSION = '2.11.0+cu130'
+MSVC = catalog.Artifact(
+    'c2/6e/7ba5696e9d8c1bcb01352f06e441497c308e84f75aba598400646ab31ca7/'
+    'msvc_runtime-14.51.36231-cp313-cp313-win_amd64.whl',
+    2052033, 'f3c3ac4f733a774f6ae209567e533bfde6f72dc1c10977733bfe09ce01e5b624')
+MSVC_LIBRARIES = ('msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140_threads.dll')
+EXTRACTOR = catalog.Artifact('ip7z/7zip/releases/download/26.06/7zr.exe', 600064,
+                             'e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc')
+PORTABLE = catalog.Artifact(
+    f'Comfy-Org/ComfyUI/releases/download/v{catalog.COMFYUI_VERSION}/ComfyUI_windows_portable_nvidia.7z',
+    2061674932, 'e9b0c0ca2cb171082f814489e106e377aaa20034aa3a9acb3ffd32667e95405d')
 
 
 @dataclass
@@ -33,11 +43,16 @@ class Layout:
     models: Path = field(default_factory=lambda: huggingface_paths()[1])
 
     @property
-    def source(self) -> Path: return self.root / 'runtime' / 'comfyui'
+    def portable(self) -> Path: return self.root / 'runtime' / f'portable-{catalog.COMFYUI_VERSION}'
     @property
-    def venv(self) -> Path: return self.root / 'runtime' / 'venv'
+    def source(self) -> Path: return self.portable / 'ComfyUI'
     @property
-    def python(self) -> Path: return self.venv / 'Scripts' / 'python.exe'
+    def python(self) -> Path: return self.portable / 'python_embeded' / 'python.exe'
+
+    def temporary_env(self) -> dict[str, str]:
+        directory = (self.root / 'runtime' / 'tmp').absolute()
+        directory.mkdir(parents=True, exist_ok=True)
+        return dict.fromkeys(('TMPDIR', 'TEMP', 'TMP'), str(directory))
 
     def weight(self, artifact: catalog.Artifact) -> Path:
         return weight_path(self.root, self.models, artifact)
@@ -143,12 +158,36 @@ def default_root() -> Path:
     return managed_runtime_root('local-h3')
 
 
-def requirements_without_torch(text: str) -> str:
-    """Drop the torch wheels installed from the CUDA index, keep torchsde etc."""
-    lines = [line for line in text.splitlines()
-             if line.strip() and line.strip() not in {'torch', 'torchvision', 'torchaudio'}
-             and not line.strip().startswith('#')]
-    return '\n'.join(lines) + '\n'
+def source_host(url: str) -> str:
+    try:
+        host = urlsplit(url).hostname or ''
+    except ValueError:
+        return ''
+    return host if re.fullmatch(r'[a-z0-9.:-]{1,253}', host) else ''
+
+
+class PackageTransfer:
+    def __init__(self, url):
+        self.index = source_host(url)
+        self.artifact = urlsplit(url).path.rsplit('/', 1)[-1]
+        self.snapshot = None
+        self.previous = None
+
+    def update(self, done, total):
+        now = time.monotonic()
+        stamp = int(time.time() * 1000)
+        previous = self.previous
+        speed = None
+        started = stamp
+        if previous and done > previous[0] and previous[1] == total and now > previous[2]:
+            speed = round((done - previous[0]) / (now - previous[2]))
+            started = previous[3]
+        self.previous = (done, total, now, started)
+        self.snapshot = dict(step='package', phase='downloading_package', artifact=self.artifact, sourceHost=self.index,
+                             fileHost=self.index,
+                             completedBytes=done, totalBytes=total, bytesPerSecond=speed,
+                             phaseStartedAt=started, sampledAt=stamp,
+                             percent=min(100, done * 100 // total) if total else 0)
 
 
 class Installer:
@@ -163,19 +202,20 @@ class Installer:
     def artifact_url(self, artifact: catalog.Artifact) -> str:
         return modelscope.resolve_url(catalog.MODELSCOPE_REPO, catalog.MODELSCOPE_REVISION, artifact.path)
 
-    def __init__(self, root: Path | None = None, *, python: str | None = None, client: httpx.Client | None = None):
+    def __init__(self, root: Path | None = None, *, client: httpx.Client | None = None):
         self.layout = Layout(Path(root) if root else default_root())
-        self.python = python or sys.executable
         self._client = client
         self.on_output: Callable[[str], None] | None = None
+        self.transfer: PackageTransfer | None = None
+        self.source_host = ''
 
     @property
     def platform_ok(self) -> bool:
         return catalog.supported_host(platform.system(), platform.machine())
 
-    def _run(self, args, cwd: Path | None = None) -> None:
-        env = {**os.environ, 'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1',
-               'PIP_DISABLE_PIP_VERSION_CHECK': '1'}
+    def _run(self, args, cwd: Path | None = None) -> str:
+        env = {**os.environ, **self.layout.temporary_env(),
+               'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1'}
         detail = ''
         with subprocess.Popen([str(item) for item in args], cwd=str(cwd) if cwd else None,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -187,43 +227,80 @@ class Installer:
                         self.on_output(line.rstrip())
         if process.returncode:
             raise LocalH3Error('local_h3_python', detail=detail or f'exit {process.returncode}')
+        return detail
 
-    def _from_sources(self, name, sample, transfer):
-        route = SourceRoute(config_root(), name, sample)
-        endpoint = asyncio.run(route.next())
-        while endpoint:
-            try:
-                return transfer(endpoint)
-            except (LocalH3Error, httpx.HTTPError) as error:
-                missing = getattr(getattr(error, 'response', None), 'status_code', None) == 404
-                endpoint = asyncio.run(route.next(missing=missing))
-                if not endpoint:
-                    raise
+    def _from_source(self, route, transfer):
+        endpoint = asyncio.run(route.select())
+        self.source_host = source_host(endpoint)
+        try:
+            if self.on_output and self.source_host:
+                self.on_output(f'{route.name} · {self.source_host}')
+            return transfer(endpoint)
+        except (LocalH3Error, httpx.HTTPError):
+            route.failed()
+            raise
+        finally:
+            self.source_host = ''
+
+    def _package(self, client, prefix, artifact, directory):
+        url = prefix + artifact.path
+        target = directory / artifact.filename
+        self.transfer = PackageTransfer(url)
+        try:
+            modelscope.download(client, url, target, size=artifact.size, sha256=artifact.sha256,
+                                progress=self.transfer.update)
+        finally:
+            self.transfer = None
+        return target
 
     def ensure_source(self) -> str:
-        source = self.layout.source
-        if (source / 'main.py').is_file():
+        layout = self.layout
+        if self.runtime_ready():
             return self._version()
-        source.parent.mkdir(parents=True, exist_ok=True)
+        directory = layout.portable.parent
+        directory.mkdir(parents=True, exist_ok=True)
+        route = SourceRoute(config_root(), 'comfyui-portable', '/' + ORIGINS['github'] + PORTABLE.path)
 
-        def checkout(mirror):
-            if source.exists():
-                shutil.rmtree(source, ignore_errors=True)
+        def portable(endpoint):
+            prefix = ORIGINS['github']
+            if endpoint != ORIGINS['comfyui-portable']:
+                prefix = endpoint + '/' + prefix
+            return (self._package(client, prefix, EXTRACTOR, directory),
+                    self._package(client, prefix, PORTABLE, directory))
+
+        try:
+            client, owned = self._client_or_new()
             try:
-                self._run(['git', '-c', 'http.sslBackend=openssl', '-c', 'http.version=HTTP/1.1',
-                           'clone', '--no-checkout', '--depth', '1', mirror, source])
-                self._run(['git', '-C', source, 'fetch', '--depth', '1', 'origin', catalog.COMFYUI_COMMIT])
-                self._run(['git', '-C', source, 'checkout', '--detach', catalog.COMFYUI_COMMIT])
-                return self._version()
-            except (LocalH3Error, OSError) as error:
-                raise LocalH3Error('local_h3_source', detail=str(error)) from error
-
-        return self._from_sources('comfyui', '/info/refs?service=git-upload-pack', checkout)
-
-    def _pip(self, name, *args):
-        sample = '/torch/' if name == 'torch-cu130' else '/pip/'
-        self._from_sources(name, sample, lambda index: self._run(
-            [self.layout.python, '-m', 'pip', 'install', '--index-url', index, *args]))
+                extractor, package = self._from_source(route, portable)
+                wheel = self._from_source(
+                    SourceRoute(config_root(), 'pypi', ORIGINS['pypi'] + MSVC.path),
+                    lambda prefix: self._package(client, prefix, MSVC, directory))
+            finally:
+                if owned:
+                    client.close()
+            with tempfile.TemporaryDirectory(dir=directory) as stage:
+                self._run([extractor, 'x', '-y', '-bsp0', '-o' + stage, package])
+                bundle = Path(stage) / 'ComfyUI_windows_portable'
+                if not (bundle / 'ComfyUI/main.py').is_file() or not (bundle / 'python_embeded/python.exe').is_file():
+                    raise LocalH3Error('local_h3_source', detail=package.name)
+                with ZipFile(wheel) as archive:
+                    for name in MSVC_LIBRARIES:
+                        data = archive.read('msvc_runtime-14.51.36231.data/data/' + name)
+                        (bundle / 'python_embeded' / name).write_bytes(data)
+                previous = Path(stage) / 'incomplete'
+                if layout.portable.exists():
+                    layout.portable.rename(previous)
+                try:
+                    bundle.rename(layout.portable)
+                except OSError:
+                    if previous.exists():
+                        previous.rename(layout.portable)
+                    raise
+            package.unlink(missing_ok=True)
+            wheel.unlink(missing_ok=True)
+            return self._version()
+        except (OSError, httpx.HTTPError) as error:
+            raise LocalH3Error('local_h3_source', detail=type(error).__name__) from error
 
     def _version(self) -> str:
         path = self.layout.source / 'comfyui_version.py'
@@ -240,36 +317,15 @@ class Installer:
                 and self._version() == catalog.COMFYUI_VERSION and self.env_ready())
 
     def env_ready(self) -> bool:
-        return self.layout.python.is_file() and (self.layout.venv / 'torch-installed.txt').is_file() \
-            and (self.layout.venv / 'requirements-installed.txt').is_file()
-
-    def _imports(self, module: str) -> bool:
-        if not self.layout.python.is_file():
-            return False
-        probe = subprocess.run([str(self.layout.python), '-c', f'import {module}'], capture_output=True,
-                               text=True, stdin=subprocess.DEVNULL)
-        return probe.returncode == 0
+        return (self.layout.python.is_file() and (self.layout.portable / 'ready').is_file()
+                and all(self.layout.python.with_name(name).is_file() for name in MSVC_LIBRARIES))
 
     def ensure_env(self) -> None:
-        layout = self.layout
-        if not layout.python.is_file():
-            self._run([self.python, '-m', 'venv', layout.venv])
-            self._pip('pip', '--upgrade', 'pip')
-        if not (layout.venv / 'torch-installed.txt').is_file():
-            if self._imports('torch'):
-                (layout.venv / 'torch-installed.txt').write_text('preinstalled', encoding='utf-8')
-            else:
-                self._pip('torch-cu130', '--no-cache-dir',
-                           f'torch=={TORCH_VERSION}', f'torchvision=={TORCHVISION_VERSION}',
-                           f'torchaudio=={TORCHAUDIO_VERSION}')
-                (layout.venv / 'torch-installed.txt').write_text(TORCH_VERSION, encoding='utf-8')
-        if not (layout.venv / 'requirements-installed.txt').is_file():
-            requirements = layout.source / 'requirements.txt'
-            filtered = layout.venv / 'requirements-no-torch.txt'
-            filtered.write_text(requirements_without_torch(requirements.read_text(encoding='utf-8')),
-                                encoding='utf-8')
-            self._pip('pip', '--no-cache-dir', '-r', filtered)
-            (layout.venv / 'requirements-installed.txt').write_text(requirements.read_text(encoding='utf-8'), encoding='utf-8')
+        marker = self.layout.portable / 'ready'
+        marker.unlink(missing_ok=True)
+        self._run([self.layout.python, '-s', '-X', 'utf8', '-c',
+                   'import torch, torchvision, torchaudio; print(torch.__version__, torch.version.cuda)'])
+        marker.touch()
 
     def _client_or_new(self) -> tuple[httpx.Client, bool]:
         if self._client is not None:
@@ -299,6 +355,7 @@ class Installer:
             total = sum(artifact.size for artifact in files)
             finished = 0
             results = {}
+            routes = {}
             for artifact in files:
                 url = self.artifact_url(artifact)
                 offset = finished
@@ -318,12 +375,14 @@ class Installer:
                     if name == 'huggingface' and hub_offline():
                         raise LocalH3Error('local_h3_download', path=artifact.path)
                     suffix = url.removeprefix(ORIGINS[name])
+                    if name not in routes:
+                        routes[name] = SourceRoute(config_root(), name, suffix)
 
                     def transfer(endpoint):
                         return modelscope.download(client, endpoint + suffix, destination,
                                                    size=artifact.size, sha256=artifact.sha256, progress=report)
 
-                    results[artifact.path] = self._from_sources(name, suffix, transfer)
+                    results[artifact.path] = self._from_source(routes[name], transfer)
                 finished += artifact.size
             if progress:
                 progress('', total, total)

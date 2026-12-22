@@ -28,6 +28,10 @@ Cards and list rows use the publisher avatar bundled with the app. If no avatar 
 
 **Weights** lists cached catalog revisions and their dependencies. Open a snapshot folder entry to copy its path. Select a linked deployment to manage it. Remove all linked deployments before deleting a revision. Check other applications that use the same cache first. Shared files can reduce the space reclaimed.
 
+On Windows, **Overall setup** tracks three stages for MOSS-Image-SFT. It prepares the environment and dependencies, downloads the model weights, then starts and registers the model. Each stage can take a different amount of time. **Current file** shows the percentage and speed for one package and resets for each new file. When the size is unknown, the panel shows bytes received. **All weights** measures the combined bytes of the required weights, including verified files reused from the cache. The model is available when the status changes to **Running**.
+
+**Download source** identifies the selected mirror or official index. If pip reports a different host for the file link, **File host** shows it separately.
+
 On Windows x64, open **MiniMax H3 Lite** to select video modes, review the hardware check, and accept the license before downloading. The service can run before a workflow loads the weights. See [Local H3](../development/local-h3-runtime.md).
 
 ## Deployment and service logs
@@ -236,7 +240,7 @@ inference evidence.
 
 Create `download-sources.toml` in the local inference directory above and restart
 OpenDirector. All local model installers share it, including Windows H3 and MOSS.
-The example opts into a third-party Hugging Face endpoint and replaces the PyPI
+The example keeps the default third-party Hugging Face mirror and replaces the PyPI
 mirror list. Only add sources you trust with your IP and requested package or model
 paths. Some models execute repository code. A matching revision alone cannot
 authenticate a mirror's files.
@@ -254,14 +258,19 @@ mirrors = ["https://hf-mirror.com"]
 mirrors = ["https://pypi.tuna.tsinghua.edu.cn/packages/"]
 ```
 
-- `auto` ranks responsive mirrors and the original by sample response time.
-  `prefer-mirrors` tries mirrors first. `custom` only adds your own lists to the originals.
-  `official-only` disables TOML mirrors. Invalid TOML settings use the original sources.
-- A nonempty process `HF_ENDPOINT` always gets the first attempt, even in
-  `official-only`. No alternative is probed before that attempt. On transfer failure,
-  remaining configured sources compete under the selected policy. Unset the variable
-  to give TOML full control. Hub workers disable implicit login on nonofficial endpoints.
-  An explicit endpoint is a preference, not an outbound network restriction.
+- Each install or download selects a source once per category before the first
+  transfer in that category. All its files use that source. Clients may retry
+  the same source. A missing package, exhausted retries or an integrity failure
+  stops the operation. Start a new attempt to select sources again.
+- `auto` and `prefer-mirrors` choose the fastest responsive mirror and use the
+  official source only if no mirror passes the initial probe. `custom` probes
+  only configured mirrors. `official-only` and invalid settings disable mirrors.
+  Defaults include Tsinghua and Alibaba Cloud for pip, Nanjing University and
+  Shanghai Jiao Tong University for CUDA 13.0, npmmirror for Python and
+  hf-mirror.com for models.
+- A nonempty `HF_ENDPOINT` pins Hub downloads even in `official-only` mode.
+  Unset it to use TOML selection. Hub workers disable implicit login on
+  nonofficial endpoints.
 - Each list replaces one built-in list. Use up to eight HTTPS URLs without credentials,
   queries or fragments. Official addresses are fixed in the bundled TOML. Probe timeout
   accepts 100–15000 ms and cooldown accepts 0–86400 seconds. Each request tries each
@@ -276,17 +285,13 @@ mirrors = ["https://pypi.tuna.tsinghua.edu.cn/packages/"]
 | `python` | uv managed CPython release download prefix for CUDA |
 | `huggingface` | Hub API and resolve endpoint for snapshots, dependencies, adapters and Windows MOSS |
 | `modelscope` | ModelScope base URL for H3 files |
-| `comfyui` | Full Git clone URL. Defaults to GitCode and Gitee |
-| `pip`, `torch-cu130` | Windows pip simple index and CUDA wheel index respectively |
+| `comfyui-portable` | Proxy prefix for the full GitHub release URL. Defaults to gh-proxy.com |
 
-Other lists start empty. Frozen sync tries the offline cache first. If uv reports
-a failed URL in `logs/runtime.log`, only the failing family switches. A cache miss
-identifying a locked file selects that file as the probe. Otherwise a universal wheel
-is preferred. After all ranked choices fail, up to two unconfirmed mirrors may still
-serve the requested locked file. uv checks the
-locked hashes. Hub snapshot probes check revision metadata and sample a file.
+Frozen sync tries the offline cache first. It probes the missing locked file
+if known, otherwise a universal wheel. uv checks the locked hashes.
+Hub snapshot probes check revision metadata and sample a file.
 A CDN redirect can still reach an upstream host. Windows downloads check size and
-SHA-256, and Git checkout uses the pinned commit. These settings do not change
+SHA-256. For ComfyUI, setup probes a byte range of the official NVIDIA archive through the proxy and uses GitHub directly if the probe fails in auto mode. It verifies both 7zr and the archive before extraction. Setup also verifies a 2 MB C++ runtime from PyPI or its selected mirror and installs it inside the portable directory without changing Windows. These settings do not change
 desktop update links or remote generation services.
 
 ## Development and configuration

@@ -1,16 +1,13 @@
 # 本地 H3 运行时
 
-OpenDirector 可以在用户自己的 Windows 机器上运行 MiniMax H3。运行时是一套
-受管的 ComfyUI，权重从 ModelScope 下载。所用资源全部来自开源社区：ComfyUI
-0.47.0（GPL-3.0）、ModelScope 上的 Comfy-Org MiniMax H3 权重、PyTorch 官方
-索引的 `torch 2.13.0+cu130`，以及 PyPI 上的 ComfyUI 依赖。
+Windows 版 H3 和 MOSS 各自在独立目录安装官方 ComfyUI 0.49.0 NVIDIA 便携包。包内含 Python 3.13 和 PyTorch 2.14.1+cu130，无需系统 Git、Python 或 pip。H3 权重来自 ModelScope。
 
 ## 安装内容
 
 | 组件 | 来源 | 大小 |
 | --- | --- | --- |
-| ComfyUI 源码（固定 commit） | gitcode / gitee / github 镜像 | 约 150 MB |
-| Python 环境（torch 2.13.0+cu130 与 ComfyUI 依赖） | PyTorch 索引 + PyPI | 约 3 GB |
+| ComfyUI NVIDIA 便携包 | GitHub Releases 或 gh-proxy.com | 下载约 2.06 GB，解压后约 4.6 GB |
+| 本地 C++ 运行库 | PyPI 上固定的 `msvc-runtime 14.51.36231`，校验大小和 SHA-256，仅提取三个 DLL 到内嵌 Python 目录 | 下载约 2 MB |
 | 扩散模型 `minimax_h3_fl2va_pruned_w6a8` | ModelScope `Comfy-Org/minimax-H3` | 15.98 GB |
 | 文本编码器 `qwen3vl_32b_minimax_h3_nvfp4_awq` | ModelScope | 15.69 GB |
 | 视频 VAE `minimax_h3_video_vae_int8_convrot` | ModelScope | 2.81 GB |
@@ -31,7 +28,7 @@ SHA-256 校验，再去除 `.part` 后缀。
 - 约 50 GB 可用磁盘（37 GB 权重 + 环境与输出）。
 - 支持 CUDA 13 的 NVIDIA 驱动。CUDA 运行库随 PyTorch wheel 提供，不需要安装
   CUDA Toolkit。
-- 首次安装需要访问 ModelScope、PyPI 和 PyTorch wheel 源；之后生成完全本地。
+- 首次安装需要访问 ModelScope、PyPI 以及 GitHub Releases 或其代理；之后生成完全本地。
 
 ## 安装与运行
 

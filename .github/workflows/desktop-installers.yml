@@ -173,6 +173,11 @@ jobs:
           if (($locales -join ',') -cne 'en-US.pak,zh-CN.pak') { throw 'Unexpected installed languages' }
           $rt = Join-Path $install 'resources/runtime'
           $python = Join-Path $rt (Get-Content "$rt/manifest.json" | ConvertFrom-Json).python
+          npm install --prefix "$env:RUNNER_TEMP/browser" --no-save --no-package-lock playwright-core@1.58.2
+          if ($LASTEXITCODE -ne 0) { throw 'Browser driver installation failed' }
+          $env:PLAYWRIGHT_MODULE = "$env:RUNNER_TEMP/browser/node_modules/playwright-core/index.mjs"
+          & $python -I -B -X utf8 apps/desktop/scripts/smoke_moss.py
+          if ($LASTEXITCODE -ne 0) { throw 'Installed MOSS deployment or restart failed' }
           & $python -I -B -X utf8 apps/desktop/scripts/ffmpeg-win/verify.py "$rt/bin" "$env:RUNNER_TEMP/baseline.exe"
           if ($LASTEXITCODE -ne 0) { throw 'Installed media verification failed' }
           node apps/desktop/scripts/smoke.mjs (Join-Path $install 'OpenDirector.exe')
@@ -198,3 +203,11 @@ jobs:
           path: release-assets/
           compression-level: 0
           if-no-files-found: error
+      - name: Preserve the unsigned PR installer for failure diagnosis
+        if: failure() && github.event_name == 'pull_request' && hashFiles('apps/desktop/build/*-win-x64-unsigned.exe') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: diagnostic-windows-unverified
+          path: apps/desktop/build/*-win-x64-unsigned.exe
+          compression-level: 0
+          retention-days: 3

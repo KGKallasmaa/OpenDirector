@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import os
@@ -132,8 +134,9 @@ async def endpoint_probe(client, name, endpoint, sample, timeout):
         async with asyncio.timeout(timeout):
             if name == 'huggingface' and isinstance(sample, tuple):
                 repo, revision = sample
-                metadata = await client.get(f'{endpoint}/api/models/{repo}/revision/{revision}')
-                if metadata.status_code != 200:
+                metadata = await client.get(f'{endpoint}/api/models/{repo}/revision/{revision}',
+                                            follow_redirects=True)
+                if metadata.status_code != 200 or metadata.url.scheme != 'https':
                     return None
                 info = metadata.json()
                 if info['sha'] != revision:
@@ -149,6 +152,9 @@ async def endpoint_probe(client, name, endpoint, sample, timeout):
                 if name not in ('pip', 'torch-cu130') and 'text/html' in response.headers.get('content-type', ''):
                     return None
                 async for block in response.aiter_bytes(4):
+                    if name == 'comfyui-portable':
+                        if response.status_code != 206 or block != b'7z\xbc\xaf':
+                            return None
                     if name != 'github' or block == b'PK\x03\x04':
                         return time.monotonic() - start
                     break
@@ -157,14 +163,11 @@ async def endpoint_probe(client, name, endpoint, sample, timeout):
     return None
 
 
-async def ranked_sources(name, target, policy, health, exclude=None):
+async def select_source(name, target, policy, health):
     origin = ORIGINS[name]
-    candidates = [p for p in policy.mirrors[name] if p not in (origin, exclude) and health.get(p, 0) <= time.time()]
-    fallback = [] if origin == exclude else [origin]
+    candidates = [p for p in policy.mirrors[name] if p != origin and health.get(p, 0) <= time.time()]
     if not candidates:
-        return fallback
-    if policy.mode == 'auto':
-        candidates.extend(fallback)
+        return origin
     sample = target[len(origin):] if name in LOCKED else target
     async with httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=2)) as client:
         async def measure(prefix):
@@ -173,14 +176,20 @@ async def ranked_sources(name, target, policy, health, exclude=None):
             return await endpoint_probe(client, name, prefix, sample, policy.timeout)
 
         timings = await asyncio.gather(*(measure(prefix) for prefix in candidates))
-    ranked = sorted((delay, p) for p, delay in zip(candidates, timings) if delay is not None)
-    choices = [p for _, p in ranked]
-    if origin not in choices:
-        choices.extend(fallback)
-    if name in LOCKED:
-        unconfirmed = [p for p in candidates if p not in choices]
-        choices.extend(unconfirmed[:2])
-    return choices
+    available = ((delay, p) for p, delay in zip(candidates, timings) if delay is not None)
+    return min(available, default=(0, origin))[1]
+
+
+_selected_sources = ContextVar('selected_sources', default=None)
+
+
+@contextmanager
+def download_session():
+    token = _selected_sources.set({})
+    try:
+        yield
+    finally:
+        _selected_sources.reset(token)
 
 
 class SourceRoute:
@@ -191,26 +200,29 @@ class SourceRoute:
         self.policy = policy or load_policy(root)
         self.override = hf_override() if name == 'huggingface' else None
         self.current = None
-        self.pending = None
 
-    async def next(self, *, missing=False):
-        if self.name == 'huggingface' and hub_offline():
-            if self.current:
-                return None
-            self.current = self.override or ORIGINS[self.name]
+    async def select(self):
+        session = _selected_sources.get()
+        key = (self.root, self.name)
+        if session is not None and key in session:
+            self.current = session[key]
             return self.current
-        if self.current is None and self.override:
-            self.current = self.override
-            return self.current
-        path = self.root / 'source-health.json'
-        health, last = read_health(path)
-        if self.current and self.current not in (ORIGINS[self.name], self.override) and not missing:
+        if self.current is None:
+            if self.override or (self.name == 'huggingface' and hub_offline()):
+                self.current = self.override or ORIGINS[self.name]
+            else:
+                health, _ = read_health(self.root / 'source-health.json')
+                self.current = await select_source(self.name, self.sample, self.policy, health)
+        if session is not None:
+            session[key] = self.current
+        return self.current
+
+    def failed(self):
+        if self.current and self.current not in (ORIGINS[self.name], self.override):
+            path = self.root / 'source-health.json'
+            health, last = read_health(path)
             health[self.current] = time.time() + self.policy.cooldown
             record_health(path, health, last)
-        if self.pending is None:
-            self.pending = await ranked_sources(self.name, self.sample, self.policy, health, self.override)
-        self.current = self.pending.pop(0) if self.pending else None
-        return self.current
 
 
 def read_health(path: Path):

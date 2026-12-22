@@ -1,7 +1,6 @@
 import concurrent.futures
 from dataclasses import dataclass
 from http.client import HTTPException
-import json
 from pathlib import Path
 import re
 import subprocess
@@ -84,84 +83,43 @@ def probe(url, timeout):
     return None
 
 
-def ranked(policy, candidates, sample):
-    if policy.mode == 'auto':
-        candidates = [*candidates, ORIGIN]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=9) as pool:
-        delays = pool.map(lambda prefix: probe(prefix + sample, policy.timeout), candidates)
-        timings = sorted((delay, prefix) for prefix, delay in zip(candidates, delays) if delay is not None)
-    choices = [prefix for _, prefix in timings]
-    if ORIGIN not in choices:
-        choices.append(ORIGIN)
-    return choices + [prefix for prefix in candidates if prefix not in choices][:2]
-
-
-def install(version, config, root, uv='uv', indexes=()):
+def install(version, config, uv='uv', index=None, candidates=()):
     args = ['--no-config', '--python', sys.executable, '--only-binary', ':all:']
-    index = ['--index-url', ORIGINS['pip']]
     package = 'opendirector==' + version
-
-    def official(timeout=420):
-        subprocess.run([uv, 'pip', 'install', *args, *index, package], check=True, timeout=timeout)
-
     try:
         policy = policy_for(config)
     except (OSError, ValueError, RecursionError):
-        return official()
-    health = root / 'mirror-cooldowns.json'
-    try:
-        cooldowns = json.loads(health.read_text())
-        if not isinstance(cooldowns, dict) or not all(type(x) in (float, int) for x in cooldowns.values()):
-            cooldowns = {}
-    except (OSError, ValueError):
-        cooldowns = {}
-    candidates = [p for p in policy.mirrors['pypi'] if p != ORIGIN and cooldowns.get(p, 0) <= time.time()]
-    if policy.mode == 'official-only':
-        indexes = [ORIGINS['pip']]
-    elif policy.mode == 'custom' or policy.mirrors['pip']:
-        indexes = [index for index in indexes if index in policy.mirrors['pip'] or index == ORIGINS['pip']]
-    sources = list(indexes or [ORIGINS['pip']])
-    if not candidates and sources == [ORIGINS['pip']]:
-        return official()
+        if index not in (None, ORIGINS['pip']) or candidates:
+            raise
+        policy = None
+    index = index or ORIGINS['pip']
+    if index != ORIGINS['pip'] and index not in policy.mirrors['pip']:
+        raise ValueError('index')
+    if any(url not in policy.mirrors['pypi'] for url in candidates):
+        raise ValueError('prefix')
     lock = Path.cwd() / 'pylock.toml'
-    for source in sources:
-        if source != ORIGINS['pip'] and cooldowns.get(source, 0) > time.time():
-            continue
-        try:
-            lock.unlink(missing_ok=True)
-            subprocess.run([uv, 'pip', 'compile', '-', *args, '--index-url', source,
-                            '--format', 'pylock.toml', '-o', str(lock)],
-                           input=package.encode(), check=True, stdout=subprocess.DEVNULL,
-                           timeout=120 if len(sources) == 1 else 45)
-            original = lock.read_text(encoding='utf-8')
-            packages = tomllib.loads(original)['packages']
-            wheel = next(pkg for pkg in packages if pkg['name'] == 'opendirector')['wheels'][0]['url']
-            if source != ORIGINS['pip']:
-                subprocess.run([uv, 'pip', 'install', *args, '--no-index', '--require-hashes', '-r', str(lock)],
-                               check=True, timeout=420)
-                return
-            if not wheel.startswith(ORIGIN):
-                raise ValueError
-            for prefix in ranked(policy, candidates, wheel[len(ORIGIN):]):
-                try:
-                    if prefix == ORIGIN:
-                        return official(120 if len(sources) > 1 else 420)
-                    lock.write_text(original.replace(ORIGIN, prefix), encoding='utf-8')
-                    subprocess.run([uv, 'pip', 'install', *args, '--no-index', '--require-hashes', '-r', str(lock)],
-                                   check=True, timeout=120)
-                    return
-                except (subprocess.SubprocessError, OSError):
-                    if prefix != ORIGIN:
-                        cooldowns[prefix] = time.time() + policy.cooldown
-                        health.write_text(json.dumps(cooldowns))
-        except (subprocess.SubprocessError, KeyError, IndexError, StopIteration, ValueError):
-            if source != ORIGINS['pip']:
-                cooldowns[source] = time.time() + policy.cooldown
-                health.write_text(json.dumps(cooldowns))
-            elif len(sources) == 1:
-                return official()
-    raise RuntimeError('downloadFailed')
+    lock.unlink(missing_ok=True)
+    subprocess.run([uv, 'pip', 'compile', '-', *args, '--index-url', index,
+                    '--format', 'pylock.toml', '-o', str(lock)],
+                   input=package.encode(), check=True, stdout=subprocess.DEVNULL, timeout=120)
+    if index == ORIGINS['pip']:
+        original = lock.read_text(encoding='utf-8')
+        packages = tomllib.loads(original)['packages']
+        wheel = next(pkg for pkg in packages if pkg['name'] == 'opendirector')['wheels'][0]['url']
+        if not wheel.startswith(ORIGIN):
+            raise ValueError('wheel')
+        prefix = ORIGIN
+        if candidates:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                delays = pool.map(lambda base: probe(base + wheel[len(ORIGIN):], policy.timeout), candidates)
+                verified = ((delay, base) for base, delay in zip(candidates, delays) if delay is not None)
+                prefix = min(verified, default=(0, ORIGIN))[1]
+        if prefix != ORIGIN:
+            print(prefix, flush=True)
+            lock.write_text(original.replace(ORIGIN, prefix), encoding='utf-8')
+    subprocess.run([uv, 'pip', 'install', *args, '--no-index', '--require-hashes', '-r', str(lock)],
+                   check=True, timeout=420, stdout=subprocess.DEVNULL)
 
 
 if __name__ == '__main__':
-    install(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], json.loads(sys.argv[5]))
+    install(sys.argv[1], Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5:])

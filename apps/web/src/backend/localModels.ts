@@ -55,10 +55,13 @@ export interface LocalDeployment {
   revision: string | null;
   totalBytes: number | null;
   progress: {
+    step?: string;
     percent?: number;
     phase?: string;
     phaseStartedAt?: number;
     artifact?: string;
+    sourceHost?: string;
+    fileHost?: string;
     completedBytes?: number;
     totalBytes?: number;
     bytesPerSecond?: number | null;
