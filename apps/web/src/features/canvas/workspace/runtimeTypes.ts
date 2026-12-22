@@ -26,6 +26,7 @@ import {
   type WorkspaceSetters,
   type WorkspaceState,
 } from "./state.ts";
+import type { EditorGuardHandle } from "./editorGuard.ts";
 import type { ServiceRun } from "./workspaceChrome.tsx";
 import type {
   PipelineCachePolicy,
@@ -127,5 +128,8 @@ export interface WorkspaceRuntime extends WorkspaceState, WorkspaceSetters {
     tool: CanvasToolId,
     parameters?: ToolParameters,
   ) => Promise<void>;
+  registerEditorGuard: (guard: EditorGuardHandle | null) => void;
+  requestCloseEditor: () => boolean | Promise<boolean>;
+  prepareActiveEditorForAssistant: () => Promise<boolean>;
   [key: string]: any;
 }

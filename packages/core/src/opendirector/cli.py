@@ -33,6 +33,7 @@ from typer._click.core import ParameterSource
 from typer._click.exceptions import UsageError
 from typer.core import TyperCommand
 
+from opendirector.agent.skill_resources import SKILL_ENGLISH, helper_script, present
 from opendirector.agent.canvas_links import canvas_link_guide
 from opendirector.agent.command_help import COMMANDS, PLAN_COMPLETE_STEP_HELP, PLAN_SAVE_HELP, command_help
 from opendirector.domain.creation.assets import (
@@ -54,6 +55,7 @@ app = typer.Typer(no_args_is_help=True, help="Start OpenDirector and create or e
     epilog="Run opendirector COMMAND --help for subcommands and usage. "
            "Place --project, --url and other global options before the command.")
 GROUP_HELP = {
+    "skill": "Browse installed skills or select a project with --project. / 浏览内置技能或通过 --project 指定工程。",
     "workshop": "Read and operate character replacement workshops shared with the UI.",
     "project": "List, inspect, create, rename, trash or restore projects.",
     "model": "Inspect available model configurations and input capabilities.",
@@ -1481,6 +1483,54 @@ def migration_run(yes: Annotated[bool, typer.Option('--yes', help='Confirm copyi
         raise typer.Exit(1)
 
 
+def skill_content(ctx: typer.Context, name: str | None = None, path: str | None = None):
+    client = ctx.obj
+    client.command = ctx.command_path
+    params = {key: value for key, value in (("name", name), ("path", path)) if value is not None}
+    if client.live:
+        return client.call("skill_content", params)
+    if client.project is not None:
+        result = client.request("GET", client.path("/assistant/skills"), params=params)
+        if name is None:
+            return {"skills": result}
+        if not isinstance(result, dict):
+            raise ProjectError("服务端不支持读取技能，请更新 OpenDirector。", 409, code="skill_server_outdated")
+        return result
+    from opendirector.agent.skills import installed_catalog
+
+    return present(installed_catalog(), name, path)
+
+
+@group("skill").command("list", help="List available creative skills. / 列出可用创作技能。")
+def skill_list(ctx: typer.Context):
+    emit(skill_content(ctx))
+
+
+@group("skill").command("show", help="Read instructions and list resources. / 查看技能说明和资源清单。")
+def skill_show(ctx: typer.Context, name: str):
+    emit(skill_content(ctx, name))
+
+
+@group("skill").command("read", help="Read a UTF-8 resource by relative path. / 按相对路径读取 UTF-8 资源。")
+def skill_read(ctx: typer.Context, name: str, path: str):
+    emit(skill_content(ctx, name, path))
+
+
+@group("skill").command("exec", context_settings={"allow_extra_args": True},
+    help="Run an installed Python helper locally. Pass arguments after --. / 在本机运行内置脚本，用 -- 分隔脚本参数。")
+def skill_exec(ctx: typer.Context, name: str, script: str):
+    from opendirector.agent.skills import installed_catalog
+
+    catalog = installed_catalog()
+    path = helper_script(catalog, name, script)
+    if ctx.obj.live or ctx.obj.project is not None:
+        selected = skill_content(ctx, name)
+        if selected.get("source") != "builtin" or selected.get("digest") != present(catalog, name)["digest"]:
+            raise ProjectError("所选技能与本机内置版本不一致。", 409, code="skill_version_mismatch")
+    raise typer.Exit(subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(path), *ctx.args],
+                                    check=False).returncode)
+
+
 @app.command("serve", help="Start the API and serve the built application.")
 def serve(port: PortOption = 8000, web_port: WebPortOption = 5173, log_level: LogLevel = LogLevel.info,
           video_gateway: VideoGatewayOption = None):
@@ -2652,7 +2702,7 @@ def main():
             language = os.environ.get('OPENDIRECTOR_LANGUAGE', 'en-US')
             translated = timeline_error_message(error.code, language)
             if not language.lower().startswith('zh'):
-                translated = translated or ASSET_DOWNLOAD_ENGLISH.get(error.code)
+                translated = translated or ASSET_DOWNLOAD_ENGLISH.get(error.code) or SKILL_ENGLISH.get(error.code)
                 if translated is None and error.code == 'missing_receipt':
                     translated = 'No committed receipt was found for this command or operation ID.'
                 elif (translated is None and error.code == 'command_conflict'

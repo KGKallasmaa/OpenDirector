@@ -21,7 +21,7 @@ test("browser shards cover the lane exactly once and preserve order within each 
   for (const args of [[], ["--lane", "extended"]]) {
     const complete = list(args);
     assert.equal(new Set(complete).size, complete.length);
-    const count = args.length ? 4 : 3;
+    const count = args.length ? 4 : 6;
     const shards = Array.from({ length: count }, (_, index) =>
       list([...args, "--shard", `${index + 1}/${count}`]),
     );

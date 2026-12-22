@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import pytest
 
@@ -44,6 +45,7 @@ def test_common_installs_reach_shared_runtime(tmp_path_factory):
         ('linux', '.local/bin/codex'),
         ('linux', '.nvm/versions/node/v24/bin/codex'),
         ('darwin', 'Applications/Codex.app/Contents/Resources/codex'),
+        ('darwin', 'Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex'),
     ]:
         with pytest.MonkeyPatch.context() as monkeypatch:
             tmp_path = tmp_path_factory.mktemp('case')
@@ -179,3 +181,11 @@ def test_windows_redirected_appdata_keeps_standard_locations(tmp_path):
     env = {'APPDATA': str(tmp_path / 'redirected'), 'LOCALAPPDATA': str(tmp_path / 'redirected-local')}
     assert tmp_path / 'AppData/Roaming/npm/claude.cmd' in list(
         discovery.common_candidates('claude', tmp_path, 'win32', env))
+
+
+def test_macos_codex_candidates_include_chatgpt_app_in_user_and_system_applications(tmp_path):
+    candidates = list(discovery.codex_candidates(tmp_path, 'darwin', {}))
+    assert tmp_path / 'Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex' in candidates
+    assert Path('/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex') in candidates
+    assert tmp_path / 'Applications/Codex.app/Contents/Resources/codex' in candidates
+    assert Path('/Applications/Codex.app/Contents/Resources/codex') in candidates

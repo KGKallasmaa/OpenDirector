@@ -28,11 +28,16 @@ def pytest_configure(config):
 class Profile:
     def __init__(self, config, destination):
         self.destination = destination
+        self.is_worker = hasattr(config, 'workerinput')
         self.started = time.monotonic()
         self.collected = False
         self.collected_count = 0
         self.deselected_count = 0
         self.cases = {}
+        self.reports = defaultdict(lambda: {'durations': {}, 'outcomes': {}})
+        if self.is_worker:
+            self.metadata = {}
+            return
         sha = os.environ.get('GITHUB_SHA')
         if not sha:
             try:
@@ -68,18 +73,43 @@ class Profile:
                                         if mark.name.startswith('requires_')}),
             }
         self.collected = True
-        self.write(complete=False, exit_status=None)
+        if not self.is_worker:
+            self.write(complete=False, exit_status=None)
 
     def pytest_runtest_logreport(self, report):
-        case = self.cases.get(report.nodeid)
-        if case is not None:
-            case['durations'][report.when] = report.duration
-            case['outcomes'][report.when] = report.outcome
+        if self.is_worker:
+            return
+        entry = self.reports[report.nodeid]
+        entry['durations'][report.when] = report.duration
+        entry['outcomes'][report.when] = report.outcome
 
     def pytest_deselected(self, items):
         self.deselected_count += len(items)
 
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_testnodedown(self, node, error):
+        if self.is_worker:
+            return
+        workeroutput = getattr(node, 'workeroutput', None) or {}
+        payload = workeroutput.get('ci_profile')
+        if not payload or not payload.get('collected'):
+            return
+        if not self.collected:
+            self.collected_count = payload['collected_count']
+            self.deselected_count = payload['deselected_count']
+            for case in payload['cases']:
+                self.cases[case['nodeid']] = dict(case)
+            self.collected = True
+
     def pytest_sessionfinish(self, session, exitstatus):
+        if self.is_worker:
+            session.config.workeroutput['ci_profile'] = {
+                'collected': self.collected,
+                'collected_count': self.collected_count,
+                'deselected_count': self.deselected_count,
+                'cases': list(self.cases.values()),
+            }
+            return
         complete = self.collected and int(exitstatus) in (0, 1)
         self.write(complete=complete, exit_status=int(exitstatus))
 
@@ -88,11 +118,15 @@ class Profile:
         modules = defaultdict(float)
         for original in self.cases.values():
             case = dict(original)
-            outcomes = case['outcomes']
+            recorded = self.reports.get(case['nodeid'])
+            durations = dict(recorded['durations']) if recorded else {}
+            outcomes = dict(recorded['outcomes']) if recorded else {}
+            case['durations'] = durations
+            case['outcomes'] = outcomes
             case['outcome'] = ('failed' if 'failed' in outcomes.values() else
                                'skipped' if 'skipped' in outcomes.values() else
                                'passed' if outcomes.get('call') == 'passed' else 'not_run')
-            case['seconds'] = sum(case['durations'].values())
+            case['seconds'] = sum(durations.values())
             cases.append(case)
             modules[case['module']] += case['seconds']
         complete = complete and all(case['outcome'] != 'not_run' for case in cases)

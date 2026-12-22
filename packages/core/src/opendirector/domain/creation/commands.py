@@ -713,6 +713,8 @@ IssueCode = Literal[TimelineIssueCode, 'invalid_input', 'canvas_position_space_r
                     'minimax_image_reference', 'minimax_image_count', 'minimax_image_bytes',
                     'minimax_speech_text', 'minimax_speech_voice', 'minimax_speech_reference', 'minimax_speech_model',
                     'zhipu_speech_text', 'zhipu_speech_voice', 'zhipu_speech_reference',
+                    'bailian_connection', 'bailian_model', 'bailian_image_prompt', 'bailian_image_reference',
+                    'bailian_speech_text', 'bailian_speech_voice', 'bailian_speech_reference',
                     'voice_library_unsupported', 'voice_connection_changed', 'voice_reference_required',
                     'voice_transcript_required', 'voice_transcript_too_long', 'voice_description_too_long',
                     'voice_not_found', 'voice_delete_unsupported',

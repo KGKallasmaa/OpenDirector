@@ -382,7 +382,18 @@ def test_all_engines_share_user_cache_and_h3_removes_only_its_files(tmp_path, mo
     existing = tmp_path / 'runtime/models'
     existing.mkdir()
     (existing / 'weights.part').touch()
-    assert Installer(tmp_path / 'runtime').layout.models == existing
+    layout = Installer(tmp_path / 'runtime').layout
+    assert layout.models == tmp_path / 'custom'
+    old = catalog.Artifact('vae/old.bin', 3, hashlib.sha256(b'old').hexdigest())
+    (existing / 'vae').mkdir()
+    (existing / old.path).write_bytes(b'old')
+    assert layout.weight(old) == existing / old.path
+    config = layout.extra_model_paths([old])
+    assert json.loads(config.read_text())['existing_weights'] == {'vae': str(existing / 'vae')}
+    (layout.models / 'vae').mkdir(exist_ok=True)
+    (layout.models / old.path).write_bytes(b'new')
+    assert layout.weight(old) == layout.models / old.path
+    assert layout.extra_model_paths([old]) is None
 
 
 @pytest.mark.parametrize('model', ['moss-image-sft', 'moss-image-base'])

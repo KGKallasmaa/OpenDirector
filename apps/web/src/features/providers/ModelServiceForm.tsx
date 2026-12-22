@@ -1,4 +1,5 @@
 import { ProviderPicker } from "./ProviderPicker";
+import "./model-settings.css";
 import {
   useEffect,
   useId,
@@ -14,6 +15,7 @@ import {
   readModelStorage,
   testAgentModel,
   type BackendModels,
+  type ConnectionSaveReceipt,
   type ModelOptions,
   type ModelStorageInput,
 } from "../../backend/models.ts";
@@ -29,9 +31,13 @@ import {
   discoveredModelSelection,
   matchingConnections,
   needsObjectStorage,
+  presetProtocol,
+  providerNameForBailian,
   providerPresetFor,
   servicePresetDefaults,
+  randomModelChoice,
 } from "./providerPresets";
+import { bailianBaseUrl, bailianCanonicalRegion, bailianUrlRegion, isBailianProtocol } from "../canvas/bailianWorkspace";
 import { CanvasIcon } from "../canvas/CanvasIcon";
 import { ModelPicker, type ModelTestResult } from "./ModelPicker";
 import { mergeLoadedStorage } from "./modelStorage.ts";
@@ -47,8 +53,11 @@ import { firstRunModelKind, type FirstRunCapability } from "./firstRunModels";
 import { PROTOCOL_OPTIONS } from "../canvas/modelProtocols";
 import {
   ModelConnectionForm,
+  type ConnectionDraft,
   type ConnectionFormState,
+  type ConnectionFormStatus,
   type ConnectionKindDraft,
+  type ModelConnectionHandle,
 } from "../canvas/ModelConnectionForm";
 
 export type SettingsModelKind = Exclude<ModelKind, "vision">;
@@ -88,10 +97,10 @@ export function ModelServiceForm({
   const defaultPresetId = kind === "agent" ? "custom"
     : capability === "lyrics_to_music" ? "vllm-omni-music"
       : kind === "audio" ? "vllm-omni-speech" : "vllm-omni-" + kind;
-  const defaultDefaults = servicePresetDefaults(defaultPresetId);
+  const defaultDefaults = servicePresetDefaults(defaultPresetId, "openai", kind);
   const defaultProtocol = defaultDefaults.protocol;
   const initialPresetId = existing ? providerPresetFor(existing) : defaultPresetId;
-  const initialDefaults = servicePresetDefaults(initialPresetId, defaultProtocol);
+  const initialDefaults = servicePresetDefaults(initialPresetId, defaultProtocol, kind);
   const [connection, setConnection] = useState(existing);
   const [presetId, setPresetId] = useState(initialPresetId);
   const appendOnly = mode === "setup" && !existing;
@@ -101,7 +110,7 @@ export function ModelServiceForm({
   >({});
   const [modelErrors, setModelErrors] = useState<Record<string, string>>({});
   const discoveryGeneration = useRef(0);
-  const { value, inputUrl, workspace, patchConnection, resetConnection } = useConnectionDraft({
+  const { value, inputUrl, workspace, bailianValid, patchConnection, resetConnection } = useConnectionDraft({
     kind,
     url: existing?.url ?? initialDefaults.url,
     modelId: existing?.modelId ?? "",
@@ -133,6 +142,8 @@ export function ModelServiceForm({
       : [],
   );
   const [modelIds, setModelIds] = useState<string[]>(selectedModels);
+  const [manualModelIds, setManualModelIds] = useState<string[]>([]);
+  const [discoveredFor, setDiscoveredFor] = useState<string | null>(null);
   const [selectionEdited, setSelectionEdited] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [discovering, setDiscovering] = useState(false);
@@ -149,7 +160,24 @@ export function ModelServiceForm({
   const [multi, setMulti] = useState(false);
   const [protocolChosen, setProtocolChosen] = useState(false);
   const [connectionResume, setConnectionResume] = useState<ConnectionFormState>();
-  const locked = busy || discovering || testing;
+  const [inlineStatus, setInlineStatus] = useState<ConnectionFormStatus>({
+    selectedCount: 0,
+    locked: false,
+    rejectedCount: 0,
+  });
+  const connectionControl = useRef<ModelConnectionHandle>(null);
+  const connectionDraft: ConnectionDraft = {
+    url: value.url,
+    apiKey: value.apiKey ?? "",
+    authMode: value.authMode ?? "bearer",
+    connectionType: value.connectionType,
+    proxyMode: value.proxyMode ?? "direct",
+    capabilityAutoCheck:
+      value.capabilityAutoCheck ?? value.connectionType === "self_hosted",
+  };
+  const inlineBailian = !existing && Boolean(multiModal)
+    && presetId === "bailian-beijing" && !connection;
+  const locked = busy || discovering || testing || (inlineBailian && inlineStatus.locked);
   useLayoutEffect(() => {
     if (!capability) return;
     onLockChange?.(capability, locked);
@@ -181,6 +209,21 @@ export function ModelServiceForm({
   const currentPrimary = selectedModels.includes(primaryModelId)
     ? primaryModelId
     : selectedModels[0] ?? "";
+  const discoveryKey = JSON.stringify([
+    connection?.id ?? "",
+    value.protocol ?? "",
+    value.url,
+    value.authMode ?? "",
+    value.connectionType ?? "",
+    value.proxyMode ?? "",
+    value.apiKey ?? "",
+    value.nextLabsToken ?? "",
+  ]);
+  const discoveryKeyRef = useRef(discoveryKey);
+  discoveryKeyRef.current = discoveryKey;
+  const currentModelIds = discoveredFor !== null && discoveredFor !== discoveryKey
+    ? []
+    : modelIds;
   const selectedTestFailed = continuesSetup && selectedModels.some((id) => results[id]?.status === "failed");
   const segmentation = value.protocol === "vllm_omni_segmentation";
   const depth = value.protocol === "vllm_omni_depth";
@@ -191,8 +234,17 @@ export function ModelServiceForm({
     kind === "agent" || value.protocol === "openrouter"
       ? undefined
       : preset?.modelsByKind?.[kind];
-  const bailian = value.protocol === "happywan_video";
-  const fetchPrerequisite = bailian && !workspace
+  const bailian = isBailianProtocol(value.protocol);
+  const bailianAll = presetId === "bailian-beijing";
+  const canonicalRegion = bailianCanonicalRegion(inputUrl);
+  const bailianRegion = bailianUrlRegion(inputUrl);
+  const bailianConnection = bailian || bailianAll
+    || (value.protocol === "openai" && Boolean(bailianBaseUrl(inputUrl)));
+  const bailianBaseValid = bailian
+    ? bailianValid
+    : bailianAll ? Boolean(bailianBaseUrl(inputUrl)) : true;
+  const bailianInvalid = (bailian || bailianAll) && !bailianBaseValid;
+  const fetchPrerequisite = bailianInvalid
     ? "models.service.bailianWorkspaceRequired"
     : connectionRequirements(value, connection).prerequisite;
   const canFetch = fetchPrerequisite === null;
@@ -245,11 +297,40 @@ export function ModelServiceForm({
     ) setConnectionResume(undefined);
     else keepResumeReceipts();
     patchConnection(patch);
-    if (patch.url !== undefined || patch.apiKey !== undefined ||
-        patch.authMode !== undefined || patch.proxyMode !== undefined) {
+    if (patch.url !== undefined || patch.connectionType !== undefined ||
+        patch.apiKey !== undefined || patch.authMode !== undefined ||
+        patch.proxyMode !== undefined || "nextLabsToken" in patch) {
       discoveryGeneration.current += 1;
       setDiscovering(false);
-      setModelIds(selectedModels);
+      const presetModels = [...(preset?.modelsByKind?.[kind] ?? [])];
+      if (discoveredFor !== null) {
+        setModelIds(presetModels);
+        setDiscoveredFor(null);
+      }
+      if (connection) {
+        const connectionModelIds = new Set(
+          catalog.models
+            .filter((model) =>
+              model.kind === kind &&
+              (connection.providerId
+                ? model.providerId === connection.providerId
+                : model.id === connection.id))
+            .map((model) => model.modelId),
+        );
+        setSelectedModels((current) => {
+          const kept = current.filter((id) => connectionModelIds.has(id));
+          if (kept.length > 0) return kept;
+          return presetModels;
+        });
+      } else if (discoveredFor !== null) {
+        const staleDiscovered = new Set(modelIds);
+        setSelectedModels((current) => {
+          const kept = current.filter((id) =>
+            presetModels.includes(id) || !staleDiscovered.has(id));
+          return kept.length > 0 ? kept : presetModels;
+        });
+      }
+      setSelectionEdited(false);
       setLoaded(false);
       setDiscoveryError("");
     }
@@ -264,16 +345,25 @@ export function ModelServiceForm({
       return;
     }
     const generation = ++discoveryGeneration.current;
+    const targetKey = discoveryKey;
     setDiscovering(true);
     setDiscoveryError("");
     try {
       const models = mediaPresetModels
         ? [...mediaPresetModels]
         : await loadServiceModels(value, connection);
-      if (generation !== discoveryGeneration.current) return;
+      if (generation !== discoveryGeneration.current || discoveryKeyRef.current !== targetKey) return;
       setModelIds(models);
+      setDiscoveredFor(mediaPresetModels ? null : targetKey);
       if (mediaPresetModels) {
-        if (!connection) setSelectedModels(models);
+        if (!connection && !selectionEdited) {
+          if (presetId === "bailian-beijing") {
+            const picked = randomModelChoice(models);
+            setSelectedModels(picked ? [picked] : []);
+          } else {
+            setSelectedModels(models);
+          }
+        }
       } else if (
         !connection &&
         !selectionEdited &&
@@ -287,10 +377,12 @@ export function ModelServiceForm({
       setLoaded(true);
       setConnectionOpen(false);
     } catch (failure) {
-      if (generation !== discoveryGeneration.current) return;
+      if (generation !== discoveryGeneration.current || discoveryKeyRef.current !== targetKey) return;
       setDiscoveryError(t("generation.picker.retry", { error: errorMessage(failure) }));
     } finally {
-      if (generation === discoveryGeneration.current) setDiscovering(false);
+      if (generation === discoveryGeneration.current && discoveryKeyRef.current === targetKey) {
+        setDiscovering(false);
+      }
     }
   };
   const test = async (id: string) => {
@@ -324,6 +416,15 @@ export function ModelServiceForm({
   };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (inlineBailian) {
+      if (locked) return;
+      if (!canFetch || fetchPrerequisite) {
+        if (fetchPrerequisite) setError(t(fetchPrerequisite));
+        return;
+      }
+      await connectionControl.current?.save();
+      return;
+    }
     if (locked || !canSave) return;
     setBusy(true);
     setError("");
@@ -353,17 +454,31 @@ export function ModelServiceForm({
   };
   const chooseProvider = (id: string) => {
     const { preset, url, protocol, connectionType, authMode } =
-      servicePresetDefaults(id, defaultProtocol);
+      servicePresetDefaults(id, defaultProtocol, kind);
     setConnectionResume(undefined);
     discoveryGeneration.current += 1;
     setDiscovering(false);
     setPresetId(id);
     setProtocolChosen(true);
+    if (mode === "manage" && kind === "video" && id === "vllm-omni-video" &&
+        connection?.connectionType === "self_hosted" && connection.protocol === "comfyui" &&
+        !connection.localCapabilities) {
+      update({ protocol: "vllm_omni" });
+      setConnectionOpen(true);
+      setLoaded(false);
+      setDiscoveryError("");
+      return;
+    }
     setConnection(undefined);
     const presetModels = [...(preset?.modelsByKind?.[kind] ?? [])];
-    setSelectedModels(presetModels);
+    const picked = preset?.id === "bailian-beijing"
+      ? randomModelChoice(presetModels)
+      : undefined;
+    setSelectedModels(picked ? [picked] : presetModels);
     setSelectionEdited(false);
     setModelIds(presetModels);
+    setManualModelIds([]);
+    setDiscoveredFor(null);
     setModelOptions({});
     setModelErrors({});
     setLoaded(false);
@@ -415,6 +530,8 @@ export function ModelServiceForm({
     setSelectedModels(peers.map((item) => item.modelId));
     setSelectionEdited(false);
     setModelIds(peers.map((item) => item.modelId));
+    setManualModelIds([]);
+    setDiscoveredFor(null);
     setLoaded(false);
     setDiscoveryError("");
     setModelOptions({});
@@ -440,46 +557,86 @@ export function ModelServiceForm({
       ...modelOptions[id],
     };
   }
+  const bailianDraft = () => {
+    const draft = {} as Partial<Record<SettingsModelKind, ConnectionKindDraft>>;
+    if (!preset) return draft;
+    for (const { id } of MODEL_KINDS) {
+      const presetModels = [...(preset.modelsByKind?.[id] ?? [])];
+      const models = id === kind
+        ? [...new Set([
+            ...presetModels,
+            ...(discoveredFor === discoveryKey ? currentModelIds : []),
+            ...manualModelIds,
+          ])]
+        : presetModels;
+      const carriedModels = id === kind && selectionEdited
+        ? selectedModels.filter((modelId) => models.includes(modelId))
+        : [];
+      const carried = carriedModels.length > 0;
+      const picked = carried
+        ? carriedModels
+        : (() => {
+            const one = randomModelChoice(models);
+            return one ? [one] : [];
+          })();
+      draft[id] = {
+        enabled: true,
+        protocol: presetProtocol(preset, id),
+        protocolChosen: true,
+        models,
+        selected: picked,
+        autoSelected: [],
+        modelOptions: id === kind
+          ? Object.fromEntries(models.map((modelId) => [modelId, optionsFor(modelId)]))
+          : {},
+        discovered: [...models],
+        fetched: true,
+        selectionInitialized: true,
+      };
+    }
+    return draft;
+  };
+  const handleConnectionSaved = (receipt: ConnectionSaveReceipt) => {
+    setConnectionResume(undefined);
+    const saved = receipt.saved.filter((model) => model.kind === kind);
+    const primary = choosePrimary
+      ? saved.find((model) => model.modelId === currentPrimary) ?? saved[0]
+      : undefined;
+    if (onSaved) onSaved(saved, primary);
+    else onClose();
+  };
   if (!existing && multiModal && multi) {
-    const initialDraft = {
-      url: value.url,
-      apiKey: value.apiKey,
-      authMode: value.authMode,
-      connectionType: value.connectionType,
-      proxyMode: value.proxyMode,
-      capabilityAutoCheck:
-        value.capabilityAutoCheck ?? value.connectionType === "self_hosted",
-    };
-    const draft: Partial<Record<SettingsModelKind, ConnectionKindDraft>> = {
+    const offered = [...new Set([
+      ...(currentModelIds.length ? currentModelIds : selectedModels),
+      ...manualModelIds,
+    ])];
+    const selected = selectedModels.filter((id) => offered.includes(id));
+    const draft = {
       [kind]: {
         enabled: true,
         protocol: value.protocol ?? PROTOCOL_OPTIONS[kind][0][0],
         protocolChosen,
-        models: modelIds.length ? modelIds : selectedModels,
-        selected: selectedModels,
+        models: offered,
+        selected,
         modelOptions: Object.fromEntries(
-          selectedModels.map((id) => [id, optionsFor(id)]),
+          selected.map((id) => [id, optionsFor(id)]),
         ),
       },
-    };
+    } as Partial<Record<SettingsModelKind, ConnectionKindDraft>>;
     return (
       <ModelConnectionForm
         catalog={catalog}
-        initial={{ ...initialDraft, ...(connectionResume?.draft ?? {}) }}
+        initial={{ ...connectionDraft, ...(connectionResume?.draft ?? {}) }}
         initialKinds={connectionResume?.kinds ?? draft}
         initialState={connectionResume}
+        singleDiscoverySelection={bailianAll}
         onStateChange={(state) => {
           setConnectionResume(state);
           if (state.draft?.connectionType)
             patchConnection({ connectionType: state.draft.connectionType });
         }}
         onClose={() => setMulti(false)}
-        onSaved={(receipt) => {
-          setConnectionResume(undefined);
-          const saved = receipt.saved.filter((model) => model.kind === kind);
-          if (onSaved) onSaved(saved);
-          else onClose();
-        }}
+        onSaved={handleConnectionSaved}
       />
     );
   }
@@ -516,6 +673,7 @@ export function ModelServiceForm({
           kind={kind}
           allowProtocol={capability ? (protocol) => firstRunModelKind({ kind, protocol }, capability) : undefined}
           value={presetId}
+          displayName={bailianAll && bailianRegion ? providerNameForBailian(inputUrl) : undefined}
           disabled={locked}
           onChange={chooseProvider}
         />
@@ -549,7 +707,7 @@ export function ModelServiceForm({
                   value={inputUrl}
                   autoComplete="off"
                   spellCheck={false}
-                  aria-invalid={!!inputUrl && !workspace}
+                  aria-invalid={!!inputUrl && !bailianValid}
                   aria-describedby={`${connectionFieldId}-workspace-note`}
                   onChange={(event) => update({ url: event.target.value })}
                 />
@@ -560,7 +718,11 @@ export function ModelServiceForm({
                       id: workspace.id,
                       region: t(`models.service.bailianRegion.${workspace.region}`),
                     })
-                  : t(inputUrl ? "models.service.bailianWorkspaceRequired" : "models.service.bailianWorkspaceNote")}
+                  : bailianValid
+                    ? t("models.service.bailianCanonicalDetected", {
+                        region: t(`models.service.bailianRegion.${canonicalRegion ?? "cn-beijing"}`),
+                      })
+                    : t(inputUrl ? "models.service.bailianWorkspaceRequired" : "models.service.bailianWorkspaceNote")}
               </p>
             </div>
           </fieldset>
@@ -573,8 +735,8 @@ export function ModelServiceForm({
           open={connectionOpen}
           onToggle={setConnectionOpen}
           onChange={update}
-          workspaceRegion={workspace?.region}
-          beijing={presetId === "bailian-beijing"}
+          workspaceRegion={bailianRegion ?? workspace?.region ?? canonicalRegion ?? undefined}
+          bailian={bailianConnection}
         >
           {value.protocol === "opendev_magi" && (
             <fieldset className="cw-model-connection" disabled={locked || reuseOnly}>
@@ -594,6 +756,33 @@ export function ModelServiceForm({
             </fieldset>
           )}
         </ConnectionFields>
+        {inlineBailian ? (
+          <>
+            <div className="cw-connection-embedded-toolbar">
+              <button
+                type="button"
+                className="cw-settings-button"
+                disabled={locked || !canFetch}
+                onClick={() => void connectionControl.current?.discover()}
+              >
+                {t("models.connection.discover")}
+              </button>
+            </div>
+            <ModelConnectionForm
+              catalog={catalog}
+              embedded
+              initial={connectionDraft}
+              initialKinds={bailianDraft()}
+              connection={connectionDraft}
+              singleDiscoverySelection
+              controlRef={connectionControl}
+              onStatus={setInlineStatus}
+              onSaved={handleConnectionSaved}
+              onClose={onClose}
+            />
+          </>
+        ) : (
+          <>
         {storageNeeded && (
           <details
             className="cw-model-connection-details"
@@ -689,7 +878,7 @@ export function ModelServiceForm({
         )}
         <ModelPicker
           modelPlaceholder={t("models.service.modelPlaceholder")}
-          available={modelIds}
+          available={currentModelIds}
           selected={selectedModels}
           loaded={loaded}
           loading={discovering}
@@ -704,6 +893,10 @@ export function ModelServiceForm({
             setSelectionEdited(true);
             setError("");
           }}
+          onManualAdd={(id) =>
+            setManualModelIds((current) =>
+              current.includes(id) ? current : [...current, id])
+          }
           onTest={kind === "agent" ? (id) => void test(id) : undefined}
           results={results}
           primary={choosePrimary ? currentPrimary : undefined}
@@ -752,57 +945,95 @@ export function ModelServiceForm({
         {bodies && (
           <p className="cw-model-note">{t("models.service.bodiesNote")}</p>
         )}
+          </>
+        )}
       </div>
       <footer className="cw-model-editor-footer">
         <div className="cw-model-save-status" role={error || selectedTestFailed ? "alert" : "status"}>
           {error ||
-            (bailian && fetchPrerequisite ? t(fetchPrerequisite) : "") ||
-            (storageInvalid ? t("models.service.storageIncomplete") : "") ||
-            selectedModels.map((id) => modelErrors[id]).find(Boolean) ||
-            (selectedTestFailed ? t("firstRun.modelTestFailed") : "") ||
-            (selectedModels.length > 200
-              ? t("models.service.tooManyModels")
-              : selectedModels.length
-                ? t(
-                    choosePrimary
-                      ? "models.service.willEnableCurrent"
-                      : "models.service.willEnable",
-                    { count: selectedModels.length, model: currentPrimary },
-                  )
-                : t("models.service.selectAtLeastOne"))}
+            ((bailian || bailianAll) && fetchPrerequisite ? t(fetchPrerequisite) : "") ||
+            (inlineBailian
+              ? (inlineStatus.selectedCount
+                  ? t("models.service.willEnable", { count: inlineStatus.selectedCount })
+                  : t("models.service.selectAtLeastOne"))
+              : (
+                (storageInvalid ? t("models.service.storageIncomplete") : "") ||
+                selectedModels.map((id) => modelErrors[id]).find(Boolean) ||
+                (selectedTestFailed ? t("firstRun.modelTestFailed") : "") ||
+                (selectedModels.length > 200
+                  ? t("models.service.tooManyModels")
+                  : selectedModels.length
+                    ? t(
+                        choosePrimary
+                          ? "models.service.willEnableCurrent"
+                          : "models.service.willEnable",
+                        { count: selectedModels.length, model: currentPrimary },
+                      )
+                    : t("models.service.selectAtLeastOne"))
+              ))}
         </div>
-        {!existing && multiModal && !connection && (
-          <button
-            type="button"
-            className="cw-settings-button"
-            disabled={locked}
-            onClick={() => {
-              if (fetchPrerequisite) {
-                setError(t(fetchPrerequisite));
-                return;
-              }
-              setMulti(true);
-            }}
-          >
-            {t("models.connection.configureOthers")}
-          </button>
+        {inlineBailian ? (
+          <>
+            <button
+              ref={cancelButtonRef}
+              className="cw-settings-button"
+              type="button"
+              disabled={locked}
+              onClick={onClose}
+            >
+              {t("models.service.cancel")}
+            </button>
+            <button
+              className="cw-settings-button cw-settings-button-primary"
+              type="submit"
+              disabled={locked || !canFetch || inlineStatus.selectedCount === 0}
+            >
+              {inlineStatus.rejectedCount > 0
+                ? t("models.connection.retryFailed")
+                : t(continuesSetup
+                    ? "models.service.saveAndContinue"
+                    : "models.service.save")}
+            </button>
+          </>
+        ) : (
+          <>
+            {!existing && multiModal && !connection && (
+              <button
+                type="button"
+                className="cw-settings-button"
+                disabled={locked}
+                onClick={() => {
+                  const blocked = bailianInvalid
+                    ? "models.service.bailianWorkspaceRequired"
+                    : fetchPrerequisite;
+                  if (blocked) {
+                    setError(t(blocked));
+                    return;
+                  }
+                  setMulti(true);
+                }}
+              >
+                {t("models.connection.configureOthers")}
+              </button>
+            )}
+            <button
+              ref={cancelButtonRef}
+              className="cw-settings-button"
+              type="button"
+              disabled={locked}
+              onClick={onClose}
+            >
+              {t("models.service.cancel")}
+            </button>
+            <button
+              className="cw-settings-button cw-settings-button-primary"
+              type="submit"
+              disabled={locked || !canSave}
+            >
+              {t(busy ? "models.service.saving" : continuesSetup ? "models.service.saveAndContinue" : "models.service.save")}
+            </button>
+          </>
         )}
-        <button
-          ref={cancelButtonRef}
-          className="cw-settings-button"
-          type="button"
-          disabled={locked}
-          onClick={onClose}
-        >
-          {t("models.service.cancel")}
-        </button>
-        <button
-          className="cw-settings-button cw-settings-button-primary"
-          type="submit"
-          disabled={locked || !canSave}
-        >
-          {t(busy ? "models.service.saving" : continuesSetup ? "models.service.saveAndContinue" : "models.service.save")}
-        </button>
       </footer>
     </form>
   );

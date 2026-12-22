@@ -161,6 +161,28 @@ html[data-desktop-platform="win32"]:not([data-desktop-fullscreen]) .cw-welcome {
 .cw-welcome-option:hover:not(:disabled) { background: var(--settings-hover); }
 .cw-welcome-option:has(:checked) { border-color: var(--cw-control-accent); background: var(--settings-hover); }
 .cw-welcome-option input { margin: 0; accent-color: var(--cw-control-accent); }
+.cw-welcome-dsh {
+  margin: -4px 0 4px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--settings-hover);
+  color: var(--settings-text);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.cw-welcome-dsh button {
+  margin-top: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--settings-border);
+  border-radius: 8px;
+  background: var(--settings-input);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cw-welcome-dsh summary { cursor: pointer; margin-top: 4px; font-weight: 600; }
 .cw-welcome-option:disabled { cursor: default; opacity: .75; }
 .cw-welcome-connection-options { margin-top: 22px; }
 .cw-welcome-connection-options .cw-welcome-option { min-height: 48px; font-weight: 600; }
@@ -406,4 +428,20 @@ html[data-desktop-platform="win32"]:not([data-desktop-fullscreen]) .cw-welcome {
   .cw-welcome-language label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .cw-welcome-brand { padding: 12px 0; }
   .cw-welcome-option { gap: 10px; }
+}
+
+.cw-first-local[open] {
+  display: flex;
+  flex-direction: column;
+  padding: 24px;
+}
+.cw-first-local .cw-welcome-actions,
+.cw-welcome-generation {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.cw-welcome-generation p {
+  flex: 1 1 260px;
 }

@@ -265,7 +265,8 @@ test("image_model_setup", async () => {
     const connectModel = button("Connect model");
     const generate = button("Generate");
     await selectImage();
-    await button("Smart upscale").click();
+    await button("Tools").click();
+    await page.getByRole("menuitem", { name: "Smart upscale" }).click();
     await edit.waitFor();
     assert.ok(await generate.isDisabled());
     await button("Upscale").click();
@@ -284,13 +285,14 @@ test("image_model_setup", async () => {
     }, { project, headers });
     await page.getByText("Saved on this device", { exact: true }).waitFor();
     await selectImage();
-    await button("Smart upscale").click();
+    await button("Tools").click();
+    await page.getByRole("menuitem", { name: "Smart upscale" }).click();
     await button("Upscale").waitFor();
     assert.equal(await button("Upscale").getAttribute("aria-pressed"), "true");
     await button("Close editor").click();
 
     await selectImage();
-    await button("Marketing tools").click();
+    await button("Tools").click();
     await page.getByRole("menuitem", { name: "Split layers" }).click();
     await edit.click();
     await page.getByRole("group", { name: "SAM 3", exact: true }).waitFor();
@@ -544,10 +546,10 @@ test("video_model_guide", async () => {
     }
 
     await selectVideo();
-    await category("画质与压缩").press("ArrowDown");
+    await category("增强与音频").press("ArrowDown");
     await item("补帧").waitFor();
     await page.keyboard.press("Escape");
-    await category("主体与结构").click();
+    await category("增强与音频").click();
     assert.equal(await item("应用遮罩").count(), 0);
     await item("结构参考与主体深度").click();
     await button("返回").click();
@@ -558,7 +560,7 @@ test("video_model_guide", async () => {
       .getByRole("button", { name: /^关闭/ })
       .click();
     await selectVideo();
-    await category("视频改写").click();
+    await category("增强与音频").click();
     await item("局部重拍").getByText("待接入", { exact: true }).waitFor();
     await item("局部重拍").click();
     await button("接入模型").click();
@@ -582,24 +584,22 @@ test("video_model_guide", async () => {
         "Capture last frame",
         "Capture custom frame",
       ],
-      "Quality & compression": [
+      "Enhance & audio": [
         "Smart upscale",
         "Frame interpolation",
         "Compress Video",
-      ],
-      Rewrite: [
         "Extend video",
         "Partial reshoot",
         "Video edit",
         "Erase subtitles",
-      ],
-      "Subject & structure": [
         "Video matting",
         "Depth video",
         "Structure & subject depth",
         "3D blockout",
+        "Extract audio",
+        "Separate tracks",
+        "Transcribe speech",
       ],
-      Audio: ["Extract audio", "Separate tracks"],
     };
     for (const [section, titles] of Object.entries(sections)) {
       await category(section).click();
@@ -611,17 +611,17 @@ test("video_model_guide", async () => {
     }
     await page.setViewportSize({ width: 480, height: 760 });
     await button("Show canvas").click();
-    await category("More").press("ArrowDown");
+    await category("Enhance & audio").press("ArrowDown");
     await item("Extract audio").waitFor();
-    await button("Transcribe speech").waitFor();
+    await item("Transcribe speech").waitFor();
     assert.ok(
       await toolbar.evaluate((bar) => bar.scrollWidth <= bar.clientWidth),
     );
     await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 1800, height: 900 });
-    await category("Audio").waitFor();
+    await category("Enhance & audio").waitFor();
     for (const title of ["Video edit", "Partial reshoot", "Erase subtitles"]) {
-      await pending("Rewrite", title);
+      await pending("Enhance & audio", title);
       await group("MiniMax H3").waitFor();
       assert.equal(await page.getByLabel("Model ID", { exact: true }).count(), 0);
       assert.equal(await button("Fetch models").count(), 0);
@@ -650,7 +650,7 @@ test("video_model_guide", async () => {
       await closeEditor();
       await selectVideo();
     }
-    await pending("Subject & structure", "Depth video");
+    await pending("Enhance & audio", "Depth video");
     await group("Video Depth Anything Small").waitFor();
     await button("Advanced settings").click();
     await button("Add service").waitFor();
@@ -660,7 +660,7 @@ test("video_model_guide", async () => {
     await closeEditor();
 
     await selectVideo();
-    await pending("Subject & structure", "Video matting");
+    await pending("Enhance & audio", "Video matting");
     await button("Back").click();
     const subject = page.getByRole("textbox", { name: "Subjects to matte" });
     await subject.fill("runner");
@@ -689,7 +689,7 @@ test("video_model_guide", async () => {
     assert.equal(await subject.inputValue(), "runner");
     await closeEditor();
     await selectVideo();
-    await pending("Subject & structure", "Structure & subject depth");
+    await pending("Enhance & audio", "Structure & subject depth");
     assert.equal(await group("SAM 3").count(), 0);
     await group("Video Depth Anything Small").waitFor();
     await button("Back").click();
@@ -698,7 +698,7 @@ test("video_model_guide", async () => {
     await closeEditor();
 
     await selectVideo();
-    await pending("Subject & structure", "3D blockout");
+    await pending("Enhance & audio", "3D blockout");
     assert.equal(await group("SAM 3").count(), 0);
     const camera = group("Depth Anything 3");
     const body = group("SAM 3D Body");
@@ -737,11 +737,11 @@ test("video_model_guide", async () => {
     await ready();
     await closeEditor();
     await selectVideo();
-    await category("Subject & structure").click();
+    await category("Enhance & audio").click();
     await item("3D blockout").waitFor();
     assert.equal(await item("3D blockout").getByText("Setup needed").count(), 0);
     await page.keyboard.press("Escape");
-    await pending("Rewrite", "Video edit");
+    await pending("Enhance & audio", "Video edit");
     assert.deepEqual(attempts, [
       "video.matting",
       "video.camera",

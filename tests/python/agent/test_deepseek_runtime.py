@@ -38,6 +38,9 @@ if mode == 'initialize_exit' and Path.cwd().name == 'work':
  raise SystemExit(42)
 result(req, dict(protocolVersion=0 if mode=='bad_version' else 1))
 req=read(); assert req['method'] in {'session/new','session/resume'}
+if mode == 'login':
+ write(dict(id=req['id'], error=dict(code=-32000, message='Authentication required')))
+ raise SystemExit
 resumed=req['method']=='session/resume'
 if resumed: assert req['params']['sessionId']==sid
 workspace_marker = Path('.continuation-test')
@@ -90,6 +93,11 @@ for line in sys.stdin:
    continue
   write(dict(method='session/update',params=dict(sessionId=sid,update=dict(sessionUpdate='agent_thought_chunk',content=dict(type='text',text='Test native thought')))))
   write(dict(method='session/update',params=dict(sessionId=sid,update=dict(sessionUpdate='plan',entries=[dict(content='Save the plan',priority='medium',status='in_progress')]))))
+  if mode=='sandbox':
+   write(dict(method='session/update',params=dict(sessionId=sid,update=dict(sessionUpdate='tool_call',toolCallId='exec',title='opendirector capabilities',status='failed',content=[dict(type='content',content=dict(type='text',text=f'Access is denied. (os error 5) {Path.cwd()}'))]))))
+   write(dict(method='session/update',params=dict(sessionId=sid,update=dict(sessionUpdate='agent_message_chunk',content=dict(type='text',text='Could not run.')))))
+   result(req,dict(stopReason='end_turn'))
+   continue
   if mode=='permission':
    write(dict(id='approval-1',method='session/request_permission',params=dict(sessionId=sid,options=[dict(optionId='allow',kind='allow_once'),dict(optionId='reject',kind='reject_once')])))
    answer=read()
@@ -273,3 +281,133 @@ def test_initialize_exit_records_stderr(cli, tmp_path, monkeypatch):
         diagnostics = [json.loads(line).get('native', {}) for line in trace.read_text().splitlines()]
         assert any(item.get('exitCode') == 42 and 'ACP startup diagnostic' in item.get('stderr', '')
                    for item in diagnostics)
+
+
+@pytest.mark.merge
+def test_install_dsh_while_welcome_is_open(tmp_path, monkeypatch, request):
+    from opendirector.agent import cli_discovery, runtime
+
+    home = tmp_path / 'new user'
+    home.mkdir()
+    for key in ('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'DSH_HOME', 'PATH'):
+        monkeypatch.setenv(key, str(home))
+    for key in ('UV_TOOL_BIN_DIR', 'PIPX_BIN_DIR', 'NVM_HOME', 'NPM_CONFIG_PREFIX'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(runtime, '_install_cache', {})
+    monkeypatch.setattr(runtime, '_install_flights', {})
+    candidates = cli_discovery.common_candidates
+    def isolated_bins(*args):
+        return (path for path in candidates(*args) if path.is_relative_to(home))
+    monkeypatch.setattr(cli_discovery, 'common_candidates', isolated_bins)
+    folder = home / '.local/bin'
+    if os.name == 'nt':
+        import winreg
+        folder = home / '命令 tools'
+        key_name = 'Software\\OpenDirectorTest-' + str(uuid4())
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_name):
+            pass
+        request.addfinalizer(lambda: winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key_name))
+        open_key = winreg.OpenKey
+
+        def isolated_key(root, name, *args, **kwargs):
+            if root == winreg.HKEY_CURRENT_USER and name == 'Environment':
+                name = key_name
+            return open_key(root, name, *args, **kwargs)
+
+        monkeypatch.setattr(winreg, 'OpenKey', isolated_key)
+    pid = str(uuid4())
+    path = '/api/creation/projects/' + pid
+    with TestClient(create_app(LocalProjects(tmp_path / 'projects')), headers={
+        'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4()),
+    }) as client:
+        assert client.post(path + '/commands', json=dict(type='project.create', projectId=pid,
+            commandId=str(uuid4()), payload={'name': 'Welcome'})).status_code == 200
+        endpoint = path + '/assistant/runtimes'
+        rows = client.get(endpoint + '?probe=false').json()
+        assert next(row for row in rows if row['id'] == 'deepseek')['status'] == 'not_installed'
+        folder.mkdir(parents=True)
+        binary = python_cli(folder / 'dsh', FAKE)
+        if os.name == 'nt':
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_name) as key:
+                winreg.SetValueEx(key, 'Path', 0, winreg.REG_EXPAND_SZ, f'"%USERPROFILE%\\{folder.name}"')
+        row = client.get(endpoint + '/deepseek/status').json()
+        assert row['status'] == 'ready' and row['available'], row
+        assert os.environ['PATH'] == str(home)
+        monkeypatch.setenv('DEEPSEEK_TEST', 'login')
+        assert client.get(endpoint + '/deepseek/status').json()['status'] == 'needs_login'
+        monkeypatch.setenv('DEEPSEEK_TEST', 'bad_version')
+        assert client.get(endpoint + '/deepseek/status').json()['status'] == 'unknown'
+        binary.unlink()
+        row = client.get(endpoint + '/deepseek/status').json()
+        assert row['status'] == 'not_installed' and not row['available'], row
+
+
+@pytest.mark.merge
+@pytest.mark.parametrize('stage', ['workspace', 'sandbox', 'launch'])
+def test_workspace_denial_keeps_input_for_explicit_retry(cli, tmp_path, monkeypatch, stage):
+    from contextlib import asynccontextmanager
+    from opendirector.agent import native
+
+    local = LocalProjects(tmp_path)
+    pid = str(uuid4())
+    path = '/api/creation/projects/' + pid
+    request = dict(runtime='deepseek', runtimeModel='route/default', text='Save',
+                   skills=['example'], modelSelections={'image': 'selected-image'})
+
+    @asynccontextmanager
+    async def denied(*args, **kwargs):
+        raise PermissionError('private-unrelated-path')
+        yield
+
+    with TestClient(create_app(local), headers={'X-OpenDirector-Request': '1',
+            'X-OpenDirector-Session': str(uuid4())}) as client:
+        assert client.post(path + '/commands', json=dict(type='project.create', projectId=pid,
+            commandId=str(uuid4()), payload={'name': 'Access'})).status_code == 200
+        assert client.post(path + '/open').status_code == 200
+        turn = str(uuid4())
+        with monkeypatch.context() as patch:
+            if stage == 'workspace':
+                patch.setattr(native, 'native_owner_access', denied)
+            elif stage == 'launch':
+                spawn = asyncio.create_subprocess_exec
+
+                async def denied_spawn(*args, **kwargs):
+                    if Path(kwargs.get('cwd', '.')).name == 'work':
+                        raise PermissionError('private-unrelated-path')
+                    return await spawn(*args, **kwargs)
+
+                patch.setattr(asyncio, 'create_subprocess_exec', denied_spawn)
+            else:
+                patch.setenv('DEEPSEEK_TEST', 'sandbox')
+            response = client.post(path + '/assistant/turns', json=dict(id=turn, **request))
+            assert response.status_code == 200
+        assistant = path + '/assistant'
+        saved = client.get(assistant, headers={'Accept-Language': 'en-US'}).json()
+        user, reply = saved['messages']
+        assert reply.get('errorCode') == 'dsh_' + stage + '_denied', reply
+        assert reply['status'] == 'interrupted'
+        assert 'private-unrelated-path' not in reply['error']
+        assert f'agent-work/{pid}/{turn}/work' in reply['error']
+        assert 'Edit and resend' in reply['error']
+        assert '编辑并重发' in client.get(assistant, headers={'Accept-Language': 'zh-CN'}).json()['messages'][-1]['error']
+        assert user['text'] == 'Save' and user['skills'] == ['example']
+        assert not client.get(path).json()['assets']
+        response = client.post(assistant + '/turns', json=dict(id=str(uuid4()), revisionOf=turn, **request))
+        assert response.status_code == 200
+        recovered = client.get(assistant).json()
+        assert recovered['conversationId'] == saved['conversationId']
+        assert recovered['messages'][-1]['text'] == 'Saved.'
+        assert len(client.get(path).json()['assets']) == 1
+
+
+@pytest.mark.merge
+def test_workspace_diagnosis_ignores_unrelated_denials(tmp_path):
+    work = tmp_path / 'work'
+    update = {'status': 'failed', 'content': [{'type': 'text', 'text': f'Permission denied: {work}-other'}]}
+    record = {'params': {'update': update}}
+    assert not deepseek.workspace_denied(record, work)
+    update['content'][0]['text'] = 'Error: sandbox mode "workspace-write" is requested but no sandbox backend is usable on this host'
+    assert deepseek.workspace_denied(record, work)
+    update['status'] = 'completed'
+    update['content'][0]['text'] = f'Permission denied: {work}'
+    assert not deepseek.workspace_denied(record, work)

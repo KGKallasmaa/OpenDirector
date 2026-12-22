@@ -265,7 +265,9 @@ def test_plugin_paths_use_the_full_range(tmp_path_factory):
     for event in ['pull_request', 'push', 'merge_group']:
         for name, relevant in [
         ('plugins/deepseek-harness/test/example.mjs', True),
-        ('.github/workflows/dsh-plugin.yml', True), ('.nvmrc', True),
+        ('.github/workflows/dsh-local-smoke.yml', True),
+        ('.github/workflows/dsh-plugin.yml', True), ('.github/workflows/dsh-npm-release.yml', True),
+        ('scripts/ci/verify_dsh_install.sh', True), ('plugins/deepseek-harness/.nvmrc', True),
         ('scripts/ci/select_checks.py', True), ('docs/guide.md', False), ('src/app.py', False),
     ]:
             tmp_path = tmp_path_factory.mktemp('case')
@@ -300,7 +302,7 @@ def test_plugin_cannot_skip_without_nonempty_proven_diff(tmp_path_factory):
 
 
 def test_actual_plugin_command_reports_scope(tmp_path_factory):
-    for name, relevant in [('docs/guide.md', 'false'), ('.nvmrc', 'true')]:
+    for name, relevant in [('docs/guide.md', 'false'), ('plugins/deepseek-harness/.nvmrc', 'true')]:
         for event in ['pull_request', 'merge_group', 'push']:
             tmp_path = tmp_path_factory.mktemp('case')
             repository = make_repository_case(tmp_path)
@@ -352,7 +354,11 @@ def test_workflow_wires_every_heavy_lane_to_successful_static_scope():
     windows = jobs['windows-cli']
     assert windows['runs-on'] == 'windows-latest'
     assert any('pytest tests/python/desktop/test_launcher.py' in step.get('run', '') for step in windows['steps'])
-    for case in ('test_assistant_conversations.py::test_windows_stop_bounds_failed_taskkill',
+    for case in ('test_deepseek_runtime.py::test_install_dsh_while_welcome_is_open',
+                 'test_deepseek_runtime.py::test_workspace_denial_keeps_input_for_explicit_retry',
+                 'test_owner_rights.py::TestWindowsOwnerRights::test_original_root_and_outside_acl_survive',
+                 'test_owner_rights.py::TestWindowsOwnerRights::test_partial_preparation_is_rolled_back',
+                 'test_assistant_conversations.py::test_windows_stop_bounds_failed_taskkill',
                  'test_native_runtime.py::test_windows_stop_parent_exits_during_taskkill'):
         assert any(case in step.get('run', '') for step in windows['steps'])
     assert jobs['python']['strategy']['fail-fast'] is False

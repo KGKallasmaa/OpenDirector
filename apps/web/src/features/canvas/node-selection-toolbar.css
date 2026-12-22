@@ -295,7 +295,7 @@
   box-shadow: 0 7px 24px #0007, inset 0 1px #ffffff04;
 }
 :root:not([data-theme="light"]) .cw-selection-toolbar[data-node-kind="video"]
-  :is([data-action="video-cut"], [data-action="video-quality"], [data-action="video-rewrite"], [data-action="assistant"]) > svg:first-child {
+  :is([data-action="video-cut"], [data-action="video-enhance"], [data-action="assistant"]) > svg:first-child {
   color: #a9c4ff;
 }
 :root:not([data-theme="light"]) .cw-selection-menu[data-node-kind="video"] {

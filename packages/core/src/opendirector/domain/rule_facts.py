@@ -9,6 +9,7 @@ when it disagrees with them.
 Browser-only checks are described in `docs/architecture/unified-project.md`.
 """
 import json
+from urllib.parse import urlsplit
 
 SEED_AUDIO_MODEL_PREFIX = 'doubao-seed-audio-1-5'
 SEED_AUDIO_REFERENCE_BYTES = 15 * 1024 * 1024
@@ -62,6 +63,57 @@ STORED_VOICE_PATTERN = r'^[\w.-]{1,64}$'
 VIDEO_ASPECT_RATIOS = (
     '21:9', '16:9', '3:2', '4:3', '1:1', '3:4', '2:3', '9:16', '5:4', '4:5', '2:1',
 )
+BAILIAN_REGIONS = ('cn-beijing', 'ap-southeast-1', 'ap-northeast-1', 'eu-central-1', 'us-east-1', 'cn-hongkong')
+BAILIAN_CANONICAL_HOSTS = ('dashscope.aliyuncs.com', 'dashscope-intl.aliyuncs.com')
+BAILIAN_CANONICAL_PATHS = ('', '/compatible-mode/v1', '/api/v1')
+BAILIAN_WORKSPACE_PATHS = (*BAILIAN_CANONICAL_PATHS, '/apps/anthropic')
+_BAILIAN_CANONICAL_HOST_ATOM = '|'.join(host.replace('.', r'\.') for host in BAILIAN_CANONICAL_HOSTS)
+_BAILIAN_REGION_ATOM = '|'.join(BAILIAN_REGIONS)
+BAILIAN_CANONICAL_URL_PATTERN = (
+    rf'^https://(?:{_BAILIAN_CANONICAL_HOST_ATOM})(?::443)?(?:/(?:compatible-mode/v1|api/v1))?/*$'
+)
+BAILIAN_WORKSPACE_URL_PATTERN = (
+    rf'^https://(?:llm|ws)-[a-z0-9]{{1,59}}\.(?:{_BAILIAN_REGION_ATOM})\.maas\.aliyuncs\.com'
+    rf'(?::443)?(?:/(?:compatible-mode/v1|apps/anthropic|api/v1))?/*$'
+)
+
+
+def bailian_url_parts(url):
+    if not isinstance(url, str):
+        return None
+    text = url.strip()
+    if not text or any(character.isspace() or ord(character) < 0x20 or ord(character) == 0x7f for character in text):
+        return None
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return None
+    if (parsed.scheme.lower() != 'https' or not parsed.netloc or '@' in parsed.netloc
+            or parsed.query or parsed.fragment):
+        return None
+    authority = parsed.netloc
+    if ':' in authority:
+        host, _, port = authority.rpartition(':')
+        if port != '443' or '[' in host or ']' in host:
+            return None
+    else:
+        host = authority
+        if '[' in host or ']' in host:
+            return None
+    hostname = host.lower()
+    path = parsed.path.rstrip('/')
+    if hostname in BAILIAN_CANONICAL_HOSTS and path in BAILIAN_CANONICAL_PATHS:
+        region = 'cn-beijing' if hostname == BAILIAN_CANONICAL_HOSTS[0] else 'ap-southeast-1'
+        return {'kind': 'canonical', 'host': hostname, 'region': region}
+    if path in BAILIAN_WORKSPACE_PATHS:
+        prefix, _, rest = hostname.partition('.')
+        region, dot, suffix = rest.partition('.')
+        if dot and suffix == 'maas.aliyuncs.com' and region in BAILIAN_REGIONS:
+            kind, dash, workspace_id = prefix.partition('-')
+            if (kind in {'llm', 'ws'} and dash and 1 <= len(workspace_id) <= 59
+                    and workspace_id.isascii() and workspace_id.isalnum() and workspace_id == workspace_id.lower()):
+                return {'kind': 'workspace', 'id': prefix, 'host': hostname, 'region': region}
+    return None
 
 
 def facts_payload():
@@ -93,6 +145,12 @@ def facts_payload():
         'serviceVoicePattern': SERVICE_VOICE_PATTERN,
         'storedVoicePattern': STORED_VOICE_PATTERN,
         'videoAspectRatios': list(VIDEO_ASPECT_RATIOS),
+        'bailianRegions': list(BAILIAN_REGIONS),
+        'bailianCanonicalHosts': list(BAILIAN_CANONICAL_HOSTS),
+        'bailianCanonicalPaths': list(BAILIAN_CANONICAL_PATHS),
+        'bailianWorkspacePaths': list(BAILIAN_WORKSPACE_PATHS),
+        'bailianCanonicalPattern': BAILIAN_CANONICAL_URL_PATTERN,
+        'bailianWorkspacePattern': BAILIAN_WORKSPACE_URL_PATTERN,
     }
 
 
@@ -199,6 +257,7 @@ DERIVATIONS = {
     'generateAudioOptions': generate_audio_options,
     'referenceByteLimit': reference_byte_limit,
     'promptOptionalWithMedia': prompt_optional_with_media,
+    'bailianUrlParts': bailian_url_parts,
 }
 
 _CASES = (
@@ -342,6 +401,16 @@ _CASES = (
         'kind': 'video', 'imageBytes': None, 'videoBytes': None}),
     ('other-kinds-use-video-fallback', 'referenceByteLimit', {
         'kind': 'audio', 'imageBytes': None, 'videoBytes': 3}),
+    ('bailian-canonical-url', 'bailianUrlParts', 'https://dashscope.aliyuncs.com/compatible-mode/v1'),
+    ('bailian-intl-trailing-slashes', 'bailianUrlParts', '  HTTPS://DASHSCOPE-INTL.aliyuncs.com:443//  '),
+    ('bailian-workspace-url', 'bailianUrlParts', 'https://ws-demo.ap-southeast-1.maas.aliyuncs.com/apps/anthropic/'),
+    ('bailian-llm-workspace-url', 'bailianUrlParts', 'https://llm-demo.cn-beijing.maas.aliyuncs.com/api/v1//'),
+    ('bailian-rejects-canonical-anthropic', 'bailianUrlParts', 'https://dashscope.aliyuncs.com/apps/anthropic'),
+    ('bailian-rejects-unsupported-region', 'bailianUrlParts', 'https://ws-demo.cn-shanghai.maas.aliyuncs.com/api/v1'),
+    ('bailian-rejects-credentials', 'bailianUrlParts', 'https://user:pass@dashscope.aliyuncs.com/compatible-mode/v1'),
+    ('bailian-rejects-query', 'bailianUrlParts', 'https://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1?token=x'),
+    ('bailian-rejects-lookalike', 'bailianUrlParts', 'https://dashscope.aliyuncs.com.evil.test/compatible-mode/v1'),
+    ('bailian-rejects-http', 'bailianUrlParts', 'http://dashscope.aliyuncs.com/compatible-mode/v1'),
 )
 
 
@@ -502,6 +571,49 @@ export function promptOptionalWithMedia(input: {
 }): boolean {
   return input.hasMedia && (input.profile === "higgsfield-magi-2" || input.profile === "higgsfield-kling-4.5-preview" || input.profile === "runninghub" ||
     (input.profile === "happywan" && input.mode !== "edit" && input.mode !== "extend"));
+}
+
+export function bailianUrlParts(input: string): {
+  readonly kind: "canonical" | "workspace";
+  readonly host: string;
+  readonly region: string;
+  readonly id?: string;
+} | null {
+  const text = input.trim();
+  if (!text || /[\\s\\x00-\\x1f\\x7f]/.test(text)) return null;
+  const match = /^https:\\/\\/([^/?#]*)([^?#]*)(?:\\?([^#]*))?(?:#(.*))?$/i.exec(text);
+  if (!match) return null;
+  const [, authority, rawPath, query, fragment] = match;
+  if (!authority || authority.includes("@") || (query ?? "") !== "" || (fragment ?? "") !== "") return null;
+  let host = authority;
+  if (authority.includes(":")) {
+    const split = authority.lastIndexOf(":");
+    host = authority.slice(0, split);
+    if (authority.slice(split + 1) !== "443" || host.includes("[") || host.includes("]")) return null;
+  } else if (authority.includes("[") || authority.includes("]")) {
+    return null;
+  }
+  const hostname = host.toLowerCase();
+  const path = rawPath.replace(/\\/+$/, "");
+  const canonicalHosts = RULE_FACTS.bailianCanonicalHosts as readonly string[];
+  const canonicalPaths = RULE_FACTS.bailianCanonicalPaths as readonly string[];
+  if (canonicalHosts.includes(hostname) && canonicalPaths.includes(path)) {
+    return {
+      kind: "canonical",
+      host: hostname,
+      region: hostname === canonicalHosts[0] ? "cn-beijing" : "ap-southeast-1",
+    };
+  }
+  const workspacePaths = RULE_FACTS.bailianWorkspacePaths as readonly string[];
+  if (workspacePaths.includes(path)) {
+    const workspace = new RegExp(
+      "^(llm|ws)-([a-z0-9]{1,59})[.](" + RULE_FACTS.bailianRegions.join("|") + ")[.]maas[.]aliyuncs[.]com$",
+    ).exec(hostname);
+    if (workspace) {
+      return { kind: "workspace", id: workspace[1] + "-" + workspace[2], host: hostname, region: workspace[3] };
+    }
+  }
+  return null;
 }
 
 export const RULE_DERIVATION_VECTORS = __VECTORS__ as const;

@@ -252,6 +252,38 @@ export function appendLinkedMediaResults(
   };
 }
 
+export function appendPresetGeneration(
+  document: CanvasDocument,
+  source: ResultSource,
+  title: string,
+  settings: GenerationSettings,
+  preset: string,
+  faceEmphasis: boolean,
+): PlacementResult {
+  const validation = validateNodeActionSource(document, source);
+  if (!validation.node) return { document, ids: [], error: validation.error };
+  const target = validation.node;
+  const p = absolutePosition(target, document.nodes);
+  const [placed] = placeResults(
+    document, [{ kind: "image", src: "", mimeType: "", title }],
+    { x: p.x + target.width + 100, y: p.y },
+  );
+  const node = createNode("image", placed!.position, {
+    title,
+    mediaRole: "generation",
+    settings: { ...settings, imagePreset: preset, faceEmphasis: preset === "four-view" && faceEmphasis },
+  });
+  return {
+    ids: [node.id],
+    document: applyCommand(
+      { ...document, nodes: [...document.nodes, node] },
+      { type: "add-edge", edge: {
+        id: crypto.randomUUID(), source: source.nodeId, target: node.id, intent: "generation_input",
+      } },
+    ),
+  };
+}
+
 /**
  * An empty result node linked from the source, placed where its result will
  * land, so a running tool shows its progress on the node it is filling.

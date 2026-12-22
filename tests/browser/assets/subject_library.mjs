@@ -901,7 +901,10 @@ test("subject_node_media", async () => {
       );
       for (const theme of ["dark", "light"]) {
         await page.getByRole("button", { name: "设置", exact: true }).click();
-        await page
+        const settings = page.locator("#settings-dialog");
+        assert.equal(await settings.getByRole("button", { name: "模型接入", exact: true }).getAttribute("aria-current"), "page");
+        await settings.getByRole("button", { name: "通用", exact: true }).click();
+        await settings
           .getByRole("combobox", { name: "主题", exact: true })
           .selectOption(theme);
         await page.getByRole("button", { name: "关闭设置", exact: true }).click();

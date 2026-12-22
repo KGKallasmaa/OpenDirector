@@ -22,7 +22,9 @@ LOCKED = ('pypi', 'torch-mac', 'github')
 
 def config_root(repository=None):
     base = Path(repository) if repository is not None else data_root()
-    return Path(os.environ.get('OPENDIRECTOR_LOCAL_MODELS_ROOT', base / '.opendirector' / 'local-inference'))
+    desktop = os.environ.get('OPENDIRECTOR_DESKTOP_USER_DATA')
+    default = Path(desktop) if desktop else base / '.opendirector'
+    return Path(os.environ.get('OPENDIRECTOR_LOCAL_MODELS_ROOT') or default / 'local-inference')
 
 
 @dataclass(frozen=True)

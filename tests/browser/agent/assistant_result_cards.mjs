@@ -12,11 +12,13 @@ test("assistant_result_cards", async () => {
 
   const base = process.env.CREATION_WEB_URL ?? "http://127.0.0.1:5180";
   const setupSession = crypto.randomUUID();
+  let clientPartition = "";
   async function api(path, { body, method = body ? "POST" : "GET", session = setupSession } = {}) {
     const response = await fetch(base + "/api" + path, {
       method,
       headers: {
         "X-OpenDirector-Request": "1", "X-OpenDirector-Session": session,
+        "X-OpenDirector-Client-Partition": clientPartition,
         "Content-Type": "application/json",
       },
       ...(body && { body: JSON.stringify(body) }),
@@ -399,6 +401,7 @@ test("assistant_result_cards", async () => {
       ] })).status, "applied");
       await api(`/creation/sessions/${setupSession}`, { method: "DELETE" });
 
+      clientPartition = "";
       const context = await browser.newContext({ locale, viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
       const errors = [];
@@ -409,6 +412,9 @@ test("assistant_result_cards", async () => {
         localStorage.setItem("opendirector.locale.v1", language);
       }, locale);
       await page.goto(`${base}/ai-tool/ai-canvas/${projectId}`);
+      await page.locator('.cw-workspace[aria-busy="false"]').waitFor();
+      clientPartition = await page.evaluate(() =>
+        localStorage.getItem("opendirector.clientPartition.v1") ?? "");
       const mode = key => page.getByTestId(`workspace-mode-${key}`);
       await mode("agent").click();
       const assistant = page.locator("#canvas-assistant");

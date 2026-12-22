@@ -109,6 +109,10 @@ def preset_capabilities(profile, model=''):
         labels = ['480P', '720P'] if seedance_20_variant(model) in {'mini', 'fast'} else ['480P', '720P', '1080P', '4K']
         return {'outputs': [{'resolution': label, 'durations': list(range(4, 16))} for label in labels],
                 'defaultResolution': 'auto', 'defaultDuration': 5, 'dimensionStep': 2}
+    if profile == 'seedance-2.6':
+        return {'outputs': [{'resolution': label, 'durations': list(range(4, 31))}
+                            for label in ['720P', '1080P', '4K']],
+                'defaultResolution': '720P', 'defaultDuration': 5, 'dimensionStep': 2}
     if profile == 'seedance-2.5':
         # flash stops at 720P; the full model adds 1080P and 4K. Both reach 30 s.
         labels = ['480P', '720P'] if seedance_25_variant(model) == 'flash' else ['480P', '720P', '1080P', '4K']
@@ -135,6 +139,8 @@ def timeline_guides_deployment_error():
 
 def capability_fields(config, rules):
     capabilities = config.get('videoCapabilities') or preset_capabilities(rules['profile'], config['modelId'])
+    if rules['profile'] == 'seedance-2.6':
+        capabilities = preset_capabilities(rules['profile'], config['modelId'])
     if capabilities and capabilities.get('timelineGuides') and rules['profile'] != 'fasth3-omni':
         raise timeline_guides_deployment_error()
     if rules['profile'] == 'minimax-h3-official' and config['modelId'] in MINIMAX_MODELS:

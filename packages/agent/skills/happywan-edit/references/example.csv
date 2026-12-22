@@ -1,0 +1,5 @@
+id,start,end,mode,task,input_s,output_s,returned_frames
+S01,0,72,edit,T1,170/24,169/24,169
+S02,72,170,edit,T1,,,
+S03,170,521,local,,,,
+S04,521,600,keep,,,,

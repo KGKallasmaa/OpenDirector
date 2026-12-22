@@ -19,6 +19,245 @@ const message = (calls, text = prefix) => ({
 });
 try {
   await page.goto(base + "/tests/browser/assistant_activity.html");
+  const mountQuestions = (mode = "standard") => page.evaluate(async (fixture) => {
+    const { mountQuestions } = await import("/tests/browser/assistant_activity_fixture.tsx");
+    mountQuestions(document.getElementById("activity-test"), fixture);
+  }, mode);
+  const option = (id) => page.locator(`[data-question-option="${id}"]`);
+  const focusedOption = () => page.evaluate(() => document.activeElement?.dataset.questionOption);
+  const repeatKey = async (key) => {
+    await page.keyboard.down(key);
+    await page.keyboard.down(key);
+    await page.keyboard.up(key);
+  };
+  const next = page.locator("[data-question-next-button]");
+  const defaultText = page.getByText("Match the soundtrack", { exact: true });
+  const submitted = page.locator("[data-question-submitted]");
+  const assertPaceChoice = async (selected, other) => {
+    assert.equal(await option(other).getAttribute("aria-checked"), "false");
+    assert.equal(await option(selected).getAttribute("aria-checked"), "true");
+    assert.ok(await option(selected).evaluate((button) => {
+      const row = button.getBoundingClientRect();
+      const list = button.parentElement.getBoundingClientRect();
+      return row.top > list.top - 1 && row.bottom < list.bottom + 1;
+    }), "The checked answer should be fully visible in the option list");
+  };
+  const assertPaceDefault = () => assertPaceChoice("pace8", "pace1");
+  await page.evaluate(() => {
+    const input = document.createElement("input");
+    document.body.prepend(input);
+    input.focus();
+  });
+  await mountQuestions();
+  await assertPaceDefault();
+  assert.equal(await page.evaluate(() => document.activeElement.tagName), "INPUT");
+  await page.reload();
+  await mountQuestions();
+  await assertPaceDefault();
+  await next.click();
+  await defaultText.waitFor();
+  await next.click();
+  assert.equal(await option("shots2").getAttribute("aria-checked"), "true");
+  await next.click();
+  await option("color2").click();
+  assert.equal(await submitted.textContent(), "default,default,default,options");
+
+  await page.reload();
+  await mountQuestions();
+  await option("pace1").focus();
+  await repeatKey("1");
+  await page.locator(".cw-question-default-answer:focus").waitFor();
+  await page.locator("[data-question-prev-button]").click();
+  await option("pace2").hover();
+  assert.equal(await focusedOption(), "pace1");
+  for (const [id, checked, name] of [["pace1", "true", "check"], ["pace2", "false", "arrowRight"]]) {
+    assert.equal(await option(id).getAttribute("aria-checked"), checked);
+    const icon = option(id).locator(".cw-question-option-arrow svg");
+    assert.ok(await icon.isVisible(), id);
+    const expected = page.locator(`[data-reference-icon="${name}"]`);
+    assert.equal(await icon.innerHTML(), await expected.innerHTML(), `${id} should show ${name}`);
+  }
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await focusedOption(), "duration1");
+  await repeatKey("ArrowDown");
+  assert.equal(await focusedOption(), "duration3");
+  const customAnswer = page.locator("[data-question-answer-panel] textarea");
+  await customAnswer.focus();
+  await repeatKey("1");
+  assert.equal(await customAnswer.inputValue(), "11");
+  await repeatKey("Enter");
+  assert.equal(await customAnswer.inputValue(), "11\n\n");
+  await option("duration1").focus();
+  await page.keyboard.press("1");
+  await option("shots3").hover();
+  assert.equal(await focusedOption(), "shots2");
+  await repeatKey("Space");
+  assert.equal(await option("shots2").getAttribute("aria-checked"), "false");
+  assert.equal(await page.locator(".cw-question-submit-button").isDisabled(), true);
+  await repeatKey("Space");
+  assert.equal(await option("shots2").getAttribute("aria-checked"), "true");
+  await option("shots1").hover();
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await focusedOption(), "shots1");
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await focusedOption(), "shots3");
+  await page.keyboard.press("Enter");
+  assert.equal(await option("shots3").getAttribute("aria-checked"), "true");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await focusedOption(), "shots1");
+
+  await page.locator("[data-question-defer-button]").focus();
+  await option("shots2").hover();
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await focusedOption(), "shots3");
+
+  await page.locator(".cw-question-submit-button").focus();
+  await repeatKey("Enter");
+  const assertColorUnanswered = async (key) => {
+    assert.equal(await submitted.count(), 0, key);
+    assert.equal(await focusedOption(), "color1", key);
+    assert.equal(await option("color1").getAttribute("aria-checked"), "false", key);
+  };
+  await assertColorUnanswered("repeated Enter");
+  for (const shortcut of ["Alt+1", "Control+1", "Meta+1", "Shift+1", "Control+Alt+1"]) {
+    await page.keyboard.press(shortcut);
+    await assertColorUnanswered(shortcut);
+  }
+  await option("color1").dispatchEvent("keydown", { key: "1", isComposing: true });
+  await assertColorUnanswered("IME composition");
+  await page.keyboard.press("2");
+  await submitted.waitFor({ state: "attached" });
+
+  await page.reload();
+  await mountQuestions();
+  const skip = page.locator("[data-question-default-button]");
+  const previous = page.locator("[data-question-prev-button]");
+  await skip.click();
+  await skip.click();
+  await previous.click();
+  await defaultText.waitFor();
+  const left = (locator) => locator.evaluate((element) => element.getBoundingClientRect().left);
+  assert.equal(await left(defaultText), await left(option("duration1").locator(".cw-question-option-label")));
+  assert.equal(await left(page.locator(".cw-question-default-answer .cw-question-option-num")),
+    await left(option("duration1").locator(".cw-question-option-num")));
+  assert.equal(await page.locator(".cw-question-option-item.is-highlighted").count(), 0);
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await focusedOption(), "duration3");
+  await previous.click();
+  assert.equal(await focusedOption(), "pace8");
+  await assertPaceDefault();
+  await page.reload();
+  await mountQuestions();
+  await assertPaceDefault();
+  await next.click();
+  await defaultText.waitFor();
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await focusedOption(), "duration1");
+  await customAnswer.fill("12 seconds");
+  assert.equal(await defaultText.count(), 0);
+  await customAnswer.fill("");
+  await next.click();
+  await skip.click();
+  await previous.click();
+  assert.equal(await option("shots2").getAttribute("aria-checked"), "true");
+  await option("shots2").click();
+  assert.equal(await page.locator(".cw-question-submit-button").isDisabled(), true);
+  await page.reload();
+  await mountQuestions();
+  await next.click();
+  await next.click();
+  assert.equal(await option("shots2").getAttribute("aria-checked"), "false");
+  await next.click();
+  await option("color2").click();
+  await option("duration1").waitFor();
+  assert.equal(await submitted.count(), 0);
+  await skip.click();
+  assert.equal(await page.locator(".cw-question-submit-button").isDisabled(), true);
+  await skip.click();
+  await option("color2").click();
+  await submitted.waitFor({ state: "attached" });
+
+  await page.reload();
+  await mountQuestions("pending");
+  await next.click();
+  await option("pace1").click();
+  await option("color2").click();
+  assert.equal(await option("pace1").getAttribute("aria-checked"), "true");
+  assert.equal(await option("pace1").evaluate((button) => button.parentElement.scrollTop), 0);
+  await skip.click();
+  assert.ok(await skip.isDisabled(), "The final question stays mounted during submission");
+  await assertPaceDefault();
+
+  await page.reload();
+  await mountQuestions("pending");
+  await next.click();
+  await assertPaceDefault();
+  await option("pace8").evaluate((button) => { button.parentElement.scrollTop = 0; });
+  const submit = page.locator("[data-question-submit-button]");
+  await submit.click();
+  assert.ok(await submit.isDisabled());
+  await assertPaceDefault();
+
+  await page.reload();
+  await page.locator("#activity-test").evaluate((host) => { host.style.width = "320px"; });
+  await mountQuestions("long-impact");
+  await next.click();
+  const assertLongImpact = async () => {
+    assert.equal(await option("pace8").getAttribute("aria-checked"), "true");
+    assert.ok(await option("pace8").evaluate((button) => {
+      const list = button.parentElement.getBoundingClientRect();
+      const visible = (selector) => {
+        const rect = button.querySelector(selector).getBoundingClientRect();
+        return rect.height > 0 && rect.top >= list.top - 1 && rect.bottom <= list.bottom + 1;
+      };
+      return button.clientHeight > list.height && visible(".cw-question-option-label") && visible(".cw-question-option-arrow svg");
+    }), "The label and checkmark should be visible even if the description exceeds the list height");
+  };
+  await assertLongImpact();
+  await option("pace8").evaluate((button) => { button.parentElement.scrollTop = 0; });
+  await submit.click();
+  assert.ok(await submit.isDisabled());
+  await assertLongImpact();
+
+  await page.reload();
+  await mountQuestions("pending");
+  await next.click();
+  await assertPaceDefault();
+  await option("pace8").press("1");
+  assert.ok(await skip.isDisabled());
+  await assertPaceChoice("pace1", "pace8");
+
+  await page.reload();
+  await mountQuestions("pending");
+  await next.click();
+  await customAnswer.fill("Start slowly and speed up");
+  await previous.click();
+  await next.click();
+  assert.ok(await customAnswer.evaluate((input) => input === document.activeElement));
+  await page.reload();
+  await mountQuestions("composer");
+  await option("2").click();
+  const saved = page.locator('[data-active-answer-source="custom"]');
+  assert.ok(await saved.evaluate((button) => button === document.activeElement));
+  assert.ok(await saved.evaluate((button) => {
+    const { left, top } = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(left + 12, top + 12));
+  }));
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator("[data-question-editor]").textContent(), "Start slowly and speed up");
+  assert.ok(await submit.isEnabled());
+  assert.equal(await page.locator('[aria-checked="true"]').count(), 0);
+  await previous.click();
+  await option("2").click();
+  await page.keyboard.press("Enter");
+  assert.equal(await submitted.count(), 0, "Reused option IDs must not capture Enter on an in-progress reply");
+  assert.equal(await page.locator("[data-question-editor]").textContent(), "Start slowly and speed up");
+  await submit.click();
+  assert.ok(await submit.isDisabled());
+  assert.equal(await submitted.textContent(), "options,custom");
+
+  await page.reload();
   await page.evaluate(async () => {
     const { mountReply } = await import("/tests/browser/assistant_activity_fixture.tsx");
     window.replyFixture = mountReply(document.getElementById("activity-test"));
@@ -515,7 +754,7 @@ try {
   await page.locator('.cw-chat-message-actions').click();
   await modal.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ passed: true, checks: ["canvas placement links and copy", "single history fold", "running segment peek", "1000 collapsed calls", "lazy pagination", "stable disclosure state", "auto-collapse on finish", "muted failure with expandable details", "start segment, live narration segment and reply tail once", "call icons (shell running opendirector stays terminal, animated logo in progress line)", "live timer", "320px one-line rows, readable short count and keyboard focus", "public messages", "plan, thinking and no history without calls", "four citation groups", "copy and reopen", "partial streaming citation", "bilingual missing sources", "card border and top-right close", "dark and light long URLs", "keyboard and focus restoration", "copy errors and opening links", "stored failure reason", "failure contrast on both sheets"] }));
+  console.log(JSON.stringify({ passed: true, checks: ["question keyboard navigation with hover", "canvas placement links and copy", "single history fold", "running segment peek", "1000 collapsed calls", "lazy pagination", "stable disclosure state", "auto-collapse on finish", "muted failure with expandable details", "start segment, live narration segment and reply tail once", "call icons (shell running opendirector stays terminal, animated logo in progress line)", "live timer", "320px one-line rows, readable short count and keyboard focus", "public messages", "plan, thinking and no history without calls", "four citation groups", "copy and reopen", "partial streaming citation", "bilingual missing sources", "card border and top-right close", "dark and light long URLs", "keyboard and focus restoration", "copy errors and opening links", "stored failure reason", "failure contrast on both sheets"] }));
 } finally {
   await page.evaluate(() => window.replyFixture?.unmount()).catch(() => {});
   await browser.close();

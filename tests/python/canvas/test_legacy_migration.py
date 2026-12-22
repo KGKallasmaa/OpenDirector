@@ -24,7 +24,7 @@ from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector.infrastructure.server_discovery import workspace_server_url
 from project_paths import project_dir
-from opendirector.installation import data_root, legacy_workspace
+from opendirector.installation import data_root, legacy_workspace, startup_choice
 from opendirector_api.legacy_migration import DesktopMigration
 from opendirector_api.main import create_app
 
@@ -82,16 +82,24 @@ def test_detection_does_not_create_destination_and_honors_overrides(workspaces, 
     assert legacy_workspace() is None
 
 
-def test_legacy_config_loads_without_modifying_originals(workspaces):
+@pytest.mark.parametrize('custom', [False, True])
+def test_legacy_config_loads_without_modifying_originals(workspaces, custom, tmp_path):
     source, target = workspaces
     old = ModelConfigs(source)
     model = old.save('image', 'https://example.test/v1', 'old-model', 'fixture-key')
     settings = AppSettings(source)
-    settings.update({'removeWatermark': True})
+    settings.update({'removeWatermark': False})
+    if custom:
+        projects = tmp_path / 'studio'
+        projects.mkdir()
+        (source.parent / 'project-location.json').write_text(json.dumps({'initialize': str(projects)}))
+        startup_choice.cache_clear()
+        assert legacy_workspace() is None
+        assert LocalProjects(data_root()).root == projects.resolve() / 'projects'
     before = old.path.read_bytes(), settings.path.read_bytes(), old.path.stat().st_ctime_ns
     new = ModelConfigs(target)
     assert new.resolve(model['id'], 'image')['apiKey'] == 'fixture-key'
-    assert AppSettings(target).get()['removeWatermark'] is True
+    assert AppSettings(target).get()['removeWatermark'] is False
     assert not new.path.exists()
     new.delete(model['id'])
     assert new.list() == []

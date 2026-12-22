@@ -20,6 +20,7 @@ export interface MentionOption {
   kind: ReferenceKind;
   title: string;
   detail: string;
+  connected?: boolean;
   thumbnail?: string;
   videoPreview?: string;
   disabledReason?: string | null;

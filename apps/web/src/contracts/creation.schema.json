@@ -4,6 +4,36 @@
   "projectFormatVersion": 2,
   "input": {
     "$defs": {
+      "ArkMedia": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "description": "Ark input role.",
+            "enum": [
+              "first_frame",
+              "last_frame",
+              "reference_image",
+              "reference_video",
+              "reference_audio"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "uri": {
+            "description": "Approved Ark library asset URI, not a local project asset ID.",
+            "maxLength": 256,
+            "pattern": "^asset://[A-Za-z0-9_-]+$",
+            "title": "Uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "uri"
+        ],
+        "title": "ArkMedia",
+        "type": "object"
+      },
       "ArtifactPublish": {
         "additionalProperties": false,
         "description": "Publish a file from a server-owned execution context without generating media.",
@@ -5746,6 +5776,13 @@
               "zhipu_speech_text",
               "zhipu_speech_voice",
               "zhipu_speech_reference",
+              "bailian_connection",
+              "bailian_model",
+              "bailian_image_prompt",
+              "bailian_image_reference",
+              "bailian_speech_text",
+              "bailian_speech_voice",
+              "bailian_speech_reference",
               "voice_library_unsupported",
               "voice_connection_changed",
               "voice_reference_required",
@@ -11853,6 +11890,8 @@
               "opendev_magi",
               "bigmodel_video",
               "happywan_video",
+              "bailian_image",
+              "bailian_audio",
               "kling_video",
               "runninghub",
               "minimax_video_v2",
@@ -12052,6 +12091,8 @@
               "opendev_magi",
               "bigmodel_video",
               "happywan_video",
+              "bailian_image",
+              "bailian_audio",
               "kling_video",
               "runninghub",
               "minimax_video_v2",
@@ -12238,6 +12279,8 @@
               "opendev_magi",
               "bigmodel_video",
               "happywan_video",
+              "bailian_image",
+              "bailian_audio",
               "kling_video",
               "runninghub",
               "minimax_video_v2",
@@ -12406,6 +12449,8 @@
               "opendev_magi",
               "bigmodel_video",
               "happywan_video",
+              "bailian_image",
+              "bailian_audio",
               "kling_video",
               "runninghub",
               "minimax_video_v2",
@@ -16861,6 +16906,57 @@
         "title": "ResultVersion",
         "type": "object"
       },
+      "SeedanceOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "arkMedia": {
+            "default": [],
+            "description": "Existing Ark library references, appended after local references.",
+            "items": {
+              "$ref": "#/$defs/ArkMedia"
+            },
+            "maxItems": 50,
+            "title": "Arkmedia",
+            "type": "array"
+          },
+          "priority": {
+            "default": 0,
+            "description": "Remote queue priority within the endpoint.",
+            "maximum": 9,
+            "minimum": 0,
+            "title": "Priority",
+            "type": "integer"
+          },
+          "taskType": {
+            "default": "auto",
+            "description": "Reference intent. Edit and extend require a video and follow its ratio. Edit also follows its duration.",
+            "enum": [
+              "auto",
+              "reference",
+              "edit",
+              "extend"
+            ],
+            "title": "Tasktype",
+            "type": "string"
+          },
+          "webSearch": {
+            "default": false,
+            "description": "Allow Ark to search the web.",
+            "title": "Websearch",
+            "type": "boolean"
+          },
+          "expiresAfter": {
+            "default": 172800,
+            "description": "Remote task lifetime in seconds.",
+            "maximum": 259200,
+            "minimum": 3600,
+            "title": "Expiresafter",
+            "type": "integer"
+          }
+        },
+        "title": "SeedanceOptions",
+        "type": "object"
+      },
       "SegmentRunAnchor": {
         "additionalProperties": false,
         "properties": {
@@ -20945,6 +21041,18 @@
       "VideoParameters": {
         "additionalProperties": false,
         "properties": {
+          "seedance": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SeedanceOptions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Volcano Ark Seedance 2.6 only. Use reference mode for explicit reference, edit or extend."
+          },
           "h3Segment": {
             "anyOf": [
               {
@@ -23361,6 +23469,36 @@
   },
   "output": {
     "$defs": {
+      "ArkMedia": {
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "description": "Ark input role.",
+            "enum": [
+              "first_frame",
+              "last_frame",
+              "reference_image",
+              "reference_video",
+              "reference_audio"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "uri": {
+            "description": "Approved Ark library asset URI, not a local project asset ID.",
+            "maxLength": 256,
+            "pattern": "^asset://[A-Za-z0-9_-]+$",
+            "title": "Uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "uri"
+        ],
+        "title": "ArkMedia",
+        "type": "object"
+      },
       "ArtifactPublish": {
         "additionalProperties": false,
         "description": "Publish a file from a server-owned execution context without generating media.",
@@ -29277,6 +29415,13 @@
               "zhipu_speech_text",
               "zhipu_speech_voice",
               "zhipu_speech_reference",
+              "bailian_connection",
+              "bailian_model",
+              "bailian_image_prompt",
+              "bailian_image_reference",
+              "bailian_speech_text",
+              "bailian_speech_voice",
+              "bailian_speech_reference",
               "voice_library_unsupported",
               "voice_connection_changed",
               "voice_reference_required",
@@ -35608,6 +35753,8 @@
               "opendev_magi",
               "bigmodel_video",
               "happywan_video",
+              "bailian_image",
+              "bailian_audio",
               "kling_video",
               "runninghub",
               "minimax_video_v2",
@@ -35798,6 +35945,8 @@
               "opendev_magi",
               "bigmodel_video",
               "happywan_video",
+              "bailian_image",
+              "bailian_audio",
               "kling_video",
               "runninghub",
               "minimax_video_v2",
@@ -35990,6 +36139,8 @@
               "opendev_magi",
               "bigmodel_video",
               "happywan_video",
+              "bailian_image",
+              "bailian_audio",
               "kling_video",
               "runninghub",
               "minimax_video_v2",
@@ -36162,6 +36313,8 @@
               "opendev_magi",
               "bigmodel_video",
               "happywan_video",
+              "bailian_image",
+              "bailian_audio",
               "kling_video",
               "runninghub",
               "minimax_video_v2",
@@ -40754,6 +40907,64 @@
         "title": "ResultVersion",
         "type": "object"
       },
+      "SeedanceOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "arkMedia": {
+            "default": [],
+            "description": "Existing Ark library references, appended after local references.",
+            "items": {
+              "$ref": "#/$defs/ArkMedia"
+            },
+            "maxItems": 50,
+            "title": "Arkmedia",
+            "type": "array"
+          },
+          "priority": {
+            "default": 0,
+            "description": "Remote queue priority within the endpoint.",
+            "maximum": 9,
+            "minimum": 0,
+            "title": "Priority",
+            "type": "integer"
+          },
+          "taskType": {
+            "default": "auto",
+            "description": "Reference intent. Edit and extend require a video and follow its ratio. Edit also follows its duration.",
+            "enum": [
+              "auto",
+              "reference",
+              "edit",
+              "extend"
+            ],
+            "title": "Tasktype",
+            "type": "string"
+          },
+          "webSearch": {
+            "default": false,
+            "description": "Allow Ark to search the web.",
+            "title": "Websearch",
+            "type": "boolean"
+          },
+          "expiresAfter": {
+            "default": 172800,
+            "description": "Remote task lifetime in seconds.",
+            "maximum": 259200,
+            "minimum": 3600,
+            "title": "Expiresafter",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "arkMedia",
+          "priority",
+          "taskType",
+          "webSearch",
+          "expiresAfter"
+        ],
+        "title": "SeedanceOptions",
+        "type": "object"
+      },
       "SegmentRunAnchor": {
         "additionalProperties": false,
         "properties": {
@@ -45007,6 +45218,18 @@
       "VideoParameters": {
         "additionalProperties": false,
         "properties": {
+          "seedance": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SeedanceOptions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Volcano Ark Seedance 2.6 only. Use reference mode for explicit reference, edit or extend."
+          },
           "h3Segment": {
             "anyOf": [
               {

@@ -982,13 +982,22 @@ def test_actions_validate_recipe_identity_and_reuse_the_omni_lifecycle(tmp_path:
 
 def test_comfy_install_is_shared_by_both_routes_and_requires_consent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'h3'))
-    hold = threading.Event()
     entered = threading.Event()
 
-    def install(self: Installer, *, accept_license: bool, capabilities: list[str]) -> None:
+    def install(self: Installer, *, accept_license: bool, capabilities: list[str], progress) -> None:
         assert accept_license and capabilities == ['t2v']
+        progress({'step': 'environment'})
         entered.set()
-        hold.wait(5)
+        self._run([sys.executable, '-c', '''
+import pathlib, sys, time
+print("Collecting torch")
+print("WARNING: https://example.org/private", file=sys.stderr)
+print("Authorization: Bearer private-value")
+for _ in range(500):
+    if pathlib.Path(sys.argv[1]).exists():
+        break
+    time.sleep(.01)
+''', tmp_path / 'release'])
 
     monkeypatch.setattr(Installer, 'install', install)
     with application(tmp_path) as (client, service, backend):
@@ -1006,12 +1015,21 @@ def test_comfy_install_is_shared_by_both_routes_and_requires_consent(tmp_path: P
             result = client.post(url, json={**request, 'acceptLicense': True})
             assert result.json()['deployment']['state'] == 'downloading'
             assert entered.wait(1)
+            logs = url.removesuffix('/actions') + '/logs'
+            for _ in range(200):
+                part, = client.get(logs).json()['parts']
+                if len(part['rows']) >= 4:
+                    break
+                time.sleep(.01)
+            assert part['phase'] == 'environment'
+            assert part['rows'][1:] == [
+                ['info', 'Collecting torch'], ['warn', 'WARNING: [URL]'], ['info', '[REDACTED]']]
             assert client.get('/api/local-h3/status').json()['install']['running']
             assert client.post('/api/local-h3/stop').status_code == 409
             assert client.post('/api/local-h3/uninstall', json={'models': True}).status_code == 409
             assert client.post('/api/local-h3/install', json={'acceptLicense': True}).status_code == 409
         finally:
-            hold.set()
+            (tmp_path / 'release').touch()
             engine, _ = client.app.state.local_engines.resolve('comfyui-h3-lite')
             engine.worker.join(5)
         assert client.get(url.removesuffix('/actions')).json()['deployment']['state'] == 'failed'

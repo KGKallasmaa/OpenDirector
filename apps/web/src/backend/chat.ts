@@ -109,6 +109,7 @@ export interface ChatMessage {
   status: "complete" | "streaming" | "stopped" | "interrupted";
   error?: string;
   errorCode?: string;
+  errorWorkspace?: string;
   assets?: ChatAsset[];
   skills?: string[];
   model?: string | null;
@@ -141,6 +142,7 @@ export interface ChatAsset {
 }
 export interface ChatDraft {
   conversationId?: string;
+  clientId?: string;
   draft: string;
   draftContent?: ReferenceContent | null;
   assets: ChatAsset[];

@@ -43,6 +43,7 @@ import {
   RULE_FACTS,
   durationMatches,
   aspectRatioChoices,
+  bailianUrlParts,
   effectiveVideoMode,
   generateAudioOptions,
   referenceByteLimit,
@@ -790,6 +791,7 @@ import { sameJsonValue } from "../../../apps/web/src/backend/sameJsonValue.ts";
   const derivations = {
     aspectRatioChoices,
     resolutionChoices,
+    bailianUrlParts,
     effectiveVideoMode,
     generateAudioOptions,
     referenceByteLimit,

@@ -2118,3 +2118,19 @@
   background: #737080; color: white; display: grid; place-items: center;
 }
 .cw-text-resize span { font-size: 12px; line-height: 1; }
+
+.cw-seedance > label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  margin: 6px 0;
+}
+.cw-seedance :is(select, input[type="number"]) {
+  max-width: 58%;
+  border: 1px solid #8885;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  padding: 4px 6px;
+}

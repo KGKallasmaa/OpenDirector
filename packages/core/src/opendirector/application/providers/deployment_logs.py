@@ -50,6 +50,14 @@ class DeploymentLogs:
             raise OSError('Invalid log')
         return path
 
+    def append_model_line(self, line: str) -> None:
+        try:
+            path = self._file(self.model)
+            with path.open('a', encoding='utf-8') as log:
+                log.write(sanitize(line) + '\n')
+        except OSError:
+            logging.getLogger(__name__).warning('Unable to append deployment output', exc_info=True)
+
     def _history(self):
         index = self._file(self.index.name)
         if not index.exists():
