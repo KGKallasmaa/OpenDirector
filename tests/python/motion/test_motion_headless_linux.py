@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 import base64
 from io import BytesIO
+import json
 import re
 import shutil
 import subprocess
 from pathlib import Path
+import time
 from types import SimpleNamespace
 import urllib.parse
 import urllib.request
@@ -44,6 +46,15 @@ def _chinese_web(*, script: str = "") -> dict:
         "script": script,
         "overrides": {},
     }
+
+
+def _chinese_web_for_text(text: str) -> dict:
+    web = _chinese_web()
+    web["html"] = (
+        '<h1 data-clip-id="title" data-track="text" data-start="0" data-enter="none" '
+        f'style="position:absolute;left:0;top:0;width:640px;font-size:90px;color:#fff;">{text}</h1>'
+    )
+    return web
 
 
 def _webgl_web() -> dict:
@@ -125,9 +136,14 @@ def test_render_html_and_studio_preview_embed_bundled_noto_font() -> None:
     srcdoc_source = (
         repo / "apps/web/src/features/motion/motionWebSrcdoc.ts"
     ).read_text(encoding="utf-8")
+    expected_unicode_range = (
+        "unicode-range: U+2E80-2EFF, U+3000-303F, U+31C0-31EF, U+3400-4DBF, "
+        "U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-2FA1F;"
+    )
     assert '@font-face' in css_source
     assert 'font-family: "Noto Sans CJK SC"' in css_source
     assert "__NOTO_FONT_URL__" in css_source
+    assert expected_unicode_range in css_source
     assert "/fonts/NotoSansCJKsc-Regular.otf" in srcdoc_source
     assert "__NOTO_FONT_URL__" in srcdoc_source
 
@@ -145,6 +161,7 @@ def test_render_html_and_studio_preview_embed_bundled_noto_font() -> None:
     assert "__NOTO_FONT_URL__" not in file_html
     assert "__PIXEL_FONT_URL__" not in file_html
     assert 'font-family: "Noto Sans CJK SC"' in file_html
+    assert expected_unicode_range in file_html
     noto_match = re.search(
         r'font-family: "Noto Sans CJK SC";\s*src: url\("([^"]+)"\) format\("opentype"\)',
         file_html,
@@ -167,7 +184,74 @@ def test_render_html_and_studio_preview_embed_bundled_noto_font() -> None:
     )
     assert "__NOTO_FONT_URL__" not in http_html
     assert 'src: url("http://127.0.0.1:18000/fonts/NotoSansCJKsc-Regular.otf") format("opentype")' in http_html
+    assert expected_unicode_range in http_html
     assert "font-src data: http://127.0.0.1:18000;" in http_html
+
+
+def test_render_page_loads_bundled_cjk_font_only_for_cjk_text(tmp_path: Path) -> None:
+    chrome_bin, _ = _require_chrome_and_ffmpeg()
+    pages = [
+        ("Hello World", "unloaded"),
+        ("中文测试导出", "loaded"),
+    ]
+    chrome = mwr._ChromePipeSession(chrome_bin, 640, 360)
+    try:
+        chrome.start()
+        chrome.send("Network.enable", {}, chrome.session_id)
+        chrome.configure_network_policy(
+            base_url=None,
+            headers={},
+            allowed_file_roots=mwr._default_allowed_file_roots((tmp_path,)),
+        )
+        for index, (text, expected_noto_status) in enumerate(pages):
+            page = tmp_path / f"page-{index}.html"
+            page.write_text(
+                build_web_motion_render_html(
+                    web=_chinese_web_for_text(text),
+                    duration=1.0,
+                    fps=10,
+                    media_bindings=[],
+                    base_url=None,
+                ),
+                encoding="utf-8",
+            )
+            chrome.send("Page.navigate", {"url": page.as_uri()}, chrome.session_id)
+            deadline = time.monotonic() + 10.0
+            while True:
+                ready = chrome.send(
+                    "Runtime.evaluate",
+                    {
+                        "expression": (
+                            "document.readyState === 'complete' && Boolean(window.__OD_MOTION__) "
+                            "&& document.querySelector('[data-clip-id=\"title\"]')?.textContent === "
+                            + json.dumps(text)
+                        ),
+                        "returnByValue": True,
+                    },
+                    chrome.session_id,
+                )
+                if ready.get("result", {}).get("value") is True:
+                    break
+                if time.monotonic() >= deadline:
+                    raise AssertionError(f"Render page did not load for {text!r}")
+                chrome.pump_events(0.05)
+            fonts = chrome.send(
+                "Runtime.evaluate",
+                {
+                    "expression": (
+                        "document.fonts.ready.then(() => Object.fromEntries("
+                        "Array.from(document.fonts).map(f => [f.family, f.status])))"
+                    ),
+                    "awaitPromise": True,
+                    "returnByValue": True,
+                },
+                chrome.session_id,
+            )
+            statuses = fonts.get("result", {}).get("value")
+            assert isinstance(statuses, dict)
+            assert statuses.get("Noto Sans CJK SC") == expected_noto_status, statuses
+    finally:
+        chrome.close()
 
 
 def test_source_checkout_api_serves_bundled_font_for_http_render_pages(tmp_path: Path) -> None:
