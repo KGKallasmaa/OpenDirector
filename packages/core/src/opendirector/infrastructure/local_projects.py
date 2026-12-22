@@ -1,6 +1,6 @@
 """Local catalog lock and edit leases; project facts live in creation commits."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 import json
 import logging
@@ -17,6 +17,7 @@ from uuid import uuid4
 from filelock import FileLock
 from opendirector.domain.projects import ProjectError, identifier
 from opendirector.infrastructure.process import pid_alive
+from opendirector.installation import folders
 
 class _DatabaseCoordinator:
     def __init__(self):
@@ -212,10 +213,14 @@ class LocalProjects:
 
     def __init__(self, repository: Path):
         self.repository = repository.resolve()
-        self.root = self.repository / "projects"
-        self.state_dir = self.repository / ".opendirector"
+        startup = folders()
+        home = startup.active.workspace.path if self.repository == startup.repository else self.repository
+        self.root = home / "projects"
+        self.state_dir = home / ".opendirector"
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.lock = FileLock(self.state_dir / "catalog.lock", timeout=15)
+        self._project_locks: dict[str, FileLock] = {}
+        self._project_locks_guard = threading.Lock()
         self.database = self.state_dir / "catalog.sqlite3"
         self._db_coordinator = _db_coordinator_for(self.database)
         self._db_write_lock = self._db_coordinator.lock
@@ -353,6 +358,17 @@ class LocalProjects:
         with self.lock:
             with self.lease_db_write() as db:
                 yield db
+
+    def project_write_lock(self, project_id):
+        key = identifier(str(project_id))
+        with self._project_locks_guard:
+            lock = self._project_locks.get(key)
+            if lock is None:
+                folder = self.state_dir / "locks"
+                folder.mkdir(parents=True, exist_ok=True)
+                lock = FileLock(folder / f"project-{key}.lock", timeout=15)
+                self._project_locks[key] = lock
+            return lock
 
 
     def _check_root(self):
@@ -537,12 +553,21 @@ class LocalProjects:
         self.release(self.agent_session_key(session))
 
     def release(self, session: str, *, page_id: str = ""):
-        with self.lease_db_write() as db:
-            if page_id and self.session_page(db, session) != page_id:
-                return None
+        with self.lease_db_read() as db:
             row = db.execute("SELECT project_id FROM sessions WHERE id=?", (session,)).fetchone()
-            db.execute("DELETE FROM sessions WHERE id=?", (session,))
-            return row["project_id"] if row else None
+            if row is None:
+                return None
+            project_id = row["project_id"]
+        lock = self.project_write_lock(project_id) if project_id else nullcontext()
+        with lock:
+            with self.lease_db_write() as db:
+                if page_id and self.session_page(db, session) != page_id:
+                    return None
+                row = db.execute("SELECT project_id FROM sessions WHERE id=?", (session,)).fetchone()
+                if row is None:
+                    return None
+                db.execute("DELETE FROM sessions WHERE id=?", (session,))
+                return row["project_id"]
 
     def project_fence(self, db: sqlite3.Connection, project_id) -> int:
         return self.project_fence_state(db, project_id)[0]

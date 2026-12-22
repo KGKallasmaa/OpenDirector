@@ -1,0 +1,376 @@
+{
+  "recorded_at": "2026-12-21T02:23:39Z",
+  "head_sha": "f63992cc48a4749719a042a2e0f844094c0f9fc4",
+  "base_dfce_sha": "dfceaf6e6dbaed0062f471e22155d38b0349bdc4",
+  "base_c50_sha": "c50ef11d8385da4698500835ead6ea8427d07e5d",
+  "draft_save_pairs": [
+    {
+      "run": 1,
+      "base": {
+        "messages": 2000,
+        "conversations": 1,
+        "patch_blocks": 0,
+        "draft_saves": 30,
+        "median_ms": 50.441,
+        "p95_ms": 62.55,
+        "max_ms": 66.173
+      },
+      "head": {
+        "messages": 2000,
+        "conversations": 1,
+        "patch_blocks": 0,
+        "draft_saves": 30,
+        "median_ms": 30.792,
+        "p95_ms": 42.999,
+        "max_ms": 45.026
+      },
+      "workload": [
+        "--messages",
+        "2000",
+        "--draft-saves",
+        "30"
+      ]
+    },
+    {
+      "run": 2,
+      "base": {
+        "messages": 2000,
+        "conversations": 1,
+        "patch_blocks": 0,
+        "draft_saves": 30,
+        "median_ms": 37.629,
+        "p95_ms": 58.695,
+        "max_ms": 62.25
+      },
+      "head": {
+        "messages": 2000,
+        "conversations": 1,
+        "patch_blocks": 0,
+        "draft_saves": 30,
+        "median_ms": 33.121,
+        "p95_ms": 42.89,
+        "max_ms": 54.993
+      },
+      "workload": [
+        "--messages",
+        "2000",
+        "--draft-saves",
+        "30"
+      ]
+    },
+    {
+      "run": 3,
+      "base": {
+        "messages": 2000,
+        "conversations": 1,
+        "patch_blocks": 0,
+        "draft_saves": 30,
+        "median_ms": 53.362,
+        "p95_ms": 60.078,
+        "max_ms": 63.096
+      },
+      "head": {
+        "messages": 2000,
+        "conversations": 1,
+        "patch_blocks": 0,
+        "draft_saves": 30,
+        "median_ms": 33.274,
+        "p95_ms": 47.329,
+        "max_ms": 47.583
+      },
+      "workload": [
+        "--messages",
+        "2000",
+        "--draft-saves",
+        "30"
+      ]
+    },
+    {
+      "run": 4,
+      "base": {
+        "messages": 2000,
+        "conversations": 1,
+        "patch_blocks": 0,
+        "draft_saves": 30,
+        "median_ms": 54.245,
+        "p95_ms": 61.276,
+        "max_ms": 62.571
+      },
+      "head": {
+        "messages": 2000,
+        "conversations": 1,
+        "patch_blocks": 0,
+        "draft_saves": 30,
+        "median_ms": 34.326,
+        "p95_ms": 43.672,
+        "max_ms": 47.001
+      },
+      "workload": [
+        "--messages",
+        "2000",
+        "--draft-saves",
+        "30"
+      ]
+    },
+    {
+      "run": 5,
+      "base": {
+        "messages": 2000,
+        "conversations": 1,
+        "patch_blocks": 0,
+        "draft_saves": 30,
+        "median_ms": 48.331,
+        "p95_ms": 65.0,
+        "max_ms": 67.401
+      },
+      "head": {
+        "messages": 2000,
+        "conversations": 1,
+        "patch_blocks": 0,
+        "draft_saves": 30,
+        "median_ms": 31.821,
+        "p95_ms": 50.858,
+        "max_ms": 51.075
+      },
+      "workload": [
+        "--messages",
+        "2000",
+        "--draft-saves",
+        "30"
+      ]
+    }
+  ],
+  "followup_pairs": {
+    "single_long": {
+      "args": [
+        "--messages",
+        "2000",
+        "--draft-saves",
+        "30"
+      ],
+      "pairs": [
+        {
+          "run": 1,
+          "base": {
+            "messages": 2000,
+            "conversations": 1,
+            "patch_blocks": 0,
+            "draft_saves": 30,
+            "median_ms": 31.788,
+            "p95_ms": 45.898,
+            "max_ms": 46.949
+          },
+          "head": {
+            "messages": 2000,
+            "conversations": 1,
+            "patch_blocks": 0,
+            "draft_saves": 30,
+            "median_ms": 35.346,
+            "p95_ms": 46.561,
+            "max_ms": 51.874
+          }
+        },
+        {
+          "run": 2,
+          "base": {
+            "messages": 2000,
+            "conversations": 1,
+            "patch_blocks": 0,
+            "draft_saves": 30,
+            "median_ms": 31.112,
+            "p95_ms": 41.884,
+            "max_ms": 48.75
+          },
+          "head": {
+            "messages": 2000,
+            "conversations": 1,
+            "patch_blocks": 0,
+            "draft_saves": 30,
+            "median_ms": 38.664,
+            "p95_ms": 50.861,
+            "max_ms": 53.203
+          }
+        },
+        {
+          "run": 3,
+          "base": {
+            "messages": 2000,
+            "conversations": 1,
+            "patch_blocks": 0,
+            "draft_saves": 30,
+            "median_ms": 32.264,
+            "p95_ms": 46.841,
+            "max_ms": 47.347
+          },
+          "head": {
+            "messages": 2000,
+            "conversations": 1,
+            "patch_blocks": 0,
+            "draft_saves": 30,
+            "median_ms": 34.302,
+            "p95_ms": 50.083,
+            "max_ms": 54.501
+          }
+        }
+      ]
+    },
+    "multi_conversation": {
+      "args": [
+        "--messages",
+        "200",
+        "--conversations",
+        "20",
+        "--draft-saves",
+        "30"
+      ],
+      "pairs": [
+        {
+          "run": 1,
+          "base": {
+            "messages": 200,
+            "conversations": 20,
+            "patch_blocks": 0,
+            "draft_saves": 30,
+            "median_ms": 20.901,
+            "p95_ms": 29.325,
+            "max_ms": 30.611
+          },
+          "head": {
+            "messages": 200,
+            "conversations": 20,
+            "patch_blocks": 0,
+            "draft_saves": 30,
+            "median_ms": 18.067,
+            "p95_ms": 21.86,
+            "max_ms": 24.552
+          }
+        },
+        {
+          "run": 2,
+          "base": {
+            "messages": 200,
+            "conversations": 20,
+            "patch_blocks": 0,
+            "draft_saves": 30,
+            "median_ms": 26.175,
+            "p95_ms": 35.456,
+            "max_ms": 35.481
+          },
+          "head": {
+            "messages": 200,
+            "conversations": 20,
+            "patch_blocks": 0,
+            "draft_saves": 30,
+            "median_ms": 16.537,
+            "p95_ms": 20.104,
+            "max_ms": 20.255
+          }
+        },
+        {
+          "run": 3,
+          "base": {
+            "messages": 200,
+            "conversations": 20,
+            "patch_blocks": 0,
+            "draft_saves": 30,
+            "median_ms": 28.191,
+            "p95_ms": 35.68,
+            "max_ms": 42.476
+          },
+          "head": {
+            "messages": 200,
+            "conversations": 20,
+            "patch_blocks": 0,
+            "draft_saves": 30,
+            "median_ms": 16.444,
+            "p95_ms": 21.062,
+            "max_ms": 23.571
+          }
+        }
+      ]
+    },
+    "patch_heavy": {
+      "args": [
+        "--messages",
+        "200",
+        "--patch-blocks",
+        "2000",
+        "--draft-saves",
+        "30"
+      ],
+      "pairs": [
+        {
+          "run": 1,
+          "base": {
+            "messages": 200,
+            "conversations": 1,
+            "patch_blocks": 2000,
+            "draft_saves": 30,
+            "median_ms": 31.687,
+            "p95_ms": 37.074,
+            "max_ms": 37.716
+          },
+          "head": {
+            "messages": 200,
+            "conversations": 1,
+            "patch_blocks": 2000,
+            "draft_saves": 30,
+            "median_ms": 22.752,
+            "p95_ms": 34.974,
+            "max_ms": 39.066
+          }
+        },
+        {
+          "run": 2,
+          "base": {
+            "messages": 200,
+            "conversations": 1,
+            "patch_blocks": 2000,
+            "draft_saves": 30,
+            "median_ms": 27.235,
+            "p95_ms": 43.434,
+            "max_ms": 47.104
+          },
+          "head": {
+            "messages": 200,
+            "conversations": 1,
+            "patch_blocks": 2000,
+            "draft_saves": 30,
+            "median_ms": 23.662,
+            "p95_ms": 33.169,
+            "max_ms": 33.31
+          }
+        },
+        {
+          "run": 3,
+          "base": {
+            "messages": 200,
+            "conversations": 1,
+            "patch_blocks": 2000,
+            "draft_saves": 30,
+            "median_ms": 33.124,
+            "p95_ms": 39.627,
+            "max_ms": 44.007
+          },
+          "head": {
+            "messages": 200,
+            "conversations": 1,
+            "patch_blocks": 2000,
+            "draft_saves": 30,
+            "median_ms": 20.437,
+            "p95_ms": 29.514,
+            "max_ms": 31.082
+          }
+        }
+      ]
+    }
+  },
+  "schema": 1,
+  "benchmark_script": "scripts/bench_conversation_storage.py",
+  "draft_save_pairs_args": [
+    "--messages",
+    "2000",
+    "--draft-saves",
+    "30"
+  ]
+}

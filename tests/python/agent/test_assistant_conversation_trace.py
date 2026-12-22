@@ -11,7 +11,8 @@ import pytest
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector_api import agent
-from test_assistant_conversations import assistant, conversation_file, frames, send  # noqa: F401
+from test_assistant_conversations import (  # noqa: F401
+    append_stream_block, assistant, conversation_dir, conversation_file, frames, send, stream_messages)
 
 
 pytestmark = pytest.mark.cpu
@@ -42,12 +43,14 @@ def check_trace_lists_executed_turns_in_order_with_their_own_runtime(assistant, 
     for text in ('第一轮', '第二轮', '第三轮'):
         send(client, path, conversation, text)
     file = conversation_file(tmp_path)
-    saved = json.loads(file.read_text())
-    ids = [message['id'] for message in saved['messages'] if message['role'] == 'user']
+    saved = stream_messages(file)
+    ids = [message['id'] for message in saved if message['role'] == 'user']
     # Turns keep the runtime persisted with them, not one for the whole conversation.
-    saved['messages'][3]['runtime'] = 'codex'
-    saved['messages'][5]['runtime'] = 'deepseek'
-    file.write_text(json.dumps(saved))
+    updates = []
+    for position, runtime in ((3, 'codex'), (5, 'deepseek')):
+        message = {**saved[position], 'runtime': runtime}
+        updates.append({'id': message['id'], 'message': message})
+    append_stream_block(file, {'v': 1, 'type': 'patch', 'updates': updates})
 
     trace_url = f'{path}/conversations/{conversation}/trace'
     result = client.get(trace_url)
@@ -59,12 +62,16 @@ def check_trace_lists_executed_turns_in_order_with_their_own_runtime(assistant, 
     assert all(turn['status'] == 'complete' for turn in body['turns'])
 
     continuation, execution, orphan = (str(uuid4()) for _ in range(3))
+    messages = list(saved)
     for index, turn_id, kind in ((2, continuation, 'continuation'), (5, execution, 'execution'), (6, orphan, 'unknown')):
-        saved['messages'].insert(index, {
+        messages.insert(index, {
             'id': str(uuid5(UUID(turn_id), 'assistant')), 'role': 'assistant',
             'turnId': turn_id, 'segmentKind': kind, 'text': 'Done' if kind == 'continuation' else '', 'status': 'complete',
         })
-    disk_store.ConversationIndex(file.parents[2], UUID(path.split('/')[-2])).save(saved)
+    store = disk_store.ConversationIndex(file.parents[3], UUID(path.split('/')[-2]))
+    value = store.get()
+    value['messages'] = messages
+    store.save(value)
 
     turns = client.get(trace_url).json()['turns']
     assert [(turn['id'], turn['number']) for turn in turns] == [
@@ -99,13 +106,16 @@ def check_trace_ignores_messages_that_never_executed_and_does_not_pair_by_positi
     conversation = client.get(path).json()['conversationId']
     send(client, path, conversation, '已执行')
     file = conversation_file(tmp_path)
-    saved = json.loads(file.read_text())
-    executed = saved['messages'][0]['id']
+    saved = stream_messages(file)
+    executed = saved[0]['id']
+    queued_id = str(uuid4())
     # A queued or inserted user message sits between executed turns without an assistant record.
-    saved['messages'].insert(1, {'id': str(uuid4()), 'role': 'user', 'text': '排队中'})
-    saved['messages'].insert(0, {'id': 'not-a-uuid', 'role': 'user', 'text': '坏数据'})
-    saved['messages'].append({'id': str(uuid4()), 'role': 'assistant', 'text': '孤立回复', 'status': 'complete'})
-    file.write_text(json.dumps(saved))
+    append_stream_block(file, {'v': 1, 'type': 'patch', 'inserts': [
+        {'after': executed, 'message': {'id': queued_id, 'role': 'user', 'text': '排队中'}},
+        {'after': queued_id, 'message': {'id': 'not-a-uuid', 'role': 'user', 'text': '坏数据'}},
+        {'after': saved[-1]['id'], 'message': {'id': str(uuid4()), 'role': 'assistant',
+                                               'text': '孤立回复', 'status': 'complete'}},
+    ]})
 
     turns = client.get(f'{path}/conversations/{conversation}/trace').json()['turns']
     assert [(turn['id'], turn['text']) for turn in turns] == [(executed, '已执行')]
@@ -116,9 +126,10 @@ def test_interrupted_streaming_turn_is_not_reported_as_running(assistant, tmp_pa
     conversation = client.get(path).json()['conversationId']
     send(client, path, conversation, '中断')
     file = conversation_file(tmp_path)
-    saved = json.loads(file.read_text())
-    saved['messages'][1]['status'] = 'streaming'
-    file.write_text(json.dumps(saved))
+    saved = stream_messages(file)
+    message = {**saved[1], 'status': 'streaming'}
+    append_stream_block(file, {'v': 1, 'type': 'patch',
+                               'updates': [{'id': message['id'], 'message': message}]})
     turns = client.get(f'{path}/conversations/{conversation}/trace').json()['turns']
     assert turns[0]['status'] == 'interrupted'
 
@@ -135,7 +146,7 @@ def test_peer_trace_cursor_follows_only_the_live_turn_until_execution_lock_relea
         missing = client.get(url)
         assert missing.status_code == 404 and missing.headers['X-Trace-Running'] == '1'
         assert client.get(f'{path}/traces/{previous}/model?cursor=').headers['X-Trace-Running'] == '0'
-        file = conversation_file(tmp_path).parent.parent / f'{live}.model.jsonl'
+        file = conversation_file(tmp_path).parents[2] / f'{live}.model.jsonl'
         file.write_bytes(b'{}\n')
         first = client.get(url)
         assert first.content == b'{}\n' and first.headers['X-Trace-Running'] == '1'
@@ -163,10 +174,10 @@ def check_trace_resolves_archived_and_aliased_conversations_without_activating(a
     assert client.get(path + '/conversations').json()['activeId'] == second
 
     alias = str(uuid4())
-    index = conversation_file(tmp_path).with_name('index.json')
-    saved = json.loads(index.read_text())
+    summaries = conversation_dir(tmp_path) / 'summaries.json'
+    saved = json.loads(summaries.read_text())
     saved['aliases'][alias] = second
-    index.write_text(json.dumps(saved))
+    summaries.write_text(json.dumps(saved))
     assert client.get(f'{path}/conversations/{alias}/trace').json()['conversationId'] == second
 
 
@@ -206,7 +217,7 @@ def check_trace_cursor_reads_appended_bytes_and_preserves_original_export(assist
     send(client, path, conversation, '轨迹')
     turn = client.get(f'{path}/conversations/{conversation}/trace').json()['turns'][0]['id']
     url = f'{path}/traces/{turn}/{source}'
-    file = conversation_file(tmp_path).parent.parent / f'{turn}.{source}.jsonl'
+    file = conversation_dir(tmp_path).parent / f'{turn}.{source}.jsonl'
     first = '{"text":"第一条"}\n'.encode()
     second = '{"text":"第二条"}\n'.encode()
     file.write_bytes(first)
@@ -238,7 +249,7 @@ def test_trace_rejects_symlink(assistant, tmp_path, params):
     target = tmp_path / 'outside.jsonl'
     target.write_text('{"text":"outside"}\n')
     turn = uuid4()
-    folder = conversation_file(tmp_path).parent.parent
+    folder = conversation_dir(tmp_path).parent
     try:
         (folder / f'{turn}.deepseek.jsonl').symlink_to(target)
     except OSError:
@@ -397,21 +408,25 @@ def check_legacy_messages_report_null_not_zero_and_trace_is_read_only(assistant,
     conversation = client.get(path).json()['conversationId']
     send(client, path, conversation, '旧数据')
     file = conversation_file(tmp_path)
-    saved = json.loads(file.read_text())
-    reply = saved['messages'][1]
+    saved = stream_messages(file)
+    reply = dict(saved[1])
     for key in ('startedAt', 'finishedAt', 'durationMs'):
         reply.pop(key, None)
-    file.write_text(json.dumps(saved))
+    append_stream_block(file, {'v': 1, 'type': 'patch',
+                               'updates': [{'id': reply['id'], 'message': reply}]})
     before = file.read_bytes()
     turn = client.get(f'{path}/conversations/{conversation}/trace').json()['turns'][0]
     assert (turn['startedAt'], turn['finishedAt'], turn['durationMs']) == (None, None, None)
+    assert file.read_bytes() == before
     reply['durationMs'] = True
     reply['finishedAt'] = 5
-    file.write_text(json.dumps(saved))
+    append_stream_block(file, {'v': 1, 'type': 'patch',
+                               'updates': [{'id': reply['id'], 'message': reply}]})
     turn = client.get(f'{path}/conversations/{conversation}/trace').json()['turns'][0]
     assert (turn['finishedAt'], turn['durationMs']) == (None, None)
     reply['durationMs'] = -1
-    file.write_text(json.dumps(saved))
+    append_stream_block(file, {'v': 1, 'type': 'patch',
+                               'updates': [{'id': reply['id'], 'message': reply}]})
     before = file.read_bytes()
     assert client.get(f'{path}/conversations/{conversation}/trace').json()['turns'][0]['durationMs'] is None
     assert file.read_bytes() == before

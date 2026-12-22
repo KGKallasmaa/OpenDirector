@@ -188,7 +188,7 @@ try {
   await panel.getByText("fixture-agent").first().waitFor();
   await call("/api/creation-test-assistant-gate", { open: false });
   const streamComposer = panel.locator("[contenteditable=true]").first();
-  await streamComposer.fill("Canvas link: notes.md");
+  await streamComposer.fill(`Canvas link: #canvas:${fixture.itemId}`);
   await panel.getByRole("button", { name: "Send message" }).click();
   await panel.locator(".cw-chat-markdown").filter({ hasText: "Here it is: Linked item" }).waitFor();
   assert.equal(

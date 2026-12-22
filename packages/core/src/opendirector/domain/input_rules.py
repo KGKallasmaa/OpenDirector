@@ -4,7 +4,7 @@ from typing import Literal
 from opendirector.domain.rule_facts import (AGENT_IMAGE_BYTES, DEFAULT_VIDEO_BYTES,
     REFERENCE_CONTENT_PARTS, SEED_AUDIO_MODEL_PREFIX)
 from opendirector.domain.providers.video_capabilities import capability_fields, seedance_20_variant, seedance_25_variant
-from .providers import happywan, openrouter
+from .providers import bailian, happywan, openrouter
 from .providers.moss_image import MOSS_IMAGE_PROMPT_CHARACTERS, is_moss_image
 from .providers.moss_speech import is_moss_speech
 from .providers.minimax_speech import MINIMAX_SPEECH_MODELS, MINIMAX_SPEECH_TEXT_CHARACTERS, is_minimax_speech
@@ -67,6 +67,11 @@ def _adapter_rules(config):
                      maxImages=10 if config.get('nextLabsToken') else 0, imageBytes=30_000_000, requestBytes=410_000_000, maxPromptCharacters=opendev_magi.PROMPT_LIMIT,
                      videoModes=['first_frame', 'reference'], frameRoles=[],
                      aspectRatios=list(RATIOS), generateAudioOptions=[True, False])
+        return rules
+    if kind == 'image' and config.get('protocol') == 'bailian_image':
+        bailian.validate_connection(kind, config)
+        rules.update(profile='bailian-image', allowedKinds=['text'], maxImages=0,
+                     maxPromptCharacters=bailian.IMAGE_PROMPT_LIMIT)
         return rules
     if is_bigmodel_image(config):
         rules.update(profile='bigmodel-glm-image', allowedKinds=['text'], maxImages=0)
@@ -218,6 +223,14 @@ def _adapter_rules(config):
         rules.update(allowedKinds=['text', 'image', 'video', 'audio'], maxImages=REFERENCE_CONTENT_PARTS, imageBytes=AGENT_IMAGE_BYTES)
         if host == 'api.deepseek.com' and path in {'', '/v1'} and model == 'deepseek-flash':
             rules['profile'] = 'deepseek-flash'
+    elif (host == 'ark.cn-beijing.volces.com' and path == '/api/v3' and kind == 'video'
+          and config.get('protocol') == 'volcengine' and model == 'doubao-seedance-2-6-261215'):
+        rules.update(profile='seedance-2.6', allowedKinds=['text', 'image', 'video', 'audio'],
+                     generateAudioOptions=[True, False], maxImages=30, maxVideos=10, maxAudios=10, audioReferenceStandalone=True,
+                     imageBytes=30 * 1024**2, videoBytes=200 * 1024**2, audioBytes=15 * 1024**2,
+                     requestBytes=64 * 1024**2, referenceMediaMinSeconds=2, referenceMediaSeconds=30,
+                     videoModes=['first_frame', 'reference'], frameRoles=['first_frame', 'last_frame'],
+                     aspectRatios=['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'])
     elif ((host == 'ark.cn-beijing.volces.com' and path == '/api/plan/v3')
           or (kind == 'video' and config.get('protocol') == 'volcengine'
               and (seedance_20_variant(model) or seedance_25_variant(model)))):
@@ -272,6 +285,12 @@ def _adapter_rules(config):
                      maxVideos=1, referencesAllowed=True, maxPromptCharacters=10000,
                      audioTasks=['text2audio', 'dubbing', 'separation'],
                      outputFormats=['mp3', 'wav'], sampleRates=[8000, 16000, 24000, 32000, 44100, 48000])
+        return rules
+    if kind == 'audio' and config.get('protocol') == 'bailian_audio':
+        bailian.validate_connection(kind, config)
+        rules.update(profile='bailian-speech', allowedKinds=[], maxImages=0, voiceRequired=True,
+                     referencesAllowed=False, maxPromptCharacters=bailian.AUDIO_TEXT_LIMIT,
+                     defaultVoice=bailian.DEFAULT_VOICE)
         return rules
     if kind == 'audio':
         # vLLM-Omni music models (MiniMax Music 3, YuE2) share /audio/speech with

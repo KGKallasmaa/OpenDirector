@@ -7,6 +7,19 @@ import { tNow } from "../../i18n/messages.ts";
 import type { InputRules, ModelConfig } from "../../backend/rules.ts";
 import { RULE_FACTS } from "../../contracts/ruleFacts.generated.ts";
 
+export function frameSelection(
+  settings: GenerationSettings,
+  field: "firstFrameNodeId" | "lastFrameNodeId",
+  id: string | undefined,
+  protocol?: ModelConfig["protocol"],
+) {
+  const other = field === "firstFrameNodeId" ? "lastFrameNodeId" : "firstFrameNodeId";
+  return {
+    [field]: id,
+    ...(protocol === "runninghub" && id && id === settings[other] ? { [other]: undefined } : {}),
+  };
+}
+
 export function effectiveResolution(settings: { resolution?: string }, rules?: InputRules) {
   return settings.resolution === "auto" ? rules?.videoCapabilities?.defaultResolution : settings.resolution;
 }

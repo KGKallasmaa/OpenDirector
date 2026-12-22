@@ -1,5 +1,15 @@
-import { EditorModeSwitchContext, WorkspaceModeSwitch, focusAfterModeChange, preserveModeInput } from "./WorkspaceModeSwitch";
+import { EditorModeSwitchContext, WorkspaceModeSwitch } from "./WorkspaceModeSwitch";
 import { WorkspacePreview } from "./WorkspacePreview";
+import { EditorHost } from "./EditorHost";
+import { GenerationComposerDock } from "./GenerationComposerDock";
+import { NodeActionDock } from "./NodeActionDock";
+import { WorkspaceSideDrawer } from "./WorkspaceSideDrawer";
+import { WorkspaceTopbar } from "./WorkspaceTopbar";
+import {
+  WorkspaceDraftRetryDialog,
+  WorkspaceModalDialogs,
+  WorkspaceOverlayDialogs,
+} from "./WorkspaceDialogs";
 import { useChatResultLocation } from "./useChatResultLocation";
 import type { EditingState } from "../../../backend/editSession.ts";
 import type { EditSession } from "./EditSession.tsx";
@@ -9,34 +19,20 @@ import { DesktopSidebar } from "./DesktopSidebar";
 import { Background, BackgroundVariant, MiniMap, SelectionMode, ViewportPortal } from "@xyflow/react";
 
 import "@xyflow/react/dist/style.css";
-import { resolveComposite, videoOrigins, videoSelection, type CompositeBinding } from "../../media-tools/videoSelection";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { videoOrigins, videoSelection, type CompositeBinding } from "../../media-tools/videoSelection";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { NodeConflictResolution } from "../../../backend/canvasRebase.ts";
 import { checkConflictChoices, getPendingRebase, setPendingRebase, subscribePendingRebase } from "./canvasConflictStore.ts";
 import { NodeConflictOverlay } from "./NodeConflictOverlay.tsx";
 import { resolveCanvasLink as resolveChatCanvasLink, type AssistantModelSelection } from "../../../backend/chat.ts";
 import { settleChatDraft } from "../../../backend/chatDrafts.ts";
 import { createNode, type CanvasNode } from "../../providers/model.ts";
-import { NodeVersionHistory } from "../NodeVersionHistory";
-import { videoDraftSize } from "../videoDraftSize";
 
-import openDirectorLogoAnimation from "../../../assets/open_director_logo_anim.gif";
-import { request as apiRequest, errorMessage, json as apiJson } from "../../../backend/api.ts";
-import { projectAssetMetadata } from "../../../backend/creationProjection.ts";
+import { errorMessage } from "../../../backend/api.ts";
 import { creationClient, objectVersion, visibleItems } from "../../../backend/creationClient.ts";
 import { showExistingItem } from "../canvasAssetPlacement.ts";
 
-import { previewImageSelection } from "../../../backend/imageSelections";
-import { MediaPublication } from "../../../backend/mediaPublication";
-import { CreationEditorSession } from "../../../backend/creationEditorSession";
-import { captureEditorSource } from "../linkedResults";
-import { TimelinePackageImport, exportTimelinePackage as exportNativeTimelinePackage } from "../../../backend/timelinePackages";
-import { readLocalResource } from "../../timeline/timelineExport.ts";
-import { timelinePublication } from "../../../backend/timelinePublication";
-import { acknowledgeToolPlacement, cancelToolTask } from "../../../backend/tools.ts";
 import { createWorkspaceProject, listWorkspaceProjects, openWorkspaceProject, saveWorkspaceDocument, workspaceProjection, workspaceProjectPath } from "../../../backend/workspace";
-import { studyImage } from "../../library/assets";
-import { ExampleCanvasDialog } from "./example/ExampleCanvasDialog.tsx";
 import {
   VIDEO_EXAMPLE_ID,
   availableExamples,
@@ -52,7 +48,6 @@ import { CanvasActionsContext } from "../CanvasActionsContext";
 import { CanvasConnectionLine, CanvasConnectionPreview, CanvasInteractionOverlay } from "../CanvasConnections";
 
 import { CanvasCreationMenu, CreationMenuContent } from "../CanvasCreationMenu";
-import { VideoLinkDialog } from "../../media-tools/VideoLinkDialog";
 import { CanvasFlowSurface } from "../CanvasFlowSurface";
 
 import { CanvasIcon } from "../CanvasIcon";
@@ -69,37 +64,19 @@ import { CreationRipples } from "../CreationRipples.tsx";
 import { canvasDotGrid } from "../creationRipples.ts";
 import "../node-reference-ports.css";
 import "../control-theme.css";
-import { CreationAssetList } from "../../library/CreationAssetList.tsx";
 import { CANVAS_CREATION_TOOLS } from "../../media-tools/creationTools";
-import { EditorModal } from "../../media-tools/EditorModal";
-import { GenerationHistoryPanel } from "../GenerationHistoryPanel";
 import { absolutePosition, arrangeNodes } from "../geometry";
 
-import { ImageActionEditor, isImageActionTool } from "../../media-tools/ImageActionEditor";
-import { ImageEditor } from "../../media-tools/ImageEditor";
-import { AssetLibraryDialog } from "../../library/AssetLibraryDialog";
 import "../../library/library.css";
-import { SubjectImportDialog } from "../../library/SubjectImportDialog";
-import { validateNodeActionSource } from "../linkedResults";
 
-import { LocalImageTools } from "../../media-tools/LocalImageTools";
-import { LocalMediaEditor } from "../../media-tools/LocalMediaEditor";
 import { canAddReference, MAX_ZOOM, MIN_ZOOM } from "../../providers/model";
 import { gridSplitImage } from "../nodeActionWorkflow";
-import { NodeComposer } from "../NodeComposer";
-import type { PromptOptimizationResult } from "../promptOptimization.ts";
-import { incomingReferenceNodes } from "../generationReferenceContent.ts";
-import { pinnedPrecheckNodes, presetReferenceSources } from "../workspaceInteraction.ts";
 
-import { NodeInfoButton } from "../NodeInfoButton";
 import { NodeSelectionToolbar } from "../NodeSelectionToolbar";
-import { PipelineDrawer } from "../PipelineDrawer";
 import { TextNodeWindow } from "../TextNodeWindow";
 import { SelectionBarAnchor } from "../SelectionBarAnchor";
-import { NodeTaskPanel } from "../NodeTaskPanel";
 import { layoutGroup, orderNodesForCanvas, unstackSelection, type GroupLayout } from "../operations";
 
-import { ProjectSelector } from "../ProjectSelector";
 import {
   appShortcutsAvailable,
   shortcutAriaKeys,
@@ -114,34 +91,27 @@ import type { WorkspaceMode } from "../workspaceMode";
 import { WelcomeScreen } from "../WelcomeScreen";
 import { firstRunCapabilities, hasFirstCanvasModel } from "../../providers/firstRunModels";
 import { newNodeGenerationSettings } from "../../providers/modelResolution";
-import { UpdateIndicator } from "../DesktopUpdates";
-import { SettingsDialog } from "../SettingsDialog";
 import { alignNodes, type Alignment } from "../snapping";
-import { StackEditor } from "../../media-tools/StackEditor";
-import { subjectImportSelection, subjectTargetIdentity } from "../../library/subjectLibraryImport.ts";
 
-import { TextNodeComposer } from "../TextNodeComposer";
 import "../themes.css";
-import { CharacterWorkshopEditor } from "../CharacterWorkshopEditor";
-import { TimelineEditor } from "../../timeline/TimelineEditor";
 import { TimelineOutputShortcut, useTimelineOutput } from "../../timeline/TimelineOutput";
-import { CANVAS_TOOLS, createCanvasToolTask, initialToolParameters, transcriptionSelection } from "../../media-tools/toolCatalog";
-import { imagePresetsFromFields } from "../../assistant/promptSkill.ts";
+import { createCanvasToolTask, transcriptionSelection } from "../../media-tools/toolCatalog";
 
 import { translateToolText } from "../../media-tools/toolText.ts";
-import { ToolEditor } from "../../media-tools/ToolEditor";
-import { MotionEditor } from "../../motion/MotionEditor";
 import { TooltipButton } from "../TooltipButton";
 
 import { toolModelSetup } from "../../providers/ToolModelSetup";
-import { VideoActionEditor } from "../../media-tools/VideoActionEditor";
 import { captureVideoEndpoint, extractVideoAudio } from "../../media-tools/videoActionRuntime";
 import "../workspace.css";
 import "../workspace-modes.css";
 import "../../../desktop-chrome.css";
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
-import { DirectorStage, IconButton, helpShortcuts, nodeKindKeys, nodeTypes, edgeTypes, referenceSideKeys, incomingNodes } from "./workspaceChrome.tsx";
-import { AssetMedia } from "../../library/useAssetMedia.tsx";
+import { IconButton, nodeKindKeys, nodeTypes, edgeTypes, referenceSideKeys } from "./workspaceChrome.tsx";
+
+const PipelineDrawer = lazy(() => import("../PipelineDrawer").then((m) => ({ default: m.PipelineDrawer })));
+const VideoLinkDialog = lazy(() => import("../../media-tools/VideoLinkDialog").then((m) => ({ default: m.VideoLinkDialog })));
+const NodeVersionHistory = lazy(() => import("../NodeVersionHistory").then((m) => ({ default: m.NodeVersionHistory })));
+
 
 
 export function WorkspaceView({ rt, editingState, editSession }: {
@@ -156,13 +126,11 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     assistantModel.current = { projectId, selection };
   }, []);
   const timelineOutput = useTimelineOutput(rt.doc.id, rt.doc.nodes);
+  const [framePicker, setFramePicker] = useState<((source: CanvasNode) => void) | undefined>();
   const runLayoutPending = useRef(false);
   const {
-    actionMedia,
-    actionNode,
     actions,
     activeAction,
-    addLinkedOutputs,
     addNode,
     assetListAnchor,
     assistantLayout,
@@ -171,33 +139,19 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     canvasVisible,
     workspaceMode,
     changeWorkspaceMode,
-    assistantModels,
     assistantOpen,
     assistantSelectionRequest,
     backendCatalog,
-    backupLibrarySubject,
     begin,
     beginDrag,
     businessHistory,
     bypassSnapping,
-    cancelServiceRuns,
     center,
     change,
     changeTool,
-    closeAction,
-    closeEditor,
     command,
     commitCanvasCommand,
-    commitEditorData,
-    commitNodeMotion,
-    publishNodeMotionResult,
-    composerElement,
-    composerExpanded,
-    composerIncoming,
     composerNode,
-    submissionAssets,
-    composerRunning,
-    confirmSubjectImport,
     connect,
     connectionStarted,
     contextItems,
@@ -216,14 +170,8 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     pipelineControlBusy,
     editProjectNameId,
     editing,
-    editorMode,
-    editorOrigin,
-    editorOutputs,
-    editorSession,
-    editorSaving,
     invalidateScheduledAutosave,
     saveQueue,
-    setEditing,
     end,
     endDrag,
     exportDocument,
@@ -232,36 +180,27 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     flow,
     flowSurface,
     focusSelection,
-    generationReferenceControls,
     group,
     hand,
-    hasComposer,
     hasToolbar,
     help,
     historyRef,
     importAbort,
     historyReplaying,
     importActionResultFiles,
-    importActionResults,
     importCanvasArchive,
-    importCanvasSource,
     importDocument,
     importFiles,
     importInput,
     importUrl,
-    importLibrarySubjects,
     initializationError,
-    insertLibraryItems,
     installDocument,
     interacting,
     jobs,
     libraryOpen,
-    liveCanvas,
     locale,
     lockedIds,
     marqueeClick,
-    maskTool,
-    mediaPublications,
     menu,
     menuButton,
     minimap,
@@ -282,14 +221,10 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     persist,
     pointerGesture,
     portMetrics,
-    prepareGeneration,
     preview,
     projectRenaming,
     projected,
-    readJobs,
-    recoverServiceTask,
     ready,
-    referenceEdges,
     referencePreviews,
     referenceTarget,
     references,
@@ -297,13 +232,10 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     renameCurrentProject,
     renameProject,
     replayHistory,
-    resources,
     resultInput,
-    revealResults,
     root,
     runQuickAction,
     runToolTask,
-    saveActionDraft,
     saveStatus,
     saveStatusText,
     selectAndFocus,
@@ -316,42 +248,32 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     selectionNodes,
     selectionPresentation,
     selectionReferenceReason,
-    selectionSource,
-    setActionMedia,
-    setActionSession,
     setAssistantModels,
     setAssistantOpen,
     setAssistantSelectionRequest,
     setDismissedComposer,
     setEditProjectNameId,
-    setExpandedComposerId,
     setHelp,
     setHistory,
     setHoveredNode,
     setInteracting,
-    setJobs,
     setLibraryOpen,
     setLocale,
-    setMaskTool,
     setMenu,
     setMinimap,
-    setPanel,
     setPreview,
     setSaveStatus,
     setSelected,
     setSelectedEdges,
-    setSettingsCategory,
     setSettingsModelKind,
     setSettingsOpen,
     setShowEdges,
-    setSubjectImport,
     setTextEditingId,
     setTextWindowId,
     setVersionHistory,
     setWelcomeOpen,
     setZoom,
     setZoomMenu,
-    settingsCategory,
     settingsModelKind,
     settingsOpen,
     showAssistant,
@@ -361,7 +283,6 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     spacePressed,
     stack,
     subjectImport,
-    subjectLibraryBusy,
     switchDocument,
     setSwitching,
     switching,
@@ -464,7 +385,6 @@ export function WorkspaceView({ rt, editingState, editSession }: {
   };
   const actionCapability = activeAction ? toolCatalog.capabilities[activeAction.tool] : undefined;
   function openModelSettings(kind: SettingsModelKind | null = null) {
-    setSettingsCategory("models");
     setSettingsModelKind(kind);
     setSettingsOpen(true);
   }
@@ -935,10 +855,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
         setDesktopSidebarOpen(true);
         setDesktopSearchRequest((n) => n + 1);
       },
-      settings: () => {
-        setSettingsCategory("general");
-        setSettingsOpen(true);
-      },
+      settings: () => openModelSettings(),
       assistant: () => {
         if (assistantOpen) setAssistantOpen(false);
         else showAssistant();
@@ -959,8 +876,8 @@ export function WorkspaceView({ rt, editingState, editSession }: {
     ? t("canvas.workspace.loading.switching")
     : "";
 
-  const timelineOpen = editing?.type === "timeline" && editorMode === "default";
   const modeSwitch = <WorkspaceModeSwitch mode={workspaceMode} onChange={async mode => {
+    if (mode === "agent" && !(await rt.prepareActiveEditorForAssistant())) return;
     if (mode !== "canvas" || await requestCanvasEntry()) changeWorkspaceMode(mode);
   }} />;
 
@@ -1107,188 +1024,54 @@ export function WorkspaceView({ rt, editingState, editSession }: {
         }
       }}
     >
-      <header className="cw-topbar">
-        <div className="cw-project-heading">
-          <img
-            className="cw-brand"
-            src={openDirectorLogoAnimation}
-            alt="OpenDirector"
-            draggable={false}
-          />
-          <ProjectSelector
-            currentId={doc.id}
-            editNameForId={editProjectNameId}
-            readOnly={readOnly}
-            name={projectDisplayName(t, doc.title, doc.defaultNameIndex)}
-            disabled={!ready || switching || projectRenaming}
-            onSelect={(project) =>
-              switchDocument(() => openWorkspaceProject(project))
-            }
-            onCreate={createDesktopProject}
-            onExamples={() => void openExamplePicker()}
-            onRename={renameCurrentProject}
-            onRenameProject={renameProject}
-            onDeleteProject={deleteProject}
-          />
-          <div
-            className="cw-language-toggle"
-            hidden={workspaceMode === "agent"}
-            role="group"
-            aria-label={t("common.language")}
-          >
-            <button
-              type="button"
-              className={locale === "zh-CN" ? "is-active" : ""}
-              aria-pressed={locale === "zh-CN"}
-              onClick={() => setLocale("zh-CN")}
-            >
-              {t("common.chinese")}
-            </button>
-            <span aria-hidden="true">|</span>
-            <button
-              type="button"
-              className={locale === "en-US" ? "is-active" : ""}
-              aria-pressed={locale === "en-US"}
-              onClick={() => setLocale("en-US")}
-            >
-              {t("common.englishShort")}
-            </button>
-          </div>
-          {workspaceMode === "canvas" && <NodeInfoButton nodes={doc.nodes} />}
-          {editingState?.mode === "preview" ? <>
-            <span className="cw-save-status" role="status">{t("canvas.workspace.preview.mode")}</span>
-            <button
-              type="button"
-              className="cw-edit-request"
-              disabled={editSession.working}
-              onClick={() => void editSession.request()}
-            >
-              {t("canvas.workspace.preview.request")}
-            </button>
-            {editSession.error && <span role="alert">{editSession.error}</span>}
-          </> : <span className="cw-save-status" title={saveStatusText}>
-            <i className={saveStatus.state === "saved" ? "saved" : ""} />
-            {desktop && desktopSidebarOpen ? saveStatusText : switchingStatus || saveStatusText}
-          </span>}
-          {collabSource && (
-            <span className="cw-collaboration" role="status">
-              {collabSource === "agent"
-                ? t("canvas.workspace.collab.agent")
-                : t("canvas.workspace.collab.external")}
-            </span>
-          )}
-          {saveStatus.state === "failed" && (
-            <div className="cw-save-conflict-actions">
-              <button onClick={() => void exportDocument()}>
-                {t("canvas.workspace.save.exportCopy")}
-              </button>
-              <button
-                onClick={() => {
-                  if (
-                    !window.confirm(
-                      t("canvas.workspace.save.reloadConfirm"),
-                    )
-                  )
-                    return;
-                  void workspaceProjection(doc.id)
-                    .open()
-                    .then((next) => {
-                      installDocument(next);
-                      setSaveStatus({ state: "saved" });
-                    })
-                    .catch((error) => notify(errorMessage(error)));
-                }}
-              >
-                {t("canvas.workspace.save.reload")}
-              </button>
-            </div>
-          )}
-        </div>
-        <div className="cw-top-actions">
-          <div className="cw-canvas-top-actions" hidden={workspaceMode === "agent"}>
-          <span ref={assetListAnchor} className="cw-asset-list-anchor">
-            <IconButton
-              name="search"
-              label={t("canvas.workspace.toolbar.assets")}
-              tooltipSide="bottom"
-              active={panel === "search"}
-              onClick={() => {
-                if (readOnly) {
-                  togglePanel("search");
-                  return;
-                }
-                void persist(historyRef.current.present, false).then(
-                  (saved) => {
-                    if (saved) togglePanel("search");
-                  },
-                );
-              }}
-            />
-          </span>
-          <IconButton
-            name="history"
-            label={t("canvas.workspace.toolbar.history")}
-            tooltipSide="bottom"
-            active={panel === "history"}
-            onClick={() => togglePanel("history")}
-          />
-          <IconButton
-            disabled={readOnly}
-            name="canvasImport"
-            label={t("canvas.workspace.toolbar.importCanvas")}
-            tooltipSide="bottom"
-            size={20}
-            onClick={() => importInput.current?.click()}
-          />
-          <IconButton
-            name="canvasExport"
-            label={t("canvas.workspace.toolbar.exportCanvas")}
-            tooltipSide="bottom"
-            size={20}
-            onClick={exportDocument}
-          />
-          <input
-            ref={importInput}
-            type="file"
-            accept=".canvas,application/zip"
-            hidden
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (file) void importDocument(file);
-            }}
-          />
-          </div>
-          {workspaceMode === "agent" && !assistantLayout.mobile && (
-            <button
-              type="button"
-              className="cw-float-on-canvas"
-              data-testid="workspace-float-chat"
-              onPointerDown={preserveModeInput}
-              onClick={async () => {
-                if (!await requestCanvasEntry()) return;
-                assistantLayout.enableFloating();
-                setAssistantOpen(true);
-                changeWorkspaceMode("canvas");
-                requestAnimationFrame(() =>
-                  focusAfterModeChange(root.current?.querySelector<HTMLElement>(".cw-assistant-move-handle")),
-                );
-              }}
-            >
-              <CanvasIcon name="floatPanel" size={16} />
-              {t("workspaceModes.floatOnCanvas")}
-            </button>
-          )}
-          {workspaceMode === "agent" && <IconButton
-            name="settings" label={t("canvas.workspace.toolbar.settings")}
-            onClick={() => { setSettingsCategory("general"); setSettingsOpen(true); }}
-          />}
-          <UpdateIndicator />
-          {desktop && window.opendirectorDesktop?.showMore && <IconButton name="more" label={t("common.more")} tooltipSide="bottom"
-            onClick={() => window.opendirectorDesktop?.showMore?.()} />}
-          {!editing && modeSwitch}
-        </div>
-      </header>
+      <WorkspaceTopbar
+        docId={doc.id}
+        docTitle={doc.title}
+        docDefaultNameIndex={doc.defaultNameIndex}
+        docNodes={doc.nodes}
+        editProjectNameId={editProjectNameId}
+        readOnly={readOnly}
+        ready={ready}
+        switching={switching}
+        projectRenaming={projectRenaming}
+        locale={locale}
+        setLocale={setLocale}
+        t={t}
+        workspaceMode={workspaceMode}
+        editing={editing}
+        modeSwitch={modeSwitch}
+        editingState={editingState}
+        editSession={editSession}
+        saveStatus={saveStatus}
+        saveStatusText={saveStatusText}
+        desktop={desktop}
+        desktopSidebarOpen={desktopSidebarOpen}
+        switchingStatus={switchingStatus}
+        collabSource={collabSource}
+        panel={panel}
+        assetListAnchor={assetListAnchor}
+        importInput={importInput}
+        root={root}
+        assistantMobile={assistantLayout.mobile}
+        onEnableFloatingAssistant={assistantLayout.enableFloating}
+        onSetAssistantOpen={setAssistantOpen}
+        onChangeWorkspaceMode={changeWorkspaceMode}
+        onRequestCanvasEntry={requestCanvasEntry}
+        onSelectProject={(read) => switchDocument(read)}
+        onCreateProject={createDesktopProject}
+        onOpenExamples={() => void openExamplePicker()}
+        onRenameCurrent={renameCurrentProject}
+        onRenameProject={renameProject}
+        onDeleteProject={deleteProject}
+        onExportDocument={() => void exportDocument()}
+        onInstallDocument={installDocument}
+        onResetSaveStatus={() => setSaveStatus({ state: "saved" })}
+        onNotify={notify}
+        onTogglePanel={togglePanel}
+        onPersistForSearch={() => persist(historyRef.current.present, false)}
+        onImportDocument={(file) => void importDocument(file)}
+        onOpenSettings={() => openModelSettings()}
+      />
       {desktop && <DesktopSidebar open={desktopSidebarOpen} currentId={doc.id}
         searchRequest={desktopSearchRequest}
         switchingStatus={switchingStatus}
@@ -1297,7 +1080,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
         onCreate={createDesktopProject}
         onDelete={deleteProject}
         onSelect={project => switchDocument(() => openWorkspaceProject(project))}
-        onSettings={() => setSettingsOpen(true)} />}
+        onSettings={() => openModelSettings()} />}
       <div className="cw-canvas-region" ref={canvasRegion} data-testid="canvas-region"
         inert={!canvasVisible} aria-hidden={!canvasVisible} data-visible={canvasVisible}>
       <CanvasPlaybackProvider
@@ -1658,8 +1441,9 @@ export function WorkspaceView({ rt, editingState, editSession }: {
       )}
 
       {versionHistory?.projectId === doc.id && (
-        <NodeVersionHistory
-          key={`${doc.id}:${versionHistory.itemId}`}
+        <Suspense fallback={null}>
+          <NodeVersionHistory
+            key={`${doc.id}:${versionHistory.itemId}`}
           projectId={doc.id}
           itemId={versionHistory.itemId}
           kind={doc.nodes.find((node) => node.id === versionHistory.itemId)?.data.kind}
@@ -1703,6 +1487,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
             );
           }}
         />
+        </Suspense>
       )}
       <div className="cw-canvas-tools">
         <CanvasToolRail
@@ -1741,8 +1526,7 @@ export function WorkspaceView({ rt, editingState, editSession }: {
             active={settingsOpen}
             onClick={() => {
               setZoomMenu(false);
-              setSettingsCategory("general");
-              setSettingsOpen(true);
+              openModelSettings();
             }}
           />
         </div>
@@ -2151,429 +1935,45 @@ export function WorkspaceView({ rt, editingState, editSession }: {
       {pipelineDrawerOpen && activePipeline && (() => {
         const groupId = activePipeline.scope.kind === "group" ? activePipeline.scope.groupId : undefined;
         return (
-          <PipelineDrawer
-            execution={activePipeline}
-            titleForItem={(itemId) => doc.nodes.find((node) => node.id === itemId)?.data.title ?? itemId.slice(0, 8)}
-            busy={Boolean(pipelineControlBusy)}
-            onControl={(action) => void controlPipeline(activePipeline.executionId, action)}
-            onForceRerun={groupId ? () => runWorkflow(groupId, "force_all") : undefined}
-            onFocusNode={(itemId) => {
-              setSelected([itemId]);
-              focusSelection([itemId]);
-            }}
-            onClose={() => setPipelineDrawerOpen(false)}
-          />
+          <Suspense fallback={null}>
+            <PipelineDrawer
+              execution={activePipeline}
+              titleForItem={(itemId) => doc.nodes.find((node) => node.id === itemId)?.data.title ?? itemId.slice(0, 8)}
+              busy={Boolean(pipelineControlBusy)}
+              onControl={(action) => void controlPipeline(activePipeline.executionId, action)}
+              onForceRerun={groupId ? () => runWorkflow(groupId, "force_all") : undefined}
+              onFocusNode={(itemId) => {
+                setSelected([itemId]);
+                focusSelection([itemId]);
+              }}
+              onClose={() => setPipelineDrawerOpen(false)}
+            />
+          </Suspense>
         );
       })()}
-      {activeAction && actionNode && (
-        <>
-          <div
-            ref={setActionMedia}
-            className="cw-action-media-host"
-            style={selectionPresentation.mediaRect ?? undefined}
-            data-hidden={
-              interacting ||
-              references.connecting ||
-              spacePressed ||
-              !selectionPresentation.visible
-            }
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => event.stopPropagation()}
-            onDoubleClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                closeAction();
-              }
-              event.stopPropagation();
-            }}
-          />
-          <div
-            ref={composerElement}
-            className="cw-composer-dock cw-node-action-dock"
-            data-tool={activeAction.tool}
-            style={{
-              ...selectionPresentation.placement?.composer,
-              width:
-                activeAction.tool === "image-presets"
-                  ? Math.min(470, selectionPresentation.composerWidth)
-                  : selectionPresentation.composerWidth,
-              maxHeight: selectionPresentation.composerMaxHeight,
-              transform: selectionPresentation.composerTransform,
-            }}
-            data-interacting={
-              interacting ||
-              references.connecting ||
-              spacePressed ||
-              !selectionPresentation.visible
-            }
-            inert={
-              interacting ||
-              references.connecting ||
-              spacePressed ||
-              !selectionPresentation.visible
-            }
-          >
-            {isImageActionTool(activeAction.tool) ? (
-              <ImageActionEditor
-                modelSetup={actionSetup}
-                modelSetupFor={modelSetupFor}
-                key={activeAction.token}
-                node={actionNode}
-                tool={activeAction.tool}
-                draft={actionNode.data.taskDraft}
-                mediaContainer={actionMedia}
-                onDraftChange={(task) => saveActionDraft(activeAction, task)}
-                onImportResults={(task) =>
-                  importActionResults(activeAction, task)
-                }
-                onApply={(outputs, task) =>
-                  addLinkedOutputs(activeAction, outputs, task)
-                }
-                onGenerate={
-                  actionCapability?.available
-                    ? (task) => void runToolTask(activeAction, task)
-                    : undefined
-                }
-                unavailableReason={actionCapability?.reason}
-                models={
-                  actionCapability?.models?.["image.edit"] ?? toolCatalog.models["image.edit"]
-                }
-                selectionUnavailableReason={toolCatalog.selectionPreview.reason}
-                onPreviewSelection={
-                  toolCatalog.selectionPreview.available && actionNode.data.src
-                    ? async (query, signal) => {
-                        const src = actionNode.data.src!;
-                        const cached = selectionSource.current;
-                        const result = await previewImageSelection(
-                          {
-                            documentId: doc.id,
-                            documentTitle: doc.title,
-                            source: {
-                              kind: "image",
-                              title: actionNode.data.title,
-                              src,
-                            },
-                            sourceAssetId:
-                              cached?.documentId === doc.id &&
-                              cached.nodeId === actionNode.id &&
-                              cached.src === src
-                                ? cached.assetId
-                                : undefined,
-                            ...query,
-                          },
-                          signal,
-                        );
-                        signal.throwIfAborted();
-                        selectionSource.current = {
-                          documentId: doc.id,
-                          nodeId: actionNode.id,
-                          src,
-                          assetId: result.sourceAssetId,
-                        };
-                        return result;
-                      }
-                    : undefined
-                }
-                onClose={closeAction}
-              />
-            ) : actionNode.type === "video" && activeAction.tool !== "audio-transcribe" ? (
-              <VideoActionEditor
-                key={activeAction.token}
-                node={actionNode}
-                tool={activeAction.tool}
-                fields={actionCapability?.fields}
-                composite={activeAction.composite
-                  ? resolveComposite(activeAction.composite, actionNode, doc.nodes) : undefined}
-                initialParameters={activeAction.parameters}
-                draft={actionNode.data.taskDraft}
-                mediaContainer={actionMedia}
-                onDraftChange={(task) => saveActionDraft(activeAction, task)}
-                onImportResults={(task) =>
-                  importActionResults(activeAction, task)
-                }
-                onApply={(outputs, task) =>
-                  addLinkedOutputs(activeAction, outputs, task)
-                }
-                onGenerate={
-                  actionCapability?.available
-                    ? (task) => void runToolTask(activeAction, task)
-                    : undefined
-                }
-                unavailableReason={actionCapability?.reason}
-                modelSetup={actionSetup}
-                onClose={closeAction}
-              />
-            ) : (
-              <NodeTaskPanel
-                onTranscriptionSettings={() => openModelSettings("audio")}
-                modelSetup={actionSetup}
-                key={activeAction.token}
-                node={actionNode}
-                nodes={doc.nodes}
-                tool={activeAction.tool}
-                draft={actionNode.data.taskDraft}
-                initialParameters={activeAction.parameters}
-                onDraftChange={(task) => saveActionDraft(activeAction, task)}
-                onImportResults={(task) =>
-                  importActionResults(activeAction, task)
-                }
-                onClose={closeAction}
-                onEditSelection={() => {
-                  setMaskTool(activeAction.tool);
-                  openEditor(actionNode, "mask");
-                }}
-                capability={actionCapability}
-                onGenerate={(task) => void runToolTask(activeAction, task)}
-              />
-            )}
-          </div>
-        </>
-      )}
+      <NodeActionDock
+        rt={rt}
+        actionCapability={actionCapability}
+        actionSetup={actionSetup}
+        modelSetupFor={modelSetupFor}
+        onOpenModelSettings={openModelSettings}
+      />
       {!readOnly && canvasVisible && hasToolbar && single?.type === "timeline" && !lockedIds.has(single.id) && (
         <TimelineOutputShortcut node={single} state={timelineOutput.state}
           blocked={timelineOutput.busy && timelineOutput.state?.itemId !== single.id || !!(timelineOutput.blockedItemId && timelineOutput.blockedItemId !== single.id)}
           onRun={() => void timelineOutput.run(single, () => persist(doc, false))} />
       )}
-      {hasComposer && composerNode && composerNode.type !== "timeline" && composerNode.type !== "motion" && (
-        <>
-          {composerExpanded && (
-            <div
-              className="cw-composer-backdrop"
-              aria-hidden="true"
-              onPointerDown={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-              }}
-              onClick={(event) => {
-                event.stopPropagation();
-                setExpandedComposerId(null);
-              }}
-            />
-          )}
-          <div
-            ref={composerElement}
-            className="cw-composer-dock"
-            data-node-kind={composerNode.type}
-            data-preview-controls={readOnly}
-            data-expandable="true"
-            data-expanded={composerExpanded}
-            role={composerExpanded ? "dialog" : undefined}
-            aria-modal={composerExpanded ? true : undefined}
-            aria-label={composerExpanded ? t("canvas.workspace.aria.expandedComposer") : undefined}
-            style={
-              composerExpanded
-                ? undefined
-                : {
-                    ...selectionPresentation.placement?.composer,
-                    width: selectionPresentation.composerWidth,
-                    maxHeight: selectionPresentation.composerMaxHeight,
-                    transform: selectionPresentation.composerTransform,
-                  }
-            }
-            data-interacting={
-              !composerExpanded &&
-              (interacting ||
-                references.connecting ||
-                spacePressed ||
-                !selectionPresentation.visible)
-            }
-            aria-hidden={
-              !composerExpanded &&
-              (interacting ||
-                references.connecting ||
-                spacePressed ||
-                !selectionPresentation.visible)
-            }
-            inert={
-              readOnly ||
-              !composerExpanded &&
-              (interacting ||
-                references.connecting ||
-                spacePressed ||
-                !selectionPresentation.visible)
-            }
-            onKeyDownCapture={(event) => {
-              if (!composerExpanded || event.nativeEvent.isComposing) return;
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                setExpandedComposerId(null);
-                composerElement.current
-                  ?.querySelector<HTMLButtonElement>(".cw-composer-expand")
-                  ?.focus({ preventScroll: true });
-              } else if (event.key === "Tab") {
-                const controls = [
-                  ...event.currentTarget.querySelectorAll<HTMLElement>(
-                    'button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[contenteditable="true"],[tabindex="0"]',
-                  ),
-                ].filter(
-                  (element) =>
-                    element.getClientRects().length &&
-                    !element.closest("[hidden],[inert]"),
-                );
-                const edge = event.shiftKey ? controls[0] : controls.at(-1);
-                if (document.activeElement === edge) {
-                  event.preventDefault();
-                  (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
-                }
-              }
-            }}
-          >
-            <div className="cw-composer-window-controls">
-              <TooltipButton
-                type="button"
-                className="cw-composer-expand"
-                disabled={composerRunning}
-                label={composerExpanded ? t("canvas.workspace.composer.collapse") : t("canvas.workspace.composer.expand")}
-                aria-label={composerExpanded ? t("canvas.workspace.composer.collapse") : t("canvas.workspace.composer.expand")}
-                aria-expanded={composerExpanded}
-                onPointerDown={(event) => event.preventDefault()}
-                onClick={() =>
-                  setExpandedComposerId(
-                    composerExpanded ? null : composerNode.id,
-                  )
-                }
-              >
-                <CanvasIcon
-                  name={composerExpanded ? "collapse" : "expand"}
-                  size={14}
-                />
-              </TooltipButton>
-              <TooltipButton
-                className="cw-composer-dismiss"
-                disabled={composerRunning}
-                label={t("canvas.workspace.composer.close")}
-                onClick={() => {
-                  setExpandedComposerId(null);
-                  setDismissedComposer(composerNode.id);
-                  root.current?.focus({ preventScroll: true });
-                }}
-              >
-                <CanvasIcon name="close" size={14} />
-              </TooltipButton>
-            </div>
-            {composerNode.type === "text" ? (
-              <TextNodeComposer
-                key={`${composerNode.id}:${toolRevision}`}
-                node={composerNode}
-                incoming={composerIncoming}
-                referenceControls={generationReferenceControls(composerNode)}
-                models={backendCatalog.models}
-                onCheckModels={backendCatalog.refreshAvailability}
-                onUpdate={(patch) =>
-                  command({
-                    type: "update-node",
-                    id: composerNode.id,
-                    patch: { data: patch },
-                  })
-                }
-                onRun={() => prepareGeneration(composerNode.id)}
-                onCancel={() => cancelServiceRuns(composerNode.id)}
-                onPickReference={() => {
-                  setExpandedComposerId(null);
-                  referenceTarget.current = composerNode.id;
-                  setLibraryOpen(true);
-                }}
-                running={composerRunning}
-              />
-            ) : (
-              <NodeComposer
-                key={`${composerNode.id}:${toolRevision}`}
-                selectedNode={composerNode}
-                previewSpace={composerExpanded ? undefined : selectionPresentation.previewSpace}
-                incomingNodes={composerIncoming}
-                imagePresets={imagePresetsFromFields(
-                  toolCatalog.capabilities["image-presets"]?.fields,
-                )}
-                pinnedPrecheck={pinnedPrecheckNodes({
-                  node: composerNode,
-                  incoming: composerIncoming,
-                  assets: typeof submissionAssets === "function" ? submissionAssets() : [],
-                })}
-                presetSources={composerNode.type === "image" &&
-                  (composerNode.data.settings?.imagePreset ?? "none") !== "none"
-                  ? presetReferenceSources({
-                      node: composerNode,
-                      incoming: incomingReferenceNodes(doc, composerNode.id, true),
-                      assets: typeof submissionAssets === "function" ? submissionAssets() : [],
-                    })
-                  : undefined}
-                referenceControls={generationReferenceControls(composerNode)}
-                onUpdate={(patch, previewRatio) =>
-                  command({
-                    type: "update-node",
-                    id: composerNode.id,
-                    patch: {
-                      data: patch,
-                      ...(previewRatio && videoDraftSize(
-                        composerNode, previewRatio, creationClient(doc.id).snapshot,
-                      )),
-                    },
-                  })
-                }
-                currentDraft={currentDraft}
-                onFinalizeDraft={backendCatalog.connected && !readOnly ? finalizeDraft : undefined}
-                onDraftHistory={() => setPanel("history")}
-                onRun={() => prepareGeneration(composerNode.id)}
-                onCancel={() => {
-                  cancelServiceRuns(composerNode.id);
-                }}
-                onPickReference={() => {
-                  setExpandedComposerId(null);
-                  referenceTarget.current = composerNode.id;
-                  setLibraryOpen(true);
-                }}
-                running={composerRunning}
-                lastOptimizedText={optimizedPrompts.current.get(
-                  `${doc.id}:${composerNode.id}`,
-                )}
-                onPromptOptimized={(text) => {
-                  optimizedPrompts.current.set(
-                    `${doc.id}:${composerNode.id}`,
-                    text,
-                  );
-                  notify(
-                    t("generation.optimize.toast", {
-                      shortcut: navigator.platform.includes("Mac")
-                        ? "⌘ + Z"
-                        : "Ctrl+Z",
-                    }),
-                  );
-                }}
-                onOptimizationNotice={(message, error) =>
-                  notify(message, { error })
-                }
-                onOptimizePrompt={async (data, signal) => {
-                  const current = historyRef.current.present;
-                  const active = assistantModel.current;
-                  if (active?.projectId !== current.id || !active.selection)
-                    throw new Error(t("generation.optimize.agentLoading"));
-                  if (!(await persist(current, false)))
-                    throw new Error(t("generation.optimize.saveFailed"));
-                  signal.throwIfAborted();
-                  return apiRequest<PromptOptimizationResult>(
-                    `/creation/projects/${current.id}/items/${composerNode.id}/optimize-prompt`,
-                    {
-                      ...apiJson("POST", {
-                        ...data,
-                        preferredModelId: rt.assistantModels.agent ?? null,
-                        assistantModel: active.selection,
-                      }),
-                      signal,
-                    },
-                  );
-                }}
-                backendModels={backendCatalog.models}
-                onCheckModels={backendCatalog.refreshAvailability}
-                removeWatermark={backendCatalog.settings?.removeWatermark}
-                modelSetupFor={modelSetupFor}
-                onConfigureModel={openModelSettings}
-              />
-            )}
-          </div>
-        </>
-      )}
+      <GenerationComposerDock
+        rt={rt}
+        readOnly={readOnly}
+        currentDraft={currentDraft}
+        assistantModel={assistantModel}
+        optimizedPrompts={optimizedPrompts}
+        modelSetupFor={modelSetupFor}
+        onOpenModelSettings={openModelSettings}
+        onFinalizeDraft={finalizeDraft}
+        onSetFramePicker={setFramePicker}
+      />
 
       {menu && !menu.nodeId && !menu.connected && (
         <CanvasCreationMenu
@@ -2729,345 +2129,16 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           ),
         )}
 
-      {panel === "search" && (
-        <CreationAssetList
-          key={`assets:${doc.id}`}
-          projectId={doc.id}
-          anchor={assetListAnchor.current}
-          onClose={() => setPanel(null)}
-          actions={{ kind: "canvas", position: center(), onLocate: (id) => {
-            void workspaceProjection(doc.id)
-              .read()
-              .then((next) => {
-                if (historyRef.current.present.id !== next.id) return;
-                const projection = workspaceProjection(next.id);
-                projection.baseline = next;
-                projection.basis = creationClient(next.id).snapshot;
-                setHistory((history) => ({ ...history, present: next }));
-                setSelected([id]);
-                requestAnimationFrame(
-                  () =>
-                    void flow.fitView({
-                      nodes: [{ id }],
-                      padding: 0.7,
-                      maxZoom: 1,
-                      duration: 200,
-                    }),
-                );
-              })
-              .catch((error) => notify(errorMessage(error)));
-          } }}
-        />
-      )}
-      {panel && !(panel === "search") && (
-        <aside
-          className={`cw-side-panel ${panel === "assets" ? "from-left" : ""}`}
-          aria-label={
-            {
-              assets: t("canvas.workspace.panel.assets"),
-              search: t("canvas.workspace.panel.search"),
-              history: t("canvas.workspace.toolbar.history"),
-            }[panel]
-          }
-        >
-          <div className="cw-panel-heading">
-            <h2>
-              {
-                {
-                  assets: t("canvas.workspace.panel.assets"),
-                  search: t("canvas.workspace.panel.search"),
-                  history: t("canvas.workspace.toolbar.history"),
-                }[panel]
-              }
-            </h2>
-            <IconButton
-              name="close"
-              label={t("canvas.workspace.panel.close")}
-              onClick={() => {
-                setPanel(null);
-                referenceTarget.current = null;
-              }}
-            />
-          </div>
-          {panel === "assets" && (
-            <>
-              <p className="cw-panel-note">
-                {referenceTarget.current
-                  ? t("canvas.workspace.panel.referenceHint")
-                  : t("canvas.workspace.panel.assetsHint")}
-              </p>
-              <button
-                className="cw-wide-button"
-                disabled={readOnly}
-                onClick={() => openFilePicker()}
-              >
-                <CanvasIcon name="upload" />
-                {t("canvas.rail.uploadLocal")}
-              </button>
-              <h3>{t("canvas.workspace.panel.canvasAssets")}</h3>
-              <div className="cw-asset-grid">
-                {[...doc.nodes, ...(doc.hiddenNodes ?? [])]
-                  .filter((n) => n.data.src)
-                  .map((n) => (
-                    <button
-                      key={n.id}
-                      onClick={() => {
-                        if (
-                          referenceTarget.current &&
-                          referenceTarget.current !== n.id &&
-                          doc.nodes.some(
-                            (item) => item.id === referenceTarget.current,
-                          )
-                        ) {
-                          const linked = referenceEdges(
-                            [n.id],
-                            referenceTarget.current,
-                          );
-                          if (linked.issue) {
-                            notify(linked.issue);
-                            return;
-                          }
-                          command({ type: "batch", commands: linked.commands });
-                          referenceTarget.current = null;
-                          setPanel(null);
-                        } else selectAndFocus(n);
-                      }}
-                    >
-                      {n.type === "image" ? (
-                        <AssetMedia as="img" src={n.data.src} alt={n.data.title} />
-                      ) : (
-                        <CanvasIcon name={n.type} size={34} />
-                      )}
-                      <span>{n.data.title}</span>
-                    </button>
-                  ))}
-              </div>
-              <button
-                className="cw-wide-button"
-                onClick={() => setLibraryOpen(true)}
-              >
-                <CanvasIcon name="folder" />
-                {t("canvas.workspace.panel.openLibrary")}
-              </button>
-              <h3>{t("canvas.workspace.panel.samples")}</h3>
-              <div className="cw-asset-grid">
-                {[
-                  t("canvas.workspace.sample.mountain"),
-                  t("canvas.workspace.sample.dusk"),
-                  t("canvas.workspace.sample.lake"),
-                ].map((title, i) => (
-                  <button
-                    key={title}
-                    onClick={() => {
-                      const target = referenceTarget.current;
-                      const n = addNode("image", undefined, {
-                        title,
-                        mediaRole: "asset",
-                        src: studyImage(i, title),
-                        assetState: "ready",
-                        mimeType: "image/svg+xml",
-                      });
-                      if (
-                        n &&
-                        target &&
-                        doc.nodes.some((item) => item.id === target)
-                      ) {
-                        const linked = referenceEdges([n.id], target, [n]);
-                        if (linked.issue) notify(linked.issue);
-                        else
-                          command({
-                            type: "batch",
-                            commands: linked.commands,
-                          });
-                        setSelected([target]);
-                        referenceTarget.current = null;
-                      }
-                    }}
-                  >
-                    <img src={studyImage(i, title)} alt={title} />
-                    <span>{title}</span>
-                  </button>
-                ))}
-              </div>
-              <small className="cw-panel-note">
-                {t("canvas.workspace.panel.samplesNote")}
-              </small>
-            </>
-          )}
-          {panel === "history" && (
-            <GenerationHistoryPanel
-              key={doc.id}
-              jobs={jobs}
-              authoritative={true}
-              readOnly={readOnly}
-              onRestoreConfiguration={readOnly ? undefined : async (entry, referencePolicy) => {
-                try {
-                  if (!(await persist(historyRef.current.present))) return;
-                  const client = creationClient(doc.id),
-                    job = client.snapshot.jobs.find(
-                      (job) => job.id === entry.taskId,
-                    );
-                  if (!job) throw new Error(t("canvas.workspace.error.originalTaskMissing"));
-                  const spec = client.snapshot.generationSpecs.find(
-                    (spec) => spec.id === job.inputSnapshot.spec.id,
-                  )!;
-                  const history = await apiRequest<{
-                    jobs: {
-                      job: { id: string };
-                      configurationCommandId: string | null;
-                    }[];
-                  }>(`/creation/projects/${doc.id}/specs/${spec.id}/versions`);
-                  const commandId = history.jobs.find(
-                    (item) => item.job.id === job.id,
-                  )?.configurationCommandId;
-                  if (!commandId) throw new Error(t("canvas.workspace.error.configHistoryMissing"));
-                  await client.command(
-                    "generationSpec.restore",
-                    { specId: spec.id, commandId, referencePolicy },
-                    [
-                      {
-                        objectType: "generation_spec",
-                        id: spec.id,
-                        revision: spec.revision,
-                      },
-                      ...client.snapshot.references
-                        .filter((ref) => ref.targetSpecId === spec.id)
-                        .map((ref) => ({
-                          objectType: "reference" as const,
-                          id: ref.id,
-                          revision: ref.revision,
-                        })),
-                    ],
-                  );
-                  notify(t("canvas.workspace.toast.configRestored"));
-                } catch (error) {
-                  notify(errorMessage(error));
-                }
-              }}
-              onSync={
-                backendCatalog.connected
-                  ? () => void syncServiceResults()
-                  : undefined
-              }
-              onVideoLimitSettings={backendCatalog.connected ? () => {
-                setFocusVideoLimit(true);
-                setSettingsCategory("general");
-                setSettingsOpen(true);
-              } : undefined}
-              onTaskAction={
-                backendCatalog.connected
-                  ? async (job, action) => {
-                      if (!job.taskId) return;
-                      try {
-                        if (action === "finalize") {
-                          return finalizeDraft(job.taskId);
-                        }
-                        if (job.tool) {
-                          if (action === "cancel")
-                            await cancelToolTask(doc.id, job.taskId);
-                          setJobs(await readJobs());
-                          return;
-                        }
-                        {
-                          if (action === "recover") await recoverServiceTask(job);
-                          else await creationClient(doc.id).control(job.taskId, action);
-                          return;
-                        }
-                      } catch (error) {
-                        notify(errorMessage(error));
-                      }
-                    }
-                  : undefined
-              }
-              onLocate={(id) => revealCanvasItem(id)}
-              onRestore={(entries, requests = false) => {
-                if (readOnly) return;
-                void (async () => {
-                  const toolEntries = entries.filter((entry) => entry.tool);
-                  if (toolEntries.length && !requests) {
-                    {
-                      if (!(await persist(historyRef.current.present))) return;
-                      const adoptedIds: string[] = [];
-                      for (const entry of toolEntries)
-                        if (entry.taskId) {
-                          const placed = await acknowledgeToolPlacement(
-                            doc.id,
-                            entry.taskId,
-                            "placed",
-                            "explicit",
-                          );
-                          adoptedIds.push(
-                            ...placed.outputs.flatMap(
-                              (output) => output.canvasItemId ?? [],
-                            ),
-                          );
-                        }
-                      await creationClient(doc.id).refresh();
-                      setSelected(adoptedIds);
-                      revealResults(adoptedIds);
-                      setJobs(await readJobs());
-                    }
-                    entries = entries.filter((entry) => !entry.tool);
-                    if (!entries.length) return;
-                  }
-                  {
-                    void (async () => {
-                      if (requests) {
-                        notify(t("canvas.workspace.toast.useRestoreConfig"));
-                        return;
-                      }
-                      if (!(await persist(historyRef.current.present))) return;
-                      const client = creationClient(doc.id);
-                      await client.refresh();
-                      const results = client.snapshot.results.filter((result) =>
-                        entries.some((entry) => entry.taskId === result.jobId),
-                      );
-                      if (
-                        new Set(results.map((result) => result.specId)).size !==
-                        results.length
-                      ) {
-                        notify(t("canvas.workspace.toast.oneResultPerSpec"));
-                        return;
-                      }
-                      const specs = client.snapshot.generationSpecs.filter(
-                        (spec) =>
-                          results.some((result) => result.specId === spec.id),
-                      );
-                      const items = client.snapshot.canvasItems.filter(
-                        (item) =>
-                          item.binding.role === "generation" &&
-                          specs.some(
-                            (spec) =>
-                              item.binding.role === "generation" &&
-                              item.binding.objectRef.id === spec.id,
-                          ),
-                      );
-                      await client.batch(
-                        results.map((result) => ({
-                          type: "result.select",
-                          payload: {
-                            specId: result.specId,
-                            resultId: result.id,
-                          },
-                        })),
-                        [
-                          ...specs.map((spec) =>
-                            objectVersion("generation_spec", spec),
-                          ),
-                          ...items.map((item) =>
-                            objectVersion("canvas_item", item),
-                          ),
-                        ],
-                      );
-                    })().catch((error) => notify(errorMessage(error)));
-                    return;
-                  }
-                })().catch((error) => notify(errorMessage(error)));
-              }}
-            />
-          )}
-        </aside>
-      )}
+      <WorkspaceSideDrawer
+        rt={rt}
+        readOnly={readOnly}
+        onFinalizeDraft={finalizeDraft}
+        onRevealCanvasItem={revealCanvasItem}
+        onOpenVideoLimitSettings={() => {
+          setFocusVideoLimit(true);
+          setSettingsOpen(true);
+        }}
+      />
 
       </div>
       {workspaceMode === "canvas" && assistantLayout.mobile && assistantOpen && (
@@ -3183,10 +2254,12 @@ export function WorkspaceView({ rt, editingState, editSession }: {
       )}
 
       {linkImportPoint && (
-        <VideoLinkDialog
-          onClose={() => setLinkImportPoint(null)}
-          onSubmit={(url, signal) => importUrl(url, linkImportPoint, signal)}
-        />
+        <Suspense fallback={null}>
+          <VideoLinkDialog
+            onClose={() => setLinkImportPoint(null)}
+            onSubmit={(url, signal) => importUrl(url, linkImportPoint, signal)}
+          />
+        </Suspense>
       )}
       <input
         ref={fileInput}
@@ -3247,412 +2320,26 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           onEndEdit={end}
         />
       )}
-      <dialog ref={retryDialog} className="cw-project-dialog" aria-labelledby="draft-retry-title"
-        onClose={() => setRetry(null)}>
-        <h2 id="draft-retry-title">{t("generation.history.finalizeDraft")}</h2>
-        <p>{t("generation.klingDraft.confirm")}</p>
-        <div className="cw-project-dialog-actions">
-          <button type="button" onClick={() => retryDialog.current?.close()}>{t("common.cancel")}</button>
-          <button type="button" className="cw-danger-button" disabled={!retry || readOnly} onClick={() => {
-            retryDialog.current?.close();
-            if (retry) void finalizeDraft(retry.id, retry.unknown);
-          }}>{t("generation.klingDraft.retryPaid")}</button>
-        </div>
-      </dialog>
+      <WorkspaceDraftRetryDialog
+        retryDialog={retryDialog}
+        retry={retry}
+        readOnly={readOnly}
+        t={t}
+        onClearRetry={() => setRetry(null)}
+        onFinalizeDraft={(id, unknown) => void finalizeDraft(id, unknown)}
+      />
       {preview && (
         <WorkspacePreview key={preview.id} preview={preview}
           onDownloadNode={downloadNode} onClose={() => setPreview(null)} />
       )}
-      {editing && editorMode === "default" && editing.type === "character_workshop" && (
-        <EditorModeSwitchContext.Provider value={null}>
-          <CharacterWorkshopEditor
-            key={editing.id}
-            projectId={doc.id}
-            nodeId={editing.id}
-            canvasSources={liveCanvas.sources}
-            models={backendCatalog.models}
-            modelsLoading={backendCatalog.loading}
-            preferredModels={assistantModels}
-            getAssistantModel={() => {
-              const active = assistantModel.current;
-              return active?.projectId === doc.id ? active.selection : null;
-            }}
-            onClose={closeEditor}
-          />
-        </EditorModeSwitchContext.Provider>
-      )}
-      {timelineOpen && (
-        <TimelineEditor
-          node={editing}
-          latestNode={doc.nodes.find((node) => node.id === editing.id)}
-          readOnly={readOnly}
-          onRefreshFromProject={() => {
-            if (readOnly) return;
-            const current = historyRef.current.present;
-            const node = current.nodes.find((node) => node.id === editing.id);
-            if (node) {
-              editorSession.current = new CreationEditorSession(
-                creationClient(current.id),
-                current,
-                node.id,
-              );
-              editorOrigin.current = captureEditorSource(current.id, node);
-              setEditing(node);
-            }
-          }}
-          projectResources={creationClient(doc.id).snapshot.assets.map((asset) => projectAssetMetadata(asset))}
-          onReadProjectMedia={(assetId, signal) => creationClient(doc.id).mediaUrl(assetId, { signal })}
-          resources={[
-            ...resources,
-            ...doc.nodes
-              .filter((node) => node.type === "text")
-              .map((node) => ({
-                id: `node:${node.id}`,
-                nodeId: node.id,
-                kind: "text" as const,
-                title: node.data.title,
-                text: node.data.text ?? "",
-                assetId: node.data.backendAssetId,
-                mimeType: "text/plain",
-              })),
-          ]}
-          onReadTextResource={async (resource) => {
-            const client = creationClient(doc.id);
-            const asset = client.snapshot.assets.find(
-              (asset) => asset.id === resource.assetId && asset.kind === "text",
-            );
-            if (!asset) throw new Error(t("timeline.text.sourceError"));
-            return {
-              title: resource.title,
-              mimeType: "text/plain",
-              src: await client.mediaUrl(asset.id),
-              asset: {
-                assetId: asset.id,
-                revision: asset.revision,
-                fingerprint: asset.fingerprint,
-                kind: "text",
-              },
-            };
-          }}
-          onReadMediaResource={(resource, signal) =>
-            ["image/heic", "image/heif"].includes(resource.mimeType ?? "")
-              ? creationClient(doc.id).originalMedia(resource.src ?? "", resource.mimeType, signal)
-              : readLocalResource(resource, signal)
-          }
-          onApply={(timeline) => commitEditorData({ timeline })}
-          onExportEditablePackage={async (timeline) => {
-            await commitEditorData({ timeline });
-            const session: CreationEditorSession = editorSession.current!;
-            const basis = session.projection.basis;
-            const item = basis.canvasItems.find(
-              (item) => item.id === editing.id,
-            );
-            if (!item || item.binding.role !== "editor")
-              throw new Error(t("timeline.package.targetMissing"));
-            const editorId = item.binding.objectRef.id;
-            const document = basis.editorDocuments.find(
-              (document) => document.id === editorId,
-            );
-            if (!document) throw new Error(t("timeline.package.targetMissing"));
-            return exportNativeTimelinePackage(
-              session.projection.client,
-              document.id,
-              document.revision,
-            );
-          }}
-          onPreparePackageImport={(file, replace) => {
-            const session: CreationEditorSession | null = editorSession.current;
-            if (!session) throw new Error(t("timeline.package.targetMissing"));
-            const client = session.projection.client;
-            const item = session.projection.basis.canvasItems.find(
-              (item) => item.id === session.itemId,
-            );
-            const editorId =
-              item?.binding.role === "editor"
-                ? item.binding.objectRef.id
-                : null;
-            const document = session.projection.basis.editorDocuments.find(
-              (document) => document.id === editorId,
-            );
-            if (replace && !document)
-              throw new Error(t("timeline.package.targetMissing"));
-            const operation = new TimelinePackageImport(
-              client,
-              file,
-              replace
-                ? { editorId: document!.id, revision: document!.revision }
-                : undefined,
-            );
-            return async () => {
-              if (
-                historyRef.current.present.id !== client.id ||
-                editorSaving.current
-              )
-                throw new Error(t("canvas.workspace.error.editorUnavailable"));
-              invalidateScheduledAutosave();
-              editorSaving.current = true;
-              try {
-                await saveQueue.current!.wait();
-                if (!(await persist(historyRef.current.present)))
-                  throw new Error(
-                    t("canvas.workspace.error.editorDraftSaveFailed"),
-                  );
-                await operation.run();
-                const projection = workspaceProjection(client.id);
-                const next = await projection.read(client.snapshot);
-                if (historyRef.current.present.id !== client.id)
-                  throw new Error(
-                    t("canvas.workspace.error.editorUnavailable"),
-                  );
-                const current = historyRef.current.present;
-                const merged = {
-                  ...next,
-                  viewport: current.viewport,
-                  settings: current.settings,
-                };
-                projection.baseline = merged;
-                projection.basis = client.snapshot;
-                setHistory((history) => ({ ...history, present: merged }));
-                if (replace) {
-                  const node = merged.nodes.find(
-                    (node) => node.id === session.itemId,
-                  );
-                  if (!node?.data.timeline)
-                    throw new Error(t("timeline.package.targetMissing"));
-                  editorSession.current = new CreationEditorSession(
-                    client,
-                    merged,
-                    node.id,
-                  );
-                  editorOrigin.current = captureEditorSource(client.id, node);
-                  setEditing(node);
-                  return node.data.timeline;
-                }
-              } finally {
-                editorSaving.current = false;
-                client.install(client.snapshot);
-              }
-            };
-          }}
-          onPrepareRender={async (timeline) => {
-            if ((await commitEditorData({ timeline })) === false)
-              throw new Error(t("canvas.workspace.error.timelineUnsaved"));
-            const client = creationClient(doc.id);
-            const publish = timelinePublication(
-              client,
-              editorSession.current!.projection.basis,
-              editing.id,
-            );
-            return async (result) => {
-              await publish(result);
-              client.install(client.snapshot);
-              notify(t("canvas.workspace.toast.compositeSaved"));
-              return true;
-            };
-          }}
-          onRender={(result) => editorOutputs([result])}
-          onClose={closeEditor}
-        />
-      )}
-      {editing && editorMode === "default" && editing.type === "stack" && (
-        <StackEditor
-          node={editing}
-          nodes={doc.nodes}
-          onApply={(stack) => {
-            return commitEditorData({ stack });
-          }}
-          onClose={closeEditor}
-          onSelectNode={(id) => {
-            const node = doc.nodes.find((node) => node.id === id);
-            if (node) selectAndFocus(node);
-          }}
-        />
-      )}
-      {editing && editorMode === "default" && editing.type === "tool" && (
-        <ToolEditor
-          node={editing}
-          onApply={(tool) => commitEditorData({ tool })}
-          onClose={closeEditor}
-        />
-      )}
-      {editing && editorMode === "default" && editing.type === "motion" && (() => {
-        const motionProjectId = doc.id;
-        const motionNodeId = editing.id;
-        return (
-        <MotionEditor
-          key={`${motionProjectId}:${motionNodeId}`}
-          node={editing}
-          projectId={motionProjectId}
-          liveTextOverrides={Object.fromEntries(
-            doc.edges
-              .filter(
-                (edge) =>
-                  edge.target === editing.id &&
-                  edge.intent === "assembly_input" &&
-                  edge.assemblySlotId,
-              )
-              .map((edge) => {
-                const srcNode = doc.nodes.find((n) => n.id === edge.source);
-                return srcNode?.type === "text" && srcNode.data.text !== undefined
-                  ? [
-                      edge.assemblySlotId!,
-                      { title: srcNode.data.title, content: srcNode.data.text },
-                    ]
-                  : null;
-              })
-              .filter(
-                (entry): entry is [string, { title: string; content: string }] =>
-                  entry !== null,
-              ),
-          )}
-          onApply={(motion, opts) =>
-            commitNodeMotion(motionProjectId, motionNodeId, motion, opts)
-          }
-          onPrepareRender={async (motion) => {
-            if ((await commitNodeMotion(motionProjectId, motionNodeId, motion, { silent: true })) === false)
-              throw new Error(t("motion.editor.saveFailed"));
-            return async (result) =>
-              publishNodeMotionResult(
-                { documentId: motionProjectId, nodeId: motionNodeId, kind: "motion" },
-                result,
-              );
-          }}
-          onClose={closeEditor}
-        />
-        );
-      })()}
-      {editing && editorMode === "default" && editing.type === "external" && (
-        <Suspense
-          fallback={
-            <EditorModal
-              title={t("canvas.workspace.director.opening")}
-              subtitle={t("canvas.workspace.director.subtitle")}
-              onClose={closeEditor}
-            >
-              <p>{t("canvas.workspace.director.loading")}</p>
-            </EditorModal>
-          }
-        >
-          <DirectorStage
-            onPrepareRender={async (localStage) => {
-              await commitEditorData({ localStage });
-              const origin = editorOrigin.current!;
-              const client = creationClient(doc.id);
-              mediaPublications.current.set(
-                origin,
-                new MediaPublication(client, client.snapshot, origin.nodeId),
-              );
-              return async (result) => addLinkedOutputs(origin, [result]);
-            }}
-            onRender={(result) => editorOutputs([result])}
-            node={editing}
-            onApply={(localStage, screenshot) =>
-              commitEditorData({
-                localStage,
-                ...(screenshot
-                  ? {
-                      src: screenshot,
-                      mimeType: "image/png",
-                      assetState: "ready",
-                      media: undefined,
-                    }
-                  : {}),
-              })
-            }
-            onClose={closeEditor}
-          />
-        </Suspense>
-      )}
-      {editing &&
-        editing.type === "image" &&
-        ["default", "layers"].includes(editorMode) && (
-          <ImageEditor
-            node={editing}
-            initialTab={editorMode === "layers" ? "layers" : "crop"}
-            initialLayers={editing.data.layers}
-            embedSourcesOnApply={false}
-            onClose={closeEditor}
-            onApply={(src, layers, crop) =>
-              commitEditorData({
-                src,
-                mimeType: "image/png",
-                assetState: "ready",
-                layers,
-                imageCrop: crop,
-                media: crop
-                  ? { width: crop.width, height: crop.height }
-                  : layers
-                    ? { width: layers.width, height: layers.height }
-                    : undefined,
-                taskDraft: undefined,
-              })
-            }
-          />
-        )}
-      {editing &&
-        editing.type === "image" &&
-        ["annotation", "grid", "mask"].includes(editorMode) && (
-          <LocalImageTools
-            node={editing}
-            mode={editorMode as "annotation" | "grid" | "mask"}
-            onClose={closeEditor}
-            onApply={(outputs, task) =>
-              editorOutputs(
-                outputs.map((output) => ({
-                  kind: "image",
-                  src: output.src,
-                  mimeType: output.mimeType,
-                  title: output.title,
-                  media: { width: output.width, height: output.height },
-                })),
-                task,
-              )
-            }
-            onSelection={(selection) => {
-              const origin = editorOrigin.current;
-              if (!origin) return;
-              const current = validateNodeActionSource(
-                historyRef.current.present,
-                origin,
-              );
-              if (!current.node) {
-                notify(current.error);
-                return;
-              }
-              const spec = CANVAS_TOOLS.find((tool) => tool.id === maskTool)!;
-              // The panel saved its latest parameters before opening this editor;
-              // editing is an older image snapshot and does not own that draft.
-              const previous =
-                current.node.data.taskDraft?.tool === maskTool
-                  ? current.node.data.taskDraft
-                  : undefined;
-              const draft =
-                previous ??
-                createCanvasToolTask(
-                  maskTool,
-                  [origin.nodeId],
-                  initialToolParameters(spec),
-                );
-              saveActionDraft(origin, { ...draft, selection });
-              setActionSession({
-                ...origin,
-                tool: maskTool,
-                token: crypto.randomUUID(),
-              });
-              focusSelection(origin.nodeId);
-            }}
-          />
-        )}
-      {editing &&
-        ["video", "audio"].includes(editing.type) &&
-        ["trim", "frame", "extract-audio", "crop"].includes(editorMode) && (
-          <LocalMediaEditor
-            node={editing}
-            mode={editorMode as "trim" | "frame" | "extract-audio" | "crop"}
-            onApply={(output, task) => editorOutputs([output], task)}
-            onClose={closeEditor}
-          />
-        )}
+      <EditorHost
+        rt={rt}
+        readOnly={readOnly}
+        getAssistantModel={() => {
+          const active = assistantModel.current;
+          return active?.projectId === doc.id ? active.selection : null;
+        }}
+      />
       {firstRunArriving && (
         <div className="cw-first-run-arrival" aria-hidden="true" onAnimationEnd={() => setFirstRunArriving(false)} />
       )}
@@ -3701,122 +2388,29 @@ export function WorkspaceView({ rt, editingState, editSession }: {
           else rt.revealCreatedNodes.current(nodes, [...current.nodes, ...missing]);
         }}
       />}
-      {settingsOpen && (
-        <SettingsDialog
-          catalog={backendCatalog}
-          theme={theme}
-          initialCategory={settingsCategory}
-          initialModelKind={settingsModelKind}
-          focusVideoLimit={focusVideoLimit}
-          canvasEntry={canvasEntry.current ? {
-            ready: canvasModelReady(),
-            onContinue: () => {
-              if (!canvasModelReady()) return;
-              setSettingsOpen(false);
-              setSettingsModelKind(null);
-              resolveCanvasEntry(true);
-            },
-          } : undefined}
-          onClose={() => {
-            setFocusVideoLimit(false);
-            resolveCanvasEntry(false);
-            setSettingsModelKind(null);
-            setSettingsOpen(false);
-          }}
-        />
-      )}
-      {exampleEntries && (
-        <ExampleCanvasDialog
-          entries={exampleEntries}
-          onClose={() => setExampleEntries(null)}
-          onImport={(archive) => importCanvasArchive(archive)}
-        />
-      )}
-      {help && (
-        <div className="cw-modal-backdrop" onClick={() => setHelp(false)}>
-          <section
-            className="cw-modal cw-help"
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-label={t("canvas.workspace.help.dialogLabel")}
-          >
-            <div className="cw-panel-heading">
-              <h2>{t("canvas.workspace.help.title")}</h2>
-              <IconButton
-                name="close"
-                label={t("canvas.workspace.help.close")}
-                onClick={() => setHelp(false)}
-              />
-            </div>
-            <p>
-              {t("canvas.workspace.help.body")}
-            </p>
-            <dl>
-              {helpShortcuts(navigator.platform.includes("Mac"), t).map(
-                ([name, key]) => (
-                  <div key={name}>
-                    <dt>{name}</dt>
-                    <dd>{key}</dd>
-                  </div>
-                ),
-              )}
-            </dl>
-          </section>
-        </div>
-      )}
+      <WorkspaceModalDialogs
+        rt={rt}
+        settingsModelKind={settingsModelKind}
+        focusVideoLimit={focusVideoLimit}
+        canvasEntryActive={Boolean(canvasEntry.current)}
+        canvasModelReady={canvasModelReady}
+        onResolveCanvasEntry={resolveCanvasEntry}
+        onClearFocusVideoLimit={() => setFocusVideoLimit(false)}
+        onClearSettingsModelKind={() => setSettingsModelKind(null)}
+        exampleEntries={exampleEntries}
+        onCloseExamples={() => setExampleEntries(null)}
+      />
     </div>
   );
   return (
     <>
       <EditorModeSwitchContext.Provider value={modeSwitch}>{workspace}</EditorModeSwitchContext.Provider>
-      {subjectImport && (
-        <SubjectImportDialog
-          projectId={subjectImport.projectId}
-          targetId={subjectImport.nodeId}
-          initialTab={subjectImport.tab}
-          slot={subjectImport.slot}
-          targetIssue={
-            doc.id !== subjectImport.projectId
-              ? t("canvas.workspace.error.projectSwitched")
-              : (subjectImportSelection(doc, [subjectImport.nodeId]).issue ??
-                (() => {
-                  const target = doc.nodes.find(
-                    (node) => node.id === subjectImport.nodeId,
-                  );
-                  return target &&
-                    subjectTargetIdentity(target) !== subjectImport.identity
-                    ? t("canvas.workspace.error.subjectTargetChanged")
-                    : null;
-                })())
-          }
-          busy={subjectLibraryBusy || switching || projectRenaming}
-          onClose={() => setSubjectImport(null)}
-          onConfirm={confirmSubjectImport}
-        />
-      )}
-      {libraryOpen && (
-        <AssetLibraryDialog
-          readOnly={readOnly}
-          currentId={doc.id}
-          liveCanvas={liveCanvas}
-          subjectBusy={subjectLibraryBusy || switching || projectRenaming}
-          backupSubjectIssue={
-            single?.type === "subject" &&
-            single.data.subject?.main?.src &&
-            single.data.assetState !== "missing"
-              ? null
-              : t("canvas.workspace.error.selectSingleSubject")
-          }
-          onImportSubjects={(items) => importLibrarySubjects(items)}
-          onBackupSubject={backupLibrarySubject}
-          onClose={() => {
-            setLibraryOpen(false);
-            referenceTarget.current = null;
-          }}
-          onImportCanvas={importCanvasSource}
-          onInsert={insertLibraryItems}
-        />
-      )}
+      <WorkspaceOverlayDialogs
+        rt={rt}
+        readOnly={readOnly}
+        framePicker={framePicker}
+        onClearFramePicker={() => setFramePicker(undefined)}
+      />
       {pendingRebase && pendingRebase.projectId === doc.id && (
         <NodeConflictOverlay
           conflicts={pendingRebase.rebased.conflicts}

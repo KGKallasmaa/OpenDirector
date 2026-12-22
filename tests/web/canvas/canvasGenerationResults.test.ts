@@ -15,6 +15,7 @@ import {
   type LinkedMediaResult,
   captureEditorSource,
   appendPendingResult,
+  appendPresetGeneration,
   fillPendingResult,
   pendingResultNode,
   removePendingResult,
@@ -686,6 +687,21 @@ import {
     };
     return { source, document, origin };
   }
+
+  test("toolbar presets create editable generation inputs, not tool placeholders", () => {
+    const { source, document, origin } = fixture();
+    const settings = { ...document.settings, mode: "image" as const, modelConfigId: "selected" };
+    const result = appendPresetGeneration(document, origin, "Views", settings, "four-view", true);
+    const target = result.document.nodes.at(-1)!;
+    assert.equal(target.data.mediaRole, "generation");
+    assert.equal(target.data.settings?.imagePreset, "four-view");
+    assert.equal(target.data.settings?.faceEmphasis, true);
+    assert.equal(target.data.settings?.modelConfigId, "selected");
+    assert.equal(result.document.edges[0]?.source, source.id);
+    assert.equal(result.document.edges[0]?.target, target.id);
+    assert.equal(result.document.edges[0]?.intent, "generation_input");
+    assert.equal(document.nodes.length, 1);
+  });
 
   test("Canvas Pending Results — appendPendingResult / pendingResultNode", () => {
     // a running tool gets an empty result node linked to the right of its source

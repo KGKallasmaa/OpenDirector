@@ -34,7 +34,7 @@ from opendirector.domain.creation.validation import ContractError
 from opendirector.domain.media.image_presets import preset_prompt
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.providers.minimax_speech import is_minimax_speech
-from opendirector.domain.providers import higgsfield, kling_models
+from opendirector.domain.providers import bailian, higgsfield, kling_models
 from opendirector.domain.providers.runninghub_models import runninghub_parameters
 from opendirector.domain.generation import GenerationFailure
 from opendirector.domain.projects import ProjectError
@@ -203,6 +203,8 @@ class CreationGeneration(GenerationRuntime):
             if content is not None:
                 content.insert(0, dict(type='text', text=prefix + ('\n\n' if content else '')))
         adapter_content = {}
+        if spec.kind == 'video' and spec.parameters.seedance:
+            adapter_content['arkMedia'] = [item.model_dump() for item in spec.parameters.seedance.arkMedia]
         if job.runningHubSucceededAt:
             adapter_content['runningHubSucceededAt'] = job.runningHubSucceededAt.isoformat()
         if spec.kind == 'video' and spec.arkReferenceAssetIds:
@@ -323,6 +325,8 @@ class CreationGeneration(GenerationRuntime):
                 params['voice'] = intent['voice']
             if intent.get('outputVideo'):
                 params['output_video'] = True
+        elif spec.kind == 'audio' and input_rules(config)['profile'] == 'bailian-speech':
+            params = dict(voice=intent.get('voice') or bailian.DEFAULT_VOICE)
         elif spec.kind == 'audio' and intent.get('voice'):
             params['voice' if config['protocol'] == 'openai' else 'speaker'] = intent['voice']
         if spec.kind == 'video':
@@ -360,6 +364,28 @@ class CreationGeneration(GenerationRuntime):
                 # 2.5 rejects an explicit ratio on first/last frames: the keyframe
                 # image decides the output ratio, so the request must say adaptive.
                 params['ratio'] = 'adaptive'
+            if rules['profile'] == 'seedance-2.6':
+                options = spec.parameters.seedance
+                params.update(output_format=spec.parameters.outputFormat or 'mp4',
+                              return_last_frame=spec.parameters.returnLastFrame)
+                if spec.parameters.autoDuration:
+                    params['duration'] = -1
+                if node['videoMode'] == 'first_frame' and any(records[key]['kind'] == 'image' for key in node['referenceIds']):
+                    params['ratio'] = 'adaptive'
+                if options:
+                    if options.arkMedia and node['videoMode'] == 'first_frame':
+                        params['ratio'] = 'adaptive'
+                    if options.priority:
+                        params['priority'] = options.priority
+                    if options.taskType != 'auto':
+                        params['omni_reference_task_type'] = options.taskType
+                    if options.taskType in {'edit', 'extend'}:
+                        params['ratio'] = 'adaptive'
+                    if options.taskType == 'edit':
+                        params['duration'] = -1
+                    if options.webSearch:
+                        params['tools'] = [{'type': 'web_search'}]
+                    params['execution_expires_after'] = options.expiresAfter
             output = dict(intent)
             if output.get('resolution') == 'auto' and output.get('aspectRatio') and rules['profile'] in {'standard-video', 'fasth3-omni', 'vllm-omni-h3'}:
                 if node.get('videoMode') == 'continuation':
@@ -407,7 +433,7 @@ class CreationGeneration(GenerationRuntime):
             profile = input_rules(config)['profile']
             return dict(kind=kind, size=parameters['size'],
                 quality=parameters.get('quality', 'auto'),
-                responseFormat='b64_json' if profile in {'vllm-omni-image', 'vllm-omni-qwen-image'} else 'url' if config['protocol'] == 'volcengine' or profile in {'moss-image', 'minimax-h3-image', 'bigmodel-glm-image', 'openrouter-image'} else None,
+                responseFormat='b64_json' if profile in {'vllm-omni-image', 'vllm-omni-qwen-image'} else 'url' if config['protocol'] == 'volcengine' or profile in {'moss-image', 'minimax-h3-image', 'bigmodel-glm-image', 'openrouter-image', 'bailian-image'} else None,
                 outputFormat='png', watermark=parameters.get('watermark_enabled', parameters.get('watermark')),
                 numInferenceSteps=parameters.get('num_inference_steps'), guidanceScale=parameters.get('guidance_scale'))
         if kind == 'audio' and parameters.get('creation_type') == 'music':
@@ -429,6 +455,8 @@ class CreationGeneration(GenerationRuntime):
                         subtitleAssetId=parameters.get('subtitleAssetId'),
                         generateSubtitles=parameters.get('generate_subtitles', True))
         if kind == 'audio':
+            if input_rules(config)['profile'] == 'bailian-speech':
+                return dict(kind=kind, voice=parameters['voice'], format='wav', sampleRate=24000)
             if input_rules(config)['profile'] in {'moss-speech', 'minimax-speech'}:
                 return dict(kind=kind, voice=parameters['voice'], format='mp3')
             if input_rules(config)['profile'] == 'zhipu-speech':
@@ -440,6 +468,8 @@ class CreationGeneration(GenerationRuntime):
             return dict(kind=kind, durationSeconds=None if parameters['duration'] == -1 else parameters['duration'],
                         resolution=parameters['resolution'], watermark=parameters['watermark'],
                         generateAudio=parameters['audio'])
+        if parameters.get('duration') == -1:
+            parameters = {k: v for k, v in parameters.items() if k != 'duration'}
         mapping = {'durationSeconds': 'duration', 'size': 'size', 'resolution': 'resolution', 'fps': 'fps',
             'numFrames': 'num_frames', 'numInferenceSteps': 'num_inference_steps', 'guidanceScale': 'guidance_scale',
             'seed': 'seed', 'watermark': 'watermark', 'generateAudio': 'generate_audio'}
@@ -1150,7 +1180,8 @@ class CreationGeneration(GenerationRuntime):
             changes['remoteCancellation'] = ('unknown' if task.get('errorDetails') else 'requested') if task.get('externalTaskId') else 'not_requested'
             if changes['recovery'] == 'submit':
                 changes['resumeAllowed'] = False
-        if job.cancelRequested and (task.get('errorDetails') or {}).get('providerStatus') == 'cancelled':
+        if job.cancelRequested and (task.get('remoteCancellation') == 'confirmed'
+                or (task.get('errorDetails') or {}).get('providerStatus') == 'cancelled'):
             changes.update(status='cancelled', remoteCancellation='confirmed', resumeAllowed=False, recovery='retry')
         updated = Job.model_validate({**job.model_dump(), **changes, 'revision': job.revision + 1})
         if updated.model_copy(update={'revision': job.revision}) == job:
@@ -1443,7 +1474,9 @@ class CreationGeneration(GenerationRuntime):
                     raise ProjectError('原模型配置已变化，供应商取消未确认。', 409)
                 trace_token = MODEL_JOB_CONTEXT.set((str(project_id), str(job_id)))
                 try:
-                    await self.provider.cancel(config, job.externalTaskId)
+                    result = await self.provider.cancel(config, job.externalTaskId)
+                    if result == 'confirmed':
+                        task['remoteCancellation'] = 'confirmed'
                 finally:
                     MODEL_JOB_CONTEXT.reset(trace_token)
                 task.update(status='cancelled', recovery='remote', resumeAllowed=True, errorDetails=None)

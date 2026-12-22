@@ -1,15 +1,21 @@
 """Real media and durable project contracts; generation/analysis are explicit doubles."""
 from test_creation_canvas_service import make_project_case
+from collections import OrderedDict
 import asyncio
+import copy
 import functools
+import hashlib
 import json
 from pathlib import Path
+import subprocess
 import tempfile
+import threading
 from uuid import uuid5, uuid4, UUID
 from unittest.mock import AsyncMock
 
 import pytest
-from opendirector.media import character_workshop as media
+from opendirector.infrastructure import creation_uploads, generation_results
+from opendirector.media import character_workshop as media, probe as media_probe
 from opendirector.application.character_workshop import CharacterWorkshop
 from opendirector.application.creation.creation_generation import CreationGeneration
 from opendirector.infrastructure.model_configs import ModelConfigs
@@ -210,6 +216,138 @@ async def workshop_chat(self,config,request):
         anchorIds=[a['id'] for a in m['anchors']],sourceDescription='Source person',
         targetDescription='Target person',temporalObservations=[]) for m in mappings],
         preservationRules=[],unresolvedIssues=[]))
+
+
+MEDIA_CACHE_LOCK = threading.Lock()
+MEDIA_CACHES = {name: OrderedDict() for name in ('probe', 'facts', 'detect', 'prepare', 'restore', 'frame')}
+
+
+def cached_media_value(name, key, limit, compute):
+    store = MEDIA_CACHES[name]
+    with MEDIA_CACHE_LOCK:
+        if key in store:
+            store.move_to_end(key)
+            return store[key]
+    value = compute()
+    with MEDIA_CACHE_LOCK:
+        store[key] = value
+        store.move_to_end(key)
+        while len(store) > limit:
+            store.popitem(last=False)
+    return value
+
+
+def file_digest(path):
+    candidate = Path(path)
+    return hashlib.sha256(candidate.read_bytes()).hexdigest() if candidate.is_file() else None
+
+
+@pytest.fixture(autouse=True)
+def fast_workshop_media(monkeypatch):
+    orig_ffmpeg = media.ffmpeg
+    orig_facts = media.facts
+    orig_detect = media.detect
+    orig_prepare = media.prepare
+    orig_restore = media.restore
+    orig_frame = media.frame
+    orig_probe_file = media_probe.probe_file
+    orig_check_output = subprocess.check_output
+
+    def fast_ffmpeg(*args, capture=False):
+        items = list(args)
+        if 'libx264' in items:
+            if '-preset' in items:
+                items[items.index('-preset') + 1] = 'ultrafast'
+            else:
+                index = items.index('libx264') + 1
+                items[index:index] = ['-preset', 'ultrafast']
+        return orig_ffmpeg(*items, capture=capture)
+
+    def fast_probe_file(file, kind, *, include_container=False, include_codecs=False, verify_packets=False):
+        key = file_digest(file)
+        if key is None:
+            return orig_probe_file(file, kind, include_container=include_container,
+                                   include_codecs=include_codecs, verify_packets=verify_packets)
+        return copy.deepcopy(cached_media_value(
+            'probe', (key, kind, include_container, include_codecs, verify_packets), 64,
+            lambda: orig_probe_file(file, kind, include_container=include_container,
+                                    include_codecs=include_codecs, verify_packets=verify_packets),
+        ))
+
+    def fast_facts(path):
+        if media.subprocess.check_output is not orig_check_output:
+            return orig_facts(path)
+        key = file_digest(path)
+        if key is None:
+            return orig_facts(path)
+        return copy.deepcopy(cached_media_value('facts', key, 64, lambda: orig_facts(path)))
+
+    def fast_detect(path, threshold=3., maximum=None):
+        key = file_digest(path)
+        if key is None:
+            return orig_detect(path, threshold=threshold, maximum=maximum)
+        return copy.deepcopy(cached_media_value(
+            'detect', (key, float(threshold), maximum), 64,
+            lambda: orig_detect(path, threshold=threshold, maximum=maximum),
+        ))
+
+    def fast_prepare(source, start, end, seconds, fps, output, *, info=None):
+        key = file_digest(source)
+        if key is None:
+            return orig_prepare(source, start, end, seconds, fps, output, info=info)
+
+        def run():
+            with tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / 'prepared.mp4'
+                orig_prepare(source, start, end, seconds, fps, target, info=info)
+                return target.read_bytes()
+
+        Path(output).write_bytes(cached_media_value(
+            'prepare', (key, float(start), float(end), float(seconds), float(fps)), 32, run,
+        ))
+
+    def fast_restore(raw, duration, fps, output):
+        key = file_digest(raw)
+        if key is None:
+            return orig_restore(raw, duration, fps, output)
+
+        def run():
+            with tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / 'restored.mp4'
+                orig_restore(raw, duration, fps, target)
+                return target.read_bytes()
+
+        Path(output).write_bytes(cached_media_value(
+            'restore', (key, float(duration), float(fps)), 32, run,
+        ))
+
+    def fast_frame(path, time, output, *, start=0, end=None, info=None):
+        key = file_digest(path)
+        if key is None:
+            return orig_frame(path, time, output, start=start, end=end, info=info)
+        suffix = Path(output).suffix
+
+        def run():
+            with tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / ('frame' + (suffix or '.png'))
+                decoded = orig_frame(path, time, target, start=start, end=end, info=info)
+                return decoded, target.read_bytes()
+
+        decoded, data = cached_media_value(
+            'frame', (key, float(time), float(start), None if end is None else float(end), suffix), 128, run,
+        )
+        Path(output).write_bytes(data)
+        return decoded
+
+    monkeypatch.setattr(media, 'ffmpeg', fast_ffmpeg)
+    monkeypatch.setattr(media, 'facts', fast_facts)
+    monkeypatch.setattr(media, 'detect', fast_detect)
+    monkeypatch.setattr(media, 'prepare', fast_prepare)
+    monkeypatch.setattr(media, 'restore', fast_restore)
+    monkeypatch.setattr(media, 'frame', fast_frame)
+    monkeypatch.setattr(media_probe, 'probe_file', fast_probe_file)
+    monkeypatch.setattr(creation_uploads, 'probe_file', fast_probe_file)
+    monkeypatch.setattr(generation_results, 'probe_file', fast_probe_file)
 
 
 @pytest.fixture
@@ -1091,12 +1229,9 @@ async def check_durable_direct_generation_candidates_adoption_export_and_recover
 
 
 @pytest.mark.anyio
-async def test_one_step_keyframes_share_clip_analysis_and_keep_unedited_previews(tmp_path_factory):
-    for on_failure in [None, 'retry', 'skip']:
-        with pytest.MonkeyPatch.context() as monkeypatch:
-            tmp_path = tmp_path_factory.mktemp('case')
-            project = make_project_case(tmp_path)
-            await check_one_step_keyframes_share_clip_analysis_and_keep_unedited_previews(project, tmp_path, monkeypatch, on_failure)
+@pytest.mark.parametrize('on_failure', [None, 'retry', 'skip'])
+async def test_one_step_keyframes_share_clip_analysis_and_keep_unedited_previews(project, tmp_path, monkeypatch, on_failure):
+    await check_one_step_keyframes_share_clip_analysis_and_keep_unedited_previews(project, tmp_path, monkeypatch, on_failure)
 
 
 async def check_one_step_keyframes_share_clip_analysis_and_keep_unedited_previews(project, tmp_path, monkeypatch, on_failure):
@@ -1380,12 +1515,12 @@ def store_jobs(service,pid):
 
 
 @pytest.mark.anyio
-async def test_analysis_and_generation_use_only_selected_interval(tmp_path_factory):
-    for index, outside, analyzer_model in [(0,False,None),(1,False,None),(1,True,None),(1,False,'Qwen3.8-27B'),(1,True,'Qwen3.8-27B'),(1,False,'Qwen3.8-Max')]:
-        with pytest.MonkeyPatch.context() as monkeypatch:
-            tmp_path = tmp_path_factory.mktemp('case')
-            project = make_project_case(tmp_path)
-            await check_analysis_and_generation_use_only_selected_interval(project, tmp_path, monkeypatch, index, outside, analyzer_model)
+@pytest.mark.parametrize(
+    ('index', 'outside', 'analyzer_model'),
+    [(0, False, None), (1, False, None), (1, True, None), (1, False, 'Qwen3.8-27B'), (1, True, 'Qwen3.8-27B'), (1, False, 'Qwen3.8-Max')],
+)
+async def test_analysis_and_generation_use_only_selected_interval(project, tmp_path, monkeypatch, index, outside, analyzer_model):
+    await check_analysis_and_generation_use_only_selected_interval(project, tmp_path, monkeypatch, index, outside, analyzer_model)
 
 
 async def check_analysis_and_generation_use_only_selected_interval(project,tmp_path,monkeypatch,index,outside,analyzer_model):
@@ -1690,13 +1825,13 @@ async def check_analysis_and_generation_use_only_selected_interval(project,tmp_p
 
 
 @pytest.mark.anyio
-async def test_follow_harness_uses_full_clip_and_keeps_keyframes_when_video_rewrite_fails(tmp_path_factory):
-    for failure_mode in [None, 'workshop_keyframe_prompt_write', 'workshop_prompt_harness',
-                                              'workshop_analysis_timeout', 'workshop_analysis_harness_model']:
-        with pytest.MonkeyPatch.context() as monkeypatch:
-            tmp_path = tmp_path_factory.mktemp('case')
-            project = make_project_case(tmp_path)
-            await check_follow_harness_uses_full_clip_and_keeps_keyframes_when_video_rewrite_fails(project, tmp_path, monkeypatch, failure_mode)
+@pytest.mark.parametrize(
+    'failure_mode',
+    [None, 'workshop_keyframe_prompt_write', 'workshop_prompt_harness',
+     'workshop_analysis_timeout', 'workshop_analysis_harness_model'],
+)
+async def test_follow_harness_uses_full_clip_and_keeps_keyframes_when_video_rewrite_fails(project, tmp_path, monkeypatch, failure_mode):
+    await check_follow_harness_uses_full_clip_and_keeps_keyframes_when_video_rewrite_fails(project, tmp_path, monkeypatch, failure_mode)
 
 
 async def check_follow_harness_uses_full_clip_and_keeps_keyframes_when_video_rewrite_fails(project, tmp_path, monkeypatch, failure_mode):
@@ -1887,12 +2022,9 @@ async def test_batch_admits_all_segments_before_launch_and_replays(project,tmp_p
 
 
 @pytest.mark.anyio
-async def test_length_split_uses_previous_result_tail_in_reference_mode(tmp_path_factory):
-    for legacy, upstream_failed in [(False, False), (True, False), (False, True)]:
-        with pytest.MonkeyPatch.context() as monkeypatch:
-            tmp_path = tmp_path_factory.mktemp('case')
-            project = make_project_case(tmp_path)
-            await check_length_split_uses_previous_result_tail_in_reference_mode(project, tmp_path, monkeypatch, legacy, upstream_failed)
+@pytest.mark.parametrize(('legacy', 'upstream_failed'), [(False, False), (True, False), (False, True)])
+async def test_length_split_uses_previous_result_tail_in_reference_mode(project, tmp_path, monkeypatch, legacy, upstream_failed):
+    await check_length_split_uses_previous_result_tail_in_reference_mode(project, tmp_path, monkeypatch, legacy, upstream_failed)
 
 
 async def check_length_split_uses_previous_result_tail_in_reference_mode(project, tmp_path, monkeypatch, legacy, upstream_failed):
@@ -3281,12 +3413,9 @@ async def test_workshop_recovers_interrupted_analysis_on_startup(project, tmp_pa
 
 
 @pytest.mark.anyio
-async def test_locked_workshop_prompt_bypasses_analysis_and_writing(tmp_path_factory):
-    for interruption in [None, 'download', 'connect']:
-        with pytest.MonkeyPatch.context() as monkeypatch:
-            tmp_path = tmp_path_factory.mktemp('case')
-            project = make_project_case(tmp_path)
-            await check_locked_workshop_prompt_bypasses_analysis_and_writing(project, tmp_path, monkeypatch, interruption)
+@pytest.mark.parametrize('interruption', [None, 'download', 'connect'])
+async def test_locked_workshop_prompt_bypasses_analysis_and_writing(project, tmp_path, monkeypatch, interruption):
+    await check_locked_workshop_prompt_bypasses_analysis_and_writing(project, tmp_path, monkeypatch, interruption)
 
 
 async def check_locked_workshop_prompt_bypasses_analysis_and_writing(project, tmp_path, monkeypatch, interruption):

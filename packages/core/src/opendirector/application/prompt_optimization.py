@@ -43,6 +43,7 @@ SKILLS = {
     'vllm-omni-h3': H3_OFFICIAL_PROMPT_SKILL,
     'comfyui-h3': H3_OFFICIAL_PROMPT_SKILL,
     'minimax-h3-official': H3_OFFICIAL_PROMPT_SKILL,
+    'seedance-2.6': 'seedance-prompt-optimization',
     'seedance-2.0': 'seedance-prompt-optimization',
 }
 MEDIA_PAYLOAD_LIMIT = 32 * 1024 * 1024
@@ -207,6 +208,11 @@ class PromptOptimization:
                         aspectRatio=spec.parameters.aspectRatio, size=spec.parameters.size)
             pictures = {key: f'<Picture {i}>' for i, key in enumerate(dict.fromkeys(
                 source.asset.assetId for _, source in sources if source.asset.kind == 'image'), 1)}
+        if profile == 'seedance-2.6' and spec.parameters.seedance:
+            options = spec.parameters.seedance
+            info['taskType'] = options.taskType
+            if spec.parameters.autoDuration or options.taskType == 'edit':
+                info['durationSeconds'] = None
         user = [{'type': 'text', 'text': f'Generation settings: {json.dumps(info, ensure_ascii=False)}\nDraft:\n{draft}'}]
         included = set()
         audio_omitted = False

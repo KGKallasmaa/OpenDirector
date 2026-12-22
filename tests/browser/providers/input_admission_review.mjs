@@ -117,6 +117,8 @@ try {
     await page.goto(`${base}/ai-tool/ai-canvas/${projectId}`);
     const saved = page.getByText(en ? "Saved on this device" : "已保存到本机", { exact: true });
     await saved.waitFor();
+    headers["X-OpenDirector-Client-Partition"] = await page.evaluate(() =>
+      localStorage.getItem("opendirector.clientPartition.v1") ?? "");
     for (const [index, buffer] of pictures.entries()) {
       await page.getByLabel(en ? "Choose local asset files" : "选择本地素材文件", { exact: true })
         .setInputFiles({ name: `source-${index}.png`, mimeType: "image/png", buffer });

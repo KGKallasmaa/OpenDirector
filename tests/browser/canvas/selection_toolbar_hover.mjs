@@ -53,7 +53,7 @@ try {
 
   const toolbar = page.getByRole("toolbar", { name: "Node actions" });
   await toolbar.waitFor();
-  const label = toolbar.getByRole("button", { name: "Marketing tools", exact: true });
+  const label = toolbar.getByRole("button", { name: "Tools", exact: true });
   await label.waitFor();
   const menu = page.getByRole("menu");
   assert.equal(await menu.count(), 0, "the menu must start closed");

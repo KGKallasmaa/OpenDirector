@@ -9,7 +9,8 @@ export const eventSchema = z.discriminatedUnion('type', [
     const url = new URL(value);
     return url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port !== '' &&
       url.pathname === '/' && !url.username && !url.password && !url.search && !url.hash;
-  }), runtime: z.record(z.string(), z.string()), workspace: z.string().min(1) }),
+  }), runtime: z.record(z.string(), z.string()), workspace: z.string().min(1).nullable(),
+    migrationAvailable: z.boolean().default(false) }),
   z.object({ type: z.literal('fatal'), version: z.literal(1), message: z.string() }),
   z.object({ type: z.literal('inspection'), requestId: z.number().int().positive(),
     agents: z.number().int().nonnegative(), generations: z.number().int().nonnegative(), tools: z.number().int().nonnegative() }),

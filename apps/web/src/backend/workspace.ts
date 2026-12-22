@@ -237,6 +237,7 @@ export function openExampleWorkspaceProject(
 }
 
 let routedOpening: Promise<CanvasDocument> | undefined;
+let primedOpening: Promise<CanvasDocument> | undefined;
 
 export function workspaceProjectPath(id: string) {
   return `/projects/${encodeURIComponent(id)}`;
@@ -259,53 +260,69 @@ export function primeRoutedWorkspace() {
   return routedOpening;
 }
 
+async function loadInitialWorkspace(): Promise<CanvasDocument> {
+  const opened = primeRoutedWorkspace();
+  routedOpening = undefined;
+  if (opened) return opened;
+  let { projects } = await listWorkspaceProjects();
+  let selected: string | undefined;
+  try {
+    selected = localStorage.getItem(lastKey) ?? undefined;
+  } catch {
+    /* Optional hint. */
+  }
+  if (!projects.length) {
+    const id = crypto.randomUUID();
+    try {
+      projects = [await createWorkspaceProject(tNow("errors.backend.untitled"), id, 1)];
+    } catch (error) {
+      // Another window may have created the default directory concurrently.
+      if (!(error instanceof ApiError && error.status === 409)) throw error;
+      projects = (await listWorkspaceProjects()).projects;
+      if (!projects.length) {
+        // Preserve occupied directories, including unsupported old projects.
+        for (let suffix = 2; suffix <= 100 && !projects.length; suffix++) {
+          try {
+            projects = [
+              await createWorkspaceProject(
+                tNow("errors.backend.untitledSuffix", { suffix }),
+                id,
+                suffix,
+              ),
+            ];
+          } catch (conflict) {
+            if (!(conflict instanceof ApiError && conflict.status === 409))
+              throw conflict;
+          }
+        }
+        if (!projects.length) throw error;
+      }
+    }
+  }
+  const document = await openWorkspaceProject(
+    projects.find((project) => project.id === selected) ?? projects[0]!,
+  );
+  return document;
+}
+
+export function primeInitialWorkspace() {
+  if (primedOpening) return primedOpening;
+  primedOpening = loadInitialWorkspace();
+  void primedOpening.catch(() => {});
+  return primedOpening;
+}
+
 let initialization: Promise<CanvasDocument> | undefined;
 export function initializeWorkspace() {
   // StrictMode's concurrent mount effects share in-flight work. A later mount
   // must reread the current project, not reinstall the first empty document.
   initialization ??= (async () => {
-    const opened = primeRoutedWorkspace();
-    routedOpening = undefined;
-    if (opened) return opened;
-    let { projects } = await listWorkspaceProjects();
-    let selected: string | undefined;
-    try {
-      selected = localStorage.getItem(lastKey) ?? undefined;
-    } catch {
-      /* Optional hint. */
+    if (primedOpening) {
+      const primed = primedOpening;
+      primedOpening = undefined;
+      return primed;
     }
-    if (!projects.length) {
-      const id = crypto.randomUUID();
-      try {
-        projects = [await createWorkspaceProject(tNow("errors.backend.untitled"), id, 1)];
-      } catch (error) {
-        // Another window may have created the default directory concurrently.
-        if (!(error instanceof ApiError && error.status === 409)) throw error;
-        projects = (await listWorkspaceProjects()).projects;
-        if (!projects.length) {
-          // Preserve occupied directories, including unsupported old projects.
-          for (let suffix = 2; suffix <= 100 && !projects.length; suffix++) {
-            try {
-              projects = [
-                await createWorkspaceProject(
-                  tNow("errors.backend.untitledSuffix", { suffix }),
-                  id,
-                  suffix,
-                ),
-              ];
-            } catch (conflict) {
-              if (!(conflict instanceof ApiError && conflict.status === 409))
-                throw conflict;
-            }
-          }
-          if (!projects.length) throw error;
-        }
-      }
-    }
-    const document = await openWorkspaceProject(
-      projects.find((project) => project.id === selected) ?? projects[0]!,
-    );
-    return document;
+    return loadInitialWorkspace();
   })().finally(() => {
     initialization = undefined;
   });

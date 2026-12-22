@@ -20,6 +20,7 @@ export function ModelPicker({
   canFetch,
   onFetch,
   onChange,
+  onManualAdd,
   onTest,
   results,
   renderRowTest,
@@ -38,6 +39,7 @@ export function ModelPicker({
   canFetch: boolean;
   onFetch: () => void;
   onChange: (ids: string[]) => void;
+  onManualAdd?: (id: string) => void;
   onTest?: (id: string) => void;
   results: Record<string, ModelTestResult>;
   renderRowTest?: (id: string) => ReactNode;
@@ -94,6 +96,7 @@ export function ModelPicker({
     }
     setManualModels((current) => [...new Set([...current, id])]);
     onChange([...selected, id]);
+    onManualAdd?.(id);
     setManualId("");
     setManualError("");
     setManualOpen(false);
