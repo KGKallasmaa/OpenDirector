@@ -266,8 +266,8 @@ mirrors = ["https://pypi.tuna.tsinghua.edu.cn/packages/"]
   official source only if no mirror passes the initial probe. `custom` probes
   only configured mirrors. `official-only` and invalid settings disable mirrors.
   Defaults include Tsinghua and Alibaba Cloud for pip, Nanjing University and
-  Shanghai Jiao Tong University for CUDA 13.0 and npmmirror for Python.
-  Hugging Face uses the official endpoint unless you configure a mirror.
+  Shanghai Jiao Tong University for CUDA 13.0, npmmirror for Python and
+  hf-mirror.com for models.
 - A nonempty `HF_ENDPOINT` pins Hub downloads even in `official-only` mode.
   Unset it to use TOML selection. Hub workers disable implicit login on
   nonofficial endpoints.

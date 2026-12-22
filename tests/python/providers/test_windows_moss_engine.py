@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from opendirector import local_hardware
+from opendirector import local_download_sources, local_hardware
 from opendirector.application.providers.local_engines import ComfyEngine, LocalAction, LocalEngines, MossEngine
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.providers.local_catalog import model_library
@@ -107,8 +107,18 @@ def test_moss_device_visibility_and_driver_filter(tmp_path, monkeypatch):
         installer.check_device()
 
 
-@pytest.mark.parametrize(('mb', 'profile'), [(6144, 'int8-lowvram'), (12288, 'int8'), (24576, 'bf16')])
-def test_moss_lifecycle_with_range_download_and_persisted_modes(tmp_path, monkeypatch, mb, profile):
+@pytest.mark.parametrize(('mb', 'profile', 'mirror_available'), [
+    (6144, 'int8-lowvram', False), (12288, 'int8', True), (24576, 'bf16', True),
+])
+def test_moss_lifecycle_with_range_download_and_persisted_modes(tmp_path, monkeypatch, mb, profile, mirror_available):
+    (tmp_path / 'download-sources.toml').unlink()
+    monkeypatch.delenv('HF_HUB_OFFLINE', raising=False)
+
+    async def probe(client, name, endpoint, sample, timeout):
+        assert name == 'huggingface' and endpoint == 'https://hf-mirror.com'
+        return 0.1 if mirror_available else None
+
+    monkeypatch.setattr(local_download_sources, 'endpoint_probe', probe)
     engine = engine_for(tmp_path)
     engines = LocalEngines(engine)
     manager = engine.manager
@@ -151,6 +161,9 @@ def test_moss_lifecycle_with_range_download_and_persisted_modes(tmp_path, monkey
     requests = []
 
     def fetch(request):
+        assert request.url.host == ('hf-mirror.com' if mirror_available else 'huggingface.co')
+        if request.headers['range'] == 'bytes=0-0':
+            return httpx.Response(206, headers={'content-range': 'bytes 0-0/6'}, content=content[:1])
         requests.append(request.url.path)
         assert request.headers['range'] == 'bytes=0-5'
         return httpx.Response(206, content=content)
