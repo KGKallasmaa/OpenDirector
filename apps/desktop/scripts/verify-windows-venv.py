@@ -22,7 +22,7 @@ def recover(root: Path, index: str, dependency: Path):
     layout.source.mkdir(parents=True)
     (layout.source / 'requirements.txt').write_text('smoke_dependency==1.0\n', encoding='utf-8')
     subprocess.run([sys.executable, '-I', '-m', 'venv', '--without-pip', layout.venv], check=True)
-    pip = [layout.python, '-I', '-m', 'pip', '--version']
+    pip = [layout.python, '-I', '-X', 'utf8', '-m', 'pip', '--version']
     if subprocess.run(pip, capture_output=True).returncode == 0:
         raise RuntimeError('Expected an incomplete environment without pip')
     marker = layout.venv / 'preserve.txt'

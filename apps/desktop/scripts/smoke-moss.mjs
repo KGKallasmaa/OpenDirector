@@ -23,7 +23,10 @@ try {
   await dialog.getByRole('button', { name: 'Download and start' }).click();
   const accepted = await action;
   assert.ok(accepted.ok(), await accepted.text());
-  await dialog.getByRole('button', { name: 'Done', exact: true }).click({ timeout: 180000 });
+  const result = dialog.getByRole('button', { name: /^(Done|Retry)$/ });
+  await result.waitFor({ timeout: 180000 });
+  assert.equal((await result.innerText()).trim(), 'Done');
+  await result.click();
   await card.getByText('Running', { exact: true }).waitFor();
 } catch (error) {
   console.error(await page.locator('body').innerText());

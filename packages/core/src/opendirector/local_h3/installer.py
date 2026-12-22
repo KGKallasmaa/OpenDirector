@@ -329,11 +329,11 @@ class Installer:
         layout = self.layout
         if not layout.python.is_file():
             self._run([self.python, '-m', 'uv', 'venv', '--python', self.python, layout.venv])
-        probe = [layout.python, '-I', '-m', 'pip', '--version']
+        probe = [layout.python, '-I', '-X', 'utf8', '-m', 'pip', '--version']
         installed = self._imports('pip')
         if installed or self._imports('ensurepip'):
             if not installed:
-                self._run([layout.python, '-I', '-m', 'ensurepip', '--upgrade'])
+                self._run([layout.python, '-I', '-X', 'utf8', '-m', 'ensurepip', '--upgrade'])
             try:
                 return None, self._run(probe)
             except LocalH3Error:

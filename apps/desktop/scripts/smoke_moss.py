@@ -85,7 +85,7 @@ def exercise(workspace, index, weights, received):
             server.should_exit = True
             thread.join(30)
         assert record['state'] == 'ready' and record['configId'], record
-        subprocess.run([layout.python, '-I', '-m', 'pip', '--version'], check=True)
+        subprocess.run([layout.python, '-I', '-X', 'utf8', '-m', 'pip', '--version'], check=True)
         assert sorted(received) == sorted(item.path for item in weights), received
         assert all((layout.models / item.path).read_bytes() == item.path.encode() for item in weights)
         print('MOSS fresh deployment reached ready with installed packages and verified fixture weights')
