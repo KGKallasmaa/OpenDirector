@@ -1,3 +1,4 @@
+import { workspaceFolderControls } from "../../backend/folders";
 import type { FolderKey, FolderLocations, FolderSource } from "../../backend/folders";
 import { useEffect, useState } from "react";
 import { FolderPicker } from "./FolderPicker";
@@ -50,6 +51,7 @@ export function WorkspaceSettings({ deployment = false }: { deployment?: boolean
       {fields.map(([key, label, hint]) => {
         const location = locations?.[key];
         if (!location) return null;
+        const controls = workspaceFolderControls({ key, location, deployment });
         return (
           <div key={key} className="cw-settings-field cw-workspace-field" role="group" aria-label={t(label)}>
             <div className="cw-folder-info">
@@ -66,16 +68,19 @@ export function WorkspaceSettings({ deployment = false }: { deployment?: boolean
                 {location.cache && location.cacheSource && (
                   <p>{t("settings.hfCache", { path: location.cache, source: sourceLabel(location.cacheSource) })}</p>
                 )}
-                {key === "OPENDIRECTOR_ROOT" && location.projectsRoot && (
-                  <p role="note">{t("settings.workspaceProjectsOverride", { path: location.projectsRoot })}</p>
-                )}
                 <p>{t(hint)}</p>
-                {location.custom && !editing && (!deployment || key !== "OPENDIRECTOR_ROOT") && (
-                  <button className="cw-settings-button cw-settings-button-quiet" disabled={busy} onClick={() => void save(key, null)}>
+                {location.custom && !editing && (controls.overrideNote || controls.canReset) && (
+                  <button className="cw-settings-button cw-settings-button-quiet"
+                    disabled={busy || !!controls.overrideNote} onClick={() => void save(key, null)}>
                     {t("settings.workspaceReset")}
                   </button>
                 )}
               </details>
+              {controls.overrideNote && (
+                <p className="cw-settings-notice" role="note">
+                  {t("settings.workspaceProjectsOverride", controls.overrideNote)}
+                </p>
+              )}
               {location.restartRequired && location.change === "folder" && location.nextCache && location.nextCacheSource && (
                 <p>{t("settings.hfCacheNext", { path: location.nextCache, source: sourceLabel(location.nextCacheSource) })}</p>
               )}
@@ -89,10 +94,12 @@ export function WorkspaceSettings({ deployment = false }: { deployment?: boolean
                 </p>
               )}
             </div>
-            {(!deployment || key !== "OPENDIRECTOR_ROOT") && <button className="cw-settings-button" disabled={busy}
-              onClick={() => { setError(""); setEditing(key); }}>
-              {t("settings.workspaceChoose")}
-            </button>}
+            {(controls.canChoose || controls.overrideNote) && (
+              <button className="cw-settings-button" disabled={busy || !!controls.overrideNote}
+                onClick={() => { setError(""); setEditing(key); }}>
+                {t("settings.workspaceChoose")}
+              </button>
+            )}
           </div>
         );
       })}

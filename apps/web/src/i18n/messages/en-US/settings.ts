@@ -34,7 +34,7 @@ export const settings = {
   "settings.folderCurrent": "Active · {source}",
   "settings.hfCache": "Weight cache · {path} ({source})",
   "settings.hfCacheNext": "Weight cache after restart · {path} ({source})",
-  "settings.workspaceProjectsOverride": "Desktop project save directory stores projects at {path}. Model keys, settings, and catalog state remain in the active workspace.",
+  "settings.workspaceProjectsOverride": "Desktop project save directory stores projects at {path} and takes effect after restarting OpenDirector. While it is set, the shared Project data folder selection above is not applied; model keys, settings, and catalog/run state remain in the original data root {state}. Clear the Desktop project save directory to use the shared Project data folder.",
   "settings.workspaceNext": "After restart · {path} ({source})",
   "settings.general": "General",
   "settings.models": "Model connections",

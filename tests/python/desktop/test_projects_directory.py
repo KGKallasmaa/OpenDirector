@@ -182,6 +182,8 @@ def test_shared_workspace_preference_and_desktop_projects_root_override(tmp_path
     assert local.projects_root_override == custom.resolve()
     assert local.repository == (pref / 'workspace').resolve()
     assert local.state_dir == (pref / 'workspace').resolve() / '.opendirector'
+    model = ModelConfigs(local.repository).save('image', 'https://example.test/v1', 'fixture-model', 'fixture-key')
+    AppSettings(local.repository).update({'removeWatermark': True})
 
     app = create_app(local)
     with TestClient(app, headers={'X-OpenDirector-Request': '1'}) as client:
@@ -189,6 +191,7 @@ def test_shared_workspace_preference_and_desktop_projects_root_override(tmp_path
         assert snapshot['current'] == str(shared.resolve())
         assert snapshot['next'] == str(shared.resolve())
         assert snapshot['projectsRoot'] == str(custom.resolve())
+        assert snapshot['stateRoot'] == str((pref / 'workspace').resolve())
         project_id = uuid4()
         response = client.post(
             f'/api/creation/projects/{project_id}/commands',
@@ -199,6 +202,16 @@ def test_shared_workspace_preference_and_desktop_projects_root_override(tmp_path
         assert response.status_code == 200, response.text
     assert (custom / str(project_id) / 'project.json').is_file()
     assert not (shared / 'projects' / str(project_id)).exists()
+    assert not (custom / '.opendirector').exists()
+    assert (local.repository / '.opendirector' / 'models.json').is_file()
+    assert (local.repository / '.opendirector' / 'settings.json').is_file()
+    assert not (shared / '.opendirector' / 'models.json').exists()
+    assert ModelConfigs(local.repository).resolve(model['id'], 'image')['apiKey'] == 'fixture-key'
+    assert AppSettings(local.repository).get()['removeWatermark'] is True
+
+    default_local = LocalProjects(installation.data_root())
+    assert default_local.root == shared.resolve() / 'projects'
+    assert default_local.state_dir == shared.resolve() / '.opendirector'
 
 
 def test_desktop_initialize_validates_projects_root():

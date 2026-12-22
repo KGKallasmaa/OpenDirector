@@ -35,7 +35,7 @@ export const settings = {
   "settings.folderCurrent": "当前生效 · {source}",
   "settings.hfCache": "权重缓存：{path}（{source}）",
   "settings.hfCacheNext": "重启后权重缓存将使用 {path}（{source}）",
-  "settings.workspaceProjectsOverride": "桌面端项目工程保存目录使用 {path} 保存工程；模型密钥、设置和 catalog 状态仍保存在当前生效的工作区中。",
+  "settings.workspaceProjectsOverride": "桌面端项目工程保存目录将工程保存在 {path}，并在重启 OpenDirector 后生效。设置该目录后，上方的共享工程数据目录选择不会生效；模型密钥、设置以及 catalog 和运行状态仍保存在原数据目录 {state}。清除桌面端项目工程保存目录后，才会使用共享工程数据目录。",
   "settings.workspaceNext": "重启后将使用 {path}（{source}）",
   "settings.general": "通用",
   "settings.models": "模型接入",
