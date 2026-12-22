@@ -1,9 +1,35 @@
-import type { FolderKey, FolderLocations, FolderSource } from "../../backend/folders";
+import type { DiskSpace, FolderKey, FolderLocations, FolderSource } from "../../backend/folders";
 import { useEffect, useState } from "react";
 import { FolderPicker } from "./FolderPicker";
 import { CanvasIcon } from "./CanvasIcon";
 import { errorMessage, json, request as apiRequest } from "../../backend/api";
 import { useI18n } from "../../i18n/I18nProvider";
+
+function capacity(bytes: number) {
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let index = 0;
+  while (bytes >= 1000 && index < units.length - 1) {
+    bytes /= 1000;
+    index++;
+  }
+  return `${Number(bytes.toFixed(bytes < 100 ? 1 : 0))} ${units[index]}`;
+}
+
+function FolderDisk({ disk }: { disk?: DiskSpace | null }) {
+  const { t } = useI18n();
+  if (disk === undefined) return null;
+  if (!disk) return <span className="cw-folder-disk">{t("settings.diskUnavailable")}</span>;
+  const available = disk.freeBytes / disk.totalBytes;
+  const percent = Math.round(100 * (1 - available));
+  const tone = available <= 0.1 ? "critical" : available <= 0.2 ? "low" : "normal";
+  return (
+    <span className="cw-folder-disk" data-tone={tone}>
+      <span className="cw-disk-track" aria-hidden="true"><span style={{ width: `${percent}%` }} /></span>
+      <span>{t("settings.diskSpace", { free: capacity(disk.freeBytes), total: capacity(disk.totalBytes) })}</span>
+      <span className="cw-disk-used">{t("settings.diskUsed", { percent })}</span>
+    </span>
+  );
+}
 
 export function WorkspaceSettings({ deployment = false }: { deployment?: boolean }) {
   const { t } = useI18n();
@@ -57,7 +83,10 @@ export function WorkspaceSettings({ deployment = false }: { deployment?: boolean
                   if (event.key === " ") event.stopPropagation();
                 }}>
                   <strong>{t(label)}</strong>
-                  <span className="cw-folder-path">{location.current}</span>
+                  <span className="cw-folder-location">
+                    <span className="cw-folder-path">{location.current}</span>
+                    <FolderDisk disk={location.disk} />
+                  </span>
                   <span className="cw-folder-source">{sourceLabel(location.source, true)}</span>
                   <CanvasIcon name="chevronDown" size={14} />
                 </summary>
@@ -82,6 +111,7 @@ export function WorkspaceSettings({ deployment = false }: { deployment?: boolean
                     : location.nextCache && location.nextCacheSource && t("settings.hfCacheNext", {
                         path: location.nextCache, source: sourceLabel(location.nextCacheSource),
                       })}
+                  <FolderDisk disk={location.nextDisk} />
                 </p>
               )}
             </div>

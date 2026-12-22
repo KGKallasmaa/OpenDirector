@@ -7,7 +7,14 @@ export type FolderLocations = Partial<Record<FolderKey, WorkspaceLocation>>;
 
 export type FolderSource = "user" | "default" | FolderKey | "HF_HUB_CACHE" | "XDG_CACHE_HOME" | "OPENDIRECTOR_DESKTOP_DATA" | "OPENDIRECTOR_PROJECT_HOME";
 
+export interface DiskSpace {
+  freeBytes: number;
+  totalBytes: number;
+}
+
 interface WorkspaceLocation {
+  disk?: DiskSpace | null;
+  nextDisk?: DiskSpace | null;
   source: FolderSource;
   nextSource: FolderSource;
   cacheSource?: FolderSource;

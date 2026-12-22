@@ -98,6 +98,11 @@ def test_folders_use_manual_choices_only_after_restart_and_clear_to_environment(
         assert saved['OPENDIRECTOR_ROOT']['next'] == str(projects.resolve())
         assert saved['HF_HOME']['nextCache'] == str(models.resolve() / 'hub')
         assert saved['HF_HOME']['nextSource'] == 'user'
+        assert saved['HF_HOME']['disk'] is None
+        for key in ('OPENDIRECTOR_ROOT', 'HF_HOME'):
+            space = saved[key]['nextDisk']
+            assert 0 <= space['freeBytes'] <= space['totalBytes']
+            assert space['totalBytes'] > 0
         assert set(saved) == {'OPENDIRECTOR_ROOT', 'HF_HOME'}
         assert client.put(url, json={'key': 'COMFY_RUNTIME_ROOT', 'path': str(models)}).status_code == 422
         assert config_root() == current

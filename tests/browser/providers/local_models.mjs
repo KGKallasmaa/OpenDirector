@@ -275,6 +275,10 @@ try {
       if (name === (zh ? "通用" : "General")) {
         const fields = dialog.locator(".cw-workspace-field");
         await fields.first().waitFor();
+        assert.equal(await fields.locator(".cw-disk-track:visible").count(), 2);
+        for (const text of await fields.locator(".cw-folder-disk").allTextContents()) {
+          assert.match(text, zh ? /磁盘可用 .+共 .+已用 \d+%/ : /free of .+\d+% used/);
+        }
         assert.deepEqual(await fields.locator("summary strong").allTextContents(),
           zh ? ["工程数据目录", "本地模型目录"] : ["Project data folder", "Local models folder"]);
       }
@@ -431,7 +435,14 @@ try {
     assert.ok(await download.isDisabled());
     if (evidence) await page.screenshot({ path: evidence + "/space-" + locale + ".png" });
     const folderUrl = base + "/api/settings/folders";
-    const settings = async () => (await fetch(folderUrl, { headers })).json();
+    const settings = async () => {
+      const locations = await (await fetch(folderUrl, { headers })).json();
+      for (const location of Object.values(locations)) {
+        delete location.disk;
+        delete location.nextDisk;
+      }
+      return locations;
+    };
     const foldersBefore = await settings();
     await dialog.getByRole("button", { name: zh ? "更改存储位置" : "Change storage locations" }).click();
     await dialog.locator(".cw-workspace-field").first().waitFor();
@@ -446,6 +457,7 @@ try {
     await picker.getByRole("button", { name: "New disk" }).click();
     await picker.getByRole("button", { name: zh ? "选择此文件夹" : "Select this folder" }).click();
     await projectFolder.getByRole("status").filter({ hasText: "New disk" }).waitFor();
+    await projectFolder.getByRole("status").locator(".cw-disk-track").waitFor();
     const foldersAfter = await settings();
     assert.equal(foldersAfter.OPENDIRECTOR_ROOT.current, foldersBefore.OPENDIRECTOR_ROOT.current);
     assert.match(foldersAfter.OPENDIRECTOR_ROOT.next, /New disk$/);
