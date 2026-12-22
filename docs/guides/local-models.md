@@ -291,7 +291,7 @@ Frozen sync tries the offline cache first. It probes the missing locked file
 if known, otherwise a universal wheel. uv checks the locked hashes.
 Hub snapshot probes check revision metadata and sample a file.
 A CDN redirect can still reach an upstream host. Windows downloads check size and
-SHA-256. For ComfyUI, setup probes a byte range of the official NVIDIA archive through the proxy and uses GitHub directly if the probe fails in auto mode. It verifies both 7zr and the archive before extraction. These settings do not change
+SHA-256. For ComfyUI, setup probes a byte range of the official NVIDIA archive through the proxy and uses GitHub directly if the probe fails in auto mode. It verifies both 7zr and the archive before extraction. Setup also verifies a 2 MB C++ runtime from PyPI or its selected mirror and installs it inside the portable directory without changing Windows. These settings do not change
 desktop update links or remote generation services.
 
 ## Development and configuration

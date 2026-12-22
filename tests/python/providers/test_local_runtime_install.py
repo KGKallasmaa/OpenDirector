@@ -549,6 +549,15 @@ def test_portable_rejects_corruption_and_retries_without_touching_weights(tmp_pa
     monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
     monkeypatch.setenv('HF_HOME', str(tmp_path / 'weights'))
     monkeypatch.delenv('HF_HUB_CACHE', raising=False)
+    from io import BytesIO
+    from zipfile import ZipFile
+    wheel = BytesIO()
+    libraries = ('msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140_threads.dll')
+    with ZipFile(wheel, 'w') as archive:
+        for name in (*libraries, 'other.dll'):
+            archive.writestr('msvc_runtime-14.51.36231.data/data/' + name, name.encode())
+    runtime = wheel.getvalue()
+    monkeypatch.setattr(module, 'MSVC', catalog.Artifact('runtime.whl', len(runtime), hashlib.sha256(runtime).hexdigest()))
     monkeypatch.setattr(module, 'EXTRACTOR', catalog.Artifact('7zr.exe', 2, hashlib.sha256(b'MZ').hexdigest()))
     monkeypatch.setattr(module, 'PORTABLE', catalog.Artifact('runtime.7z', 4, hashlib.sha256(b'good').hexdigest()))
     requests = []
@@ -560,11 +569,17 @@ def test_portable_rejects_corruption_and_retries_without_touching_weights(tmp_pa
     def serve(request):
         mirror = request.url.host == 'gh-proxy.com'
         data = b'MZ' if request.url.path.endswith('.exe') else (b'bad!' if mirror else b'good')
+        if request.url.path.endswith('.whl'):
+            data = runtime
         if request.headers['range'] == 'bytes=0-0':
             return httpx.Response(206, headers={'content-range': f'bytes 0-0/{len(data)}'}, content=data[:1])
         requests.append((request.url.host, request.url.path.split('/')[-1]))
         return httpx.Response(206, content=data)
 
+    async def unavailable(*args):
+        return None
+
+    monkeypatch.setattr(sources, 'probe', unavailable)
     monkeypatch.setattr(sources, 'endpoint_probe', probe)
     with httpx.Client(transport=httpx.MockTransport(serve)) as client:
         installer = module.Installer(tmp_path / 'windows', client=client)
@@ -599,8 +614,12 @@ def test_portable_rejects_corruption_and_retries_without_touching_weights(tmp_pa
         installer.ensure_env()
         assert installer.runtime_ready()
         installer.ensure_source()
-        assert requests[2:] == [('github.com', 'runtime.7z')]
+        assert requests[2:] == [('github.com', 'runtime.7z'), ('files.pythonhosted.org', 'runtime.whl')]
+        assert {p.name: p.read_bytes() for p in layout.python.parent.glob('*.dll')} == {
+            name: name.encode() for name in libraries}
         assert weight.read_bytes() == b'weight' and incomplete.exists()
+        layout.python.with_name('msvcp140_atomic_wait.dll').unlink()
+        assert not installer.runtime_ready()
 
 
 def test_comfyui_children_use_writable_model_temp_without_changing_host(tmp_path, monkeypatch):

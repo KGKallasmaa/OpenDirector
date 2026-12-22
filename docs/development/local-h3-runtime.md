@@ -7,6 +7,7 @@ On Windows, H3 and MOSS each install the official ComfyUI 0.49.0 NVIDIA portable
 | Component | Source | Size |
 | --- | --- | --- |
 | ComfyUI NVIDIA portable | GitHub Releases or gh-proxy.com | ~2.06 GB download, ~4.6 GB extracted |
+| App-local C++ runtime | Pinned `msvc-runtime 14.51.36231` from PyPI. Verify size and SHA-256 and extract only three DLLs beside embedded Python | ~2 MB download |
 | Diffusion model `minimax_h3_fl2va_pruned_w6a8` | `Comfy-Org/minimax-H3` on ModelScope | 15.98 GB |
 | Text encoder `qwen3vl_32b_minimax_h3_nvfp4_awq` | ModelScope | 15.69 GB |
 | Video VAE `minimax_h3_video_vae_int8_convrot` | ModelScope | 2.81 GB |
@@ -28,7 +29,7 @@ pinned SHA-256 before a file is promoted out of its `.part` name.
   outputs).
 - An NVIDIA driver recent enough for CUDA 13 (the runtime bundles the CUDA
   libraries through PyTorch; the CUDA toolkit is not required).
-- Network access to ModelScope and GitHub Releases or its proxy for the first
+- Network access to ModelScope, PyPI and GitHub Releases or its proxy for the first
   install. Generation is fully local afterwards.
 
 ## Installing and running

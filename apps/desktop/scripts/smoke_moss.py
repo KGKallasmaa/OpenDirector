@@ -99,7 +99,14 @@ def exercise(workspace, weights, received):
             thread.join(30)
         assert record['state'] == 'ready' and record['configId'] and record['accelerated'], record
         subprocess.run([layout.python, '-s', '-X', 'utf8', '-c', '''
-import sys, torch, torchvision, torchaudio
+import ctypes, sys, torch, torchvision, torchaudio
+from pathlib import Path
+for dll in ('msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140_threads.dll'):
+    name = ctypes.create_unicode_buffer(32768)
+    handle = ctypes.c_void_p(ctypes.WinDLL(dll)._handle)
+    assert ctypes.windll.kernel32.GetModuleFileNameW(handle, name, len(name))
+    assert Path(name.value).samefile(Path(sys.executable).with_name(dll)), name.value
+    print('App-local runtime:', dll)
 print(sys.version, torch.__version__, torch.version.cuda)
 assert sys.version_info[:2] == (3, 13) and torch.version.cuda == '13.0'
 '''], check=True)

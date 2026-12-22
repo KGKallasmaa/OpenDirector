@@ -739,6 +739,8 @@ def test_installer_child_processes_detach_stdin(tmp_path, monkeypatch):
     python = installer.layout.python
     python.parent.mkdir(parents=True, exist_ok=True)
     python.touch()
+    for name in module.MSVC_LIBRARIES:
+        python.with_name(name).touch()
     import sys
     calls = []
     popen = subprocess.Popen

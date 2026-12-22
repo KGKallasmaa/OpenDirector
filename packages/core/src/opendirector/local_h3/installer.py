@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
+from zipfile import ZipFile
 
 import httpx
 
@@ -24,6 +25,11 @@ from opendirector.local_h3.errors import LocalH3Error
 from opendirector.local_model_paths import huggingface_paths
 from opendirector.local_h3.hardware import installation_space, require_space, weight_path
 
+MSVC = catalog.Artifact(
+    'c2/6e/7ba5696e9d8c1bcb01352f06e441497c308e84f75aba598400646ab31ca7/'
+    'msvc_runtime-14.51.36231-cp313-cp313-win_amd64.whl',
+    2052033, 'f3c3ac4f733a774f6ae209567e533bfde6f72dc1c10977733bfe09ce01e5b624')
+MSVC_LIBRARIES = ('msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140_threads.dll')
 EXTRACTOR = catalog.Artifact('ip7z/7zip/releases/download/26.06/7zr.exe', 600064,
                              'e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc')
 PORTABLE = catalog.Artifact(
@@ -236,10 +242,8 @@ class Installer:
         finally:
             self.source_host = ''
 
-    def _package(self, client, endpoint, artifact, directory):
-        url = ORIGINS['github'] + artifact.path
-        if endpoint != ORIGINS['comfyui-portable']:
-            url = endpoint + '/' + url
+    def _package(self, client, prefix, artifact, directory):
+        url = prefix + artifact.path
         target = directory / artifact.filename
         self.transfer = PackageTransfer(url)
         try:
@@ -257,11 +261,20 @@ class Installer:
         directory.mkdir(parents=True, exist_ok=True)
         route = SourceRoute(config_root(), 'comfyui-portable', '/' + ORIGINS['github'] + PORTABLE.path)
 
-        def prepare(endpoint):
+        def portable(endpoint):
+            prefix = ORIGINS['github']
+            if endpoint != ORIGINS['comfyui-portable']:
+                prefix = endpoint + '/' + prefix
+            return (self._package(client, prefix, EXTRACTOR, directory),
+                    self._package(client, prefix, PORTABLE, directory))
+
+        try:
             client, owned = self._client_or_new()
             try:
-                extractor = self._package(client, endpoint, EXTRACTOR, directory)
-                package = self._package(client, endpoint, PORTABLE, directory)
+                extractor, package = self._from_source(route, portable)
+                wheel = self._from_source(
+                    SourceRoute(config_root(), 'pypi', ORIGINS['pypi'] + MSVC.path),
+                    lambda prefix: self._package(client, prefix, MSVC, directory))
             finally:
                 if owned:
                     client.close()
@@ -270,6 +283,10 @@ class Installer:
                 bundle = Path(stage) / 'ComfyUI_windows_portable'
                 if not (bundle / 'ComfyUI/main.py').is_file() or not (bundle / 'python_embeded/python.exe').is_file():
                     raise LocalH3Error('local_h3_source', detail=package.name)
+                with ZipFile(wheel) as archive:
+                    for name in MSVC_LIBRARIES:
+                        data = archive.read('msvc_runtime-14.51.36231.data/data/' + name)
+                        (bundle / 'python_embeded' / name).write_bytes(data)
                 previous = Path(stage) / 'incomplete'
                 if layout.portable.exists():
                     layout.portable.rename(previous)
@@ -280,10 +297,8 @@ class Installer:
                         previous.rename(layout.portable)
                     raise
             package.unlink(missing_ok=True)
+            wheel.unlink(missing_ok=True)
             return self._version()
-
-        try:
-            return self._from_source(route, prepare)
         except (OSError, httpx.HTTPError) as error:
             raise LocalH3Error('local_h3_source', detail=type(error).__name__) from error
 
@@ -302,7 +317,8 @@ class Installer:
                 and self._version() == catalog.COMFYUI_VERSION and self.env_ready())
 
     def env_ready(self) -> bool:
-        return self.layout.python.is_file() and (self.layout.portable / 'ready').is_file()
+        return (self.layout.python.is_file() and (self.layout.portable / 'ready').is_file()
+                and all(self.layout.python.with_name(name).is_file() for name in MSVC_LIBRARIES))
 
     def ensure_env(self) -> None:
         marker = self.layout.portable / 'ready'
