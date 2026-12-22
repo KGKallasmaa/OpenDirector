@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -38,6 +40,12 @@ class Layout:
     def venv(self) -> Path: return self.root / 'runtime' / 'venv'
     @property
     def python(self) -> Path: return self.venv / 'Scripts' / 'python.exe'
+
+    def temporary_env(self) -> dict[str, str]:
+        # The worker can write its runtime even when system temp is inaccessible.
+        directory = (self.root / 'runtime' / 'tmp').absolute()
+        directory.mkdir(parents=True, exist_ok=True)
+        return dict.fromkeys(('TMPDIR', 'TEMP', 'TMP'), str(directory))
 
     def weight(self, artifact: catalog.Artifact) -> Path:
         return weight_path(self.root, self.models, artifact)
@@ -151,6 +159,54 @@ def requirements_without_torch(text: str) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def source_host(url: str) -> str:
+    try:
+        host = urlsplit(url).hostname or ''
+    except ValueError:
+        return ''
+    return host if re.fullmatch(r'[a-z0-9.:-]{1,253}', host) else ''
+
+
+class PipTransfer:
+    """Read pip's raw progress stream without publishing index URLs or credentials."""
+
+    def __init__(self, index: str):
+        self.index = source_host(index)
+        self.artifact = ''
+        self.file_host = ''
+        self.snapshot = None
+        self.previous = None
+
+    def consume(self, line: str) -> bool:
+        if line.startswith('Downloading '):
+            link = line.split()[1]
+            self.file_host = source_host(link)
+            filename = unquote(link.split('?')[0].split('#')[0].rsplit('/', 1)[-1])
+            self.artifact = filename if re.fullmatch(r'[\w.+-]{1,200}\.(?:whl|zip|tar\.gz)', filename) else ''
+            self.previous = self.snapshot = None
+        match = re.fullmatch(r'Progress (\d+) of (\d+)', line)
+        if not match:
+            if line and self.snapshot:
+                self.previous = self.snapshot = None
+            return False
+        done, total = map(int, match.groups())
+        now = time.monotonic()
+        stamp = int(time.time() * 1000)
+        previous = self.previous
+        speed = None
+        started = stamp
+        if previous and done > previous[0] and previous[1] == total and now > previous[2]:
+            speed = round((done - previous[0]) / (now - previous[2]))
+            started = previous[3]
+        self.previous = (done, total, now, started)
+        self.snapshot = dict(step='package', phase='downloading_package', artifact=self.artifact, sourceHost=self.index,
+                             fileHost=self.file_host,
+                             completedBytes=done, totalBytes=total, bytesPerSecond=speed,
+                             phaseStartedAt=started, sampledAt=stamp,
+                             percent=min(100, done * 100 // total) if total else 0)
+        return True
+
+
 class Installer:
     capabilities = catalog.CAPABILITIES
     common = catalog.COMMON_ARTIFACTS
@@ -168,19 +224,24 @@ class Installer:
         self.python = python or sys.executable
         self._client = client
         self.on_output: Callable[[str], None] | None = None
+        self.transfer: PipTransfer | None = None
+        self.source_host = ''
 
     @property
     def platform_ok(self) -> bool:
         return catalog.supported_host(platform.system(), platform.machine())
 
     def _run(self, args, cwd: Path | None = None) -> None:
-        env = {**os.environ, 'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1',
+        env = {**os.environ, **self.layout.temporary_env(),
+               'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1',
                'PIP_DISABLE_PIP_VERSION_CHECK': '1'}
         detail = ''
         with subprocess.Popen([str(item) for item in args], cwd=str(cwd) if cwd else None,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                               encoding='utf-8', errors='replace', env=env) as process:
             for line in process.stdout:
+                if self.transfer and self.transfer.consume(line.strip()):
+                    continue
                 if line.strip():
                     detail = line.strip()
                     if self.on_output:
@@ -188,17 +249,19 @@ class Installer:
         if process.returncode:
             raise LocalH3Error('local_h3_python', detail=detail or f'exit {process.returncode}')
 
-    def _from_sources(self, name, sample, transfer):
-        route = SourceRoute(config_root(), name, sample)
-        endpoint = asyncio.run(route.next())
-        while endpoint:
-            try:
-                return transfer(endpoint)
-            except (LocalH3Error, httpx.HTTPError) as error:
-                missing = getattr(getattr(error, 'response', None), 'status_code', None) == 404
-                endpoint = asyncio.run(route.next(missing=missing))
-                if not endpoint:
-                    raise
+    def _from_source(self, route, transfer):
+        endpoint = asyncio.run(route.select())
+        self.source_host = source_host(endpoint)
+        try:
+            if self.on_output and self.source_host:
+                self.on_output(f'{route.name} · {self.source_host}')
+            return transfer(endpoint)
+        except (LocalH3Error, httpx.HTTPError) as error:
+            if getattr(getattr(error, 'response', None), 'status_code', None) != 404:
+                route.failed()
+            raise
+        finally:
+            self.source_host = ''
 
     def ensure_source(self) -> str:
         source = self.layout.source
@@ -218,12 +281,24 @@ class Installer:
             except (LocalH3Error, OSError) as error:
                 raise LocalH3Error('local_h3_source', detail=str(error)) from error
 
-        return self._from_sources('comfyui', '/info/refs?service=git-upload-pack', checkout)
+        route = SourceRoute(config_root(), 'comfyui', '/info/refs?service=git-upload-pack')
+        return self._from_source(route, checkout)
 
-    def _pip(self, name, *args):
+    def _package_index(self, name: str) -> str:
         sample = '/torch/' if name == 'torch-cu130' else '/pip/'
-        self._from_sources(name, sample, lambda index: self._run(
-            [self.layout.python, '-m', 'pip', 'install', '--index-url', index, *args]))
+        return asyncio.run(SourceRoute(config_root(), name, sample).select())
+
+    def _pip(self, name, index, *args):
+        self.source_host = source_host(index)
+        self.transfer = PipTransfer(index)
+        try:
+            if self.on_output and self.source_host:
+                self.on_output(f'{name} · {self.source_host}')
+            self._run([self.layout.python, '-m', 'pip', 'install', '--progress-bar', 'raw',
+                       '--index-url', index, *args])
+        finally:
+            self.transfer = None
+            self.source_host = ''
 
     def _version(self) -> str:
         path = self.layout.source / 'comfyui_version.py'
@@ -246,40 +321,52 @@ class Installer:
     def _imports(self, module: str) -> bool:
         if not self.layout.python.is_file():
             return False
-        probe = subprocess.run([str(self.layout.python), '-c', f'import {module}'], capture_output=True,
-                               text=True, stdin=subprocess.DEVNULL)
+        probe = subprocess.run([str(self.layout.python), '-I', '-c', f'import {module}'], capture_output=True,
+                               text=True, stdin=subprocess.DEVNULL, env={**os.environ, **self.layout.temporary_env()})
         return probe.returncode == 0
 
-    def ensure_venv(self) -> None:
+    def ensure_venv(self) -> str | None:
         layout = self.layout
-        if layout.python.is_file():
-            probe = subprocess.run([str(layout.python), '-I', '-m', 'pip', '--version'],
-                                   stdin=subprocess.DEVNULL, capture_output=True)
-            if probe.returncode == 0:
-                return
-        self._run([self.python, '-I', '-m', 'venv', layout.venv])
+        if not layout.python.is_file():
+            self._run([self.python, '-m', 'uv', 'venv', '--python', self.python, layout.venv])
+        if self._imports('pip'):
+            return None
+        index = None
+        if self._imports('ensurepip'):
+            self._run([layout.python, '-I', '-m', 'ensurepip', '--upgrade'])
+        else:
+            index = self._package_index('pip')
+            self._run([self.python, '-m', 'uv', 'pip', 'install', '--python', layout.python,
+                       '--index-url', index, 'pip'])
         self._run([layout.python, '-I', '-m', 'pip', '--version'])
+        return index
 
     def ensure_env(self) -> None:
         layout = self.layout
-        fresh = not layout.python.is_file()
-        self.ensure_venv()
-        if fresh:
-            self._pip('pip', '--upgrade', 'pip')
-        if not (layout.venv / 'torch-installed.txt').is_file():
-            if self._imports('torch'):
-                (layout.venv / 'torch-installed.txt').write_text('preinstalled', encoding='utf-8')
-            else:
-                self._pip('torch-cu130', '--no-cache-dir',
-                           f'torch=={TORCH_VERSION}', f'torchvision=={TORCHVISION_VERSION}',
-                           f'torchaudio=={TORCHAUDIO_VERSION}')
-                (layout.venv / 'torch-installed.txt').write_text(TORCH_VERSION, encoding='utf-8')
-        if not (layout.venv / 'requirements-installed.txt').is_file():
+        pip_index = self.ensure_venv()
+        torch_marker = layout.venv / 'torch-installed.txt'
+        if not torch_marker.is_file() and self._imports('torch'):
+            torch_marker.write_text('preinstalled', encoding='utf-8')
+        need_torch = not torch_marker.is_file()
+        need_requirements = not (layout.venv / 'requirements-installed.txt').is_file()
+
+        # Resolve each needed index once before the first package transfer.
+        if need_requirements and not pip_index:
+            pip_index = self._package_index('pip')
+        if need_torch:
+            torch_index = self._package_index('torch-cu130')
+
+        if need_torch:
+            self._pip('torch-cu130', torch_index,
+                      f'torch=={TORCH_VERSION}', f'torchvision=={TORCHVISION_VERSION}',
+                      f'torchaudio=={TORCHAUDIO_VERSION}')
+            torch_marker.write_text(TORCH_VERSION, encoding='utf-8')
+        if need_requirements:
             requirements = layout.source / 'requirements.txt'
             filtered = layout.venv / 'requirements-no-torch.txt'
             filtered.write_text(requirements_without_torch(requirements.read_text(encoding='utf-8')),
                                 encoding='utf-8')
-            self._pip('pip', '--no-cache-dir', '-r', filtered)
+            self._pip('pip', pip_index, '-r', filtered)
             (layout.venv / 'requirements-installed.txt').write_text(requirements.read_text(encoding='utf-8'), encoding='utf-8')
 
     def _client_or_new(self) -> tuple[httpx.Client, bool]:
@@ -310,6 +397,7 @@ class Installer:
             total = sum(artifact.size for artifact in files)
             finished = 0
             results = {}
+            routes = {}
             for artifact in files:
                 url = self.artifact_url(artifact)
                 offset = finished
@@ -329,12 +417,14 @@ class Installer:
                     if name == 'huggingface' and hub_offline():
                         raise LocalH3Error('local_h3_download', path=artifact.path)
                     suffix = url.removeprefix(ORIGINS[name])
+                    if name not in routes:
+                        routes[name] = SourceRoute(config_root(), name, suffix)
 
                     def transfer(endpoint):
                         return modelscope.download(client, endpoint + suffix, destination,
                                                    size=artifact.size, sha256=artifact.sha256, progress=report)
 
-                    results[artifact.path] = self._from_sources(name, suffix, transfer)
+                    results[artifact.path] = self._from_source(routes[name], transfer)
                 finished += artifact.size
             if progress:
                 progress('', total, total)

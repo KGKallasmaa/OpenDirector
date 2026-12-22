@@ -158,7 +158,7 @@ def test_download_rejects_an_unknown_range_total_before_fetching_ranges(tmp_path
     assert calls == ['bytes=0-0']
 
 
-def test_an_unknown_range_total_falls_back_to_the_next_source(tmp_path, monkeypatch):
+def test_an_unknown_range_total_stops_until_explicit_retry(tmp_path, monkeypatch):
     from opendirector import local_download_sources as sources
     from opendirector.local_h3 import catalog
     from opendirector.local_h3.installer import Installer
@@ -195,6 +195,9 @@ def test_an_unknown_range_total_falls_back_to_the_next_source(tmp_path, monkeypa
     monkeypatch.setattr(sources, 'endpoint_probe', probe)
     with httpx.Client(transport=httpx.MockTransport(fetch), follow_redirects=True) as client:
         installer._client = client
+        with pytest.raises(LocalH3Error):
+            installer.ensure_models()
+        assert requests == [('backup.test', 'bytes=0-0')]
         results = installer.ensure_models()
 
     assert results == {'model.bin': 'downloaded'}
@@ -725,6 +728,8 @@ def test_supervisor_detaches_runtime_from_inherited_stdin(tmp_path, monkeypatch)
     started = running.start(timeout=5)
 
     assert started.pid == 4242 and started.port == 18188
+    for key in ('TMPDIR', 'TEMP', 'TMP'):
+        assert captured['env'][key] == str(tmp_path / 'runtime' / 'tmp')
     assert captured['stdin'] is subprocess.DEVNULL
     args = captured['args']
     assert args[args.index('--models-directory') + 1] == str(tmp_path / 'hub')

@@ -40,7 +40,8 @@ class DeploymentLogs:
         self.directory = Path(directory)
         self.index = self.directory / (recipe + '.runs.json')
         self.model = 'comfyui.log' if comfy else recipe + '.log'
-        self.runtime = self.model if comfy else 'runtime.log'
+        self.comfy = comfy
+        self.runtime = 'runtime.log'
 
     def _file(self, name):
         path = self.directory / name
@@ -50,9 +51,9 @@ class DeploymentLogs:
             raise OSError('Invalid log')
         return path
 
-    def append_model_line(self, line: str) -> None:
+    def append_runtime_line(self, line: str) -> None:
         try:
-            path = self._file(self.model)
+            path = self._file(self.runtime)
             with path.open('a', encoding='utf-8') as log:
                 log.write(sanitize(line) + '\n')
         except OSError:
@@ -81,7 +82,9 @@ class DeploymentLogs:
         return runs
 
     def _name(self, phase):
-        return self.runtime if phase == 'environment' else self.model
+        if phase == 'environment' or (self.comfy and phase in ('waiting', 'download')):
+            return self.runtime
+        return self.model
 
     def _size(self, phase):
         path = self._file(self._name(phase))

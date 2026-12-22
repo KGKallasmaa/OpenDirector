@@ -322,6 +322,7 @@ class Supervisor:
         args.extend(os.environ.get(self.extra_args_env, '').split())
         environment = {key: value for key, value in os.environ.items()
                        if key not in {'PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'}}
+        environment.update(self.layout.temporary_env())
         environment.update({'HF_HOME': str(huggingface_paths()[0]), 'HF_HUB_CACHE': str(self.layout.models),
                             'PYTHONUNBUFFERED': '1', 'PYTHONIOENCODING': 'utf-8',
                             'OPENDIRECTOR_H3_TOKEN': token})

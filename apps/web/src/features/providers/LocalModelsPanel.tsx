@@ -16,6 +16,7 @@ import {
   type LocalDeployment,
 } from "../../backend/localModels.ts";
 import {
+  comfySetupStage,
   formatTransferBytes,
   localProgressMetrics,
 } from "../../backend/localModelProgress.ts";
@@ -46,10 +47,12 @@ function LocalModelIcon({ modelId, kind, size = 38 }: Pick<LocalRecipe, "modelId
   );
 }
 
-const localStateKey = (deployment: LocalDeployment): MessageKey =>
-  deployment.progress?.phase === "merging_adapter"
-    ? "localModels.state.preparingWeights"
-    : `localModels.state.${deployment.state}`;
+function localStateKey(deployment: LocalDeployment): MessageKey {
+  if (deployment.progress?.phase === "merging_adapter") return "localModels.state.preparingWeights";
+  if (deployment.state === "downloading" && deployment.progress?.phase === "downloading_package")
+    return "localModels.state.preparing";
+  return `localModels.state.${deployment.state}`;
+}
 const gib = (bytes: number) => (bytes / 1024 ** 3).toFixed(1);
 function MemoryFacts({ device }: { device: LocalModelsSnapshot["device"] }) {
   const t = useT();
@@ -120,6 +123,7 @@ const phaseKeys: Record<string, MessageKey> = {
   resolving_files: "localModels.phase.resolvingFiles",
   downloading_weights: "localModels.phase.downloadingWeights",
   downloading_dependency: "localModels.phase.downloadingDependency",
+  downloading_package: "localModels.phase.downloadingPackage",
   merging_adapter: "localModels.phase.mergingAdapter",
   finalizing_download: "localModels.phase.finalizingDownload",
   launching_process: "localModels.phase.launchingProcess",
@@ -128,19 +132,59 @@ const phaseKeys: Record<string, MessageKey> = {
   registering_model: "localModels.phase.registeringModel",
 };
 
+function LocalModelsLoading() {
+  const t = useT();
+  return (
+    <div role="status">
+      <p>{t("localModels.loading")}</p>
+      <div className="cw-local-wave" aria-hidden="true" />
+    </div>
+  );
+}
+
+const setupStages = [
+  "localModels.stage.environment",
+  "localModels.stage.weights",
+  "localModels.stage.launch",
+] as const;
+
+function ComfySetupStages({ stage }: { stage: number }) {
+  const t = useT();
+  return (
+    <div className="cw-setup-stages">
+      <strong role="status">{t("localModels.stage.overall", { stage, total: setupStages.length })}</strong>
+      <ol>
+        {setupStages.map((key, index) => (
+          <li key={key} aria-current={index + 1 === stage ? "step" : undefined} data-done={index + 1 < stage}>
+            {t(key)}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 function LocalDeploymentProgress({
   deployment,
+  compact = false,
 }: {
   deployment: LocalDeployment;
+  compact?: boolean;
 }) {
   const t = useT();
   if (!deploymentBusy(deployment.state)) return null;
   const metrics = localProgressMetrics(deployment);
   const phase = deployment.progress?.phase;
+  const { sourceHost, fileHost } = deployment.progress ?? {};
   const merging = phase === "merging_adapter";
   const download = deployment.state === "downloading" && !merging;
-  const completed = merging ? deployment.progress?.completed : metrics.completed;
-  const total = merging ? deployment.progress?.total : metrics.total;
+  const fallback = metrics.completed === null ? deployment.progress?.percent : undefined;
+  const completed = merging ? deployment.progress?.completed : fallback ?? metrics.completed;
+  const total = merging ? deployment.progress?.total : fallback != null ? 100 : metrics.total;
+  const measured = (download || merging) && completed != null && total != null && total > 0;
+  const scope = phase === "downloading_package" ? t("localModels.stage.file")
+    : phase === "downloading_weights" && deployment.progress?.step === "weights"
+      ? t("localModels.stage.allWeights") : null;
   return (
     <div
       className="cw-local-operation"
@@ -156,29 +200,31 @@ function LocalDeploymentProgress({
         {merging && completed != null && total != null && (
           <strong>{completed} / {total}</strong>
         )}
-        {download && metrics.percent !== null && (
-          <strong>{metrics.percent}%</strong>
+        {download && (metrics.percent ?? fallback) != null && (
+          <strong>{scope && `${scope} `}{metrics.percent ?? fallback}%</strong>
         )}
       </div>
-      {(download || merging) && completed != null && total != null && total > 0 ? (
+      <div
+        className="cw-local-wave"
+        aria-hidden={measured || undefined}
+        role={measured ? undefined : "progressbar"}
+        aria-label={measured ? undefined : t("localModels.deploymentProgress")}
+      />
+      {measured && (
         <progress
-          aria-label={t(merging ? "localModels.phase.mergingAdapter" : "localModels.downloadProgress")}
+          aria-label={scope ?? t(merging ? "localModels.phase.mergingAdapter" : "localModels.downloadProgress")}
           max={total}
           value={completed}
         />
-      ) : (
-        <div
-          className="cw-local-wave"
-          role="progressbar"
-          aria-label={t("localModels.deploymentProgress")}
-        />
       )}
-      {download && (
+      {download && fallback == null && (
         <div className="cw-local-transfer">
           <span>
-            {metrics.completed !== null && metrics.total !== null
-              ? `${formatTransferBytes(metrics.completed)} / ${formatTransferBytes(metrics.total)}`
-              : t("localModels.waitingTransfer")}
+            {metrics.completed === null
+              ? t("localModels.waitingTransfer")
+              : metrics.total === null
+                ? formatTransferBytes(metrics.completed)
+                : `${formatTransferBytes(metrics.completed)} / ${formatTransferBytes(metrics.total)}`}
           </span>
           <span>
             {t("localModels.downloadSpeed", {
@@ -190,9 +236,19 @@ function LocalDeploymentProgress({
           </span>
         </div>
       )}
-      {phase === "downloading_dependency" && deployment.progress?.artifact && (
+      {(phase === "downloading_dependency" || (!compact && phase === "downloading_package")) && deployment.progress?.artifact && (
         <small className="cw-local-operation-artifact">
           {deployment.progress.artifact}
+        </small>
+      )}
+      {!compact && sourceHost && (
+        <small className="cw-local-operation-artifact">
+          {t("localModels.downloadSource", { host: sourceHost })}
+        </small>
+      )}
+      {!compact && fileHost && fileHost !== sourceHost && (
+        <small className="cw-local-operation-artifact">
+          {t("localModels.fileHost", { host: fileHost })}
         </small>
       )}
     </div>
@@ -367,7 +423,7 @@ function WeightInventory({
       {error && <p role="alert">{error}</p>}
       {deleted && <p role="status">{t("localModels.deleted")}</p>}
       {loading ? (
-        <p role="status">{t("localModels.loading")}</p>
+        <LocalModelsLoading />
       ) : (
         !error &&
         !items.length &&
@@ -511,7 +567,7 @@ export function LocalModelsPanel({
   if (!snapshot?.library)
     return (
       <section className="cw-omni-models" aria-busy={!client.error}>
-        <p role="status">{client.error || t("localModels.loading")}</p>
+        {client.error ? <p role="status">{client.error}</p> : <LocalModelsLoading />}
         {client.error && (
           <button
             className="cw-settings-button"
@@ -548,6 +604,8 @@ export function LocalModelsPanel({
   );
   const setupAction = target?.installed ? "start" : "deploy";
   const targetBusy = target && deploymentBusy(target.state);
+  const setupStage = target && wizard?.engine === "comfyui" && wizard.kind === "image"
+    ? comfySetupStage(target) : null;
 
   const managing = view === "deployments";
   const hasMergedLora = (setup: string, kind: string) =>
@@ -874,7 +932,9 @@ export function LocalModelsPanel({
           {wizard.referenceAudio && (
             <p className="cw-local-note">{t("localModels.voiceHint")}</p>
           )}
-          {!target && <ol className="cw-omni-steps">
+          {!target && wizard.engine === "comfyui" && wizard.kind === "image" ? (
+            <ol className="cw-omni-steps">{setupStages.map(key => <li key={key}>{t(key)}</li>)}</ol>
+          ) : !target && <ol className="cw-omni-steps">
             {[
               "localModels.step.environment",
               "localModels.step.download",
@@ -886,7 +946,7 @@ export function LocalModelsPanel({
           </ol>}
           {target && (
             <div className="cw-omni-progress">
-              {(!targetBusy || (target.progress?.phase && phaseKeys[target.progress.phase])) && (
+              {setupStage ? <ComfySetupStages stage={setupStage} /> : (!targetBusy || (target.progress?.phase && phaseKeys[target.progress.phase])) && (
                 <strong role="status">{t(target.state === "failed" ? "localLogs.setupFailed" : localStateKey(target))}</strong>
               )}
               <LocalDeploymentProgress deployment={target} />
@@ -1071,6 +1131,8 @@ export function LocalModelsPanel({
             {matches.map(({ recipe, options }) => {
               const deployment = deployments.get(recipe.id);
               const busy = deployment && deploymentBusy(deployment.state);
+              const stage = deployment && recipe.engine === "comfyui" && recipe.kind === "image"
+                ? comfySetupStage(deployment) : null;
               const logDirectory =
                 snapshot.directories?.[recipe.id]?.logs ??
                 snapshot.directories?.[recipe.engine]?.logs;
@@ -1126,6 +1188,7 @@ export function LocalModelsPanel({
                   {!managing && !list && loraSwitch(recipe)}
                   <div className="cw-local-card-status" role="status">
                     <span data-ready={deployment?.state === "ready"}>
+                      {stage && `${stage}/${setupStages.length} · `}
                       {deployment
                         ? t(localStateKey(deployment))
                         : t("localModels.notInstalled")}
@@ -1134,12 +1197,8 @@ export function LocalModelsPanel({
                       {downloadSize(recipe)}
                     </small>
                   </div>
-                  {deployment?.progress?.percent != null && busy ? (
-                    <progress max={100} value={deployment.progress.percent} />
-                  ) : (
-                    deployment && (
-                      <LocalDeploymentProgress deployment={deployment} />
-                    )
+                  {deployment && (
+                    <LocalDeploymentProgress deployment={deployment} compact />
                   )}
                   {deployment?.errorCode && (
                     <p className="cw-model-feedback">

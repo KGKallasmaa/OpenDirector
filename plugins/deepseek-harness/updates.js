@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { readdirSync } from 'node:fs'
-import { ranked, failedSource } from './sources.js'
+import { selectSource, failedSource } from './sources.js'
 import { homedir } from 'node:os'
 import { layout } from './local-runtime.js'
 
@@ -54,16 +54,13 @@ export function uvEnvironment(path, home, source = process.env) {
 }
 
 export async function resolveWheel(root, path, uv, policy, timeout = 15000) {
-  const sources = await ranked(policy, 'pip', '/opendirector/')
-  const budget = Math.ceil(timeout / sources.length)
-  for (const index of sources) {
-    try {
-      return await queryIndex(root, path, uv, index, budget)
-    } catch {
-      failedSource(policy, 'pip', index)
-    }
+  const index = await selectSource(policy, 'pip', '/opendirector/')
+  try {
+    return await queryIndex(root, path, uv, index, timeout)
+  } catch {
+    failedSource(policy, 'pip', index)
+    throw Error('unavailable')
   }
-  throw Error('unavailable')
 }
 
 function queryIndex(root, path, uv, index, timeout) {

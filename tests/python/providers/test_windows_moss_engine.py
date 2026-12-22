@@ -27,6 +27,10 @@ def gpu(mb, uuid='GPU-A', driver='580.0'):
 
 @pytest.fixture(autouse=True)
 def mock_gpu(monkeypatch, tmp_path):
+    # The mocked range transport serves direct Hub links, not live mirror probes.
+    monkeypatch.delenv('HF_ENDPOINT', raising=False)
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
+    (tmp_path / 'download-sources.toml').write_text('[policy]\nmode="official-only"', encoding='utf-8')
     monkeypatch.delenv('CUDA_VISIBLE_DEVICES', raising=False)
     monkeypatch.setenv('HF_HOME', str(tmp_path / 'hf'))
     monkeypatch.delenv('HF_HUB_CACHE', raising=False)
@@ -215,6 +219,52 @@ def test_moss_deployment_progress(tmp_path, step, state):
     if step == 'weights':
         assert record['progress']['completedBytes'] == 12
         assert record['progress']['totalBytes'] == 24
+
+
+def test_pip_transfer_reports_current_file_and_resets_on_retry(tmp_path, monkeypatch):
+    from opendirector.local_h3 import installer as module
+
+    engine = engine_for(tmp_path)
+    engine.worker = SimpleNamespace(is_alive=lambda: True)
+    installer = engine.manager.installer
+    attempts = []
+
+    def snapshot():
+        return asyncio.run(engine.deployment(moss.RECIPE_ID))['progress']
+
+    def run(args):
+        assert args[args.index('--progress-bar') + 1] == 'raw'
+        attempts.append(snapshot())
+        assert attempts[-1]['phase'] == 'installing_dependencies'
+        assert 'completedBytes' not in attempts[-1]
+        stream = installer.transfer
+        assert not stream.consume('Downloading https://user:secret@cdn.test/torch-2%2Bcu.whl?token=secret')
+        assert stream.consume('Progress 0 of 400')
+        assert stream.consume('Progress 100 of 400')
+        current = snapshot()
+        assert current['artifact'] == 'torch-2+cu.whl'
+        assert current['fileHost'] == 'cdn.test' and 'secret' not in str(current)
+        assert current['completedBytes'] == 100 and current['totalBytes'] == 400
+        assert current['percent'] == 25 and current['phase'] == 'downloading_package'
+        assert stream.consume('Progress 0 of 0')
+        assert snapshot()['bytesPerSecond'] is None
+        if len(attempts) == 1:
+            raise LocalH3Error('local_h3_python', detail='fixture')
+
+    endpoints = iter(['https://secret@mirror.test/simple', 'https://official.test/simple'])
+
+    async def next_source(self, **kwargs):
+        return next(endpoints)
+
+    monkeypatch.setattr(module.SourceRoute, 'select', next_source)
+    monkeypatch.setattr(installer, '_run', run)
+    with pytest.raises(LocalH3Error):
+        installer._pip('pip', installer._package_index('pip'), 'fixture')
+    assert len(attempts) == 1
+    assert installer.transfer is None and not installer.source_host
+    installer._pip('pip', installer._package_index('pip'), 'fixture')
+    assert [item['sourceHost'] for item in attempts] == ['mirror.test', 'official.test']
+    assert installer.transfer is None and not installer.source_host
 
 
 def test_moss_space_error_identifies_weight_volume_and_missing_bytes(tmp_path, monkeypatch):

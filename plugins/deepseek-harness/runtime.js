@@ -1,5 +1,5 @@
 import { withLease, withOperation, operationState } from './operations.js'
-import { downloadPolicy, ranked, failedSource } from './sources.js'
+import { downloadPolicy, selectSource, failedSource } from './sources.js'
 import { findTool, privateTool } from './runtime-tools.js'
 import { layout, servicePath, launchWindowsService, windowsService } from './local-runtime.js'
 import {
@@ -487,7 +487,7 @@ async function prepareRuntime(dir, requestedVersion, progress) {
   phase = 'preparing'
   progress?.(phase)
   mkdirSync(root, { recursive: true, mode: 0o700 })
-  const policy = downloadPolicy(config)
+  const policy = { ...downloadPolicy(config), selections: new Map() }
   const uv = await toolCommand('uv', policy, progress)
   const dirs = []
   for (const tool of ['uv', 'ffmpeg', 'ffprobe']) {
@@ -504,28 +504,24 @@ async function prepareRuntime(dir, requestedVersion, progress) {
   options.env.PATH = [...new Set(dirs), env.PATH].join(delimiter)
   phase = 'creatingRuntime'
   progress?.(phase, installingVersion)
-  const pythonSources = await ranked(policy, 'python', '/')
-  for (const source of pythonSources) {
-    const child = { ...options.env }
-    if (source !== policy.sources.python.official) child.UV_PYTHON_INSTALL_MIRROR = source
-    try {
-      await run(uv, ['venv', '--no-config', '--allow-existing', '--python', '3.12', join(dir, 'runtime')], {
-        ...options,
-        env: child,
-        timeout: Math.ceil(240000 / pythonSources.length),
-      })
-      break
-    } catch (error) {
-      failedSource(policy, 'python', source)
-      if (source === pythonSources.at(-1)) throw error
-    }
+  const source = await selectSource(policy, 'python', '/')
+  const child = { ...options.env, UV_PYTHON_INSTALL_MIRROR: source }
+  try {
+    await run(uv, ['venv', '--no-config', '--allow-existing', '--python', '3.12', join(dir, 'runtime')], {
+      ...options,
+      env: child,
+      timeout: 240000,
+    })
+  } catch (error) {
+    failedSource(policy, 'python', source)
+    throw error
   }
   phase = 'downloading'
   progress?.(phase, installingVersion)
   const version = requestedVersion ?? (await resolveWheel(dir, env.PATH, uv, policy, 120000))
   installingVersion = version
   progress?.(phase, version)
-  const indexes = await ranked(policy, 'pip', '/opendirector/')
+  const index = await selectSource(policy, 'pip', '/opendirector/')
   await run(
     layout(dir).python,
     [
@@ -533,9 +529,9 @@ async function prepareRuntime(dir, requestedVersion, progress) {
       fileURLToPath(new URL('./install.py', import.meta.url)),
       version,
       config,
-      root,
       uv,
-      JSON.stringify(indexes),
+      index,
+      policy.selections.get('pypi') ?? '',
     ],
     {
       ...options,

@@ -183,7 +183,7 @@ def test_cold_breeze_cuda_warmup_budget():
             deadline.assert_called_once_with(seconds)
 
 
-def test_cache_miss_routes_frozen_downloads_and_recovers_one_source(tmp_path, monkeypatch):
+def test_frozen_sync_only_reselects_after_explicit_retry(tmp_path, monkeypatch):
 
     backend = backend_at(tmp_path, monkeypatch)
     (tmp_path / 'logs').mkdir()
@@ -219,8 +219,9 @@ def test_cache_miss_routes_frozen_downloads_and_recovers_one_source(tmp_path, mo
 
     monkeypatch.setattr(sources, 'probe', probe)
     monkeypatch.setattr(backend, '_run', run)
-    asyncio.run(backend.prepare(load_catalog()['runtime']))
-    assert len(attempts) == 3 and attempts[0] == attempts[2] == project
+    with pytest.raises(RuntimeError):
+        asyncio.run(backend.prepare(load_catalog()['runtime']))
+    assert len(attempts) == 2 and attempts[0] == project
     assert not attempts[1].exists()
     assert (project / 'uv.lock').read_text() == original
     assert 'https://mirror.test/packages/' in sources.read_health(tmp_path / 'source-health.json')[0]
@@ -261,7 +262,7 @@ def check_official_or_invalid_config_never_probes(tmp_path, monkeypatch, config)
     assert 'secret' not in (tmp_path / 'logs/runtime.log').read_text()
 
 
-def test_auto_ranks_verified_wheel_responses_and_keeps_origin_fallback(tmp_path, monkeypatch):
+def test_auto_selects_one_verified_wheel_mirror(tmp_path, monkeypatch):
 
     policy = sources.policy_for(tmp_path)
     origin = sources.ORIGINS['pypi']
@@ -272,7 +273,7 @@ def test_auto_ranks_verified_wheel_responses_and_keeps_origin_fallback(tmp_path,
         return {a: None, b: .2, c: .1, origin: .15}[url.removesuffix('test.whl')]
 
     monkeypatch.setattr(sources, 'probe', probe)
-    assert asyncio.run(sources.ranked_sources('pypi', origin + 'test.whl', policy, {})) == [c, origin, b, a]
+    assert asyncio.run(sources.select_source('pypi', origin + 'test.whl', policy, {})) == c
 
 
 def test_probe_rejects_redirect_and_html():
@@ -324,14 +325,14 @@ def test_github_archives_and_wheels_preserve_locked_hashes():
     assert routed.replace(prefix, 'https://github.com/') == content
 
 
-def test_explicit_hub_first_then_toml_then_official(tmp_path_factory):
+def test_explicit_hub_stays_selected_on_error(tmp_path_factory):
     for adapter in [True, False]:
         with pytest.MonkeyPatch.context() as monkeypatch:
             tmp_path = tmp_path_factory.mktemp('case')
-            check_explicit_hub_first_then_toml_then_official(tmp_path, monkeypatch, adapter)
+            check_explicit_hub_stays_selected_on_error(tmp_path, monkeypatch, adapter)
 
 
-def check_explicit_hub_first_then_toml_then_official(tmp_path, monkeypatch, adapter):
+def check_explicit_hub_stays_selected_on_error(tmp_path, monkeypatch, adapter):
     monkeypatch.delenv('HF_HUB_OFFLINE', raising=False)
     backend = backend_at(tmp_path, monkeypatch)
     backend.python = Path(sys.executable)
@@ -346,10 +347,7 @@ def check_explicit_hub_first_then_toml_then_official(tmp_path, monkeypatch, adap
     recipe = load_catalog()['models'][0]
 
     async def probe(client, name, endpoint, sample, timeout):
-        assert calls == ['https://preferred.test']
-        assert name == 'huggingface' and endpoint == 'https://backup.test'
-        assert isinstance(sample, str if adapter else tuple)
-        return .1
+        pytest.fail('explicit endpoint must not trigger probing')
 
     async def worker(args, *, env, on_progress, log_id):
         endpoint = env['HF_ENDPOINT']
@@ -365,13 +363,14 @@ def check_explicit_hub_first_then_toml_then_official(tmp_path, monkeypatch, adap
     monkeypatch.setattr(sources, 'endpoint_probe', probe)
     monkeypatch.setattr(backend, '_run', worker)
     events = []
-    if adapter:
-        asyncio.run(backend.download_adapter(recipe, events.append))
-    else:
-        assert asyncio.run(backend.download(recipe, None, events.append)) == ('snapshot', recipe['revision'])
+    with pytest.raises(RuntimeError):
+        if adapter:
+            asyncio.run(backend.download_adapter(recipe, events.append))
+        else:
+            asyncio.run(backend.download(recipe, None, events.append))
     assert not any('sourceFailure' in event for event in events)
-    assert calls == ['https://preferred.test', 'https://backup.test', 'https://huggingface.co']
-    assert list(sources.read_health(tmp_path / 'source-health.json')[0]) == ['https://backup.test']
+    assert calls == ['https://preferred.test']
+    assert not sources.read_health(tmp_path / 'source-health.json')[0]
 
 
 def test_hub_local_failure_does_not_trigger_fallback(tmp_path, monkeypatch):
@@ -392,14 +391,53 @@ def test_hub_local_failure_does_not_trigger_fallback(tmp_path, monkeypatch):
     assert calls == ['https://preferred.test']
 
 
+@pytest.mark.parametrize(('name', 'mirror'), [
+    ('python', 'https://cdn.npmmirror.com/binaries/python-build-standalone'),
+    ('huggingface', 'https://hf-mirror.com'),
+])
+def test_default_runtime_mirror_stays_selected(tmp_path, monkeypatch, name, mirror):
+    monkeypatch.delenv('HF_ENDPOINT', raising=False)
+    monkeypatch.delenv('HF_HUB_OFFLINE', raising=False)
+
+    async def probe(client, family, endpoint, sample, timeout):
+        assert endpoint == mirror
+        return .1
+
+    monkeypatch.setattr(sources, 'endpoint_probe', probe)
+    route = sources.SourceRoute(tmp_path, name, '/file')
+    assert asyncio.run(route.select()) == mirror
+    route.failed()
+    assert asyncio.run(route.select()) == mirror
+
+
+def test_model_and_adapter_share_one_selection_per_session(tmp_path, monkeypatch):
+    monkeypatch.delenv('HF_ENDPOINT', raising=False)
+    monkeypatch.delenv('HF_HUB_OFFLINE', raising=False)
+    probes = []
+
+    async def probe(client, name, endpoint, sample, timeout):
+        probes.append(sample)
+        return .1
+
+    monkeypatch.setattr(sources, 'endpoint_probe', probe)
+    for _ in range(2):
+        with sources.download_session():
+            for sample in ('/model', '/adapter'):
+                route = sources.SourceRoute(tmp_path, 'huggingface', sample)
+                assert asyncio.run(route.select()) == 'https://hf-mirror.com'
+    assert probes == ['/model', '/model']
+
+
 def test_hub_probe_checks_revision_and_payload():
     import httpx
 
     paths = []
 
     def respond(request):
-        paths.append(request.url.path)
         assert 'authorization' not in request.headers
+        if request.url.host == 'hub.example' and request.url.path.startswith('/api/'):
+            return httpx.Response(308, headers={'location': 'https://huggingface.co' + request.url.path})
+        paths.append(request.url.path)
         if request.url.path.startswith('/api/'):
             return httpx.Response(200, json={'sha': 'pin', 'siblings': [{'rfilename': 'model.safetensors'}]})
         assert request.headers['range'] == 'bytes=0-3'
@@ -428,14 +466,14 @@ def test_worker_refuses_mismatched_model_commit(monkeypatch):
     assert messages[-1] == {'sourceFailure': 0}
 
 
-def test_windows_shared_routes_fallback_and_reuse(tmp_path_factory):
+def test_windows_shared_routes_stop_on_failure_and_reuse(tmp_path_factory):
     for family in ['modelscope', 'huggingface']:
         with pytest.MonkeyPatch.context() as monkeypatch:
             tmp_path = tmp_path_factory.mktemp('case')
-            check_windows_shared_routes_fallback_and_reuse(tmp_path, monkeypatch, family)
+            check_windows_shared_routes_stop_on_failure_and_reuse(tmp_path, monkeypatch, family)
 
 
-def check_windows_shared_routes_fallback_and_reuse(tmp_path, monkeypatch, family):
+def check_windows_shared_routes_stop_on_failure_and_reuse(tmp_path, monkeypatch, family):
     from opendirector.local_h3 import catalog, modelscope
     from opendirector.local_h3.errors import LocalH3Error
     from opendirector.local_h3.installer import Installer
@@ -463,10 +501,136 @@ def check_windows_shared_routes_fallback_and_reuse(tmp_path, monkeypatch, family
 
     monkeypatch.setattr(sources, 'endpoint_probe', probe)
     monkeypatch.setattr(modelscope, 'download', transfer)
+    with pytest.raises(LocalH3Error):
+        installer.ensure_models()
+    assert len(requests) == 1
     assert installer.ensure_models()[item.path] == 'downloaded'
     assert installer.ensure_models()[item.path] == 'reused'
     first = 'https://explicit.test' if family == 'huggingface' else 'https://backup.test'
-    assert requests == [installer.artifact_url(item).replace(sources.ORIGINS[family], first), installer.artifact_url(item)]
+    selected = installer.artifact_url(item).replace(sources.ORIGINS[family], first)
+    assert requests == [selected, selected if family == 'huggingface' else installer.artifact_url(item)]
+
+
+def test_windows_weights_probe_once_for_multiple_files(tmp_path, monkeypatch):
+    from opendirector.local_h3 import catalog, modelscope
+    from opendirector.local_h3.installer import Installer
+
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'weights'))
+    (tmp_path / 'download-sources.toml').write_text('[sources.modelscope]\nmirrors=["https://model.test"]')
+    installer = Installer(tmp_path / 'windows')
+    items = [catalog.Artifact(name, 3, hashlib.sha256(b'abc').hexdigest()) for name in ('a.bin', 'b.bin')]
+    monkeypatch.setattr(installer, 'model_files', lambda *args: items)
+    events = []
+
+    async def probe(*args):
+        events.append('probe')
+        return .1
+
+    def transfer(client, url, destination, **kwargs):
+        assert url.startswith('https://model.test/')
+        events.append(destination.name)
+        destination.write_bytes(b'abc')
+        return 'downloaded'
+
+    monkeypatch.setattr(sources, 'endpoint_probe', probe)
+    monkeypatch.setattr(modelscope, 'download', transfer)
+    installer.ensure_models()
+    installer.ensure_models()
+    assert events == ['probe', 'a.bin', 'b.bin']
+
+
+@pytest.mark.parametrize('name', ['pip', 'torch-cu130'])
+def test_windows_index_is_fixed_until_explicit_retry(tmp_path, monkeypatch, name):
+    from opendirector.local_h3.errors import LocalH3Error
+    from opendirector.local_h3.installer import Installer
+
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
+    first, second = sources.policy_for(tmp_path).mirrors[name]
+    installer = Installer(tmp_path / 'windows')
+    layout = installer.layout
+    layout.python.parent.mkdir(parents=True)
+    layout.python.touch()
+    layout.source.mkdir(parents=True)
+    (layout.source / 'requirements.txt').write_text('numpy\n')
+    marker = 'torch-installed.txt' if name == 'pip' else 'requirements-installed.txt'
+    (layout.venv / marker).touch()
+    attempts = []
+    probes = []
+
+    async def probe(client, family, endpoint, sample, timeout):
+        assert family == name
+        probes.append(endpoint)
+        return None if attempts else {first: .3, second: .1}[endpoint]
+
+    def run(args):
+        attempts.append(args[args.index('--index-url') + 1])
+        if len(attempts) == 1:
+            raise LocalH3Error('local_h3_python', detail='hash mismatch')
+
+    monkeypatch.setattr(sources, 'endpoint_probe', probe)
+    monkeypatch.setattr(installer, '_imports', lambda module: module == 'pip')
+    monkeypatch.setattr(installer, '_run', run)
+    with pytest.raises(LocalH3Error):
+        installer.ensure_env()
+    assert attempts == [second]
+    assert probes == [first, second]
+    installer.ensure_env()
+    assert attempts == [second, sources.ORIGINS[name]]
+    assert probes == [first, second] * 2
+    installer.ensure_env()
+    assert probes == [first, second] * 2
+
+
+def test_windows_environment_selects_indexes_before_download(tmp_path, monkeypatch):
+    from opendirector.local_h3.installer import Installer
+
+    installer = Installer(tmp_path / 'windows')
+    layout = installer.layout
+    layout.source.mkdir(parents=True)
+    (layout.source / 'requirements.txt').write_text('numpy\n')
+    events = []
+
+    def index(name):
+        events.append(('select', name))
+        return sources.ORIGINS[name]
+
+    def run(args):
+        if '--index-url' in args:
+            events.append(('install', args[args.index('--index-url') + 1]))
+        else:
+            layout.python.parent.mkdir(parents=True)
+            layout.python.touch()
+
+    monkeypatch.setattr(installer, '_imports', lambda module: False)
+    monkeypatch.setattr(installer, '_package_index', index)
+    monkeypatch.setattr(installer, '_run', run)
+    installer.ensure_env()
+    assert events == [('select', 'pip'), ('select', 'torch-cu130'),
+                      ('install', sources.ORIGINS['pip']), ('install', sources.ORIGINS['torch-cu130']),
+                      ('install', sources.ORIGINS['pip'])]
+
+
+def test_comfyui_children_use_writable_model_temp_without_changing_host(tmp_path, monkeypatch):
+    import os
+    from opendirector.local_h3.installer import Installer
+    from opendirector.local_h3.moss_runtime import MossInstaller
+
+    blocked = tmp_path / 'not a directory'
+    blocked.touch()
+    keys = ('TMPDIR', 'TEMP', 'TMP')
+    for key in keys:
+        monkeypatch.setenv(key, str(blocked))
+    for installer in (Installer(tmp_path / 'h3'), MossInstaller(tmp_path / 'moss')):
+        installer._run([sys.executable, '-I', '-c', """
+import os, sys, tempfile
+from pathlib import Path
+expected = Path(sys.argv[1])
+assert all(Path(os.environ[key]) == expected for key in ('TMPDIR', 'TEMP', 'TMP'))
+with tempfile.TemporaryDirectory() as directory:
+    assert Path(directory).parent.samefile(expected)
+""", installer.layout.root / 'runtime' / 'tmp'])
+        assert all(os.environ[key] == str(blocked) for key in keys)
 
 
 def test_comfyui_and_pip_route_through_same_config(tmp_path, monkeypatch):
@@ -491,14 +655,16 @@ def test_comfyui_and_pip_route_through_same_config(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sources, 'endpoint_probe', probe)
     monkeypatch.setattr(installer, '_run', run)
+    with pytest.raises(LocalH3Error):
+        installer.ensure_source()
+    assert [args[-2] for args in commands if 'clone' in args] == ['https://git.test/project.git']
     installer.ensure_source()
-    installer._pip('pip', 'pip')
-    assert [args[-2] for args in commands if 'clone' in args] == ['https://git.test/project.git', sources.ORIGINS['comfyui']]
-    assert commands[-2][-1] == catalog.COMFYUI_COMMIT
+    assert commands[-1][-1] == catalog.COMFYUI_COMMIT
+    installer._pip('pip', installer._package_index('pip'), 'pip')
     assert commands[-1][-2] == 'https://packages.test/simple'
 
 
-def test_managed_python_fallback_uses_uv_release_path(tmp_path, monkeypatch):
+def test_managed_python_uses_one_uv_release_path(tmp_path, monkeypatch):
 
     (tmp_path / 'logs').mkdir()
     log = tmp_path / 'logs/runtime.log'
@@ -525,17 +691,18 @@ def test_managed_python_fallback_uses_uv_release_path(tmp_path, monkeypatch):
             raise RuntimeError
 
     monkeypatch.setattr(sources, 'endpoint_probe', probe)
-    asyncio.run(uv_sources.sync_runtime(tmp_path, CUDA_PROJECT, install, managed=sample))
-    assert attempts == [None, 'https://cpython.example/download', sources.ORIGINS['python']]
+    with pytest.raises(RuntimeError):
+        asyncio.run(uv_sources.sync_runtime(tmp_path, CUDA_PROJECT, install, managed=sample))
+    assert attempts == [None, 'https://cpython.example/download']
 
 
 def test_explicit_hub_succeeds_before_any_probe(tmp_path, monkeypatch):
 
     monkeypatch.setenv('HF_ENDPOINT', 'https://preferred.example')
     (tmp_path / 'download-sources.toml').write_text('[sources.huggingface]\nmirrors=["https://mirror.example"]')
-    monkeypatch.setattr(sources, 'ranked_sources', lambda *_: pytest.fail('unexpected probe'))
+    monkeypatch.setattr(sources, 'select_source', lambda *_: pytest.fail('unexpected probe'))
     route = sources.SourceRoute(tmp_path, 'huggingface', ('org/repo', 'revision'))
-    assert asyncio.run(route.next()) == 'https://preferred.example'
+    assert asyncio.run(route.select()) == 'https://preferred.example'
 
 
 def test_platform_miss_beats_first_locked_wheel_and_failed_probes_are_bounded(tmp_path, monkeypatch):
@@ -553,11 +720,9 @@ def test_platform_miss_beats_first_locked_wheel_and_failed_probes_are_bounded(tm
     monkeypatch.setattr(sources, 'probe', probe)
     policy = sources.policy_for(tmp_path)
     route = sources.SourceRoute(tmp_path, 'pypi', urls[2], policy)
-    assert asyncio.run(route.next()) == origin
-    assert asyncio.run(route.next()) == policy.mirrors['pypi'][0]
-    assert asyncio.run(route.next()) == policy.mirrors['pypi'][1]
-    assert asyncio.run(route.next()) is None
-    assert len(attempts) == 4 and all(url.endswith('macosx_arm64.whl') for url in attempts)
+    assert asyncio.run(route.select()) == origin
+    assert asyncio.run(route.select()) == origin
+    assert len(attempts) == 3 and all(url.endswith('macosx_arm64.whl') for url in attempts)
 
 
 def test_shared_worker_missing_httpx_requires_targeted_repair(tmp_path, monkeypatch):
@@ -589,3 +754,65 @@ def test_shared_worker_missing_httpx_requires_targeted_repair(tmp_path, monkeypa
     monkeypatch.setattr(backend, '_run', run)
     asyncio.run(backend.prepare(backend.spec))
     assert 'verify' in calls[-1] and backend.runtime_intact()
+
+
+def test_comfyui_environment_uses_uv_when_interpreter_has_no_pip(tmp_path, monkeypatch):
+    from opendirector.local_h3.installer import Installer
+
+    installer = Installer(tmp_path / 'windows')
+    layout = installer.layout
+    layout.source.mkdir(parents=True)
+    (layout.source / 'requirements.txt').write_text('numpy\n', encoding='utf-8')
+    commands = []
+
+    def run(args):
+        commands.append([str(item) for item in args])
+        if list(map(str, args[1:4])) == ['-m', 'uv', 'venv']:
+            layout.python.parent.mkdir(parents=True, exist_ok=True)
+            layout.python.touch()
+
+    monkeypatch.setattr(installer, '_run', run)
+    monkeypatch.setattr(installer, '_imports', lambda module: False)
+    monkeypatch.setattr(installer, '_package_index', sources.ORIGINS.__getitem__)
+    installer.ensure_env()
+
+    assert not any(command[1:3] == ['-m', 'venv'] for command in commands)
+    assert not any('ensurepip' in command for command in commands)
+    venv_command = next(command for command in commands if command[2:4] == ['uv', 'venv'])
+    assert venv_command[:4] == [installer.python, '-m', 'uv', 'venv']
+    assert venv_command[venv_command.index('--python') + 1] == installer.python
+    installs = [command for command in commands if command[2:4] == ['uv', 'pip']]
+    assert installs
+    assert all(command[command.index('--python') + 1] == str(layout.python) for command in installs)
+    assert any(command[-1] == 'pip' for command in installs)
+    installs = [command for command in commands if command[1:3] == ['-m', 'pip']]
+    assert any('torch==' in ' '.join(command) for command in installs)
+    assert any(str(layout.venv / 'requirements-no-torch.txt') in command for command in installs)
+    assert (layout.venv / 'torch-installed.txt').is_file()
+    assert (layout.venv / 'requirements-installed.txt').is_file()
+
+
+def test_comfyui_environment_recovers_existing_venv_without_pip(tmp_path, monkeypatch):
+    from opendirector.local_h3.installer import Installer
+
+    installer = Installer(tmp_path / 'windows')
+    layout = installer.layout
+    layout.python.parent.mkdir(parents=True, exist_ok=True)
+    layout.python.touch()
+    layout.source.mkdir(parents=True)
+    (layout.source / 'requirements.txt').write_text('numpy\n', encoding='utf-8')
+    commands = []
+
+    def run(args):
+        commands.append([str(item) for item in args])
+
+    monkeypatch.setattr(installer, '_run', run)
+    monkeypatch.setattr(installer, '_imports', lambda module: False)
+    monkeypatch.setattr(installer, '_package_index', sources.ORIGINS.__getitem__)
+    installer.ensure_env()
+
+    assert not any(command[2:4] == ['uv', 'venv'] for command in commands)
+    installs = [command for command in commands if command[2:4] == ['uv', 'pip']]
+    assert installs
+    assert installs[0][-1] == 'pip'
+    assert all(command[command.index('--python') + 1] == str(layout.python) for command in installs)

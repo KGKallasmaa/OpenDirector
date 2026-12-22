@@ -248,6 +248,28 @@
   border-top: 1px solid var(--settings-border);
   font-size: 13px;
 }
+.cw-setup-stages ol {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 10px 0 4px;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--settings-muted);
+}
+.cw-setup-stages li {
+  border-top: 3px solid var(--settings-border);
+  padding-top: 6px;
+}
+.cw-setup-stages li[data-done="true"] {
+  border-color: var(--cw-control-accent);
+}
+.cw-setup-stages li[aria-current] {
+  color: var(--settings-text);
+  font-weight: 600;
+  border-color: var(--cw-control-accent);
+}
 .cw-local-operation {
   display: grid;
   min-width: 0;
