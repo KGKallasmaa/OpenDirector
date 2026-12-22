@@ -283,6 +283,8 @@ def _open_directory_no_symlinks(path: str) -> tuple[int, list[int]]:
         opened.append(root)
         parent = root
         for part in path.split('/')[1:]:
+            if not part:
+                continue
             try:
                 child = os.open(part, flags, dir_fd=parent)
             except OSError as error:

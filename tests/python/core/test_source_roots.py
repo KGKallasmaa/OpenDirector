@@ -129,6 +129,13 @@ def test_root_filesystem_mount_is_rejected_even_when_read_only(tmp_path, read_on
                  **read_only_kwargs(root))
 
 
+def test_root_path_with_root_controlled_base_is_rejected_as_root_filesystem():
+    table = mount_line(1, '/', '999:999', read_only=True)
+    assert_error('source_root_root_filesystem', mounts.validate_source_root,
+                 '/', controlled_base='/', mountinfo_text=table,
+                 **read_only_kwargs(Path('/')))
+
+
 def test_symlink_escape_and_ancestor_symlink_are_rejected(tmp_path):
     base, root = library(tmp_path)
     outside = tmp_path / 'outside'
