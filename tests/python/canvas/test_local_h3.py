@@ -72,13 +72,17 @@ def test_download_verifies_and_reports(tmp_path, range_server):
                                    sha256=hashlib.sha256(PAYLOAD).hexdigest()) == 'reused'
 
 
-def test_download_is_resumable(tmp_path, range_server):
+def test_download_is_resumable(tmp_path, range_server, monkeypatch):
+    monkeypatch.setattr(modelscope, 'CHUNK_BYTES', 256 * 1024)
     destination = tmp_path / 'model.safetensors'
     part = destination.with_name(destination.name + '.part')
     part.write_bytes(b''.join([PAYLOAD[:512 * 1024], b'\0' * (len(PAYLOAD) - 512 * 1024)]))
+    digest = hashlib.sha256(PAYLOAD).hexdigest()
+    assert modelscope.remaining_bytes(destination, len(PAYLOAD), digest) == len(PAYLOAD)
     part.with_name(part.name + '.json').write_text(json.dumps({
         'size': len(PAYLOAD), 'sha256': hashlib.sha256(PAYLOAD).hexdigest(),
         'done': [[0, 0, 256 * 1024 - 1], [1, 256 * 1024, 512 * 1024 - 1]]}))
+    assert modelscope.remaining_bytes(destination, len(PAYLOAD), digest) == len(PAYLOAD) - 512 * 1024
     with httpx.Client() as client:
         modelscope.download(client, f'{range_server}/model', destination, size=len(PAYLOAD),
                             sha256=hashlib.sha256(PAYLOAD).hexdigest(), workers=2, chunk_bytes=256 * 1024)
@@ -164,6 +168,14 @@ def test_an_unknown_range_total_falls_back_to_the_next_source(tmp_path, monkeypa
         '[policy]\nmode="custom"\n[sources.modelscope]\nmirrors=["https://backup.test"]', encoding='utf-8')
     data = b'hello world'
     item = catalog.Artifact('model.bin', len(data), hashlib.sha256(data).hexdigest())
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'env'))
+    chosen = tmp_path / 'chosen'
+    chosen.mkdir()
+    (tmp_path / '.opendirector-hf-home.json').write_text(json.dumps({'root': str(chosen)}))
+    old = tmp_path / 'windows/models'
+    old.mkdir(parents=True)
+    (old / '.DS_Store').touch()
     installer = Installer(tmp_path / 'windows')
     monkeypatch.setattr(installer, 'model_files', lambda *args, **kwargs: [item])
     requests = []
@@ -186,7 +198,8 @@ def test_an_unknown_range_total_falls_back_to_the_next_source(tmp_path, monkeypa
         results = installer.ensure_models()
 
     assert results == {'model.bin': 'downloaded'}
-    assert (installer.layout.models / 'model.bin').read_bytes() == data
+    assert (chosen / 'hub/model.bin').read_bytes() == data
+    assert not (old / 'model.bin').exists()
     assert requests[0] == ('backup.test', 'bytes=0-0')
     assert any(host == 'modelscope.cn' and rng != 'bytes=0-0' for host, rng in requests)
     assert not any(host == 'backup.test' and rng != 'bytes=0-0' for host, rng in requests)
@@ -384,6 +397,9 @@ def test_runtime_state_accepts_bom(tmp_path, monkeypatch):
                                               encoding='utf-8-sig')
     supervisor = Supervisor(installer)
     monkeypatch.setattr(supervisor, 'healthy', lambda port, timeout=2: True)
+    monkeypatch.setattr(supervisor, '_ours', lambda port: False)
+    assert supervisor.running() is None
+    monkeypatch.setattr(supervisor, '_ours', lambda port: True)
     assert supervisor.running().port == 18188
 
 
@@ -589,6 +605,30 @@ def test_local_h3_api_uninstall(tmp_path, monkeypatch):
         assert result.json()['capabilities']['i2v'] is False
 
 
+def test_shared_model_root_preserves_separate_runtime_and_weight_locations(tmp_path, monkeypatch):
+    from opendirector.local_download_sources import config_root
+    from opendirector.local_h3.installer import Layout, default_root, save_root
+    from opendirector.local_h3.moss_runtime import MossManager
+
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_USER_DATA', str(tmp_path / 'desktop'))
+    monkeypatch.delenv('OPENDIRECTOR_LOCAL_H3_ROOT', raising=False)
+    monkeypatch.delenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', raising=False)
+    assert config_root(tmp_path) == tmp_path / 'desktop' / 'local-inference'
+    assert default_root() == tmp_path / 'OpenDirector' / 'local-h3'
+    shared = tmp_path / 'shared'
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(shared))
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'weights'))
+    assert config_root(tmp_path) == shared
+    assert default_root() == shared / 'local-h3'
+    assert MossManager().root == shared / 'local-moss-sft'
+    assert Layout(default_root()).models == tmp_path / 'weights'
+    save_root(tmp_path / 'saved')
+    assert default_root() == tmp_path / 'saved'
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'explicit'))
+    assert default_root() == tmp_path / 'explicit'
+
+
 def test_relocate_moves_the_managed_root(tmp_path, monkeypatch):
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'localapp'))
     monkeypatch.delenv('OPENDIRECTOR_LOCAL_H3_ROOT', raising=False)
@@ -665,7 +705,7 @@ def test_supervisor_detaches_runtime_from_inherited_stdin(tmp_path, monkeypatch)
     def fake_popen(args, **kwargs):
         if not any('main.py' in str(item) for item in args):
             return real_popen(args, **kwargs)
-        captured.update(kwargs)
+        captured.update(kwargs, args=args)
         return Process()
 
     monkeypatch.setattr(installer, 'status', lambda *args, **kwargs: Status())
@@ -683,6 +723,11 @@ def test_supervisor_detaches_runtime_from_inherited_stdin(tmp_path, monkeypatch)
 
     assert started.pid == 4242 and started.port == 18188
     assert captured['stdin'] is subprocess.DEVNULL
+    args = captured['args']
+    assert args[args.index('--models-directory') + 1] == str(tmp_path / 'hub')
+    assert captured['env']['HF_HUB_CACHE'] == str(tmp_path / 'hub')
+    installer.layout.models = tmp_path / 'different-cache'
+    assert running.running() is None
 
 
 def test_installer_child_processes_detach_stdin(tmp_path, monkeypatch):
@@ -694,13 +739,15 @@ def test_installer_child_processes_detach_stdin(tmp_path, monkeypatch):
     python = installer.layout.python
     python.parent.mkdir(parents=True, exist_ok=True)
     python.touch()
+    import sys
     calls = []
+    popen = subprocess.Popen
 
-    def fake_run(args, **kwargs):
+    def capture(args, **kwargs):
         calls.append(kwargs)
-        return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+        return popen([sys.executable, '-c', 'pass'], **kwargs)
 
-    monkeypatch.setattr(module.subprocess, 'run', fake_run)
+    monkeypatch.setattr(module.subprocess, 'Popen', capture)
     installer._run(['python', '-m', 'pip', '--version'])
     assert installer._imports('torch') is True
     assert len(calls) == 2

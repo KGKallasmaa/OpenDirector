@@ -115,10 +115,11 @@ class ModelCatalog:
             return {'protocol': resolved, 'models': [], 'error': {'code': error.code, 'message': str(error)}}
 
     def save_connection(self, entries, url, api_key, *, connection_type='api', auth_mode=None, proxy_mode=None,
-                        capability_auto_check=None, provider_id=None):
+                        capability_auto_check=None, provider_id=None, request_id=None, previous_request_id=None):
         return self.configs.save_connection(url, api_key, entries, connection_type=connection_type,
                                             auth_mode=auth_mode, proxy_mode=proxy_mode,
-                                            capability_auto_check=capability_auto_check, provider_id=provider_id)
+                                            capability_auto_check=capability_auto_check, provider_id=provider_id,
+                                            request_id=request_id, previous_request_id=previous_request_id)
 
     def delete_service(self, config_id):
         self.configs.delete_service(config_id)

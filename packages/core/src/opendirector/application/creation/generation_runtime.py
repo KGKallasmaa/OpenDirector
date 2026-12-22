@@ -351,7 +351,9 @@ class GenerationRuntime(ABC):
                     if task.get('protocol') == 'higgsfield_open':
                         await self.provider.cancel(cancel_config, task["externalTaskId"], recovery_cache=cache)
                     else:
-                        await self.provider.cancel(cancel_config, task["externalTaskId"])
+                        result = await self.provider.cancel(cancel_config, task["externalTaskId"])
+                        if result == 'confirmed':
+                            task['remoteCancellation'] = 'confirmed'
                     task["error"] = "已请求取消供应商任务，实际取消与费用以服务控制台为准。"
                 except (ProjectError, OSError) as failure:
                     task["error"] = "本地已停止，供应商取消未确认，请在控制台核对任务。"

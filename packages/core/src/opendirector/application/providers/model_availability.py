@@ -11,7 +11,7 @@ import hashlib
 import json
 from urllib.parse import urlsplit
 
-from opendirector.domain.providers import capability_contract
+from opendirector.domain.providers import bailian, capability_contract
 from opendirector.domain.media.image_inputs import image_input_policy
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.rule_facts import keyframe_frame
@@ -56,7 +56,9 @@ def requests_for(config, *, inputs=None):
         return RequestOperation(operation, profile, urlsplit(endpoint(config['url'], suffix)).path, output,
                                 inputs=frozenset(inputs) if inputs is not None else None)
     if kind == 'agent':
-        return [request('chat', 'text_response', '/chat/completions', 'text')]
+        base = bailian.compatible_api_base(config['url'])
+        return [RequestOperation('chat', 'text_response', urlsplit(endpoint(base, '/chat/completions')).path, 'text',
+                                 inputs=frozenset(inputs) if inputs is not None else None)]
     if kind == 'image' and protocol == 'openai':
         return [request('image_generation', 'text_to_image', '/images/generations', 'image'),
                 request('image_edit', 'image_to_image', '/images/edits', 'image')]

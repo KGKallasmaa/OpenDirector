@@ -15,6 +15,7 @@ from time import monotonic, time
 import httpx
 
 from opendirector.domain.projects import ProjectError
+from opendirector.domain.providers import bailian
 from opendirector.integrations.chat_completions import gateway_chat_payload
 from opendirector.integrations.http_settings import (
     MODEL_HTTP_HOOKS,
@@ -326,7 +327,7 @@ class ModelGateway:
                     )
                 payload.update(updated)
                 payload["model"] = self.config["modelId"]
-                url = self.config["url"].rstrip("/") + "/chat/completions"
+                url = bailian.compatible_api_base(self.config["url"]).rstrip("/") + "/chat/completions"
                 request_id = secrets.token_hex(8)
                 self.request_count += 1
                 if self.trace_path is not None:

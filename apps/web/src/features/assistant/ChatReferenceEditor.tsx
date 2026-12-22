@@ -1416,7 +1416,10 @@ export function ChatReferenceEditor({
                     )}
                     <span>
                       <strong>{option.title}</strong>
-                      <small>{option.disabledReason || option.detail}</small>
+                      <small>
+                        {option.connected && <>{t("errors.refs.connected")} · </>}
+                        {option.disabledReason || option.detail}
+                      </small>
                     </span>
                   </button>
                 ))

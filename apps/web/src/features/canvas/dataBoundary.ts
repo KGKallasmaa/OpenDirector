@@ -48,6 +48,7 @@ const SETTINGS_KEYS = [
   "videoMode",
   "videoAutoDuration",
   "dynamicRange",
+  "seedance",
   "videoOutputFormat",
   "returnLastFrame",
   "firstFrameNodeId",
@@ -130,6 +131,19 @@ export function isGenerationSettings(
       value.videoMode === "extend") &&
     (value.videoAutoDuration === undefined || typeof value.videoAutoDuration === "boolean") &&
     (value.dynamicRange === undefined || value.dynamicRange === "sdr" || value.dynamicRange === "hdr") &&
+    (value.seedance === undefined ||
+      (record(value.seedance) &&
+        ["auto", "reference", "edit", "extend"].includes(String(value.seedance.taskType)) &&
+        typeof value.seedance.webSearch === "boolean" &&
+        Number.isInteger(value.seedance.priority) &&
+        Number(value.seedance.priority) >= 0 && Number(value.seedance.priority) <= 9 &&
+        Array.isArray(value.seedance.arkMedia) && value.seedance.arkMedia.length <= 50 &&
+        value.seedance.arkMedia.every((item) => record(item) &&
+          ["first_frame", "last_frame", "reference_image", "reference_audio", "reference_video"].includes(String(item.role)) &&
+          typeof item.uri === "string" && /^asset:\/\/[A-Za-z0-9_-]+$/.test(item.uri)) &&
+        Number.isInteger(value.seedance.expiresAfter) &&
+        Number(value.seedance.expiresAfter) >= 3600 &&
+        Number(value.seedance.expiresAfter) <= 259200)) &&
     (value.videoOutputFormat === undefined || value.videoOutputFormat === "mp4" || value.videoOutputFormat === "mov") &&
     (value.returnLastFrame === undefined || typeof value.returnLastFrame === "boolean") &&
     (value.firstFrameNodeId === undefined ||
@@ -221,6 +235,7 @@ export function copyGenerationSettings(
     ]),
   ) as unknown as GenerationSettings;
   if (next.referenceMediaUrls) next.referenceMediaUrls = next.referenceMediaUrls.map((link) => ({ ...link }));
+  if (next.seedance) next.seedance = { ...next.seedance, arkMedia: [...next.seedance.arkMedia] };
   if (next.voiceSelection) next.voiceSelection = { ...next.voiceSelection };
   // Documents written before the locale split stored the rendered "自动" label.
   if (next.aspectRatio === "自动") next.aspectRatio = "auto";
@@ -1066,6 +1081,7 @@ export const sameGenerationSettings = (
   b: GenerationSettings | undefined,
 ) =>
   sameOptional(a, b, (a, b) => SETTINGS_KEYS.every((key) =>
+    key === "seedance" ? JSON.stringify(a[key]) === JSON.stringify(b[key]) :
     key === "referenceMediaUrls"
       ? a[key] === b[key] || Boolean(a[key] && b[key] && a[key].length === b[key].length &&
           a[key].every((link, index) => link.kind === b[key]?.[index].kind && link.url === b[key]?.[index].url))

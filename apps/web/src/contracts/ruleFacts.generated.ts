@@ -46,7 +46,32 @@ export const RULE_FACTS = {
     "5:4",
     "4:5",
     "2:1"
-  ]
+  ],
+  "bailianRegions": [
+    "cn-beijing",
+    "ap-southeast-1",
+    "ap-northeast-1",
+    "eu-central-1",
+    "us-east-1",
+    "cn-hongkong"
+  ],
+  "bailianCanonicalHosts": [
+    "dashscope.aliyuncs.com",
+    "dashscope-intl.aliyuncs.com"
+  ],
+  "bailianCanonicalPaths": [
+    "",
+    "/compatible-mode/v1",
+    "/api/v1"
+  ],
+  "bailianWorkspacePaths": [
+    "",
+    "/compatible-mode/v1",
+    "/api/v1",
+    "/apps/anthropic"
+  ],
+  "bailianCanonicalPattern": "^https://(?:dashscope\\.aliyuncs\\.com|dashscope-intl\\.aliyuncs\\.com)(?::443)?(?:/(?:compatible-mode/v1|api/v1))?/*$",
+  "bailianWorkspacePattern": "^https://(?:llm|ws)-[a-z0-9]{1,59}\\.(?:cn-beijing|ap-southeast-1|ap-northeast-1|eu-central-1|us-east-1|cn-hongkong)\\.maas\\.aliyuncs\\.com(?::443)?(?:/(?:compatible-mode/v1|apps/anthropic|api/v1))?/*$"
 } as const;
 
 function unique(values: readonly string[]): string[] {
@@ -191,6 +216,49 @@ export function promptOptionalWithMedia(input: {
 }): boolean {
   return input.hasMedia && (input.profile === "higgsfield-magi-2" || input.profile === "higgsfield-kling-4.5-preview" || input.profile === "runninghub" ||
     (input.profile === "happywan" && input.mode !== "edit" && input.mode !== "extend"));
+}
+
+export function bailianUrlParts(input: string): {
+  readonly kind: "canonical" | "workspace";
+  readonly host: string;
+  readonly region: string;
+  readonly id?: string;
+} | null {
+  const text = input.trim();
+  if (!text || /[\s\x00-\x1f\x7f]/.test(text)) return null;
+  const match = /^https:\/\/([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/i.exec(text);
+  if (!match) return null;
+  const [, authority, rawPath, query, fragment] = match;
+  if (!authority || authority.includes("@") || (query ?? "") !== "" || (fragment ?? "") !== "") return null;
+  let host = authority;
+  if (authority.includes(":")) {
+    const split = authority.lastIndexOf(":");
+    host = authority.slice(0, split);
+    if (authority.slice(split + 1) !== "443" || host.includes("[") || host.includes("]")) return null;
+  } else if (authority.includes("[") || authority.includes("]")) {
+    return null;
+  }
+  const hostname = host.toLowerCase();
+  const path = rawPath.replace(/\/+$/, "");
+  const canonicalHosts = RULE_FACTS.bailianCanonicalHosts as readonly string[];
+  const canonicalPaths = RULE_FACTS.bailianCanonicalPaths as readonly string[];
+  if (canonicalHosts.includes(hostname) && canonicalPaths.includes(path)) {
+    return {
+      kind: "canonical",
+      host: hostname,
+      region: hostname === canonicalHosts[0] ? "cn-beijing" : "ap-southeast-1",
+    };
+  }
+  const workspacePaths = RULE_FACTS.bailianWorkspacePaths as readonly string[];
+  if (workspacePaths.includes(path)) {
+    const workspace = new RegExp(
+      "^(llm|ws)-([a-z0-9]{1,59})[.](" + RULE_FACTS.bailianRegions.join("|") + ")[.]maas[.]aliyuncs[.]com$",
+    ).exec(hostname);
+    if (workspace) {
+      return { kind: "workspace", id: workspace[1] + "-" + workspace[2], host: hostname, region: workspace[3] };
+    }
+  }
+  return null;
 }
 
 export const RULE_DERIVATION_VECTORS = [
@@ -1022,5 +1090,83 @@ export const RULE_DERIVATION_VECTORS = [
       "videoBytes": 3
     },
     "expected": 52428800
+  },
+  {
+    "name": "bailian-canonical-url",
+    "fn": "bailianUrlParts",
+    "input": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "expected": {
+      "kind": "canonical",
+      "host": "dashscope.aliyuncs.com",
+      "region": "cn-beijing"
+    }
+  },
+  {
+    "name": "bailian-intl-trailing-slashes",
+    "fn": "bailianUrlParts",
+    "input": "  HTTPS://DASHSCOPE-INTL.aliyuncs.com:443//  ",
+    "expected": {
+      "kind": "canonical",
+      "host": "dashscope-intl.aliyuncs.com",
+      "region": "ap-southeast-1"
+    }
+  },
+  {
+    "name": "bailian-workspace-url",
+    "fn": "bailianUrlParts",
+    "input": "https://ws-demo.ap-southeast-1.maas.aliyuncs.com/apps/anthropic/",
+    "expected": {
+      "kind": "workspace",
+      "id": "ws-demo",
+      "host": "ws-demo.ap-southeast-1.maas.aliyuncs.com",
+      "region": "ap-southeast-1"
+    }
+  },
+  {
+    "name": "bailian-llm-workspace-url",
+    "fn": "bailianUrlParts",
+    "input": "https://llm-demo.cn-beijing.maas.aliyuncs.com/api/v1//",
+    "expected": {
+      "kind": "workspace",
+      "id": "llm-demo",
+      "host": "llm-demo.cn-beijing.maas.aliyuncs.com",
+      "region": "cn-beijing"
+    }
+  },
+  {
+    "name": "bailian-rejects-canonical-anthropic",
+    "fn": "bailianUrlParts",
+    "input": "https://dashscope.aliyuncs.com/apps/anthropic",
+    "expected": null
+  },
+  {
+    "name": "bailian-rejects-unsupported-region",
+    "fn": "bailianUrlParts",
+    "input": "https://ws-demo.cn-shanghai.maas.aliyuncs.com/api/v1",
+    "expected": null
+  },
+  {
+    "name": "bailian-rejects-credentials",
+    "fn": "bailianUrlParts",
+    "input": "https://user:pass@dashscope.aliyuncs.com/compatible-mode/v1",
+    "expected": null
+  },
+  {
+    "name": "bailian-rejects-query",
+    "fn": "bailianUrlParts",
+    "input": "https://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1?token=x",
+    "expected": null
+  },
+  {
+    "name": "bailian-rejects-lookalike",
+    "fn": "bailianUrlParts",
+    "input": "https://dashscope.aliyuncs.com.evil.test/compatible-mode/v1",
+    "expected": null
+  },
+  {
+    "name": "bailian-rejects-http",
+    "fn": "bailianUrlParts",
+    "input": "http://dashscope.aliyuncs.com/compatible-mode/v1",
+    "expected": null
   }
 ] as const;

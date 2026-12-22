@@ -97,10 +97,37 @@ jobs:
           python-version: '3.14'
           cache: pip
           cache-dependency-path: requirements.txt
+      - name: Smoke test source startup without ensurepip
+        shell: powershell
+        run: |
+          $runtime = Join-Path $env:RUNNER_TEMP 'Python without ensurepip'
+          python -c "import shutil, sys; shutil.copytree(sys.base_prefix, sys.argv[1], ignore=shutil.ignore_patterns('ensurepip'))" $runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $python = Join-Path $runtime 'python.exe'
+          & $python -I -c "import importlib.util; assert importlib.util.find_spec('ensurepip') is None"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python scripts/install_source.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/verify_install.py --python .\.venv\Scripts\python.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Move-Item .venv (Join-Path $env:RUNNER_TEMP 'source-smoke-venv') -ErrorAction Stop
       - name: Install locked dependencies and build the web client
         run: python -m pip install -r requirements.txt
       - name: Test Windows CLI startup and parent pipe shutdown
         run: python -m pytest tests/python/desktop/test_launcher.py -q
+      - name: Verify Windows MOSS storage selection across restart
+        run: >-
+          python -m pytest -q
+          tests/python/core/test_app_settings.py::test_folders_use_manual_choices_only_after_restart_and_clear_to_environment
+      - name: Detect dsh installed after the service started
+        run: python -m pytest -q tests/python/agent/test_deepseek_runtime.py::test_install_dsh_while_welcome_is_open
+      - name: Verify DSH workspace denial and scoped recovery
+        run: >-
+          python tests/fixtures/windows_user_workspace.py -q
+          --basetemp="${{ runner.temp }}/dsh-user-${{ github.run_attempt }}"
+          tests/python/agent/test_deepseek_runtime.py::test_workspace_denial_keeps_input_for_explicit_retry
+          tests/python/agent/test_owner_rights.py::TestWindowsOwnerRights::test_original_root_and_outside_acl_survive
+          tests/python/agent/test_owner_rights.py::TestWindowsOwnerRights::test_partial_preparation_is_rolled_back
       - name: Test Windows Agent Stop when taskkill fails
         run: >-
           python -m pytest -v
@@ -133,6 +160,14 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.txt
+      - name: Restore uv cache
+        id: uv-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/uv
+          key: uv-ubuntu22.04-${{ runner.arch }}-3.12-${{ hashFiles('requirements.txt') }}
+          restore-keys: |
+            uv-ubuntu22.04-${{ runner.arch }}-3.12-
       - name: Install media and runtime tools
         uses: ./.github/actions/linux-media
         with:
@@ -145,7 +180,8 @@ jobs:
           node --version
           npm --version
           python --version
-          python -m pip install -v -r requirements.txt
+          python -m pip install uv==0.11.16
+          python -m uv pip install --system --reinstall-package opendirector -r requirements.txt
           npm exec --no -- opencode --version
           python -m pip check
       - name: Install pinned Pi for the desktop agent tests
@@ -175,7 +211,7 @@ jobs:
           while IFS= read -r path; do
             if [ -n "$path" ]; then files+=("$path"); fi
           done <<< "$shard_list"
-          python -m pytest "${files[@]}" -q -ra -m "cpu${PYTEST_MARK_EXPRESSION:+ and ($PYTEST_MARK_EXPRESSION)}" --durations=50 --junitxml="test-results/python-${PYTHON_SHARD}.xml" --ci-profile="test-results/python-${PYTHON_SHARD}.json"
+          python -m pytest "${files[@]}" -n 4 --dist worksteal --basetemp="$RUNNER_TEMP/pt" -q -ra -m "cpu${PYTEST_MARK_EXPRESSION:+ and ($PYTEST_MARK_EXPRESSION)}" --durations=50 --junitxml="test-results/python-${PYTHON_SHARD}.xml" --ci-profile="test-results/python-${PYTHON_SHARD}.json"
           if [ -z "$PYTEST_MARK_EXPRESSION" ]; then
             python scripts/ci/check_test_layers.py --profile "test-results/python-${PYTHON_SHARD}.json" --verify-shard "$PYTHON_SHARD"
           fi
@@ -213,6 +249,14 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.txt
+      - name: Restore uv cache
+        id: uv-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/uv
+          key: uv-ubuntu22.04-${{ runner.arch }}-3.12-${{ hashFiles('requirements.txt') }}
+          restore-keys: |
+            uv-ubuntu22.04-${{ runner.arch }}-3.12-
       - name: Install media and runtime tools
         uses: ./.github/actions/linux-media
         with:
@@ -224,7 +268,8 @@ jobs:
           node --version
           npm --version
           python --version
-          python -m pip install -v -r requirements.txt
+          python -m pip install uv==0.11.16
+          python -m uv pip install --system --reinstall-package opendirector -r requirements.txt
           npm exec --no -- opencode --version
           python -m pip check
       - name: Bundled OpenCode model gateway regression
@@ -307,6 +352,14 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.txt
+      - name: Restore uv cache
+        id: uv-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/uv
+          key: uv-ubuntu22.04-${{ runner.arch }}-3.12-${{ hashFiles('requirements.txt') }}
+          restore-keys: |
+            uv-ubuntu22.04-${{ runner.arch }}-3.12-
       - name: Install media tools
         uses: ./.github/actions/linux-media
         with:
@@ -318,9 +371,16 @@ jobs:
           node --version
           npm --version
           python --version
-          python -m pip install -v -r requirements.txt
+          python -m pip install uv==0.11.16
+          python -m uv pip install --system --reinstall-package opendirector -r requirements.txt
           npm exec --no -- opencode --version
           python -m pip check
+      - name: Save uv cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.install.outcome == 'success' && steps.uv-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/uv
+          key: ${{ steps.uv-cache.outputs.cache-primary-key }}
       - name: Save TypeScript build info
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.typecheck.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -359,11 +419,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        journey: [voice-fixture, assistant-fixtures]
+        journey: [voice-fixture, assistant-fixtures-1, assistant-fixtures-2]
         include:
-          - { journey: isolated, shard: '1/3' }
-          - { journey: isolated, shard: '2/3' }
-          - { journey: isolated, shard: '3/3' }
+          - { journey: isolated, shard: '1/6' }
+          - { journey: isolated, shard: '2/6' }
+          - { journey: isolated, shard: '3/6' }
+          - { journey: isolated, shard: '4/6' }
+          - { journey: isolated, shard: '5/6' }
+          - { journey: isolated, shard: '6/6' }
     env:
       PLAYWRIGHT_VERSION: '1.58.2'
       CREATION_WEB_URL: http://127.0.0.1:5179
@@ -385,6 +448,14 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.txt
+      - name: Restore uv cache
+        id: uv-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/uv
+          key: uv-ubuntu22.04-${{ runner.arch }}-3.12-${{ hashFiles('requirements.txt') }}
+          restore-keys: |
+            uv-ubuntu22.04-${{ runner.arch }}-3.12-
       - name: Ensure browser media tools
         uses: ./.github/actions/browser-media
       - id: install
@@ -394,7 +465,8 @@ jobs:
           node --version
           npm --version
           python --version
-          python -m pip install -v -r requirements.txt
+          python -m pip install uv==0.11.16
+          python -m uv pip install --system --reinstall-package opendirector -r requirements.txt
           npm exec --no -- opencode --version
           python -m pip check
       - name: Restore Playwright font packages
@@ -404,6 +476,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/browser-fonts
           key: browser-fonts-ubuntu22.04-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}
+      - name: Restore Playwright Chromium
+        if: always() && steps.install.outcome == 'success'
+        id: playwright-browser
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-ubuntu22.04-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}
       - name: Install isolated browser dependencies
         if: always() && steps.install.outcome == 'success'
         env:
@@ -425,7 +504,7 @@ jobs:
           node "$RUNNER_TEMP/opendirector-browser/node_modules/playwright-core/cli.js" install --with-deps --only-shell chromium
       - name: Collect Playwright font packages
         id: collect-fonts
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.journey == 'assistant-fixtures' && steps.fonts.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.journey == 'assistant-fixtures-1' && steps.fonts.outputs.cache-hit != 'true'
         run: |
           shopt -s nullglob
           packages=(/var/cache/apt/archives/fonts-*.deb)
@@ -443,6 +522,12 @@ jobs:
         with:
           path: ${{ steps.collect-fonts.outputs.directory }}
           key: ${{ steps.fonts.outputs.cache-primary-key }}
+      - name: Save Playwright Chromium
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.journey == 'assistant-fixtures-1' && steps.playwright-browser.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright-browser.outputs.cache-primary-key }}
       - name: Isolated browser workflows
         if: always() && steps.install.outcome == 'success' && matrix.journey == 'isolated'
         env:
@@ -486,11 +571,12 @@ jobs:
           curl --silent --fail "$CREATION_WEB_URL/" >/dev/null
           node tests/browser/assets/voice_library.mjs
       - name: Assistant bilingual defaults and auxiliary panels
-        if: always() && steps.install.outcome == 'success' && matrix.journey == 'assistant-fixtures'
+        if: always() && steps.install.outcome == 'success' && startsWith(matrix.journey, 'assistant-fixtures-')
         timeout-minutes: 10
         env:
           CREATION_WEB_URL: http://127.0.0.1:5180
           CREATION_API_URL: http://127.0.0.1:8020
+          ASSISTANT_JOURNEY: ${{ matrix.journey }}
         run: |
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/opendirector-browser/node_modules/playwright-core/index.mjs"
           python tests/browser/creation_server.py --port 8020 --assistant-fixture >"$RUNNER_TEMP/assistant-creation-server.log" 2>&1 &
@@ -506,11 +592,14 @@ jobs:
           done
           curl --fail --silent -H 'X-OpenDirector-Request: 1' "$CREATION_API_URL/api/creation-test-health"
           curl --silent --fail "$CREATION_WEB_URL/" >/dev/null
-          node tests/browser/docs/bilingual_defaults.mjs
-          node tests/browser/agent/assistant_auxiliary_panels.mjs
-          node tests/browser/agent/trace_original_export.mjs
-          node tests/browser/agent/assistant_sessions.mjs
-          node tests/browser/agent/canvas_link_navigation.mjs
+          if [ "$ASSISTANT_JOURNEY" = assistant-fixtures-1 ]; then
+            node tests/browser/docs/bilingual_defaults.mjs
+            node tests/browser/agent/assistant_auxiliary_panels.mjs
+            node tests/browser/agent/assistant_sessions.mjs
+          else
+            node tests/browser/agent/trace_original_export.mjs
+            node tests/browser/agent/canvas_link_navigation.mjs
+          fi
       - name: Print isolated service logs on failure
         if: failure()
         run: |

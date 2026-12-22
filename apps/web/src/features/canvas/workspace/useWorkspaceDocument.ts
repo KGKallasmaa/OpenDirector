@@ -16,13 +16,14 @@ import { createWorkspaceProject, initializeWorkspace, listWorkspaceProjects, ope
 import { fingerprintMatches } from "../../assistant/chatReferenceContent.ts";
 import { referenceIssueText, referenceIssue } from "../connectionPolicy";
 
-import { referenceContentCommand } from "../generationReferenceEdit.ts";
+import { projectFrameCommand, referenceContentCommand } from "../generationReferenceEdit.ts";
 import type { GenerationReferenceControls } from "../GenerationReferenceEditor";
 import { lockedNodeIds } from "../hierarchy";
 import { beginTransaction, commitTransaction, createHistory, executeCommand, recordChange, sameCanvasContent } from "../history";
 import { type CanvasCommand, type CanvasDocument, type CanvasNode } from "../../providers/model";
 
 import { deleteOpenProject, persistCurrentDocument } from "../projectManagement";
+import type { ModelConfig } from "../../../backend/rules.ts";
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
 
 export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
@@ -154,6 +155,22 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
           ? { text: await client.textContent(record.id) }
           : { src: await client.mediaUrl(record.id, { signal }) };
       }
+    },
+    onFrame: (source, field) => {
+      const current = historyRef.current.present;
+      const live = current.nodes.find((node) => node.id === target.id);
+      const known = [...current.nodes, ...(current.hiddenNodes ?? [])].find((item) => item.id === source.id);
+      const settings = live?.data.settings;
+      if (current.id !== doc.id || !live || !settings || settings.videoMode !== "first-last" ||
+          !target.data.settings || settings.modelConfigId !== target.data.settings.modelConfigId ||
+          settings[field] !== target.data.settings[field] ||
+          (known ? known.data.src !== source.data.src || known.data.backendAssetId !== source.data.backendAssetId
+            : !source.data.backendAssetId || doc.nodes.some((item) => item.id === source.id)) ||
+          lockedNodeIds(current.nodes).has(target.id) ||
+          (field === "lastFrameNodeId" && !frameCapabilities.current.supportsLastFrame(settings)))
+        throw new Error(t("canvas.workspace.error.referenceBatchStale"));
+      const model = rt.backendCatalog.models.find((item: ModelConfig) => item.id === settings.modelConfigId);
+      command(projectFrameCommand(current, live, known ?? source, field, model?.protocol));
     },
     onChange: (content, sources, presetEdited) => {
       const current = historyRef.current.present;

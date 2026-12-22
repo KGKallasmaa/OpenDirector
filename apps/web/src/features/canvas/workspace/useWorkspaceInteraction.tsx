@@ -37,6 +37,7 @@ import { portPoint, useCanvasReferences } from "../useCanvasReferences";
 
 import { useCanvasWheelBoundary } from "../useCanvasWheelBoundary";
 import { useSelectionPresentation } from "../useSelectionPresentation";
+import { supportsGenerationComposer } from "./composerKinds.ts";
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
 import { nodeKindKeys } from "./workspaceChrome.tsx";
 import type { FlowNode } from "./workspaceChrome.tsx";
@@ -564,7 +565,7 @@ export function useWorkspaceInteraction(
     !activeAction &&
     composerNode &&
     single?.id === composerNode.id &&
-    ["text", "image", "video", "audio"].includes(composerNode.type) &&
+    supportsGenerationComposer(composerNode.type) &&
     (composerNode.type === "text" || composerNode.data.mediaRole !== "asset") &&
     !(
       composerNode.type === "text" &&
@@ -935,7 +936,7 @@ export function useWorkspaceInteraction(
       setSelectedEdges([]);
       setMenu(null);
       setPreview(null);
-      setEditing(null);
+      if (editing) void rt.requestCloseEditor();
       cancelResultImport();
       setRename(null);
       setHelp(false);

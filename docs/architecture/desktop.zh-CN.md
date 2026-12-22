@@ -13,6 +13,8 @@ flowchart LR
     Host --> Store["工程存储"]
 ```
 
+图中客户端连接的是桌面 Host。独立后台服务、远程目标和插件对实例管理权限的核验见 [OpenDirector 服务与 DSH 连接](runtime.zh-CN.md)。
+
 ## Electron 与本机工具共用同一个 Host
 
 主进程通过私有标准输入输出控制管道启动随包提供的 Python。Host 在 `127.0.0.1` 上默认优先绑定 `18000` 端口（可通过 `OPENDIRECTOR_DESKTOP_PORT` 覆盖），遇到端口冲突时自动向上顺延最多 20 个端口，全部被占时回退到系统分配的临时端口并报告实际地址。就绪后，Host 会原子写入 `<workspace>/.opendirector/server.json`（POSIX 权限 `0600`），记录 URL、端口与 PID，并在退出时仅清理属于当前 PID 的发现文件。

@@ -1,0 +1,96 @@
+# OpenDirector 服务与 DSH 连接
+
+[English](runtime.md)
+
+DeepSeek Harness（DSH）插件把工程列表和会话工具连接到一个 OpenDirector 服务。判断开关和操作权限时，需要分别回答四个问题：软件是否已安装，进程是否仍在运行，API 能否响应，当前插件能否管理这个实例。断开连接只清除绑定，退出 DSH 后后台服务也可以继续运行。
+
+## 三种连接目标
+
+**DSH 连到哪里？每次选一个目标。**
+
+```text
+DSH 插件
+├── 桌面应用 ──→ 本机 Python Host ──┐
+│                                   ├──→ 本机工作区（默认共享）
+├── 后台服务 ──→ 本机 Python API ───┘
+│
+└── 远程服务 ──→ 远端 API ──→ 远端工作区
+```
+
+| 菜单与内部标识 | 谁运行 API | DSH 的管理范围 |
+| --- | --- | --- |
+| 桌面应用 `desktop` | Electron 主进程启动随包提供的 Python Host。关闭窗口会隐藏应用，退出应用才会停止 Host。 | 可连接已运行的应用。管理外部启动的运行实例前，用户需明确接管。 |
+| 后台服务 `local` | DSH 管理的 PyPI 环境通过 `opendirector serve` 启动 Python API 子进程。独立启动的 API 也可被发现。 | 可以连接已有 API。停止和重启要求服务属于当前插件安装，外部启动的服务由原启动者管理。 |
+| 远程服务 `remote` | 目标机器运行服务，插件通过 HTTPS 或本机回环 HTTP 隧道连接。 | 插件切换和断开连接，安装、启停与卸载由服务端管理。 |
+
+桌面应用和后台服务可以同时安装。两者的 Python 环境独立，默认工作区都是 `~/.opendirector`。插件优先读取 `OPENDIRECTOR_ROOT`，其次使用 `OPENDIRECTOR_DESKTOP_DATA/workspace`，最后使用默认目录。远程工程由目标服务管理。工程的存储、编辑会话和命令校验遵循[统一项目架构](unified-project.md)。
+
+DSH 发起本机启动前检查工作区。探测到已有可用服务时返回 `workspaceBusy`。记录中的进程仍存活但探测失败时，启动检查可返回 `offline`。这项检查只约束插件的启动路径。直接打开[桌面应用](desktop.zh-CN.md)时，Electron 启动自己的 Host。共享目录本身无法保证工作区只有一个进程。
+
+## 启动与停止
+
+**谁启动谁？下图只列关键进程，省略平台包装进程。**
+
+```text
+桌面应用                       后台服务
+Electron 主进程                opendirector serve
+├── Web 渲染进程               └── Python API 子进程
+└── Python Host                    opendirector_api.server
+
+关闭窗口 → 隐藏应用            断开 DSH → 服务继续运行
+退出应用 → 停止 Host           停止服务 → 核验归属后停止
+```
+
+| 路径 | macOS | Windows |
+| --- | --- | --- |
+| 桌面应用 | 通过系统 `open` 打开应用包 | 启动已识别的桌面可执行文件 |
+| 后台服务 | 通过 `launchctl` 向用户的 launchd 注册启动任务 | 以独立进程启动虚拟环境中的 CLI |
+
+[桌面安装与启动](../../plugins/deepseek-harness/desktop-upgrade.js)在首次安装和后续启动时共用平台启动逻辑，并检查运行实例是否对应目标安装。[后台启动器](../../packages/core/src/opendirector/launcher.py)通过父进程控制管道管理 API 子进程。重启时插件先停止旧实例，再走对应的启动路径。原绑定指向该类型时，插件尝试恢复连接。
+
+[桌面启动器](../../plugins/deepseek-harness/desktop-launch.js)从子进程环境移除 `ELECTRON_RUN_AS_NODE`，避免桌面应用继承插件宿主的 Node 模式。后台服务在 macOS 上用 `RunAtLoad` 启动，`KeepAlive` 为假。在 [Windows](../../plugins/deepseek-harness/local-runtime.js) 上，插件启动独立 CLI 后释放对子进程的引用。
+
+升级已停止的安装时，两种本机目标都保持停止。后台服务升级先准备新环境，再复核目标并切换运行环境。若旧实例原先在运行，插件先停止旧实例，切换后启动新实例。切换或停止后发生错误时，插件尝试恢复旧环境，恢复失败会报告 `recoveryFailed`。
+
+新安装的后台服务在插件目录内使用独立运行环境。`active-runtime.json` 指向选中的环境目录。[下载源策略](../../plugins/deepseek-harness/sources.js)用于安装和更新，依赖准备见[插件指南](../../plugins/deepseek-harness/README.md)。卸载前插件检查目标安装、进程和工程位置。卸载后台服务移除受管运行环境，卸载桌面应用可移除用户自行安装的应用。工程和设置保留。
+
+## 发现、绑定与归属
+
+| 记录 | 作用 |
+| --- | --- |
+| 工作区内的 `.opendirector/server.json` | 发布一个实例的模式、地址、端口、PID 和工作区。写入时原子替换，退出时仅清理 PID 匹配的记录。 |
+| 插件目录内的 `connection.json` | 保存连接目标。显式断开写入 `null`，阻止面板自动重连。 |
+| 插件目录内的 `owner.json`、`desktop-owner.json` | 分别保存受管后台服务的进程记录和桌面实例的控制标识。连接成功不会自动接管外部进程。 |
+
+插件目录为 `$DSH_HOME/opendirector-connector`，默认位于 `~/.dsh/opendirector-connector`。自动连接依次尝试原绑定、桌面应用、后台服务和保存的远程地址，跳过重复地址。插件请求 `/api/health`，并通过桌面应用的 `/api/updates` 或其他服务的 `/openapi.json` 核对服务信息。
+
+**发现文件消失时，后台服务可能仍在运行。** 例如，桌面 Host 覆盖了后台服务的发现记录，退出时又清理了自己的记录。[插件运行时](../../plugins/deepseek-harness/runtime.js)按以下顺序处理：
+
+**后台服务的发现文件丢了，插件怎么判断？**
+
+```text
+server.json 中的 API 记录有效吗？
+├── 有 → 使用发布的地址，单独判断归属
+└── 无 → 读取 owner.json
+         ↓
+         工作区、地址、PID、启动链和监听端口都匹配吗？
+         ├── 否 → 不采用这条归属记录
+         └── 是 → 再读 server.json
+                  ├── 出现有效 API 记录 → 优先使用新记录
+                  └── 仍无有效记录 → 归属未变才用原实例
+
+选定目标 → 探测 API → 判断能否连接
+         → 核验归属 → 判断能否管理
+```
+
+1. 优先使用工作区内有效的 API 发现记录。缺少有效记录时，检查插件保存的后台服务工作区、回环地址、端口与存活 PID。
+2. 核对 API 进程命令、启动它的 CLI 和监听端口。核验后再读发现记录并复核归属，避免沿用已变化的目标。
+3. 用恢复的目标探测健康状况和解析连接。已确认归属的进程即使无响应也可保留停止入口。停止前再次核验进程。恢复只在插件内解析目标，不回写共享发现文件。
+
+[发现文件实现](../../packages/core/src/opendirector/infrastructure/server_discovery.py)和[打包服务测试](../../plugins/deepseek-harness/test/local-service-smoke.mjs)分别说明发布规则和记录丢失后的行为。
+
+## 并发与中断
+
+[操作记录](../../plugins/deepseek-harness/operations.js)保存在插件目录的 `operations/operation.json`。插件用租约串行执行变更，按 `revision` 拒绝过期请求。生命周期操作还获取用户目录下的共享租约。后台服务安装期间，其他插件进程可读取阶段、版本和更新时间。操作所有者失效时，插件报告中断。面板在中断或后台安装失败后暂停自动连接，用户可重新检查状态。
+
+以上描述 DSH 调用 OpenDirector 的方向。OpenDirector 将 DSH 用作 Agent 执行程序的反向调用见 [Agent 运行机制](agent-runtime.md)。

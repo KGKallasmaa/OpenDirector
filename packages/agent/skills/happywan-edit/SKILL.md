@@ -13,6 +13,13 @@ For Chinese requests follow [中文工作流](SKILL.zh.md). For prompts, failure
 - Use Edit for changes to a performance already present. For exact type, logos, dates, audio or foreground restoration, prefer local tracked compositing or remuxing. For extension or a new performance, route separately. Verify the installed model supports Edit before offering execution.
 - Inspect actual frames and audio. Keep one row per cut with source and timeline half-open frame ranges, rational rate, visible actors and reference order, protected elements, contact/occlusion frames, audio policy and disposition (keep, local or edit). Map variable-rate sources by timestamps before using frame arithmetic. Keep untouched ranges explicit.
 
+## Show who replaces whom
+
+When creating or updating a character replacement canvas, including a setup-only request, create one visible comparison group per distinct source → target pair. Reuse an exact match on repeat edits. For a plan or prompt alone, describe the pairs without changing the project.
+
+- Place the groups together near the source video. Title each “Source name → Target name”. Use a stable visual description for an unnamed person. Put two labeled image nodes side by side, a clear source frame with its time or frame number on the left and the actual target design on the right. Reuse the target asset. Keep comparison nodes out of generation inputs.
+- Before reporting setup complete or submitting, read back the visible groups and both asset bindings. For each segment, match every replacement to its local image order, pinned asset and prompt reference. A title, connection or passing precheck alone cannot establish the mapping. If a person is ambiguous, flag the affected pair and leave those segments unsubmitted.
+
 ## Bind synchronized audio
 
 For footage with sound, default to a separate synchronized WAV per edit segment, including tests and canvas-only bindings. Match the actual input after trimming or retiming. Pin its visible audio node after the images and name `@音频1` as the sole sound reference in the prompt. Embedded audio and `generateAudio` do not create this reference. Omit it for silent footage or when the user opts out. If required audio is unavailable, flag the gap before submission.

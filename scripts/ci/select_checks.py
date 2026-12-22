@@ -101,7 +101,9 @@ def select_dsh(event, base, *, head=None, repository=None):
     else:
         result['changed-files'] = str(len(paths))
         relevant = any(path.startswith('plugins/deepseek-harness/') or path in {
-            '.github/workflows/dsh-plugin.yml', '.nvmrc', 'scripts/ci/select_checks.py',
+            '.github/workflows/dsh-local-smoke.yml',
+            '.github/workflows/dsh-plugin.yml', '.github/workflows/dsh-npm-release.yml',
+            'scripts/ci/select_checks.py', 'scripts/ci/verify_dsh_install.sh',
         } for path in paths)
         result.update({'run-dsh': 'true' if relevant else 'false',
                        'scope-reason': 'plugin_changed' if relevant else 'plugin_unchanged'})

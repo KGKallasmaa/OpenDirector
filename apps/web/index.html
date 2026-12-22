@@ -49,9 +49,57 @@
         // Storage or navigator can be unavailable; the React provider re-applies.
       }
     </script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #0d0d0d;
+      }
+      html[data-theme="light"],
+      html[data-theme="light"] body {
+        background: #f7f8fa;
+      }
+      .od-boot-shell {
+        position: fixed;
+        inset: 0;
+        background: #0d0d0d;
+      }
+      html[data-theme="light"] .od-boot-shell {
+        background: #f7f8fa;
+      }
+      .od-boot-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 68px;
+        padding: 0 20px;
+        box-sizing: border-box;
+      }
+      .od-boot-pill {
+        width: 148px;
+        height: 32px;
+        border-radius: 999px;
+        background: #202022;
+        border: 1px solid #ffffff12;
+      }
+      .od-boot-pill--sm {
+        width: 96px;
+      }
+      html[data-theme="light"] .od-boot-pill {
+        background: #ffffff;
+        border-color: #dfe2e7;
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="od-boot-shell" role="status" aria-busy="true">
+        <div class="od-boot-bar" aria-hidden="true">
+          <div class="od-boot-pill"></div>
+          <div class="od-boot-pill od-boot-pill--sm"></div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

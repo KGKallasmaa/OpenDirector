@@ -186,6 +186,12 @@ jobs:
           Copy-Item $installer.FullName release-assets
           $hash = (Get-FileHash -Algorithm SHA256 $installer.FullName).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText((Join-Path (Get-Location) "release-assets/$name.sha256"), "$hash  $name`n")
+      - name: Verify DSH restart and custom project retention through Windows uninstall and reinstall
+        if: inputs.release-tag == ''
+        run: |
+          npm ci --prefix plugins/deepseek-harness --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw 'DSH dependency installation failed' }
+          node plugins/deepseek-harness/test/windows-desktop-smoke.mjs "release-assets/OpenDirector-v$env:DESKTOP_VERSION-win-x64-unsigned.exe"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-windows

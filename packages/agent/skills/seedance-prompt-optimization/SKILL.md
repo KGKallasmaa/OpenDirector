@@ -1,12 +1,12 @@
 ---
 name: seedance-prompt-optimization
-description: Refine an existing Seedance 2.0 video prompt while preserving its references, timing, dialogue and audio constraints. Use for prompt rewriting, not generation or an end-to-end production workflow.
+description: Refine an existing Seedance 2.0 or 2.6 video prompt while preserving its references, timing, dialogue and audio constraints. Use for prompt rewriting, not generation or an end-to-end production workflow.
 ---
 
-# Seedance 2.0 prompt optimization
+# Seedance 2.0 and 2.6 prompt optimization
 
 Use these instructions when refining a video draft for Seedance 2.0
-(`doubao-seedance-2.0`, `-mini`, `-fast`). Keep the output in the user's
+(`doubao-seedance-2.0`, `-mini`, `-fast`) or Seedance 2.6 (`doubao-seedance-2-6-261215`). Keep the output in the user's
 language and return only the rewritten prompt.
 
 ## References
@@ -31,7 +31,10 @@ Write the prompt in this order:
    written as time range, shot size, subject, action, environment, lighting and
    sound. Use the user's notation for time (`0-3秒：` for Chinese drafts,
    `0-3s:` for English ones). The slices must sum to the duration in the
-   generation settings.
+   generation settings. For Seedance 2.6, allow up to 30 seconds. When duration
+   is automatic, preserve the given timing and avoid inventing a fixed length.
+   For edits keep the original timing. For extensions specify whether to add
+   footage before or after the source when the draft supplies that direction.
 3. **Edit instruction** — only when the draft asks for replacement, on-screen
    text, extension or removal. Name the time range and the screen position of
    the change.

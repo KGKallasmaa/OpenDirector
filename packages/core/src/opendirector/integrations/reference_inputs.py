@@ -261,7 +261,8 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
     content = task.get('promptContent')
     prompt = project_content(content, speech=kind == 'audio')[0] if content is not None and not h3_image else task['prompt']
     result = {'prompt': prompt, 'images': [], 'imageRoles': [], 'audios': [], 'videos': [], 'videoUrls': [], 'manifest': [], 'subtitle': None, 'rules': rules, 'adjustments': [], 'uploads': [], 'continueFrom': None, 'continueSize': None, 'control': None, 'guides': [], 'videoDurationMs': None}
-    ark_video = kind == 'video' and rules['profile'] in {'seedance-2.0', 'seedance-2.5'}
+    media_seconds = rules.get('referenceMediaSeconds') or REFERENCE_MEDIA_SECONDS
+    ark_video = kind == 'video' and rules['profile'] in {'seedance-2.0', 'seedance-2.5', 'seedance-2.6'}
     ark_assets = task.get('arkReferenceAssetIds', {}) if ark_video else {}
     if kind == 'text':
         result['content'] = reference_content(store, task['projectId'], {'text': task['prompt'], 'content': task.get('promptContent'), 'assets': [{'id': asset_id} for asset_id in task['referenceIds']]}, manifest=result['manifest'], overrides=overrides)
@@ -273,6 +274,9 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
                 raise ProjectError('MiniMax 语音合成不支持参考素材，请直接填写朗读文本并选择音色。', 422, code='minimax_speech_reference')
             if rules['profile'] == 'zhipu-speech':
                 raise ProjectError('GLM-TTS 不支持参考素材，请直接填写朗读文本并选择音色。', 422, code='zhipu_speech_reference')
+            if rules['profile'] == 'bailian-speech':
+                raise ProjectError('阿里云百炼语音合成不支持参考素材，请直接填写朗读文本并选择音色。', 422,
+                                   code='bailian_speech_reference')
             raise ProjectError('MOSS 语音生成不支持参考素材，请直接填写朗读文本和音色 ID。', 422, code='moss_speech_reference')
         if rules.get('referencesAllowed'):
             return seed_audio_references(store, task, rules, result, overrides)
@@ -404,7 +408,7 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
                         raise ProjectError(f'“{meta["name"]}”调整为接口支持的画幅后超过参考图片大小限制。', 413)
                     data, mime = padded, 'image/png'
                     output_name = meta['name'].rsplit('.', 1)[0] + '.png'
-            if rules['profile'] == 'seedance-2.0' and (width is None or height is None or not 300 <= width <= 6000 or not 300 <= height <= 6000 or not .4 <= width / height <= 2.5):
+            if rules['profile'] in {'seedance-2.0', 'seedance-2.6'} and (width is None or height is None or not 300 <= width <= 6000 or not 300 <= height <= 6000 or not .4 <= width / height <= 2.5):
                 raise ProjectError(f'“{meta["name"]}”不符合视频参考图片尺寸要求：边长 300—6000 像素，宽高比 0.4—2.5。')
             if rules['profile'] == 'seedream-5.0-pro' and (width is None or height is None or min(width, height) <= 14 or not 196 <= width * height <= 36000000 or not 1 / 16 <= width / height <= 16):
                 raise ProjectError(f'“{meta["name"]}”不符合当前图片模型的参考尺寸要求。')
@@ -442,8 +446,15 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
             duration = meta.get('durationMs')
             if meta['type'] not in {'video/mp4', 'video/quicktime'} or len(data) > rules['videoBytes']:
                 raise ProjectError(f'参考视频需为不超过 {rules["videoBytes"] // (1024 * 1024)} MB 的 MP4 或 MOV。')
-            if duration is None or not 0 < duration <= REFERENCE_MEDIA_SECONDS * 1000:
-                raise ProjectError(f'参考视频需为不超过 {REFERENCE_MEDIA_SECONDS} 秒的有效视频。')
+            if duration is None or not 0 < duration <= media_seconds * 1000:
+                raise ProjectError(f'参考视频需为不超过 {media_seconds} 秒的有效视频。')
+            if rules['profile'] == 'seedance-2.6':
+                w, h = meta.get('width'), meta.get('height')
+                fps = meta.get('frameRate')
+                if (duration < 2000 or not w or not h or not 300 <= min(w, h) <= max(w, h) <= 6000
+                        or not .4 <= w / h <= 2.5 or not 407696 <= w * h <= 8847360
+                        or fps is not None and not 24 <= fps <= 60):
+                    raise ProjectError('请核对 Seedance 2.6 参考视频尺寸、像素数和帧率。', 422, code='seedance_dimensions')
             total_video_ms += duration
             if ark_assets and not ark_id:
                 raise ProjectError('Seedance 的参考视频需要方舟已入库的 Asset ID。请先设置此片段的方舟素材。', 422,
@@ -458,8 +469,8 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
             if meta['type'] not in {'audio/wav', 'audio/x-wav', 'audio/mpeg'} or len(data) > 15 * 1024 * 1024:
                 raise ProjectError('参考音频需为不超过 15 MB 的 WAV 或 MP3。')
             duration = meta.get('durationMs')
-            if duration is None or not 2000 <= duration <= REFERENCE_MEDIA_SECONDS * 1000:
-                raise ProjectError(f'参考音频需为 2—{REFERENCE_MEDIA_SECONDS} 秒，请先检查文件时长。')
+            if duration is None or not 2000 <= duration <= media_seconds * 1000:
+                raise ProjectError(f'参考音频需为 2—{media_seconds} 秒，请先检查文件时长。')
             total_audio_ms += duration
             result['audios'].append(data_uri(data, 'audio/wav' if meta['type'] == 'audio/x-wav' else meta['type']))
             result['uploads'].append({'assetId': str(meta['id']), 'name': meta['name'], 'kind': 'audio',
@@ -486,8 +497,8 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
         raise ProjectError('当前模型只按文字生成，不支持参考图片；请移除图片参考，或把外观要求写进提示词。当前输入已保留。')
     if len(result['images']) > maximum:
         raise ProjectError(f'当前生成模式最多使用 {maximum} 张参考图片；多图视频请使用素材参考模式。')
-    if len(result['audios']) > rules['maxAudios'] or total_audio_ms > REFERENCE_MEDIA_SECONDS * 1000:
-        raise ProjectError(f'参考音频最多 3 段，总时长不超过 {REFERENCE_MEDIA_SECONDS} 秒。')
+    if len(result['audios']) > rules['maxAudios'] or total_audio_ms > media_seconds * 1000:
+        raise ProjectError(f'参考音频最多 {rules["maxAudios"]} 段，总时长不超过 {media_seconds} 秒。')
     if padded_reference is not None and not result['videos']:
         raise ProjectError(f'FastH3 参考图“{padded_reference}”的两边须为 256–5760 像素，宽高比须为 0.4–2.5。',
                            code='reference_invalid')
@@ -500,13 +511,13 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
         raise ProjectError(f'最多指定 {rules.get("maxKeyframes", 0)} 个关键帧。', 422, code='keyframe_count')
     if segment and (len(result['videos']) > segment_video_limit or complete and not result['videos']):
         raise ProjectError('H3 分段生成必须且只能引用一段源视频。', 422, code='h3_timeline_guides_source_limit')
-    if len(result['videos']) > segment_video_limit or total_video_ms > REFERENCE_MEDIA_SECONDS * 1000:
-        raise ProjectError(f'视频参考最多 3 段，总时长不超过 {REFERENCE_MEDIA_SECONDS} 秒。')
+    if len(result['videos']) > segment_video_limit or total_video_ms > media_seconds * 1000:
+        raise ProjectError(f'视频参考最多 {segment_video_limit} 段，总时长不超过 {media_seconds} 秒。')
     if rules['profile'] == 'fasth3-omni' and len(result['images']) + len(result['videos']) + len(result['audios']) > FASTH3_MEDIA_REFERENCE_LIMIT:
         raise ProjectError(f'FastH3-Omni 的图片、视频和音频参考合计最多 {FASTH3_MEDIA_REFERENCE_LIMIT} 项。')
     if media_bytes > 100 * 1024 * 1024:
         raise ProjectError('参考素材合计超过 100 MB，请缩小文件。', 413)
-    if complete and result['audios'] and not (result['images'] or result['videos']) and mode != 'continuation':
+    if complete and not rules.get('audioReferenceStandalone') and result['audios'] and not (result['images'] or result['videos']) and mode != 'continuation':
         raise ProjectError('音频参考须搭配至少一张参考图片或一段参考视频。')
     if rules['profile'] == 'fasth3-omni' and not dual_frames:
         from opendirector.integrations.fasth3 import native_prompt

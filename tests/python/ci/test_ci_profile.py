@@ -108,6 +108,36 @@ def test_conflicting_marks_are_visible_without_reclassifying(tmp_path):
     assert next(row for row in data['tests'] if row['effective_layer'] == 'conflict')['explicit_layers'] == ['merge', 'ready']
 
 
+def test_xdist_aggregates_collection_timings_and_deselection(tmp_path):
+    result, path = run_sample(tmp_path, '-p', 'xdist', '-n', '2', '--dist', 'loadscope')
+    assert result.returncode == 1, result.stdout + result.stderr
+    data = json.loads(path.read_text(encoding='utf-8'))
+    assert data['complete'] is True and data['exit_status'] == 1
+    assert data['collection_complete'] is True and data['collected_count'] == 4
+    assert data['counts'] == {'passed': 2, 'failed': 1, 'skipped': 1}
+    assert data['layers'] == {'ready': 2, 'merge': 1, 'nightly': 1}
+    assert data['unmarked'] == 1
+    assert sum(data['modules'].values()) == pytest.approx(sum(row['seconds'] for row in data['tests']))
+    passed = next(row for row in data['tests'] if row['nodeid'].endswith('test_ready'))
+    assert set(passed['durations']) == {'setup', 'call', 'teardown'}
+    assert path.with_suffix('.md').is_file()
+    summary = (tmp_path / 'job-summary.md').read_text(encoding='utf-8')
+    assert summary.count('## Python timings') == 1
+
+    filtered_dir = tmp_path / 'filtered'
+    filtered_dir.mkdir()
+    filtered_result, filtered_path = run_sample(
+        filtered_dir, '-p', 'xdist', '-n', '2', '--dist', 'loadscope',
+        '-m', 'ready or (not merge and not nightly)',
+    )
+    assert filtered_result.returncode == 0, filtered_result.stdout + filtered_result.stderr
+    filtered = json.loads(filtered_path.read_text(encoding='utf-8'))
+    assert filtered['complete'] is True
+    assert filtered['collected_count'] == 2
+    assert filtered['deselected_count'] == 2
+    assert filtered['counts'] == {'passed': 2}
+
+
 # CI hardware
 
 # Exercise the actual collection hook before pytest's mark deselection.

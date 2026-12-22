@@ -18,10 +18,11 @@ index, and the ComfyUI Python requirements from PyPI.
 | Audio VAE `minimax_h3_audio_vae_fp32` | ModelScope | 0.61 GB |
 | Turbo LoRA `minimax_h3_fl2v_turbo_8step_v1.0` | ModelScope | 1.96 GB |
 
-New H3 installations store ModelScope weights under the inference account’s `~/.cache/huggingface/hub`. ComfyUI uses `diffusion_models/`, `text_encoders/`, `vae/` and `loras/` directly under this root. Cache root overrides in priority order are `HF_HUB_CACHE`, `$HF_HOME/hub`, and `$XDG_CACHE_HOME/huggingface/hub`. Existing installations with a nonempty `models/` directory keep using it.
+New H3 installations store ModelScope weights under the inference account’s `~/.cache/huggingface/hub`. ComfyUI uses `diffusion_models/`, `text_encoders/`, `vae/` and `loras/` directly under this root. A manual selection in Settings takes precedence and uses its `hub` subfolder. Otherwise the overrides in priority order are `HF_HUB_CACHE`, `$HF_HOME/hub`, and `$XDG_CACHE_HOME/huggingface/hub`. Existing weights under `models/` are read-only fallbacks. New downloads always use the selected cache.
 
-The default root is `%LOCALAPPDATA%\OpenDirector\local-h3` and can be moved with
-`OPENDIRECTOR_LOCAL_H3_ROOT`. Downloads are resumable and verified against the
+H3 checks `OPENDIRECTOR_LOCAL_H3_ROOT`, the saved installer location, and
+`local-h3` under `OPENDIRECTOR_LOCAL_MODELS_ROOT` in that order. It falls back to
+`%LOCALAPPDATA%\OpenDirector\local-h3`. Downloads are resumable and verified against the
 pinned SHA-256 before a file is promoted out of its `.part` name.
 
 ## Requirements
