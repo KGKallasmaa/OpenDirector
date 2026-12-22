@@ -1,7 +1,12 @@
 """Installation resources are read-only; workspace data is stored separately."""
+from dataclasses import asdict, dataclass
+from functools import cache
+import hashlib
+import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 
 PACKAGE = Path(__file__).resolve().parent
 BUNDLED = PACKAGE / '_bundled'
@@ -15,35 +20,196 @@ def default_data_root() -> Path:
     return (Path.home() / '.opendirector').resolve()
 
 
-def data_root() -> Path:
-    explicit = os.environ.get('OPENDIRECTOR_ROOT')
-    if explicit:
-        return Path(explicit).expanduser().resolve()
-    isolated = os.environ.get('OPENDIRECTOR_DESKTOP_DATA')
-    if isolated:
-        return Path(isolated).expanduser().resolve() / 'workspace'
-    return default_data_root()
+FOLDER_FILES = {'OPENDIRECTOR_ROOT': 'project-location.json', 'HF_HOME': '.opendirector-hf-home.json',
+                'COMFY_RUNTIME_ROOT': '.opendirector-comfy-runtime.json'}
 
 
-def legacy_workspace() -> Path | None:
-    if os.environ.get('OPENDIRECTOR_ROOT') or os.environ.get('OPENDIRECTOR_DESKTOP_DATA'):
+@dataclass(frozen=True)
+class Location:
+    path: Path
+    source: str
+
+
+@dataclass(frozen=True)
+class Paths:
+    workspace: Location
+    home: Location
+    hub: Location
+    runtime: Location
+
+    def resolve(self, workspace: Path | None, home: Path | None, runtime: Path | None) -> 'Paths':
+        return Paths(Location(workspace, 'user') if workspace else self.workspace,
+                     Location(home, 'user') if home else self.home,
+                     Location(home / 'hub', 'user') if home else self.hub,
+                     Location(runtime, 'user') if runtime else self.runtime)
+
+
+@dataclass(frozen=True)
+class FolderSnapshot:
+    base: Path
+    repository: Path
+    defaults: Paths
+    active: Paths
+    unavailable: dict[str, str]
+
+    def file(self, key: str) -> Path:
+        return self.base / FOLDER_FILES[key]
+
+    def pending(self) -> Paths:
+        return self.defaults.resolve(read_folder_choice(self.file('OPENDIRECTOR_ROOT')),
+                                     read_folder_choice(self.file('HF_HOME')),
+                                     read_folder_choice(self.file('COMFY_RUNTIME_ROOT')))
+
+    def serialize(self) -> str:
+        return json.dumps(asdict(self), default=str)
+
+    @classmethod
+    def parse(cls, payload: str) -> 'FolderSnapshot':
+        def paths(items):
+            return Paths(**{name: Location(Path(value['path']), value['source']) for name, value in items.items()})
+        data = json.loads(payload)
+        return cls(Path(data['base']), Path(data['repository']), paths(data['defaults']), paths(data['active']), data['unavailable'])
+
+
+def checked_folder(key: str, value: str) -> Path:
+    root = Path(value)
+    if not root.is_absolute() or not root.is_dir():
+        raise ValueError
+    root = root.resolve(strict=True)
+    children = {'OPENDIRECTOR_ROOT': ('projects', '.opendirector'), 'HF_HOME': ('hub',),
+                'COMFY_RUNTIME_ROOT': ('local-moss-sft', 'local-h3')}[key]
+    for directory in (root, *(root / name for name in children)):
+        if directory != root and not os.path.lexists(directory):
+            continue
+        if key != 'HF_HOME' and directory.is_symlink():
+            raise ValueError(directory)
+        with tempfile.TemporaryFile(dir=directory):
+            pass
+    if key == 'OPENDIRECTOR_ROOT':
+        catalog = root / '.opendirector/catalog.sqlite3'
+        if os.path.lexists(catalog) and (catalog.is_symlink() or not catalog.is_file()):
+            raise ValueError(catalog)
+    return root
+
+
+def preference_bytes(file: Path) -> bytes | None:
+    try:
+        return file.read_bytes()
+    except FileNotFoundError:
         return None
+
+
+def decode_choice(raw: bytes | None, *, project: bool) -> Path | None:
+    if raw is None:
+        return None
+    value = json.loads(raw)
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        value = value['initialize' if project else 'root']
+    root = Path(value)
+    if not root.is_absolute() or '\x00' in str(root):
+        raise ValueError(root)
+    return root
+
+
+def read_folder_choice(file: Path) -> Path | None:
+    return decode_choice(preference_bytes(file), project=file.name == FOLDER_FILES['OPENDIRECTOR_ROOT'])
+
+
+@cache
+def startup_choice(key: str, file: Path) -> tuple[Path | None, str | None]:
+    raw = preference_bytes(file)
+    try:
+        root = decode_choice(raw, project=key == 'OPENDIRECTOR_ROOT')
+        if root is None:
+            return None, None
+        root = checked_folder(key, str(root))
+        if key == 'OPENDIRECTOR_ROOT' and isinstance(json.loads(raw), str):
+            if not (root / '.opendirector/catalog.sqlite3').is_file():
+                raise ValueError(root)
+        return root, None
+    except (KeyError, ValueError, TypeError, RuntimeError, OSError):
+        pass
+    return None, hashlib.sha256(raw).hexdigest()
+
+
+def automatic_paths() -> tuple[Path, Paths]:
+    explicit = os.environ.get('OPENDIRECTOR_ROOT')
+    isolated = os.environ.get('OPENDIRECTOR_DESKTOP_DATA')
+    if explicit:
+        workspace = Location(Path(explicit).expanduser().resolve(), 'OPENDIRECTOR_ROOT')
+    elif isolated:
+        workspace = Location(Path(isolated).expanduser().resolve() / 'workspace', 'OPENDIRECTOR_DESKTOP_DATA')
+    else:
+        workspace = Location(default_data_root(), 'default')
+    repository = workspace.path
+    if project_home := os.environ.get('OPENDIRECTOR_PROJECT_HOME'):
+        workspace = Location(Path(project_home).expanduser().resolve(), 'OPENDIRECTOR_PROJECT_HOME')
+    cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache')
+    home = Path(os.environ.get('HF_HOME') or cache / 'huggingface').expanduser().absolute()
+    hub = Path(os.environ.get('HF_HUB_CACHE') or home / 'hub').expanduser().absolute()
+    source = 'HF_HOME' if os.environ.get('HF_HOME') else 'XDG_CACHE_HOME' if os.environ.get('XDG_CACHE_HOME') else 'default'
+    runtime = os.environ.get('OPENDIRECTOR_LOCAL_MODELS_ROOT')
+    local = os.environ.get('LOCALAPPDATA')
+    default = (Path(local) if local else Path.home() / '.local' / 'share') / 'OpenDirector'
+    return repository, Paths(workspace, Location(home, source),
+                             Location(hub, 'HF_HUB_CACHE' if os.environ.get('HF_HUB_CACHE') else source),
+                             Location(Path(runtime).expanduser().absolute(), 'OPENDIRECTOR_LOCAL_MODELS_ROOT')
+                             if runtime else Location(default, 'LOCALAPPDATA' if local else 'default'))
+
+
+def preference_directory() -> Path:
+    if isolated := os.environ.get('OPENDIRECTOR_DESKTOP_DATA'):
+        return Path(isolated).expanduser().absolute()
     if sys.platform == 'darwin':
         parent = Path.home() / 'Library' / 'Application Support'
     elif sys.platform == 'win32':
-        appdata = os.environ.get('APPDATA')
-        if not appdata:
-            return None
-        parent = Path(appdata)
+        parent = Path(os.environ.get('APPDATA') or Path.home() / 'AppData' / 'Roaming')
     else:
         parent = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
-    return parent.resolve() / 'OpenDirector' / 'workspace'
+    return parent.absolute() / 'OpenDirector'
+
+
+_host_folders: FolderSnapshot | None = None
+
+
+def folders() -> FolderSnapshot:
+    if _host_folders is not None:
+        return _host_folders
+    base = preference_directory()
+    repository, defaults = automatic_paths()
+    choices = {key: startup_choice(key, base / name) for key, name in FOLDER_FILES.items()}
+    active = defaults.resolve(choices['OPENDIRECTOR_ROOT'][0], choices['HF_HOME'][0], choices['COMFY_RUNTIME_ROOT'][0])
+    return FolderSnapshot(base, repository, defaults, active, {key: token for key, (_, token) in choices.items() if token})
+
+
+def initialize_folders(payload: str | None = None) -> FolderSnapshot:
+    global _host_folders
+    _host_folders = FolderSnapshot.parse(payload) if payload else folders()
+    return _host_folders
+
+
+def data_root() -> Path:
+    snapshot = folders()
+    if 'OPENDIRECTOR_ROOT' in snapshot.unavailable:
+        raise NotADirectoryError(snapshot.file('OPENDIRECTOR_ROOT'))
+    return snapshot.repository
+
+
+def legacy_workspace() -> Path | None:
+    startup = folders()
+    if startup.active.workspace.source != 'default' or startup.unavailable:
+        return None
+    return startup.base / 'workspace'
 
 
 def legacy_state_file(repository: Path, filename: str) -> Path | None:
-    if repository.resolve() != default_data_root() or (source := legacy_workspace()) is None:
+    if repository.resolve() != default_data_root():
         return None
-    path = source / '.opendirector' / filename
+    if os.environ.get('OPENDIRECTOR_ROOT') or os.environ.get('OPENDIRECTOR_DESKTOP_DATA'):
+        return None
+    path = folders().base / 'workspace' / '.opendirector' / filename
     return path if not path.is_symlink() and path.parent.resolve() == path.parent and path.is_file() else None
 
 

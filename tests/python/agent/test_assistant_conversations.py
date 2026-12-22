@@ -27,9 +27,34 @@ pytestmark = pytest.mark.cpu
 runtime_stream = agent.AgentRuntimes.stream
 
 
-def conversation_file(tmp_path):
-    file = next(tmp_path.rglob('agent-runs/conversations/index.json'))
-    return file.parent / (json.loads(file.read_text(encoding='utf-8'))['activeId'] + '.json')
+def conversation_dir(tmp_path):
+    return next(tmp_path.rglob('agent-runs/conversations'))
+
+
+def conversation_stream_path(tmp_path, cid=None):
+    root = conversation_dir(tmp_path)
+    if cid is None:
+        cid = json.loads((root / 'state.json').read_text(encoding='utf-8'))['activeId']
+    return root / 'streams' / f'{cid}.jsonl'
+
+
+def conversation_file(tmp_path, cid=None):
+    return conversation_stream_path(tmp_path, cid)
+
+
+def stream_messages(path):
+    blocks = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line]
+    messages, _ = disk_store._fold_blocks(blocks)
+    return messages
+
+
+def conversation_messages(tmp_path, cid=None):
+    return stream_messages(conversation_file(tmp_path, cid))
+
+
+def append_stream_block(path, block):
+    with path.open('a', encoding='utf-8') as stream:
+        stream.write(json.dumps(block, ensure_ascii=False) + '\n')
 
 
 def frames(response):
@@ -118,8 +143,11 @@ def check_agent_turns_use_the_runtime_work_root(assistant, monkeypatch, tmp_path
     assert seen['work'] == root / project_id / str(seen['turn']) / 'work'
     assert not list(tmp_path.glob('projects/*/agent-runs/*/work'))
     conversations = next(tmp_path.glob('projects/*/agent-runs/conversations'))
-    assert (conversations / 'index.json').is_file()
-    assert (conversations / f'{cid}.json').is_file()
+    assert (conversations / 'state.json').is_file()
+    assert (conversations / 'summaries.json').is_file()
+    assert (conversations / 'streams' / f'{cid}.jsonl').is_file()
+    assert (conversations / 'drafts').is_dir()
+    assert (conversations / 'archive').is_dir()
 
 
 def check_agent_turns_prune_old_runtime_work(assistant, monkeypatch, tmp_path):
@@ -166,8 +194,7 @@ def check_a_replaced_reply_streams_and_persists_the_final_text(assistant, monkey
     saved = events[-1]['conversation']['messages'][-1]
     assert (saved['text'], saved['status']) == ('Final reply', 'complete')
     assert client.get(path).json()['messages'][-1]['text'] == 'Final reply'
-    disk = conversation_file(tmp_path)
-    assert json.loads(disk.read_text(encoding='utf-8'))['messages'][-1]['text'] == 'Final reply'
+    assert conversation_messages(tmp_path)[-1]['text'] == 'Final reply'
 
 
 def test_conversation_reads_remain_available_during_canvas_publication(tmp_path_factory):
@@ -242,7 +269,7 @@ def check_http_session_close_serializes_with_draft_save(assistant, monkeypatch):
     replace = local_projects._replace_json
 
     def pause_replace(temporary, path):
-        if path.parent.name == 'conversations' and path.name != 'index.json':
+        if path.parent.parent.name == 'drafts':
             writing.set()
             assert finish_write.wait(10)
         replace(temporary, path)
@@ -511,8 +538,7 @@ def test_citation_metadata_streams_and_persists_without_changing_raw_text_or_off
     assert saved['text'] == prefix + suffix + '\nDone'
     assert saved['tools'][0]['textOffset'] == len(prefix + suffix)
     assert client.get(path).json()['messages'][-1] == saved
-    disk = conversation_file(tmp_path)
-    assert json.loads(disk.read_text(encoding='utf-8'))['messages'][-1] == saved
+    assert conversation_messages(tmp_path)[-1] == saved
     # Archiving and restoring the conversation retains metadata too.
     assert client.post(path + '/conversations', json={'id': str(uuid4())}).status_code == 200
     restored = client.post(path + f'/conversations/{cid}/activate').json()
@@ -778,17 +804,18 @@ def test_saved_citations_load_trace_sources_on_read_without_rewriting_conversati
     cid = client.get(path).json()['conversationId']
     frames(send(client, path, cid, 'Search'))
     disk = conversation_file(tmp_path)
-    value = json.loads(disk.read_text(encoding='utf-8'))
-    turn = value['messages'][0]['id']
-    reply = value['messages'][-1]
+    messages = stream_messages(disk)
+    turn = messages[0]['id']
+    reply = messages[-1]
     reply.pop('sources')
     reply.update(runtime='codex', text='Result\ue200cite\ue202turn1search0\ue201')
-    disk.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
+    append_stream_block(disk, {'v': 1, 'type': 'patch',
+                               'updates': [{'id': reply['id'], 'message': reply}]})
     source = {'id': 'turn1search0', 'url': 'https://example.test/source', 'title': 'Source'}
     trace = {'native': {'type': 'item.completed', 'item': {'type': 'mcp_tool_call',
         'tool': 'search_service.web_run', 'status': 'completed', 'result': {
             '_meta': {'raw_messages': [{'content': {'ref_id': source['id'], 'url': source['url'], 'title': source['title']}}]}}}}}
-    (disk.parent.parent / f'{turn}.codex.jsonl').write_text(json.dumps(trace), encoding='utf-8')
+    (conversation_dir(tmp_path).parent / f'{turn}.codex.jsonl').write_text(json.dumps(trace), encoding='utf-8')
     original = disk.read_bytes()
     loaded = client.get(path).json()['messages'][-1]
     assert loaded['sources'] == [source] and loaded['text'] == reply['text']
@@ -1240,7 +1267,7 @@ def test_a_turn_writes_its_timing_beside_its_runtime_state(assistant, monkeypatc
     # Measurement stays out of the turn the user and the next run read back.
     saved = client.get(path).json()['messages'][-1]
     assert 'timing' not in json.dumps(saved['tools'])
-    assert json.loads(conversation_file(tmp_path).read_text(encoding='utf-8'))['messages'][-1] == saved
+    assert conversation_messages(tmp_path)[-1] == saved
 
 
 def test_background_turn_keeps_write_session_and_checks_revisions(tmp_path_factory):
@@ -1998,11 +2025,11 @@ def test_deleting_a_conversation_keeps_its_traces_and_project_assets(assistant, 
     asset_id = imported.json()['changed'][0]['id']
     cid = client.get(path).json()['conversationId']
     frames(send(client, path, cid, '留证据'))
-    disk = conversation_file(tmp_path)
-    turn = json.loads(disk.read_text(encoding='utf-8'))['messages'][0]['id']
-    trace = disk.parent.parent / f'{turn}.codex.jsonl'
+    turn = conversation_messages(tmp_path)[0]['id']
+    runs = conversation_dir(tmp_path).parent
+    trace = runs / f'{turn}.codex.jsonl'
     trace.write_text(json.dumps({'native': {'type': 'item.completed'}}), encoding='utf-8')
-    harness = disk.parent.parent / 'codex-sessions' / cid
+    harness = runs / 'codex-sessions' / cid
     harness.mkdir(parents=True)
     (harness / 'session.json').write_text('{}', encoding='utf-8')
 
@@ -2023,8 +2050,8 @@ def test_a_busy_harness_directory_is_reported_and_retried(assistant, tmp_path, m
     cid = client.get(path).json()['conversationId']
     assert client.put(path + '/draft', json={'conversationId': cid,
         'draft': '留下清理失败'}).status_code == 200
-    disk = conversation_file(tmp_path)
-    harness = disk.parent.parent / 'codex-sessions' / cid
+    runs = conversation_dir(tmp_path).parent
+    harness = runs / 'codex-sessions' / cid
     harness.mkdir(parents=True)
     (harness / 'session.json').write_text('{}', encoding='utf-8')
     real = shutil.rmtree
@@ -2178,33 +2205,47 @@ def test_split_index_retains_v1_and_recovers_interrupted_write_and_deletion(tmp_
                                'archivedConversations': [{'conversationId': other, 'messages': []}]}))
     original = old.read_bytes()
     index = disk_store.ConversationIndex(tmp_path, pid)
-    assert index.get(alias)['conversationId'] == root and not index.file.exists()
+    assert index.get(alias)['conversationId'] == root
+    assert old.read_bytes() == original
+    assert index.state_file.is_file() and index.summaries_file.is_file()
+    assert index._stream_path(root).is_file() and index._stream_path(other).is_file()
     index.save(index.get(other), activate=True)
     assert old.read_bytes() == original
     index = disk_store.ConversationIndex(tmp_path, pid)
     replace = local_projects._replace_json
     turn = str(uuid4())
+    stream = index._stream_path(root)
+    before_stream = stream.read_bytes()
 
-    def fail_final(temporary, path):
-        if path == index.file and 'pending' not in json.loads(Path(temporary).read_text(encoding='utf-8')):
-            raise OSError('crash before publishing index')
+    def fail_state(temporary, path):
+        if path == index.state_file:
+            raise OSError('crash before publishing state')
         replace(temporary, path)
 
-    monkeypatch.setattr(local_projects, '_replace_json', fail_final)
-    index.save({**index.get(root), 'messages': [{'id': turn, 'role': 'user', 'text': 'started'}]})
-    assert json.loads(index.file.read_text())['pending'] == root
+    monkeypatch.setattr(local_projects, '_replace_json', fail_state)
+    with pytest.raises(OSError):
+        index.save({**index.get(root), 'messages': [{'id': turn, 'role': 'user', 'text': 'started'}]},
+                   activate=True)
+    assert stream.read_bytes() == before_stream
     monkeypatch.setattr(local_projects, '_replace_json', replace)
     recovered = disk_store.ConversationIndex(tmp_path, pid)
-    assert recovered.data['turnId'][turn] == root and recovered.active == other
+    assert recovered.get(root)['messages'] == [] and recovered.active == other
+    updated = recovered.get(root)
+    updated['messages'] = [{'id': turn, 'role': 'user', 'text': 'started'}]
+    recovered.save(updated)
+    other_stream = recovered._stream_path(other)
+    other_bytes = other_stream.read_bytes()
     recovered.save(remove=root)
-    assert (index.root / f'{root}.json').exists()
+    assert not recovered._stream_path(root).exists()
+    assert (recovered.archive_dir / root / 'stream.jsonl').is_file()
+    assert other_stream.read_bytes() == other_bytes
     reopened = disk_store.ConversationIndex(tmp_path, pid)
     for cid in (root, alias):
         with pytest.raises(agent.ProjectError):
             reopened.get(cid)
         assert cid in reopened.data['deletingIds']
+    assert reopened.get(other)['messages'] == []
     assert not reopened.cleanup()
-    assert not (index.root / f'{root}.json').exists()
     assert old.read_bytes() == original
 
 
@@ -2548,8 +2589,8 @@ def check_memory_shadow_extracts_signals_without_modifying_context_or_conversati
     assert state.conversations[cid].journalEvents == 1
     saved_user = next(item for item in client.get(path).json()['messages'] if item['role'] == 'user')
     assert saved_user['text'] == '记住：wide shots'
-    disk = json.loads((directory / 'agent-runs' / 'conversations' / f'{cid}.json').read_text(encoding='utf-8'))
-    assert all('<memory' not in str(item.get('text', '')) for item in disk['messages'])
+    disk = stream_messages(directory / 'agent-runs' / 'conversations' / 'streams' / f'{cid}.jsonl')
+    assert all('<memory' not in str(item.get('text', '')) for item in disk)
     follow_up = _memory_turn(client, path, cid, 'plain follow up')
     assert frames(follow_up)[-1]['conversation']['messages'][-1]['status'] == 'complete'
     assert '<memory' not in json.dumps(contexts[-1], ensure_ascii=False)
@@ -2602,7 +2643,7 @@ def check_memory_auto_injects_envelope_before_user_text_and_does_not_persist_it(
     messages = client.get(path).json()['messages']
     user_turns = [item for item in messages if item['role'] == 'user']
     assert user_turns[-1]['text'] == 'next cut'
-    disk = json.loads((directory / 'agent-runs' / 'conversations' / f'{cid}.json').read_text(encoding='utf-8'))
+    disk = stream_messages(directory / 'agent-runs' / 'conversations' / 'streams' / f'{cid}.jsonl')
     assert '<memory' not in json.dumps(disk, ensure_ascii=False)
     timing = json.loads((directory / 'agent-runs' / 'timing' / f'{turn_id}.json').read_text(encoding='utf-8'))
     assert timing['summary']['contextBudget']['reserve'] > 0

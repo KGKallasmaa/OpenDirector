@@ -150,9 +150,9 @@ Agent 的 Shell 通过 PATH 使用同一个 `opendirector`。宿主提供受令�
 
 ### 对话中的画布链接 / Canvas links in chat replies
 
-`opendirector capabilities` 和 `project show --summary` 的 `canvasLinks` 字段给出回复中可点击链接的格式与示例：同工程画布项使用 `[标题](canvas:ITEM_UUID)`，跨工程画布项使用 `[标题](project:PROJECT_UUID/canvas:ITEM_UUID)`；交付文件的相对链接 `[名称](文件名)` 会按本轮执行上下文和素材来源解析。链接只保存稳定 ID，点击时重新解析对象当前状态。
+`opendirector capabilities` 和 `project show --summary` 的 `canvasLinks` 字段给出回复中可点击链接的格式与示例：同工程画布项使用 `[标题](canvas:ITEM_UUID)`，跨工程画布项使用 `[标题](project:PROJECT_UUID/canvas:ITEM_UUID)`；交付文件的相对链接 `[名称](文件名)` 会按本轮执行上下文和素材来源解析。链接只保存稳定 ID，点击时重新解析对象当前状态。外部助手返回的 `#ITEM_UUID`、`#canvas:ITEM_UUID` 或 `#node-ITEM_UUID` 也可定位本工程节点。请优先生成标准的 `canvas:` 链接。
 
-The `canvasLinks` field of `opendirector capabilities` and `project show --summary` describes the link format for clickable chat references: use `[title](canvas:ITEM_UUID)` for an item in this project and `[title](project:PROJECT_UUID/canvas:ITEM_UUID)` for another project; a delivered file link such as `[name](file.md)` resolves through the originating turn and asset provenance. Links store stable IDs and resolve the current object state when selected.
+The `canvasLinks` field of `opendirector capabilities` and `project show --summary` describes the link format for clickable chat references: use `[title](canvas:ITEM_UUID)` for an item in this project and `[title](project:PROJECT_UUID/canvas:ITEM_UUID)` for another project; a delivered file link such as `[name](file.md)` resolves through the originating turn and asset provenance. Links store stable IDs and resolve the current object state when selected. Chat also recognizes local item IDs in fragments such as `#ITEM_UUID`, `#canvas:ITEM_UUID` and `#node-ITEM_UUID` from external assistants. Prefer `canvas:` when generating links.
 
 
 ## 创作技能 / Creative skills

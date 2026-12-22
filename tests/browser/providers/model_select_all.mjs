@@ -19,10 +19,12 @@ const modelIds = [
 ];
 const headers = { "X-OpenDirector-Request": "1", "Content-Type": "application/json" };
 
-async function call(path, { method = "GET", body } = {}) {
+async function call(path, { method = "GET", body, page } = {}) {
+  const partition = page ? await page.evaluate(() =>
+    localStorage.getItem("opendirector.clientPartition.v1") ?? "") : null;
   const response = await fetch(api + path, {
     method,
-    headers,
+    headers: partition === null ? headers : { ...headers, "X-OpenDirector-Client-Partition": partition },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   assert.ok(response.ok, `Fixture API ${method} ${path}: ${response.status}`);
@@ -514,7 +516,7 @@ try {
     assert.ok(wizardChosen, "the chosen current model is saved with the service");
     await dialog.getByRole("heading", { name: copy["zh-CN"].chooseHarness, exact: true }).waitFor();
     await wizard.screenshot({ path: join(output, "zh-CN-wizard-harness.png") });
-    const wizardAssistant = await call(`/api/creation/projects/${wizardId}/assistant`);
+    const wizardAssistant = await call(`/api/creation/projects/${wizardId}/assistant`, { page: wizard });
     assert.equal(wizardAssistant.modelSelections.agent, wizardChosen.id,
       "saving with the chosen current model lands directly on harness setup");
     console.log(JSON.stringify({ wizardWindow }));
@@ -597,7 +599,7 @@ try {
       const soloChosen = soloSaved.find((item) => item.modelId === soloModel);
       assert.ok(soloChosen, `${locale}: the single chosen model is saved`);
       await soloDialog.getByRole("heading", { name: labels.chooseHarness, exact: true }).waitFor();
-      const soloAssistant = await call(`/api/creation/projects/${soloProjectId}/assistant`);
+      const soloAssistant = await call(`/api/creation/projects/${soloProjectId}/assistant`, { page: soloWizard });
       assert.equal(soloAssistant.modelSelections.agent, soloChosen.id,
         `${locale}: saving one chosen model lands on harness setup with that model selected`);
     } finally {

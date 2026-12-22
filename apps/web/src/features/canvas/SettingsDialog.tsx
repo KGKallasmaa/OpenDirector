@@ -1,3 +1,4 @@
+import { WorkspaceSettings } from "./WorkspaceSettings";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CanvasIcon } from "./CanvasIcon";
 import { UpdatePanel } from "./DesktopUpdates";
@@ -256,6 +257,7 @@ function GeneralSettings({
           ))}
         </select>
       </div>
+      <WorkspaceSettings />
       {(error || catalog.settings === null) && (
         <div className="cw-settings-notice" role="alert">
           <span>{error || catalog.error || t("settings.readFailed")}</span>

@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from contextlib import asynccontextmanager
 import logging
 import sqlite3
@@ -12,12 +13,13 @@ from fastapi.staticfiles import StaticFiles
 from filelock import Timeout
 
 from opendirector.domain.creation.contract_messages import CONTRACT_MESSAGES, contract_message
-from opendirector.installation import data_root, web_root
+from opendirector.installation import Location, folders as startup_folders, web_root
+from opendirector.infrastructure.folder_settings import FolderSettings
 from opendirector.wiring import configure_runtime
 from opendirector.domain.projects import ProjectError, identifier
 from opendirector.domain.providers.capability_messages import MissingToolModelError
 from opendirector.domain.creation.validation import ContractError
-from opendirector.domain.settings import GeneralSettings, GeneralSettingsPatch
+from opendirector.domain.settings import FolderBrowse, FolderSelection, GeneralSettings, GeneralSettingsPatch
 from opendirector.application.creation.creation_generation import CreationGeneration
 from opendirector.application.creation.creation_pipeline import PipelineExecutor
 from opendirector.application.providers.model_catalog import ModelCatalog
@@ -82,9 +84,14 @@ def entry_model_options(entry) -> dict:
 def create_app(store: LocalProjects | None = None, chat_provider=None, generation_provider=None, capability_probe=None,
                *, local_inference_backend=None, desktop_updates=None, lan_access: LanAccess | None = None) -> FastAPI:
     configure_runtime()
-    repository = data_root()
+    startup = startup_folders()
+    if startup.unavailable:
+        return recovery_app(FolderSettings(startup), lan_access)
     if store is None:
-        store = LocalProjects(repository)
+        store = LocalProjects(startup.repository)
+        FolderSettings(startup).opened()
+    elif store.repository != startup.repository:
+        startup = replace(startup, active=replace(startup.active, workspace=Location(store.repository, 'user')))
     model_configs = ModelConfigs(store.repository)
     preferences = Preferences(store.repository)
     creation_projects = CreationProjects(store)
@@ -213,25 +220,6 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
             status_code=422,
         )
 
-    @app.exception_handler(ProjectError)
-    async def project_error(request, error):
-        required_capability = error.capability if isinstance(error, MissingToolModelError) else None
-        return JSONResponse(
-            {
-                "detail": localized_error(
-                    request,
-                    chinese=str(error),
-                    status=error.status,
-                    code=error.code,
-                    required_capability=required_capability,
-                ),
-                "code": error.code,
-                **({'requiredCapability': required_capability} if required_capability else {}),
-                **({"details": error.details} if error.details is not None else {}),
-            },
-            status_code=error.status,
-        )
-
     @app.exception_handler(ContractError)
     async def contract_error(request, error):
         status = 404 if error.issue.code == 'missing_object' else 409 if error.issue.code in {'revision_conflict', 'preview_expired'} else 422
@@ -299,60 +287,8 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
             status_code=503,
         )
 
-    @app.middleware("http")
-    async def local_requests(request: Request, call_next):
-        if lan_access is not None:
-            rejection = lan_access.reject(request)
-            if rejection is not None:
-                return rejection
-        if request.url.path.startswith("/api/"):
-            if lan_access is None and request.url.hostname not in {"localhost", "127.0.0.1", "::1", "testserver"}:
-                chinese = "仅允许本机访问项目服务。"
-                return JSONResponse(
-                    {
-                        "detail": localized_error(
-                            request, chinese=chinese, status=403, code="local_only"
-                        )
-                    },
-                    status_code=403,
-                )
-            origin = request.headers.get("origin")
-            if lan_access is None and origin and urlparse(origin).hostname not in {"localhost", "127.0.0.1", "::1"}:
-                chinese = "不允许来自其他站点的文件访问。"
-                return JSONResponse(
-                    {
-                        "detail": localized_error(
-                            request,
-                            chinese=chinese,
-                            status=403,
-                            code="cross_origin",
-                        )
-                    },
-                    status_code=403,
-                )
-            if request.headers.get("x-opendirector-request") != "1":
-                chinese = "无效的本地应用请求。"
-                return JSONResponse(
-                    {
-                        "detail": localized_error(
-                            request,
-                            chinese=chinese,
-                            status=403,
-                            code="invalid_local_request",
-                        )
-                    },
-                    status_code=403,
-                )
-        response = await call_next(request)
-        if lan_access is not None:
-            response.headers['X-Frame-Options'] = 'DENY'
-            response.headers['Cache-Control'] = 'no-store'
-            response.headers['Referrer-Policy'] = 'no-referrer'
-        return response
-
-    @app.get("/api/health")
-    def health():
-        return {"status": "ok"}
+    app.state.project_store = store
+    register_access(app, lan_access)
 
     @app.get("/api/model-configs", response_model=list[ModelConfigPublic])
     def list_model_configs():
@@ -372,6 +308,14 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
             str(value.configId) if value.configId else None, connection_type=value.connectionType, protocol=value.protocol,
             auth_mode=value.authMode, proxy_mode=value.proxyMode, video_adapter=value.videoAdapter,
             capability_auto_check=value.capabilityAutoCheck)
+
+    folders = FolderSettings(startup)
+
+    @app.get('/api/settings/folders')
+    def get_folder_locations():
+        return folders.snapshot()
+
+    register_folder_actions(app, folders)
 
     @app.get('/api/settings', response_model=GeneralSettings)
     def get_settings():
@@ -517,6 +461,68 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
 
     register_tool_routes(creation_tools, '/api/creation/projects/{project_id}/tool-tasks')
 
+    register_web(app, lan_access)
+    return app
+
+
+def register_access(app, lan_access):
+    @app.middleware("http")
+    async def local_requests(request: Request, call_next):
+        if lan_access is not None:
+            rejection = lan_access.reject(request)
+            if rejection is not None:
+                return rejection
+        if request.url.path.startswith("/api/"):
+            if lan_access is None and request.url.hostname not in {"localhost", "127.0.0.1", "::1", "testserver"}:
+                chinese = "仅允许本机访问项目服务。"
+                return JSONResponse(
+                    {
+                        "detail": localized_error(
+                            request, chinese=chinese, status=403, code="local_only"
+                        )
+                    },
+                    status_code=403,
+                )
+            origin = request.headers.get("origin")
+            if lan_access is None and origin and urlparse(origin).hostname not in {"localhost", "127.0.0.1", "::1"}:
+                chinese = "不允许来自其他站点的文件访问。"
+                return JSONResponse(
+                    {
+                        "detail": localized_error(
+                            request,
+                            chinese=chinese,
+                            status=403,
+                            code="cross_origin",
+                        )
+                    },
+                    status_code=403,
+                )
+            if request.headers.get("x-opendirector-request") != "1":
+                chinese = "无效的本地应用请求。"
+                return JSONResponse(
+                    {
+                        "detail": localized_error(
+                            request,
+                            chinese=chinese,
+                            status=403,
+                            code="invalid_local_request",
+                        )
+                    },
+                    status_code=403,
+                )
+        response = await call_next(request)
+        if lan_access is not None:
+            response.headers['X-Frame-Options'] = 'DENY'
+            response.headers['Cache-Control'] = 'no-store'
+            response.headers['Referrer-Policy'] = 'no-referrer'
+        return response
+
+    @app.get("/api/health")
+    def health():
+        return {"status": "ok" if app.state.project_store is not None else "folder_recovery"}
+
+
+def register_web(app, lan_access, recovery=False):
     dist = web_root()
     if dist.is_dir():
         app.mount("/assets", StaticFiles(directory=dist / "assets", check_dir=False), name="assets")
@@ -534,10 +540,13 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
 
         def workspace_page():
             path = dist / "index.html"
-            if lan_access is None:
+            if lan_access is None and not recovery:
                 return FileResponse(path)
+            tags = '<meta name="opendirector-host" content="lan">' if lan_access else ''
+            if recovery:
+                tags += '<meta name="folder-recovery" content="1">'
             html = path.read_text(encoding="utf-8")
-            return HTMLResponse(html.replace("<head>", '<head><meta name="opendirector-host" content="lan">', 1))
+            return HTMLResponse(html.replace("<head>", "<head>" + tags, 1), headers={'Cache-Control': 'no-store'})
 
         @app.get("/")
         def index():
@@ -550,4 +559,46 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
         def canvas_route(path: str):
             return workspace_page()
 
+
+def recovery_app(settings: FolderSettings, lan_access: LanAccess | None) -> FastAPI:
+    app = FastAPI()
+    app.state.project_store = None
+    app.state.desktop_activity = lambda: dict(agents=0, generations=0, tools=0)
+    register_access(app, lan_access)
+    register_web(app, lan_access, recovery=True)
+
+    @app.get('/api/settings/folders/unavailable')
+    def unavailable():
+        return settings.startup.unavailable
+
+    register_folder_actions(app, settings)
     return app
+
+
+def register_folder_actions(app: FastAPI, settings: FolderSettings):
+    @app.exception_handler(ProjectError)
+    async def project_error(request, error):
+        required_capability = error.capability if isinstance(error, MissingToolModelError) else None
+        return JSONResponse(
+            {
+                "detail": localized_error(
+                    request,
+                    chinese=str(error),
+                    status=error.status,
+                    code=error.code,
+                    required_capability=required_capability,
+                ),
+                "code": error.code,
+                **({'requiredCapability': required_capability} if required_capability else {}),
+                **({"details": error.details} if error.details is not None else {}),
+            },
+            status_code=error.status,
+        )
+
+    @app.post('/api/settings/folders/browse')
+    def browse_folder(value: FolderBrowse):
+        return settings.browse(value)
+
+    @app.put('/api/settings/folders')
+    def set_folder_location(value: FolderSelection, token: str | None = Header(None, alias='If-Match')):
+        return settings.save(value, token)

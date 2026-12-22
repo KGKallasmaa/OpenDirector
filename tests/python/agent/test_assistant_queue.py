@@ -522,3 +522,51 @@ def test_background_dispatch_preserves_draft_saved_after_queueing(gated):
     assert client.get(path).json()['conversationId'] == other
     reopened = client.post(path + '/conversations/' + cid + '/activate').json()
     assert {key: reopened[key] for key in draft} == draft
+
+
+def test_turn_event_conversations_use_the_initiating_client_draft_partition(gated):
+    client, path, contexts, gates = gated
+    cid = client.get(path).json()['conversationId']
+    header_a = {'X-OpenDirector-Client-Partition': 'client-a'}
+    assert client.put(path + '/draft', json={'conversationId': cid, 'draft': 'default secret'}).status_code == 200
+    turn = str(uuid4())
+    with ThreadPoolExecutor() as pool:
+        running = pool.submit(client.post, path + '/turns', headers=header_a, json={
+            'id': turn, 'runtime': 'default', 'conversationId': cid, 'text': 'a'})
+        assert wait_until(lambda: 'a' in contexts)
+        gates['a'].set()
+        response = running.result(timeout=10)
+    assert response.status_code == 200, response.text
+    events = frames(response)
+    start = next(event for event in events if event['type'] == 'start')
+    end = next(event for event in events if event['type'] == 'end')
+    assert start['conversation']['draft'] == ''
+    assert end['conversation']['draft'] == ''
+
+
+def test_background_dispatch_uses_the_queued_client_draft_partition(gated):
+    client, path, contexts, gates = gated
+    cid = client.get(path).json()['conversationId']
+    header_a = {'X-OpenDirector-Client-Partition': 'client-a'}
+    header_b = {'X-OpenDirector-Client-Partition': 'client-b'}
+    assert client.put(path + '/draft', json={'conversationId': cid, 'draft': 'default secret'}).status_code == 200
+    assert client.put(path + '/draft', headers=header_b,
+                      json={'conversationId': cid, 'draft': 'b draft'}).status_code == 200
+    first, second = str(uuid4()), str(uuid4())
+    with ThreadPoolExecutor() as pool:
+        running = pool.submit(client.post, path + '/turns', headers=header_a, json={
+            'id': first, 'runtime': 'default', 'conversationId': cid, 'text': 'a'})
+        assert wait_until(lambda: 'a' in contexts)
+        queued = client.post(path + '/messages', headers=header_b, json={
+            'id': second, 'runtime': 'default', 'conversationId': cid, 'text': 'b'})
+        assert queued.status_code == 202, queued.text
+        gates['a'].set()
+        assert wait_until(lambda: 'b' in contexts)
+        gates['b'].set()
+        response = running.result(timeout=10)
+    assert response.status_code == 200, response.text
+    events = frames(response)
+    next_end = next(event for event in events if event['type'] == 'end' and event.get('nextTurnId') == second)
+    final_end = next(event for event in events if event['type'] == 'end' and event['turnId'] == second)
+    assert next_end['conversation']['draft'] == 'b draft'
+    assert final_end['conversation']['draft'] == 'b draft'

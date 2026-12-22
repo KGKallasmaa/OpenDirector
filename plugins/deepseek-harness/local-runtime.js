@@ -1,4 +1,4 @@
-import { delimiter, join, win32, posix } from 'node:path'
+import { join, win32, posix } from 'node:path'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { windowsShell } from './windows-upgrade.js'
@@ -15,12 +15,26 @@ export function layout(root, platform = process.platform) {
   }
 }
 
-export function servicePath(home, appBin, path = process.env.PATH) {
-  const dirs =
-    process.platform === 'win32'
-      ? [join(home, '.local', 'bin'), path]
-      : [join(home, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', appBin, path]
-  return dirs.filter(Boolean).join(delimiter)
+export function servicePath(
+  home,
+  appBin,
+  path = process.env.PATH,
+  platform = process.platform,
+  local = process.env.LOCALAPPDATA,
+) {
+  if (platform === 'win32') {
+    return [
+      win32.join(home, '.local', 'bin'),
+      path,
+      win32.join(local || win32.join(home, 'AppData', 'Local'), 'Microsoft', 'WinGet', 'Links'),
+      win32.join(home, 'scoop', 'shims'),
+    ]
+      .filter(Boolean)
+      .join(';')
+  }
+  return [join(home, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', appBin, path]
+    .filter(Boolean)
+    .join(':')
 }
 
 export async function launchWindowsService(cli, workspace, port, env) {

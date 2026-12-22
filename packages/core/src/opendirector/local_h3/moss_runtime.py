@@ -10,13 +10,14 @@ from opendirector.domain.providers.local_models import local_error
 from opendirector.local_h3 import catalog, hardware, moss
 from opendirector.local_h3.client import ComfyUIClient
 from opendirector.local_h3.errors import LocalH3Error
-from opendirector.local_h3.installer import Installer, _base_dir, _read_json
+from opendirector.local_h3.installer import Installer, _read_json, managed_runtime_root
 from opendirector.local_h3.manager import LocalH3Manager
 from opendirector.local_h3.supervisor import Running, Supervisor
 
 
 class MossInstaller(Installer):
     common = ()
+    verify_space_cache = True
     artifact_url = staticmethod(moss.url)
 
     @staticmethod
@@ -49,6 +50,14 @@ class MossInstaller(Installer):
         files = self.profile.artifacts
         return list(files if capabilities and 'accelerated' in capabilities else files[:-1])
 
+    def space_plan(self, files: list[catalog.Artifact]) -> list[dict[str, str | int]]:
+        volumes = hardware.space_requirements(self.layout.root, self.layout.models, files,
+                                              self.runtime_ready(), verify=self.verify_space_cache)
+        return [dict(volume=path.resolve().anchor, runtimeBytes=runtime, weightsBytes=weights,
+                     freeBytes=free, requiredBytes=runtime + weights,
+                     deficitBytes=max(0, runtime + weights - free))
+                for path, free, runtime, weights in volumes]
+
     def check_device(self) -> local_hardware.NvidiaGpu:
         device = self._device() if self.platform_ok else None
         if not device:
@@ -63,7 +72,7 @@ class MossManager(LocalH3Manager):
     installer: MossInstaller
 
     def __init__(self, root: Path | None = None):
-        installer = MossInstaller(root or _base_dir() / 'local-moss-sft')
+        installer = MossInstaller(root or managed_runtime_root('local-moss-sft'))
         supervisor = Supervisor(installer, port=18288, extra_args_env='OPENDIRECTOR_LOCAL_MOSS_ARGS')
         super().__init__(installer=installer, supervisor=supervisor)
 

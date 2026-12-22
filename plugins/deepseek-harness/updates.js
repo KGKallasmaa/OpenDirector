@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { readdirSync } from 'node:fs'
+import { ranked, failedSource } from './sources.js'
 import { homedir } from 'node:os'
 import { layout } from './local-runtime.js'
 
@@ -52,10 +53,23 @@ export function uvEnvironment(path, home, source = process.env) {
   return env
 }
 
-export function resolveWheel(root, path, timeout = 15000) {
+export async function resolveWheel(root, path, uv, policy, timeout = 15000) {
+  const sources = await ranked(policy, 'pip', '/opendirector/')
+  const budget = Math.ceil(timeout / sources.length)
+  for (const index of sources) {
+    try {
+      return await queryIndex(root, path, uv, index, budget)
+    } catch {
+      failedSource(policy, 'pip', index)
+    }
+  }
+  throw Error('unavailable')
+}
+
+function queryIndex(root, path, uv, index, timeout) {
   return new Promise((resolve, reject) => {
     const child = execFile(
-      'uv',
+      uv,
       [
         'pip',
         'compile',
@@ -72,7 +86,7 @@ export function resolveWheel(root, path, timeout = 15000) {
         '--prerelease',
         'disallow',
         '--index-url',
-        'https://pypi.org/simple',
+        index,
         ...(root ? ['--python', layout(root).python] : ['--python-version', '3.12']),
       ],
       { cwd: root || homedir(), env: uvEnvironment(path, homedir()), timeout, maxBuffer: 65536 },
@@ -94,7 +108,7 @@ export function localChecker(resolve, now = Date.now) {
   return (current, refresh = false) => {
     const preview = current === null
     if (!preview && (!current || !stable.test(current))) return {}
-    if (preview && refresh) next = 0
+    if (refresh) next = 0
     if (!pending && now() >= next) {
       pending = true
       void resolve()
@@ -125,7 +139,7 @@ export function hostPlatform(os = process.platform, arch = process.arch) {
   if (os === 'win32' && arch === 'x64') return 'Windows x64'
 }
 
-export function installerSources(version, platform, locale) {
+export function installerSources(version, platform, policy) {
   if (typeof version !== 'string' || version.length > 64 || !stable.test(version)) return []
   const suffix =
     platform === 'macOS arm64'
@@ -135,11 +149,11 @@ export function installerSources(version, platform, locale) {
         : null
   if (!suffix) return []
   const asset = 'v' + version + '/OpenDirector-v' + version + '-' + suffix
-  return (locale === 'zh-CN' ? [atomgit, github] : [github]).map((base) => base + asset)
+  return (policy?.atomgit ? [atomgit, github] : [github]).map((base) => base + asset)
 }
 
 export function desktopInstaller(snapshot) {
-  const url = installerSources(desktopOffer(snapshot), snapshot.platform, 'en-US')[0]
+  const url = installerSources(desktopOffer(snapshot), snapshot.platform)[0]
   if (url && url === snapshot.downloadUrl) return url
 }
 

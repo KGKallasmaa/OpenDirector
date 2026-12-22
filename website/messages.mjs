@@ -13,7 +13,7 @@ const sourceCommands = [
 
 const pipCommand = "pip install opendirector";
 
-export const cloudVideoModels = ["HappyWan", "Kling 4.5 Preview", "Seedance 2.6", "MAGI-2", "MiniMax-H3"];
+export const cloudVideoModels = ["HappyWan", "Kling 4.5 Preview", "Muse Video 2", "Seedance 2.6", "MAGI-2", "MiniMax-H3"];
 
 export const messages = {
   "en-US": {
@@ -75,7 +75,7 @@ export const messages = {
     featuresIntro: "“At dusk, a keeper stands by the sea, looking toward the lighthouse.”",
     features: [
       { frame: 1, alt: "Pencil sketch of the keeper with waves and a lighthouse in the distance", title: "Storyboard the scene", body: "Upload a Word script, preview each scene, and refine the dialogue and framing on the canvas." },
-      { frame: 2, alt: "A bearded keeper in a yellow raincoat by the sea", title: "Generate the shot", body: "Film the coast at dusk with HappyWan, Kling 4.5 Preview, or Seedance 2.6." },
+      { frame: 2, alt: "A bearded keeper in a yellow raincoat by the sea", title: "Generate the shot", body: "Film the coast at dusk with HappyWan, Kling 4.5 Preview, Muse Video 2, or Seedance 2.6." },
       { frame: 3, alt: "A dark-haired woman in the same yellow raincoat on the same coast", title: "Recast the keeper", body: "Select the keeper and add a reference photo. Replace the character in this shot and keep the rest of the footage." },
       { frame: 4, alt: "The woman and lighthouse stay in place as the coat changes from yellow to red", title: "Turn the coat red", body: "Select the coat and reshoot just that area with FastH3. Use HappyWan Edit to change several shots together." },
       { icon: "film", title: "Cut the film", body: "Arrange shots, captions, and music on the timeline. Export an MP4 or share an editable project." },
@@ -114,7 +114,7 @@ export const messages = {
         version: "v0.1.9", date: "2026/12/21", iso: "2026-12-21",
         body: "with new ways to generate, edit, and create videos locally.",
         highlights: [
-          { emoji: "🎬", title: "Video models", text: "Generate shots with HappyWan, Kling 4.5 Preview, or Seedance 2.6. Use HappyWan Prime for 4K HDR." },
+          { emoji: "🎬", title: "Video models", text: "Generate shots with HappyWan, Kling 4.5 Preview, Muse Video 2, or Seedance 2.6. Use HappyWan Prime for 4K HDR." },
           { emoji: "🎭", title: "Character Replacement Workshop", text: "Detect cuts automatically, replace a character in selected shots, and keep the rest of the footage." },
           { emoji: "✂️", title: "AI video editing", text: "Edit multiple shots with HappyWan Edit, reshoot a region, remove subtitles, or extend a clip." },
           { emoji: "📝", title: "Script to storyboard", text: "Import a Word script and turn it into an editable storyboard, ready to generate shot by shot." },
@@ -186,7 +186,7 @@ export const messages = {
       { title: "Local MiniMax H3", body: "Check hardware and driver requirements, then install and run MiniMax H3 Lite on Windows.", path: "docs/development/local-h3-runtime.md", lang: "en-US" },
       { title: "Troubleshooting", body: "Installation, network, generation, saving and export issues.", path: "docs/guides/user-guide.md#troubleshooting", lang: "en-US" },
       { title: "Business CLI (Chinese)", body: "Drive projects and Motion Studio from a terminal or an agent shell.", path: "docs/guides/cli.md", lang: "zh-CN" },
-      { title: "DeepSeek Harness plugin", body: "Generate media from DSH, track jobs, and continue editing in OpenDirector.", path: "plugins/deepseek-harness/README.md", lang: "en-US" },
+      { title: "DeepSeek Harness plugin", body: "Generate media from DSH, track jobs, and continue editing in OpenDirector.", path: "plugins/deepseek-harness/README.en.md", lang: "en-US" },
       { title: "Documentation index", body: "Architecture, development and validation documents.", path: "docs/README.md", lang: "en-US" },
     ],
     communityEyebrow: "Community",
@@ -204,7 +204,7 @@ export const messages = {
     footerGet: "Get started",
     license: "Apache 2.0",
     title: "OpenDirector — Open-Source AI Video Editor",
-    description: "OpenDirector is an open-source AI video editor. Generate shots with HappyWan, Kling 4.5 Preview, or Seedance 2.6, replace characters, edit on the timeline, and export MP4.",
+    description: "OpenDirector is an open-source AI video editor. Generate shots with HappyWan, Kling 4.5 Preview, Muse Video 2, or Seedance 2.6, replace characters, edit on the timeline, and export MP4.",
   },
   "zh-CN": {
     shortDownload: "下载",
@@ -265,7 +265,7 @@ export const messages = {
     featuresIntro: "“黄昏，守塔人站在海边，望向远处的灯塔。”",
     features: [
       { frame: 1, alt: "铅笔分镜草图，守塔人身后是海浪与灯塔", title: "把剧本拆成分镜", body: "上传 Word 剧本，逐场预览分镜，在画布上改台词、调构图。" },
-      { frame: 2, alt: "白胡子的守塔人穿着黄色雨衣站在海边", title: "生成第一个镜头", body: "用 HappyWan、Kling 4.5 Preview 或 Seedance 2.6，拍出黄昏的海岸。" },
+      { frame: 2, alt: "白胡子的守塔人穿着黄色雨衣站在海边", title: "生成第一个镜头", body: "用 HappyWan、Kling 4.5 Preview、Muse Video 2 或 Seedance 2.6，拍出黄昏的海岸。" },
       { frame: 3, alt: "同一片海岸，一位黑发女子穿着黄色雨衣", title: "给主角换个人选", body: "框选守塔人，添加新角色的参考照。只换这一镜，其他镜头保留原片。" },
       { frame: 4, alt: "女子和灯塔位置不变，雨衣从黄色变成红色", title: "把黄雨衣换成红色", body: "用 FastH3 框选雨衣，局部重拍。想一起改几个镜头，就用 HappyWan Edit。" },
       { icon: "film", title: "剪出成片", body: "把镜头、字幕和配乐排上时间线，导出 MP4 或可继续编辑的工程包。" },
@@ -304,7 +304,7 @@ export const messages = {
         version: "v0.1.9", date: "2026/12/21", iso: "2026-12-21",
         body: "带来更强的视频生成、编辑和本地创作能力。",
         highlights: [
-          { emoji: "🎬", title: "前沿视频模型", text: "用 HappyWan、Kling 4.5 Preview、Seedance 2.6 生成镜头，用 HappyWan 优速版生成 4K HDR 视频。" },
+          { emoji: "🎬", title: "前沿视频模型", text: "用 HappyWan、Kling 4.5 Preview、Muse Video 2、Seedance 2.6 生成镜头，用 HappyWan 优速版生成 4K HDR 视频。" },
           { emoji: "🎭", title: "角色替换工坊", text: "自动拆分镜头，选中要替换的人物，其他镜头保留原片。" },
           { emoji: "✂️", title: "AI 视频编辑", text: "用 HappyWan Edit 一次修改多个镜头，还能局部重拍、擦除字幕、续写视频。" },
           { emoji: "📝", title: "剧本转分镜", text: "导入 Word 剧本，AI 自动拆成可编辑的分镜，改好台词就能逐镜生成视频。" },
@@ -376,7 +376,7 @@ export const messages = {
       { title: "本地 MiniMax H3", body: "核对硬件和驱动要求，在 Windows 上安装和运行 MiniMax H3 轻量版。", path: "docs/development/local-h3-runtime.zh-CN.md", lang: "zh-CN" },
       { title: "故障排查", body: "安装、网络与代理直连、生成、保存与导出问题。", path: "docs/guides/user-guide.zh-CN.md#故障排查", lang: "zh-CN" },
       { title: "业务 CLI", body: "通过终端或 Agent Shell 操作工程与 Motion Studio。", path: "docs/guides/cli.md", lang: "zh-CN" },
-      { title: "DeepSeek Harness 插件", body: "从 DSH 生成素材、跟踪任务，再回到 OpenDirector 继续编辑。", path: "plugins/deepseek-harness/README.zh-CN.md", lang: "zh-CN" },
+      { title: "DeepSeek Harness 插件", body: "从 DSH 生成素材、跟踪任务，再回到 OpenDirector 继续编辑。", path: "plugins/deepseek-harness/README.md", lang: "zh-CN" },
       { title: "文档索引（英文）", body: "架构、开发与验证文档。", path: "docs/README.md", lang: "en-US" },
     ],
     communityEyebrow: "社区交流",
@@ -394,6 +394,6 @@ export const messages = {
     footerGet: "开始使用",
     license: "Apache 2.0",
     title: "OpenDirector — 开源 AI 视频创作与剪辑工具",
-    description: "OpenDirector 是一款开源 AI 视频创作与剪辑工具。用 HappyWan、Kling 4.5 Preview 或 Seedance 2.6 生成镜头，替换角色，在时间线上剪辑并导出 MP4。",
+    description: "OpenDirector 是一款开源 AI 视频创作与剪辑工具。用 HappyWan、Kling 4.5 Preview、Muse Video 2 或 Seedance 2.6 生成镜头，替换角色，在时间线上剪辑并导出 MP4。",
   },
 };

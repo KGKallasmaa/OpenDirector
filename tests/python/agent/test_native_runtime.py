@@ -620,8 +620,13 @@ def test_real_opencode_default_hello_saves_direct_reply(tmp_path, monkeypatch, r
         assistant = saved['messages'][-1]
         assert assistant['text'] == reply and assistant['status'] == 'complete'
         assert assistant.get('tools', []) == []
-        disk = json.loads(next(file for file in local.root.glob('**/agent-runs/conversations/*.json') if file.name != 'index.json').read_text(encoding='utf-8'))
-        assert disk['messages'] == saved['messages']
+        conversations_root = next(local.root.glob('**/agent-runs/conversations'))
+        state = json.loads((conversations_root / 'state.json').read_text(encoding='utf-8'))
+        stream = conversations_root / 'streams' / f"{state['activeId']}.jsonl"
+        blocks = [json.loads(line) for line in stream.read_text(encoding='utf-8').splitlines() if line]
+        from opendirector.agent.conversations import _fold_blocks
+        disk_messages, _ = _fold_blocks(blocks)
+        assert disk_messages == saved['messages']
         snapshot = client.get(path).json()
         assert snapshot['assets'] == [] and snapshot['jobs'] == []
         trace = next(local.root.rglob(f"{turn['id']}.opencode.jsonl"))

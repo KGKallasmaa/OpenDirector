@@ -227,7 +227,7 @@ try {
     assert.match(description, /Kling 4\.5 Preview/);
     assert.equal(await staticPage.locator('meta[property="og:description"]').getAttribute("content"), description);
     assert.deepEqual(await staticPage.locator(".hero-cloud-models li").allTextContents(),
-      ["HappyWan", "Kling 4.5 Preview", "Seedance 2.6", "MAGI-2", "MiniMax-H3"]);
+      ["HappyWan", "Kling 4.5 Preview", "Muse Video 2", "Seedance 2.6", "MAGI-2", "MiniMax-H3"]);
     assert.equal(await staticPage.locator(".card").filter({ hasText: /MiniMax H3 Lite.*MOSS-Image.*YuE2-3B/ }).count(), 1);
     descriptions.add(description);
     await assertPageMetadata(staticPage, locale.canonical);
@@ -291,7 +291,7 @@ try {
     }
     assert.equal(
       await staticPage.locator('.install a[href*="/plugins/deepseek-harness/"]').getAttribute("href"),
-      `${repository}/blob/main/plugins/deepseek-harness/README${locale.lang === "zh-CN" ? ".zh-CN" : ""}.md`,
+      `${repository}/blob/main/plugins/deepseek-harness/README${locale.lang === "zh-CN" ? "" : ".en"}.md`,
     );
     const dockerMethod = staticPage.locator(".method-docker");
     await dockerMethod.locator("summary").click();

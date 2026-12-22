@@ -71,6 +71,11 @@ try {
   const manualModelId = "Model ID (the service's served-model-name)";
   await page.goto(`${url}?setup=welcome&from=onboarding`);
   await welcomeTitle.waitFor();
+  const assistantHeaders = {
+    ...headers,
+    "X-OpenDirector-Client-Partition": await page.evaluate(() =>
+      localStorage.getItem("opendirector.clientPartition.v1") ?? ""),
+  };
   await welcome.getByRole("button", { name: "Get started", exact: true }).click();
   await assistantTitle.waitFor();
   await configureLanguage.click();
@@ -110,7 +115,7 @@ try {
   await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
   assert.equal(await welcome.getByText(/Added \d+ language models/).count(), 0);
   assert.equal(await welcome.getByText("New · pick to continue", { exact: true }).count(), 0);
-  const afterAdding = await (await page.request.get(base + projectPath + "/assistant", { headers })).json();
+  const afterAdding = await (await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders })).json();
   assert.equal(afterAdding.modelSelections.agent, chosenAdded.id);
   await welcome.getByRole("button", { name: "Continue", exact: true }).click();
   await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
@@ -135,7 +140,7 @@ try {
   assert.equal(await welcome.getByRole("heading", { name: "Choose how to create" }).count(), 0);
   assert.equal(await welcome.getByText(/Added \d+ language models/).count(), 0);
   assert.equal(await welcome.getByText("New · pick to continue", { exact: true }).count(), 0);
-  const afterEdit = await (await page.request.get(base + projectPath + "/assistant", { headers })).json();
+  const afterEdit = await (await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders })).json();
   assert.equal(afterEdit.modelSelections.agent, chosenAdded.id);
 
   blockedModel = addedLanguages[1].modelId;
@@ -161,7 +166,7 @@ try {
   const chosenFresh = freshSaved.find((item) => item.modelId === freshLanguageModels[0]);
   assert.ok(chosenFresh);
   await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
-  const afterFreshSave = await (await page.request.get(base + projectPath + "/assistant", { headers })).json();
+  const afterFreshSave = await (await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders })).json();
   assert.equal(afterFreshSave.modelSelections.agent, chosenFresh.id);
   await welcome.getByRole("button", { name: "Back", exact: true }).click();
   await welcome.getByRole("heading", { name: "Set up a language model" }).waitFor();
@@ -174,7 +179,7 @@ try {
   assert.ok((await staleEdit).ok());
   await welcome.getByRole("heading", { name: "Set up a language model" }).waitFor();
   assert.equal(await welcome.getByRole("heading", { name: "Choose how to create" }).count(), 0);
-  const afterStaleEdit = await (await page.request.get(base + projectPath + "/assistant", { headers })).json();
+  const afterStaleEdit = await (await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders })).json();
   assert.equal(afterStaleEdit.modelSelections.agent, chosenFresh.id);
 
   blockedModel = savedLanguage.modelId;
@@ -195,7 +200,7 @@ try {
   assert.equal(await welcome.getByRole("heading", { name: "Choose how to create" }).count(), 0);
   assert.equal(await welcome.getByText(/Added \d+ language models/).count(), 0);
   assert.equal(await welcome.getByText("New · pick to continue", { exact: true }).count(), 0);
-  const afterSingleEdit = await (await page.request.get(base + projectPath + "/assistant", { headers })).json();
+  const afterSingleEdit = await (await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders })).json();
   assert.equal(afterSingleEdit.modelSelections.agent, chosenFresh.id);
   assert.deepEqual(errors, []);
   console.log("First-run multi-model current selection and edit path passed");
