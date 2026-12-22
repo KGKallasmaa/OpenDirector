@@ -407,7 +407,11 @@ jobs:
         run: |
           set -u
           mkdir -p previous-benchmark
-          ids="$(gh run list --workflow nightly.yml --repo "$GITHUB_REPOSITORY" --limit 20 \
+          scope=()
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            scope=(--branch "$GITHUB_REF_NAME" --event schedule)
+          fi
+          ids="$(gh run list --workflow nightly.yml --repo "$GITHUB_REPOSITORY" "${scope[@]}" --limit 20 \
             --json databaseId,status \
             --jq "[.[] | select(.databaseId != ${{ github.run_id }} and .status == \"completed\") | .databaseId] | .[]")"
           for id in $ids; do

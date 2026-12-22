@@ -187,11 +187,20 @@ def test_shared_workspace_preference_and_desktop_projects_root_override(tmp_path
 
     app = create_app(local)
     with TestClient(app, headers={'X-OpenDirector-Request': '1'}) as client:
-        snapshot = client.get('/api/settings/folders').json()['OPENDIRECTOR_ROOT']
+        locations = client.get('/api/settings/folders').json()
+        assert set(locations) == {'OPENDIRECTOR_ROOT', 'HF_HOME'}
+        snapshot = locations['OPENDIRECTOR_ROOT']
         assert snapshot['current'] == str(shared.resolve())
         assert snapshot['next'] == str(shared.resolve())
         assert snapshot['projectsRoot'] == str(custom.resolve())
         assert snapshot['stateRoot'] == str((pref / 'workspace').resolve())
+        for location in locations.values():
+            assert 0 <= location['disk']['freeBytes'] <= location['disk']['totalBytes']
+            assert location['disk']['totalBytes'] > 0
+        assert client.put(
+            '/api/settings/folders', json={'key': 'COMFY_RUNTIME_ROOT', 'path': str(custom)}).status_code == 422
+        inference_root = shared.resolve() / '.opendirector' / 'local-inference'
+        assert client.app.state.local_models.backend.root == inference_root
         project_id = uuid4()
         response = client.post(
             f'/api/creation/projects/{project_id}/commands',
@@ -200,6 +209,8 @@ def test_shared_workspace_preference_and_desktop_projects_root_override(tmp_path
             json={'commandId': str(uuid4()), 'projectId': str(project_id), 'type': 'project.create',
                   'expectedVersions': [], 'payload': {'name': 'Override project'}})
         assert response.status_code == 200, response.text
+    from opendirector.local_download_sources import config_root
+    assert config_root() == shared.resolve() / '.opendirector' / 'local-inference'
     assert (custom / str(project_id) / 'project.json').is_file()
     assert not (shared / 'projects' / str(project_id)).exists()
     assert not (custom / '.opendirector').exists()

@@ -16,7 +16,6 @@ from typing import Callable
 import httpx
 
 from opendirector import local_hardware
-from opendirector.installation import folders
 from opendirector.local_download_sources import ORIGINS, SourceRoute, config_root, hub_offline
 from opendirector.local_h3 import catalog, modelscope
 from opendirector.local_h3.errors import LocalH3Error
@@ -131,10 +130,7 @@ def save_root(root: Path) -> None:
 
 
 def managed_runtime_root(name: str) -> Path:
-    snapshot = folders()
-    if 'COMFY_RUNTIME_ROOT' in snapshot.unavailable:
-        raise NotADirectoryError(snapshot.file('COMFY_RUNTIME_ROOT'))
-    return snapshot.active.runtime.path / name
+    return config_root() / name
 
 
 def default_root() -> Path:

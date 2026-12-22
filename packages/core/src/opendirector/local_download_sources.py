@@ -11,7 +11,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from opendirector.installation import data_root
+from opendirector.installation import folders
 
 
 DEFAULTS = Path(__file__).parent / 'domain' / 'download-sources.toml'
@@ -20,11 +20,15 @@ ORIGINS = {key: source['official'] for key, source in CONFIG['sources'].items()}
 LOCKED = ('pypi', 'torch-mac', 'github')
 
 
-def config_root(repository=None):
-    base = Path(repository) if repository is not None else data_root()
-    desktop = os.environ.get('OPENDIRECTOR_DESKTOP_USER_DATA')
-    default = Path(desktop) if desktop else base / '.opendirector'
-    return Path(os.environ.get('OPENDIRECTOR_LOCAL_MODELS_ROOT') or default / 'local-inference')
+def config_root(workspace=None):
+    if override := os.environ.get('OPENDIRECTOR_LOCAL_MODELS_ROOT'):
+        return Path(override).expanduser().absolute()
+    if workspace is None:
+        startup = folders()
+        if 'OPENDIRECTOR_ROOT' in startup.unavailable:
+            raise NotADirectoryError(startup.file('OPENDIRECTOR_ROOT'))
+        workspace = startup.active.workspace.path
+    return Path(workspace) / '.opendirector' / 'local-inference'
 
 
 @dataclass(frozen=True)

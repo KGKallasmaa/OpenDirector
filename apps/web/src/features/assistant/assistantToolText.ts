@@ -23,6 +23,13 @@ const BY_MESSAGE: Record<string, MessageKey> = {
   "批量命令包含未开放的 Agent 操作。": "assistant.reply.toolForbidden",
 };
 
+const OBSERVATION_BY_CODE: Record<string, MessageKey> = {
+  observation_context_missing: "assistant.reply.observationContextMissing",
+  observation_context_invalid: "assistant.reply.observationContextInvalid",
+  observation_config_unavailable: "assistant.reply.observationConfigUnavailable",
+  observation_asset_mismatch: "assistant.reply.observationAssetMismatch",
+};
+
 const DOCUMENT_BY_CODE: Record<string, MessageKey> = {
   asset_not_readable: "errors.read.assetNotReadable",
   csv_encoding: "errors.read.csvEncoding",
@@ -51,6 +58,7 @@ export function assistantToolText(
   t: Translate = defaultTranslate,
   code?: string,
 ): string {
+  if (code && OBSERVATION_BY_CODE[code]) return t(OBSERVATION_BY_CODE[code]);
   if (code && DOCUMENT_BY_CODE[code]) return t(DOCUMENT_BY_CODE[code]);
   if (getActiveLocale() !== "en-US" || !CJK.test(text)) return text;
   const capability = capabilityErrorText(text, t);

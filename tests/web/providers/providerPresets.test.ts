@@ -4,10 +4,12 @@ import {
   PROVIDER_PRESETS,
   discoveredModelSelection,
   matchingConnections,
+  presetProtocol,
   protocolServiceUrl,
   providerLabel,
   providerOptions,
   providerPresetFor,
+  randomModelChoice,
   servicePreset,
   needsObjectStorage,
 } from "../../../apps/web/src/features/providers/providerPresets.ts";
@@ -23,7 +25,7 @@ import {
   serviceVoice,
   backendAspectRatios,
 } from "../../../apps/web/src/backend/rules.ts";
-import { bailianWorkspace } from "../../../apps/web/src/features/canvas/bailianWorkspace.ts";
+import { bailianBaseUrl, bailianCanonicalBase, bailianCanonicalRegion, bailianCompatibleUrl, bailianUrlRegion, bailianWorkspace, connectionUrlsMatch } from "../../../apps/web/src/features/canvas/bailianWorkspace.ts";
 import { modelDescription } from "../../../apps/web/src/features/providers/modelDescriptions.ts";
 import { getActiveLocale, setActiveLocale, translate } from "../../../apps/web/src/i18n/messages.ts";
 import {
@@ -165,27 +167,37 @@ test("Provider Presets — MiniMax chat presets offer M4 and M3.1 Flash on both 
       setActiveLocale(previous);
     }
   }
-  // Beijing Model Studio offers Qwen chat in both languages
   {
     const preset = PROVIDER_PRESETS.find((item) => item.id === "bailian-beijing");
     assert.ok(preset);
-    assert.deepEqual(preset.kinds, ["agent"]);
-    assert.deepEqual(preset.modelsByKind, { agent: ["qwen3.8-max"] });
+    assert.deepEqual(preset.kinds, ["agent", "image", "video", "audio"]);
+    assert.deepEqual(preset.modelsByKind, {
+      agent: ["qwen3.8-max"],
+      image: ["qwen-image-3.0-pro", "qwen-image-3.0", "qwen-image-2.1-pro", "qwen-image-2.1-turbo"],
+      video: ["happywan", "happywan-prime"],
+      audio: ["qwen3-tts-flash"],
+    });
     assert.equal(preset.url, "https://dashscope.aliyuncs.com/compatible-mode/v1");
     assert.equal(preset.connectionType, "api");
     assert.equal(preset.protocol, "openai");
     assert.equal(preset.authMode, "bearer");
+    assert.equal(presetProtocol(preset, "agent"), "openai");
+    assert.equal(presetProtocol(preset, "image"), "bailian_image");
+    assert.equal(presetProtocol(preset, "video"), "happywan_video");
+    assert.equal(presetProtocol(preset, "audio"), "bailian_audio");
+    assert.equal(PROVIDER_PRESETS.some((item) => item.id === "bailian-video"), false);
     const previous = getActiveLocale();
     try {
       for (const [locale, label] of [["zh-CN", "阿里云百炼（北京）"], ["en-US", "Alibaba Cloud Model Studio (Beijing)"]] as const) {
         setActiveLocale(locale);
-        assert.equal(providerOptions("agent").find((item) => item.id === preset.id)?.name, label);
+        for (const kind of ["agent", "image", "video", "audio"] as const) {
+          assert.equal(providerOptions(kind).find((item) => item.id === preset.id)?.name, label);
+        }
       }
     } finally {
       setActiveLocale(previous);
     }
   }
-  // Model Studio converts console Base URLs to the native HappyWan endpoint
   {
     for (const path of ["", "/", "/compatible-mode/v1", "/apps/anthropic", "/api/v1"]) {
       assert.deepEqual(bailianWorkspace(`https://llm-example.cn-beijing.maas.aliyuncs.com${path}`), {
@@ -201,6 +213,37 @@ test("Provider Presets — MiniMax chat presets offer M4 and M3.1 Flash on both 
     };
     assert.deepEqual(bailianWorkspace("  HTTPS://WS-Example.AP-SOUTHEAST-1.maas.aliyuncs.com:443/compatible-mode/v1/  "), workspace);
     assert.deepEqual(bailianWorkspace(workspace.url), workspace);
+    for (const [input, compatible, native] of [
+      ["https://dashscope.aliyuncs.com/compatible-mode/v1", "https://dashscope.aliyuncs.com/compatible-mode/v1", "https://dashscope.aliyuncs.com/api/v1"],
+      ["https://dashscope.aliyuncs.com/api/v1/", "https://dashscope.aliyuncs.com/compatible-mode/v1", "https://dashscope.aliyuncs.com/api/v1"],
+      ["https://DASHSCOPE-INTL.aliyuncs.com:443", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "https://dashscope-intl.aliyuncs.com/api/v1"],
+      ["https://dashscope-intl.aliyuncs.com/compatible-mode/v1//", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "https://dashscope-intl.aliyuncs.com/api/v1"],
+    ] as const) {
+      assert.equal(bailianCanonicalBase(input), compatible, input);
+      assert.equal(bailianBaseUrl(input)?.workspace, null, input);
+      assert.equal(bailianBaseUrl(input)?.url, native, input);
+    }
+    assert.deepEqual(bailianBaseUrl(workspace.url), { workspace, url: workspace.url });
+    assert.equal(bailianCanonicalRegion("https://dashscope.aliyuncs.com/compatible-mode/v1"), "cn-beijing");
+    assert.equal(bailianCanonicalRegion("https://dashscope-intl.aliyuncs.com/api/v1"), "ap-southeast-1");
+    assert.equal(bailianCanonicalRegion(workspace.url), null);
+    assert.equal(bailianCanonicalRegion("https://example.org/v1"), null);
+    assert.equal(bailianUrlRegion(workspace.url), "ap-southeast-1");
+    assert.equal(bailianUrlRegion("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"), "ap-southeast-1");
+    assert.equal(bailianUrlRegion("https://example.org/v1"), null);
+    assert.equal(bailianCompatibleUrl(workspace.url),
+      "https://ws-example.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1");
+    assert.equal(bailianCompatibleUrl("https://dashscope-intl.aliyuncs.com"),
+      "https://dashscope-intl.aliyuncs.com/compatible-mode/v1");
+    for (const [saved, input, matches] of [
+      ["https://dashscope.aliyuncs.com/compatible-mode/v1", "https://dashscope.aliyuncs.com/api/v1/", true],
+      ["https://ws-example.cn-beijing.maas.aliyuncs.com/api/v1", "https://ws-example.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", true],
+      ["https://ws-example.cn-beijing.maas.aliyuncs.com/api/v1", "https://ws-other.cn-beijing.maas.aliyuncs.com/api/v1", false],
+      ["https://dashscope.aliyuncs.com/compatible-mode/v1", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", false],
+      ["http://127.0.0.1:12345/v1", "http://127.0.0.1:12345/v2", false],
+    ] as const) {
+      assert.equal(connectionUrlsMatch(saved, input), matches, `${saved} vs ${input}`);
+    }
   }
   // Model Studio rejects untrusted or unsupported workspace URLs
   {
@@ -215,13 +258,19 @@ test("Provider Presets — MiniMax chat presets offer M4 and M3.1 Flash on both 
     ]) {
       assert.equal(bailianWorkspace(input), null, input);
     }
+    for (const input of [
+      "http://dashscope.aliyuncs.com/compatible-mode/v1",
+      "https://dashscope.aliyuncs.com/apps/anthropic",
+      "https://dashscope.aliyuncs.com/v1",
+      "https://dashscope.aliyuncs.com/compatible-mode/v1?x=1",
+      "https://user:pass@dashscope.aliyuncs.com/compatible-mode/v1",
+    ]) {
+      assert.equal(bailianCanonicalBase(input), null, input);
+    }
   }
-  // Alibaba Cloud Model Studio separates the provider from the HappyWan models
   {
-    const preset = PROVIDER_PRESETS.find((item) => item.id === "bailian-video");
+    const preset = PROVIDER_PRESETS.find((item) => item.id === "bailian-beijing");
     assert.ok(preset);
-    assert.deepEqual(preset.modelsByKind?.video, ["happywan", "happywan-prime"]);
-    assert.equal(preset.url, "");
     const saved: ModelConfig = {
       id: "saved-happywan", kind: "video", modelId: "happywan-prime",
       connectionType: "api", protocol: "happywan_video", authMode: "bearer",
@@ -229,17 +278,29 @@ test("Provider Presets — MiniMax chat presets offer M4 and M3.1 Flash on both 
       inputRules: { profile: "happywan", allowedKinds: [], maxImages: 50, maxVideos: 10, maxAudios: 10, videoModes: [] },
     };
     assert.equal(providerPresetFor(saved), preset.id);
+    const savedImage: ModelConfig = {
+      ...saved, id: "saved-image", kind: "image", modelId: "qwen-image-3.0", protocol: "bailian_image",
+      url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    };
+    assert.equal(providerPresetFor(savedImage), preset.id);
+    const savedAudio: ModelConfig = {
+      ...saved, id: "saved-audio", kind: "audio", modelId: "qwen3-tts-flash", protocol: "bailian_audio",
+      url: "https://dashscope.aliyuncs.com/compatible-mode/v1/",
+    };
+    assert.equal(providerPresetFor(savedAudio), preset.id);
     const previous = getActiveLocale();
     try {
-      for (const [locale, label] of [
-        ["zh-CN", "阿里云百炼"],
-        ["en-US", "Alibaba Cloud Model Studio"],
+      for (const [locale, label, savedLabel] of [
+        ["zh-CN", "阿里云百炼（北京）", "阿里云百炼（新加坡）"],
+        ["en-US", "Alibaba Cloud Model Studio (Beijing)", "Alibaba Cloud Model Studio (Singapore)"],
       ] as const) {
         setActiveLocale(locale);
-        const options = providerOptions("video");
-        assert.equal(options.find((item) => item.id === preset.id)?.name, label);
-        assert.equal(providerLabel(saved), label);
-        assert.equal(options.some((option) => option.name === "HappyWan"), false);
+        assert.equal(providerLabel(saved), savedLabel);
+        for (const kind of ["agent", "image", "video", "audio"] as const) {
+          const options = providerOptions(kind);
+          assert.equal(options.find((item) => item.id === preset.id)?.name, label);
+          assert.equal(options.some((option) => option.name === "HappyWan"), false);
+        }
       }
     } finally {
       setActiveLocale(previous);
@@ -248,7 +309,6 @@ test("Provider Presets — MiniMax chat presets offer M4 and M3.1 Flash on both 
 });
 
 test("Provider Presets — saved Beijing workspace connections retain their preset", () => {
-  // saved Beijing workspace connections retain their preset
   {
     const model: ModelConfig = {
       id: "saved-qwen", kind: "agent", modelId: "qwen3.8-max", connectionType: "api",
@@ -258,8 +318,9 @@ test("Provider Presets — saved Beijing workspace connections retain their pres
     assert.equal(providerPresetFor(model), "bailian-beijing");
     const workspace = "https://ws-example.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
     assert.equal(providerPresetFor({ ...model, url: workspace + "/" }), "bailian-beijing");
+    assert.equal(providerPresetFor({ ...model, url: workspace.replace("cn-beijing", "ap-southeast-1") }),
+      "bailian-beijing");
     for (const url of [
-      workspace.replace("cn-beijing", "ap-southeast-1"),
       workspace.replace("aliyuncs.com", "aliyuncs.com.example.org"),
       workspace.replace("/compatible-mode/v1", "/v1"),
       "https://proxy.example.org/v1",
@@ -267,6 +328,14 @@ test("Provider Presets — saved Beijing workspace connections retain their pres
       assert.equal(providerPresetFor({ ...model, url }), "custom");
     }
     assert.equal(providerPresetFor({ ...model, kind: "image", url: workspace }), "custom");
+    assert.equal(providerPresetFor({ ...model, kind: "image", protocol: "bailian_image", url: workspace }),
+      "bailian-beijing");
+    assert.equal(providerPresetFor({ ...model, kind: "audio", protocol: "bailian_audio", url: workspace }),
+      "bailian-beijing");
+    assert.deepEqual(servicePreset([], "image", model.url), { protocol: "bailian_image", url: model.url });
+    assert.deepEqual(servicePreset([], "video", model.url), { protocol: "happywan_video", url: model.url });
+    assert.deepEqual(servicePreset([], "audio", model.url), { protocol: "bailian_audio", url: model.url });
+    assert.deepEqual(servicePreset([], "agent", workspace), { protocol: "openai", url: workspace });
   }
   // both Kimi billing routes are offered as separate chat presets
   {
@@ -350,6 +419,60 @@ test("Provider Presets — saved Beijing workspace connections retain their pres
     for (const kind of ["agent", "video", "vision"] as const)
       assert.ok(!providerOptions(kind).some((item) => item.id === "moss"));
   }
+});
+
+test("Provider Presets — Model Studio international and regional workspaces keep one identity and local labels", () => {
+  const entries = [
+    ["agent", "openai"],
+    ["image", "bailian_image"],
+    ["video", "happywan_video"],
+    ["audio", "bailian_audio"],
+  ] as const;
+  const rows = [
+    ["cn-beijing", "北京", "Beijing"],
+    ["ap-southeast-1", "新加坡", "Singapore"],
+    ["ap-northeast-1", "东京", "Tokyo"],
+    ["eu-central-1", "法兰克福", "Frankfurt"],
+    ["us-east-1", "弗吉尼亚", "Virginia"],
+    ["cn-hongkong", "中国香港", "Hong Kong (China)"],
+  ] as const;
+  const inputRules = { profile: "agent", allowedKinds: [], maxImages: 0, maxVideos: 0, maxAudios: 0, videoModes: [] };
+  const previous = getActiveLocale();
+  try {
+    for (const [region, zh, en] of rows) {
+      const urls = [`https://ws-demo.${region}.maas.aliyuncs.com/compatible-mode/v1`];
+      if (region === "ap-southeast-1") urls.push("https://dashscope-intl.aliyuncs.com/compatible-mode/v1");
+      for (const url of urls) {
+        assert.equal(bailianUrlRegion(url), region);
+        for (const [kind, protocol] of entries) {
+          const model: ModelConfig = { id: "saved", kind, modelId: "qwen", connectionType: "api",
+            protocol, authMode: "bearer", url, inputRules };
+          assert.equal(providerPresetFor(model), "bailian-beijing", `${kind} ${url}`);
+          assert.deepEqual(servicePreset([], kind, url), { protocol, url });
+          assert.equal(protocolServiceUrl(kind, protocol, url), url);
+        }
+        for (const [locale, expected] of [["zh-CN", `阿里云百炼（${zh}）`], ["en-US", `Alibaba Cloud Model Studio (${en})`]] as const) {
+          setActiveLocale(locale);
+          for (const [kind, protocol] of entries) {
+            const model: ModelConfig = { id: "saved", kind, modelId: "qwen", connectionType: "api",
+              protocol, authMode: "bearer", url, inputRules };
+            assert.equal(providerLabel(model), expected, `${kind} ${locale} ${url}`);
+          }
+        }
+      }
+    }
+  } finally {
+    setActiveLocale(previous);
+  }
+});
+
+test("Provider Presets — Model Studio default model choice picks one model and handles boundaries", () => {
+  assert.equal(randomModelChoice([], () => 0), undefined);
+  assert.equal(randomModelChoice(["a"], () => 0.99), "a");
+  assert.equal(randomModelChoice(["a", "b", "c"], () => 0), "a");
+  assert.equal(randomModelChoice(["a", "b", "c"], () => 0.5), "b");
+  assert.equal(randomModelChoice(["a", "b", "c"], () => 0.999), "c");
+  assert.equal(randomModelChoice(["a", "b"], () => -1), "a");
 });
 
 test("Provider Presets — Kling is an optional official video service with a stable connection region", () => {

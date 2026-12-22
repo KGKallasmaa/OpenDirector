@@ -8,6 +8,7 @@ from pathlib import Path
 
 from opendirector.application.creation.creation_commands import register_creation_commands
 from opendirector.infrastructure.app_settings import AppSettings
+from opendirector.infrastructure.chrome_motion_frames import ChromeMotionFrameProvider
 from opendirector.infrastructure.creation_files import file_identity as read_file_identity
 from opendirector.infrastructure.directories import directory as ensure_directory, sync_directory
 from opendirector.infrastructure.execution_files import execution_file
@@ -29,6 +30,9 @@ from opendirector.ports.gateway import register_gateway
 
 class InfrastructureGateway:
     """Concrete adapters behind ``opendirector.ports.gateway``."""
+
+    def __init__(self) -> None:
+        self._motion_frames = ChromeMotionFrameProvider()
 
     def child(self, directory: Path, name: str) -> Path:
         return child_path(directory, name)
@@ -85,6 +89,9 @@ class InfrastructureGateway:
 
     def library_now(self) -> str:
         return library_timestamp()
+
+    def motion_frames(self) -> ChromeMotionFrameProvider:
+        return self._motion_frames
 
 
 def configure_runtime() -> InfrastructureGateway:

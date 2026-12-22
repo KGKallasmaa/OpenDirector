@@ -122,7 +122,7 @@ test("happywan", async () => {
 
       await page
         .getByRole("option", {
-          name: en ? "Alibaba Cloud Model Studio" : "阿里云百炼",
+          name: en ? "Alibaba Cloud Model Studio (Beijing)" : "阿里云百炼（北京）",
           exact: true,
         })
         .click();
@@ -130,16 +130,32 @@ test("happywan", async () => {
       const key = page.getByLabel("API Key", { exact: true });
       const endpoint = page.locator(".cw-model-connection-details input[readonly]");
       const singapore = "https://ws-test.ap-southeast-1.maas.aliyuncs.com";
+      await page.getByText(en ? "Using the default Alibaba Cloud Model Studio (Beijing) address" : "已使用阿里云百炼（北京）默认地址", { exact: true }).waitFor();
+      await base.fill("https://dashscope-intl.aliyuncs.com/compatible-mode/v1");
+      await page.getByText(en ? "Using the default Alibaba Cloud Model Studio (Singapore) address" : "已使用阿里云百炼（新加坡）默认地址", { exact: true }).waitFor();
+      assert.equal(await endpoint.inputValue(), "https://dashscope-intl.aliyuncs.com/api/v1",
+        "canonical media requests display the native Model Studio endpoint");
+      const canonicalKeyLink = page.getByRole("link", {
+        name: en ? "Get the Model Studio Base URL and API key (Singapore)" : "获取百炼 Base URL 和 API Key（新加坡）",
+        exact: true,
+      });
+      await canonicalKeyLink.waitFor();
+      assert.equal(
+        await canonicalKeyLink.getAttribute("href"),
+        "https://bailian.console.aliyun.com/ap-southeast-1/model/settings/api-key",
+      );
+      await base.fill("https://dashscope.aliyuncs.com/compatible-mode/v1");
+      assert.equal(await endpoint.inputValue(), "https://dashscope.aliyuncs.com/api/v1",
+        "Beijing canonical media requests display the native Model Studio endpoint");
       await key.fill("before-url");
-      await base.fill(singapore + ".example.com/compatible-mode/v1");
-      assert.equal(await base.getAttribute("aria-invalid"), "true");
-      assert.equal(await endpoint.inputValue(), "");
-      assert.ok(await button(en ? "Save service" : "保存服务").isDisabled());
+      await base.fill("https://dashscope-intl.aliyuncs.com/compatible-mode/v1");
+      assert.equal(await key.inputValue(), "", "switching canonical Beijing to Singapore clears the key");
+      await page.getByText(en ? "Using the default Alibaba Cloud Model Studio (Singapore) address" : "已使用阿里云百炼（新加坡）默认地址", { exact: true }).waitFor();
+      await key.fill("intl-only");
       await base.fill(singapore + "/compatible-mode/v1");
-      assert.equal(await base.inputValue(), singapore + "/compatible-mode/v1");
-      assert.equal(await key.inputValue(), "before-url");
-      assert.equal(await endpoint.inputValue(), singapore + "/api/v1");
       await page.getByText(en ? "Detected workspace ws-test · Singapore" : "已识别工作空间 ws-test · 新加坡").waitFor();
+      assert.equal(await key.inputValue(), "intl-only", "canonical key carries into the same workspace region");
+      assert.equal(await endpoint.inputValue(), singapore + "/api/v1");
       assert.equal(
         await page.getByRole("link", {
           name: en ? "Get the Model Studio Base URL and API key (Singapore)" : "获取百炼 Base URL 和 API Key（新加坡）",
@@ -147,7 +163,23 @@ test("happywan", async () => {
         "https://bailian.console.aliyun.com/ap-southeast-1/model/settings/api-key",
       );
       await base.fill(singapore + "/apps/anthropic");
-      assert.equal(await key.inputValue(), "before-url");
+      assert.equal(await key.inputValue(), "intl-only");
+      await base.fill("https://dashscope.aliyuncs.com/compatible-mode/v1");
+      await key.fill("beijing-only");
+      await base.fill(singapore + "/compatible-mode/v1");
+      assert.equal(await key.inputValue(), "", "switching canonical Beijing to Singapore workspace clears the key");
+      assert.equal(await endpoint.inputValue(), singapore + "/api/v1");
+      await base.fill("https://dashscope-intl.aliyuncs.com/compatible-mode/v1");
+      await key.fill("singapore-only");
+      await base.fill("https://ws-fixture.cn-beijing.maas.aliyuncs.com/compatible-mode/v1");
+      assert.equal(await key.inputValue(), "", "switching canonical Singapore to Beijing workspace clears the key");
+      assert.equal(await endpoint.inputValue(), "https://ws-fixture.cn-beijing.maas.aliyuncs.com/api/v1");
+      await base.fill("https://dashscope.aliyuncs.com/compatible-mode/v1");
+      await key.fill("before-url");
+      await base.fill(singapore + ".example.com/compatible-mode/v1");
+      assert.equal(await base.getAttribute("aria-invalid"), "true");
+      assert.equal(await endpoint.inputValue(), "");
+      assert.ok(await button(en ? "Save service" : "保存服务").isDisabled());
       await base.fill("https://ws-fixture.ap-southeast-1.maas.aliyuncs.com");
       assert.equal(await key.inputValue(), "");
       await key.fill("singapore-only");

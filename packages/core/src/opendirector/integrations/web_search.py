@@ -11,6 +11,7 @@ from urllib.parse import quote, urlparse, urlsplit
 
 import httpx
 
+from opendirector.domain.providers import bailian
 from opendirector.integrations.http_settings import public_target, trust_environment
 
 logger = logging.getLogger(__name__)
@@ -549,7 +550,7 @@ async def _search_openai_responses(
     max_results: int,
     warnings: list[str],
 ) -> dict[str, Any] | None:
-    base_url = str(openai_config.get("url") or "").strip().rstrip("/")
+    base_url = bailian.compatible_api_base(str(openai_config.get("url") or "").strip()).rstrip("/")
     api_key = str(openai_config.get("apiKey") or "").strip()
     model_id = str(openai_config.get("modelId") or "").strip()
     if not base_url or not api_key or not model_id:

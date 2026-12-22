@@ -14,7 +14,7 @@ import opendirector.agent.jiuwenswarm as jiuwenswarm
 from opendirector.agent.tools import AgentTools
 from opendirector.agent.process import terminate
 from opendirector.domain.projects import ProjectError
-from opendirector.domain.agent_runtime import supports_ask
+from opendirector.domain.agent_runtime import structured_image_transport, supports_ask
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -27,18 +27,33 @@ class RuntimeSpec:
     engine: RuntimeId
     supportsSkills: bool = True
     supportsAsk: bool = False
+    supportsStructuredImage: bool = False
+    structuredImageTransport: str | None = None
+    structuredImageTransportVersion: str = 'none'
+
+
+def _spec(runtime: RuntimeId, label: str, group: Literal['default', 'harness'], model_source: Literal['settings', 'cli'],
+          model_override: bool) -> RuntimeSpec:
+    transport = structured_image_transport(runtime)
+    return RuntimeSpec(
+        id=runtime, label=label, group=group, modelSource=model_source, modelOverride=model_override,
+        engine=runtime, supportsAsk=supports_ask(runtime),
+        supportsStructuredImage=transport is not None,
+        structuredImageTransport=transport[0] if transport else None,
+        structuredImageTransportVersion=transport[1] if transport else 'none',
+    )
 
 
 RUNTIMES = {
-    'default': RuntimeSpec(id='default', label='Default', group='default', modelSource='settings', modelOverride=False, engine='default', supportsAsk=supports_ask('default')),
-    'opencode': RuntimeSpec(id='opencode', label='OpenCode', group='harness', modelSource='cli', modelOverride=True, engine='opencode', supportsAsk=supports_ask('opencode')),
-    'jiuwenswarm': RuntimeSpec(id='jiuwenswarm', label='JiuwenSwarm', group='harness', modelSource='cli', modelOverride=True, engine='jiuwenswarm', supportsAsk=supports_ask('jiuwenswarm')),
-    'deepseek': RuntimeSpec(id='deepseek', label='DeepSeek Harness', group='harness', modelSource='cli', modelOverride=True, engine='deepseek', supportsAsk=supports_ask('deepseek')),
-    'codex': RuntimeSpec(id='codex', label='Codex', group='harness', modelSource='cli', modelOverride=True, engine='codex', supportsAsk=supports_ask('codex')),
-    'claude': RuntimeSpec(id='claude', label='Claude Code', group='harness', modelSource='cli', modelOverride=True, engine='claude', supportsAsk=supports_ask('claude')),
-    'pi': RuntimeSpec(id='pi', label='Pi', group='harness', modelSource='cli', modelOverride=True, engine='pi', supportsAsk=supports_ask('pi')),
-    'antigravity': RuntimeSpec(id='antigravity', label='Antigravity', group='harness', modelSource='cli', modelOverride=True, engine='antigravity', supportsAsk=supports_ask('antigravity')),
-    'workbuddy': RuntimeSpec(id='workbuddy', label='WorkBuddy Code', group='harness', modelSource='cli', modelOverride=True, engine='workbuddy', supportsAsk=supports_ask('workbuddy')),
+    'default': _spec('default', 'Default', 'default', 'settings', False),
+    'opencode': _spec('opencode', 'OpenCode', 'harness', 'cli', True),
+    'jiuwenswarm': _spec('jiuwenswarm', 'JiuwenSwarm', 'harness', 'cli', True),
+    'deepseek': _spec('deepseek', 'DeepSeek Harness', 'harness', 'cli', True),
+    'codex': _spec('codex', 'Codex', 'harness', 'cli', True),
+    'claude': _spec('claude', 'Claude Code', 'harness', 'cli', True),
+    'pi': _spec('pi', 'Pi', 'harness', 'cli', True),
+    'antigravity': _spec('antigravity', 'Antigravity', 'harness', 'cli', True),
+    'workbuddy': _spec('workbuddy', 'WorkBuddy Code', 'harness', 'cli', True),
 }
 
 

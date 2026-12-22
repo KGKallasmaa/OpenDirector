@@ -9,8 +9,8 @@ const health = await fetch(`${base}/api/creation-test-health`, { headers });
 assert.ok(health.ok && (await health.json()).isolated, "Requires an isolated creation API");
 
 const copy = {
-  "en-US": { picker: "Switch project", presets: "Presets" },
-  "zh-CN": { picker: "切换项目", presets: "预设" },
+  "en-US": { picker: "Switch project", tools: "Tools" },
+  "zh-CN": { picker: "切换项目", tools: "工具" },
 };
 
 async function seed(browser, zoom) {
@@ -132,9 +132,9 @@ async function verify(browser, locale, zoom) {
   assert.match(await node(fixture.top).getAttribute("class"), /\bselected\b/, "Opening the menu keeps the selection");
 
   // 2. The toolbar still works: a real click on one of its menus.
-  const presets = toolbar.getByRole("button", { name: text.presets, exact: true });
-  await presets.click({ timeout: 5000 });
-  assert.equal(await presets.getAttribute("aria-expanded"), "true", "Toolbar controls remain operable");
+  const toolsMenu = toolbar.getByRole("button", { name: text.tools, exact: true });
+  await toolsMenu.click({ timeout: 5000 });
+  assert.equal(await toolsMenu.getAttribute("aria-expanded"), "true", "Toolbar controls remain operable");
   await page.keyboard.press("Escape");
   await expectClear("after toolbar use");
 
@@ -186,8 +186,8 @@ async function verify(browser, locale, zoom) {
     await input.waitFor();
     await input.press("Escape");
     await input.waitFor({ state: "detached" });
-    await presets.click({ timeout: 5000 });
-    assert.equal(await presets.getAttribute("aria-expanded"), "true");
+    await toolsMenu.click({ timeout: 5000 });
+    assert.equal(await toolsMenu.getAttribute("aria-expanded"), "true");
     await page.keyboard.press("Escape");
   }
 

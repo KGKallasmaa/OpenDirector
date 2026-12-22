@@ -434,6 +434,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
       onLockChange={updateEditorLock}
       onClose={() => closeModelSetup(editor.capability)}
       onSaved={(saved, primary) => finishModelSetup(editor.capability, saved, primary, Boolean(editor.existing))}
+      multiModal
     />;
   }
 

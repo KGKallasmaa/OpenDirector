@@ -39,6 +39,7 @@ from opendirector.domain.creation.assets import AssetDownloadFile, AssetInputErr
 from opendirector.domain.creation.base import ObjectVersion
 from opendirector.domain.creation.commands import Query, COMMAND_MODELS, CommandReceipt, command_fingerprint, parse_command
 from opendirector.domain.creation.models import ModelSnapshot
+from opendirector.domain.memory_errors import observation_error
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.providers.local_models import local_error
 from opendirector.domain.voices import VOICE_CREATE_TEXT_LIMITS
@@ -372,6 +373,16 @@ def tools() -> list[dict]:
         {**PromptOptimizationInput.model_json_schema(), 'properties': {
             **PromptOptimizationInput.model_json_schema()['properties'], 'itemId': {'type': 'string', 'format': 'uuid'},
         }, 'required': ['itemId', 'prompt']}))
+    from opendirector.domain.memory import ObservationRecordInput
+    result.append(tool_schema(
+        'observation_record',
+        'Record one explicit, bounded media observation for an exact current project asset revision. '
+        'The server validates the AssetRef against project state and stores the raw observation in the project memory journal. '
+        'It becomes an active memory record only after deterministic promotion (repeated across turns or the asset is referenced across at least two turns). '
+        'Use only structured facts you actually observed; never include bytes, base64 or data URIs. '
+        'asset.preview remains side-effect free and this tool writes no project asset.',
+        ObservationRecordInput.model_json_schema(),
+    ))
     result.append(tool_schema('asset_download', 'Save original bytes of an exact asset revision to a new file in the active execution directory. The project stays read-only.', AssetDownloadFile.model_json_schema()))
     result.append(tool_schema('timeline_package_export', 'Export an exact saved timeline revision to a new .timeline.zip file in the active execution directory. No editing session or open editor UI is required.', TimelinePackageExportFile.model_json_schema()))
     result.append(tool_schema('timeline_package_import', 'Import a .timeline.zip file from this execution directory. Reuse operationId and archiveFingerprint on retry. Omit replacement fields to create a new editable timeline.', TimelinePackageImportFile.model_json_schema()))
@@ -536,9 +547,11 @@ class AgentTools:
     async def execute(self, project_id: UUID, turn_id: UUID, session: str, call_id: str,
                       name: str, arguments: dict, roots: list[Path], config: dict | None, native_runtime: str | None = None,
                       execution_directory: Path | None = None, *, runtime_model=None, thinking='auto',
-                      motion_inspect_session=None, stop_event=None, skill_catalog=None) -> JsonValue:
+                      motion_inspect_session=None, stop_event=None, skill_catalog=None,
+                      conversation_id=None, config_fingerprint=None) -> JsonValue:
         args = (project_id, turn_id, session, call_id, name, arguments, roots, config, native_runtime,
-                execution_directory, motion_inspect_session, stop_event, skill_catalog)
+                execution_directory, motion_inspect_session, stop_event, skill_catalog,
+                conversation_id, config_fingerprint)
         task_read = name in TASK_TOOLS and arguments.get('action') == 'get'
         workshop_read = name == 'workshop' and 'request' not in arguments
         if not call_id.startswith('cli:') or not (task_read or workshop_read or name in {
@@ -585,8 +598,78 @@ class AgentTools:
             )
             return result
 
+    async def _record_observation(self, project_id, turn_id, conversation_id, config_fingerprint, arguments):
+        from re import fullmatch
+        from opendirector.agent import memory as agent_memory
+        from opendirector.domain.memory import FINGERPRINT_PATTERN, ObservationRecordInput
+        from opendirector.infrastructure.memory_store import MemoryCorrupt, MemoryStore
+
+        payload = _tool_input(ObservationRecordInput, arguments)
+        mode = agent_memory.memory_mode()
+        if mode == 'off':
+            return {'status': 'disabled', 'recorded': False, 'mode': 'off'}
+        if conversation_id is None:
+            raise observation_error('observation_context_missing')
+        try:
+            conversation_id = UUID(str(conversation_id))
+        except (TypeError, ValueError) as error:
+            raise observation_error('observation_context_invalid') from error
+        if not isinstance(config_fingerprint, str) or fullmatch(FINGERPRINT_PATTERN, config_fingerprint) is None:
+            raise observation_error('observation_config_unavailable')
+        directory, manifest = await asyncio.to_thread(self.projects._published_manifest, project_id)
+        snapshot = await asyncio.to_thread(self.projects.snapshot, project_id)
+        reference = payload.assetRef
+        asset = next(
+            (item for item in snapshot.assets if str(item.id) == str(reference.assetId)),
+            None,
+        )
+        if (
+            asset is None
+            or int(asset.revision) != reference.revision
+            or str(asset.fingerprint) != reference.fingerprint
+            or str(asset.kind) != reference.kind
+        ):
+            error = observation_error('observation_asset_mismatch')
+            error._invalid_tool_input = True
+            raise error
+        captured_head = manifest.head
+        store = MemoryStore(directory)
+
+        @contextmanager
+        def guard():
+            current_directory, current_manifest = self.projects._published_manifest(project_id)
+            if current_directory != directory or current_manifest.head != captured_head:
+                raise ProjectError('工程在记录观察前已变化，请刷新素材版本后重试。', 409, code='storage_busy')
+            yield
+
+        try:
+            return await asyncio.to_thread(
+                agent_memory.record_observation,
+                store,
+                project_id=project_id,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                observation=payload,
+                asset_name=str(asset.name or ''),
+                config_fingerprint=config_fingerprint,
+                guard=guard,
+            )
+        except ProjectError:
+            raise
+        except MemoryCorrupt as error:
+            raise ProjectError('项目记忆存储损坏，媒体观察未记录。', 409, code='storage_unavailable') from error
+        except TimeoutError as error:
+            raise ProjectError('项目记忆存储正忙，请稍后重试。', 409, code='storage_busy') from error
+        except OSError as error:
+            raise ProjectError('项目记忆存储不可用，媒体观察未记录。', 409, code='storage_unavailable') from error
+
     async def _dispatch(self, project_id, turn_id, session, call_id, name, arguments, roots, config, native_runtime,
-                        execution_directory, motion_inspect_session, stop_event, skill_catalog=None, *, runtime_model=None, thinking='auto'):
+                        execution_directory, motion_inspect_session, stop_event, skill_catalog=None,
+                        conversation_id=None, config_fingerprint=None, *, runtime_model=None, thinking='auto'):
+        if name == 'observation_record':
+            return await self._record_observation(
+                project_id, turn_id, conversation_id, config_fingerprint, arguments,
+            )
         if name == 'skill_content':
             query = TypeAdapter(dict[str, str]).validate_python(arguments, strict=True)
             snapshots = {root.name: root for root in reversed(roots)}

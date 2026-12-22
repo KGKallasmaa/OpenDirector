@@ -22,7 +22,7 @@ New H3 installations store ModelScope weights under the inference account’s `~
 
 H3 checks `OPENDIRECTOR_LOCAL_H3_ROOT`, the saved installer location, and
 `local-h3` under `OPENDIRECTOR_LOCAL_MODELS_ROOT` in that order. It falls back to
-`%LOCALAPPDATA%\OpenDirector\local-h3`. Downloads are resumable and verified against the
+the project data subfolder `.opendirector/local-inference/local-h3`. Downloads are resumable and verified against the
 pinned SHA-256 before a file is promoted out of its `.part` name.
 
 ## Requirements

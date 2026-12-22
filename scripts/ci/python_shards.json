@@ -88,6 +88,8 @@
       "tests/python/agent/test_deepseek_engine.py",
       "tests/python/agent/test_deepseek_runtime.py",
       "tests/python/agent/test_happywan_edit_skill.py",
+      "tests/python/agent/test_image_attachments.py",
+      "tests/python/agent/test_image_capability.py",
       "tests/python/agent/test_jiuwenswarm_media.py",
       "tests/python/agent/test_jiuwenswarm_runtime.py",
       "tests/python/agent/test_native_runtime.py",

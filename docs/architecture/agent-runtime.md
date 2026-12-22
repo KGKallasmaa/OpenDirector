@@ -2,6 +2,8 @@
 
 本文描述 runtime 适配、技能发现和单次运行的实现机制。业务分层与公共语义见 [统一项目架构](unified-project.md#agent-runtime-与业务执行)，需求与验收见 [Agent 协作开发文档](../development/agent-collaboration.md)。
 
+本文中的 DSH 是 OpenDirector 调用的 Agent 执行程序。DSH 插件如何反向连接和管理 OpenDirector 实例，见 [OpenDirector 服务与 DSH 连接](runtime.zh-CN.md)。
+
 ## Runtime 与模型来源
 
 Harness 指承担模型调用、工具执行和上下文管理的 Agent 执行程序；runtime 是 OpenDirector 对该程序的接入入口。

@@ -845,5 +845,6 @@ export const errors = {
   "errors.capability.label.audioMask": "音频编辑蒙版",
   "errors.capability.label.videoTask": "视频生成模式",
   "errors.capability.label.aspectRatio": "画面比例",
+  "errors.rules.museEditAudio": "Muse 编辑视频不支持音频参考，请移除音频。",
   "errors.rules.happywanSource": "视频编辑和续写需要一个源视频。",
 } as const;

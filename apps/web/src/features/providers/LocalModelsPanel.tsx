@@ -859,7 +859,7 @@ export function LocalModelsPanel({
               </button>
               {storageOpen && <>
                 <p>{t("settings.storageExplain")}</p>
-                <WorkspaceSettings deployment />
+                <WorkspaceSettings />
               </>}
             </section>
           )}

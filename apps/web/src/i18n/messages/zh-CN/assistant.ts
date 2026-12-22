@@ -219,6 +219,11 @@ export const assistant = {
   "assistant.reply.toolModelUnavailable": "所选模型不可用。",
   "assistant.reply.toolUnknown": "未知业务工具。",
   "assistant.reply.toolForbidden": "批量命令包含未开放的 Agent 操作。",
+  "assistant.reply.observationContextMissing": "缺少当前会话上下文，无法记录媒体观察。",
+  "assistant.reply.observationContextInvalid": "当前会话标识无效，无法记录媒体观察。",
+  "assistant.reply.observationConfigUnavailable": "无法确定当前模型配置指纹，媒体观察未记录。",
+  "assistant.reply.observationAssetMismatch":
+    "观察必须引用当前工程中精确匹配的素材版本（AssetRef 已过期、不存在或类型不符）。",
 
   // Attachment cards and hover preview inside the conversation.
   "assistant.media.preview": "预览素材 {name}",

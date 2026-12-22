@@ -204,8 +204,20 @@
   opacity: 0.65;
   margin: 0;
 }
+.cw-model-storage > p {
+  color: var(--settings-muted);
+  font-size: var(--settings-caption-size);
+  line-height: 1.6;
+  margin: 10px 0;
+}
 .cw-model-storage .cw-workspace-field + .cw-workspace-field {
-  margin-top: 12px;
+  margin-top: 10px;
+}
+.cw-model-storage details:not([open]) .cw-folder-path {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .cw-local-space {
   display: flex;

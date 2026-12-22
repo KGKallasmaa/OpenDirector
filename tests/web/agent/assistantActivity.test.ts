@@ -889,6 +889,19 @@ test("Assistant Tool Text — setActiveLocale / assistantToolText", () => {
       assert.match(assistantToolText("error", undefined, code), chinese);
     }
   }
+  {
+    for (const [code, chinese, english] of [
+      ["observation_context_missing", /缺少当前会话上下文/, /conversation context is unavailable/],
+      ["observation_context_invalid", /会话标识无效/, /conversation identity is invalid/],
+      ["observation_config_unavailable", /模型配置指纹/, /configuration fingerprint is unavailable/],
+      ["observation_asset_mismatch", /精确匹配的素材版本/, /exact asset revision/],
+    ] as const) {
+      setActiveLocale("en-US");
+      assert.match(assistantToolText("缺少当前会话上下文，无法记录媒体观察。", undefined, code), english);
+      setActiveLocale("zh-CN");
+      assert.match(assistantToolText("error", undefined, code), chinese);
+    }
+  }
 });
 
 // Suggested Replies

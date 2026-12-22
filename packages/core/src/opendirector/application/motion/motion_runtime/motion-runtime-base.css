@@ -22,6 +22,12 @@ html[data-export-mode="true"] *::before,
 html[data-export-mode="true"] *::after {
   transition: none !important;
 }
+html[data-transparent="true"],
+html[data-transparent="true"] body,
+html[data-transparent="true"] #od-viewport,
+html[data-transparent="true"] #od-viewport > #stage {
+  background: transparent !important;
+}
 #od-viewport {
   position: fixed;
   inset: 0;

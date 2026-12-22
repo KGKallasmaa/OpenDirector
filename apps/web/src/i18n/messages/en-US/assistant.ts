@@ -226,6 +226,14 @@ export const assistant = {
   "assistant.reply.toolUnknown": "Unknown business tool.",
   "assistant.reply.toolForbidden":
     "The batch command contains an Agent operation that is not open.",
+  "assistant.reply.observationContextMissing":
+    "The current conversation context is unavailable, so the media observation was not recorded.",
+  "assistant.reply.observationContextInvalid":
+    "The current conversation identity is invalid, so the media observation was not recorded.",
+  "assistant.reply.observationConfigUnavailable":
+    "The current model configuration fingerprint is unavailable, so the media observation was not recorded.",
+  "assistant.reply.observationAssetMismatch":
+    "An observation must reference the exact asset revision in this project. The AssetRef is stale, missing, or has the wrong kind.",
 
   // Attachment cards and hover preview inside the conversation.
   "assistant.media.preview": "Preview {name}",

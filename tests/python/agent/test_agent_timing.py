@@ -2,7 +2,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -210,3 +210,79 @@ def test_start_up_is_counted_once_per_process(tmp_path):
     assert 1.4 <= first[0]['timing']['spawn'] < 10
     assert second[0]['timing']['spawn'] == 0.0
     assert second[1]['timing']['spawn'] == 0.0
+
+
+def test_audit_sections_are_stored_beside_summary_without_changing_details(tmp_path):
+    turn = uuid4()
+    path = timing.write(
+        tmp_path, turn, {}, 1.0,
+        details={'contextBudget': {'bytes': 10}},
+        audit={
+            'memory': {
+                'mode': 'shadow',
+                'envelope': {'version': 'v1', 'bytes': 120, 'sections': ['rules'], 'dropped': 0},
+                'cards': [{'assetId': 'a', 'fingerprint': 'sha256:x', 'status': 'current', 'role': 'reference'}],
+                'observations': [{'status': 'accepted', 'reason': 'observation_accepted',
+                                  'assetRef': {'assetId': 'a'}, 'fingerprint': 'sha256:x'}],
+            },
+            'attachment': {
+                'enabled': True,
+                'reason': 'image_input_ready',
+                'candidates': [], 'selected': [], 'omitted': [],
+            },
+        },
+    )
+    stored = json.loads(path.read_text(encoding='utf-8'))
+    assert stored['summary']['contextBudget'] == {'bytes': 10}
+    assert 'memory' not in stored['summary'] and 'attachment' not in stored['summary']
+    assert stored['memory']['mode'] == 'shadow'
+    assert stored['attachment']['enabled'] is True
+    assert stored['calls'] == []
+
+
+def test_audit_only_write_and_read_do_not_create_or_modify_files(tmp_path):
+    turn = uuid4()
+    path = timing.write(tmp_path, turn, {}, 1.0,
+                        audit={'memory': {'mode': 'shadow', 'envelope': {'bytes': 1}}})
+    before = (path.read_bytes(), path.stat().st_mtime_ns)
+    loaded = timing.read(tmp_path, turn)
+    assert loaded is not None and loaded['memory']['mode'] == 'shadow'
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+    assert timing.read(tmp_path, uuid4()) is None
+    broken = tmp_path / 'agent-runs' / 'timing' / f'{uuid4()}.json'
+    broken.write_text('{not json', encoding='utf-8')
+    assert timing.read(tmp_path, UUID(broken.stem)) is None
+    empty = tmp_path / 'empty-project'
+    empty.mkdir()
+    assert timing.read(empty, uuid4()) is None
+    assert not (empty / 'agent-runs').exists()
+
+
+def test_oversized_audit_is_bounded_and_never_keeps_raw_bytes(tmp_path):
+    turn = uuid4()
+    audit = {
+        'memory': {
+            'mode': 'shadow',
+            'cards': [{'assetId': f'asset-{index}', 'fingerprint': 'sha256:' + 'a' * 64}
+                      for index in range(500)],
+            'observations': [{'status': 'rejected', 'reason': 'x' * 5000}],
+            'secret': 's' * 5000,
+        },
+        'attachment': {
+            'enabled': True,
+            'candidates': [{'assetId': f'candidate-{index}', 'bytes': index} for index in range(500)],
+            'raw': b'\x89PNG\r\n\x1a\n image bytes',
+        },
+        'ignored': {'userText': 'must not be persisted'},
+    }
+    path = timing.write(tmp_path, turn, {}, 1.0, audit=audit)
+    stored = json.loads(path.read_text(encoding='utf-8'))
+    assert 'ignored' not in stored
+    assert 'raw' not in stored['attachment'] or stored['attachment']['raw'] == '[omitted bytes]'
+    section_bytes = len(json.dumps({'memory': stored.get('memory'),
+                                    'attachment': stored.get('attachment')},
+                                   ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+    assert section_bytes <= timing.AUDIT_MAX_BYTES
+    assert stored['memory'].get('truncated') or stored['attachment'].get('truncated')
+    assert all(len(value) <= timing._MAX_AUDIT_STRING for value in (
+        stored['memory']['mode'], stored['attachment'].get('reason', '')))

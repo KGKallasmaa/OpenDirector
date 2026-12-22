@@ -1,76 +1,103 @@
 # <img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/d5e67bb68f953861d591d3206344b046f3936b79/plugins/deepseek-harness/icon-64.png" width="32" height="32" alt="" /> OpenDirector
 
-**Make videos with your DeepSeek Harness agent.**
+## Edit video with DeepSeek
 
-OpenDirector is an open-source AI video editor. Give DSH a script and ask it to storyboard the scenes and generate clips. Pick your favorite takes on the canvas, then ask DSH to cut a 15-second trailer using your picks. You both work in the same project.
+**“I replaced the third shot. Keep my take and cut the opening to two seconds.”**
 
-[Watch the demo](https://thinkflowlab.github.io/OpenDirector/en/#promo) · [中文](https://github.com/ThinkFlowLab/OpenDirector/blob/main/plugins/deepseek-harness/README.md)
+OpenDirector is an open-source video editor. Ask DeepSeek Harness (DSH) to make a rough cut from your footage. Pick a take on the OpenDirector canvas, adjust the timing on the timeline, then save. Back in chat, ask DSH to read your changes and keep editing the same project.
 
-<a href="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-01.png"><img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-01.png" width="32%" alt="OpenDirector v0.1.9 models, editing tools and agents" /></a>
-<a href="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-02.png"><img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-02.png" width="32%" alt="Single and two-character shots from Tamako Market before and after replacement" /></a>
-<a href="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-03.png"><img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-03.png" width="32%" alt="Three character references in the replacement workshop" /></a>
+In DeepSeek Harness Desktop, open **Plugins → Add plugin**, enter `dsh-opendirector`, then select **Install**.
 
-In this demo, we used HappyWan Edit to replace three characters in a 45-second excerpt from *Tamako Market*. Select an image to compare the original and edited frames. The posters are in Chinese.
-
-- **Video models** · HappyWan, Kling 4.5 Preview, Seedance 2.6, MAGI-2 and Meta Muse Video 2
-- **AI video editing** · Replace characters, edit multiple shots at once, reshoot part of a scene or remove subtitles.
-- **Local creation** · Connect MiniMax H3 Lite, MOSS-Image, YuE2 and other models through ComfyUI or vLLM-Omni.
-- **Chat and canvas** · Open the project from the DSH sidebar, adjust cuts, music and subtitles, then export an MP4.
-
-Configure video models separately in OpenDirector. Cloud providers may charge for generation. Local model support depends on your hardware and platform.
-
-## Install the plugin and try a coffee ad
-
-1. In DeepSeek Harness Desktop, choose **Plugins → Add plugin**, enter `dsh-opendirector`, then select **Install**.
-2. Open **OpenDirector** in the sidebar. If you don't see the project list, [connect to OpenDirector](#connect-to-opendirector).
-3. Return to chat and ask DSH for a storyboard.
-
-> Create a project called Corner Café and plan a 30-second ad. Show the owner opening the door, grinding beans and pouring latte art. End on a customer taking the first sip. Show me the storyboard and timing. Wait for my approval before generating video.
-
-Before generating video, configure a video model in OpenDirector under **Settings → Model connections**. Approve the storyboard, then ask DSH to generate the shots and arrange them on the timeline.
-
-<details>
-<summary>More examples for teasers and character replacement</summary>
-
-### ✂️ Cut a 15-second teaser
-
-> In Corner Café, find the shots of the door opening, the latte art, and the customer taking a sip. Open with the latte art and bring in the door chime on the first frame. Show me a 15-second edit plan. Leave the original timeline intact.
-
-Replace Corner Café with your project name. Select the project in the sidebar to open its canvas, fine-tune the cuts, move captions, and listen to the mix.
-
-### 🎭 Replace a character in one shot
-
-> Check the Corner Café timeline and list the timecodes where the owner appears. I want to replace the owner with the person in my reference photo only in the opening shot. Find the source clip for me.
-
-Open the [Character Replacement Workshop](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/character-workshop.md), select the shot and the person to replace, and add your reference photo. Preview the result before choosing which take to keep.
-
-</details>
-
-## Watch a finished short film
+[Watch the six-shot film](https://thinkflowlab.github.io/OpenDirector/en/#film) · [Watch the demo](https://thinkflowlab.github.io/OpenDirector/en/#promo) · [中文](https://github.com/ThinkFlowLab/OpenDirector/blob/main/plugins/deepseek-harness/README.md)
 
 [![The OpenDirector canvas for We Can Still Win shows the script, six shots, the timeline, and a preview of the film](https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/d5e67bb68f953861d591d3206344b046f3936b79/docs/guides/assets/dota2-short-film-canvas.jpg)](https://thinkflowlab.github.io/OpenDirector/en/#film)
 
 The team behind *We Can Still Win* generated six shots with FastH3 and edited them in OpenDirector. [See the script and how the team made the film](https://thinkflowlab.github.io/OpenDirector/en/guides/creative-harness/)
 
-## Use your own footage and hardware
+## Which service should I choose?
 
+Open **OpenDirector** in the DSH sidebar. If you see your projects or “No projects in this workspace,” you’re connected. Select **Back to chat**. Otherwise, open the service menu and choose one option.
+
+| Your setup | What to do |
+| --- | --- |
+| You already use the desktop app | Select **Desktop app**. Choose **Connect** if it’s running, or turn on the switch to start it. |
+| You’re starting from DSH on a new computer | Select **Background service → Install and start**. If it’s already installed, connect or turn on the switch. |
+| Your projects live on a NAS or server | Select **Remote service**, enter an authorized HTTPS or local tunnel address and select **Connect**. Chat also needs the OpenDirector CLI on the device running DSH. |
+
+On Windows x64 and Apple silicon Macs, setup can install missing background service dependencies. You can also choose **Desktop app → Download and install**. If a service already occupies your workspace, connect to it.
+
+<details>
+<summary>See where to install the plugin in DSH</summary>
+
+![The Add plugin dialog in DeepSeek Harness Desktop with dsh-opendirector entered](https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/3a198ba61cbc3754e6afb5e4da87ca9735269760/docs/guides/assets/dsh-plugin-install.jpg)
+
+</details>
+
+## Try a first prompt
+
+Both paths start without a video generation model. DSH needs a working chat model and permission to use tools. If OpenDirector shows a welcome screen, follow the prompts to connect an assistant. Substitute your own project names below.
+
+### I have footage and want a 15-second teaser
+
+No project yet? Ask DSH to “Create an OpenDirector project called Trip.” Open it from the sidebar. Drag your clips onto the canvas, wait for the project to save, then return to DSH.
+
+> Find my “Trip” project and list the clip names and durations. Plan a 15-second cut around departure, the journey and arrival. Give me the source in and out points for each clip. Ask about any shots you can’t identify. Leave the project unchanged for now.
+
+Once you approve the plan, send this follow-up.
+
+> Create a new timeline called “Trip teaser” and arrange the clips according to our plan. Keep the original timeline and source files intact. Report the actual duration and clip order.
+
+Check the cuts and sound on the timeline, then export an MP4 when you’re happy with the edit.
+
+### I have an idea for a coffee ad
+
+> Plan a 15-second café ad, from opening the door in the morning to a customer’s first sip. Give me five three-second shots. List each shot number, visual and sound in chat and wait for approval. Don’t generate images or video.
+
+Turn the plan into cards you can edit.
+
+> I approve this version. Create a project called “Corner Café”. Put each shot on its own editable text card on the canvas. Include the shot number and duration in each title. Arrange the cards in a row, use text only and give me the project ID when done.
+
+Use **Search projects** in the sidebar to find “Corner Café” by name or ID. Open it and look for five text cards. Change the third to “Coffee pours into a clear glass. Ice clinks.” Wait for the save confirmation.
+
+### Hand your edit back to DSH
+
+> Read the “Corner Café” canvas again. Tell me what the third card says now. Keep my edit and suggest two endings that fit the new shot. Wait before changing the project.
+
+Pick an ending and ask DSH to update the cards. When you’re ready to generate footage, configure a video model in **Settings → Model connections** in OpenDirector. Try one shot before generating the rest. Cloud providers may charge for calls. Local models depend on your platform and hardware.
+
+## What else can I make?
+
+In this demo, we used HappyWan Edit to replace three characters in a 45-second excerpt from *Tamako Market*. Select an image to compare the original and edited frames. The posters are in Chinese.
+
+<a href="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-02.png"><img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-02.png" width="48%" alt="Single and two-character shots from Tamako Market before and after replacement" /></a>
+<a href="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-03.png"><img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-03.png" width="48%" alt="Three character references in the replacement workshop" /></a>
+
+<details>
+<summary>Find a shot for character replacement with DSH</summary>
+
+> Check the timeline of my existing café ad and list the timecodes where the owner appears. I want to replace the owner with the person in my reference photo only in the opening shot. Find the source clip for me.
+
+Open the [Character Replacement Workshop](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/character-workshop.md), select the shot and the person to replace, and add your reference photo. Preview the result before choosing which take to keep.
+
+</details>
+
+- **Video models** · HappyWan, Kling 4.5 Preview, Seedance 2.6, MAGI-2 and Meta Muse Video 2
 - **Edit existing video.** Reshoot part of a scene, remove subtitles, or extend a clip with FastH3 running on vLLM-Omni.
 - **Generate media locally.** Connect [ComfyUI or vLLM-Omni](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/local-models.md) to create visuals, music, and voiceovers.
 - **Edit across devices.** Run OpenDirector on a NAS or Linux server with [Docker](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/docker.md) and connect to it from DSH.
 
-## Connect to OpenDirector
+## Setup and connection help
+
+<details>
+<summary>What does setup install? What if it stalls?</summary>
+
+Setup installs the background service from PyPI. Windows x64 and Apple silicon Macs download missing tools (uv, Python 3.12, FFmpeg and ffprobe) without changing the system PATH. Other platforms need uv, FFmpeg and ffprobe installed in advance.
+
+Before setup, the panel shows the latest compatible background service version. The version also appears beside the installation progress. If the lookup fails, select **Check again** or start the installation to retry.
 
 When installing the background service, reopen the panel to see the current stage and last progress time. After two minutes without a stage change, check the network and disk space. Wait for the operation to finish before retrying. After a failure, **Review desktop app** shows the alternative before you install or connect. Switching leaves projects in place.
 
-DSH looks for a running OpenDirector service in the same workspace first. The desktop app and background service share projects in `~/.opendirector` by default. Each has its own Python environment. You can install both. If the other service occupies the workspace, connect to it explicitly or stop it before starting the selected service.
-
-Open the service menu above the project list and choose where your projects live.
-
-| Project location | How to connect |
-| --- | --- |
-| Desktop app | Choose **Desktop app** and turn on the switch. If it is already running, select **Connect**. On Apple Silicon Macs and Windows x64, you can also select **Download and install** on first use. |
-| Background service | On Windows x64 and Apple silicon Macs, setup downloads missing tools (uv, Python 3.12, FFmpeg and ffprobe) without changing the system PATH. Other platforms require preinstalled uv, FFmpeg and ffprobe. Choose **Background service → Install and start** to install the latest compatible stable release from PyPI. |
-| NAS or server | Choose **Remote service**, enter an authorized HTTPS service address or a local tunnel address, and select **Connect**. Install the OpenDirector CLI on the device running DSH for use in chat. |
+</details>
 
 <details>
 <summary>Download sources and installer verification</summary>
@@ -83,23 +110,14 @@ Desktop release discovery and downloads follow the same policy regardless of int
 
 </details>
 
-Before setup, the panel shows the latest compatible background service version. The version also appears beside the installation progress. If the lookup fails, select **Check again** or start the installation to retry.
+<details>
+<summary>Can’t find an existing project?</summary>
+
+DSH looks for a running OpenDirector service in the same workspace first. The desktop app and background service share projects in `~/.opendirector` by default. Each has its own Python environment. You can install both. If the other service occupies the workspace, connect to it explicitly or stop it before starting the selected service.
 
 Enter part of a name or ID in **Search projects** and select a result to open the canvas. Start a new DSH chat after switching workspaces. Jobs on the previous service keep running.
 
-You can also search in chat.
-
 > Find projects with “Café” in the name. List their names and IDs, most recently modified first. Leave the projects closed.
-
-<details>
-<summary>See where to install the plugin in DSH</summary>
-
-![The Add plugin dialog in DeepSeek Harness Desktop with dsh-opendirector entered](https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/3a198ba61cbc3754e6afb5e4da87ca9735269760/docs/guides/assets/dsh-plugin-install.jpg)
-
-</details>
-
-<details>
-<summary>Open a previous workspace or choose a project directory</summary>
 
 Set `OPENDIRECTOR_ROOT` to your workspace before starting DSH. Earlier installations used `$DSH_HOME/opendirector-connector/workspace`, which defaults to `~/.dsh/opendirector-connector/workspace`. Switching workspaces leaves your projects in place.
 

@@ -174,6 +174,7 @@ READ_AND_PLANNING_TOOLS = frozenset({
     'motion_inspect',
     'ask_user',
     'update_plan',
+    'observation_record',
 })
 
 
@@ -339,8 +340,39 @@ class ToolGateway:
         # Transport cancellation must not discard an accepted write or its receipt.
         return await asyncio.shield(task)
 
+    def _note_observation(self, name: str, arguments: dict[str, JsonValue], outcome: ToolResult) -> None:
+        if name != 'observation_record':
+            return
+        audit = getattr(self.run, 'observation_audit', None)
+        if not isinstance(audit, list):
+            return
+        raw = arguments.get('assetRef') if isinstance(arguments, dict) else None
+        ref = raw if isinstance(raw, dict) else {}
+        asset_ref = {
+            key: ref[key] for key in ('assetId', 'revision', 'fingerprint', 'kind')
+            if isinstance(ref.get(key), (str, int)) and not isinstance(ref.get(key), bool)
+        }
+        fingerprint = str(asset_ref.get('fingerprint') or '')
+        value = outcome.value if isinstance(outcome.value, dict) else {}
+        if value.get('status') == 'recorded' and value.get('recorded') is True:
+            entry = {'status': 'accepted', 'reason': 'observation_accepted',
+                     'assetRef': asset_ref, 'fingerprint': fingerprint}
+            if isinstance(value.get('observationId'), str):
+                entry['observationId'] = value['observationId']
+        else:
+            if value.get('status') == 'disabled':
+                reason = 'observation_disabled'
+            elif isinstance(value.get('code'), str) and value['code']:
+                reason = value['code']
+            else:
+                reason = 'observation_rejected'
+            entry = {'status': 'rejected', 'reason': reason,
+                     'assetRef': asset_ref, 'fingerprint': fingerprint}
+        audit.append(entry)
+
     async def _execute_call(self, call_id: str, identity: str, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
         outcome = await self.execute(call_id, name, arguments)
+        self._note_observation(name, arguments, outcome)
         if outcome.retryable or outcome.release_id:
             async with self.lock:
                 if self.calls.get(call_id) == (identity, asyncio.current_task()):
@@ -435,7 +467,10 @@ class ToolGateway:
                         if name in {'prompt_optimize', 'workshop'} else {}),
                     **({'skill_catalog': self.run.skills} if name == 'skill_content' else {}),
                     **({'stop_event': self.stop_event} if name in {'motion_inspect', 'motion_render'} else {}),
-                    **({'motion_inspect_session': self.motion_inspect_session} if name == 'motion_inspect' else {}))
+                    **({'motion_inspect_session': self.motion_inspect_session} if name == 'motion_inspect' else {}),
+                    **({'conversation_id': self.run.conversation_id,
+                        'config_fingerprint': self.run.config_fingerprint}
+                       if name == 'observation_record' else {}))
                 if name in {'execute_command', 'timeline_package_import', 'motion_edit'} and isinstance(value, dict):
                     receipt = value.get('receipt') if name == 'timeline_package_import' else value
                     if receipt and receipt.get('status') == 'applied':

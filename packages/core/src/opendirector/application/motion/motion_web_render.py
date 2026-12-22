@@ -25,11 +25,18 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from uuid import UUID, uuid4
 
 from opendirector.domain.projects import ProjectError
 from opendirector.installation import SOURCE_ROOT, web_root
+from opendirector.ports.gateway import gateway
+from opendirector.ports.motion_frames import (
+    CHROME_RENDER_SEMAPHORE,
+    MotionFrameProvider,
+    MotionFrameRequest,
+    MotionRenderedFrame,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +52,7 @@ _SAFE_EXACT_STATIC_PATHS = frozenset(
         "/assets/motion-templates/three.min.js",
     }
 )
-_CHROME_CONCURRENCY_SEMAPHORE = threading.BoundedSemaphore(value=3)
+_CHROME_CONCURRENCY_SEMAPHORE = CHROME_RENDER_SEMAPHORE
 
 _MOTION_RENDER_ERROR_MESSAGES: dict[str, str] = {
     "motion_media_missing": "动效引用的媒体资产缺失或无法读取，请重新连接素材节点后重试。",
@@ -53,6 +60,7 @@ _MOTION_RENDER_ERROR_MESSAGES: dict[str, str] = {
     "motion_ffmpeg_not_found": "本机未找到 FFmpeg，无法导出 MP4。请安装 ffmpeg 并确保其在 PATH 中。",
     "motion_render_failed": "Web 动效导出失败。",
     "motion_render_cancelled": "已取消 Web 动效导出。",
+    "motion_frame_format": "动效帧尺寸或 PNG 格式不符合要求。",
     "motion_inspect_failed": "动效帧检查失败，请稍后重试。",
     "motion_inspect_cancelled": "动效帧检查已取消。",
     "motion_inspect_timeout": "动效帧检查超时，请重试。",
@@ -907,6 +915,7 @@ def _validate_render_web_doc(web: Any) -> dict[str, Any]:
         "html": str(raw_html or ""),
         "css": str(raw_css or ""),
         "script": str(raw_script or ""),
+        "transparentBackground": bool(web.get("transparentBackground", False)),
     }
 
 
@@ -947,6 +956,7 @@ def build_web_motion_render_html(
     media_bindings: list[dict[str, Any]],
     base_url: str | None = None,
     locale: str = "zh-CN",
+    transparent: bool | None = None,
 ) -> str:
     validated = _validate_render_web_doc(web)
     base_w = validated["baseWidth"]
@@ -956,6 +966,11 @@ def build_web_motion_render_html(
     raw_html = validated["html"]
     raw_css = validated["css"]
     raw_script = validated["script"]
+    effective_transparent = (
+        bool(validated.get("transparentBackground", False))
+        if transparent is None
+        else bool(transparent)
+    )
 
     safe_html = _strip_outer_stage_wrapper(_strip_script_elements(raw_html))
     safe_css = _escape_style_close(raw_css)
@@ -968,24 +983,22 @@ def build_web_motion_render_html(
             return f'{m.group(1)}{_resolve_bundled_static_url(None, m.group(2))}{m.group(3)}'
         safe_html = re.sub(r'(\bsrc=["\'])(/assets/motion-templates/[^"\']+)(["\'])', _rewrite_asset_attr, safe_html)
 
-    boot_payload = _escape_script_close(
-        json.dumps(
-            {
-                "baseWidth": base_w,
-                "baseHeight": base_h,
-                "duration": float(duration),
-                "fps": int(fps),
-                "initialTime": 0.0,
-                "theme": theme,
-                "overrides": overrides,
-                "script": raw_script,
-                "mediaBindings": media_bindings,
-                "interactive": False,
-                "exportMode": True,
-            },
-            ensure_ascii=False,
-        )
-    )
+    boot_data: dict[str, Any] = {
+        "baseWidth": base_w,
+        "baseHeight": base_h,
+        "duration": float(duration),
+        "fps": int(fps),
+        "initialTime": 0.0,
+        "theme": theme,
+        "overrides": overrides,
+        "script": raw_script,
+        "mediaBindings": media_bindings,
+        "interactive": False,
+        "exportMode": True,
+    }
+    if effective_transparent:
+        boot_data["transparent"] = True
+    boot_payload = _escape_script_close(json.dumps(boot_data, ensure_ascii=False))
 
     base_css = _escape_style_close(
         _load_motion_runtime_asset("motion-runtime-base.css")
@@ -996,10 +1009,11 @@ def build_web_motion_render_html(
     runtime_js = _escape_script_close(_load_motion_runtime_asset("motion-runtime-core.js"))
     lang = "en-US" if locale == "en-US" else "zh-CN"
     csp_policy = build_web_motion_csp_policy(base_url, include_sandbox=False)
+    transparent_attr = ' data-transparent="true"' if effective_transparent else ""
 
     return (
         f'<!doctype html>\n'
-        f'<html lang="{lang}" data-export-mode="true">\n'
+        f'<html lang="{lang}" data-export-mode="true"{transparent_attr}>\n'
         f'<head>\n'
         f'<meta charset="utf-8" />\n'
         f'<meta http-equiv="Content-Security-Policy" content="{csp_policy}" />\n'
@@ -1247,7 +1261,7 @@ class _ChromePipeSession:
             chrome_args.extend(["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"])
         chrome_args.extend(
             [
-                f"--window-size={self.width},{self.height}",
+                f"--window-size={max(self.width, 800)},{max(self.height, 600)}",
                 f"--user-data-dir={self.user_data_dir}",
                 "about:blank",
             ]
@@ -3970,3 +3984,114 @@ async def render_web_motion_mp4_sync(
             )
             raise ProjectError(st.get("error") or "Web 动效导出失败。", status=500, code=err_code)
         await asyncio.sleep(0.15)
+
+
+def stream_web_motion_frames(
+    *,
+    web: dict[str, Any],
+    width: int = 1920,
+    height: int = 1080,
+    fps: int = 30,
+    duration: float = 6.0,
+    times: list[float] | tuple[float, ...] | None = None,
+    transparent: bool | None = None,
+    media_bindings: list[dict[str, Any]] | None = None,
+    base_url: str | None = None,
+    extra_headers: dict[str, str] | None = None,
+    project_id: str | None = None,
+    assets_service: Any | None = None,
+    locale: str = "zh-CN",
+    cancel_event: threading.Event | None = None,
+    provider: MotionFrameProvider | None = None,
+) -> Iterator[MotionRenderedFrame]:
+    validated = _validate_render_web_doc(web)
+    safe_w = max(128, min(3840, int(width)))
+    safe_h = max(128, min(2160, int(height)))
+    safe_fps = max(1, min(60, int(fps)))
+    safe_dur = max(0.5, min(300.0, float(duration)))
+    effective_transparent = (
+        bool(validated.get("transparentBackground", False))
+        if transparent is None
+        else bool(transparent)
+    )
+    if times is not None:
+        sampled_times = tuple(max(0.0, min(safe_dur, float(t))) for t in times)
+    else:
+        total_frames = max(1, int(round(safe_dur * safe_fps)))
+        sampled_times = tuple(min(safe_dur, idx / safe_fps) for idx in range(total_frames))
+
+    effective_base_url = (
+        base_url.rstrip("/")
+        if (base_url and _loopback_origin(base_url) is not None)
+        else None
+    )
+    active_provider = provider if provider is not None else gateway().motion_frames()
+    stage_dir: Path | None = None
+    page_token: str | None = None
+    try:
+        if not effective_base_url and media_bindings:
+            stage_dir = Path(tempfile.mkdtemp(prefix="od-motion-frame-assets-"))
+        resolved_bindings = resolve_motion_media_bindings(
+            media_bindings or [],
+            project_id=project_id,
+            base_url=effective_base_url,
+            assets_service=assets_service,
+            local_stage_dir=stage_dir,
+        )
+        missing_media = validate_required_render_media(
+            web=validated,
+            resolved_bindings=resolved_bindings,
+            duration=safe_dur,
+        )
+        if missing_media:
+            raise ProjectError(
+                _MOTION_RENDER_ERROR_MESSAGES["motion_media_missing"],
+                status=422,
+                code="motion_media_missing",
+            )
+        html = build_web_motion_render_html(
+            web=validated,
+            duration=safe_dur,
+            fps=safe_fps,
+            media_bindings=resolved_bindings,
+            base_url=effective_base_url,
+            locale=locale,
+            transparent=effective_transparent,
+        )
+        extra_dirs = [stage_dir] if stage_dir is not None else None
+        allowed_roots = _default_allowed_file_roots(extra_dirs)
+        page_url: str | None = None
+        allowed_render_page_path: str | None = None
+        if effective_base_url is not None:
+            page_token = motion_web_render_manager.register_page(
+                html,
+                build_web_motion_csp_policy(effective_base_url, include_sandbox=True),
+            )
+            allowed_render_page_path = f"/api/creation/motion/render-page/{page_token}"
+            page_url = f"{effective_base_url}{allowed_render_page_path}"
+
+        scoped_headers: dict[str, str] | None = None
+        if effective_base_url is not None:
+            scoped_headers = {"X-OpenDirector-Request": "1"}
+            if extra_headers:
+                scoped_headers.update(extra_headers)
+
+        request = MotionFrameRequest(
+            html=html,
+            width=safe_w,
+            height=safe_h,
+            times=sampled_times,
+            transparent=effective_transparent,
+            base_url=effective_base_url,
+            extra_headers=scoped_headers,
+            allowed_file_roots=allowed_roots,
+            allowed_render_page_path=allowed_render_page_path,
+            allowed_project_id=project_id,
+            page_url=page_url,
+        )
+        yield from active_provider.render_frames(request, cancel_event=cancel_event)
+    finally:
+        if page_token is not None:
+            motion_web_render_manager.remove_page(page_token)
+        if stage_dir is not None:
+            shutil.rmtree(stage_dir, ignore_errors=True)

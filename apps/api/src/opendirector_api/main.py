@@ -134,7 +134,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
         return (bool(creation_generation.accepting) or bool(creation_tools.accepting)
                 or any(not job.future.done() and job.model_config_id == config_id for job in creation_generation.jobs.values())
                 or any(config_id in ids for ids in creation_tools.model_jobs.values()))
-    backend = local_inference_backend or inference_backend(store.repository)
+    backend = local_inference_backend or inference_backend(startup.active.workspace.path)
     local_models = LocalModels(model_configs, backend, catalog=getattr(backend, 'catalog', None), busy=local_model_busy)
 
     comfy = ComfyEngine(local_h3, local_models)
@@ -385,7 +385,9 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
             value.url, value.apiKey.get_secret_value(), connection_type=value.connectionType,
             auth_mode=value.authMode, proxy_mode=value.proxyMode,
             capability_auto_check=value.capabilityAutoCheck,
-            provider_id=str(value.providerId) if value.providerId else None)
+            provider_id=str(value.providerId) if value.providerId else None,
+            request_id=str(value.requestId) if value.requestId else None,
+            previous_request_id=str(value.previousRequestId) if value.previousRequestId else None)
 
     @app.post('/api/model-configs/test-agent')
     async def test_agent_model(value: AgentModelTest):

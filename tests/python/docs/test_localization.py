@@ -18,6 +18,15 @@ def request(language: str):
     return SimpleNamespace(headers={"accept-language": language})
 
 
+def test_observation_errors_are_localized_by_code():
+    from opendirector.domain.memory_errors import OBSERVATION_MESSAGES
+
+    for code, (chinese, english) in OBSERVATION_MESSAGES.items():
+        assert localized_error(request('zh-CN'), chinese=chinese, status=409, code=code) == chinese
+        assert localized_error(request('en-US'), chinese=chinese, status=409, code=code) == english
+        assert localized_error(request('en-US'), chinese='任意中文错误', status=409, code=code) == english
+
+
 def test_decision_errors_are_localized_by_code():
     for code, chinese, english in [
         ('ask_mode_runtime_unsupported', '当前 Agent 运行时暂不支持询问模式。',

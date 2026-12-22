@@ -21,7 +21,7 @@ OpenDirector 可以在用户自己的 Windows 机器上运行 MiniMax H3。运�
 
 H3 依次使用 `OPENDIRECTOR_LOCAL_H3_ROOT`、安装弹窗保存的路径、
 `OPENDIRECTOR_LOCAL_MODELS_ROOT` 下的 `local-h3`，最后回退到
-`%LOCALAPPDATA%\OpenDirector\local-h3`。下载支持断点续传，完成后按固定
+工程数据目录下的 `.opendirector/local-inference/local-h3`。下载支持断点续传，完成后按固定
 SHA-256 校验，再去除 `.part` 后缀。
 
 ## 环境要求

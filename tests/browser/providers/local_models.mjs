@@ -41,7 +41,12 @@ async function checkTranscription(page, projectId, zh) {
   const moss = await deploy("moss-transcribe-diarize");
   const qwen = await deploy("qwen3-asr-0.6b");
   const panel = page.locator(".cw-node-task-panel");
-  const transcribe = page.getByRole("button", { name: zh ? "语音转录" : "Transcribe speech", exact: true });
+  const audioTools = page.getByRole("button", { name: zh ? "音频工具" : "Audio tools", exact: true });
+  const transcribeItem = page.getByRole("menuitem", { name: zh ? "语音转录" : "Transcribe speech", exact: true });
+  const clickTranscribe = async () => {
+    await audioTools.click();
+    await transcribeItem.click();
+  };
   const audio = page.locator(".react-flow__node").filter({ hasText: "demo.wav" });
   const tasksUrl = base + "/api/creation/projects/" + projectId + "/tool-tasks";
   await page.setViewportSize({ width: 1490, height: 900 });
@@ -51,7 +56,7 @@ async function checkTranscription(page, projectId, zh) {
     buffer: execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=440", "-t", "1", "-f", "wav", "pipe:1"]),
   });
   await audio.click({ position: { x: 20, y: 20 } });
-  await transcribe.click();
+  await clickTranscribe();
   const picker = panel.getByRole("combobox");
   await picker.waitFor();
   assert.deepEqual(await picker.locator("option").evaluateAll(items => items.map(item => item.value)), [moss.configId, qwen.configId]);
@@ -61,7 +66,7 @@ async function checkTranscription(page, projectId, zh) {
 
   await stop(moss);
   const accepted = page.waitForResponse(r => r.url() === tasksUrl && r.request().method() === "POST");
-  await transcribe.click();
+  await clickTranscribe();
   const response = await accepted;
   assert.equal(response.status(), 202);
   assert.equal((await response.json()).modelConfigIds["audio.transcribe"], qwen.configId);
@@ -73,7 +78,7 @@ async function checkTranscription(page, projectId, zh) {
 
   await stop(qwen);
   await audio.click({ position: { x: 20, y: 20 } });
-  await transcribe.click();
+  await clickTranscribe();
   await panel.getByText(zh ? /暂无可用的转录模型/ : /No transcription model is available/).waitFor();
   await panel.getByRole("button", { name: zh ? "模型设置" : "Model settings" }).waitFor();
   const { tasks } = await fetch(tasksUrl, { headers }).then(r => r.json());
@@ -267,6 +272,16 @@ try {
     const navigation = dialog.locator(".cw-settings-navigation");
     for (const name of zh ? ["通用", "关于", "模型接入"] : ["General", "About", "Model connections"]) {
       await navigation.getByRole("button", { name, exact: true }).click();
+      if (name === (zh ? "通用" : "General")) {
+        const fields = dialog.locator(".cw-workspace-field");
+        await fields.first().waitFor();
+        assert.equal(await fields.locator(".cw-disk-track:visible").count(), 2);
+        for (const text of await fields.locator(".cw-folder-disk").allTextContents()) {
+          assert.match(text, zh ? /磁盘可用 .+共 .+已用 \d+%/ : /free of .+\d+% used/);
+        }
+        assert.deepEqual(await fields.locator("summary strong").allTextContents(),
+          zh ? ["工程数据目录", "本地模型目录"] : ["Project data folder", "Local models folder"]);
+      }
       assert.deepEqual(await dialog.boundingBox(), bounds);
     }
     await page
@@ -420,11 +435,19 @@ try {
     assert.ok(await download.isDisabled());
     if (evidence) await page.screenshot({ path: evidence + "/space-" + locale + ".png" });
     const folderUrl = base + "/api/settings/folders";
-    const settings = async () => (await fetch(folderUrl, { headers })).json();
+    const settings = async () => {
+      const locations = await (await fetch(folderUrl, { headers })).json();
+      for (const location of Object.values(locations)) {
+        if (location.disk) delete location.disk.freeBytes;
+      }
+      return locations;
+    };
     const foldersBefore = await settings();
     await dialog.getByRole("button", { name: zh ? "更改存储位置" : "Change storage locations" }).click();
-    const runtime = dialog.getByRole("group", { name: zh ? "ComfyUI 推理环境" : "ComfyUI runtime" });
-    const choose = () => runtime.getByRole("button", { name: zh ? "选择文件夹" : "Choose folder" }).click();
+    await dialog.locator(".cw-workspace-field").first().waitFor();
+    assert.equal(await dialog.locator(".cw-workspace-field").count(), 2);
+    const projectFolder = dialog.getByRole("group", { name: zh ? "工程数据目录" : "Project data folder" });
+    const choose = () => projectFolder.getByRole("button", { name: zh ? "选择文件夹" : "Choose folder" }).click();
     await choose();
     const picker = dialog.locator(".cw-folder-picker");
     await picker.getByRole("button", { name: zh ? "取消" : "Cancel" }).click();
@@ -432,16 +455,22 @@ try {
     await choose();
     await picker.getByRole("button", { name: "New disk" }).click();
     await picker.getByRole("button", { name: zh ? "选择此文件夹" : "Select this folder" }).click();
-    await runtime.getByRole("status").filter({ hasText: "New disk" }).waitFor();
+    await projectFolder.getByRole("status").filter({ hasText: "New disk" }).waitFor();
+    const modelFolder = dialog.getByRole("group", { name: zh ? "本地模型目录" : "Local models folder" });
+    for (const folder of [projectFolder, modelFolder]) {
+      assert.equal(await folder.locator(".cw-disk-track:visible").count(), 1);
+      assert.match(await folder.innerText(), zh ? /磁盘可用 .+共 .+/ : /free of /);
+    }
+    assert.equal(await dialog.locator(".cw-model-storage details[open]").count(), 0);
     const foldersAfter = await settings();
-    assert.equal(foldersAfter.COMFY_RUNTIME_ROOT.current, foldersBefore.COMFY_RUNTIME_ROOT.current);
-    assert.match(foldersAfter.COMFY_RUNTIME_ROOT.next, /New disk$/);
-    assert.equal(foldersAfter.COMFY_RUNTIME_ROOT.restartRequired, true);
+    assert.equal(foldersAfter.OPENDIRECTOR_ROOT.current, foldersBefore.OPENDIRECTOR_ROOT.current);
+    assert.match(foldersAfter.OPENDIRECTOR_ROOT.next, /New disk$/);
+    assert.equal(foldersAfter.OPENDIRECTOR_ROOT.restartRequired, true);
     assert.deepEqual(foldersAfter.HF_HOME, foldersBefore.HF_HOME);
-    assert.deepEqual(foldersAfter.OPENDIRECTOR_ROOT, foldersBefore.OPENDIRECTOR_ROOT);
+    assert.deepEqual(Object.keys(foldersAfter).sort(), ["HF_HOME", "OPENDIRECTOR_ROOT"]);
     assert.ok(await download.isDisabled());
-    await runtime.getByRole("button", { name: zh ? "清除选择" : "Clear selection" }).click();
-    await runtime.getByRole("status").waitFor({ state: "detached" });
+    await projectFolder.getByRole("button", { name: zh ? "清除选择" : "Clear selection" }).click();
+    await projectFolder.getByRole("status").waitFor({ state: "detached" });
     assert.deepEqual(await settings(), foldersBefore);
     await dialog.getByRole("button", { name: zh ? "返回部署" : "Back to setup" }).click();
     await windowsTurbo.uncheck();
