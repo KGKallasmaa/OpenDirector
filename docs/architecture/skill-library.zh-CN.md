@@ -20,7 +20,7 @@
 
 ## 只读层与用户文档限制
 
-只读的 `builtin` 与 `project`/`workspace` 条目保留完整资源树，包括 `.py` 脚本、`.yaml` 配置和大 JSON 文件。下面的导入限制仅适用于单文本与 ZIP 形式的用户可移植文档。列表摘要只读取元数据，不读取技能库 blob 存储；只读 `builtin`/`project` 发现会读取源文件计算文档指纹，并按文件签名缓存与失效。
+只读的 `builtin` 与 `project`/`workspace` 条目保留完整资源树，包括 `.py` 脚本、`.yaml` 配置和大 JSON 文件。下面的导入限制仅适用于单文本与 ZIP 形式的用户可移植文档。列表通过路径扫描与 stat 发现条目，仅解析 `SKILL.md` 元数据用于去重、搜索、排序、分页与名称检查，不读取技能库 blob 存储。只有当前返回页或显式请求的只读条目才会以与详情相同的规范化方式物化文档指纹与摘要，因此列表摘要与详情及导出指纹保持一致。元数据与已物化指纹使用有界 LRU 缓存（256 项），按源文件签名缓存且不保留资源正文；源文件变化会使缓存条目和列表游标一并失效。按标识查找、内置名称检查与遮挡来源计算同样只扫描元数据，不加载无关资源树。
 
 即使只读条目包含用户导入规则不接受的大文件或扩展名，仍可被查看。复制或导出只读资源树时会校验转换后的规范化文档及全部资源是否都能落在用户文档规则内；任何资源无法表示时返回受控错误 `skill_export_unsupported`，不会静默丢弃文件。只读层资源路径超过契约 512 字符上限时，详情、复制与导出同样返回受控错误，生效列表仍可正常列举。
 
@@ -77,7 +77,7 @@
 
 所有写操作都携带客户端 `operationId`。成功写入的完整响应回执与条目/版本变更在同一个原子索引提交中落盘。相同 `operationId` 与相同请求重放返回原始回执，即使之后发生更新、复制、删除或服务重启也保持成立。同一 `operationId` 携带不同请求内容返回 `skill_operation_conflict`。校验失败或被拒绝的写入不占用 operation ID。
 
-并发同名导入由文件锁与进程内锁保护事务，同一名称只会有一个活动条目成功创建。并发的相同 `operationId` 请求重放同一已提交回执，不同请求并发时明确冲突，不丢失更新。
+事务仅在索引实际发生变化时才发布并 `fsync` `index.json`；重放已有回执或被拒绝的请求不会写入或 `fsync` 存储。并发同名导入由文件锁与进程内锁保护事务，同一名称只会有一个活动条目成功创建。并发的相同 `operationId` 请求重放同一已提交回执，不同请求并发时明确冲突，不丢失更新。
 
 ## HTTP API
 
@@ -85,7 +85,7 @@
 
 | 方法与路径 | 契约 |
 | --- | --- |
-| `GET /api/library/skills` | 查询参数 `source=all\|builtin\|user\|project`、`search`、`projectId?`、`limit`（1–200，默认 50）、`cursor?`。返回按 `name.casefold()` 再按 ID 排序的生效条目及不透明 `nextCursor`。游标包含视图指纹，目录变化后返回 `skill_cursor_stale` |
+| `GET /api/library/skills` | 查询参数 `source=all\|builtin\|user\|project`、`search`、`projectId?`、`limit`（1–200，默认 50）、`cursor?`。返回按 `name.casefold()` 再按 ID 排序的生效条目及不透明 `nextCursor`。游标包含由条目身份、版本或只读源签名、遮挡关系与查询条件构成的视图指纹，目录或只读源变化后返回 `skill_cursor_stale` |
 | `GET /api/library/skills/{skill_id}?version=` | 返回元数据、规范化文档、资源内容、指纹、版本列表与遮挡来源；可选 `projectId` 辅助工程层查找 |
 | `POST /api/library/skills/preview` | 只读预检。JSON 字段 `content`、`encoding=utf8\|base64`、`format=auto\|text\|zip`，可选 `projectId`/`skillId`；也支持原始文档请求体配合查询参数 |
 | `POST /api/library/skills/import` | 创建或显式更新。JSON 字段包含 `operationId`、文档字段以及可选 `skillId`、`expectedVersion`；也支持原始文档请求体配合查询参数 `operationId`、`skillId`、`expectedVersion`、`format` |

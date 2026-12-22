@@ -20,7 +20,7 @@ The API list query `source=all` returns `builtin` and `user` entries without a p
 
 ## Read-only layers and user document limits
 
-Read-only `builtin` and `project`/`workspace` entries retain their complete resource trees, including `.py` scripts, `.yaml` files and large JSON files. Import limits below apply only to portable single-text and ZIP user documents. List summaries read metadata only and never read skill-library blob storage. Read-only `builtin`/`project` discovery reads source files to compute document fingerprints, with file-signature caches invalidated when source files change.
+Read-only `builtin` and `project`/`workspace` entries retain their complete resource trees, including `.py` scripts, `.yaml` files and large JSON files. Import limits below apply only to portable single-text and ZIP user documents. Listing scans source paths and stats, parses only `SKILL.md` metadata to discover, deduplicate, search, sort, paginate and check names, and never reads skill-library blob storage. Document fingerprints and summaries are materialized only for the returned page or the requested read-only entry using the same normalization as detail, so list summaries agree with detail and export fingerprints. A bounded LRU cache (256 entries) stores metadata and materialized fingerprints keyed by source file signatures; it retains no resource bodies, and source changes invalidate both cached entries and list cursors. Lookups by ID, built-in name checks and shadow inspection likewise scan metadata without loading unrelated resource trees.
 
 A read-only entry can be inspected even when it contains resources that user imports would reject. Copying or exporting a read-only tree verifies that the entire normalized document and every resource can be represented under the user-document rules. If any resource cannot be represented, the operation fails with the controlled `skill_export_unsupported` error instead of silently dropping files. A resource path longer than the contract's 512-character limit is rejected the same way for read-only detail, copy and export; the effective list remains available.
 
@@ -77,7 +77,7 @@ Deletion removes the entry from the active directory and marks its identity dele
 
 Every mutation carries a client `operationId`. A successful write stores its full response receipt in the same atomic index commit as the entry/version change. Replaying the same `operationId` with the same request returns the original receipt even after later updates, copies or deletion, and even after restart. Reusing the same `operationId` with different request input fails with `skill_operation_conflict`. Failed validation or rejected writes do not consume the operation ID.
 
-Concurrent same-name imports use a file lock and in-process lock around the transaction; exactly one active entry can be created for a name. Concurrent identical `operationId` requests replay one committed receipt, and concurrent distinct requests conflict without lost updates.
+Transactions publish and fsync `index.json` only when they actually changed the index; replaying an existing receipt or rejecting a request does not write or fsync storage. Concurrent same-name imports use a file lock and in-process lock around the transaction; exactly one active entry can be created for a name. Concurrent identical `operationId` requests replay one committed receipt, and concurrent distinct requests conflict without lost updates.
 
 ## HTTP API
 
@@ -85,7 +85,7 @@ All routes inherit the local/loopback host check, cross-origin rejection, `X-Ope
 
 | Method and path | Contract |
 | --- | --- |
-| `GET /api/library/skills` | Query `source=all\|builtin\|user\|project`, `search`, `projectId?`, `limit` (1–200, default 50), `cursor?`. Returns effective items ordered by `name.casefold()` then ID and an opaque `nextCursor`. Cursors embed a view fingerprint; any catalog change invalidates the cursor with `skill_cursor_stale` |
+| `GET /api/library/skills` | Query `source=all\|builtin\|user\|project`, `search`, `projectId?`, `limit` (1–200, default 50), `cursor?`. Returns effective items ordered by `name.casefold()` then ID and an opaque `nextCursor`. Cursors embed a view fingerprint over entry identity, version or read-only source signature, shadowing and query; any catalog or read-only source change invalidates the cursor with `skill_cursor_stale` |
 | `GET /api/library/skills/{skill_id}?version=` | Returns metadata, normalized document, resource contents, fingerprint, version list and shadowing metadata. Optional `projectId` assists project-layer lookup |
 | `POST /api/library/skills/preview` | Read-only preflight. JSON body fields `content`, `encoding=utf8\|base64`, `format=auto\|text\|zip`, optional `projectId`/`skillId`; a raw document body with query parameters is also accepted |
 | `POST /api/library/skills/import` | Create or explicit update. JSON fields include `operationId`, document fields, optional `skillId` and `expectedVersion`; raw document body with query `operationId`, `skillId`, `expectedVersion`, `format` is also accepted |

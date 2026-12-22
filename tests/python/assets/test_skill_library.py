@@ -984,3 +984,184 @@ def test_nested_index_field_removal_and_types_are_rejected_without_overwrite(env
     index_path.write_bytes(original_bytes)
     restored = SkillLibrary(CreationProjects(env.local))
     assert restored.get(entry_id).version == 1
+
+
+def test_replay_and_failed_requests_do_not_write_index(env, monkeypatch):
+    import opendirector.infrastructure.skill_library_store as store_module
+
+    service = SkillLibrary(CreationProjects(env.local))
+    doc_v1 = text_doc('replay-write', 'V1', 'Body 1')
+    doc_v2 = text_doc('replay-write', 'V2', 'Body 2')
+    created = service.import_skill(doc_v1.encode(), operation_id='replay-create')
+    updated = service.import_skill(doc_v2.encode(), operation_id='replay-update',
+                                   skill_id=created.skillId, expected_version=1)
+    deleted = service.delete(created.skillId, expected_version=2,
+                             operation_id='replay-delete')
+    index_path = env.tmp / '.opendirector' / 'skill-library' / 'index.json'
+    index_bytes = index_path.read_bytes()
+    blobs = sorted(path.name for path in (index_path.parent / 'blobs').iterdir())
+    calls = {'write': 0, 'sync': 0}
+    original_sync = store_module.sync_directory
+
+    def unavailable_write(index, *, transaction=None):
+        calls['write'] += 1
+        raise OSError('injected index write failure')
+
+    def unavailable_sync(path):
+        if Path(path) == service.store.root:
+            calls['sync'] += 1
+            raise OSError('injected index fsync failure')
+        return original_sync(path)
+
+    monkeypatch.setattr(service.store, 'write', unavailable_write)
+    monkeypatch.setattr(store_module, 'sync_directory', unavailable_sync)
+
+    assert service.import_skill(doc_v1.encode(), operation_id='replay-create') == created
+    assert service.import_skill(doc_v2.encode(), operation_id='replay-update',
+                                skill_id=created.skillId, expected_version=1) == updated
+    assert service.delete(created.skillId, expected_version=2,
+                          operation_id='replay-delete') == deleted
+    assert index_path.read_bytes() == index_bytes
+    assert calls == {'write': 0, 'sync': 0}
+
+    with pytest.raises(ProjectError) as conflict:
+        service.import_skill(text_doc('replay-write', 'Other', 'Other body').encode(),
+                             operation_id='replay-create')
+    assert conflict.value.code == 'skill_operation_conflict'
+    with pytest.raises(ProjectError) as missing:
+        service.delete(created.skillId, expected_version=2, operation_id='fail-delete')
+    assert missing.value.code == 'skill_not_found'
+    assert calls == {'write': 0, 'sync': 0}
+    assert index_path.read_bytes() == index_bytes
+
+    with pytest.raises(OSError):
+        service.import_skill(text_doc('write-fail-new', 'New', 'Body').encode(),
+                             operation_id='write-fail')
+    assert calls['write'] == 1 and calls['sync'] == 0
+    assert index_path.read_bytes() == index_bytes
+    assert sorted(path.name for path in (index_path.parent / 'blobs').iterdir()) == blobs
+
+
+def test_readonly_listing_reads_page_resources_and_matches_detail_fingerprints(env, monkeypatch):
+    project_id, directory, _ = make_project(env.tmp)
+    project_skills = directory / '.opendirector' / 'skills'
+    payload = json.dumps({'payload': 'x' * (32 * 1024)})
+    for name in ('page-a', 'page-b', 'page-c', 'page-d'):
+        write_skill(project_skills, name, f'{name} body', description=f'{name} desc',
+                    **{'assets/large.json': payload})
+    service = SkillLibrary(CreationProjects(env.local))
+    reads = {}
+    original_read = Path.read_bytes
+
+    def recording_read(self):
+        data = original_read(self)
+        reads[self] = reads.get(self, 0) + len(data)
+        return data
+
+    monkeypatch.setattr(Path, 'read_bytes', recording_read)
+    listing = service.list(source='project', project_id=project_id, limit=2)
+    assert [item.name for item in listing.items] == ['page-a', 'page-b']
+    assert listing.nextCursor is not None
+    for name in ('page-a', 'page-b'):
+        folder = project_skills / name
+        assert folder / 'SKILL.md' in reads
+        assert folder / 'assets' / 'large.json' in reads
+    for name in ('page-c', 'page-d'):
+        folder = project_skills / name
+        assert folder / 'SKILL.md' in reads
+        assert folder / 'assets' / 'large.json' not in reads
+    page = listing.items[0]
+    detail = service.get(page.id, project_id=project_id)
+    assert page.documentFingerprint == detail.documentFingerprint
+    assert len(detail.resources) == 1 and detail.resources[0].size == len(payload)
+    exported = env.client.get(f'/api/library/skills/{page.id}/export?projectId={project_id}')
+    assert exported.status_code == 200
+    preview = env.client.post('/api/library/skills/preview', json={
+        'content': b64(exported.content), 'encoding': 'base64'})
+    assert preview.status_code == 200
+    assert preview.json()['documentFingerprint'] == page.documentFingerprint
+
+
+def test_readonly_cache_is_bounded_and_invalidated_by_source_changes(env, monkeypatch):
+    from opendirector.application.library import skill_library as skill_library_module
+
+    project_id, directory, _ = make_project(env.tmp)
+    project_skills = directory / '.opendirector' / 'skills'
+    for index in range(6):
+        write_skill(project_skills, f'cache-{index}', f'Body {index}',
+                    **{f'refs/{j}.md': f'data {index} {j}' for j in range(3)})
+    monkeypatch.setattr(skill_library_module, 'READONLY_CACHE_LIMIT', 3)
+    service = SkillLibrary(CreationProjects(env.local))
+    service.list(source='project', project_id=project_id, limit=2)
+    assert len(service._readonly_cache) <= 3
+    assert all(not hasattr(entry.meta, 'resources') and not hasattr(entry.meta, 'document_bytes')
+               for entry in service._readonly_cache.values() if entry.meta is not None)
+
+    monkeypatch.setattr(skill_library_module, 'READONLY_CACHE_LIMIT', 256)
+    warm = SkillLibrary(CreationProjects(env.local))
+    page = warm.list(source='project', project_id=project_id, limit=2)
+    cursor = page.nextCursor
+    assert cursor is not None
+    before = page.items[0].documentFingerprint
+    resource = project_skills / 'cache-0' / 'refs' / '0.md'
+    resource.write_text('changed content with a new length', encoding='utf-8')
+    with pytest.raises(ProjectError) as stale:
+        warm.list(source='project', project_id=project_id, limit=2, cursor=cursor)
+    assert stale.value.code == 'skill_cursor_stale'
+    refreshed = warm.list(source='project', project_id=project_id, limit=2)
+    item = next(row for row in refreshed.items if row.name == 'cache-0')
+    assert item.documentFingerprint != before
+    detail = warm.get(item.id, project_id=project_id)
+    assert detail.documentFingerprint == item.documentFingerprint
+    assert detail.resources[0].content == 'changed content with a new length'
+
+
+def test_readonly_lookups_only_load_matching_skill_resources(env, monkeypatch):
+    write_skill(env.builtin, 'builtin-target', 'Target',
+                **{'scripts/large.py': 'print(1)\n', 'assets/data.json': 'x' * 4096})
+    write_skill(env.builtin, 'builtin-other', 'Other',
+                **{'assets/other.json': 'y' * 4096})
+    project_id, directory, _ = make_project(env.tmp)
+    project_skill = write_skill(directory / '.opendirector' / 'skills', 'builtin-target',
+                                'Project target')
+    (project_skill / 'refs').mkdir()
+    (project_skill / 'refs' / 'project.md').write_text('project resource', encoding='utf-8')
+    service = SkillLibrary(CreationProjects(env.local))
+    builtin_rows = service.list(source='builtin')
+    target_row = next(row for row in builtin_rows.items if row.name == 'builtin-target')
+    reads = {}
+    original_read = Path.read_bytes
+
+    def recording_read(self):
+        data = original_read(self)
+        reads[self] = reads.get(self, 0) + len(data)
+        return data
+
+    monkeypatch.setattr(Path, 'read_bytes', recording_read)
+    detail = SkillLibrary(CreationProjects(env.local)).get(target_row.id)
+    assert detail.name == 'builtin-target'
+    assert env.builtin / 'builtin-target' / 'SKILL.md' in reads
+    assert env.builtin / 'builtin-target' / 'scripts' / 'large.py' in reads
+    assert env.builtin / 'builtin-other' / 'SKILL.md' in reads
+    assert env.builtin / 'builtin-other' / 'assets' / 'other.json' not in reads
+
+    reads.clear()
+    with pytest.raises(ProjectError) as conflict:
+        SkillLibrary(CreationProjects(env.local)).import_skill(
+            text_doc('builtin-target', 'X', 'Body').encode(), operation_id='builtin-hit')
+    assert conflict.value.code == 'skill_builtin_name_conflict'
+    assert env.builtin / 'builtin-target' / 'SKILL.md' in reads
+    assert env.builtin / 'builtin-target' / 'scripts' / 'large.py' not in reads
+    assert env.builtin / 'builtin-other' / 'assets' / 'other.json' not in reads
+
+    project_rows = SkillLibrary(CreationProjects(env.local)).list(
+        source='project', project_id=project_id)
+    project_row = next(row for row in project_rows.items if row.name == 'builtin-target')
+    reads.clear()
+    project_service = SkillLibrary(CreationProjects(env.local))
+    detail = project_service.get(project_row.id, project_id=project_id)
+    assert detail.shadowedSources == ('builtin',)
+    assert detail.shadowedLayers == ('builtin',)
+    assert project_skill / 'refs' / 'project.md' in reads
+    assert env.builtin / 'builtin-target' / 'scripts' / 'large.py' not in reads
+    assert env.builtin / 'builtin-other' / 'assets' / 'other.json' not in reads

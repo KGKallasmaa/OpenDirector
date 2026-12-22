@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -66,6 +67,7 @@ _MAX_YAML_FIELDS = 128
 _MAX_YAML_ITEMS = 256
 _DIRECTORY_IGNORE = {'__pycache__', 'node_modules'}
 _ZIP_MAGIC = (b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08')
+READONLY_CACHE_LIMIT = 256
 
 
 class _InvalidDocument(ValueError):
@@ -128,6 +130,11 @@ def _document_fingerprint(files: dict[str, bytes]) -> str:
     for path in sorted(files):
         digest.update(path.encode('utf-8') + b'\0' + hashlib.sha256(files[path]).digest())
     return 'sha256:' + digest.hexdigest()
+
+
+def _signature_token(signature: tuple) -> str:
+    payload = json.dumps([list(item) for item in signature], separators=(',', ':')).encode('utf-8')
+    return _digest_bytes(payload)
 
 
 def _request_digest(payload: dict) -> str:
@@ -298,6 +305,29 @@ class _ParsedSkill:
 
 
 @dataclass(frozen=True)
+class _ReadOnlyMeta:
+    id: UUID
+    source: str
+    layer: str
+    project_id: str | None
+    metadata: SkillMetadata
+    name_key: str
+    created_at: str
+    root: Path
+    files: tuple[tuple[str, Path], ...]
+    signature: tuple[tuple[str, int, int, int, int], ...]
+    document_digest: bytes
+    view_token: str
+
+
+@dataclass
+class _ReadOnlyCacheEntry:
+    signature: tuple
+    meta: _ReadOnlyMeta | None
+    fingerprint: str | None = None
+
+
+@dataclass(frozen=True)
 class _ReadOnlyItem:
     id: UUID
     source: str
@@ -320,9 +350,11 @@ class _Candidate:
     name_key: str
     description: str
     version: int
-    fingerprint: str
+    fingerprint: str | None
     read_only: bool
     state: str = 'active'
+    view_token: str = ''
+    readonly: _ReadOnlyMeta | None = None
 
 
 @dataclass(frozen=True)
@@ -583,7 +615,9 @@ class SkillLibrary:
     def __init__(self, projects):
         self.projects = projects
         self.store = gateway().skill_library(projects.library_state_dir)
-        self._readonly_cache: dict[tuple[str, str, str, str | None], tuple[tuple, _ReadOnlyItem | None]] = {}
+        self._readonly_cache: OrderedDict[
+            tuple[str, str, str, str | None], _ReadOnlyCacheEntry
+        ] = OrderedDict()
         self._cache_lock = threading.RLock()
 
 
@@ -614,7 +648,7 @@ class SkillLibrary:
             rows.append((candidate, tuple(shadow_sources), tuple(shadow_layers)))
         rows.sort(key=lambda row: (row[0].name_key, str(row[0].id)))
         view = _digest_bytes(json.dumps(
-            [[str(row[0].id), row[0].version, row[0].fingerprint, row[0].name_key,
+            [[str(row[0].id), row[0].version, row[0].view_token, row[0].name_key,
               row[0].source, row[0].layer, row[1], row[2]] for row in rows]
             + [source, str(project_id) if project_id else None, needle],
             ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
@@ -625,8 +659,12 @@ class SkillLibrary:
         next_cursor = None
         if offset + limit < len(rows):
             next_cursor = self._encode_cursor(offset + limit, view)
-        items = tuple(self._summary(row[0], row[1], row[2]) for row in page)
-        return SkillList(items=items, nextCursor=next_cursor)
+        items = []
+        for candidate, shadow_sources, shadow_layers in page:
+            summary = self._candidate_summary(candidate, shadow_sources, shadow_layers)
+            if summary is not None:
+                items.append(summary)
+        return SkillList(items=tuple(items), nextCursor=next_cursor)
 
     def preview(self, data: bytes, *, format: SkillInputFormat = 'auto', project_id=None,
                 skill_id=None) -> SkillPreviewResult:
@@ -639,16 +677,18 @@ class SkillLibrary:
         for _, candidate in candidates:
             if candidate.name_key != name_key:
                 continue
-            is_effective = not effective_seen
+            summary = self._candidate_summary(candidate, (), (), effective=not effective_seen)
+            if summary is None:
+                continue
             effective_seen = True
-            matches.append(self._summary(candidate, (), (), effective=is_effective))
+            matches.append(summary)
         target = None
         if skill_id is not None:
             key = UUID(str(skill_id))
             entry = index.entries.get(key)
             if entry is not None and entry.state == 'active':
                 candidate = self._entry_candidate(entry)
-                target = self._summary(candidate, (), ())
+                target = self._candidate_summary(candidate, (), ())
         return SkillPreviewResult(
             metadata=parsed.metadata,
             document=parsed.document,
@@ -751,7 +791,7 @@ class SkillLibrary:
                     operationId=operation_id, action='update', skillId=target_id,
                     version=version_number, state='active', item=summary,
                 )
-                tx.index = self._commit_index(index, entries, operation_id, action, fingerprint, receipt, stamp)
+                tx.commit(self._commit_index(index, entries, operation_id, action, fingerprint, receipt, stamp))
                 return receipt
             name_key = _name_key(parsed.metadata.name)
             for entry in index.entries.values():
@@ -770,9 +810,9 @@ class SkillLibrary:
                 operationId=operation_id, action='create', skillId=entry_id,
                 version=1, state='active', item=summary,
             )
-            tx.index = self._commit_index(
+            tx.commit(self._commit_index(
                 index, {**index.entries, entry_id: entry}, operation_id, action, fingerprint, receipt, stamp,
-            )
+            ))
             return receipt
 
     def copy(self, skill_id, name: str, *, operation_id: str) -> SkillMutationReceipt:
@@ -810,9 +850,9 @@ class SkillLibrary:
                 operationId=operation_id, action='copy', skillId=entry_id,
                 version=1, state='active', item=summary,
             )
-            tx.index = self._commit_index(
+            tx.commit(self._commit_index(
                 index, {**index.entries, entry_id: entry}, operation_id, 'copy', fingerprint, receipt, stamp,
-            )
+            ))
             return receipt
 
     def delete(self, skill_id, *, expected_version: int, operation_id: str) -> SkillMutationReceipt:
@@ -843,9 +883,9 @@ class SkillLibrary:
                 operationId=operation_id, action='delete', skillId=key,
                 version=latest.version, state='deleted', item=summary,
             )
-            tx.index = self._commit_index(
+            tx.commit(self._commit_index(
                 index, {**index.entries, key: deleted}, operation_id, 'delete', fingerprint, receipt, stamp,
-            )
+            ))
             return receipt
 
 
@@ -900,7 +940,8 @@ class SkillLibrary:
         )
 
 
-    def _readonly_items(self, root: Path, source: str, layer: str, project_id: str | None) -> list[_ReadOnlyItem]:
+    def _scan_readonly(self, root: Path, source: str, layer: str,
+                       project_id: str | None) -> list[_ReadOnlyMeta]:
         try:
             if not root.is_dir() or root.is_symlink():
                 return []
@@ -921,38 +962,98 @@ class SkillLibrary:
             if folder is not None:
                 relative = path.relative_to(folder).as_posix()
                 groups[folder].append((relative, path, info))
-        items = []
+        items: list[_ReadOnlyMeta] = []
         for skill_root, files in sorted(groups.items(), key=lambda pair: str(pair[0])):
             if any(rel == 'SKILL.md' for rel, _, _ in files):
-                item = self._readonly_item(skill_root, source, layer, project_id, files=files)
-                if item is not None:
-                    items.append(item)
+                meta = self._readonly_meta(skill_root, source, layer, project_id, files=files)
+                if meta is not None:
+                    items.append(meta)
         return items
 
-    def _readonly_item(self, skill_root: Path, source: str, layer: str, project_id: str | None,
-                       *, files=None) -> _ReadOnlyItem | None:
-        cache_key = (str(skill_root), source, layer, project_id)
-        try:
-            files = list(files) if files is not None else _walk_regular_files(skill_root)
-            if not any(rel == 'SKILL.md' for rel, _, _ in files):
+    @staticmethod
+    def _readonly_cache_key(skill_root: Path, source: str, layer: str,
+                            project_id: str | None) -> tuple[str, str, str, str | None]:
+        return (str(skill_root), source, layer, project_id)
+
+    def _cached_readonly_fingerprint(self, meta: _ReadOnlyMeta) -> str | None:
+        cache_key = self._readonly_cache_key(meta.root, meta.source, meta.layer, meta.project_id)
+        with self._cache_lock:
+            cached = self._readonly_cache.get(cache_key)
+            if cached is None or cached.signature != meta.signature:
                 return None
-            files.sort(key=lambda item: item[0])
-            signature = tuple((rel, info.st_size, info.st_mtime_ns) for rel, _, info in files)
+            self._readonly_cache.move_to_end(cache_key)
+            return cached.fingerprint
+
+    def _remember_readonly(self, cache_key, signature, meta: _ReadOnlyMeta | None,
+                           fingerprint: str | None = None) -> None:
+        with self._cache_lock:
+            existing = self._readonly_cache.get(cache_key)
+            if existing is not None and existing.signature == signature:
+                if meta is not None:
+                    existing.meta = meta
+                if fingerprint is not None:
+                    existing.fingerprint = fingerprint
+                self._readonly_cache.move_to_end(cache_key)
+                return
+            self._readonly_cache[cache_key] = _ReadOnlyCacheEntry(signature, meta, fingerprint)
+            self._readonly_cache.move_to_end(cache_key)
+            while len(self._readonly_cache) > READONLY_CACHE_LIMIT:
+                self._readonly_cache.popitem(last=False)
+
+    def _readonly_meta(self, skill_root: Path, source: str, layer: str, project_id: str | None,
+                       *, files) -> _ReadOnlyMeta | None:
+        cache_key = self._readonly_cache_key(skill_root, source, layer, project_id)
+        try:
+            file_list = list(files)
+            file_list.sort(key=lambda item: item[0])
+            skill_entry = next(((rel, path, info) for rel, path, info in file_list
+                                if rel == 'SKILL.md'), None)
+            if skill_entry is None:
+                return None
+            signature = tuple(
+                (rel, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
+                for rel, _, info in file_list
+            )
         except OSError:
             return None
         with self._cache_lock:
             cached = self._readonly_cache.get(cache_key)
-            if cached is not None and cached[0] == signature:
-                return cached[1]
+            if cached is not None and cached.signature == signature:
+                self._readonly_cache.move_to_end(cache_key)
+                return cached.meta
+        _, skill_path, skill_info = skill_entry
+        try:
+            document = _normalize_text(skill_path.read_bytes())
+            document_bytes = document.encode('utf-8')
+            metadata, _, _ = _parse_metadata(document, require_body=False)
+            name_key = _name_key(metadata.name)
+            identity = uuid5(_SKILL_NAMESPACE,
+                             f'opendirector-skill:{layer}:{project_id or ""}:{name_key}')
+            meta = _ReadOnlyMeta(
+                id=identity,
+                source=source,
+                layer=layer,
+                project_id=project_id,
+                metadata=metadata,
+                name_key=name_key,
+                created_at=_time_from_ns(skill_info.st_mtime_ns),
+                root=skill_root,
+                files=tuple((rel, path) for rel, path, _ in file_list),
+                signature=signature,
+                document_digest=hashlib.sha256(document_bytes).digest(),
+                view_token=_signature_token(signature),
+            )
+        except (OSError, _InvalidDocument, ValueError):
+            meta = None
+        self._remember_readonly(cache_key, signature, meta)
+        return meta
+
+    def _materialize_readonly(self, meta: _ReadOnlyMeta) -> _ReadOnlyItem | None:
         try:
             raw_files: dict[str, bytes] = {}
-            skill_info = None
-            for rel, path, info in files:
-                data = path.read_bytes()
-                raw_files[rel] = data
-                if rel == 'SKILL.md':
-                    skill_info = info
-            if skill_info is None:
+            for rel, path in meta.files:
+                raw_files[rel] = path.read_bytes()
+            if 'SKILL.md' not in raw_files:
                 return None
             document = _normalize_text(raw_files['SKILL.md'])
             document_bytes = document.encode('utf-8')
@@ -971,19 +1072,52 @@ class SkillLibrary:
                     len(normalized_bytes), content, valid_text=valid,
                 ))
             fingerprint = _document_fingerprint(files_digest)
-            name_key = _name_key(metadata.name)
-            identity = uuid5(_SKILL_NAMESPACE, f'opendirector-skill:{layer}:{project_id or ""}:{name_key}')
-            item = _ReadOnlyItem(
-                id=identity, source=source, layer=layer, project_id=project_id,
+            return _ReadOnlyItem(
+                id=meta.id, source=meta.source, layer=meta.layer, project_id=meta.project_id,
                 metadata=metadata, document=normalized, document_bytes=document_bytes,
-                resources=tuple(resources), fingerprint=fingerprint,
-                created_at=_time_from_ns(skill_info.st_mtime_ns),
+                resources=tuple(resources), fingerprint=fingerprint, created_at=meta.created_at,
             )
         except (OSError, _InvalidDocument, ValueError):
-            item = None
+            return None
+
+    def _readonly_fingerprint(self, meta: _ReadOnlyMeta) -> str | None:
+        cache_key = self._readonly_cache_key(meta.root, meta.source, meta.layer, meta.project_id)
         with self._cache_lock:
-            self._readonly_cache[cache_key] = (signature, item)
-        return item
+            cached = self._readonly_cache.get(cache_key)
+            if (cached is not None and cached.signature == meta.signature
+                    and cached.fingerprint is not None):
+                self._readonly_cache.move_to_end(cache_key)
+                return cached.fingerprint
+        try:
+            digest = hashlib.sha256()
+            for rel, path in meta.files:
+                if rel == 'SKILL.md':
+                    content_digest = meta.document_digest
+                else:
+                    normalized_bytes, _ = _normalize_text_bytes(path.read_bytes())
+                    content_digest = hashlib.sha256(normalized_bytes).digest()
+                digest.update(rel.encode('utf-8') + b'\0' + content_digest)
+            fingerprint = 'sha256:' + digest.hexdigest()
+        except OSError:
+            return None
+        self._remember_readonly(cache_key, meta.signature, meta, fingerprint)
+        return fingerprint
+
+    def _candidate_from_meta(self, meta: _ReadOnlyMeta, *, with_fingerprint: bool = True) -> _Candidate:
+        fingerprint = self._cached_readonly_fingerprint(meta) if with_fingerprint else None
+        return _Candidate(
+            id=meta.id,
+            source=meta.source,
+            layer=meta.layer,
+            name=meta.metadata.name,
+            name_key=meta.name_key,
+            description=meta.metadata.description,
+            version=1,
+            fingerprint=fingerprint,
+            read_only=True,
+            view_token=meta.view_token,
+            readonly=meta,
+        )
 
     def _workspace_root(self) -> Path:
         return Path(self.projects.library_state_dir) / 'skills'
@@ -1027,9 +1161,9 @@ class SkillLibrary:
             if key in seen_paths:
                 continue
             seen_paths.add(key)
-            for item in self._readonly_items(root, source, layer, pid):
-                if item.id == skill_id:
-                    return item
+            for meta in self._scan_readonly(root, source, layer, pid):
+                if meta.id == skill_id:
+                    return self._materialize_readonly(meta)
         return None
 
     def _builtin_root(self) -> Path:
@@ -1069,8 +1203,9 @@ class SkillLibrary:
         return sorted(((key, path) for key, path in rows.items()), key=lambda item: item[0])
 
     def _builtin_has_name(self, name_key: str) -> bool:
-        return any(_name_key(item.metadata.name) == name_key
-                   for item in self._readonly_items(self._builtin_root(), 'builtin', 'builtin', None))
+        return any(meta.name_key == name_key
+                   for meta in self._scan_readonly(
+                       self._builtin_root(), 'builtin', 'builtin', None))
 
     def _candidates(self, index: SkillIndex, source: str, project_id) -> list[tuple[int, _Candidate]]:
         layers: list[tuple[Path, str, str, str | None]] = []
@@ -1094,18 +1229,8 @@ class SkillLibrary:
                     candidates.append((order, self._entry_candidate(entry)))
                     order += 1
         for root, item_source, layer, pid in layers:
-            for item in self._readonly_items(root, item_source, layer, pid):
-                candidates.append((order, _Candidate(
-                    id=item.id,
-                    source=item.source,
-                    layer=item.layer,
-                    name=item.metadata.name,
-                    name_key=_name_key(item.metadata.name),
-                    description=item.metadata.description,
-                    version=1,
-                    fingerprint=item.fingerprint,
-                    read_only=True,
-                )))
+            for meta in self._scan_readonly(root, item_source, layer, pid):
+                candidates.append((order, self._candidate_from_meta(meta)))
                 order += 1
         priority = {'project': 0, 'workspace': 1, 'user': 2, 'builtin': 3}
         candidates.sort(key=lambda pair: (priority.get(pair[1].layer, 9), pair[0], pair[1].name_key, str(pair[1].id)))
@@ -1127,11 +1252,23 @@ class SkillLibrary:
             fingerprint=latest.documentFingerprint,
             read_only=False,
             state=entry.state,
+            view_token=latest.documentFingerprint,
         )
+
+    def _candidate_summary(self, candidate: _Candidate, shadow_sources: tuple[str, ...],
+                           shadow_layers: tuple[str, ...], *, effective: bool = True) -> SkillSummary | None:
+        fingerprint = candidate.fingerprint
+        if candidate.read_only and fingerprint is None and candidate.readonly is not None:
+            fingerprint = self._readonly_fingerprint(candidate.readonly)
+        if fingerprint is None:
+            return None
+        return self._summary(candidate, shadow_sources, shadow_layers,
+                             effective=effective, fingerprint=fingerprint)
 
     @staticmethod
     def _summary(candidate: _Candidate, shadow_sources: tuple[str, ...],
-                 shadow_layers: tuple[str, ...], *, effective: bool = True) -> SkillSummary:
+                 shadow_layers: tuple[str, ...], *, effective: bool = True,
+                 fingerprint: str | None = None) -> SkillSummary:
         return SkillSummary(
             id=candidate.id,
             source=candidate.source,
@@ -1140,7 +1277,7 @@ class SkillLibrary:
             name=candidate.name,
             description=candidate.description,
             version=candidate.version,
-            documentFingerprint=candidate.fingerprint,
+            documentFingerprint=fingerprint if fingerprint is not None else candidate.fingerprint,
             readOnly=candidate.read_only,
             effective=effective,
             shadowedSources=shadow_sources,
@@ -1203,32 +1340,6 @@ class SkillLibrary:
             project_id=item.project_id, read_only=True, versions=(1,),
         )
 
-    def _candidate_for_layer(self, index: SkillIndex, layer: str, project_id: str | None) -> list[_Candidate]:
-        if layer == 'builtin':
-            roots = [(self._builtin_root(), 'builtin', 'builtin', None)]
-        elif layer == 'workspace':
-            roots = [(self._workspace_root(), 'project', 'workspace', None)]
-        elif layer == 'project':
-            if project_id is None:
-                return []
-            roots = [(self._project_directory(project_id) / '.opendirector' / 'skills', 'project', 'project', project_id)]
-        elif layer == 'user':
-            roots = []
-            candidates = [self._entry_candidate(entry) for entry in index.entries.values() if entry.state == 'active']
-            return candidates
-        else:
-            return []
-        found = []
-        for root, source, name, pid in roots:
-            for item in self._readonly_items(root, source, name, pid):
-                found.append(_Candidate(
-                    id=item.id, source=item.source, layer=item.layer,
-                    name=item.metadata.name, name_key=_name_key(item.metadata.name),
-                    description=item.metadata.description, version=1,
-                    fingerprint=item.fingerprint, read_only=True,
-                ))
-        return found
-
     def _shadow_info(self, name_key: str, layer: str, project_id, index: SkillIndex):
         if layer == 'builtin':
             lower_layers: list[str] = []
@@ -1241,13 +1352,26 @@ class SkillLibrary:
         sources: list[str] = []
         layers: list[str] = []
         for lower in lower_layers:
-            for candidate in self._candidate_for_layer(index, lower, project_id):
-                if candidate.name_key != name_key:
-                    continue
-                if candidate.source not in sources:
-                    sources.append(candidate.source)
-                if lower not in layers:
-                    layers.append(lower)
+            matches: list[tuple[str, str]] = []
+            if lower == 'user':
+                for entry in index.entries.values():
+                    if entry.state == 'active' and _name_key(entry.name) == name_key:
+                        matches.append(('user', 'user'))
+            elif lower == 'builtin':
+                for meta in self._scan_readonly(
+                        self._builtin_root(), 'builtin', 'builtin', None):
+                    if meta.name_key == name_key:
+                        matches.append((meta.source, meta.layer))
+            elif lower == 'workspace':
+                for meta in self._scan_readonly(
+                        self._workspace_root(), 'project', 'workspace', None):
+                    if meta.name_key == name_key:
+                        matches.append((meta.source, meta.layer))
+            for source_name, layer_name in matches:
+                if source_name not in sources:
+                    sources.append(source_name)
+                if layer_name not in layers:
+                    layers.append(layer_name)
         return tuple(sources), tuple(layers)
 
 

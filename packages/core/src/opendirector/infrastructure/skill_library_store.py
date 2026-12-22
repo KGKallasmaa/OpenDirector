@@ -254,6 +254,11 @@ class SkillLibraryStore:
             self.store = store
             self.index: SkillIndex | None = None
             self.published = False
+            self.dirty = False
+
+        def commit(self, index: SkillIndex) -> None:
+            self.index = index
+            self.dirty = True
 
         def __enter__(self):
             self.store._thread_lock.acquire()
@@ -276,11 +281,14 @@ class SkillLibraryStore:
             created = list(getattr(self.store._tx_local, 'new_blobs', []))
             try:
                 if kind is None:
-                    self.store.write(self.index, transaction=self)
+                    if self.dirty:
+                        self.store.write(self.index, transaction=self)
+                    elif created:
+                        self._cleanup(created)
                 elif not self.published:
                     self._cleanup(created)
             except BaseException:
-                if kind is None and not self.published:
+                if kind is None and self.dirty and not self.published:
                     self._cleanup(created)
                 raise
             finally:
