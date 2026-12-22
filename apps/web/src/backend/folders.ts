@@ -14,7 +14,6 @@ export interface DiskSpace {
 
 interface WorkspaceLocation {
   disk?: DiskSpace | null;
-  nextDisk?: DiskSpace | null;
   source: FolderSource;
   nextSource: FolderSource;
   cacheSource?: FolderSource;

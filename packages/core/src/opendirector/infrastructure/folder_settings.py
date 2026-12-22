@@ -63,9 +63,7 @@ def describe(current: Location, desired: Location, cache: Location | None = None
                   next=str(desired.path), nextSource=desired.source,
                   restartRequired=current != desired or cache != next_cache,
                   change='folder' if current != desired else 'cache' if cache != next_cache else None)
-    result['disk'] = disk_space(current)
-    if current.path != desired.path:
-        result['nextDisk'] = disk_space(desired)
+    result['disk'] = disk_space(desired)
     if cache and next_cache:
         result.update(cache=str(cache.path), cacheSource=cache.source,
                       nextCache=str(next_cache.path), nextCacheSource=next_cache.source)

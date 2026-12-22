@@ -31,7 +31,7 @@ function FolderDisk({ disk }: { disk?: DiskSpace | null }) {
   );
 }
 
-export function WorkspaceSettings({ deployment = false }: { deployment?: boolean }) {
+export function WorkspaceSettings() {
   const { t } = useI18n();
   const [locations, setLocations] = useState<FolderLocations>();
   const [busy, setBusy] = useState(false);
@@ -75,46 +75,43 @@ export function WorkspaceSettings({ deployment = false }: { deployment?: boolean
       {fields.map(([key, label, hint]) => {
         const location = locations?.[key];
         if (!location) return null;
+        const pending = location.restartRequired;
+        const clear = location.custom && !editing && (
+          <button className="cw-settings-button cw-settings-button-quiet" disabled={busy} onClick={() => void save(key, null)}>
+            {t("settings.workspaceReset")}
+          </button>
+        );
         return (
           <div key={key} className="cw-settings-field cw-workspace-field" role="group" aria-label={t(label)}>
             <div className="cw-folder-info">
-              <details open={deployment}>
+              <details>
                 <summary onKeyDown={event => {
                   if (event.key === " ") event.stopPropagation();
                 }}>
                   <strong>{t(label)}</strong>
                   <span className="cw-folder-location">
-                    <span className="cw-folder-path">{location.current}</span>
+                    <span className="cw-folder-path" role={pending ? "status" : undefined} title={location.next}>
+                      {location.next}
+                    </span>
                     <FolderDisk disk={location.disk} />
                   </span>
-                  <span className="cw-folder-source">{sourceLabel(location.source, true)}</span>
+                  <span className="cw-folder-source">
+                    {pending ? t("settings.workspaceNext") : sourceLabel(location.source, true)}
+                  </span>
                   <CanvasIcon name="chevronDown" size={14} />
                 </summary>
-                <p>{t("settings.folderCurrent", { source: sourceLabel(location.source) })}</p>
+                <p>{t("settings.folderCurrent", { source: sourceLabel(location.source) })} {pending && location.current}</p>
                 {location.cache && location.cacheSource && (
                   <p>{t("settings.hfCache", { path: location.cache, source: sourceLabel(location.cacheSource) })}</p>
                 )}
-                <p>{t(hint)}</p>
-                {location.custom && !editing && (
-                  <button className="cw-settings-button cw-settings-button-quiet" disabled={busy} onClick={() => void save(key, null)}>
-                    {t("settings.workspaceReset")}
-                  </button>
+                {pending && location.nextCache && location.nextCacheSource && (
+                  <p>{t("settings.hfCacheNext", { path: location.nextCache, source: sourceLabel(location.nextCacheSource) })}</p>
                 )}
+                <p>{t(hint)}</p>
+                {!pending && clear}
               </details>
-              {location.restartRequired && location.change === "folder" && location.nextCache && location.nextCacheSource && (
-                <p>{t("settings.hfCacheNext", { path: location.nextCache, source: sourceLabel(location.nextCacheSource) })}</p>
-              )}
-              {location.restartRequired && (
-                <p role="status">
-                  {location.change === "folder"
-                    ? t("settings.workspaceNext", { path: location.next, source: sourceLabel(location.nextSource) })
-                    : location.nextCache && location.nextCacheSource && t("settings.hfCacheNext", {
-                        path: location.nextCache, source: sourceLabel(location.nextCacheSource),
-                      })}
-                  <FolderDisk disk={location.nextDisk} />
-                </p>
-              )}
             </div>
+            {pending && clear}
             <button className="cw-settings-button" disabled={busy}
               onClick={() => { setError(""); setEditing(key); }}>
               {t("settings.workspaceChoose")}
