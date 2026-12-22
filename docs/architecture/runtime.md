@@ -27,6 +27,20 @@ Both local installations can coexist. They have separate Python environments and
 
 DSH checks the workspace before starting a local instance. An existing responsive service yields `workspaceBusy`. A failed probe with a live recorded process can yield `offline`. This check applies to starts through the plugin. Opening the [desktop app](desktop.md) directly starts Electron's own Host. A shared directory alone provides no single-process guarantee.
 
+## Configuration, project data and model cache
+
+The desktop Host and background service resolve directories at startup. General settings and model setup share two folder choices. Remote paths belong to the machine running the service.
+
+| Responsibility | Location and switching rules |
+| --- | --- |
+| App settings and model credentials | The root defaults to `~/.opendirector`. Neither folder picker changes this root. |
+| Project data folder | `projects/` contains projects and assets. `.opendirector/` holds the project catalog and other project records. Each backend manages its environments, deployment records and logs under the default runtime root `.opendirector/local-inference/` inside the project data folder. |
+| Local models folder | Holds weights and cache files. A manual choice uses its `hub/` subfolder. Clearing it restores [cache path precedence](../guides/local-models.md). |
+
+The service and its child processes keep their startup paths until the service restarts. Switching the local models folder leaves projects and runtimes in place. Switching the project data folder preserves the weight cache location. Existing files stay in place. A new folder may require environment setup. Choose a trusted private directory.
+
+An explicit `OPENDIRECTOR_LOCAL_MODELS_ROOT` overrides the managed runtime root. H3 retains its explicit and saved installer location precedence. ComfyUI follows the shared folder rules without a separate global preference.
+
 ## Starting and stopping
 
 **Which process starts which? Platform wrappers are omitted.**

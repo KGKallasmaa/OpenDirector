@@ -12,7 +12,7 @@ Open **Settings → General → Local models folder**. Click **Choose folder**, 
 
 Use **Clear selection** to follow the environment or defaults again. Restart the desktop app or backend service to apply changes. System variables and existing files stay unchanged. H3 and MOSS download new weights to this cache. They can still read matching weights from the installation’s `models` folder when missing from the cache.
 
-Choose **Change storage locations** in Windows MOSS setup or open **Settings → General**. Check projects, weights and the ComfyUI runtime separately. Select a trusted private folder for the runtime. MOSS uses its `local-moss-sft` subfolder. Explicit H3 locations still take precedence. With no manual choice the runtime follows `OPENDIRECTOR_LOCAL_MODELS_ROOT` or the default. Check the pending paths and restart Desktop or the backend service. Return to the model to recheck space. Clearing the choice restores the original location. Files stay in place.
+Open **Change storage locations** in Windows MOSS setup or **Settings → General**. The project data folder holds projects, assets and project records. Inference environments default to its `.opendirector/local-inference/` subfolder. Choose a trusted private folder. App configuration stays under `~/.opendirector` by default. Change only **Local models folder** for weights and cache. Restart Desktop or the service and recheck space. Existing files stay in place. Changing projects may require preparing the environment again.
 
 ## Model library
 
@@ -222,9 +222,7 @@ Existing weights are not moved or deleted. If another tool removes required cach
 files, remove the deployment record and set it up again to restore them.
 
 Inference environments, deployment state, reference recordings, dynamic modules
-and logs remain application-managed. The desktop default
-is `~/Library/Application Support/OpenDirector/local-inference/`; source/API runs
-use `<OPENDIRECTOR_ROOT>/.opendirector/local-inference/`. Logs live in `logs/`.
+and logs remain application-managed. Desktop and source/API runs default to `.opendirector/local-inference/` under the project data folder. Logs live in `logs/`.
 `runtime.log` diagnoses environment preparation; model-specific logs diagnose
 downloads and startup. Disk shortage, interrupted downloads and startup failures
 are reported separately.
@@ -394,8 +392,7 @@ Setup selects the diffusion model by GPU memory. A 16 GB or larger card uses BF1
 A 12 GB card uses INT8. On 6 GB and 8 GB cards, ComfyUI also offloads weights to system memory.
 These low-memory settings are experimental. The **Turbo LoRA** switch controls sampling independently.
 Select **Download and start** to prepare managed ComfyUI and download the selected model, text encoder
-and VAE from Hugging Face. OpenDirector verifies the files and stores them under
-`%LOCALAPPDATA%\OpenDirector\local-moss-sft`, separately from H3. ComfyUI loads the model
+and VAE from Hugging Face. OpenDirector verifies the weights and stores them in the local model cache. The runtime uses the managed `local-moss-sft` subfolder, separate from H3. ComfyUI loads the model
 on the first request, so startup alone cannot confirm that enough GPU memory is available.
 
 **Turbo LoRA** defaults to on. First use downloads lvladikov’s rank-64 adapter for ComfyUI.

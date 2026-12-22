@@ -67,8 +67,7 @@ class FolderSettings:
     def snapshot(self) -> dict:
         active, pending = self.startup.active, self.startup.pending()
         return {'OPENDIRECTOR_ROOT': describe(active.workspace, pending.workspace),
-                'HF_HOME': describe(active.home, pending.home, active.hub, pending.hub),
-                'COMFY_RUNTIME_ROOT': describe(active.runtime, pending.runtime)}
+                'HF_HOME': describe(active.home, pending.home, active.hub, pending.hub)}
 
     def browse(self, query: FolderBrowse) -> dict:
         home = Path.home()

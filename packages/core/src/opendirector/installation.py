@@ -20,8 +20,7 @@ def default_data_root() -> Path:
     return (Path.home() / '.opendirector').resolve()
 
 
-FOLDER_FILES = {'OPENDIRECTOR_ROOT': 'project-location.json', 'HF_HOME': '.opendirector-hf-home.json',
-                'COMFY_RUNTIME_ROOT': '.opendirector-comfy-runtime.json'}
+FOLDER_FILES = {'OPENDIRECTOR_ROOT': 'project-location.json', 'HF_HOME': '.opendirector-hf-home.json'}
 
 
 @dataclass(frozen=True)
@@ -35,13 +34,11 @@ class Paths:
     workspace: Location
     home: Location
     hub: Location
-    runtime: Location
 
-    def resolve(self, workspace: Path | None, home: Path | None, runtime: Path | None) -> 'Paths':
+    def resolve(self, workspace: Path | None, home: Path | None) -> 'Paths':
         return Paths(Location(workspace, 'user') if workspace else self.workspace,
                      Location(home, 'user') if home else self.home,
-                     Location(home / 'hub', 'user') if home else self.hub,
-                     Location(runtime, 'user') if runtime else self.runtime)
+                     Location(home / 'hub', 'user') if home else self.hub)
 
 
 @dataclass(frozen=True)
@@ -57,8 +54,7 @@ class FolderSnapshot:
 
     def pending(self) -> Paths:
         return self.defaults.resolve(read_folder_choice(self.file('OPENDIRECTOR_ROOT')),
-                                     read_folder_choice(self.file('HF_HOME')),
-                                     read_folder_choice(self.file('COMFY_RUNTIME_ROOT')))
+                                     read_folder_choice(self.file('HF_HOME')))
 
     def serialize(self) -> str:
         return json.dumps(asdict(self), default=str)
@@ -76,12 +72,11 @@ def checked_folder(key: str, value: str) -> Path:
     if not root.is_absolute() or not root.is_dir():
         raise ValueError
     root = root.resolve(strict=True)
-    children = {'OPENDIRECTOR_ROOT': ('projects', '.opendirector'), 'HF_HOME': ('hub',),
-                'COMFY_RUNTIME_ROOT': ('local-moss-sft', 'local-h3')}[key]
+    children = ('projects', '.opendirector') if key == 'OPENDIRECTOR_ROOT' else ('hub',)
     for directory in (root, *(root / name for name in children)):
         if directory != root and not os.path.lexists(directory):
             continue
-        if key != 'HF_HOME' and directory.is_symlink():
+        if key == 'OPENDIRECTOR_ROOT' and directory.is_symlink():
             raise ValueError(directory)
         with tempfile.TemporaryFile(dir=directory):
             pass
@@ -150,13 +145,7 @@ def automatic_paths() -> tuple[Path, Paths]:
     home = Path(os.environ.get('HF_HOME') or cache / 'huggingface').expanduser().absolute()
     hub = Path(os.environ.get('HF_HUB_CACHE') or home / 'hub').expanduser().absolute()
     source = 'HF_HOME' if os.environ.get('HF_HOME') else 'XDG_CACHE_HOME' if os.environ.get('XDG_CACHE_HOME') else 'default'
-    runtime = os.environ.get('OPENDIRECTOR_LOCAL_MODELS_ROOT')
-    local = os.environ.get('LOCALAPPDATA')
-    default = (Path(local) if local else Path.home() / '.local' / 'share') / 'OpenDirector'
-    return repository, Paths(workspace, Location(home, source),
-                             Location(hub, 'HF_HUB_CACHE' if os.environ.get('HF_HUB_CACHE') else source),
-                             Location(Path(runtime).expanduser().absolute(), 'OPENDIRECTOR_LOCAL_MODELS_ROOT')
-                             if runtime else Location(default, 'LOCALAPPDATA' if local else 'default'))
+    return repository, Paths(workspace, Location(home, source), Location(hub, 'HF_HUB_CACHE' if os.environ.get('HF_HUB_CACHE') else source))
 
 
 def preference_directory() -> Path:
@@ -180,7 +169,7 @@ def folders() -> FolderSnapshot:
     base = preference_directory()
     repository, defaults = automatic_paths()
     choices = {key: startup_choice(key, base / name) for key, name in FOLDER_FILES.items()}
-    active = defaults.resolve(choices['OPENDIRECTOR_ROOT'][0], choices['HF_HOME'][0], choices['COMFY_RUNTIME_ROOT'][0])
+    active = defaults.resolve(choices['OPENDIRECTOR_ROOT'][0], choices['HF_HOME'][0])
     return FolderSnapshot(base, repository, defaults, active, {key: token for key, (_, token) in choices.items() if token})
 
 

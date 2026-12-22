@@ -43,7 +43,6 @@ export function WorkspaceSettings({ deployment = false }: { deployment?: boolean
   const fields = [
     ["OPENDIRECTOR_ROOT", "settings.workspace", "settings.workspaceHint"],
     ["HF_HOME", "settings.hfHome", "settings.hfHomeHint"],
-    ["COMFY_RUNTIME_ROOT", "settings.comfyRuntime", "settings.comfyRuntimeHint"],
   ] as const;
   return (
     <>
@@ -67,7 +66,7 @@ export function WorkspaceSettings({ deployment = false }: { deployment?: boolean
                   <p>{t("settings.hfCache", { path: location.cache, source: sourceLabel(location.cacheSource) })}</p>
                 )}
                 <p>{t(hint)}</p>
-                {location.custom && !editing && (!deployment || key !== "OPENDIRECTOR_ROOT") && (
+                {location.custom && !editing && (
                   <button className="cw-settings-button cw-settings-button-quiet" disabled={busy} onClick={() => void save(key, null)}>
                     {t("settings.workspaceReset")}
                   </button>
@@ -86,10 +85,10 @@ export function WorkspaceSettings({ deployment = false }: { deployment?: boolean
                 </p>
               )}
             </div>
-            {(!deployment || key !== "OPENDIRECTOR_ROOT") && <button className="cw-settings-button" disabled={busy}
+            <button className="cw-settings-button" disabled={busy}
               onClick={() => { setError(""); setEditing(key); }}>
               {t("settings.workspaceChoose")}
-            </button>}
+            </button>
           </div>
         );
       })}

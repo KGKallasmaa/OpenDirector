@@ -614,8 +614,11 @@ def test_shared_model_root_preserves_separate_runtime_and_weight_locations(tmp_p
     monkeypatch.setenv('OPENDIRECTOR_DESKTOP_USER_DATA', str(tmp_path / 'desktop'))
     monkeypatch.delenv('OPENDIRECTOR_LOCAL_H3_ROOT', raising=False)
     monkeypatch.delenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', raising=False)
-    assert config_root(tmp_path) == tmp_path / 'desktop' / 'local-inference'
-    assert default_root() == tmp_path / 'OpenDirector' / 'local-h3'
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path))
+    runtime = tmp_path / '.opendirector' / 'local-inference'
+    assert config_root(tmp_path) == runtime
+    assert default_root() == runtime / 'local-h3'
+    assert MossManager().root == runtime / 'local-moss-sft'
     shared = tmp_path / 'shared'
     monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(shared))
     monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'weights'))
