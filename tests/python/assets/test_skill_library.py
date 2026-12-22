@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import json
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import threading
@@ -1400,3 +1401,114 @@ def test_readonly_snapshot_persistent_changes_return_controlled_stale(env, monke
     assert response.headers['cache-control'] == 'no-store'
     assert response.json()['detail'] == (
         'The read-only skill files kept changing while they were read. Retry shortly.')
+
+
+
+def test_readonly_root_scan_retries_directory_rename_during_scan(env):
+    write_skill(env.builtin, 'alpha', 'Alpha\n')
+
+    def reset():
+        for name in ('old', 'new'):
+            folder = env.builtin / name
+            if folder.exists():
+                shutil.rmtree(folder)
+        write_skill(env.builtin, 'old', 'Old body\n')
+
+    def rename():
+        source = env.builtin / 'old'
+        target = env.builtin / 'new'
+        source.rename(target)
+        (target / 'SKILL.md').write_text(
+            text_doc('new', 'New description', 'New body\n'), encoding='utf-8')
+
+    reset()
+    seed = SkillLibrary(CreationProjects(env.local))
+    old_item = next(row for row in seed.list(source='builtin').items if row.name == 'old')
+    old_id = old_item.id
+
+    reset()
+    service = SkillLibrary(CreationProjects(env.local))
+    listing = run_with_mutation_after_metadata_scan(
+        service, 'old', rename, lambda: service.list(source='builtin'))
+    assert [item.name for item in listing.items] == ['alpha', 'new']
+    new_item = next(item for item in listing.items if item.name == 'new')
+    assert new_item.id != old_id
+    assert new_item.documentFingerprint == service.get(new_item.id).documentFingerprint
+
+    reset()
+    service = SkillLibrary(CreationProjects(env.local))
+    with pytest.raises(ProjectError) as missing:
+        run_with_mutation_after_metadata_scan(
+            service, 'old', rename,
+            lambda: service.get(old_id))
+    assert missing.value.code == 'skill_not_found'
+
+    reset()
+    service = SkillLibrary(CreationProjects(env.local))
+    with pytest.raises(ProjectError) as conflict:
+        run_with_mutation_after_metadata_scan(
+            service, 'old', rename,
+            lambda: service.import_skill(
+                text_doc('new', 'Upload', 'Body\n').encode(),
+                operation_id='rename-conflict'))
+    assert conflict.value.code == 'skill_builtin_name_conflict'
+
+    reset()
+    service = SkillLibrary(CreationProjects(env.local))
+    receipt = run_with_mutation_after_metadata_scan(
+        service, 'old', rename,
+        lambda: service.import_skill(
+            text_doc('old', 'Upload', 'Body\n').encode(),
+            operation_id='rename-old-free'))
+    assert receipt.skillId is not None
+
+
+def test_readonly_root_scan_retries_directory_rename_during_metadata_read(env, monkeypatch):
+    write_skill(env.builtin, 'alpha', 'Alpha\n')
+    folder = write_skill(env.builtin, 'old', 'Old body\n')
+    old_skill = folder / 'SKILL.md'
+    original_read = Path.read_bytes
+    mutated = {'done': False}
+
+    def renaming_read(self):
+        if self == old_skill and not mutated['done']:
+            mutated['done'] = True
+            target = env.builtin / 'new'
+            folder.rename(target)
+            (target / 'SKILL.md').write_text(
+                text_doc('new', 'New description', 'New body\n'), encoding='utf-8')
+        return original_read(self)
+
+    monkeypatch.setattr(Path, 'read_bytes', renaming_read)
+    service = SkillLibrary(CreationProjects(env.local))
+    listing = service.list(source='builtin')
+    assert [item.name for item in listing.items] == ['alpha', 'new']
+    assert mutated['done']
+
+
+def test_preview_snapshot_retries_rename_during_metadata_scan(env):
+    write_skill(env.builtin, 'alpha', 'Alpha\n')
+
+    def reset():
+        for name in ('snap-old', 'snap-new'):
+            folder = env.builtin / name
+            if folder.exists():
+                shutil.rmtree(folder)
+        write_skill(env.builtin, 'snap-old', 'Old body\n',
+                    **{'refs/a.md': 'old resource'})
+
+    def rename():
+        source = env.builtin / 'snap-old'
+        target = env.builtin / 'snap-new'
+        source.rename(target)
+        (target / 'SKILL.md').write_text(
+            text_doc('snap-new', 'New description', 'New body\n'), encoding='utf-8')
+
+    reset()
+    service = SkillLibrary(CreationProjects(env.local))
+    preview = run_with_mutation_after_metadata_scan(
+        service, 'snap-old', rename,
+        lambda: service.preview(text_doc('snap-new', 'Upload', 'Upload body\n').encode()))
+    assert [match.name for match in preview.matches] == ['snap-new']
+    assert preview.matches[0].effective is True
+    assert preview.matches[0].layer == 'builtin'
