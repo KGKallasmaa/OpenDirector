@@ -1,10 +1,3 @@
-"""Read-only source directory authorization and path-boundary validation.
-
-The validator is deliberately side-effect free: it opens each path component
-with ``O_NOFOLLOW`` and only stats/checks the pinned directory.  It never
-creates, renames or writes files, and it never probes writability by opening a
-directory for writing (POSIX directories cannot be opened that way).
-"""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
@@ -23,9 +16,8 @@ DEFAULT_SOURCE_ROOT_BASE = Path('/libraries')
 DEFAULT_MOUNTINFO_PATH = Path('/proc/self/mountinfo')
 
 _ESCAPE = re.compile(r'\\([0-7]{3})')
+_SPECIAL_MOUNT_ROOT = re.compile(r'^[A-Za-z][A-Za-z0-9_.-]*:\[[0-9]+\]$')
 
-# Stable error codes.  Messages carry both languages so startup paths and
-# future configuration/HTTP adapters can present a locatable reason.
 ERROR_MESSAGES: dict[str, tuple[str, str]] = {
     'source_roots_invalid': (
         '源目录声明无效：{detail}',
@@ -99,6 +91,10 @@ ERROR_MESSAGES: dict[str, tuple[str, str]] = {
         '源目录与私有卷重叠：{detail}',
         'Source root overlaps a private volume: {detail}',
     ),
+    'source_root_mount_root_unverifiable': (
+        '无法核验挂载根，拒绝只读源目录：{detail}',
+        'Cannot verify mount root for a read-only source directory: {detail}',
+    ),
     'source_root_mount_mismatch': (
         '源目录已打开设备与挂载不一致：{detail}',
         'Opened source root device does not match its mount: {detail}',
@@ -111,8 +107,6 @@ ERROR_MESSAGES: dict[str, tuple[str, str]] = {
 
 
 class SourceRootError(Exception):
-    """A fail-closed source root validation rejection with a stable code."""
-
     def __init__(self, code: str, *, path: str | os.PathLike[str] | None = None,
                  detail: str | None = None):
         self.code = code
@@ -154,8 +148,6 @@ class ValidatedSourceRoot:
 
 
 def _unescape_mountinfo(value: str) -> str:
-    # Linux mountinfo uses three-digit octal escapes for whitespace and
-    # backslashes.  Decode once, non-recursively.
     return _ESCAPE.sub(lambda match: chr(int(match.group(1), 8)), value)
 
 
@@ -187,8 +179,16 @@ def _normalize_mount_path(value: str, *, line: int) -> str:
                               detail=f'line {line}: invalid path {value!r}') from None
 
 
+def _parse_mount_root(value: str, *, line: int) -> str:
+    if value.startswith('/'):
+        return _normalize_mount_path(value, line=line)
+    if _SPECIAL_MOUNT_ROOT.fullmatch(value):
+        return value
+    raise SourceRootError('source_root_mountinfo_invalid',
+                          detail=f'line {line}: invalid path {value!r}')
+
+
 def parse_mountinfo(text: str) -> tuple[MountEntry, ...]:
-    """Parse Linux ``/proc/self/mountinfo`` text into mount entries."""
     if not isinstance(text, str):
         raise SourceRootError('source_root_mountinfo_invalid', detail='mountinfo is not text')
     mounts: list[MountEntry] = []
@@ -212,7 +212,7 @@ def parse_mountinfo(text: str) -> tuple[MountEntry, ...]:
         except (ValueError, TypeError):
             raise SourceRootError('source_root_mountinfo_invalid',
                                   detail=f'line {line_number}: invalid identifiers') from None
-        root = _normalize_mount_path(_unescape_mountinfo(fields[3]), line=line_number)
+        root = _parse_mount_root(_unescape_mountinfo(fields[3]), line=line_number)
         mount_point = _normalize_mount_path(_unescape_mountinfo(fields[4]), line=line_number)
         options = tuple(fields[5].split(','))
         read_only = 'ro' in options and 'rw' not in options
@@ -265,6 +265,31 @@ def _matching_mount(path: str, mounts: Sequence[MountEntry]) -> MountEntry | Non
             if best is None or (len(mount.mount_point), mount.mount_id) >= (len(best.mount_point), best.mount_id):
                 best = mount
     return best
+
+
+def _mount_relative_suffix(path: str, mount_point: str) -> str:
+    if path == mount_point:
+        return '/'
+    if mount_point == '/':
+        return path
+    return path[len(mount_point):]
+
+
+def _verified_mount_root(mount: MountEntry, *, path: str) -> str:
+    if not mount.root.startswith('/'):
+        raise SourceRootError('source_root_mount_root_unverifiable', path=path,
+                              detail=f'{mount.mount_point} (root {mount.root}, mount {mount.mount_id})')
+    return mount.root
+
+
+def _mounted_subtree(path: str, mount: MountEntry) -> str:
+    root = _verified_mount_root(mount, path=path)
+    suffix = _mount_relative_suffix(path, mount.mount_point)
+    if suffix == '/':
+        return root
+    if root == '/':
+        return suffix
+    return root.rstrip('/') + suffix
 
 
 def _open_directory_no_symlinks(path: str) -> tuple[int, list[int]]:
@@ -375,11 +400,6 @@ def validate_source_root(
     egid: int | None = None,
     groups: Sequence[int] | None = None,
 ) -> ValidatedSourceRoot:
-    """Validate one declared source root as a read-only, isolated mount.
-
-    ``mountinfo_text``/``mounts`` and ``statvfs``/``access``/identity values
-    are injection seams for tests; production callers use the defaults.
-    """
     if not _platform_supported(platform):
         raise SourceRootError('source_root_platform_unsupported',
                               detail=str(sys.platform if platform is None else platform))
@@ -409,17 +429,20 @@ def validate_source_root(
                 detail=f'{os.major(info.st_dev)}:{os.minor(info.st_dev)} != {selected.major}:{selected.minor}')
         if not selected.read_only:
             raise SourceRootError('source_root_writable_mount', path=normalized)
+        selected_subtree = _mounted_subtree(normalized, selected)
         for mount in mount_table:
             if _is_strict_descendant(mount.mount_point, normalized):
                 raise SourceRootError('source_root_nested_mount', path=normalized,
                                       detail=f'{mount.mount_point} (mount {mount.mount_id})')
         for mount in mount_table:
-            if mount.read_only:
+            if mount.read_only or mount.device != selected.device:
                 continue
-            if mount.device == selected.device and _overlap(mount.root, selected.root):
+            alias_root = _verified_mount_root(mount, path=normalized)
+            if _overlap(selected_subtree, alias_root):
                 raise SourceRootError(
                     'source_root_writable_alias', path=normalized,
-                    detail=f'{mount.mount_point} (root {mount.root}, device {mount.major}:{mount.minor})')
+                    detail=(f'{mount.mount_point} (root {mount.root}, device {mount.major}:{mount.minor}, '
+                            f'candidate subtree {selected_subtree})'))
         for name, private_path in private:
             if _overlap(normalized, private_path):
                 raise SourceRootError('source_root_private_overlap', path=normalized,
@@ -428,11 +451,14 @@ def validate_source_root(
             if private_mount is None:
                 raise SourceRootError('source_root_mountinfo_invalid',
                                       detail=f'no mount for private volume {name}: {private_path}')
-            if private_mount.device == selected.device and _overlap(private_mount.root, selected.root):
+            if private_mount.device != selected.device:
+                continue
+            private_subtree = _mounted_subtree(private_path, private_mount)
+            if _overlap(selected_subtree, private_subtree):
                 raise SourceRootError(
                     'source_root_private_overlap', path=normalized,
                     detail=(f'{name}: {private_path} shares device {selected.major}:{selected.minor} '
-                            f'and mount root subtree {selected.root} / {private_mount.root}'))
+                            f'and mount subtree {selected_subtree} / {private_subtree}'))
 
         read_only_flag = getattr(os, 'ST_RDONLY', 1)
         statvfs_impl = os.fstatvfs if statvfs is None else statvfs
@@ -487,19 +513,22 @@ def _parse_roots_value(raw: str | None) -> tuple[Path, ...]:
             raise SourceRootError('source_roots_invalid', detail='invalid JSON array') from None
         if not isinstance(items, list) or any(not isinstance(item, str) for item in items):
             raise SourceRootError('source_roots_invalid', detail='JSON value must be an array of paths')
-        entries = items
-    else:
-        entries = [item.strip() for item in value.split(os.pathsep)]
+        roots = []
+        for entry in items:
+            if not entry.strip():
+                raise SourceRootError('source_roots_invalid', detail='empty path entry')
+            roots.append(Path(entry))
+        return tuple(roots)
+    entries = [item.strip() for item in value.split(os.pathsep)]
     roots = []
     for entry in entries:
         if not entry:
-            continue
+            raise SourceRootError('source_roots_invalid', detail='empty path entry')
         roots.append(Path(entry))
     return tuple(roots)
 
 
 def declared_source_roots(environ: Mapping[str, str] | None = None) -> tuple[Path, ...]:
-    """Read declared source roots from ``OPENDIRECTOR_SOURCE_ROOTS``."""
     env = os.environ if environ is None else environ
     return _parse_roots_value(env.get(SOURCE_ROOTS_ENV))
 
@@ -511,7 +540,6 @@ def startup_private_volumes(
     scratch: str | os.PathLike[str] | None = None,
     extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Path]:
-    """Collect private-volume paths from an existing startup entrypoint."""
     volumes: dict[str, Path] = {}
     if workspace is not None:
         volumes['workspace'] = Path(workspace)
@@ -536,11 +564,6 @@ def validate_startup_source_roots(
     platform: str | None = None,
     **validator_kwargs: Any,
 ) -> tuple[ValidatedSourceRoot, ...]:
-    """Shared startup validation seam.
-
-    An empty root list is a strict no-op: it returns before reading mountinfo
-    or touching the filesystem.
-    """
     declared = declared_source_roots(environ) if roots is None else tuple(Path(root) for root in roots)
     if not declared:
         return ()

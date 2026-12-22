@@ -12,12 +12,6 @@ from opendirector.infrastructure import source_mounts as mounts
 pytestmark = pytest.mark.cpu
 
 
-# Source mount validation
-
-# Exercise the pure mountinfo parser, no-follow path checks and startup seams
-# with synthetic mount tables and real temporary directories.
-
-
 def encode_mount_path(path):
     text = str(path)
     return (text.replace('\\', '\\134').replace(' ', '\\040')
@@ -37,8 +31,6 @@ def device_of(path):
 
 
 def mount_table(*lines):
-    # Root filesystem always uses an unrelated device so temporary mounts do
-    # not accidentally look like aliases of the host root.
     root = mount_line(1, '/', '999:999', read_only=False)
     return '\n'.join([root, *lines]) + '\n'
 
@@ -199,6 +191,75 @@ def test_same_device_nonoverlapping_sibling_subtree_is_allowed(tmp_path):
     assert result.path == Path(str(root))
 
 
+def test_writable_alias_disjoint_sibling_on_shared_parent_mount_is_allowed(tmp_path):
+    base, root = library(tmp_path, 'photos')
+    device = device_of(root)
+    projects = tmp_path / 'projects'
+    table = mount_table(
+        mount_line(2, base, device, root='/', read_only=True),
+        mount_line(3, projects, device, root='/projects', read_only=False, parent=1),
+    )
+    result = mounts.validate_source_root(
+        root, controlled_base=base, mountinfo_text=table,
+        **read_only_kwargs(root))
+    assert result.path == Path(str(root))
+
+
+def test_unrelated_special_mount_root_does_not_block_validation(tmp_path):
+    base, root = library(tmp_path)
+    namespace = tmp_path / 'namespace'
+    namespace.mkdir()
+    table = mount_table(
+        mount_line(2, root, device_of(root), root='/photos', read_only=True),
+        mount_line(3, namespace, '222:222', root='mnt:[4026532298]', read_only=False, parent=1),
+    )
+    parsed = mounts.parse_mountinfo(table)
+    assert any(entry.root == 'mnt:[4026532298]' for entry in parsed)
+    result = mounts.validate_source_root(
+        root, controlled_base=base, mountinfo_text=table, **read_only_kwargs(root))
+    assert result.path == Path(str(root))
+
+
+def test_selected_special_mount_root_is_rejected(tmp_path):
+    base, root = library(tmp_path)
+    table = mount_table(
+        mount_line(2, root, device_of(root), root='mnt:[4026532298]', read_only=True))
+    error = assert_error('source_root_mount_root_unverifiable', mounts.validate_source_root,
+                         root, controlled_base=base, mountinfo_text=table,
+                         **read_only_kwargs(root))
+    assert 'mnt:[4026532298]' in error.detail
+
+
+def test_same_device_alias_with_special_mount_root_is_rejected(tmp_path):
+    base, root = library(tmp_path)
+    device = device_of(root)
+    alias = tmp_path / 'alias'
+    table = mount_table(
+        mount_line(2, root, device, root='/photos', read_only=True),
+        mount_line(3, alias, device, root='mnt:[4026532298]', read_only=False, parent=1),
+    )
+    error = assert_error('source_root_mount_root_unverifiable', mounts.validate_source_root,
+                         root, controlled_base=base, mountinfo_text=table,
+                         **read_only_kwargs(root))
+    assert 'mnt:[4026532298]' in error.detail
+
+
+def test_same_device_private_mount_with_special_mount_root_is_rejected(tmp_path):
+    base, root = library(tmp_path, 'travel')
+    device = device_of(root)
+    private_mount = tmp_path / 'private-volume'
+    private_mount.mkdir()
+    table = mount_table(
+        mount_line(2, base, device, root='/', read_only=True),
+        mount_line(3, private_mount, device, root='mnt:[4026532298]', read_only=True, parent=1),
+    )
+    error = assert_error('source_root_mount_root_unverifiable', mounts.validate_source_root,
+                         root, controlled_base=base, mountinfo_text=table,
+                         private_volumes={'workspace': private_mount},
+                         **read_only_kwargs(root))
+    assert 'mnt:[4026532298]' in error.detail
+
+
 @pytest.mark.parametrize('name', ['workspace', 'credentials', 'keys', 'guard', 'scratch'])
 def test_private_volume_path_overlap_is_rejected(tmp_path, name):
     base, root = library(tmp_path, 'library')
@@ -211,18 +272,31 @@ def test_private_volume_path_overlap_is_rejected(tmp_path, name):
 
 
 @pytest.mark.parametrize('name', ['workspace', 'credentials', 'keys', 'guard', 'scratch'])
-def test_private_volume_mount_subtree_overlap_is_rejected(tmp_path, name):
+def test_private_volume_sibling_on_shared_parent_mount_is_allowed(tmp_path, name):
     base, root = library(tmp_path, 'travel')
     private = base / name
     private.mkdir()
-    # Both paths share the same read-only mount and mount root subtree even
-    # though neither normalized path contains the other.
     table = mount_table(mount_line(2, base, device_of(root), root='/', read_only=True))
+    result = mounts.validate_source_root(
+        root, controlled_base=base, mountinfo_text=table,
+        private_volumes={name: private}, **read_only_kwargs(root))
+    assert result.path == Path(str(root))
+
+
+@pytest.mark.parametrize('name', ['workspace', 'credentials', 'keys', 'guard', 'scratch'])
+def test_private_volume_mount_subtree_true_overlap_is_rejected(tmp_path, name):
+    base, root = library(tmp_path, 'library')
+    device = device_of(root)
+    private_mount = tmp_path / f'private-{name}'
+    private_mount.mkdir()
+    table = mount_table(
+        mount_line(2, base, device, root='/travel', read_only=True),
+        mount_line(3, private_mount, device, root='/travel/library', read_only=True, parent=1),
+    )
     error = assert_error('source_root_private_overlap', mounts.validate_source_root,
                          root, controlled_base=base, mountinfo_text=table,
-                         private_volumes={name: private}, **read_only_kwargs(root))
+                         private_volumes={name: private_mount}, **read_only_kwargs(root))
     assert name in error.detail
-    assert str(private) in error.detail
 
 
 def test_missing_and_non_directory_paths_are_rejected(tmp_path):
@@ -348,7 +422,10 @@ def test_declared_source_roots_accepts_pathsep_json_and_rejects_invalid_values()
     assert mounts.declared_source_roots({
         mounts.SOURCE_ROOTS_ENV: json.dumps(['/alpha', '/beta path'])}) == (
             Path('/alpha'), Path('/beta path'))
-    for invalid in ['[', '{"path": "/alpha"}', '[1, 2]']:
+    assert mounts.declared_source_roots({mounts.SOURCE_ROOTS_ENV: '[]'}) == ()
+    for invalid in ['[', '{"path": "/alpha"}', '[1, 2]', '["/alpha", ""]', '[""]',
+                    '["/alpha", "   "]', f'/alpha{os.pathsep}', f'{os.pathsep}/alpha',
+                    os.pathsep]:
         assert_error('source_roots_invalid', mounts.declared_source_roots,
                      {mounts.SOURCE_ROOTS_ENV: invalid})
 
