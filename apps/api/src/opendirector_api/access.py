@@ -27,6 +27,8 @@ _REJECTION_BY_REASON = {
     "malformed_forwarded_header": ("invalid_local_request", "无效的本地应用请求。"),
     "invalid_scheme": ("invalid_local_request", "无效的本地应用请求。"),
     "invalid_fetch_site": ("invalid_local_request", "无效的本地应用请求。"),
+    "invalid_internal_token": ("invalid_local_request", "无效的本地应用请求。"),
+    "invalid_internal_request": ("invalid_local_request", "无效的本地应用请求。"),
 }
 
 ConfigResolver = Callable[[dict[str, Any]], AccessConfig]

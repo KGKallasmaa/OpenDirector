@@ -832,6 +832,157 @@ def test_server_and_desktop_disable_uvicorn_proxy_headers(tmp_path: Path, monkey
     assert desktop_captured["closed"] is True
 
 
+def test_api_trusted_proxy_internal_loopback_requests_require_process_token(
+    tmp_path: Path,
+) -> None:
+    config = _proxy_config(
+        allowed_hosts=("app.example",),
+        allowed_origins=("https://app.example",),
+        trusted_proxies=("10.0.0.0/8", "127.0.0.1/32"),
+    )
+    app = create_app(LocalProjects(tmp_path), access_config=config)
+    token = app.state.internal_access_token
+    assert isinstance(token, str) and len(token) >= 32
+
+    with TestClient(app, client=("10.0.0.2", 40000), base_url="http://127.0.0.1:8000") as proxied:
+        response = proxied.get(
+            "/api/health",
+            headers={
+                "X-OpenDirector-Request": "1",
+                "Host": "app.example",
+                "Origin": "https://app.example",
+                "X-Forwarded-For": "203.0.113.5",
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-Host": "app.example",
+            },
+        )
+        assert response.status_code == 200
+
+    from opendirector.application.motion.motion_web_render import motion_web_render_manager
+
+    page_token = motion_web_render_manager.register_page("<html>internal render ok</html>")
+    try:
+        with TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8000") as local:
+            internal_headers = {
+                "X-OpenDirector-Request": "1",
+                "Host": "127.0.0.1:8000",
+                "X-OpenDirector-Internal": token,
+            }
+            page_path = f"/api/creation/motion/render-page/{page_token}"
+            internal = local.get(page_path, headers=internal_headers)
+            assert internal.status_code == 200
+            assert "internal render ok" in internal.text
+            assert local.get(
+                page_path,
+                headers={k: v for k, v in internal_headers.items() if k != "X-OpenDirector-Internal"},
+            ).status_code == 403
+            assert local.get(
+                page_path,
+                headers={**internal_headers, "X-OpenDirector-Internal": "wrong"},
+            ).status_code == 403
+            assert local.post(
+                "/api/health",
+                headers=internal_headers,
+            ).status_code == 403
+            assert local.get(
+                page_path,
+                headers={**internal_headers, "X-Forwarded-For": "203.0.113.5"},
+            ).status_code == 403
+    finally:
+        motion_web_render_manager.remove_page(page_token)
+
+    remote_headers = {
+        "X-OpenDirector-Request": "1",
+        "Host": "127.0.0.1:8000",
+        "X-OpenDirector-Internal": token,
+    }
+    with TestClient(app, client=("10.0.0.2", 40000), base_url="http://127.0.0.1:8000") as remote:
+        assert remote.get("/api/health", headers=remote_headers).status_code == 403
+
+
+def test_pure_internal_token_requires_matching_token_and_loopback_get() -> None:
+    config = AccessConfig(
+        allowed_hosts=("app.example",),
+        allowed_origins=("https://app.example",),
+        allowed_schemes=("http", "https"),
+        internal_token="secret-token",
+    )
+    headers = _headers(
+        ("Host", "127.0.0.1:8000"),
+        ("X-OpenDirector-Internal", "secret-token"),
+    )
+    decision = evaluate_request(
+        peer="127.0.0.1",
+        server=("127.0.0.1", 8000),
+        scheme="http",
+        headers=headers,
+        config=config,
+        method="GET",
+    )
+    assert decision.allowed
+    assert decision.is_internal is True
+    assert decision.is_local_entry is True
+    assert decision.public_base_url is None
+
+    wrong = evaluate_request(
+        peer="127.0.0.1",
+        server=("127.0.0.1", 8000),
+        scheme="http",
+        headers=_headers(("Host", "127.0.0.1:8000"), ("X-OpenDirector-Internal", "wrong")),
+        config=config,
+        method="GET",
+    )
+    assert not wrong.allowed and wrong.reason == "invalid_internal_token"
+
+    duplicate = evaluate_request(
+        peer="127.0.0.1",
+        server=("127.0.0.1", 8000),
+        scheme="http",
+        headers=_headers(
+            ("Host", "127.0.0.1:8000"),
+            ("X-OpenDirector-Internal", "secret-token"),
+            ("X-OpenDirector-Internal", "secret-token"),
+        ),
+        config=config,
+        method="GET",
+    )
+    assert not duplicate.allowed and duplicate.reason == "invalid_internal_token"
+
+    wrong_method = evaluate_request(
+        peer="127.0.0.1",
+        server=("127.0.0.1", 8000),
+        scheme="http",
+        headers=headers,
+        config=config,
+        method="POST",
+    )
+    assert not wrong_method.allowed and wrong_method.reason == "invalid_internal_request"
+
+    proxied_loopback = evaluate_request(
+        peer="127.0.0.1",
+        server=("127.0.0.1", 8000),
+        scheme="http",
+        headers=_headers(
+            ("Host", "127.0.0.1:8000"),
+            ("X-OpenDirector-Internal", "secret-token"),
+            ("X-Forwarded-For", "203.0.113.5"),
+        ),
+        config=config,
+        method="GET",
+    )
+    assert not proxied_loopback.allowed and proxied_loopback.reason == "invalid_internal_request"
+
+    non_loopback = evaluate_request(
+        peer="10.0.0.2",
+        server=("127.0.0.1", 8000),
+        scheme="http",
+        headers=headers,
+        config=config,
+        method="GET",
+    )
+    assert not non_loopback.allowed and non_loopback.reason == "invalid_internal_request"
+
+
 def test_create_app_exposes_explicit_motion_internal_upstream(tmp_path: Path) -> None:
     app = create_app(
         LocalProjects(tmp_path),

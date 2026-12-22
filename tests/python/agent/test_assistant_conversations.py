@@ -1224,7 +1224,8 @@ def disconnect_turn(client, path, turn_id, *, conversation_id=None):
         scope = {'type': 'http', 'asgi': {'version': '3.0', 'spec_version': '2.3'},
             'http_version': '1.1', 'scheme': 'http', 'method': 'POST', 'root_path': '',
             'path': url, 'raw_path': url.encode(), 'query_string': b'',
-            'headers': [(key.lower().encode(), value.encode()) for key, value in client.headers.items()]
+            'headers': [(b'host', b'testserver')]
+                + [(key.lower().encode(), value.encode()) for key, value in client.headers.items()]
                 + [(b'content-type', b'application/json'), (b'content-length', str(len(body)).encode())],
             'server': ('testserver', 80), 'client': ('testclient', 50000)}
         await asyncio.wait_for(client.app(scope, receive, send_event), 5)

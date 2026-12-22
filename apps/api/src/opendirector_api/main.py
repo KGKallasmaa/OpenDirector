@@ -2,6 +2,7 @@ import asyncio
 from dataclasses import replace
 from contextlib import asynccontextmanager
 import logging
+import secrets
 import sqlite3
 from urllib.parse import urlparse
 from uuid import UUID
@@ -210,6 +211,7 @@ def _build_app(store, chat_provider, generation_provider, capability_probe, loca
                             await asyncio.to_thread(local_moss.shutdown)
 
     app = FastAPI(title="OpenDirector Local API", version="0.1.10", lifespan=lifespan)
+    app.state.internal_access_token = None if lan_access is not None else secrets.token_urlsafe(32)
     event_hub = ProjectEventHub()
     if desktop_media is not None:
         from opendirector.application.library.linked_imports import LinkedImports
@@ -606,7 +608,11 @@ def _build_app(store, chat_provider, generation_provider, capability_probe, loca
 
 
 def install_access_middleware(app: FastAPI, access_config: AccessConfig, lan_access: LanAccess | None) -> None:
-    config = lan_access.access_config if lan_access is not None else access_config
+    if lan_access is not None:
+        config = lan_access.access_config
+    else:
+        token = getattr(app.state, "internal_access_token", None)
+        config = replace(access_config, internal_token=token) if token else access_config
     app.add_middleware(AccessMiddleware, config=config)
 
 
@@ -687,6 +693,7 @@ def recovery_app(settings: FolderSettings, lan_access: LanAccess | None,
     app.state.project_store = None
     app.state.desktop_activity = lambda: dict(agents=0, generations=0, tools=0)
     app.state.lan_access = lan_access
+    app.state.internal_access_token = None if lan_access is not None else secrets.token_urlsafe(32)
     register_access(app, lan_access)
     register_web(app, lan_access, recovery=True)
     install_access_middleware(app, access_config or local_access_config(), lan_access)

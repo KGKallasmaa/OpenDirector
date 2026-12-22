@@ -249,6 +249,8 @@ def test_render_base_url_prefers_explicit_internal_upstream_and_rejects_invalid_
         "https://127.0.0.1:18001",
         "http://192.168.1.10:18001",
         "http://127.0.0.1:18001/path",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:0/",
         "http://user:pass@127.0.0.1:18001",
         "not-a-url",
     ):

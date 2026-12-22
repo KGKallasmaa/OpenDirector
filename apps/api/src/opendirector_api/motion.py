@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from opendirector.domain.access import loopback_base_url_from_server
+from opendirector.domain.access import INTERNAL_ACCESS_HEADER, loopback_base_url_from_server
 from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.application.creation.creation_media_publication import (
     prepare_motion_publication,
@@ -138,8 +138,12 @@ def _explicit_internal_base_url(value: Any) -> str | None:
     ):
         return None
     try:
-        port = parts.port or 80
+        port = parts.port
     except ValueError:
+        return None
+    if port is None:
+        port = 80
+    if not 1 <= port <= 65535:
         return None
     return loopback_base_url_from_server((parts.hostname, port))
 
@@ -153,6 +157,15 @@ def _render_base_url(request: Request) -> str | None:
     if explicit is not None:
         return _explicit_internal_base_url(explicit)
     return _loopback_base_url_from_server(request.scope.get("server"))
+
+
+def _render_headers(request: Request) -> dict[str, str]:
+    headers = {"X-OpenDirector-Request": "1"}
+    app = request.scope.get("app")
+    token = getattr(getattr(app, "state", None), "internal_access_token", None)
+    if isinstance(token, str) and token:
+        headers[INTERNAL_ACCESS_HEADER] = token
+    return headers
 
 
 class MotionTextInput(BaseModel):
@@ -369,7 +382,7 @@ def motion_routes(
     @router.post("/chat")
     async def chat_motion_director(body: MotionChatRequest, request: Request):
         render_base_url = _render_base_url(request)
-        extra_headers = {"X-OpenDirector-Request": "1"}
+        extra_headers = _render_headers(request)
         desktop_token = request.headers.get("x-opendirector-desktop")
         if desktop_token:
             extra_headers["X-OpenDirector-Desktop"] = desktop_token
@@ -451,7 +464,7 @@ def motion_routes(
     @router.post("/inspect-frames")
     async def inspect_motion_frames(body: MotionInspectFramesRequest, request: Request):
         base_url = _render_base_url(request)
-        extra_headers = {"X-OpenDirector-Request": "1"}
+        extra_headers = _render_headers(request)
         desktop_token = request.headers.get("x-opendirector-desktop")
         if desktop_token:
             extra_headers["X-OpenDirector-Desktop"] = desktop_token
@@ -581,7 +594,7 @@ def motion_routes(
     @router.post("/render-jobs")
     async def start_motion_render_job(body: MotionWebRenderRequest, request: Request):
         base_url = _render_base_url(request)
-        extra_headers = {"X-OpenDirector-Request": "1"}
+        extra_headers = _render_headers(request)
         desktop_token = request.headers.get("x-opendirector-desktop")
         if desktop_token:
             extra_headers["X-OpenDirector-Desktop"] = desktop_token

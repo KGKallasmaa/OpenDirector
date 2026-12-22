@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+from hmac import compare_digest
 import ipaddress
 import re
 from collections.abc import Mapping, Sequence
@@ -29,6 +30,8 @@ DEFAULT_CONTAINER_BRIDGE_NETWORKS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0
 FORWARDING_HEADERS = frozenset(
     {"forwarded", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-forwarded-port"}
 )
+INTERNAL_ACCESS_HEADER = "X-OpenDirector-Internal"
+_INTERNAL_HEADER_NAME = INTERNAL_ACCESS_HEADER.lower()
 FETCH_SITE_VALUES = frozenset({"same-origin", "same-site", "cross-site", "none"})
 _SCHEMES = frozenset({"http", "https"})
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -66,6 +69,7 @@ class AccessConfig:
     container_networks: tuple[str, ...] = ()
     local_peer_aliases: tuple[str, ...] = ()
     required_server_hosts: tuple[str, ...] = ()
+    internal_token: str | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -91,6 +95,10 @@ class AccessConfig:
         for alias in self.local_peer_aliases:
             if not alias.strip():
                 raise AccessConfigError("local_peer_aliases must not contain empty names")
+        if self.internal_token is not None and (
+            not isinstance(self.internal_token, str) or not self.internal_token
+        ):
+            raise AccessConfigError("internal_token must be a non-empty string")
 
 
 @dataclass(frozen=True)
@@ -112,6 +120,7 @@ class AccessDecision:
     is_local_entry: bool = False
     local_entry_kind: str | None = None
     forwarded_via: str | None = None
+    is_internal: bool = False
 
 
 @dataclass(frozen=True)
@@ -173,6 +182,7 @@ def evaluate_request(
     scheme: str | None,
     headers: Sequence[tuple[str | bytes, str | bytes]],
     config: AccessConfig,
+    method: str | None = None,
 ) -> AccessDecision:
     """Evaluate one HTTP request from framework-neutral connection facts.
 
@@ -212,6 +222,70 @@ def evaluate_request(
     forwarding_present = bool(FORWARDING_HEADERS.intersection(values_by_name))
     peer_ip = _parse_peer(peer, config.local_peer_aliases)
     peer_is_trusted = peer_ip is not None and _ip_in_networks(peer_ip, config.trusted_proxies)
+
+    internal_values = values_by_name.get(_INTERNAL_HEADER_NAME, ())
+    if internal_values:
+        if config.internal_token is None or len(internal_values) != 1:
+            return rejected("invalid_internal_token")
+        try:
+            matches = compare_digest(
+                internal_values[0].encode("latin1"), config.internal_token.encode("latin1")
+            )
+        except UnicodeEncodeError:
+            matches = False
+        if not matches:
+            return rejected("invalid_internal_token")
+        internal_method = (method or "").strip().upper()
+        internal_port = direct_host.port if direct_host.port is not None else 80
+        internal_origin_valid = True
+        origins = values_by_name.get("origin", ())
+        if origins:
+            if len(origins) != 1:
+                internal_origin_valid = False
+            else:
+                try:
+                    internal_origin_valid = _parse_origin(origins[0]) == (
+                        "http", direct_host.host, internal_port
+                    )
+                except ValueError:
+                    internal_origin_valid = False
+        fetch_sites = values_by_name.get("sec-fetch-site", ())
+        fetch_site_valid = True
+        if fetch_sites:
+            if len(fetch_sites) != 1:
+                fetch_site_valid = False
+            else:
+                fetch_site_valid = fetch_sites[0].strip().lower() in {"same-origin", "none"}
+        if (
+            internal_method in {"GET", "HEAD"}
+            and direct_scheme == "http"
+            and not forwarding_present
+            and peer_ip is not None
+            and peer_ip.is_loopback
+            and _is_loopback_host(direct_host.host)
+            and internal_origin_valid
+            and fetch_site_valid
+        ):
+            internal_scheme = "http"
+            internal_authority = _format_authority(direct_host.host, internal_port, internal_scheme)
+            return AccessDecision(
+                allowed=True,
+                effective_scheme=internal_scheme,
+                secure=False,
+                host=direct_host.host,
+                port=internal_port,
+                authority=internal_authority,
+                public_base_url=None,
+                client_ip=str(peer_ip),
+                is_proxied=False,
+                proxy_trusted=False,
+                trusted_chain_length=0,
+                is_local_entry=True,
+                local_entry_kind="loopback",
+                forwarded_via=None,
+                is_internal=True,
+            )
+        return rejected("invalid_internal_request")
 
     if forwarding_present and not peer_is_trusted:
         return rejected("untrusted_forwarded_header")
@@ -371,6 +445,7 @@ def evaluate_asgi_scope(scope: Mapping[str, Any], config: AccessConfig) -> Acces
         scheme=scope.get("scheme"),
         headers=scope.get("headers") or (),
         config=config,
+        method=scope.get("method"),
     )
 
 
@@ -725,6 +800,15 @@ def _normalize_host(raw: str) -> str:
     if not all(_HOST_LABEL_RE.match(label) for label in text.split(".")):
         raise ValueError("invalid host")
     return text
+
+
+def _is_loopback_host(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return _normalize_ip(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _normalize_bind_name(raw: str) -> str:
