@@ -24,7 +24,7 @@ import threading
 from filelock import FileLock
 from pydantic import ValidationError
 
-from opendirector.domain.creation.library_skills import SkillIndex
+from opendirector.domain.creation.library_skills import SkillIndex, SkillMutationReceipt
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.directories import sync_directory
 from opendirector.infrastructure.local_projects import child, staged_json
@@ -37,6 +37,26 @@ _DIGEST = re.compile(r'^[0-9a-f]{64}$')
 
 def _corrupt_index() -> ProjectError:
     return ProjectError('技能库索引损坏或格式版本不受支持，未覆盖原文件。', 409, code='skill_storage_corrupt')
+
+
+def _parse_index(raw) -> SkillIndex:
+    if not isinstance(raw, dict):
+        raise ValueError('Skill index must be an object')
+    if set(raw) != {'version', 'revision', 'entries', 'operations'}:
+        raise ValueError('Skill index is incomplete or has unknown fields')
+    if type(raw['version']) is not int or raw['version'] != 1:
+        raise ValueError('Unsupported skill index version')
+    if type(raw['revision']) is not int or raw['revision'] < 1:
+        raise ValueError('Invalid skill index revision')
+    if not isinstance(raw['entries'], dict) or not isinstance(raw['operations'], dict):
+        raise ValueError('Invalid skill index collections')
+    index = SkillIndex.model_validate(raw)
+    for operation in index.operations.values():
+        try:
+            SkillMutationReceipt.model_validate(operation.response)
+        except Exception:
+            raise ValueError('Invalid stored skill operation response') from None
+    return index
 
 
 class SkillLibraryStore:
@@ -87,8 +107,8 @@ class SkillLibraryStore:
             if self.index_path.is_symlink() or not self.index_path.is_file():
                 raise ValueError('Invalid skill index file')
             raw = json.loads(self.index_path.read_text(encoding='utf-8'))
-            index = SkillIndex.model_validate(raw)
-        except (OSError, ValueError, TypeError, UnicodeDecodeError, ValidationError):
+            index = _parse_index(raw)
+        except (OSError, ValueError, TypeError, UnicodeDecodeError, ValidationError, RecursionError):
             with self._cache_lock:
                 self._index_cache = None
             raise _corrupt_index() from None
@@ -97,12 +117,14 @@ class SkillLibraryStore:
                 self._index_cache = (signature, index)
         return index
 
-    def write(self, index: SkillIndex) -> None:
+    def write(self, index: SkillIndex, *, transaction=None) -> None:
         self._ensure_dirs()
         payload = index.model_dump(mode='json', exclude_none=False)
         with staged_json(self.index_path, payload) as publish:
             self._checkpoint('index_before_replace')
             publish()
+        if transaction is not None:
+            transaction.published = True
         sync_directory(self.root)
         signature = self._signature()
         with self._cache_lock:
@@ -112,6 +134,7 @@ class SkillLibraryStore:
         def __init__(self, store: 'SkillLibraryStore'):
             self.store = store
             self.index: SkillIndex | None = None
+            self.published = False
 
         def __enter__(self):
             self.store._thread_lock.acquire()
@@ -134,11 +157,11 @@ class SkillLibraryStore:
             created = list(getattr(self.store._tx_local, 'new_blobs', []))
             try:
                 if kind is None:
-                    self.store.write(self.index)
-                else:
+                    self.store.write(self.index, transaction=self)
+                elif not self.published:
                     self._cleanup(created)
             except BaseException:
-                if kind is None:
+                if kind is None and not self.published:
                     self._cleanup(created)
                 raise
             finally:
@@ -202,13 +225,13 @@ class SkillLibraryStore:
                 os.fsync(stream.fileno())
             self._checkpoint('blob_before_replace')
             os.replace(temporary, path)
+            created = getattr(self._tx_local, 'new_blobs', None)
+            if created is not None:
+                created.append(sha)
             sync_directory(self.blobs)
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
-        created = getattr(self._tx_local, 'new_blobs', None)
-        if created is not None:
-            created.append(sha)
         return sha
 
     def read_blob(self, sha: str) -> bytes:

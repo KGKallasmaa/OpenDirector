@@ -25,6 +25,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 import zipfile
 
 import yaml
+from pydantic import ValidationError
 from yaml import events as yaml_events
 
 from opendirector.domain.creation.library_skills import (
@@ -357,6 +358,8 @@ def _validate_relative_path(path: str) -> list[str]:
 
 def _validate_resource_path(path: str) -> str:
     parts = _validate_relative_path(path)
+    if len(path) > 512:
+        raise _InvalidDocument('resource path exceeds the contract length limit')
     if unicodedata.normalize('NFC', path) != path:
         raise _InvalidDocument('resource path is not NFC normalized')
     if path != 'SKILL.md' and Path(path).suffix.lower() not in _SUPPORTED_EXTENSIONS:
@@ -388,102 +391,116 @@ def _parse_zip_document(data: bytes) -> _ParsedSkill:
     raw_digest = _digest_bytes(data)
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
-    except (zipfile.BadZipFile, OSError, ValueError):
+    except (ProjectError, _InvalidDocument):
+        raise
+    except Exception:
         raise _format_error() from None
-    with archive:
-        infos = archive.infolist()
-        if len(infos) > SKILL_MAX_ZIP_ENTRIES:
+    try:
+        with archive:
+            return _parse_open_zip(archive, raw_digest)
+    except ProjectError:
+        raise
+    except _InvalidDocument:
+        raise _format_error() from None
+    except Exception:
+        raise _format_error() from None
+
+
+def _parse_open_zip(archive: zipfile.ZipFile, raw_digest: str) -> _ParsedSkill:
+    infos = archive.infolist()
+    if len(infos) > SKILL_MAX_ZIP_ENTRIES:
+        raise _too_large()
+    seen: set[str] = set()
+    entries: list[tuple[zipfile.ZipInfo, str]] = []
+    for info in infos:
+        name = info.filename
+        is_directory = name.endswith('/') or info.is_dir()
+        check_name = name[:-1] if name.endswith('/') else name
+        if not check_name:
+            raise _format_error()
+        _validate_relative_path(check_name)
+        key = unicodedata.normalize('NFC', check_name).casefold()
+        if key in seen:
+            raise _format_error()
+        seen.add(key)
+        mode = (info.external_attr >> 16) & 0o170000
+        if mode == stat.S_IFLNK or stat.S_ISLNK(mode):
+            raise _format_error()
+        if info.flag_bits & 0x1:
+            raise _format_error()
+        if is_directory or mode == stat.S_IFDIR:
+            continue
+        if mode not in (0, stat.S_IFREG):
+            raise _format_error()
+        entries.append((info, check_name))
+    if not entries:
+        raise _format_error()
+    skill_entries = [(info, name) for info, name in entries
+                     if name.rsplit('/', 1)[-1] == 'SKILL.md']
+    if len(skill_entries) != 1:
+        raise _format_error()
+    _, skill_path = skill_entries[0]
+    prefix = skill_path[:-len('SKILL.md')]
+    files: dict[str, bytes] = {}
+    raw_files: dict[str, bytes] = {}
+    for info, full_name in entries:
+        if prefix:
+            if not full_name.startswith(prefix):
+                raise _format_error()
+            relative = full_name[len(prefix):]
+        else:
+            relative = full_name
+        relative = _validate_resource_path(relative)
+        if relative in files:
+            raise _format_error()
+        if info.file_size > SKILL_MAX_DOCUMENT_BYTES:
             raise _too_large()
-        seen: set[str] = set()
-        entries: list[tuple[zipfile.ZipInfo, str]] = []
-        for info in infos:
-            name = info.filename
-            is_directory = name.endswith('/') or info.is_dir()
-            check_name = name[:-1] if name.endswith('/') else name
-            if not check_name:
-                raise _format_error()
-            _validate_relative_path(check_name)
-            key = unicodedata.normalize('NFC', check_name).casefold()
-            if key in seen:
-                raise _format_error()
-            seen.add(key)
-            mode = (info.external_attr >> 16) & 0o170000
-            if mode == stat.S_IFLNK or stat.S_ISLNK(mode):
-                raise _format_error()
-            if info.flag_bits & 0x1:
-                raise _format_error()
-            if is_directory or mode == stat.S_IFDIR:
-                continue
-            if mode not in (0, stat.S_IFREG):
-                raise _format_error()
-            entries.append((info, check_name))
-        if not entries:
-            raise _format_error()
-        skill_entries = [(info, name) for info, name in entries
-                         if name.rsplit('/', 1)[-1] == 'SKILL.md']
-        if len(skill_entries) != 1:
-            raise _format_error()
-        _, skill_path = skill_entries[0]
-        prefix = skill_path[:-len('SKILL.md')]
-        files: dict[str, bytes] = {}
-        raw_files: dict[str, bytes] = {}
-        for info, full_name in entries:
-            if prefix:
-                if not full_name.startswith(prefix):
-                    raise _format_error()
-                relative = full_name[len(prefix):]
-            else:
-                relative = full_name
-            relative = _validate_resource_path(relative)
-            if relative in files:
-                raise _format_error()
-            if info.file_size > SKILL_MAX_DOCUMENT_BYTES:
-                raise _too_large()
-            remaining = SKILL_MAX_DOCUMENT_BYTES + 1
-            try:
-                with archive.open(info) as stream:
-                    raw = stream.read(remaining)
-            except (zipfile.BadZipFile, OSError, RuntimeError, ValueError):
-                raise _format_error() from None
-            if len(raw) > SKILL_MAX_DOCUMENT_BYTES:
-                raise _too_large()
-            raw_files[relative] = raw
-        resources: list[_Resource] = []
-        total = 0
-        for relative, raw in sorted(raw_files.items()):
-            try:
-                text = _normalize_text(raw)
-            except _InvalidDocument:
-                raise _format_error() from None
-            normalized = text.encode('utf-8')
-            if len(normalized) > SKILL_MAX_DOCUMENT_BYTES:
-                raise _too_large()
-            total += len(normalized)
-            if total > SKILL_MAX_NORMALIZED_BYTES:
-                raise _too_large()
-            files[relative] = normalized
-            if relative != 'SKILL.md':
-                resources.append(_Resource(
-                    relative, normalized, _digest_bytes(normalized), len(normalized), text,
-                ))
-        if len(resources) > SKILL_MAX_RESOURCES:
-            raise _too_large()
-        if 'SKILL.md' not in raw_files:
-            raise _format_error()
+        remaining = SKILL_MAX_DOCUMENT_BYTES + 1
         try:
-            metadata, body, document = _parse_metadata(_normalize_text(raw_files['SKILL.md']), require_body=True)
+            with archive.open(info) as stream:
+                raw = stream.read(remaining)
+        except (ProjectError, _InvalidDocument):
+            raise
+        except Exception:
+            raise _format_error() from None
+        if len(raw) > SKILL_MAX_DOCUMENT_BYTES:
+            raise _too_large()
+        raw_files[relative] = raw
+    resources: list[_Resource] = []
+    total = 0
+    for relative, raw in sorted(raw_files.items()):
+        try:
+            text = _normalize_text(raw)
         except _InvalidDocument:
             raise _format_error() from None
-        document_bytes = raw_files['SKILL.md']
-        # Recompute in normalized form so BOM/CRLF never affects the fingerprint.
-        document_bytes = _normalize_text(raw_files['SKILL.md']).encode('utf-8')
-        if len(document_bytes) > SKILL_MAX_DOCUMENT_BYTES:
+        normalized = text.encode('utf-8')
+        if len(normalized) > SKILL_MAX_DOCUMENT_BYTES:
             raise _too_large()
-        files['SKILL.md'] = document_bytes
-        return _ParsedSkill(
-            metadata=metadata, document=document, document_bytes=document_bytes, body=body,
-            resources=tuple(resources), fingerprint=_document_fingerprint(files), raw_digest=raw_digest,
-        )
+        total += len(normalized)
+        if total > SKILL_MAX_NORMALIZED_BYTES:
+            raise _too_large()
+        files[relative] = normalized
+        if relative != 'SKILL.md':
+            resources.append(_Resource(
+                relative, normalized, _digest_bytes(normalized), len(normalized), text,
+            ))
+    if len(resources) > SKILL_MAX_RESOURCES:
+        raise _too_large()
+    if 'SKILL.md' not in raw_files:
+        raise _format_error()
+    try:
+        metadata, body, document = _parse_metadata(_normalize_text(raw_files['SKILL.md']), require_body=True)
+    except _InvalidDocument:
+        raise _format_error() from None
+    # Recompute in normalized form so BOM/CRLF never affects the fingerprint.
+    document_bytes = _normalize_text(raw_files['SKILL.md']).encode('utf-8')
+    if len(document_bytes) > SKILL_MAX_DOCUMENT_BYTES:
+        raise _too_large()
+    files['SKILL.md'] = document_bytes
+    return _ParsedSkill(
+        metadata=metadata, document=document, document_bytes=document_bytes, body=body,
+        resources=tuple(resources), fingerprint=_document_fingerprint(files), raw_digest=raw_digest,
+    )
 
 
 def _parse_user_document(data: bytes, format: SkillInputFormat = 'auto') -> _ParsedSkill:
@@ -648,6 +665,8 @@ class SkillLibrary:
         key = UUID(str(skill_id))
         index = self.store.read()
         content = self._resolve_content(index, key, version, project_id, allow_deleted=True)
+        if any(not item.path or len(item.path) > 512 for item in content.resources):
+            raise ProjectError('技能资源路径超出接口长度上限，无法完整返回。', 422, code='skill_export_unsupported')
         shadow_sources, shadow_layers = self._shadow_info(
             _name_key(content.metadata.name), content.layer, content.project_id, index,
         )
@@ -846,7 +865,11 @@ class SkillLibrary:
             return None
         if existing.requestFingerprint != fingerprint:
             raise _operation_error()
-        return SkillMutationReceipt.model_validate(existing.response)
+        try:
+            return SkillMutationReceipt.model_validate(existing.response)
+        except (ValidationError, TypeError, ValueError, RecursionError):
+            raise ProjectError('技能库索引损坏或格式版本不受支持，未覆盖原文件。', 409,
+                               code='skill_storage_corrupt') from None
 
     @staticmethod
     def _commit_index(index: SkillIndex, entries: dict, operation_id: str, action: str,

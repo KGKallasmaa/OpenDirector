@@ -772,3 +772,147 @@ def test_copy_idempotency_and_same_operation_concurrency(env):
     rows = [row for row in env.client.get('/api/library/skills', params={'source': 'user'}).json()['items']
             if row['name'] == 'same-op-race']
     assert len(rows) == 1 and rows[0]['version'] == 1
+
+
+def test_post_publish_sync_failure_keeps_committed_index_and_blobs(env, monkeypatch):
+    import opendirector.infrastructure.skill_library_store as store_module
+
+    service = SkillLibrary(CreationProjects(env.local))
+    original = store_module.sync_directory
+    failed = {'once': True}
+
+    def flaky_sync(path):
+        if failed['once'] and Path(path) == service.store.root:
+            failed['once'] = False
+            raise OSError('injected post-publish directory fsync failure')
+        return original(path)
+
+    monkeypatch.setattr(store_module, 'sync_directory', flaky_sync)
+    with pytest.raises(OSError):
+        service.import_skill(text_doc('sync-fail', 'V1', 'Body').encode(),
+                             operation_id='sync-fail-op')
+
+    restarted = SkillLibrary(CreationProjects(env.local))
+    item = next(row for row in restarted.list(source='user').items if row.name == 'sync-fail')
+    detail = restarted.get(item.id)
+    assert detail.version == 1 and detail.metadata.description == 'V1'
+    replay = restarted.import_skill(text_doc('sync-fail', 'V1', 'Body').encode(),
+                                    operation_id='sync-fail-op')
+    assert replay.skillId == item.id and replay.version == 1
+
+
+def test_incomplete_or_corrupt_index_is_rejected_without_overwrite(env):
+    created = import_doc(env.client, text_doc('index-base', 'Base', 'Body'), 'index-op')
+    assert created.status_code == 200
+    index_path = env.tmp / '.opendirector' / 'skill-library' / 'index.json'
+    base = json.loads(index_path.read_bytes())
+    cases = [('empty', {})]
+    for key in ('version', 'revision', 'entries', 'operations'):
+        value = json.loads(json.dumps(base))
+        value.pop(key)
+        cases.append((f'missing-{key}', value))
+    value = json.loads(json.dumps(base)); value['version'] = True
+    cases.append(('bool-version', value))
+    value = json.loads(json.dumps(base)); value['version'] = 1.0
+    cases.append(('float-version', value))
+    value = json.loads(json.dumps(base)); value['version'] = 2
+    cases.append(('unknown-version', value))
+    value = json.loads(json.dumps(base)); value['entries'] = []
+    cases.append(('entries-list', value))
+    bad_response = json.loads(json.dumps(base))
+    next(iter(bad_response['operations'].values()))['response'] = {'bad': 'receipt'}
+    cases.append(('bad-response', bad_response))
+
+    for label, value in cases:
+        raw = json.dumps(value).encode('utf-8')
+        index_path.write_bytes(raw)
+        service = SkillLibrary(CreationProjects(env.local))
+        with pytest.raises(ProjectError) as caught:
+            service.list(source='user')
+        assert caught.value.code == 'skill_storage_corrupt', label
+        assert index_path.read_bytes() == raw
+        with pytest.raises(ProjectError) as caught:
+            service.import_skill(text_doc('blocked', 'Blocked', 'Body').encode(),
+                                 operation_id=f'blocked-{label}')
+        assert caught.value.code == 'skill_storage_corrupt', label
+        assert index_path.read_bytes() == raw
+        with pytest.raises(ProjectError) as caught:
+            service.import_skill(text_doc('index-base', 'Base', 'Body').encode(),
+                                 operation_id='index-op')
+        assert caught.value.code == 'skill_storage_corrupt', label
+        assert index_path.read_bytes() == raw
+
+
+def test_corrupt_deflate_and_unsupported_zip_version_are_format_invalid(env):
+    valid = zip_bytes({'SKILL.md': text_doc('bad-zip', 'Bad', 'Body'), 'refs/a.md': 'A' * 4096})
+    with zipfile.ZipFile(BytesIO(valid)) as archive:
+        info = archive.getinfo('refs/a.md')
+    corrupted = bytearray(valid)
+    offset = info.header_offset
+    name_length = int.from_bytes(corrupted[offset + 26:offset + 28], 'little')
+    extra_length = int.from_bytes(corrupted[offset + 28:offset + 30], 'little')
+    start = offset + 30 + name_length + extra_length
+    for position in range(start, start + info.compress_size):
+        corrupted[position] ^= 0xFF
+
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        unsupported = zipfile.ZipInfo('SKILL.md')
+        unsupported.compress_type = zipfile.ZIP_DEFLATED
+        unsupported.extract_version = 100
+        archive.writestr(unsupported, text_doc('unsupported-version', 'Bad', 'Body'))
+
+    for label, payload in [('corrupt-deflate', bytes(corrupted)),
+                           ('unsupported-version', buffer.getvalue())]:
+        preview = env.client.post('/api/library/skills/preview', json={
+            'content': b64(payload), 'encoding': 'base64'})
+        assert (preview.status_code, preview.json()['code']) == (422, 'skill_format_invalid'), label
+        imported = import_doc(env.client, payload, f'bad-zip-{label}')
+        assert (imported.status_code, imported.json()['code']) == (422, 'skill_format_invalid'), label
+
+
+def test_resource_path_length_is_controlled_for_user_and_readonly_layers(env):
+    long_user_path = 'refs/' + 'a' * 510 + '.md'
+    user_archive = zip_bytes({
+        'SKILL.md': text_doc('long-user-path', 'Long', 'Body'),
+        long_user_path: 'content',
+    })
+    preview = env.client.post('/api/library/skills/preview', json={
+        'content': b64(user_archive), 'encoding': 'base64'})
+    assert (preview.status_code, preview.json()['code']) == (422, 'skill_format_invalid')
+    rejected = import_doc(env.client, user_archive, 'long-user-op')
+    assert (rejected.status_code, rejected.json()['code']) == (422, 'skill_format_invalid')
+    assert env.client.get('/api/library/skills', params={'source': 'user'}).json()['items'] == []
+
+    project_id, directory, _ = make_project(env.tmp)
+    folder = directory / '.opendirector' / 'skills' / 'long-readonly'
+    folder.mkdir(parents=True)
+    (folder / 'SKILL.md').write_text(text_doc('long-readonly', 'Long read-only', 'Body'), encoding='utf-8')
+    long_relative = '/'.join(['a' * 200, 'b' * 200, 'c' * 200]) + '/guide.md'
+    resource = folder / long_relative
+    resource.parent.mkdir(parents=True)
+    resource.write_text('read-only content', encoding='utf-8')
+    normal = folder / 'refs'
+    normal.mkdir()
+    (normal / 'guide.md').write_text('normal', encoding='utf-8')
+
+    listing = env.client.get('/api/library/skills', params={
+        'source': 'project', 'projectId': str(project_id)})
+    assert listing.status_code == 200
+    row = next(item for item in listing.json()['items'] if item['name'] == 'long-readonly')
+    detail = env.client.get(f"/api/library/skills/{row['id']}")
+    assert (detail.status_code, detail.json()['code']) == (422, 'skill_export_unsupported')
+    exported = env.client.get(f"/api/library/skills/{row['id']}/export")
+    assert (exported.status_code, exported.json()['code']) == (422, 'skill_export_unsupported')
+    copied = env.client.post(f"/api/library/skills/{row['id']}/copy",
+                             json={'operationId': 'copy-long', 'name': 'long-copy'})
+    assert (copied.status_code, copied.json()['code']) == (422, 'skill_export_unsupported')
+    assert env.client.get('/api/library/skills', params={'source': 'user'}).json()['items'] == []
+
+
+def test_deeply_nested_json_body_returns_invalid_input(env):
+    body = b'{"value":' + b'[' * 2000 + b'0' + b']' * 2000 + b'}'
+    response = env.client.post('/api/library/skills/preview', content=body,
+                               headers={'content-type': 'application/json'})
+    assert (response.status_code, response.json()['code']) == (422, 'invalid_input')
+    assert response.headers['cache-control'] == 'no-store'

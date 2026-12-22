@@ -75,7 +75,7 @@ async def _read_json(request: Request, limit: int = MAX_JSON_BODY_BYTES) -> dict
         raise _invalid_request()
     try:
         value = json.loads(data.decode('utf-8'))
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
         raise _invalid_request() from None
     if not isinstance(value, dict):
         raise _invalid_request()
@@ -85,7 +85,7 @@ async def _read_json(request: Request, limit: int = MAX_JSON_BODY_BYTES) -> dict
 def _validate(model, payload: dict):
     try:
         return model.model_validate(payload)
-    except ValidationError:
+    except (ValidationError, RecursionError):
         raise _invalid_request() from None
 
 
