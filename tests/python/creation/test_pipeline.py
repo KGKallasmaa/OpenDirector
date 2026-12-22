@@ -332,7 +332,7 @@ async def check_pipeline_pause_resume_and_idempotent_replay(project):
             await generation.execute(conflict_cmd, session=session)
         assert exc.value.code == 'command_conflict'
 
-        # Wait until step A is actually in-flight before requesting pause; release gate so it finishes and pauses before B.
+        # Request pause while step A is in-flight; release gate so step A finishes and pipeline pauses before B.
         await asyncio.wait_for(provider.started.wait(), timeout=5)
         pause_cmd = parse_command({
             'type': 'pipeline.pause',
