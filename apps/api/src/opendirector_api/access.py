@@ -1,5 +1,3 @@
-"""Thin ASGI adapter for the framework-independent access rules."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -35,14 +33,6 @@ ConfigResolver = Callable[[dict[str, Any]], AccessConfig]
 
 
 class AccessMiddleware:
-    """Validate raw ASGI requests before routing or streaming starts.
-
-    The middleware reads ``scope['headers']`` directly so duplicate ``Host``,
-    ``Origin`` and forwarding headers are preserved.  Valid requests have their
-    effective scheme, resolved client and trusted ingress decision exposed on
-    the scope and in ``request.state.access``.
-    """
-
     def __init__(self, app: Callable[..., Any], config: AccessConfig | ConfigResolver) -> None:
         self.app = app
         self.config = config
@@ -88,15 +78,11 @@ def access_decision(scope: dict[str, Any]) -> AccessDecision | None:
 
 
 def request_access(request: Any) -> AccessDecision | None:
-    """Read the trusted access decision attached by :class:`AccessMiddleware`."""
-
     scope = getattr(request, "scope", None)
     return access_decision(scope) if isinstance(scope, dict) else None
 
 
 def public_base_url(request: Any) -> str | None:
-    """Trusted public ingress URL restored from the proxy chain, if any."""
-
     decision = request_access(request)
     return decision.public_base_url if decision is not None else None
 

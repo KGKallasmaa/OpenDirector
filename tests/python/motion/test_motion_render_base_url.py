@@ -251,6 +251,9 @@ def test_render_base_url_prefers_explicit_internal_upstream_and_rejects_invalid_
         "http://127.0.0.1:18001/path",
         "http://127.0.0.1:0",
         "http://127.0.0.1:0/",
+        "http://[::1",
+        "http://127.0.0.1:bad",
+        "http://127.0.0.1:65536",
         "http://user:pass@127.0.0.1:18001",
         "not-a-url",
     ):
@@ -261,3 +264,38 @@ def test_render_base_url_prefers_explicit_internal_upstream_and_rejects_invalid_
     app.state.motion_internal_base_url = "http://127.0.0.1:18001"
     app.state.lan_access = access
     assert _render_base_url(request) is None
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "http://[::1",
+        "http://127.0.0.1:bad",
+        "http://127.0.0.1:65536",
+        "http://127.0.0.1:0",
+    ],
+)
+def test_motion_endpoints_fall_back_to_file_for_malformed_explicit_internal_upstream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid: str
+) -> None:
+    render_base_urls, inspect_base_urls, chat_base_urls = _install_endpoint_stubs(monkeypatch)
+    app = FastAPI()
+    app.state.motion_internal_base_url = invalid
+    app.include_router(motion_routes(MotionGeneration(ModelConfigs(tmp_path), None)))
+    client = TestClient(app, base_url="http://127.0.0.1:8000")
+    headers = {"X-OpenDirector-Request": "1", "Host": "localhost:9000"}
+    web = {"html": "<div>x</div>", "css": ""}
+    assert client.post(
+        "/api/creation/motion/render-jobs", headers=headers, json={"web": web, "duration": 1.0}
+    ).status_code == 200
+    assert client.post(
+        "/api/creation/motion/inspect-frames", headers=headers, json={"web": web, "duration": 1.0}
+    ).status_code == 200
+    assert client.post(
+        "/api/creation/motion/chat",
+        headers=headers,
+        json={"messages": [{"role": "user", "content": "animate"}]},
+    ).status_code == 200
+    assert render_base_urls == [None]
+    assert inspect_base_urls == [None]
+    assert chat_base_urls == [None]

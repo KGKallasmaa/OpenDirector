@@ -126,26 +126,33 @@ def _explicit_internal_base_url(value: Any) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
     raw = value.strip()
-    parts = urlsplit(raw)
-    if (
-        parts.scheme.lower() != "http"
-        or parts.username is not None
-        or parts.password is not None
-        or parts.path not in {"", "/"}
-        or parts.query
-        or parts.fragment
-        or parts.hostname not in {"127.0.0.1", "localhost", "::1"}
-    ):
-        return None
     try:
+        parts = urlsplit(raw)
+        scheme = parts.scheme.lower()
+        username = parts.username
+        password = parts.password
+        path = parts.path
+        query = parts.query
+        fragment = parts.fragment
+        hostname = parts.hostname
         port = parts.port
     except ValueError:
+        return None
+    if (
+        scheme != "http"
+        or username is not None
+        or password is not None
+        or path not in {"", "/"}
+        or query
+        or fragment
+        or hostname not in {"127.0.0.1", "localhost", "::1"}
+    ):
         return None
     if port is None:
         port = 80
     if not 1 <= port <= 65535:
         return None
-    return loopback_base_url_from_server((parts.hostname, port))
+    return loopback_base_url_from_server((hostname, port))
 
 
 def _render_base_url(request: Request) -> str | None:

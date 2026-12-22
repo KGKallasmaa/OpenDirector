@@ -1,16 +1,3 @@
-"""Framework-independent request ingress classification and validation.
-
-This module owns the rules for deciding whether an HTTP request reached the
-service through an allowed entry point.  It intentionally has no dependency on
-FastAPI, Starlette or uvicorn so the same rules can be unit-tested directly and
-reused by D2/D3 adapters.
-
-The caller supplies the raw connection facts from the server (``peer``,
-``server`` and direct ``scheme``) plus the raw headers in their original order,
-including duplicate entries.  Client supplied forwarding headers are only
-interpreted when the direct peer is explicitly configured as a trusted proxy.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -41,24 +28,11 @@ _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class AccessConfigError(ValueError):
-    """Raised when an access configuration cannot be interpreted safely."""
+    pass
 
 
 @dataclass(frozen=True)
 class AccessConfig:
-    """Immutable ingress policy.
-
-    ``allowed_hosts`` entries are hostnames, IPv4 or bracketed/raw IPv6
-    addresses, optionally followed by ``:port``.  An entry without a port
-    permits any port; a leading ``*.`` matches subdomains.
-    ``allowed_origins`` entries are full ``scheme://host[:port]`` origins;
-    ``:*`` permits any port, otherwise the default port of the scheme is
-    implied when omitted.
-    ``trusted_proxies``, ``local_networks`` and ``container_networks`` accept
-    IP addresses or CIDR ranges.  ``local_peer_aliases`` are non-IP peer names
-    used by in-process test clients.
-    """
-
     allowed_hosts: tuple[str, ...] = DEFAULT_HOSTS
     allowed_origins: tuple[str, ...] = DEFAULT_ORIGINS
     trusted_proxies: tuple[str, ...] = ()
@@ -103,8 +77,6 @@ class AccessConfig:
 
 @dataclass(frozen=True)
 class AccessDecision:
-    """Result of evaluating one request against an :class:`AccessConfig`."""
-
     allowed: bool
     reason: str | None = None
     effective_scheme: str | None = None
@@ -143,8 +115,6 @@ class _OriginPattern:
 
 
 def local_access_config(*, container: bool = False) -> AccessConfig:
-    """Default local-only configuration used by the API process."""
-
     return AccessConfig(
         allowed_hosts=("localhost", "127.0.0.1", "::1", "testserver"),
         allowed_origins=DEFAULT_ORIGINS,
@@ -163,8 +133,6 @@ def lan_access_config(
     required_server_hosts: tuple[str, ...] = (),
     require_local_entry: bool = False,
 ) -> AccessConfig:
-    """Configuration for the exact-authority LAN/SSH gateways."""
-
     return AccessConfig(
         allowed_hosts=(authority,),
         allowed_origins=(origin or f"{scheme}://{authority}",),
@@ -184,13 +152,6 @@ def evaluate_request(
     config: AccessConfig,
     method: str | None = None,
 ) -> AccessDecision:
-    """Evaluate one HTTP request from framework-neutral connection facts.
-
-    ``headers`` must preserve duplicate header lines and their order.  Header
-    names are matched case-insensitively.  Rejections return a decision with
-    ``allowed=False`` and a stable ``reason`` code.
-    """
-
     def rejected(reason: str) -> AccessDecision:
         return AccessDecision(allowed=False, reason=reason)
 
@@ -434,8 +395,6 @@ def evaluate_request(
 
 
 def evaluate_asgi_scope(scope: Mapping[str, Any], config: AccessConfig) -> AccessDecision:
-    """Evaluate a raw ASGI HTTP scope."""
-
     client = scope.get("client")
     peer = client[0] if isinstance(client, (list, tuple)) and client else None
     server = scope.get("server")
@@ -450,11 +409,6 @@ def evaluate_asgi_scope(scope: Mapping[str, Any], config: AccessConfig) -> Acces
 
 
 def loopback_base_url_from_server(server: Any) -> str | None:
-    """Return ``http://<loopback>:<actual_port>`` for a loopback/wildcard listener.
-
-    Missing, malformed or non-loopback server scopes return ``None``.
-    """
-
     if not isinstance(server, (list, tuple)) or len(server) != 2:
         return None
     host, port = server
@@ -485,13 +439,7 @@ def loopback_base_url_from_server(server: Any) -> str | None:
 def _normalize_headers(headers: Sequence[tuple[str | bytes, str | bytes]]) -> list[tuple[str, str]]:
     normalized: list[tuple[str, str]] = []
     for name, value in headers:
-        if isinstance(name, bytes):
-            try:
-                name_text = name.decode("latin1")
-            except UnicodeDecodeError as exc:  # pragma: no cover - latin1 always decodes
-                raise ValueError("invalid header name") from exc
-        else:
-            name_text = name
+        name_text = name.decode("latin1") if isinstance(name, bytes) else name
         if isinstance(value, bytes):
             value_text = value.decode("latin1")
         else:
@@ -567,11 +515,6 @@ def _ip_in_networks(ip: IPAddress, networks: tuple[str, ...]) -> bool:
 def _resolve_chain(
     chain: list[str], config: AccessConfig
 ) -> tuple[int, int, bool]:
-    """Resolve a proxy chain right-to-left to the first untrusted hop.
-
-    Returns ``(selected_index, trusted_suffix_length, all_trusted)``.
-    """
-
     trusted_suffix = 0
     for index in range(len(chain) - 1, -1, -1):
         ip = _normalize_ip(chain[index])
