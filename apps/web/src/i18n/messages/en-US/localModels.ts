@@ -85,6 +85,11 @@ export const localModels = {
   "localModels.memoryRequirement": "≥ {min} GB ({recommended} GB recommended)",
   "localModels.noGpu": "No GPU detected",
   "localModels.title": "Local models",
+  "localModels.disk.plan": "{volume} · Weights remaining {weights}, environment reserve {runtime}, total required {required}, available {free}.",
+  "localModels.disk.short": "Short by {amount}. Free up space and check again.",
+  "localModels.disk.checking": "Verifying cached weights and disk space…",
+  "localModels.disk.failed": "Cannot check disk space. Check folder access and try again.",
+  "localModels.disk.recheck": "Recheck space",
   "localModels.loading": "Loading local models…",
   "localModels.unsupported": "No local configuration supports this host. API services remain available.",
   "localModels.listHint":

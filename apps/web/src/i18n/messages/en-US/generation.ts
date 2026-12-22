@@ -1,5 +1,24 @@
 /** Composer, generation state, model choice and generation rules. */
 export const generation = {
+  "generation.seedance.videoRequired": "Editing requires a 4–30 second video. Extension requires a 2–30 second video.",
+  "generation.seedance.referenceRequired": "Add reference media or choose Automatic.",
+  "generation.seedance.priority": "Queue priority",
+  "generation.seedance.library": "Ark library assets",
+  "generation.seedance.first_frame": "First frame",
+  "generation.seedance.last_frame": "Last frame",
+  "generation.seedance.reference_image": "Image",
+  "generation.seedance.reference_audio": "Audio",
+  "generation.seedance.reference_video": "Video",
+  "generation.seedance.add": "Add",
+  "generation.seedance.remove": "Remove",
+  "generation.seedance.invalid": "Enter an asset:// ID from the Ark library.",
+  "generation.seedance.task": "Reference task",
+  "generation.seedance.auto": "Automatic",
+  "generation.seedance.reference": "Generate from references",
+  "generation.seedance.edit": "Edit video",
+  "generation.seedance.extend": "Extend video",
+  "generation.seedance.webSearch": "Allow web search",
+  "generation.seedance.expires": "Task expiry (seconds)",
   "generation.magiLinks.imageLimit": "Use at most 10 image references, counting local images and links together.",
   "generation.duration.fractionalHint":
     "H3 accepts fractional seconds and aligns output frames upward to 17k+5 at 24 fps.",
@@ -304,6 +323,7 @@ export const generation = {
   "generation.frame.missingOriginal":
     "The original media is not connected. Choose it again.",
   "generation.frame.unavailableTag": " (media unavailable)",
+  "generation.frame.projectImages": "Project images",
   "generation.frame.addImage": "Add image reference…",
   "generation.reference.add": "Add reference",
   "generation.reference.addMusic": "Add reference music",

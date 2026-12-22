@@ -2,6 +2,18 @@
 
 [简体中文](local-models.zh-CN.md)
 
+## Choosing a local models folder
+
+Open **Settings → General → Local models folder**. Click **Choose folder**, open the destination on the server and click **Select this folder**. Use **Locations** to switch drives. Enable **Show hidden folders** to browse folders such as .cache. OpenDirector resolves the weight cache in this order.
+
+1. A manually selected home uses its `hub` subfolder. Choosing `D:\OpenDirector\huggingface` sets the cache to `D:\OpenDirector\huggingface\hub`, even when `HF_HUB_CACHE` is set. Choose a private home because it may contain sign-in data.
+2. With no selection, OpenDirector checks `HF_HUB_CACHE`, then `hub` under `HF_HOME`, then `huggingface/hub` under `XDG_CACHE_HOME`.
+3. Otherwise, the cache defaults to `~/.cache/huggingface/hub`.
+
+Use **Clear selection** to follow the environment or defaults again. Restart the desktop app or backend service to apply changes. System variables and existing files stay unchanged. H3 and MOSS download new weights to this cache. They can still read matching weights from the installation’s `models` folder when missing from the cache.
+
+Choose **Change storage locations** in Windows MOSS setup or open **Settings → General**. Check projects, weights and the ComfyUI runtime separately. Select a trusted private folder for the runtime. MOSS uses its `local-moss-sft` subfolder. Explicit H3 locations still take precedence. With no manual choice the runtime follows `OPENDIRECTOR_LOCAL_MODELS_ROOT` or the default. Check the pending paths and restart Desktop or the backend service. Return to the model to recheck space. Clearing the choice restores the original location. Files stay in place.
+
 ## Model library
 
 The usage bar refreshes about every three seconds while the panel is visible. Linux and Windows show total VRAM used on the displayed NVIDIA GPU across all processes. Apple Silicon shows estimated system-wide unified memory use (anonymous, wired and physically compressed pages). A dash means usage is unavailable.
@@ -373,6 +385,8 @@ their own subprocesses. These tests use fake inference and real HTTP/media/asset
 they do not download models or establish GPU compatibility.
 
 ## Generate images with MOSS-Image-SFT on Windows
+
+Before downloading, the setup screen verifies cached weights and lists the additional space needed per drive. A new inference environment reserves 12 GiB. When both folders share a drive, the two requirements are added together. Changing Turbo LoRA recalculates the estimate. Free the indicated space and select **Recheck space** to continue.
 
 On Windows x64, choose **MOSS-Image-SFT** with **ComfyUI · CUDA** in the local model library.
 OpenDirector checks the NVIDIA GPU and driver before setup and checks PyTorch CUDA access at startup.

@@ -3,6 +3,7 @@ import asyncio
 from contextlib import suppress
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -13,6 +14,40 @@ import yaml
 from opendirector.agent.process import terminate
 from opendirector.agent.cli_discovery import cli_executable
 from opendirector.domain.projects import ProjectError
+
+
+CLEANUP_TIMEOUT_SECONDS = 5
+
+ACCESS_FAILURES = {
+    'dsh_workspace_denied': '工作目录准备被拒，未启动 DeepSeek Harness，未提交生成任务。请仅检查当前账户对该目录的读写权限，恢复后选择「编辑并重发」。',
+    'dsh_launch_denied': '系统拒绝启动 dsh，未提交生成任务。请检查当前账户能否在此目录运行 dsh，恢复后选择「编辑并重发」。',
+    'dsh_sandbox_denied': 'DeepSeek Harness 工具无法使用工作目录。请检查沙箱能否启动及该目录的读写授权，先核对已有任务，确认没有重复提交风险后再选择「编辑并重发」。',
+}
+
+
+def access_failure(work: Path, code: str) -> ProjectError:
+    directory = Path(*work.parts[-4:]).as_posix() if work.parent.parent.parent.name == 'agent-work' else work.name
+    return ProjectError(ACCESS_FAILURES[code], 403, code=code, details={'workspace': directory})
+
+
+def workspace_denied(record: dict, work: Path) -> bool:
+    update = record['params']['update']
+    if update.get('status') != 'failed':
+        return False
+    path = work.as_posix().casefold()
+    denial = ('access is denied', 'access denied', 'permission denied', 'operation not permitted', 'os error 5)', '拒绝访问', '拒绝授予', '访问被拒')
+    for block in update.get('content') or []:
+        if not isinstance(block, dict):
+            continue
+        content = block.get('content', block)
+        if not isinstance(content, dict) or content.get('type') != 'text':
+            continue
+        text = str(content.get('text', '')).replace('\\', '/').casefold()
+        if 'sandbox mode "workspace-write"' in text and 'no sandbox backend is usable' in text:
+            return True
+        if any(marker in text for marker in denial) and re.search(re.escape(path) + r'(?![\w.-])', text):
+            return True
+    return False
 
 
 class Client:
@@ -53,13 +88,15 @@ class Client:
             if record.get('id') != identity:
                 raise ProjectError('DeepSeek Harness ACP 回复标识不匹配。', 502)
             if 'error' in record:
+                if isinstance(record['error'], dict) and record['error'].get('code') == -32000:
+                    raise ProjectError('DeepSeek Harness 需要登录。', 401, code='deepseek_login')
                 raise ProjectError(f"DeepSeek Harness 请求失败（{method}），请检查 CLI 模型与配置。", 502)
             return record['result']
         raise ProjectError('DeepSeek Harness 在回复完成前退出。', 502)
 
     async def initialize(self, work, servers, session_id=None):
         result = await self.request('initialize', {'protocolVersion': 1,
-            'clientInfo': {'name': 'opendirector', 'version': '0.1.8'}, 'clientCapabilities': {}})
+            'clientInfo': {'name': 'opendirector', 'version': '0.1.9'}, 'clientCapabilities': {}})
         if result['protocolVersion'] != 1:
             raise ProjectError('DeepSeek Harness 不支持 ACP v1，请更新 CLI。', 503)
         params = {'cwd': str(work), 'mcpServers': servers}
@@ -78,8 +115,8 @@ class Client:
         await self.process.wait()
 
 
-def arguments(private, skill_root=None):
-    binary = cli_executable('dsh')
+def arguments(private, skill_root=None, *, binary=None):
+    binary = binary or cli_executable('dsh')
     if binary is None:
         raise ProjectError('DeepSeek Harness 尚未安装，请安装 dsh CLI。', 503)
     home = Path(os.environ.get('DSH_HOME', Path.home() / '.dsh')).expanduser()
@@ -113,9 +150,9 @@ def command(work, socket, token, bridge_env=None):
     return args, dict(os.environ), None
 
 
-async def model_choices(selected=None):
+async def model_choices(selected=None, *, binary=None):
     with TemporaryDirectory(prefix='od-deepseek-query-') as temporary:
-        process = await asyncio.create_subprocess_exec(*arguments(Path(temporary)), cwd=temporary,
+        process = await asyncio.create_subprocess_exec(*arguments(Path(temporary), binary=binary), cwd=temporary,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, start_new_session=True, limit=8 * 1024 * 1024)
         client = Client(process)
@@ -165,7 +202,7 @@ async def run(process, work, blocks, model, thinking, server, observe, session_i
                 await client.write({'jsonrpc': '2.0', 'method': 'session/cancel', 'params': {'sessionId': client.session}})
             await client.close()
         with suppress(TimeoutError, OSError, ProjectError, ValueError):
-            await asyncio.wait_for(cleanup(), 5)
+            await asyncio.wait_for(cleanup(), CLEANUP_TIMEOUT_SECONDS)
         await terminate(process, group=True)
 
 

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-from functools import cached_property
 import json
 import os
 import platform
@@ -16,11 +15,13 @@ from typing import Callable
 
 import httpx
 
+from opendirector import local_hardware
+from opendirector.installation import folders
 from opendirector.local_download_sources import ORIGINS, SourceRoute, config_root, hub_offline
 from opendirector.local_h3 import catalog, modelscope
 from opendirector.local_h3.errors import LocalH3Error
 from opendirector.local_model_paths import huggingface_paths
-from opendirector.local_h3.hardware import installation_space
+from opendirector.local_h3.hardware import installation_space, require_space, weight_path
 
 TORCH_VERSION = '2.13.0+cu130'
 TORCHVISION_VERSION = '0.28.0+cu130'
@@ -30,6 +31,7 @@ TORCHAUDIO_VERSION = '2.11.0+cu130'
 @dataclass
 class Layout:
     root: Path
+    models: Path = field(default_factory=lambda: huggingface_paths()[1])
 
     @property
     def source(self) -> Path: return self.root / 'runtime' / 'comfyui'
@@ -38,13 +40,25 @@ class Layout:
     @property
     def python(self) -> Path: return self.venv / 'Scripts' / 'python.exe'
 
-    @cached_property
-    def models(self) -> Path:
-        current = self.root / 'models'
-        if current.is_dir() and any(current.iterdir()):
-            return current
-        _, hub = huggingface_paths()
-        return hub
+    def weight(self, artifact: catalog.Artifact) -> Path:
+        return weight_path(self.root, self.models, artifact)
+
+    def has_weight(self, artifact: catalog.Artifact) -> bool:
+        path = self.weight(artifact)
+        return path.is_file() and path.stat().st_size == artifact.size
+
+    def extra_model_paths(self, artifacts) -> Path | None:
+        legacy = self.root / 'models'
+        if legacy == self.models:
+            return None
+        folders = {Path(item.path).parts[0] for item in artifacts
+                   if self.weight(item) == legacy / item.path and (legacy / item.path).is_file()}
+        if not folders:
+            return None
+        config = self.root / 'opendirector-extra-model-paths.yaml'
+        paths = {name: str((legacy / name).absolute()) for name in sorted(folders)}
+        config.write_text(json.dumps({'existing_weights': paths}), encoding='utf-8')
+        return config
 
     @property
     def outputs(self) -> Path: return self.root / 'outputs'
@@ -116,6 +130,13 @@ def save_root(root: Path) -> None:
     path.write_text(json.dumps({'root': str(root)}), encoding='utf-8')
 
 
+def managed_runtime_root(name: str) -> Path:
+    snapshot = folders()
+    if 'COMFY_RUNTIME_ROOT' in snapshot.unavailable:
+        raise NotADirectoryError(snapshot.file('COMFY_RUNTIME_ROOT'))
+    return snapshot.active.runtime.path / name
+
+
 def default_root() -> Path:
     explicit = os.environ.get('OPENDIRECTOR_LOCAL_H3_ROOT')
     if explicit:
@@ -123,7 +144,7 @@ def default_root() -> Path:
     saved = saved_root()
     if saved is not None:
         return saved
-    return _base_dir() / 'local-h3'
+    return managed_runtime_root('local-h3')
 
 
 def requirements_without_torch(text: str) -> str:
@@ -137,6 +158,7 @@ def requirements_without_torch(text: str) -> str:
 class Installer:
     capabilities = catalog.CAPABILITIES
     common = catalog.COMMON_ARTIFACTS
+    verify_space_cache = False
 
     @property
     def all_files(self) -> tuple[catalog.Artifact, ...]:
@@ -149,19 +171,26 @@ class Installer:
         self.layout = Layout(Path(root) if root else default_root())
         self.python = python or sys.executable
         self._client = client
+        self.on_output: Callable[[str], None] | None = None
 
     @property
     def platform_ok(self) -> bool:
         return catalog.supported_host(platform.system(), platform.machine())
 
-    def _run(self, args, cwd: Path | None = None) -> subprocess.CompletedProcess:
-        process = subprocess.run([str(item) for item in args], cwd=str(cwd) if cwd else None,
-                                 capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                 env={**os.environ, 'PYTHONIOENCODING': 'utf-8', 'PIP_DISABLE_PIP_VERSION_CHECK': '1'})
-        if process.returncode != 0:
-            detail = (process.stderr or process.stdout or '').strip().splitlines()
-            raise LocalH3Error('local_h3_python', detail=detail[-1] if detail else f'exit {process.returncode}')
-        return process
+    def _run(self, args, cwd: Path | None = None) -> None:
+        env = {**os.environ, 'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1',
+               'PIP_DISABLE_PIP_VERSION_CHECK': '1'}
+        detail = ''
+        with subprocess.Popen([str(item) for item in args], cwd=str(cwd) if cwd else None,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                              encoding='utf-8', errors='replace', env=env) as process:
+            for line in process.stdout:
+                if line.strip():
+                    detail = line.strip()
+                    if self.on_output:
+                        self.on_output(line.rstrip())
+        if process.returncode:
+            raise LocalH3Error('local_h3_python', detail=detail or f'exit {process.returncode}')
 
     def _from_sources(self, name, sample, transfer):
         route = SourceRoute(config_root(), name, sample)
@@ -210,6 +239,10 @@ class Installer:
             pass
         return ''
 
+    def runtime_ready(self) -> bool:
+        return ((self.layout.source / 'main.py').is_file()
+                and self._version() == catalog.COMFYUI_VERSION and self.env_ready())
+
     def env_ready(self) -> bool:
         return self.layout.python.is_file() and (self.layout.venv / 'torch-installed.txt').is_file() \
             and (self.layout.venv / 'requirements-installed.txt').is_file()
@@ -254,19 +287,11 @@ class Installer:
         return list(catalog.artifacts_for(selected))
 
     def capability_ready(self, capability: str, files) -> bool:
-        capability_spec = next((item for item in self.capabilities if item.id == capability), None)
-        return bool(capability_spec) and all(
-            (self.layout.models / artifact.path).is_file()
-            and (self.layout.models / artifact.path).stat().st_size == artifact.size
-            for artifact in capability_spec.artifacts) and all(
-            (self.layout.models / artifact.path).is_file()
-            and (self.layout.models / artifact.path).stat().st_size == artifact.size
-            for artifact in self.common)
+        spec = next((item for item in self.capabilities if item.id == capability), None)
+        return spec is not None and all(self.layout.has_weight(item) for item in (*spec.artifacts, *self.common))
 
     def weights_ready(self, capabilities=None, reference: bool = False) -> bool:
-        return all((self.layout.models / artifact.path).is_file()
-                   and (self.layout.models / artifact.path).stat().st_size == artifact.size
-                   for artifact in self.model_files(capabilities, reference))
+        return all(self.layout.has_weight(artifact) for artifact in self.model_files(capabilities, reference))
 
     def ensure_models(self, *, capabilities=None, reference: bool = False,
                       progress: Callable[[str, int, int], None] | None = None) -> dict[str, str]:
@@ -287,10 +312,12 @@ class Installer:
                         progress(name, base + done, total)
 
                 destination = layout.models / artifact.path
-                if modelscope.verify(destination, artifact.size, artifact.sha256):
+                if modelscope.verify(layout.weight(artifact), artifact.size, artifact.sha256):
                     report(artifact.size, artifact.size)
                     results[artifact.path] = 'reused'
                 else:
+                    remaining = modelscope.remaining_bytes(destination, artifact.size, artifact.sha256)
+                    require_space(layout.models, local_hardware.disk_free_bytes(layout.models), remaining)
                     name = 'huggingface' if url.startswith(ORIGINS['huggingface'] + '/') else 'modelscope'
                     if name == 'huggingface' and hub_offline():
                         raise LocalH3Error('local_h3_download', path=artifact.path)
@@ -313,9 +340,7 @@ class Installer:
                running: bool = False, port: int | None = None, pid: int | None = None) -> InstallStatus:
         source_version = self._version() if (self.layout.source / 'main.py').is_file() else None
         files = self.model_files(capabilities, reference)
-        missing = [artifact.path for artifact in files
-                   if not (self.layout.models / artifact.path).is_file()
-                   or (self.layout.models / artifact.path).stat().st_size != artifact.size]
+        missing = [artifact.path for artifact in files if not self.layout.has_weight(artifact)]
         weights_bytes = 0
         for artifact in self.all_files:
             weight_path = self.layout.models / artifact.path
@@ -335,8 +360,7 @@ class Installer:
 
     def artifact_state(self) -> list[dict]:
         return [{'path': artifact.path, 'bytes': artifact.size,
-                 'installed': (self.layout.models / artifact.path).is_file()
-                 and (self.layout.models / artifact.path).stat().st_size == artifact.size}
+                 'installed': self.layout.has_weight(artifact)}
                 for artifact in self.all_files]
 
     def _enabled_capabilities(self) -> set[str]:
@@ -392,10 +416,10 @@ class Installer:
             raise LocalH3Error('local_h3_platform')
         if not accept_license:
             raise LocalH3Error('local_h3_license')
-        needed = catalog.artifact_bytes(self.model_files(capabilities, reference)) + catalog.EXTRA_BYTES
-        free, needed = installation_space(self.layout.root, self.layout.models, needed)
-        if free < needed:
-            raise LocalH3Error('local_h3_space', needed=f'{needed / 1024 ** 3:.0f}')
+        files = self.model_files(capabilities, reference)
+        require_space(*installation_space(self.layout.root, self.layout.models, files, self.runtime_ready(),
+                                          verify=self.verify_space_cache))
+        total = catalog.artifact_bytes(files)
         self.layout.ensure()
         state = _read_json(self.layout.state)
         started = int(time.time())
@@ -418,13 +442,13 @@ class Installer:
             raise LocalH3Error('local_h3_source', detail=f'ComfyUI {version} != {catalog.COMFYUI_VERSION}')
         emit('environment')
         self.ensure_env()
-        emit('weights', total=needed, artifact='', downloaded=0, percent=0)
+        emit('weights', total=total, artifact='', downloaded=0, percent=0)
         self.ensure_models(capabilities=capabilities, reference=reference,
                            progress=lambda name, done, total: emit(
                                'weights', artifact=name, downloaded=done, total=total,
                                percent=round(done * 100 / total) if total else 0))
         state.update({'installedAt': int(time.time()), 'step': 'installed',
-                      'downloaded': needed, 'percent': 100,
+                      'downloaded': total, 'percent': 100,
                       'enabledCapabilities': sorted(self._enabled_capabilities() | set(selected))})
         self.layout.state.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
         if progress:

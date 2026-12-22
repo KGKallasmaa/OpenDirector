@@ -160,6 +160,8 @@ export interface ConnectionSaveRequest {
   proxyMode: "system" | "direct";
   capabilityAutoCheck?: boolean | null;
   providerId?: string;
+  requestId?: string;
+  previousRequestId?: string;
   entries: {
     kind: ConnectionKind;
     protocol: NonNullable<ModelConfig["protocol"]>;

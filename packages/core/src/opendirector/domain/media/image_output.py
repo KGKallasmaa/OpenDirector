@@ -15,6 +15,8 @@ from ..providers.openrouter import (
 
 
 def image_outputs(config, profile):
+    if profile == 'bailian-image':
+        return [dict(aspectRatio='1:1', size='2048x2048')]
     if profile == 'vllm-omni-moss-image':
         return [dict(aspectRatio='1:1', size=size) for size in ('512x512', '1024x1024')]
     if profile == OPENROUTER_IMAGE_PROFILE:

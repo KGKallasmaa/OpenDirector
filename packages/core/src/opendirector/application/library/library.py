@@ -33,7 +33,7 @@ def library_name(value: str) -> str:
 class Library:
     def __init__(self, projects):
         self.projects = projects
-        self.store = gateway().library(projects.state_dir)
+        self.store = gateway().library(projects.library_state_dir)
 
     # -- reads -------------------------------------------------------------
 

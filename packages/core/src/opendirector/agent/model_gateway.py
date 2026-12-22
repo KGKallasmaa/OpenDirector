@@ -15,6 +15,7 @@ from time import monotonic, time
 import httpx
 
 from opendirector.domain.projects import ProjectError
+from opendirector.domain.providers import bailian
 from opendirector.integrations.chat_completions import (
     ERROR_BODY_LIMIT,
     gateway_chat_payload,
@@ -354,7 +355,7 @@ class ModelGateway:
                     )
                 payload.update(updated)
                 payload["model"] = self.config["modelId"]
-                url = self.config["url"].rstrip("/") + "/chat/completions"
+                url = bailian.compatible_api_base(self.config["url"]).rstrip("/") + "/chat/completions"
                 fallback_allowed = reasoning_effort_fallback_allowed(self.config)
                 if reasoning_effort_rejection_remembered(self.config):
                     payload.pop("reasoning_effort", None)

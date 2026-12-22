@@ -18,8 +18,8 @@ class DesktopBuild(build_py):
         shutil.copytree(pi / 'dist/bundle', target / 'dist/bundle')
         shutil.copy2(pi / 'package.json', target)
         shutil.copy2(desktop / 'installer/LICENSE.pi', target)
-        photon = '@silvia-odwyer/photon-node'
-        shutil.copytree(modules / photon, target / 'node_modules' / photon)
+        for dependency in ('@silvia-odwyer/photon-node', 'jiti'):
+            shutil.copytree(modules / dependency, target / 'node_modules' / dependency)
 
 
 class BundledDistribution(Distribution):

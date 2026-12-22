@@ -1,6 +1,0 @@
-{
-  "meta": {
-    "title": "OpenDirector Connector",
-    "description": "Connect DSH to OpenDirector Desktop, a local service or a remote service via the official CLI."
-  }
-}

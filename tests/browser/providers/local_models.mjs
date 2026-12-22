@@ -41,7 +41,12 @@ async function checkTranscription(page, projectId, zh) {
   const moss = await deploy("moss-transcribe-diarize");
   const qwen = await deploy("qwen3-asr-0.6b");
   const panel = page.locator(".cw-node-task-panel");
-  const transcribe = page.getByRole("button", { name: zh ? "语音转录" : "Transcribe speech", exact: true });
+  const audioTools = page.getByRole("button", { name: zh ? "音频工具" : "Audio tools", exact: true });
+  const transcribeItem = page.getByRole("menuitem", { name: zh ? "语音转录" : "Transcribe speech", exact: true });
+  const clickTranscribe = async () => {
+    await audioTools.click();
+    await transcribeItem.click();
+  };
   const audio = page.locator(".react-flow__node").filter({ hasText: "demo.wav" });
   const tasksUrl = base + "/api/creation/projects/" + projectId + "/tool-tasks";
   await page.setViewportSize({ width: 1490, height: 900 });
@@ -51,7 +56,7 @@ async function checkTranscription(page, projectId, zh) {
     buffer: execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=440", "-t", "1", "-f", "wav", "pipe:1"]),
   });
   await audio.click({ position: { x: 20, y: 20 } });
-  await transcribe.click();
+  await clickTranscribe();
   const picker = panel.getByRole("combobox");
   await picker.waitFor();
   assert.deepEqual(await picker.locator("option").evaluateAll(items => items.map(item => item.value)), [moss.configId, qwen.configId]);
@@ -61,7 +66,7 @@ async function checkTranscription(page, projectId, zh) {
 
   await stop(moss);
   const accepted = page.waitForResponse(r => r.url() === tasksUrl && r.request().method() === "POST");
-  await transcribe.click();
+  await clickTranscribe();
   const response = await accepted;
   assert.equal(response.status(), 202);
   assert.equal((await response.json()).modelConfigIds["audio.transcribe"], qwen.configId);
@@ -73,7 +78,7 @@ async function checkTranscription(page, projectId, zh) {
 
   await stop(qwen);
   await audio.click({ position: { x: 20, y: 20 } });
-  await transcribe.click();
+  await clickTranscribe();
   await panel.getByText(zh ? /暂无可用的转录模型/ : /No transcription model is available/).waitFor();
   await panel.getByRole("button", { name: zh ? "模型设置" : "Model settings" }).waitFor();
   const { tasks } = await fetch(tasksUrl, { headers }).then(r => r.json());
@@ -413,7 +418,42 @@ try {
     const profile = dialog.getByText(zh ? "INT8 · 低显存（实验性）" : "INT8 · Low VRAM (experimental)", { exact: true });
     await profile.waitFor();
     await dialog.getByText("12.7 GiB", { exact: true }).waitFor();
+    const space = dialog.getByRole("alert").filter({ hasText: "5.57 GiB" });
+    await space.waitFor();
+    assert.match(await space.innerText(), /12.67 GiB.*12.00 GiB.*24.67 GiB.*19.10 GiB/s);
+    const download = dialog.getByRole("button", { name: zh ? "下载并启动" : "Download and start", exact: true });
+    assert.ok(await download.isDisabled());
+    if (evidence) await page.screenshot({ path: evidence + "/space-" + locale + ".png" });
+    const folderUrl = base + "/api/settings/folders";
+    const settings = async () => (await fetch(folderUrl, { headers })).json();
+    const foldersBefore = await settings();
+    await dialog.getByRole("button", { name: zh ? "更改存储位置" : "Change storage locations" }).click();
+    const runtime = dialog.getByRole("group", { name: zh ? "ComfyUI 推理环境" : "ComfyUI runtime" });
+    const choose = () => runtime.getByRole("button", { name: zh ? "选择文件夹" : "Choose folder" }).click();
+    await choose();
+    const picker = dialog.locator(".cw-folder-picker");
+    await picker.getByRole("button", { name: zh ? "取消" : "Cancel" }).click();
+    assert.deepEqual(await settings(), foldersBefore);
+    await choose();
+    await picker.getByRole("button", { name: "New disk" }).click();
+    await picker.getByRole("button", { name: zh ? "选择此文件夹" : "Select this folder" }).click();
+    await runtime.getByRole("status").filter({ hasText: "New disk" }).waitFor();
+    const foldersAfter = await settings();
+    assert.equal(foldersAfter.COMFY_RUNTIME_ROOT.current, foldersBefore.COMFY_RUNTIME_ROOT.current);
+    assert.match(foldersAfter.COMFY_RUNTIME_ROOT.next, /New disk$/);
+    assert.equal(foldersAfter.COMFY_RUNTIME_ROOT.restartRequired, true);
+    assert.deepEqual(foldersAfter.HF_HOME, foldersBefore.HF_HOME);
+    assert.deepEqual(foldersAfter.OPENDIRECTOR_ROOT, foldersBefore.OPENDIRECTOR_ROOT);
+    assert.ok(await download.isDisabled());
+    await runtime.getByRole("button", { name: zh ? "清除选择" : "Clear selection" }).click();
+    await runtime.getByRole("status").waitFor({ state: "detached" });
+    assert.deepEqual(await settings(), foldersBefore);
+    await dialog.getByRole("button", { name: zh ? "返回部署" : "Back to setup" }).click();
     await windowsTurbo.uncheck();
+    await dialog.getByRole("alert").filter({ hasText: "5.01 GiB" }).waitFor();
+    await fetch(base + "/api/local-model-test/space", { method: "POST", headers });
+    await dialog.getByRole("button", { name: zh ? "重新检查空间" : "Recheck space" }).click();
+    await space.waitFor({ state: "detached" });
     await dialog.getByText("12.1 GiB", { exact: true }).waitFor();
     assert.ok(await profile.isVisible());
     await dialog.getByText(zh ? "50 步" : "50 steps", { exact: true }).waitFor();

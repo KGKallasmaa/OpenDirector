@@ -81,6 +81,8 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 - **Window teardown follow-up:** In `c4453a8`, activating a destroyed main window reproduces `Object has been destroyed` at the macOS activation callback while Host shutdown is pending. Optional chaining does not check a native object's lifetime. Share live-window checks between activation and second-instance handling, clear the closed reference, cancel its project subscription, and exercise both events before and after destruction in the [packaged desktop smoke](../../apps/desktop/scripts/smoke.mjs). / **窗口退出补充：** 主窗口销毁后、Host 仍在退出时，再次激活会访问已销毁的原生对象。激活与重复启动应共用窗口有效性检查；窗口关闭后清空引用并取消工程订阅，通过真实安装包验证正常唤起和销毁后再次激活。
 - **Smoke receipts / 启动回执** — [PR #906 macOS job](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/49379882339/job/151976147654) exited with code zero on launch three without a receipt. A local stream test reproduced the loss when shutdown output was still queued. Wait for the receipt write callback before exiting and verify a separate receipt on each launch. / 第三次启动进程以零退出码结束，但没有留下回执。本地复现时，关闭日志仍在排队，进程提前退出导致回执丢失。应在回执写入回调后退出，并逐次核对每次启动的独立回执。
 
+- **Bundled Pi / 内置 Pi** — After [#1079](https://github.com/ThinkFlowLab/OpenDirector/pull/1079) enabled the compaction extension, Pi could report its version but exit on the first message because the desktop wheel omitted `jiti`. Run a default assistant turn from each installed package away from the source tree and read back the reply. / 加载上下文压缩扩展时才需要 `jiti`，桌面包漏带该依赖时版本探测仍会通过。应在源码目录外用各平台的安装包发送一条消息并回读回复。
+
 ## Model capabilities and requests can diverge
 
 - **Storage prerequisite follow-up:** [PR #726's core check](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47777328294/job/146487943651) reproduced an Ark TOS requirement blocking a self-hosted FastH3 video reference. The preparation method was inherited by other adapters. Scope transport prerequisites to the active protocol and test both self-hosted admission without TOS and Ark rejection before admission without its storage. / **存储前置检查补充：** 公共素材准备方法可能被其他适配器继承；传输配置要求应限定实际协议，同时验证自托管视频无需 TOS、方舟缺少配置时不接受任务。
@@ -359,7 +361,15 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 - **Trigger:** Wiring a second Ark speech model into an adapter whose preset already pointed at the Agent Plan base.
 - **Lesson:** Issue #650's probe measured the same key on both bases: `/api/plan/v3` answered `404 UnsupportedModel` for `doubao-seed-audio-1-5-261128` while `/api/v3` served it. Inline reference support also differed per media type: `data:audio/mp3;base64` was accepted, `data:video/mp4;base64` was rejected with "base64 data URLs are not supported for video_url", and `data:audio/mpeg` was rejected because only the `mp3` and `wav` subtypes are allowed. A profile that published both would have reached the user as a provider `400` after the input was already accepted.
 - **Check:** Probe the real service per model before publishing capabilities, and publish only the measured operations. Refuse the known-incompatible base in `validate()` with a stable error code instead of forwarding a confusing `404`, and keep one response parser per artifact shape. Verify the built request body, the rejected base and one durable job with real bytes; a payload unit test alone would not have found the base mismatch.
+## Electron plugin hosts can pass Node mode to desktop apps
+
+- **Trigger / 触发** — Launching Electron from a DSH desktop plugin, including restart after upgrade or rollback. / 从 DSH 桌面插件启动 Electron，包括升级或回滚后重启。
+- **Evidence / 证据** — In a macOS probe using the packaged Electron executable, `open` succeeded with `ELECTRON_RUN_AS_NODE=1` but the desktop entry never ran. Removing the flag from the child environment reached the entry. / 在 macOS 上用打包的 Electron 程序验证时，带该变量执行 `open` 返回成功，桌面入口却没有执行。仅从子进程环境移除该变量后，入口正常执行。
+- **Check / 检查** — Run the [launch test](../../plugins/deepseek-harness/test/desktop-launch.test.js) and verify a cold start from DSH Desktop with OpenDirector closed. An existing service can mask a failed launch. / 运行启动测试，并在 OpenDirector 关闭时从 DSH 桌面版冷启动。已运行的服务会掩盖启动失败。
+
 ## GUI-launched desktop apps do not inherit the user's shell PATH
+
+- **#553 / #1193** A service can outlive a CLI installation. Recheck the selected executable even when the inventory cached a miss. Exercise installation and removal in one service process with an unchanged inherited PATH. / 服务启动后用户仍可能安装命令。即使列表缓存了未安装状态，重新检测也要查找实际命令。保持进程 PATH 不变，在同一服务进程中验证安装与移除。
 
 - **Trigger:** Launching the packaged desktop app from macOS Finder/Dock or a desktop launcher and probing an external CLI harness whose entry point uses `#!/usr/bin/env <interpreter>`.
 - **Lesson:** Finder launches OpenDirector with `launchd`'s minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`). Even when fallback discovery finds `~/.pi/agent/bin/pi`, the npm entry script invokes `/usr/bin/env node` while `node` lives in `/opt/homebrew/bin`, causing `pi --version` to exit 127. Terminal-launched smoke tests inherited the CI shell's full `PATH` and missed the failure, and discarding probe `stderr` hid the exit-127 root cause.
@@ -494,3 +504,10 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 - **Trigger:** A runner left a durable generation dispatch reservation, and the next runner still cannot record the interrupted job.
 - **Lesson:** Leave the reservation in place to prevent a second submission, but defer that job's reconciliation rather than failing the entire API startup.
 - **Check:** Inject a failure in the same job checkpoint across two runners. Verify API health, successful generation in another project, no repeat provider call for the affected job, and reconciliation after storage recovers.
+
+## DSH local installation and desktop installation use different launchers
+
+- **Trigger / 触发** — Offering local installation on Windows. / 在 Windows 上提供本地服务安装。
+- **Evidence / 证据** — The local installer in 0.2.1 used POSIX virtual environment paths and macOS launchctl even when Desktop used a Windows installer. A failed install could leave a CLI file behind. / 0.2.1 的本地服务安装流程仍使用 POSIX 虚拟环境路径和 macOS 的 launchctl。安装失败后可能留下命令行文件。
+- **Check / 检查** — Start with a clean Windows profile. Check a missing dependency, reopen the panel, retry installation and confirm that a second profile reads the same projects without taking control of the running process. / 使用全新 Windows 配置，检查缺少依赖时的提示，重新打开面板后重试安装，确认第二个配置能读取相同工程，且不能关闭原进程。
+- **First installation / 首次安装** — A service pinned to 0.1.8 passed the lifecycle smoke even after PyPI offered 0.1.9. Compare the installed distribution and running version with an independent stable wheel resolution, then wait for the first update check. / 即使 PyPI 已提供 0.1.9，固定安装 0.1.8 仍能通过启停测试。应独立解析兼容稳定版，对照安装版本和运行版本，再等待首次更新检查完成。

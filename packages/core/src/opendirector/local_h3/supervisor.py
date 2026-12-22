@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 
 from opendirector import local_hardware
+from opendirector.local_model_paths import huggingface_paths
 from opendirector.local_h3 import hardware
 from opendirector.local_h3.errors import LocalH3Error
 from opendirector.local_h3.installer import Installer, Layout
@@ -214,7 +215,9 @@ class Supervisor:
                 value = json.loads(self.layout.runtime_state.read_text(encoding='utf-8-sig'))
                 running = Running(int(value['pid']), int(value['port']),
                                   int(value.get('startedAt') or 0), str(value.get('token') or ''))
-                if self.healthy(running.port):
+                cache = value.get('models')
+                matches = self._ours(running.port) if cache is None else Path(cache) == self.layout.models
+                if matches and self.healthy(running.port):
                     owner = _pid_on_port(running.port)
                     if owner and owner != running.pid:
                         running = Running(owner, running.port, running.started_at, running.token)
@@ -245,7 +248,7 @@ class Supervisor:
         try:
             self.layout.runtime_state.write_text(json.dumps(
                 {'pid': running.pid, 'port': running.port, 'startedAt': running.started_at,
-                 'token': running.token}),
+                 'token': running.token, 'models': str(self.layout.models)}),
                 encoding='utf-8')
         except OSError:
             pass
@@ -254,7 +257,13 @@ class Supervisor:
         """Only adopt a listener whose ComfyUI argv points at this local-h3 root."""
         try:
             value = httpx.get(f'http://127.0.0.1:{port}/system_stats', timeout=2).json()
-            argv = ' '.join(value.get('system', {}).get('argv') or []).lower()
+            args = value.get('system', {}).get('argv') or []
+            if '--models-directory' not in args:
+                return False
+            index = args.index('--models-directory') + 1
+            if index >= len(args) or Path(args[index]) != self.layout.models:
+                return False
+            argv = ' '.join(args).lower()
             root = str(self.layout.root).lower()
             return root in argv and 'comfyui' in argv
         except (httpx.HTTPError, ValueError, AttributeError):
@@ -303,6 +312,9 @@ class Supervisor:
             '--user-directory', str(self.layout.user),
             '--vram-headroom', str(self.vram_headroom_gb),
         ]
+        extra = self.layout.extra_model_paths(self.installer.all_files)
+        if extra:
+            args.extend(['--extra-model-paths-config', str(extra)])
         if self.fast_disk:
             args.append('--fast-disk')
         args.extend(low_memory_args())
@@ -310,7 +322,8 @@ class Supervisor:
         args.extend(os.environ.get(self.extra_args_env, '').split())
         environment = {key: value for key, value in os.environ.items()
                        if key not in {'PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'}}
-        environment.update({'PYTHONUNBUFFERED': '1', 'PYTHONIOENCODING': 'utf-8',
+        environment.update({'HF_HOME': str(huggingface_paths()[0]), 'HF_HUB_CACHE': str(self.layout.models),
+                            'PYTHONUNBUFFERED': '1', 'PYTHONIOENCODING': 'utf-8',
                             'OPENDIRECTOR_H3_TOKEN': token})
         if cuda_uuid:
             environment['CUDA_VISIBLE_DEVICES'] = cuda_uuid
@@ -328,7 +341,7 @@ class Supervisor:
             if self.healthy(port):
                 self.layout.runtime_state.write_text(json.dumps(
                     {'pid': self._process.pid, 'port': port, 'startedAt': started,
-                     'token': token}), encoding='utf-8')
+                     'token': token, 'models': str(self.layout.models)}), encoding='utf-8')
                 return Running(self._process.pid, port, started, token)
             time.sleep(1.0)
         self.stop()

@@ -2389,3 +2389,26 @@ def test_localized_split_hint_keeps_user_fields_exactly(project, monkeypatch, ca
                                                       'Accept-Language': 'zh-CN'}) as client:
         body = client.post(f'/api/creation/projects/{pid}/commands', json=raw).json()
     assert body['code'] == 'split_canvas_update' and body['detail'] == error['reason']
+
+
+def test_desktop_project_location_keeps_catalogs_separate_and_credentials_in_place(tmp_path, monkeypatch):
+    from opendirector.application.library.library import Library
+
+    workspace, destination = tmp_path / 'workspace', tmp_path / 'studio'
+    destination.mkdir()
+    monkeypatch.setenv('OPENDIRECTOR_ROOT', str(workspace))
+    original = CreationProjects(LocalProjects(workspace))
+    initial = create(original)
+    asset = Library(original).upload(b'storyboard', 'notes.txt', 'text/plain')
+    monkeypatch.setenv('OPENDIRECTOR_PROJECT_HOME', str(destination))
+    other = CreationProjects(LocalProjects(workspace))
+    assert Library(other).content(asset.id)[0] == b'storyboard'
+    assert other.local.repository == original.local.repository
+    assert other.local.database != original.local.database
+    assert other.root == destination / 'projects'
+    assert not other.list_projects()['projects']
+    created = create(other)
+    assert_committed(restarted(other), created, name='Example', cursor=1)
+    monkeypatch.delenv('OPENDIRECTOR_PROJECT_HOME')
+    assert_committed(restarted(original), initial, name='Example', cursor=1)
+    assert len(restarted(original).list_projects()['projects']) == 1

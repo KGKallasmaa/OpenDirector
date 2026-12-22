@@ -64,6 +64,7 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         self.local = local
         self.root = local.root
         self.state_dir = directory(local.state_dir)
+        self.library_state_dir = directory(local.repository / ".opendirector")
         self.execution = ExecutionScheduler(self.state_dir)
         self.intents = directory(child(self.state_dir, 'creation-commits'))
         self._state_lock = threading.RLock()

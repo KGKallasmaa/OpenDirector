@@ -28,6 +28,7 @@ from opendirector.domain.providers.capabilities import (BodyCapture, BodyRequest
                                           SegmentRequest, SpeechRequest, TrackRequest, Tracks, VideoEditRequest, VideoRequest)
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.media.image_inputs import image_input_policy, validate_image_request
+from opendirector.domain.providers import bailian
 from opendirector.domain.providers.bigmodel_image import validate_bigmodel_image
 from opendirector.domain.providers.minimax_image import validate_minimax_image_reference
 from opendirector.domain.providers.minimax_speech import validate_minimax_speech_input
@@ -171,6 +172,86 @@ class ModelAdapter:
 
     async def bodies(self, config, request: BodyRequest) -> BodyCapture:
         raise ProjectError('所选模型不支持三维人体重建。', 409)
+
+
+class _BailianAdapter(ModelAdapter):
+    stage = 'submit'
+
+    def _native_url(self, config):
+        return endpoint(bailian.native_api_base(config['url']), '/services/aigc/multimodal-generation/generation')
+
+    async def _submit(self, config, payload):
+        secrets = (config.get('apiKey', ''),)
+
+        async def work():
+            async with _client(self, config, timeout=600) as client:
+                async with client.stream('POST', self._native_url(config), headers=auth_headers(config),
+                                         json=payload) as response:
+                    value = json.loads(await bounded(response, stage=self.stage, secrets=secrets))
+            if value.get('code'):
+                raise provider_failure(value, stage=self.stage, http_status=200, secrets=secrets)
+            return value['output']
+
+        return await _call(self.stage, work)
+
+
+class BailianImages(_BailianAdapter):
+    capabilities = frozenset({'image.generate'})
+
+    async def image(self, config, request: ImageRequest, *, result_ready=None) -> MediaResult:
+        bailian.validate_image_input(request.prompt, has_images=request.image is not None or bool(request.references))
+        payload = {'model': config['modelId'],
+                   'input': {'messages': [{'role': 'user', 'content': [{'text': request.prompt}]}]},
+                   'parameters': {'size': f'{request.width}*{request.height}'}}
+        output = await self._submit(config, payload)
+        try:
+            choices = output['choices']
+            if not isinstance(choices, list) or len(choices) != 1:
+                raise protocol_failure('submit')
+            content = choices[0]['message']['content']
+            if not isinstance(content, list):
+                raise protocol_failure('submit')
+            urls = [item['image'] for item in content if isinstance(item, dict) and 'image' in item]
+            if len(urls) != 1:
+                raise protocol_failure('submit')
+            url = _result_url(urls[0], 'submit')
+        except (KeyError, TypeError, IndexError):
+            raise protocol_failure('submit') from None
+        if result_ready:
+            await result_ready('png', url)
+        return MediaResult(await self.download(config, url), 'png')
+
+    async def download(self, config, url):
+        _result_url(url, 'download')
+        _, data = await VolcengineGeneration(None, transport=self.transport, retry_delays=self.retry_delays).resume_result(
+            config, 'png', url, public_only=True)
+        return await blocking(BigModelImages._png, data)
+
+
+class BailianSpeech(_BailianAdapter):
+    capabilities = frozenset({'audio.speech'})
+
+    async def speech(self, config, request: SpeechRequest, *, result_ready=None) -> MediaResult:
+        from opendirector.domain.voices import effective_speech_voice
+        bailian.validate_speech_input(request.text, request.voice)
+        payload = {'model': config['modelId'], 'input': {
+            'text': request.text, 'voice': effective_speech_voice(config, request.voice)}}
+        output = await self._submit(config, payload)
+        try:
+            url = _result_url(output['audio']['url'], 'submit')
+        except (KeyError, TypeError, IndexError):
+            raise protocol_failure('submit') from None
+        if result_ready:
+            await result_ready('wav', url)
+        return MediaResult(await self.download(config, url), 'wav')
+
+    async def download(self, config, url):
+        _result_url(url, 'download')
+        _, data = await VolcengineGeneration(None, transport=self.transport, retry_delays=self.retry_delays).resume_result(
+            config, 'wav', url, public_only=True)
+        if not (data[:4] == b'RIFF' and data[8:12] == b'WAVE'):
+            raise protocol_failure('download')
+        return data
 
 
 class BigModelImages(ModelAdapter):
@@ -952,7 +1033,7 @@ class OpenAIChat(ModelAdapter):
 
         async def work():
             async with _client(self, config, timeout=120) as client:
-                async with client.stream('POST', endpoint(config['url'], '/chat/completions'), headers=auth_headers(config),
+                async with client.stream('POST', endpoint(bailian.compatible_api_base(config['url']), '/chat/completions'), headers=auth_headers(config),
                                          json=payload) as response:
                     value = json.loads(await bounded(response, stage='check', secrets=(config.get('apiKey', ''),)))
             choice = value['choices'][0]
@@ -1210,6 +1291,10 @@ def adapter_for(config, transport=None, poll_interval=3, *, image_policy=None, l
         return OpenAIChat(transport, poll_interval)
     if profile == 'bigmodel-glm-image':
         return BigModelImages(transport, poll_interval)
+    if profile == 'bailian-image':
+        return BailianImages(transport, poll_interval)
+    if profile == 'bailian-speech':
+        return BailianSpeech(transport, poll_interval)
     if profile == 'minimax-h3-image':
         return MinimaxH3Images(transport, poll_interval)
     if profile == 'moss-image':

@@ -1,6 +1,8 @@
 """Ark Seedream/Seedance and Agent Plan HTTP TTS. Never change billing base URLs."""
 
 import asyncio
+from contextlib import AsyncExitStack
+import logging
 import base64
 import json
 import os
@@ -14,6 +16,7 @@ from opendirector.integrations.downloads import PendingDownload, download_client
 from opendirector.integrations.ark_parameters import normalize_ark_parameters
 from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, public_target, trust_environment
 
+from opendirector.domain.input_rules import input_rules
 from opendirector.domain.creation.models import storage_ready
 from opendirector.domain.library.assets import MAX_ASSET_BYTES
 from opendirector.domain.projects import ProjectError
@@ -92,9 +95,11 @@ class VolcengineGeneration:
         return await retry_poll(operation, self.retry_delays)
 
     async def resume_result(self, config, suffix, url, *, public_only=False):
+        ark_video = bool(config and config.get('kind') == 'video' and input_rules(config)['profile'] == 'seedance-2.6')
+        public_only = public_only or ark_video
         secrets = (config['apiKey'],) if config else ()
         try:
-            async with download_client(pinned=public_only, event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15)) as client:
+            async with download_client(pinned=public_only, event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=not ark_video and trust_environment(url, config=config), timeout=httpx.Timeout(240, connect=15)) as client:
                 return suffix, await self._download(client, url, secrets=secrets, public_only=public_only)
         except httpx.TimeoutException:
             raise transport_failure('download', timeout=True) from None
@@ -202,7 +207,7 @@ class VolcengineGeneration:
     async def _download_artifacts(self, config, records):
         from opendirector.integrations.providers import GeneratedArtifact
 
-        if config.get('protocol') == 'happywan_video':
+        if config.get('protocol') == 'happywan_video' or (config.get('kind') == 'video' and input_rules(config)['profile'] == 'seedance-2.6'):
             return [GeneratedArtifact(suffix, data, role=record['role'])
                     for record in records for suffix, data in
                     [await self.resume_result(config, record['suffix'], record['url'])]]
@@ -254,7 +259,7 @@ class VolcengineGeneration:
         secrets = (config['apiKey'],)
         stage = 'submit'
         try:
-            async with httpx.AsyncClient(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(config['url'], config=config), timeout=httpx.Timeout(240, connect=15), follow_redirects=False) as client:
+            async with AsyncExitStack() as staged, httpx.AsyncClient(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(config['url'], config=config), timeout=httpx.Timeout(240, connect=15), follow_redirects=False) as client:
                 if kind == "video":
                     url = endpoint(config["url"], "/contents/generations/tasks")
                     external_id = task.get("externalTaskId")
@@ -278,9 +283,14 @@ class VolcengineGeneration:
                                 mime = header.removeprefix('data:')
                                 suffix = {'video/mp4': 'mp4', 'video/quicktime': 'mov'}[mime]
                                 video_urls[video] = await self._publish_media(config, task['id'],
-                                    base64.b64decode(encoded, validate=True), suffix, mime, noun='视频')
+                                    base64.b64decode(encoded, validate=True), suffix, mime, noun='视频',
+                                    cleanup=staged if prepared['rules'].get('profile') == 'seedance-2.6' else None)
                             content.append({'type': 'video_url', 'video_url': {'url': video_urls[video]},
                                             'role': 'reference_video'})
+                        for ark_ref in task.get('arkMedia', ()):
+                            role = ark_ref['role']
+                            key = {'reference_audio': 'audio_url', 'reference_video': 'video_url'}.get(role, 'image_url')
+                            content.append({'type': key, key: {'url': ark_ref['uri']}, 'role': role})
                         parameters = normalize_ark_parameters(task['parameters'])
                         payload = {'model': config['modelId'], 'content': content, **parameters}
                         request_size(payload, prepared['rules']['requestBytes'])
@@ -297,11 +307,17 @@ class VolcengineGeneration:
                         value, response_headers, response_status = await self._retry_read(query)
                         if value.get("status") == "succeeded":
                             stage = 'download'
-                            if result_ready:
-                                pending = await result_ready('mp4', value['content']['video_url'])
-                                if isinstance(pending, PendingDownload):
-                                    return 'mp4', pending
-                            return "mp4", await self._download(client, value["content"]["video_url"], secrets=secrets)
+                            suffix = task.get('parameters', {}).get('output_format', 'mp4')
+                            video_url = value['content']['video_url']
+                            tail = value['content']['last_frame_url'] if task.get('parameters', {}).get('return_last_frame') else None
+                            pending = await result_ready(suffix, video_url) if result_ready else None
+                            if tail and extra_ready:
+                                await extra_ready('last_frame', None, None, 'jpg', tail)
+                            if isinstance(pending, PendingDownload):
+                                return suffix, pending
+                            if input_rules(config)['profile'] == 'seedance-2.6':
+                                return await self.resume_result(config, suffix, video_url)
+                            return suffix, await self._download(client, video_url, secrets=secrets)
                         if value.get("status") in {"failed", "cancelled", "expired"}:
                             raise provider_failure(value, stage=stage, headers=response_headers,
                                 http_status=response_status, secrets=secrets)
@@ -442,17 +458,24 @@ class VolcengineGeneration:
             raise ProjectError("该任务需要先配置对象存储，方舟只能拉取可访问的地址。", 422,
                                code="seed_audio_storage")
 
-    async def _publish_media(self, config, task_id, data, suffix, content_type, *, noun="素材"):
+    async def _publish_media(self, config, task_id, data, suffix, content_type, *, noun="素材", cleanup=None):
         self._require_storage(config)
         storage = config["storage"]
         key = f"od/{task_id}/{uuid4()}.{suffix}"
         path = os.path.join(tempfile.gettempdir(), f"{uuid4()}.{suffix}")
         with open(path, "wb") as handle:
             handle.write(data)
+        if cleanup is not None:
+            cleanup.push_async_callback(self._remove_reference, config, key)
         try:
-            await asyncio.to_thread(tos_transfer.put, config, storage["bucket"], storage["region"], key, path,
-                                    storage["accessKey"], storage["secretKey"], content_type=content_type,
-                                    transport=self.transport)
+            upload = asyncio.create_task(asyncio.to_thread(
+                tos_transfer.put, config, storage["bucket"], storage["region"], key, path,
+                storage["accessKey"], storage["secretKey"], content_type=content_type, transport=self.transport))
+            try:
+                await asyncio.shield(upload)
+            except asyncio.CancelledError:
+                await asyncio.gather(upload, return_exceptions=True)
+                raise
         except tos_transfer.TransferError as error:
             raise ProjectError(f"{noun}上传失败，请检查对象存储配置后重试。", 502,
                                code=f"seed_audio_{error.code}") from error
@@ -464,7 +487,21 @@ class VolcengineGeneration:
         return tos_transfer.presign(storage["bucket"], storage["region"], key,
                                     storage["accessKey"], storage["secretKey"], expires=3600)
 
-    async def _download(self, client, url, *, secrets=(), public_only=False):
+    async def _remove_reference(self, config, key):
+        storage = config['storage']
+        url = tos_transfer.presign(storage['bucket'], storage['region'], key,
+                                   storage['accessKey'], storage['secretKey'], expires=60, method='DELETE')
+        try:
+            async with httpx.AsyncClient(transport=self.transport, timeout=15,
+                                         trust_env=trust_environment(url, config=config)) as client:
+                response = await client.delete(url)
+                if response.is_success or response.status_code == 404:
+                    return
+        except httpx.HTTPError:
+            pass
+        logging.getLogger(__name__).warning('Could not remove temporary TOS reference %s', key)
+
+    async def _download(self, client, url, *, secrets=(), public_only=False, video_cache=None, suffix=None):
         parts = urlsplit(url)
         if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
             raise protocol_failure('download')
@@ -486,6 +523,9 @@ class VolcengineGeneration:
                             except httpx.InvalidURL:
                                 raise protocol_failure('download') from None
                             continue
+                        if video_cache is not None:
+                            await checked(response, stage='download', secrets=secrets)
+                            return await video_cache.stream_video(_download_chunks(response), suffix=suffix)
                         return await bounded(response, stage='download', secrets=secrets)
                 raise protocol_failure('download')
             async with client.stream("GET", url, follow_redirects=True) as response:
@@ -495,8 +535,28 @@ class VolcengineGeneration:
     async def cancel(self, config, external_id):
         try:
             async with httpx.AsyncClient(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(config['url'], config=config), timeout=15) as client:
-                async with client.stream('DELETE', endpoint(config["url"], "/contents/generations/tasks") + "/" + quote(external_id, safe=""), headers={"Authorization": f"Bearer {config['apiKey']}"}) as response:
+                url = endpoint(config["url"], "/contents/generations/tasks") + "/" + quote(external_id, safe="")
+                headers = {"Authorization": f"Bearer {config['apiKey']}"}
+                ark = input_rules({**config, 'kind': 'video'})['profile'] == 'seedance-2.6'
+
+                async def status():
+                    async with client.stream('GET', url, headers=headers) as response:
+                        data = await bounded(response, stage='cancel', secrets=(config['apiKey'],))
+                        try:
+                            return json.loads(data)['status']
+                        except (ValueError, TypeError, KeyError):
+                            raise protocol_failure('cancel') from None
+
+                if ark:
+                    state = await status()
+                    if state == 'cancelled':
+                        return 'confirmed'
+                    if state != 'queued':
+                        raise ProjectError('供应商取消未确认。', 409)
+                async with client.stream('DELETE', url, headers=headers) as response:
                     await checked(response, stage='cancel', secrets=(config['apiKey'],))
+                if ark and await status() == 'cancelled':
+                    return 'confirmed'
         except httpx.TimeoutException:
             raise transport_failure('cancel', timeout=True) from None
         except httpx.HTTPError:

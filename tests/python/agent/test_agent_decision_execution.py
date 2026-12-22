@@ -8,6 +8,7 @@ from uuid import UUID, uuid4, uuid5
 
 import pytest
 
+from opendirector.agent import deepseek, native
 from opendirector.agent.context import RunContext
 from opendirector.agent.decisions import (
     AskUserInput, DecisionAnswerSubmit, DecisionStore, PlanAdjustInput,
@@ -2205,9 +2206,13 @@ async def test_native_session_requires_completion_event(tmp_path_factory):
 
 @pytest.mark.anyio
 async def test_native_stops_after_waiting_and_preserves_decision(tmp_path_factory):
+    assert native.WAITING_EXIT_GRACE_SECONDS >= 10
+    assert deepseek.CLEANUP_TIMEOUT_SECONDS >= 5
     for ending in ['linger', 'attempt_after_waiting']:
         for runtime in ['codex', 'deepseek']:
             with pytest.MonkeyPatch.context() as monkeypatch:
+                monkeypatch.setattr(native, 'WAITING_EXIT_GRACE_SECONDS', 0.25 if ending == 'linger' else 10)
+                monkeypatch.setattr(deepseek, 'CLEANUP_TIMEOUT_SECONDS', 0.2)
                 tmp_path = tmp_path_factory.mktemp('case')
                 project = make_project_case(tmp_path)
                 protocol_runtime = make_protocol_runtime_case(project, tmp_path, monkeypatch)

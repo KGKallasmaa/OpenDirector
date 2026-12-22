@@ -1,7 +1,7 @@
 {
   "name": "dsh-opendirector",
-  "version": "0.1.0",
-  "description": "Native DeepSeek Harness tools for an OpenDirector project.",
+  "version": "0.2.5",
+  "description": "让 DSH 把剧本拆成分镜、生成视频，再到 OpenDirector 换角色、剪片。支持可灵、Seedance 和本地模型。 Storyboard and generate clips with DSH, then swap characters and edit in OpenDirector with cloud or local models.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -15,44 +15,55 @@
   "main": "index.js",
   "exports": {
     ".": "./index.js",
-    "./client": "./src/web-client.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.png",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
-    "src",
+    "client.js",
     "cordis.patch.yml",
-    "README.md",
-    "README.zh-CN.md"
+    "locale/*.json",
+    "icon.png",
+    "icon-64.png",
+    "runtime.js",
+    "operations.js",
+    "install.py",
+    "download-sources.toml",
+    "local-runtime.js",
+    "projects.js",
+    "desktop-upgrade.js",
+    "desktop-launch.js",
+    "windows-upgrade.js",
+    "runtime-tools.js",
+    "updates.js",
+    "README.en.md",
+    "sources.js"
   ],
   "scripts": {
     "test": "node --test test/*.test.js"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.1",
-    "node": ">=24.9.0"
+    "dsh": ">=0.2.0",
+    "node": "^24.22.3 || >=26.13.1"
   },
   "dsh": {
-    "client": {
-      "platform": "web",
-      "inject": ["@deepseek-ai/dsh-client-runtime"]
-    },
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime"
+      ]
     }
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "~3.19.0"
+    "smol-toml": "1.9.1"
   },
-  "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1"
-  },
-  "devDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.1",
-    "@deepseek-ai/cordis-plugin-loader": "~1.1.0",
-    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.1"
-  }
+  "bundleDependencies": [
+    "smol-toml"
+  ]
 }

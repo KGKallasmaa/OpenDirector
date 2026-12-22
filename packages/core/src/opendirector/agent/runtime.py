@@ -85,12 +85,12 @@ _install_cache: dict[tuple, tuple[float, str | None]] = {}
 _install_flights: dict[tuple, asyncio.Task] = {}
 
 
-async def installation_cached(name: str) -> str | None:
+async def installation_cached(name: str, *, refresh: bool = False) -> str | None:
     spec = runtime_spec(name)
     target = jiuwenswarm.executable if spec.engine == 'jiuwenswarm' else native.executable
     key = (name, installation, target)
     now = time.monotonic()
-    hit = _install_cache.get(key)
+    hit = None if refresh else _install_cache.get(key)
     if hit and now - hit[0] < _INSTALL_TTL:
         return hit[1]
     flight = _install_flights.get(key)
@@ -118,14 +118,16 @@ async def runtime_catalog_cached() -> list[dict]:
 
 async def runtime_readiness(engine: str) -> str:
     """Probe one engine. Installation is decided once, by `installation`."""
-    executable = await installation_cached(engine)
+    executable = await installation_cached(engine, refresh=engine == 'deepseek')
     if executable is None:
         return 'not_installed'
     if engine == 'deepseek':
         from opendirector.agent.deepseek import model_choices
         try:
-            return 'ready' if await model_choices() else 'needs_configuration'
-        except ProjectError:
+            return 'ready' if await model_choices(binary=executable) else 'needs_configuration'
+        except ProjectError as error:
+            return 'needs_login' if error.status == 401 else 'unknown'
+        except OSError:
             return 'unknown'
     if engine == 'jiuwenswarm':
         return await jiuwenswarm.readiness(executable)

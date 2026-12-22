@@ -1,9 +1,11 @@
+import { WorkspaceSettings } from "../canvas/WorkspaceSettings";
 import { DeploymentLogs } from "./DeploymentLogs";
 import { useEffect, useState } from "react";
 import { errorMessage } from "../../backend/api.ts";
 import {
   deploymentBusy,
   useDeviceMemory,
+  useInstallationSpace,
   type LocalModelsSnapshot,
   cachedWeights,
   deleteWeights,
@@ -24,6 +26,10 @@ import { CanvasIcon } from "../canvas/CanvasIcon.tsx";
 import { HuggingFaceLink, huggingFaceOwner, modelRepository } from "./HuggingFaceLink";
 import { publisherLogo } from "./ModelLogo";
 import "./local-models.css";
+
+function diskSize(bytes: number) {
+  return bytes > 0 && bytes < 0.01 * 1024 ** 3 ? formatTransferBytes(bytes) : (bytes / 1024 ** 3).toFixed(2) + " GiB";
+}
 
 function LocalModelIcon({ modelId, kind, size = 38 }: Pick<LocalRecipe, "modelId" | "kind"> & { size?: number }) {
   const owner = huggingFaceOwner(modelRepository(modelId));
@@ -470,6 +476,7 @@ export function LocalModelsPanel({
       ? initialKind
       : "all",
   );
+  const [storageOpen, setStorageOpen] = useState(false);
   const [wizard, setWizard] = useState<Selection | null>(null);
   const [view, setView] = useState<
     "library" | "deployments" | "engines" | "weightManager"
@@ -486,6 +493,10 @@ export function LocalModelsPanel({
   const [removing, setRemoving] = useState<string | null>(null);
   const [failure, setFailure] = useState("");
   const snapshot = client.snapshot;
+  const target = wizard ? snapshot?.deployments.find(item => item.recipeId === wizard.id) : undefined;
+  const checkSpace = wizard?.memoryProfile && !target?.installed && !(target && deploymentBusy(target.state));
+  const space = useInstallationSpace(checkSpace ? wizard.id : undefined,
+    (wizard && acceleration[wizard.id]) ?? target?.accelerated ?? true);
   const operate = async (id: string, run: () => Promise<void>) => {
     setPending(id);
     setFailure("");
@@ -535,7 +546,6 @@ export function LocalModelsPanel({
   const deployments = new Map(
     snapshot.deployments.map((item) => [item.recipeId, item]),
   );
-  const target = wizard ? deployments.get(wizard.id) : undefined;
   const setupAction = target?.installed ? "start" : "deploy";
   const targetBusy = target && deploymentBusy(target.state);
 
@@ -569,7 +579,7 @@ export function LocalModelsPanel({
   });
   const open = (recipe: Selection) => {
     if (recipe.setup === "h3") setDialog("install");
-    else setWizard(recipe);
+    else { setStorageOpen(false); setWizard(recipe); }
   };
 
   function accelerated(recipe: Selection) {
@@ -820,6 +830,39 @@ export function LocalModelsPanel({
               </dd>
             </div>
           </dl>
+          {checkSpace && (
+            <div className="cw-local-space" aria-live="polite">
+              {space.rows?.map((row, index) => (
+                <p key={index} role={row.deficitBytes ? "alert" : "status"}>
+                  {t("localModels.disk.plan", {
+                    volume: row.volume,
+                    weights: diskSize(row.weightsBytes),
+                    runtime: diskSize(row.runtimeBytes),
+                    required: diskSize(row.requiredBytes),
+                    free: diskSize(row.freeBytes),
+                  })}{" "}
+                  {row.deficitBytes > 0 && t("localModels.disk.short", { amount: diskSize(row.deficitBytes) })}
+                </p>
+              )) ?? t(space.rows === null ? "localModels.disk.failed" : "localModels.disk.checking")}
+              {space.rows !== undefined && (
+                <button className="cw-settings-button" onClick={space.recheck}>
+                  {t("localModels.disk.recheck")}
+                </button>
+              )}
+            </div>
+          )}
+          {checkSpace && (
+            <section className="cw-model-storage">
+              <button className="cw-settings-button" aria-expanded={storageOpen}
+                onClick={() => setStorageOpen(!storageOpen)}>
+                {t(storageOpen ? "settings.storageBack" : "settings.storageChange")}
+              </button>
+              {storageOpen && <>
+                <p>{t("settings.storageExplain")}</p>
+                <WorkspaceSettings deployment />
+              </>}
+            </section>
+          )}
           {hasMergedLora(wizard.setup, wizard.kind) && (
             <p className="cw-local-note">{t("localModels.cuda.mergeSpace")}</p>
           )}
@@ -897,6 +940,7 @@ export function LocalModelsPanel({
               <button
                 className="cw-settings-button cw-settings-button-primary"
                 disabled={
+                  space.blocked ||
                   !wizard.platformSupported ||
                   !wizard.actions.includes(setupAction) ||
                   pending !== null

@@ -5,6 +5,7 @@ import re
 from functools import lru_cache
 from urllib.parse import urlsplit, urlunsplit
 
+from .providers import bailian
 from .providers.minimax_speech import MINIMAX_SPEECH_MODELS, is_minimax_speech
 from .providers.moss_speech import is_moss_speech
 from .rule_facts import SEED_AUDIO_MODEL_PREFIX
@@ -43,6 +44,8 @@ VOICE_MESSAGES = {
 
 def effective_speech_voice(config, voice):
     """The voice value sent by the OpenAI-compatible speech adapter."""
+    if config.get('protocol') == 'bailian_audio':
+        return voice or bailian.DEFAULT_VOICE
     return voice or ('default' if config.get('connectionType') == 'self_hosted' else 'alloy')
 
 

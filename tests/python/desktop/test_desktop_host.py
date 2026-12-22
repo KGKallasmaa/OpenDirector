@@ -4,6 +4,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 
 from fastapi.testclient import TestClient
 import pytest
@@ -14,6 +15,7 @@ from opendirector_api.desktop import (
     bind_local_listener,
     remove_server_discovery,
     resolve_preferred_port,
+    runtime_check,
     write_server_discovery,
 )
 from opendirector_api.main import create_app
@@ -120,6 +122,52 @@ def test_desktop_resolve_preferred_port_defaults_to_18000(monkeypatch):
     assert resolve_preferred_port() == 18123
     monkeypatch.setenv('OPENDIRECTOR_DESKTOP_PORT', 'not-a-port')
     assert resolve_preferred_port() == 18000
+
+
+def test_desktop_runtime_check_returns_versions_and_rejects_missing_command(monkeypatch, tmp_path):
+    import opendirector.agent.native as agent_native
+    import opendirector.installation as installation
+    import opendirector_api.desktop as desktop
+
+    (tmp_path / 'index.html').write_text('<!doctype html>', encoding='utf-8')
+    monkeypatch.setattr(installation, 'web_root', lambda: tmp_path)
+    monkeypatch.setattr(agent_native, 'executable', lambda _name: '/fake/agent')
+    monkeypatch.setattr(agent_native, 'version_command', lambda path: ([path, '--version'], {'OD_TEST': '1'}))
+    monkeypatch.setattr(desktop.shutil, 'which', lambda name: f'/fake/{name}')
+
+    outputs = {
+        '/fake/agent': 'agent 1.2.3\nextra line\n',
+        '/fake/ffmpeg': 'ffmpeg version 7.0\nbuilt with clang\n',
+        '/fake/ffprobe': 'ffprobe version 7.0\nbuilt with clang\n',
+    }
+
+    barrier = threading.Barrier(3, timeout=2)
+
+    def fake_run(args, *, env, capture_output, text, timeout, check):
+        barrier.wait()
+        assert capture_output is True
+        assert text is True
+        assert timeout == 20
+        assert check is True
+        if args[0] == '/fake/agent':
+            assert args == ['/fake/agent', '--version']
+            assert env == {'OD_TEST': '1'}
+        else:
+            assert args[1:] == ['-version']
+            assert env is None
+        return subprocess.CompletedProcess(args, 0, stdout=outputs[args[0]], stderr='')
+
+    monkeypatch.setattr(desktop.subprocess, 'run', fake_run)
+    assert runtime_check() == {
+        'python': sys.version.split()[0],
+        'agent': 'agent 1.2.3',
+        'ffmpeg': 'ffmpeg version 7.0',
+        'ffprobe': 'ffprobe version 7.0',
+    }
+
+    monkeypatch.setattr(desktop.shutil, 'which', lambda name: None if name == 'ffmpeg' else f'/fake/{name}')
+    with pytest.raises(RuntimeError, match='ffmpeg is missing from the bundled runtime.'):
+        runtime_check()
 
 
 def test_desktop_server_discovery_write_and_owned_cleanup(tmp_path):

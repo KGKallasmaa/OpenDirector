@@ -20,9 +20,13 @@ from opendirector.domain.providers.capability_messages import english_capability
 
 from opendirector.domain.creation.plan_guides import GUIDE_MISMATCH
 from opendirector.domain.creation.assets import ASSET_DOWNLOAD_ENGLISH
+from opendirector.agent.skill_resources import SKILL_ENGLISH
 from opendirector.domain.providers.local_models import ERRORS as LOCAL_MODEL_ERRORS
 
 ENGLISH_BY_CODE = {
+    'folder_changed': 'Folder selection changed. Restart and try again.',
+    'folder_unavailable': 'Choose an existing writable folder.',
+    'folder_browse_failed': 'Cannot open this folder. Check read permissions or choose another folder.',
     "context_budget_exceeded": "This turn's context is over the request budget. Shorten the current message or remove some attachments or references; alternatively, start a new conversation or clear archived conversations, then retry.",
     "canvas_position_space_required": "Specify canvas or parent positionSpace when creating an item inside a group.",
     "h3_timeline_guides_single_model": "Configure native timeline guides for one FastH3 model at a time.",
@@ -67,6 +71,7 @@ ENGLISH_BY_CODE = {
     'video_compression_preset': 'Choose a valid compression preset.',
     'video_compression_source': 'Select one video to compress.',
     **ASSET_DOWNLOAD_ENGLISH,
+    **SKILL_ENGLISH,
     'keyframe_unsupported': 'This model or mode does not support keyframes. Clear the keyframe times or choose another model.',
     'keyframe_mode': 'Keyframes work in Universal reference mode only, not with first/last frames, continuation or structure control.',
     'keyframe_kind': 'A keyframe must be an image.',
@@ -197,6 +202,20 @@ ENGLISH_BY_CODE = {
     'kling_output': 'Choose an output resolution and integer duration supported by the selected Kling model.',
     'happywan_connection': 'Enter a valid Model Studio Base URL and use an API key from the same workspace.',
     'happywan_model': 'Choose HappyWan Standard or HappyWan Prime.',
+    'bailian_connection': 'Use the Model Studio compatible-mode Base URL with API Key authentication.',
+    'bailian_model': 'Choose a Model Studio model that supports this modality.',
+    'bailian_image_prompt': 'Enter a Model Studio image prompt of at most 8,000 characters.',
+    'bailian_image_reference': 'Model Studio image generation accepts text prompts only. Remove reference images.',
+    'bailian_speech_text': 'Enter Model Studio speech text of at most 600 characters.',
+    'bailian_speech_voice': 'Enter a valid Model Studio voice name.',
+    'bailian_speech_reference': 'Model Studio speech synthesis does not accept references. Enter speech text and select a voice.',
+    'seedance_frames': 'Use frame mode with one first frame and an optional last frame.',
+    'seedance_count': 'Local and Ark references together allow up to 30 images, 10 videos and 10 audio clips.',
+    'seedance_model': 'These options require Volcano Ark Seedance 2.6.',
+    'seedance_ratio': 'Choose an aspect ratio supported by Seedance 2.6.',
+    'seedance_reference': 'Switch to reference mode and add reference media.',
+    'seedance_video': 'Editing requires a 4–30 second video. Extension requires a 2–30 second video.',
+    'seedance_dimensions': 'Check reference dimensions, pixel count and frame rate against Seedance 2.6 limits.',
     'happywan_options': 'The selected duration, aspect ratio or output options are unavailable for this model and mode.',
     'happywan_source': 'Video editing and extension require a single source video.',
     'happywan_duration': 'Each HappyWan reference video or audio clip must be 2–45 seconds. Each media type is limited to 45 seconds in total.',
@@ -324,6 +343,10 @@ ENGLISH_BY_CODE = {
     "bigmodel_image_prompt": "Enter a GLM-Image prompt.",
     "bigmodel_image_size": "GLM-Image requires a preset size, or dimensions of 1024–2048 in multiples of 32.",
     "moss_layout_reference": "MOSS layout JSON does not accept additional text references. Put the requirements in the JSON or remove the text references.",
+    "dsh_workspace_denied": "Workspace access was denied. DeepSeek Harness did not start and no generation was submitted. Check read and write access for this account on this folder only, then choose Edit and resend.",
+    "dsh_launch_denied": "The system blocked dsh before any generation was submitted. Check whether this account can run dsh in this folder, then choose Edit and resend.",
+    "dsh_sandbox_denied": "A DeepSeek Harness tool could not use the workspace. Check sandbox availability and read/write access to this folder, and review existing jobs before choosing Edit and resend to avoid duplicates.",
+    "deepseek_login": "Sign in to DeepSeek Harness, then try again.",
     "antigravity_login": "Antigravity CLI is not signed in or its sign-in expired. Run agy in a terminal to sign in, then try again.",
     "antigravity_models": "Could not read the Antigravity model list. Check the local agy installation.",
     "antigravity_failed": "Antigravity did not finish this turn. Check its sign-in, the selected model, or the native trace.",
@@ -376,6 +399,10 @@ ENGLISH_BY_CODE = {
     "revision_conflict": "This item changed since it was loaded. Reload it and try again.",
     "ask_mode_runtime_unsupported": "This Agent runtime does not support Ask mode. Choose a runtime that supports Ask mode.",
     "task_conversation_changed": "Switch back to the conversation that owns this task before continuing.",
+    "conversation_corrupt": "The conversation messages or draft are malformed. Reload the conversation and try again.",
+    "conversation_append_only": "Conversation history is append-only. Send a new message instead of rewriting or deleting earlier messages.",
+    "conversation_storage_corrupt": "The conversation storage is damaged or incomplete. Restore the project files and try again.",
+    "conversation_migration_failed": "The legacy conversation file could not be converted. Its original file was kept; repair it and try again.",
     "task_waiting_input": "This task already has an unanswered question. Wait for the answer before continuing.",
     "decision_answer_invalid": (
         "Answer every required question and submit at most one answer per current question. "
@@ -409,6 +436,7 @@ ENGLISH_BY_CODE = {
     "tool_connection_invalid": "Choose a compatible saved service or enter a new service URL.",
     "model_key_required": "Enter an API key for this service. Saved keys can only be used at the original URL.",
     "model_append_conflict": "This action can only add models. Change the service connection in Settings.",
+    "connection_request_conflict": "The submission content changed. Submit the updated connection again.",
     "tool_model_incompatible": "This model and protocol do not support the requested tool. Check the model ID.",
     "tool_model_not_listed": "The service did not list this model. Check the model ID and service URL.",
     "tool_connection_changed": "The saved connection changed during the check. Refresh and try again.",

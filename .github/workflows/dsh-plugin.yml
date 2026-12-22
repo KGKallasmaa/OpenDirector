@@ -17,6 +17,8 @@ concurrency:
 
 jobs:
   tests:
+    outputs:
+      smoke: ${{ steps.scope.outputs.run-dsh }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
@@ -34,7 +36,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         if: steps.scope.outputs.run-dsh != 'false'
         with:
-          node-version-file: .nvmrc
+          node-version-file: plugins/deepseek-harness/.nvmrc
           cache: npm
           cache-dependency-path: plugins/deepseek-harness/package-lock.json
       - name: Install DSH plugin dependencies
@@ -45,3 +47,31 @@ jobs:
         if: steps.scope.outputs.run-dsh != 'false'
         working-directory: plugins/deepseek-harness
         run: npm test
+      - name: Verify bilingual DSH panel lifecycle in Chromium
+        if: steps.scope.outputs.run-dsh != 'false'
+        run: |
+          npm ci --ignore-scripts
+          npm install --prefix "$RUNNER_TEMP/panel" --no-save --no-package-lock playwright-core@1.58.2
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/panel/node_modules/playwright-core/index.mjs"
+          export CHROMIUM_PATH="$(command -v google-chrome)"
+          test -x "$CHROMIUM_PATH"
+          node plugins/deepseek-harness/test/panel-smoke.mjs
+      - name: Install and check the packed plugin
+        if: steps.scope.outputs.run-dsh != 'false'
+        working-directory: plugins/deepseek-harness
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+          bash ../../scripts/ci/verify_dsh_install.sh "$RUNNER_TEMP/dsh-opendirector-$version.tgz" "$version"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.scope.outputs.run-dsh != 'false'
+        with:
+          name: dsh-npm-release
+          path: ${{ runner.temp }}/dsh-opendirector-*.tgz
+          if-no-files-found: error
+          overwrite: true
+
+  smoke:
+    needs: tests
+    if: needs.tests.outputs.smoke != 'false'
+    uses: ./.github/workflows/dsh-local-smoke.yml
