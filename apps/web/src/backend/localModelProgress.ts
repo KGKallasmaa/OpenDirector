@@ -1,7 +1,5 @@
 import type { LocalDeployment } from "./localModels.ts";
 
-// Only the Windows ComfyUI image installer reports these ordered phases.
-// A file percentage can restart on every package or mirror retry.
 export function comfySetupStage(deployment: LocalDeployment) {
   if (deployment.installed) return null;
   const phase = deployment.progress?.phase;

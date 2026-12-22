@@ -27,7 +27,6 @@ def gpu(mb, uuid='GPU-A', driver='580.0'):
 
 @pytest.fixture(autouse=True)
 def mock_gpu(monkeypatch, tmp_path):
-    # The mocked range transport serves direct Hub links, not live mirror probes.
     monkeypatch.delenv('HF_ENDPOINT', raising=False)
     monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
     (tmp_path / 'download-sources.toml').write_text('[policy]\nmode="official-only"', encoding='utf-8')

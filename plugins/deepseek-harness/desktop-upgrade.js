@@ -112,7 +112,6 @@ export async function fetchInstaller(dir, version, platform, policy, progress, g
   const file = join(dir, basename(suffix))
   const sources = releasePolicy(policy)
   const base = await selectSource(sources, 'desktop', suffix + '.sha256', measure)
-  // A custom proxy may supply the installer, never its trusted checksum.
   const publisher = base === atomgit ? atomgit : official
   progress('desktopDownload')
   try {

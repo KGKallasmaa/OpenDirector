@@ -215,7 +215,6 @@ class SourceRoute:
         return self.current
 
     def failed(self):
-        # Cooldown only affects a new operation, never this operation's selection.
         if self.current and self.current not in (ORIGINS[self.name], self.override):
             path = self.root / 'source-health.json'
             health, last = read_health(path)

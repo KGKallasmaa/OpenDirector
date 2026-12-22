@@ -42,7 +42,6 @@ class Layout:
     def python(self) -> Path: return self.venv / 'Scripts' / 'python.exe'
 
     def temporary_env(self) -> dict[str, str]:
-        # The worker can write its runtime even when system temp is inaccessible.
         directory = (self.root / 'runtime' / 'tmp').absolute()
         directory.mkdir(parents=True, exist_ok=True)
         return dict.fromkeys(('TMPDIR', 'TEMP', 'TMP'), str(directory))
@@ -350,7 +349,6 @@ class Installer:
         need_torch = not torch_marker.is_file()
         need_requirements = not (layout.venv / 'requirements-installed.txt').is_file()
 
-        # Resolve each needed index once before the first package transfer.
         if need_requirements and not pip_index:
             pip_index = self._package_index('pip')
         if need_torch:
