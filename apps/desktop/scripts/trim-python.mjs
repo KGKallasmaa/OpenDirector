@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 export function trimMacPython(distribution) {
   trimPython(distribution, 'lib/python3.12/', [
     'bin/pip', 'bin/pip3', 'bin/pip3.12', 'bin/idle3', 'bin/idle3.12',
+    'lib/python3.12/ensurepip',
     'lib/tcl8', 'lib/tcl8.6', 'lib/tk8.6', 'lib/itcl4.2.4', 'lib/thread2.8.9',
     'lib/libtcl8.6.dylib', 'lib/libtk8.6.dylib',
     'lib/python3.12/lib-dynload/_tkinter.cpython-312-darwin.so',
@@ -31,7 +32,7 @@ function canOmit(root, file, packages, unused) {
 
 function trimPython(distribution, stdlib, extras) {
   const packages = stdlib + 'site-packages/';
-  const unused = [...extras, stdlib + 'tkinter', stdlib + 'idlelib', stdlib + 'ensurepip', packages + 'pip'];
+  const unused = [...extras, stdlib + 'tkinter', stdlib + 'idlelib', packages + 'pip'];
   const root = resolve(distribution);
   function prune(dir) {
     const entries = readdirSync(dir, { withFileTypes: true });
