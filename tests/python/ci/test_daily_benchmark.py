@@ -320,6 +320,34 @@ def step(job, *, uses=None, name=None):
     raise AssertionError(f'step not found: uses={uses} name={name}')
 
 
+@pytest.mark.cpu
+@pytest.mark.skipif(sys.platform != "linux", reason="Exercises the GitHub-hosted Linux shell step")
+@pytest.mark.parametrize(("event", "expected"), [("schedule", 57), ("workflow_dispatch", 58)])
+def test_nightly_previous_trend_uses_scheduled_baseline_for_scheduled_runs(tmp_path, event, expected):
+    run = step(load_jobs()["daily-benchmark"], name="Download the previous trend artifact")["run"]
+    gh = """gh() {
+      case "$2" in
+        list)
+          case " $* " in
+            *" --branch main --event schedule "*) printf '56\\n57\\n' ;;
+            *) printf '58\\n56\\n57\\n' ;;
+          esac ;;
+        download) [[ "$3" != 56 ]] ;;
+        *) return 2 ;;
+      esac
+    }
+    """
+    result = subprocess.run(
+        ["bash", "-c", gh + run.replace("${{ github.run_id }}", "59")],
+        cwd=tmp_path,
+        env=dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF_NAME="main", GITHUB_REPOSITORY="Org/Repo"),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == f"previous run {expected}"
+
+
 def resolve(path):
     path = path.replace('${{ runner.temp }}', RUNNER_TEMP).replace('$RUNNER_TEMP', RUNNER_TEMP)
     return path if path.startswith('/') else posixpath.join(WORKSPACE, path)

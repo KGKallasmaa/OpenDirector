@@ -2499,7 +2499,7 @@ async def check_motion_host_validation_failure_keeps_call_id_bound(gateway, tmp_
         commandId=uuid4(), payload={'name': 'Motion storage failure'})))
     projects.open(run.project_id, run.session)
     gateway.execution_directory = tmp_path
-    (tmp_path / 'input.html').write_text('<div>Hello</div>')
+    (tmp_path / 'input.html').write_text('<div data-clip-id="hero" data-track="text">Hello</div>')
     args = {'action': 'save_files', 'htmlPath': 'input.html'}
     bad_calls = []
 

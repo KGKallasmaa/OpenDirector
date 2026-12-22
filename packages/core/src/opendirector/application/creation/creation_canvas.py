@@ -293,7 +293,7 @@ def bind_unique_timeline_sources(data, document, *, new_slot_ids):
         if item.id not in visible:
             continue
         asset = current_asset(snapshot, item)
-        if asset is None or item.kind != asset.kind or 'timeline' not in downstream_kinds(snapshot, item):
+        if asset is None or 'timeline' not in downstream_kinds(snapshot, item):
             continue
         try:
             CreationCanvas._editable(data, item.id)
@@ -304,11 +304,12 @@ def bind_unique_timeline_sources(data, document, *, new_slot_ids):
         for clip in track['clips']:
             if clip['id'] not in new_slot_ids or clip['id'] in used_slots:
                 continue
-            candidates = by_asset.get(_asset_key(AssetRef.model_validate(clip['resource']['asset'])), [])
+            ref = AssetRef.model_validate(clip['resource']['asset'])
+            candidates = by_asset.get(_asset_key(ref), [])
             if len(candidates) != 1:
                 continue
             source = candidates[0]
-            if str(source.id) in used_sources:
+            if source.kind != ref.kind or str(source.id) in used_sources:
                 continue
             connections.append(dict(id=str(uuid4()), sourceId=str(source.id), slotId=clip['id'],
                                     asset=asset_ref(current_asset(snapshot, source)).model_dump(mode='json')))

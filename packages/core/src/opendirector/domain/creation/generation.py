@@ -638,11 +638,13 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
         raise ValueError('三维人体模型仅用于视频脱模，请选择生成模型。')
     if model.inputRules.profile == 'vllm-omni-score':
         raise ValueError('扒谱模型仅用于参照音乐生成，请选择音乐生成模型。')
-    long_prompt = (model.inputRules.profile in {'runninghub', higgsfield.KLING_PROFILE}
+    long_prompt = (model.inputRules.profile in {'runninghub', higgsfield.KLING_PROFILE, higgsfield.MUSE_PROFILE}
                    or model.protocol == 'kling_video' and model.modelId == kling_models.PREVIEW)
     if not long_prompt and (len(spec.prompt) > PROMPT_MAX_LENGTH or any(
             isinstance(part, PromptText) and len(part.text) > PROMPT_MAX_LENGTH for part in spec.promptContent or ())):
         raise ValueError(f'生成提示词不能超过 {PROMPT_MAX_LENGTH} 个字符。')
+    if submitting and model.inputRules.profile == higgsfield.MUSE_PROFILE:
+        higgsfield.validate_muse_media(spec.parameters.videoMode, [ref.asset.kind for ref in references])
     if submitting and model.protocol == 'runninghub' and any(
             ref.asset.kind != 'text' and ref.transmission == 'context_only' for ref in references):
         from opendirector.domain.providers.runninghub_models import frame_error
@@ -877,6 +879,8 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
             label = '视频' if kind == 'video' else '音频'
             if rules.profile == 'happywan':
                 raise ProjectError('HappyWan 参考视频和音频每段须为 2–45 秒，同类素材总时长最多 45 秒。', 422, code='happywan_duration')
+            if rules.profile == higgsfield.MUSE_PROFILE:
+                raise higgsfield.muse_duration_error()
             if rules.referenceMediaSeconds is not None:
                 raise ProjectError('参考视频和音频每段须为 2–30 秒，同类素材总时长不能超过 30 秒。', 422, code='higgsfield_duration')
             raise ValueError(f'{label}参考的时长必须已知，且总时长不能超过 {REFERENCE_MEDIA_SECONDS} 秒。')

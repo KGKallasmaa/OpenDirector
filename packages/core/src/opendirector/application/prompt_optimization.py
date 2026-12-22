@@ -16,7 +16,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.application.creation.creation_canvas import resolve_reference
-from opendirector.domain.agent_runtime import AssistantModel, IMAGE_PROMPT_HARNESSES
+from opendirector.domain.agent_runtime import (
+    AssistantModel,
+    IMAGE_PROMPT_HARNESSES,
+    negotiate_structured_image,
+)
 from opendirector.domain.generation import GenerationError
 from opendirector.domain.input_rules import H3_IMAGE_PROFILES
 from opendirector.domain.projects import ProjectError
@@ -177,8 +181,11 @@ class PromptOptimization:
             if not models:
                 raise ProjectError('请为右侧 Agent 选择可用的对话模型。', 409, code='prompt_optimization_model')
             choices = [r for r in models if
-                       ('image' not in kinds or 'image' in r['inputModalities']) and
-                       ('video' not in kinds or {'image', 'video'}.intersection(r['inputModalities']))]
+                       ('image' not in kinds or negotiate_structured_image(
+                           'default', r.get('inputModalities') or (), policy_enabled=True).supported) and
+                       ('video' not in kinds or negotiate_structured_image(
+                           'default', r.get('inputModalities') or (), policy_enabled=True).supported
+                        or 'video' in (r.get('inputModalities') or ()))]
             if not choices:
                 raise ProjectError('当前对话模型无法接收这些画面参考，请在右侧 Agent 选择支持图片或视频输入的模型。',
                                    409, code='prompt_optimization_vision')

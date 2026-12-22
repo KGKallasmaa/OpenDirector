@@ -47,6 +47,15 @@ def _adapter_rules(config):
         return rules
     if config.get('protocol') == 'higgsfield_open':
         validate_model(config)
+        if model == higgsfield.MUSE:
+            rules.update(profile=higgsfield.MUSE_PROFILE, allowedKinds=['text', 'image', 'video', 'audio'],
+                         maxImages=20, maxVideos=6, maxAudios=5, imageBytes=IMAGE_BYTES,
+                         videoBytes=VIDEO_BYTES, audioBytes=AUDIO_BYTES,
+                         requestBytes=20 * IMAGE_BYTES + 6 * VIDEO_BYTES + 5 * AUDIO_BYTES + 2 * 1024 * 1024,
+                         referenceMediaMinSeconds=4, referenceMediaSeconds=30, maxPromptCharacters=32000,
+                         videoModes=['reference', 'edit', 'extend', 'first_frame'], frameRoles=[],
+                         aspectRatios=list(RATIOS), audioReferenceStandalone=True, generateAudioOptions=[True])
+            return rules
         if model == higgsfield.KLING:
             rules.update(profile=higgsfield.KLING_PROFILE, maxImages=2, imageBytes=IMAGE_BYTES,
                          requestBytes=2 * IMAGE_BYTES + 2 * 1024 * 1024, maxPromptCharacters=52000,

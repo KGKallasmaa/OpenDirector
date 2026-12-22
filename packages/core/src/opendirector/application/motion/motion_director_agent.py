@@ -44,15 +44,21 @@ from opendirector.integrations.web_search import (
     run_web_fetch,
     run_web_search,
 )
+from opendirector.application.motion.motion_harness_policy import (
+    MotionTurnBudget,
+    MotionTurnPolicy,
+)
 from opendirector.application.motion.motion_web_edit import (
     VALID_WEB_ENTER,
     VALID_WEB_EXIT,
     VALID_WEB_LOOP,
     _default_empty_web_doc,
     _parse_web_clips_summary,
+    evaluate_motion_contract,
     execute_motion_edit,
     sanitize_web_doc,
 )
+from opendirector.domain.creation.contract_messages import contract_message, contract_text
 
 logger = logging.getLogger(__name__)
 
@@ -575,6 +581,16 @@ def _hash_web_rev(web: dict[str, Any], duration: float) -> str:
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
+def _hash_tool_candidate(fn_name: str, args: dict[str, Any]) -> str:
+    raw = json.dumps(
+        {"fn": fn_name, "args": args},
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
 def _extract_inspect_defect_keys(result_dict: dict[str, Any]) -> list[str]:
     keys: set[str] = set()
     clip_id = str(result_dict.get("clipId") or "").strip()
@@ -1035,6 +1051,12 @@ async def stream_motion_director_chat(
     last_clean_state: tuple[dict[str, Any], float] | None = (
         (copy.deepcopy(working_web), working_duration) if initial_clips else None
     )
+    turn_policy = MotionTurnPolicy(budget=MotionTurnBudget(max_steps=MAX_AGENT_STEPS))
+    if initial_clips:
+        turn_policy.checkpoint.record_initial(working_web, working_duration, web_rev_hash)
+        if evaluate_motion_contract(working_web, working_duration).ok:
+            turn_policy.record_clean_contract(working_web, working_duration, web_rev_hash)
+    policy_halted = False
     last_inspected_rev_hash: str | None = None
     had_inspect_in_turn = False
     inspect_calls_this_turn = 0
@@ -1422,6 +1444,28 @@ async def stream_motion_director_chat(
                 call_id = item["call_id"]
                 fn_name = item["fn_name"]
                 raw_args = item["raw_args"]
+                if policy_halted:
+                    if call_id not in early_started_ids:
+                        yield {"type": "tool_start", "id": call_id, "name": fn_name, "arguments": {}}
+                    inflight_tools.pop(call_id, None)
+                    skip_res = {
+                        "ok": False,
+                        "skipped": True,
+                        "haltCode": turn_policy.halted_code,
+                        "errorCode": turn_policy.halted_code,
+                        "error": "Skipped because the repair loop halted earlier in this turn.",
+                    }
+                    skip_json = json.dumps(skip_res, ensure_ascii=False)
+                    yield {
+                        "type": "tool_end",
+                        "id": call_id,
+                        "name": fn_name,
+                        "status": "failed",
+                        "summary": "skipped after halt",
+                        "result": skip_json,
+                    }
+                    chat_messages.append({"role": "tool", "tool_call_id": call_id, "content": skip_json})
+                    continue
                 if item["parse_error"]:
                     if call_id not in early_started_ids:
                         yield {"type": "tool_start", "id": call_id, "name": fn_name, "arguments": {"raw": raw_args[:400]}}
@@ -1557,6 +1601,15 @@ async def stream_motion_director_chat(
                             cached_res, sheets = cached_hit
                             result_dict = copy.deepcopy(cached_res)
                             result_dict["cached"] = True
+                        elif not turn_policy.can_run_inspect(cached=False):
+                            sheets = []
+                            result_dict = {
+                                "ok": False,
+                                "errorCode": "motion_budget_exhausted",
+                                "errorReason": "motion_budget_exhausted",
+                                "error": contract_text("motion_budget_exhausted"),
+                                "repairBudget": turn_policy.budget_snapshot(),
+                            }
                         else:
                             cancel_ev = threading.Event()
                             try:
@@ -1605,10 +1658,22 @@ async def stream_motion_director_chat(
                         if result_dict.get("ok"):
                             had_inspect_in_turn = True
                             last_inspected_rev_hash = web_rev_hash
+                            turn_policy.record_inspect_call(cached=cached_hit is not None)
                             if cached_hit is None:
                                 inspect_calls_this_turn += 1
-                            if not (result_dict.get("runtimeErrors") or []):
+                            runtime_errs = result_dict.get("runtimeErrors") or []
+                            if not runtime_errs:
                                 last_clean_state = (copy.deepcopy(working_web), working_duration)
+                                turn_policy.record_clean_runtime(working_web, working_duration, web_rev_hash)
+                            else:
+                                can_continue, stop_code = turn_policy.record_runtime_failure(
+                                    rev_hash=web_rev_hash,
+                                    runtime_errors=list(runtime_errs),
+                                )
+                                result_dict["repairBudget"] = turn_policy.budget_snapshot()
+                                if not can_continue:
+                                    result_dict["haltCode"] = stop_code
+                                    policy_halted = True
                             if inspect_calls_this_turn >= 2 and steps_remaining_after > 2:
                                 result_dict["inspectionBudgetNote"] = (
                                     f"Already ran {inspect_calls_this_turn} frame inspections this turn — "
@@ -1667,6 +1732,17 @@ async def stream_motion_director_chat(
                             audio_titles=clean_audio,
                             language=language,
                         )
+                        if result_dict.get("errorCode") == "motion_contract_violation":
+                            cand_hash = _hash_tool_candidate(fn_name, parsed_args)
+                            can_continue, stop_code = turn_policy.record_contract_rejection(
+                                candidate_hash=cand_hash,
+                                diagnostics=list(result_dict.get("diagnostics") or []),
+                                repairable=bool(result_dict.get("repairable", True)),
+                            )
+                            result_dict["repairBudget"] = turn_policy.budget_snapshot()
+                            if not can_continue:
+                                result_dict["haltCode"] = stop_code
+                                policy_halted = True
                 if steps_remaining_after <= 2 and fn_name in {
                     "replace_composition",
                     "upsert_clip_html",
@@ -1751,6 +1827,12 @@ async def stream_motion_director_chat(
                         working_web = _bind_registered_asset_slots(working_web, registered_turn_assets)
                     web_updated = True
                     web_rev_hash = _hash_web_rev(working_web, working_duration)
+                    if (
+                        ok
+                        and not result_dict.get("remainingDiagnostics")
+                        and evaluate_motion_contract(working_web, working_duration).ok
+                    ):
+                        turn_policy.record_clean_contract(working_web, working_duration, web_rev_hash)
                     inspect_cache.clear()
                     yield {
                         "type": "web_update",
@@ -1853,11 +1935,44 @@ async def stream_motion_director_chat(
                 chat_messages.append({"role": "user", "content": parts})
                 filmstrip_msg_indices.append(len(chat_messages) - 1)
 
+            if policy_halted:
+                break
+
         rollback_error_note: str | None = None
         rollback_error_raw: str | None = None
         did_rollback = False
-        if (
-            web_updated
+        if policy_halted and turn_policy.has_unresolved_runtime_failure:
+            target = turn_policy.checkpoint.rollback_target(web_rev_hash)
+            if target is not None:
+                target_web, target_dur, is_verified_clean = target
+                did_rollback = True
+                working_web = target_web
+                working_duration = target_dur
+                web_rev_hash = _hash_web_rev(working_web, working_duration)
+                turn_policy.has_unresolved_runtime_failure = False
+                last_diag = turn_policy.checkpoint.last_diagnostics[0] if turn_policy.checkpoint.last_diagnostics else {}
+                rollback_error_raw = (
+                    turn_policy.last_runtime_error
+                    or str(last_diag.get("message") or turn_policy.halted_code or "runtime error")[:220]
+                )
+                yield {
+                    "type": "web_update",
+                    "web": working_web,
+                    "duration": working_duration,
+                }
+                if is_verified_clean:
+                    rollback_error_note = (
+                        f"Runtime repair stopped ({turn_policy.halted_code}: {rollback_error_raw}) and was "
+                        "automatically rolled back to the previous verified clean composition."
+                    )
+                else:
+                    rollback_error_note = (
+                        f"Runtime repair stopped ({turn_policy.halted_code}: {rollback_error_raw}); "
+                        "no verified clean checkpoint was available, so the unverified starting document from before this turn was restored."
+                    )
+        elif (
+            not policy_halted
+            and web_updated
             and had_inspect_in_turn
             and web_rev_hash != last_inspected_rev_hash
             and str(working_web.get("script") or "").strip()
@@ -1924,11 +2039,18 @@ async def stream_motion_director_chat(
             yield {"type": "delta", "text": warn_line}
 
         if not finished_with_text:
-            synth_prompt = (
-                "Tool step limit reached for this turn. Do NOT call any tools. "
-                "Concisely report what was actually completed based on the tool receipts above, "
-                "what remains unverified or unfinished, and suggested next steps."
-            )
+            if turn_policy.halted_code:
+                synth_prompt = (
+                    f"Repair loop stopped early ({turn_policy.halted_code}). Do NOT call any tools. "
+                    "Concisely report what was actually completed based on the tool receipts above, "
+                    "the exact diagnostic or runtime error that blocked further automatic retries, and suggested next steps."
+                )
+            else:
+                synth_prompt = (
+                    "Tool step limit reached for this turn. Do NOT call any tools. "
+                    "Concisely report what was actually completed based on the tool receipts above, "
+                    "what remains unverified or unfinished, and suggested next steps."
+                )
             if rollback_error_note:
                 synth_prompt += f" IMPORTANT: {rollback_error_note} State this clearly and honestly."
             synth_messages = [
@@ -1952,15 +2074,37 @@ async def stream_motion_director_chat(
                 logger.warning("motion_director_chat.final_synthesis_failed", exc_info=True)
             if not "".join(synth_text_chunks).strip():
                 receipt_lines = "; ".join(executed_tool_summaries[-6:])
-                fallback_msg = (
-                    f"已达到本轮最大工具步数（{MAX_AGENT_STEPS} 步），"
-                    + ("已将已完成的修改同步到画布。" if web_updated else "画布未发生变更。")
-                    + (f"\n执行回执：{receipt_lines}" if receipt_lines else "")
-                    if user_lang == "zh-CN"
-                    else f"Reached the per-turn tool step limit ({MAX_AGENT_STEPS} steps). "
-                    + ("Completed edits have been synced to the canvas." if web_updated else "No canvas edits were committed.")
-                    + (f"\nReceipts: {receipt_lines}" if receipt_lines else "")
-                )
+                if turn_policy.halted_code:
+                    base_stop_msg = (
+                        contract_message(
+                            turn_policy.halted_code,
+                            user_lang,
+                            contract_text(turn_policy.halted_code),
+                            {},
+                        )
+                        if turn_policy.halted_code in {"motion_repair_no_progress", "motion_budget_exhausted"}
+                        else contract_message(
+                            "motion_contract_violation",
+                            user_lang,
+                            contract_text("motion_contract_violation", codes="contract"),
+                            {"codes": "contract"},
+                        )
+                    ) or turn_policy.halted_code
+                    fallback_msg = (
+                        f"{base_stop_msg}"
+                        + (f"\n执行回执：{receipt_lines}" if receipt_lines and user_lang == "zh-CN" else "")
+                        + (f"\nReceipts: {receipt_lines}" if receipt_lines and user_lang != "zh-CN" else "")
+                    )
+                else:
+                    fallback_msg = (
+                        f"已达到本轮最大工具步数（{MAX_AGENT_STEPS} 步），"
+                        + ("已将已完成的修改同步到画布。" if web_updated else "画布未发生变更。")
+                        + (f"\n执行回执：{receipt_lines}" if receipt_lines else "")
+                        if user_lang == "zh-CN"
+                        else f"Reached the per-turn tool step limit ({MAX_AGENT_STEPS} steps). "
+                        + ("Completed edits have been synced to the canvas." if web_updated else "No canvas edits were committed.")
+                        + (f"\nReceipts: {receipt_lines}" if receipt_lines else "")
+                    )
                 yield {"type": "delta", "text": fallback_msg}
 
         yield {
@@ -1970,6 +2114,9 @@ async def stream_motion_director_chat(
             "toolCount": total_tool_calls,
             "webUpdated": web_updated,
             "sceneUpdated": web_updated,
+            "budget": turn_policy.budget_snapshot(),
+            "checkpoint": turn_policy.checkpoint.summary(),
+            **({"haltCode": turn_policy.halted_code} if turn_policy.halted_code else {}),
         }
     except ProjectError:
         summary = "request failed"

@@ -299,6 +299,8 @@ export const models = {
   "models.protocolOption.opendevMagi": "OpenDev MAGI-2 接口",
   "models.service.opendevMagiSummary": "文生视频和素材参考生视频",
   "models.service.opendevMagiReferences": "使用公网 HTTPS 链接添加图片、视频和音频参考。",
+  "models.service.museSummary": "Muse Video 2.0 · 文生视频、参考生成、编辑与续写",
+  "models.service.museReferences": "提示词必填，最多 32,000 字。输出 720p，时长 4–30 秒。参考生成支持最多 20 张图片、5 段视频和 5 段音频。编辑和续写各需一个源视频，编辑仅可附加图片，续写可附加各类参考。",
   "models.service.higgsfieldNote": "填写 Higgsfield Open 的 KEY_ID:KEY_SECRET。",
   "models.service.klingOfficialPreviewReferences": "支持文生视频或首帧加可选尾帧。480p 样片可在 14 天内转为正片，转正另行计费。",
   "models.service.klingPreviewSummary": "Kling 4.5 Preview · 文生视频或首尾帧",

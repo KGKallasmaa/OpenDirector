@@ -936,7 +936,7 @@ async def check_motion_read_replays_full_inspection_once(project, tmp_path, monk
     projects, pid, session = project
     tools = AgentTools(projects, None, ModelConfigs(tmp_path))
     edit = await tools.execute(pid, uuid4(), session, 'edit', 'motion_edit',
-                               dict(action='save_files', x=0, y=0, html='<div>Title</div>'), [], None,
+                               dict(action='save_files', x=0, y=0, html='<div data-clip-id="title" data-track="text">Title</div>'), [], None,
                                execution_directory=tmp_path)
     call, _, get_task = read_step_gateway(project, tmp_path, mode)
     render = Mock(return_value=dict(ok=True, mode='filmstrip', frames=[{'time': 0}], legibility={},
@@ -1059,7 +1059,7 @@ async def check_cli_write_identity_survives_gateway_recreation(project, tmp_path
         try:
             if motion:
                 return await gateway.call(f'cli:{operation}', 'motion_edit', {
-                    'action': 'save_files', 'html': '<div>Scene</div>', 'operationId': str(operation),
+                    'action': 'save_files', 'html': '<div data-clip-id="scene" data-track="text">Scene</div>', 'operationId': str(operation),
                 })
             return await gateway.call(f'cli:{operation}', 'execute_command', {
                 'type': 'asset.writeText', 'payload': {'name': 'scene.md', 'text': 'Scene'},
@@ -1213,7 +1213,7 @@ async def test_revoked_execution_cannot_change_motion(draft_plan, mutation):
     old = claim_execution(store, project_id, task_id, session)
     store.adjust_plan(project_id, session, task_id, PlanAdjustInput(planRevision=1, prompt='Revise Motion'))
     turn = claim_execution(store, project_id, task_id, session, revision=2)
-    edit = {'action': 'save_files', 'html': '<div>Hello</div>'}
+    edit = {'action': 'save_files', 'html': '<div data-clip-id="hello" data-track="text">Hello</div>'}
     arguments = edit if mutation == 'motion_edit' else {'publishItemId': str(uuid4())}
     before = projects.snapshot(project_id)
     with pytest.raises(ProjectError) as denied:
@@ -1232,10 +1232,10 @@ async def test_motion_edit_conflict_stays_unresolved_after_reopen(draft_plan):
     turn = claim_execution(store, project_id, task_id, session)
     task = store.get_task(project_id, task_id)
     step_id = step_operation_id(task, task['plan']['steps'][0])
-    arguments = {'action': 'save_files', 'html': '<div>Old scene</div>', 'operationId': str(uuid4())}
+    arguments = {'action': 'save_files', 'html': '<div data-clip-id="scene" data-track="text">Old scene</div>', 'operationId': str(uuid4())}
     original = await tools.execute(project_id, uuid4(), session, 'original', 'motion_edit', arguments, [], None, 'codex')
     assert original['status'] == 'applied'
-    changed = {**arguments, 'html': '<div>New scene</div>'}
+    changed = {**arguments, 'html': '<div data-clip-id="scene" data-track="text">New scene</div>'}
     with pytest.raises(ProjectError) as conflict:
         await tools.execute(project_id, turn, session, f'cli:{step_id}', 'motion_edit', changed, [], None, 'codex')
     assert conflict.value.code == 'command_conflict'
@@ -1258,7 +1258,7 @@ async def test_motion_edit_receipt_completes_explicit_step_after_reopen(draft_pl
     turn = claim_execution(store, project_id, task_id, session)
     task = store.get_task(project_id, task_id)
     operation = step_operation_id(task, task['plan']['steps'][0])
-    arguments = {'action': 'save_files', 'html': '<div>Motion scene</div>', 'operationId': str(operation)}
+    arguments = {'action': 'save_files', 'html': '<div data-clip-id="scene" data-track="text">Motion scene</div>', 'operationId': str(operation)}
 
     async def edit():
         return await tools.execute(project_id, turn, session, f'cli:{operation}', 'motion_edit', arguments, [], None, 'codex')
@@ -1287,7 +1287,7 @@ async def test_motion_edit_receipt_completes_explicit_step_after_reopen(draft_pl
         first = await edit()
         assert first['status'] == 'applied'
         assert await edit() == first
-        changed = {**arguments, 'html': '<div>Different scene</div>'}
+        changed = {**arguments, 'html': '<div data-clip-id="scene" data-track="text">Different scene</div>'}
         with pytest.raises(ProjectError) as conflict:
             await tools.execute(project_id, turn, session, f'cli:{operation}', 'motion_edit', changed, [], None, 'codex')
         assert conflict.value.code == 'command_conflict'
@@ -1308,7 +1308,7 @@ async def test_motion_publication_recovers_only_proven_effects(tmp_path, draft_p
 
     projects, tools, project_id, task_id, session = draft_plan(('Publish Motion output',))
     source = await tools.execute(project_id, uuid4(), session, 'create-source', 'motion_edit', {
-        'action': 'save_files', 'html': '<div>Source scene</div>', 'x': 0, 'y': 0,
+        'action': 'save_files', 'html': '<div data-clip-id="source" data-track="text">Source scene</div>', 'x': 0, 'y': 0,
         'duration': 1, 'fps': 24, 'width': 320, 'height': 240,
     }, [], None, 'codex')
     assert source['status'] == 'applied'

@@ -120,6 +120,63 @@ def _summary(raw: bytes, mime: str = 'image/png') -> str:
 
 
 @pytest.mark.cpu
+def test_one_turn_attachments_reach_the_model_request_but_never_the_trace(tmp_path):
+    from opendirector.agent.attachments import ImageAttachment
+
+    attachment = ImageAttachment(
+        asset_id='asset-a', revision=1, fingerprint='sha256:a',
+        mime_type='image/jpeg', source_mime_type='image/png',
+        width=8, height=6, bytes=5, data=b'bytes',
+    )
+    forwarded = []
+
+    def handler(upstream):
+        forwarded.append(json.loads(upstream.content))
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'},
+                              content=b'data: [DONE]\r\n\r\n')
+
+    async def run():
+        trace = tmp_path / 'model.jsonl'
+        gateway = ModelGateway(
+            {'modelId': 'fixture', 'url': 'http://provider.invalid', 'authMode': 'none'},
+            'auto', 'local-token', 'project', 'turn',
+            httpx.MockTransport(handler), trace_path=trace, attachments=(attachment,),
+        )
+        server = await asyncio.start_server(gateway.connect, '127.0.0.1', 0)
+        try:
+            port = server.sockets[0].getsockname()[1]
+            async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
+                response = await client.post(
+                    f'http://127.0.0.1:{port}/chat/completions',
+                    headers={'Authorization': 'Bearer local-token'},
+                    json={'messages': [{'role': 'user', 'content': 'describe'}]},
+                )
+                assert response.status_code == 200
+                compacted = await client.post(
+                    f'http://127.0.0.1:{port}/chat/completions',
+                    headers={'Authorization': 'Bearer local-token'},
+                    json={'messages': [{'role': 'system', 'content': COMPACTION_SYSTEM_PROMPT},
+                                       {'role': 'user', 'content': 'summarize'}]},
+                )
+                assert compacted.status_code == 200
+            await asyncio.gather(*list(gateway.active))
+        finally:
+            server.close()
+            await server.wait_closed()
+        encoded = base64.b64encode(b'bytes').decode()
+        first = forwarded[0]['messages'][-1]['content']
+        assert first[0] == {'type': 'text', 'text': 'describe'}
+        assert first[1]['type'] == 'image_url'
+        assert first[1]['image_url']['url'] == f'data:image/jpeg;base64,{encoded}'
+        second = forwarded[1]['messages'][-1]['content']
+        assert second == 'summarize'
+        stored = trace.read_text()
+        assert encoded not in stored and 'data:image' not in stored
+        assert _summary(b'bytes', 'image/jpeg') in stored
+    asyncio.run(run())
+
+
+@pytest.mark.cpu
 def test_trace_safe_payload_keeps_surrounding_text_and_never_raises():
     from opendirector.agent.model_gateway import trace_safe_payload
 

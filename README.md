@@ -221,10 +221,10 @@ Join **OpenDirector with vLLM-Omni (3)** on WeChat to discuss the app and share 
 You can support the project by [starring it on GitHub](https://github.com/ThinkFlowLab/OpenDirector).
 
 <p align="center">
-  <a href="https://github.com/ThinkFlowLab/OpenDirector">
+  <a href="https://www.star-history.com/#ThinkFlowLab/OpenDirector&amp;Date">
     <picture>
-      <source media="(prefers-reduced-motion: reduce)" srcset="docs/guides/assets/star-opendirector.png" />
-      <img src="docs/guides/assets/star-opendirector.gif" alt="Illustrated guide: open ThinkFlowLab/OpenDirector on GitHub and click Star" width="800" />
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ThinkFlowLab/OpenDirector&amp;type=Date&amp;theme=dark" />
+      <img src="https://api.star-history.com/svg?repos=ThinkFlowLab/OpenDirector&amp;type=Date" alt="GitHub stars over time for ThinkFlowLab/OpenDirector" width="800" />
     </picture>
   </a>
 </p>

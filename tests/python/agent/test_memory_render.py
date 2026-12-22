@@ -30,6 +30,7 @@ from opendirector.agent.memory import (
     prepare_memory_context,
     promote,
     reconcile_assets,
+    record_observation,
     record_turn,
     record_validity,
     render_envelope,
@@ -38,8 +39,11 @@ from opendirector.agent.memory import (
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.memory import (
     MemoryEvidence,
+    MemoryJournalEntry,
+    MemoryObservationEntry,
     MemoryRecord,
     MemoryScope,
+    ObservationRecordInput,
     config_fingerprint,
     content_hash,
     journal_id,
@@ -49,6 +53,7 @@ from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_projects import CreationProjects
 from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.memory_store import MemoryStore
+from pydantic import ValidationError
 
 pytestmark = pytest.mark.cpu
 
@@ -112,7 +117,9 @@ def check_render_envelope_orders_sections_and_excludes_inactive_records():
     rule_lines = [line for line in body if line.startswith('- [')]
     assert rule_lines[0].startswith('- [preference]') or rule_lines[0].startswith('- [constraint]')
     assert all('candidate' not in part for part in rule_lines)
-    assert any('"id":"a1"' in line and '"name":"shot.png"' in line for line in body)
+    assert any('- [card]' in line and '"assetId":"a1"' in line and '"name":"shot.png"' in line for line in body)
+    assert any('- [card]' in line and '"role":"output"' in line for line in body)
+    assert all('"id":"a1"' not in line for line in body)
     assert any('observation' in line for line in body)
     assert any('decision text' in line for line in body)
     assert render_envelope(records, references) == rendered
@@ -197,7 +204,7 @@ def check_memory_version_matches_canonical_json_hash():
         updatedAt='2026-01-01T00:00:00Z',
     )
     payload = {
-        'renderer': 'opendirector:memory-render:v1',
+        'renderer': 'opendirector:memory-render:v2',
         'records': [{
             'id': '00000000-0000-0000-0000-000000000001',
             'seq': 2,
@@ -216,6 +223,438 @@ def check_memory_version_matches_canonical_json_hash():
     assert memory_version([item]) == expected
 
 
+def test_media_cards_render_bounded_facts_roles_observations_and_dedupe():
+    check_media_cards_render_bounded_facts_roles_observations_and_dedupe()
+
+
+def test_media_cards_report_statuses_and_filter_observations():
+    check_media_cards_report_statuses_and_filter_observations()
+
+
+def test_media_cards_map_roles_and_fit_budget_deterministically():
+    check_media_cards_map_roles_and_fit_budget_deterministically()
+
+
+def test_prepare_memory_context_renders_media_cards_from_snapshot_and_fallback(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_prepare_memory_context_renders_media_cards_from_snapshot_and_fallback(tmp_path, monkeypatch)
+
+
+def _card_payloads(text, *, max_bytes=400):
+    cards = []
+    for line in text.splitlines():
+        if line.startswith('- [card] '):
+            assert len(line.encode('utf-8')) <= max_bytes
+            cards.append(json.loads(line[len('- [card] '):]))
+    return cards
+
+
+def _asset_evidence(seq, *, kind='observation', status='active', text='note', asset_ref,
+                    asset_role=None, source='remember', updated='2026-01-01T00:00:00Z'):
+    item = record(seq, kind=kind, status=status, text=text, updated=updated)
+    evidence = MemoryEvidence(
+        turnId=uuid4(), conversationId=uuid4(), configFingerprint=FINGERPRINT,
+        source=source, assetRef=asset_ref, assetRole=asset_role,
+    )
+    return item.model_copy(update={'evidence': (evidence,)})
+
+
+def _asset(asset_id, fingerprint, *, kind='image', name='shot.png', metadata=None,
+           revision=1, path=None):
+    value = {
+        'id': asset_id,
+        'revision': revision,
+        'fingerprint': fingerprint,
+        'kind': kind,
+        'name': name,
+        'path': path or f'assets/{asset_id}',
+        'metadata': metadata or {
+            'mimeType': 'image/png', 'size': 2048, 'width': 1024, 'height': 768,
+        },
+    }
+    return value
+
+
+def _reference(name, asset_id, fingerprint, kind='image', *, revision=1, **extra):
+    value = {
+        'id': str(uuid4()),
+        'name': name,
+        'asset': {
+            'assetId': str(asset_id), 'revision': revision,
+            'fingerprint': fingerprint, 'kind': kind,
+        },
+    }
+    value.update(extra)
+    return value
+
+
+def check_media_cards_render_bounded_facts_roles_observations_and_dedupe():
+    from opendirector.domain.creation.assets import AssetRef
+
+    image_id = uuid4()
+    video_id = uuid4()
+    audio_id = uuid4()
+    image_fp = 'sha256:' + '1' * 64
+    video_fp = 'sha256:' + '2' * 64
+    audio_fp = 'sha256:' + '3' * 64
+    assets = {
+        str(image_id): _asset(
+            image_id, image_fp, kind='image', name='hero.png',
+            metadata={
+                'mimeType': 'image/png', 'size': 2048, 'width': 1024, 'height': 768,
+            },
+            path='assets/secret/hero.png',
+        ),
+        str(video_id): _asset(
+            video_id, video_fp, kind='video', name='clip.mp4', revision=3,
+            metadata={
+                'mimeType': 'video/mp4', 'size': 4096, 'width': 1920, 'height': 1080,
+                'durationSeconds': 12.5, 'frameRate': 24, 'hasAudio': True,
+                'videoCodec': 'h264',
+            },
+        ),
+        str(audio_id): _asset(
+            audio_id, audio_fp, kind='audio', name='voice.wav',
+            metadata={
+                'mimeType': 'audio/wav', 'size': 1024, 'durationSeconds': 4.2,
+                'hasAudio': True, 'sampleRate': 48000, 'channels': 2,
+                'audioCodecs': ['pcm_s16le'],
+            },
+        ),
+    }
+    image_evidence = MemoryEvidence(
+        turnId=uuid4(), conversationId=uuid4(), configFingerprint=FINGERPRINT,
+        source='remember', assetRef=AssetRef(
+            assetId=image_id, revision=2, fingerprint=image_fp, kind='image',
+        ),
+    )
+    records = [
+        _asset_evidence(
+            1, text='older observation',
+            asset_ref=image_evidence.assetRef, updated='2026-01-01T00:00:01Z',
+        ).model_copy(update={'summary': 'older observation'}),
+        _asset_evidence(
+            2, text='wide framing, warm light',
+            asset_ref=image_evidence.assetRef, updated='2026-01-01T00:00:02Z',
+        ).model_copy(update={'summary': 'wide framing, warm light'}),
+        _asset_evidence(
+            3, kind='observation', status='candidate', text='candidate observation',
+            asset_ref=image_evidence.assetRef, updated='2026-01-01T00:00:03Z',
+        ),
+    ]
+    image_ref = _reference('Hero image', image_id, image_fp, revision=2, role='input')
+    image_duplicate = _reference('Hero image', image_id, image_fp, revision=2, role='reference')
+    refs = [
+        image_ref,
+        image_duplicate,
+        _reference('First frame', video_id, video_fp, kind='video', revision=3, role='first_frame'),
+        _reference('Voice', audio_id, audio_fp, kind='audio', assetRole='adopted'),
+    ]
+    rendered = render_envelope(records, refs, assets=assets)
+    assert render_envelope(records, list(reversed(refs)), assets=assets) == rendered
+    text = rendered.text
+    assert 'secret' not in text and 'base64' not in text and 'http' not in text
+    cards = _card_payloads(text)
+    assert len(cards) == 3
+    by_kind = {card['kind']: card for card in cards}
+    image = by_kind['image']
+    assert image['assetId'] == str(image_id)
+    assert image['revision'] == 2
+    assert image['fingerprint'] == image_fp
+    assert image['name'] == 'Hero image'
+    assert image['role'] == 'reference'
+    assert image['status'] == 'current'
+    assert image['media'] == 'image/png 1024x768 2048B'
+    assert image['observation'] == 'wide framing, warm light'
+    assert 'candidate observation' not in text
+    assert all('older observation' not in card.get('observation', '') for card in cards)
+
+    video = by_kind['video']
+    assert video['role'] == 'first_frame' and video['status'] == 'current'
+    assert all(part in video['media'] for part in ('video/mp4', '1920x1080', '12.5s', '24fps', 'audio', 'h264'))
+
+    audio = by_kind['audio']
+    assert audio['role'] == 'adopted' and audio['status'] == 'current'
+    assert all(part in audio['media'] for part in ('audio/wav', '48000Hz', '2ch', 'pcm_s16le'))
+
+    long_id = uuid4()
+    long_fp = 'sha256:' + '4' * 64
+    long_asset = _asset(long_id, long_fp, name='N' * 500)
+    long_ref = _reference('N' * 500, long_id, long_fp, role='reference')
+    long_evidence = MemoryEvidence(
+        turnId=uuid4(), conversationId=uuid4(), configFingerprint=FINGERPRINT,
+        source='remember', assetRef=AssetRef(assetId=long_id, revision=1, fingerprint=long_fp, kind='image'),
+    )
+    long_record = record(10, kind='observation', text='O' * 900,
+                         updated='2026-01-01T00:00:10Z').model_copy(
+        update={'summary': 'O' * 900, 'evidence': (long_evidence,)}
+    )
+    bounded = render_envelope([long_record], [long_ref], assets={str(long_id): long_asset})
+    bounded_text = bounded.text
+    assert render_envelope([long_record], [long_ref], assets={str(long_id): long_asset}).text == bounded_text
+    bounded_cards = _card_payloads(bounded_text)
+    assert len(bounded_cards) == 1
+    assert len(next(line for line in bounded_text.splitlines() if line.startswith('- [card] ')).encode('utf-8')) <= 400
+
+
+def check_media_cards_report_statuses_and_filter_observations():
+    from opendirector.domain.creation.assets import AssetRef
+
+    current_id, stale_id, missing_id, tombstone_id = (uuid4() for _ in range(4))
+    current_fp = 'sha256:' + '5' * 64
+    old_fp = 'sha256:' + '6' * 64
+    missing_fp = 'sha256:' + '7' * 64
+    tombstone_fp = 'sha256:' + '8' * 64
+    assets = {
+        str(current_id): _asset(current_id, current_fp),
+        str(stale_id): _asset(stale_id, 'sha256:' + '9' * 64),
+    }
+    records = []
+    seq = 0
+    for asset_id, fingerprint, summary, status, kind in (
+        (current_id, current_fp, 'current observation', 'active', 'observation'),
+        (current_id, current_fp, 'candidate observation', 'candidate', 'observation'),
+        (stale_id, old_fp, 'stale observation', 'active', 'observation'),
+        (missing_id, missing_fp, 'missing observation', 'active', 'observation'),
+        (tombstone_id, tombstone_fp, 'tombstone observation', 'active', 'observation'),
+    ):
+        seq += 1
+        updated = f'2026-01-01T00:00:{seq:02d}Z'
+        records.append(_asset_evidence(
+            seq, kind=kind, status=status, text=summary, updated=updated,
+            asset_ref=AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint,
+                               kind='image'),
+        ).model_copy(update={'summary': summary}))
+    seq += 1
+    records.append(_asset_evidence(
+        seq, text='old revision observation', updated='2026-01-01T00:00:09Z',
+        asset_ref=AssetRef(assetId=current_id, revision=1, fingerprint=old_fp, kind='image'),
+    ).model_copy(update={'summary': 'old revision observation'}))
+    seq += 1
+    records.append(_asset_evidence(
+        seq, kind='fact', status='tombstone', text='deleted asset', updated='2026-01-01T00:00:10Z',
+        asset_ref=AssetRef(assetId=tombstone_id, revision=1, fingerprint=tombstone_fp, kind='image'),
+    ))
+    refs = [
+        _reference('Current', current_id, current_fp),
+        _reference('Stale', stale_id, old_fp),
+        _reference('Missing', missing_id, missing_fp),
+        _reference('Deleted', tombstone_id, tombstone_fp),
+    ]
+    rendered = render_envelope(records, refs, assets=assets)
+    cards = {card['assetId']: card for card in _card_payloads(rendered.text)}
+    assert cards[str(current_id)]['status'] == 'current'
+    assert cards[str(current_id)]['observation'] == 'current observation'
+    assert cards[str(stale_id)]['status'] == 'stale'
+    assert cards[str(missing_id)]['status'] == 'missing'
+    assert cards[str(tombstone_id)]['status'] == 'tombstone'
+    for forbidden in ('candidate observation', 'stale observation', 'missing observation',
+                      'tombstone observation', 'old revision observation'):
+        assert all(card.get('observation') != forbidden for card in cards.values())
+    assert 'candidate observation' not in rendered.text
+    for card in cards.values():
+        assert card.get('observation') is None or card['status'] == 'current'
+
+
+def check_media_cards_map_roles_and_fit_budget_deterministically():
+    from opendirector.domain.creation.assets import AssetRef
+
+    adopted_id, output_id = uuid4(), uuid4()
+    adopted_fp = 'sha256:' + 'a' * 64
+    output_fp = 'sha256:' + 'b' * 64
+    assets = {
+        str(adopted_id): _asset(adopted_id, adopted_fp),
+        str(output_id): _asset(output_id, output_fp, kind='image'),
+    }
+    records = [
+        _asset_evidence(
+            1, kind='fact', text='adopted asset',
+            asset_ref=AssetRef(assetId=adopted_id, revision=1, fingerprint=adopted_fp, kind='image'),
+            asset_role='adopted',
+        ),
+        _asset_evidence(
+            2, kind='fact', text='published asset',
+            asset_ref=AssetRef(assetId=output_id, revision=1, fingerprint=output_fp, kind='image'),
+            asset_role='output', source='published-asset',
+        ),
+    ]
+    refs = [
+        _reference('Adopted', adopted_id, adopted_fp),
+        _reference('Output', output_id, output_fp),
+        _reference('Rejected', uuid4(), 'sha256:' + 'c' * 64, role='rejected'),
+    ]
+    cards = {card['name']: card for card in _card_payloads(
+        render_envelope(records, refs, assets=assets).text,
+    )}
+    assert cards['Adopted']['role'] == 'adopted'
+    assert cards['Output']['role'] == 'output'
+    assert cards['Rejected']['role'] == 'rejected'
+
+    many_assets = {}
+    many_refs = []
+    for index in range(1, 31):
+        asset_id = uuid4()
+        fingerprint = 'sha256:' + f'{index:064x}'
+        many_assets[str(asset_id)] = _asset(asset_id, fingerprint, name=f'Image {index:02d}')
+        many_refs.append(_reference(f'Image {index:02d}', asset_id, fingerprint,
+                                    revision=1, role='reference'))
+    first = render_envelope([], many_refs, assets=many_assets)
+    second = render_envelope([], list(reversed(many_refs)), assets=many_assets)
+    assert first == second
+    assert first.dropped > 0
+    assert first.bytes <= ENVELOPE_SOFT_BYTES
+    kept = _card_payloads(first.text)
+    assert 0 < len(kept) < len(many_refs)
+    assert kept == sorted(kept, key=lambda card: card['assetId'])
+
+
+def check_prepare_memory_context_renders_media_cards_from_snapshot_and_fallback(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + 'd' * 64
+    assets = {str(asset_id): _asset(
+        asset_id, fingerprint, name='snapshot.png',
+        metadata={'mimeType': 'image/png', 'size': 123, 'width': 640, 'height': 480},
+    )}
+    ref = _reference('Snapshot image', asset_id, fingerprint, revision=2)
+    root = tmp_path / 'project'
+    root.mkdir()
+    store = MemoryStore(root)
+    store.append_record(record(1, kind='preference', text='keep framing'))
+    store.append_record(_asset_evidence(
+        2, text='subject on left',
+        asset_ref=AssetRef(assetId=asset_id, revision=2, fingerprint=fingerprint, kind='image'),
+    ).model_copy(update={'summary': 'subject on left'}))
+    versions, _ = store.read_versions()
+    baseline = prepare_memory_context(store, 'auto', references=[ref], assets=assets)
+    assert '- [card]' in baseline.prefix
+    assert 'image/png 640x480 123B' in baseline.prefix
+    assert '"status":"current"' in baseline.prefix
+    assert '"observation":"subject on left"' in baseline.prefix
+    assert '- [card]' in baseline.prefix
+    assert not store.context_index_path.exists()
+
+    index = fold(versions)
+    assert store.write_context_index(agent_memory.build_context_snapshot(index)) is True
+    assert store.read_context_index()['media']['complete'] is True
+
+    def forbidden(self):
+        raise AssertionError('snapshot path must not parse records')
+
+    monkeypatch.setattr(MemoryStore, 'read_versions', forbidden)
+    cached = prepare_memory_context(MemoryStore(root), 'auto', references=[ref], assets=assets)
+    assert cached.prefix == baseline.prefix
+    monkeypatch.undo()
+
+    old = json.loads(store.context_index_path.read_text(encoding='utf-8'))
+    old['renderer'] = 'opendirector:memory-render:v1'
+    old['checksum'] = store._context_checksum(old)
+    store.context_index_path.write_text(json.dumps(old), encoding='utf-8')
+    old_raw = store.context_index_path.read_bytes()
+    fallback = prepare_memory_context(store, 'auto', references=[ref], assets=assets)
+    assert fallback.prefix == baseline.prefix
+    assert store.context_index_path.read_bytes() == old_raw
+
+
+def test_text_only_turns_keep_snapshot_fast_path_above_media_cap(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp('case')
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check_text_only_turns_keep_snapshot_fast_path_above_media_cap(tmp_path, monkeypatch)
+
+
+def check_text_only_turns_keep_snapshot_fast_path_above_media_cap(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    root = tmp_path / 'project'
+    root.mkdir()
+    store = MemoryStore(root)
+    records = []
+    for index in range(257):
+        asset_id = uuid4()
+        fingerprint = 'sha256:' + f'{index:064x}'
+        records.append(_asset_evidence(
+            index + 1, text=f'observation {index}',
+            asset_ref=AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image'),
+        ).model_copy(update={'summary': f'observation {index}'}))
+    store.replace_records(records)
+    versions, _ = store.read_versions()
+    index = fold(versions)
+    snapshot = agent_memory.build_context_snapshot(index)
+    assert snapshot['media']['complete'] is False
+    assert store.write_context_index(snapshot) is True
+
+    expected = render_envelope(versions, [], max_bytes=ENVELOPE_HARD_BYTES - 2)
+    baseline = prepare_memory_context(MemoryStore(root), 'auto')
+    assert baseline.prefix == expected.text
+    assert baseline.snapshot_source == 'context-index'
+    assert len(agent_memory._media_projection(index)['observations']) > 256
+
+    def forbidden(self):
+        raise AssertionError('text-only snapshot path must not parse records')
+
+    monkeypatch.setattr(MemoryStore, 'read_versions', forbidden)
+    cached = prepare_memory_context(MemoryStore(root), 'auto')
+    assert cached.prefix == expected.text
+    assert cached.stats == baseline.stats
+    assert cached.snapshot_source == 'context-index'
+    monkeypatch.undo()
+
+    latest = records[-1].evidence[0].assetRef
+    reference = _reference('Latest', latest.assetId, latest.fingerprint)
+    assets = {str(latest.assetId): _asset(latest.assetId, latest.fingerprint)}
+    fallback = prepare_memory_context(
+        MemoryStore(root), 'auto', references=[reference], assets=assets)
+    assert '- [card]' in fallback.prefix
+    assert '"status":"current"' in fallback.prefix
+    assert fallback.snapshot_source == 'full-render'
+
+
+def test_media_snapshot_serialized_byte_cap_marks_incomplete(tmp_path):
+    from opendirector.domain.creation.assets import AssetRef
+
+    root = tmp_path / 'project'
+    root.mkdir()
+    store = MemoryStore(root)
+    summary = '😀' * 240
+    records = []
+    for index in range(200):
+        asset_id = uuid4()
+        fingerprint = 'sha256:' + f'{index:064x}'
+        records.append(_asset_evidence(
+            index + 1, text='observation',
+            asset_ref=AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image'),
+        ).model_copy(update={'summary': summary}))
+    store.replace_records(records)
+    versions, _ = store.read_versions()
+    index = fold(versions)
+    snapshot = agent_memory.build_context_snapshot(index)
+    assert snapshot['media']['complete'] is False
+    assert len(agent_memory._media_projection(index)['observations']) == 200
+    assert store.write_context_index(snapshot) is True
+    cached = store.read_context_index()
+    assert cached is not None
+    assert cached['media']['complete'] is False
+
+
+def test_write_context_index_rejects_oversized_payload(tmp_path):
+    from opendirector.infrastructure.memory_store import CONTEXT_INDEX_MAX_BYTES
+
+    root = tmp_path / 'project'
+    root.mkdir()
+    store = MemoryStore(root)
+    store.append_record(record(1, kind='preference', text='rule'))
+    versions, _ = store.read_versions()
+    snapshot = agent_memory.build_context_snapshot(fold(versions))
+    assert store.write_context_index(snapshot) is True
+    before = store.context_index_path.read_bytes()
+    oversized = json.loads(json.dumps(snapshot))
+    oversized['sections']['rules']['lines'] = ['x' * (CONTEXT_INDEX_MAX_BYTES + 1)]
+    assert store.write_context_index(oversized) is False
+    assert store.context_index_path.read_bytes() == before
+
+
 def test_prepare_memory_context_shadow_records_metrics_without_prefix(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp('case')
     check_prepare_memory_context_shadow_records_metrics_without_prefix(tmp_path)
@@ -226,6 +665,39 @@ def test_prepare_memory_context_shadow_records_metrics_without_prefix(tmp_path_f
     with pytest.MonkeyPatch.context() as monkeypatch:
         tmp_path = tmp_path_factory.mktemp('case')
         check_prepare_memory_context_uses_snapshot_and_falls_back_safely(tmp_path, monkeypatch)
+
+
+def test_prepare_memory_context_reports_activation_counts_from_snapshot(tmp_path, monkeypatch):
+    from opendirector.infrastructure.memory_store import CONTEXT_INDEX_VERSION
+
+    root = tmp_path / 'project'
+    root.mkdir()
+    store = MemoryStore(root)
+    store.replace_records([
+        record(1, kind='fact', text='fact'),
+        record(2, kind='correction', text='correction'),
+        record(3, kind='observation', text='observation'),
+        record(4, kind='observation', status='candidate', text='candidate observation'),
+    ])
+    versions, _ = store.read_versions()
+    snapshot = agent_memory.build_context_snapshot(fold(versions))
+    assert CONTEXT_INDEX_VERSION == 3
+    assert snapshot['active'] == 3
+    assert snapshot['sections']['observations']['total'] == 3
+    assert snapshot['activeObservations'] == 1
+    full = prepare_memory_context(store, 'auto')
+    assert full.snapshot_source == 'full-render'
+    assert full.active_observations == 1
+    assert store.write_context_index(snapshot) is True
+
+    def forbidden(self):
+        raise AssertionError('snapshot path must not parse records')
+
+    monkeypatch.setattr(MemoryStore, 'read_versions', forbidden)
+    cached = prepare_memory_context(MemoryStore(root), 'auto')
+    assert cached.snapshot_source == 'context-index'
+    assert cached.active_observations == full.active_observations == 1
+    assert cached.prefix == full.prefix
 
 
 def check_prepare_memory_context_shadow_records_metrics_without_prefix(tmp_path):
@@ -366,7 +838,11 @@ def check_render_envelope_handles_model_dumped_references():
 
     rendered = render_envelope([], [Ref()])
     assert '[references]' in rendered.text
-    assert '"role":"input"' in rendered.text
+    assert '- [card]' in rendered.text
+    assert '"assetId":"a1"' in rendered.text
+    assert '"role":"reference"' in rendered.text
+    assert '"status":"missing"' in rendered.text
+    assert '"role":"input"' not in rendered.text
     assert rendered.sections == ('references',)
     assert memory_version(fold([])) in rendered.text
 
@@ -381,10 +857,16 @@ def test_context_snapshot_rendering_matches_full_render(tmp_path_factory):
 def check_context_snapshot_rendering_matches_full_render():
     from opendirector.domain.creation.assets import AssetRef
 
+    asset_id = uuid4()
+    asset_fp = 'sha256:' + 'b' * 64
     asset_ref = AssetRef(
-        assetId=uuid4(), revision=1, fingerprint='sha256:' + 'b' * 64, kind='image',
+        assetId=asset_id, revision=1, fingerprint=asset_fp, kind='image',
     )
     evidence = MemoryEvidence(
+        turnId=uuid4(), conversationId=uuid4(), configFingerprint=FINGERPRINT,
+        source='remember', assetRef=asset_ref, assetRole='output',
+    )
+    observation_evidence = MemoryEvidence(
         turnId=uuid4(), conversationId=uuid4(), configFingerprint=FINGERPRINT,
         source='remember', assetRef=asset_ref,
     )
@@ -402,23 +884,55 @@ def check_context_snapshot_rendering_matches_full_render():
         }),
         record(7, kind='correction', status='candidate', text='candidate hidden'),
         record(8, kind='fact', status='tombstone', text='tombstone hidden'),
+        MemoryRecord(**{
+            **record(9, kind='observation', text='wide framing').model_dump(),
+            'evidence': (observation_evidence,),
+        }),
     ]
+    assets = {
+        str(asset_id): {
+            'id': asset_id,
+            'revision': 1,
+            'fingerprint': asset_fp,
+            'kind': 'image',
+            'name': 'shot.png',
+            'metadata': {
+                'mimeType': 'image/png', 'size': 2048, 'width': 1024, 'height': 768,
+            },
+        },
+    }
     folded = fold(records)
     snapshot = json.loads(json.dumps(agent_memory.build_context_snapshot(folded), ensure_ascii=False))
     references = [
         [],
         [{'asset': {'id': 'a1', 'name': 'shot.png'}, 'role': 'output', 'note': None}],
+        [{
+            'id': str(uuid4()), 'name': 'Shot', 'role': 'first_frame',
+            'asset': {'assetId': str(asset_id), 'revision': 1, 'fingerprint': asset_fp, 'kind': 'image'},
+        }],
         [{'id': f'ref-{index}', 'value': 'v' * (index * 7)} for index in range(1, 20)],
     ]
     for refs in references:
         for max_bytes in (0, 100, 1000, 2048, 4094, 4096):
-            expected = render_envelope(records, refs, max_bytes=max_bytes, index=fold(records))
-            actual = agent_memory.render_context_snapshot(snapshot, refs, max_bytes=max_bytes)
+            expected = render_envelope(
+                records, refs, max_bytes=max_bytes, index=fold(records), assets=assets,
+            )
+            actual = agent_memory.render_context_snapshot(
+                snapshot, refs, max_bytes=max_bytes, assets=assets,
+            )
             assert actual == expected
     truncated = json.loads(json.dumps(snapshot, ensure_ascii=False))
     lines = truncated['sections']['rules']['lines']
     truncated['sections']['rules']['lines'] = lines[:1]
     assert agent_memory.render_context_snapshot(truncated, [], max_bytes=4096) is None
+    old_renderer = json.loads(json.dumps(snapshot, ensure_ascii=False))
+    old_renderer['renderer'] = 'opendirector:memory-render:v1'
+    assert agent_memory.render_context_snapshot(old_renderer, [], max_bytes=4096) is None
+    incomplete = json.loads(json.dumps(snapshot, ensure_ascii=False))
+    incomplete['media']['complete'] = False
+    text_only = agent_memory.render_context_snapshot(incomplete, [], max_bytes=4096)
+    assert text_only == agent_memory.render_context_snapshot(snapshot, [], max_bytes=4096)
+    assert agent_memory.render_context_snapshot(incomplete, references[2], max_bytes=4096) is None
 
 
 def check_prepare_memory_context_uses_snapshot_and_falls_back_safely(tmp_path, monkeypatch):
@@ -518,7 +1032,7 @@ def check_memory_version_matches_json_dumps_for_escaped_and_multi_evidence_recor
         updatedAt='2026-01-01T00:00:00Z',
     )
     payload = {
-        'renderer': 'opendirector:memory-render:v1',
+        'renderer': 'opendirector:memory-render:v2',
         'records': [{
             'id': '00000000-0000-0000-0000-000000000002',
             'seq': 7,
@@ -538,7 +1052,7 @@ def check_memory_version_matches_json_dumps_for_escaped_and_multi_evidence_recor
 
 
 def check_context_snapshot_file_mode_and_metadata_validation(tmp_path):
-    from opendirector.infrastructure.memory_store import CONTEXT_INDEX_MAX_BYTES
+    from opendirector.infrastructure.memory_store import CONTEXT_INDEX_MAX_BYTES, CONTEXT_INDEX_VERSION
 
     root = tmp_path / 'project'
     root.mkdir()
@@ -564,9 +1078,25 @@ def check_context_snapshot_file_mode_and_metadata_validation(tmp_path):
     bad_signature['checksum'] = store._context_checksum(bad_signature)
     mutations.append(bad_signature)
     new_keys = {key: value for key, value in valid.items()}
-    new_keys['v'] = 2
+    new_keys['v'] = CONTEXT_INDEX_VERSION + 1
     new_keys['checksum'] = store._context_checksum(new_keys)
     mutations.append(new_keys)
+    old_renderer = dict(valid)
+    old_renderer['renderer'] = 'opendirector:memory-render:v1'
+    old_renderer['checksum'] = store._context_checksum(old_renderer)
+    mutations.append(old_renderer)
+    bad_observation_count = dict(valid)
+    bad_observation_count['activeObservations'] = valid['sections']['observations']['total'] + 1
+    bad_observation_count['checksum'] = store._context_checksum(bad_observation_count)
+    mutations.append(bad_observation_count)
+    negative_observation_count = dict(valid)
+    negative_observation_count['activeObservations'] = -1
+    negative_observation_count['checksum'] = store._context_checksum(negative_observation_count)
+    mutations.append(negative_observation_count)
+    bad_media = dict(valid)
+    bad_media['media'] = {'complete': True, 'observations': {}, 'roles': {}, 'tombstones': 'bad'}
+    bad_media['checksum'] = store._context_checksum(bad_media)
+    mutations.append(bad_media)
     for mutation in mutations:
         store.context_index_path.write_text(json.dumps(mutation), encoding='utf-8')
         assert store.read_context_index() is None
@@ -1380,3 +1910,244 @@ def check_idempotent_transition_refreshes_missing_snapshot(tmp_path):
     assert snapshot_data is not None
     assert snapshot_data['version'] == version
     assert snapshot_data['active'] == 0
+
+
+def _observation(asset_ref, *, purpose='composition', structured=None, confidence=0.8,
+                 method='vision-model'):
+    return ObservationRecordInput(
+        assetRef=asset_ref,
+        purpose=purpose,
+        structured=structured if structured is not None else {'summary': 'centered portrait'},
+        confidence=confidence,
+        method=method,
+    )
+
+
+def test_observation_input_validates_bounds_and_rejects_embedded_bytes():
+    from opendirector.domain.creation.assets import AssetRef
+
+    ref = AssetRef(assetId=uuid4(), revision=1, fingerprint=FINGERPRINT, kind='image')
+    valid = _observation(ref, purpose='  composition  ', method=' vision-model ')
+    assert valid.purpose == 'composition' and valid.method == 'vision-model'
+    bad_values = [
+        {'purpose': '   '},
+        {'method': '\t'},
+        {'confidence': 1.1},
+        {'confidence': -0.1},
+        {'structured': {}},
+        {'structured': {'data': 'data:image/png;base64,AAAA'}},
+        {'structured': {'bytes': 'A' * 128}},
+        {'structured': {'lines': ['x' * 500 for _ in range(5)]}},
+        {'structured': {'value': 'x' * 513}},
+        {'structured': {'a': {'b': {'c': {'d': {'e': {'f': {'g': 1}}}}}}}},
+    ]
+    for changes in bad_values:
+        with pytest.raises(ValidationError):
+            _observation(ref, **changes)
+    with pytest.raises(ValidationError):
+        ObservationRecordInput(
+            assetRef=ref, purpose='composition', structured={'summary': 'ok'},
+            confidence=0.8, method='vision-model', extra=True,
+        )
+    good = _observation(ref, structured={'summary': 'ok', 'scores': [1, 2.5, True, None]})
+    assert good.structured['summary'] == 'ok'
+
+
+def test_record_observation_writes_journal_only_and_advances_cursor(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    root = tmp_path / 'project'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + 'f' * 64
+    ref = AssetRef(assetId=asset_id, revision=2, fingerprint=fingerprint, kind='image')
+    observation = _observation(ref)
+    first = record_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=TURN,
+        observation=observation, asset_name='  shot.png  ', config_fingerprint=FINGERPRINT,
+        now='2026-01-01T00:00:00Z',
+    )
+    second = record_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        observation=observation, asset_name='shot.png', config_fingerprint=FINGERPRINT,
+        now='2026-01-01T00:01:00Z',
+    )
+    assert first['status'] == 'recorded' and first['recorded'] is True
+    assert first['journalSeq'] == 1 and second['journalSeq'] == 2
+    assert first['assetId'] == str(asset_id) and first['fingerprint'] == fingerprint
+    assert first['observationId'] != second['observationId']
+    journal, corrupt = store.read_journal(CONVERSATION)
+    assert not corrupt and len(journal) == 2
+    assert all(isinstance(entry, MemoryObservationEntry) for entry in journal)
+    assert journal[0].assetName == 'shot.png'
+    assert journal[0].purpose == 'composition' and journal[0].method == 'vision-model'
+    assert journal[0].configFingerprint == FINGERPRINT
+    assert store.read_versions() == ([], False)
+    assert not store.context_index_path.exists()
+    state = store.read_state()
+    assert state.seq == 0 and state.counts.active == 0
+    assert state.conversations[str(CONVERSATION)].journalEvents == 2
+    events = [json.loads(line) for line in store.events_path.read_text(encoding='utf-8').splitlines()]
+    assert [event['type'] for event in events] == ['observation', 'observation']
+    assert events[0]['assetId'] == str(asset_id) and events[0]['journalSeq'] == 1
+    record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=TURN,
+        message={'id': str(TURN), 'role': 'user', 'text': 'continue'},
+        reply={'status': 'complete'}, snapshot=snapshot(asset(asset_id, fingerprint)),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:02:00Z',
+    )
+    mixed, corrupt = store.read_journal(CONVERSATION)
+    assert not corrupt and [type(entry) for entry in mixed[:2]] == [MemoryObservationEntry, MemoryObservationEntry]
+    assert isinstance(mixed[-1], MemoryJournalEntry)
+    assert [entry.seq for entry in mixed] == [1, 2, 3]
+
+
+def test_observation_promotion_requires_repeat_reference_and_current_fingerprint(tmp_path, monkeypatch):
+    from opendirector.domain.creation.assets import AssetRef
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'auto')
+    root = tmp_path / 'project'
+    root.mkdir()
+    store = MemoryStore(root)
+    asset_id = uuid4()
+    fingerprint = 'sha256:' + 'e' * 64
+    ref = AssetRef(assetId=asset_id, revision=1, fingerprint=fingerprint, kind='image')
+    observation = _observation(ref)
+    assets = snapshot(asset(asset_id, fingerprint))
+    reference = _reference('Hero', asset_id, fingerprint)
+
+    first_turn = uuid4()
+    record_observation(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=first_turn,
+        observation=observation, asset_name='shot.png', config_fingerprint=FINGERPRINT,
+        now='2026-01-01T00:00:00Z',
+    )
+    result = record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=first_turn,
+        message={'id': str(first_turn), 'role': 'user', 'text': 'look'},
+        reply={'status': 'complete'}, snapshot=assets, refs=(reference,),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:00:01Z',
+    )
+    assert result['records'] == 0
+    assert store.read_versions() == ([], False)
+
+    second_turn = uuid4()
+    result = record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=second_turn,
+        message={'id': str(second_turn), 'role': 'user', 'text': 'use it again'},
+        reply={'status': 'complete'}, snapshot=assets, refs=(reference,),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:01:00Z',
+    )
+    assert result['records'] == 1
+    versions, _ = store.read_versions()
+    assert len(versions) == 1
+    promoted = versions[0]
+    assert promoted.kind == 'observation' and promoted.status == 'active'
+    assert promoted.source == 'deterministic:v1:observation:vision-model'
+    assert promoted.subject.startswith(f'observation.{asset_id}.')
+    assert promoted.summary == 'composition: centered portrait'
+    assert len(promoted.evidence) == 1
+    assert promoted.evidence[0].source == 'observation-record'
+    assert promoted.evidence[0].assetRef == ref
+    assert promoted.evidence[0].turnId == first_turn
+
+    repeat = record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'no change'},
+        reply={'status': 'complete'}, snapshot=assets, config_fingerprint=FINGERPRINT,
+        now='2026-01-01T00:02:00Z',
+    )
+    assert repeat['records'] == 0
+    assert len(store.read_versions()[0]) == 1
+    context = prepare_memory_context(
+        MemoryStore(root), 'auto', references=[reference], assets=assets.assets,
+    )
+    cards = _card_payloads(context.prefix)
+    assert len(cards) == 1
+    assert cards[0]['status'] == 'current'
+    assert cards[0]['observation'] == 'composition: centered portrait'
+    snapshot_data = MemoryStore(root).read_context_index()
+    assert snapshot_data['media']['observations'][f'{asset_id}|{fingerprint}'] == 'composition: centered portrait'
+
+    other_root = tmp_path / 'repeat'
+    other_root.mkdir()
+    other_store = MemoryStore(other_root)
+    repeated = uuid4()
+    record_observation(
+        other_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=TURN,
+        observation=observation, config_fingerprint=FINGERPRINT,
+    )
+    record_observation(
+        other_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=repeated,
+        observation=observation, config_fingerprint=FINGERPRINT,
+    )
+    result = record_turn(
+        other_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=repeated,
+        message={'id': str(repeated), 'role': 'user', 'text': 'same observation'},
+        reply={'status': 'complete'}, snapshot=assets, config_fingerprint=FINGERPRINT,
+    )
+    assert result['records'] == 2
+    latest = sorted(other_store.read_versions()[0], key=lambda item: item.seq)[-1]
+    assert latest.kind == 'observation' and latest.status == 'active'
+    assert len(latest.evidence) == 2
+    assert {item.turnId for item in latest.evidence} == {TURN, repeated}
+
+    stale_root = tmp_path / 'stale'
+    stale_root.mkdir()
+    stale_store = MemoryStore(stale_root)
+    record_observation(
+        stale_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=TURN,
+        observation=observation, config_fingerprint=FINGERPRINT,
+    )
+    stale_result = record_turn(
+        stale_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'changed'},
+        reply={'status': 'complete'},
+        snapshot=snapshot(asset(asset_id, 'sha256:' + 'd' * 64)), refs=(reference,),
+        config_fingerprint=FINGERPRINT,
+    )
+    assert stale_result['records'] == 0
+    other_fp_result = record_turn(
+        stale_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'other config'},
+        reply={'status': 'complete'}, snapshot=assets, refs=(reference,),
+        config_fingerprint=OTHER_FINGERPRINT,
+    )
+    assert other_fp_result['records'] == 0
+
+    tombstones = record_turn(
+        store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'delete asset'},
+        reply={'status': 'complete'}, snapshot=snapshot(),
+        config_fingerprint=FINGERPRINT, now='2026-01-01T00:03:00Z',
+    )
+    assert tombstones['tombstoned'] == 1
+    latest = fold(store.read_versions()[0]).records[str(promoted.id)]
+    assert latest.status == 'tombstone'
+
+    suppressed_root = tmp_path / 'suppressed'
+    suppressed_root.mkdir()
+    suppressed_store = MemoryStore(suppressed_root)
+    for turn in (TURN, uuid4()):
+        record_observation(
+            suppressed_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=turn,
+            observation=observation, config_fingerprint=FINGERPRINT,
+        )
+    record_turn(
+        suppressed_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'promote'},
+        reply={'status': 'complete'}, snapshot=assets, config_fingerprint=FINGERPRINT,
+    )
+    observation_record = sorted(suppressed_store.read_versions()[0], key=lambda item: item.seq)[-1]
+    transition_record(suppressed_store, PROJECT, observation_record.id, 'suppressed')
+    revived = record_turn(
+        suppressed_store, project_id=PROJECT, conversation_id=CONVERSATION, turn_id=uuid4(),
+        message={'id': str(uuid4()), 'role': 'user', 'text': 'again'},
+        reply={'status': 'complete'}, snapshot=assets, refs=(reference,),
+        config_fingerprint=FINGERPRINT,
+    )
+    assert revived['records'] == 0
+    folded = fold(suppressed_store.read_versions()[0]).records[str(observation_record.id)]
+    assert folded.status == 'suppressed'

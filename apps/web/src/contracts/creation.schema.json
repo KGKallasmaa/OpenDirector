@@ -5696,6 +5696,11 @@
               "kling_aspect",
               "kling_output",
               "kling_cancel",
+              "higgsfield_muse",
+              "higgsfield_muse_duration",
+              "higgsfield_muse_media",
+              "higgsfield_muse_edit",
+              "higgsfield_muse_extend",
               "higgsfield_kling_output",
               "higgsfield_kling_mode",
               "higgsfield_kling_parameters",
@@ -13721,6 +13726,12 @@
             },
             "title": "Overrides",
             "type": "object"
+          },
+          "transparentBackground": {
+            "default": false,
+            "description": "Whether the stage background renders transparent for overlay compositing.",
+            "title": "Transparentbackground",
+            "type": "boolean"
           }
         },
         "title": "MotionWebDoc",
@@ -29329,6 +29340,11 @@
               "kling_aspect",
               "kling_output",
               "kling_cancel",
+              "higgsfield_muse",
+              "higgsfield_muse_duration",
+              "higgsfield_muse_media",
+              "higgsfield_muse_edit",
+              "higgsfield_muse_extend",
               "higgsfield_kling_output",
               "higgsfield_kling_mode",
               "higgsfield_kling_parameters",
@@ -37613,6 +37629,12 @@
             },
             "title": "Overrides",
             "type": "object"
+          },
+          "transparentBackground": {
+            "default": false,
+            "description": "Whether the stage background renders transparent for overlay compositing.",
+            "title": "Transparentbackground",
+            "type": "boolean"
           }
         },
         "required": [

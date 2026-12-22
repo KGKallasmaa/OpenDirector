@@ -139,6 +139,41 @@ import { sameJsonValue } from "../../../apps/web/src/backend/sameJsonValue.ts";
     ...patch,
   });
 
+  test("Muse clears frame selections and checks source videos and guides by mode", () => {
+    const muse = { ...config("video", {
+      profile: "higgsfield-muse-video-2.0", allowedKinds: ["text", "video", "image", "audio"],
+      maxImages: 20, maxAudios: 5, maxVideos: 6, aspectRatios: ["16:9", "3:4"],
+      videoModes: ["reference", "edit", "extend", "first_frame"], frameRoles: [], generateAudioOptions: [true],
+      videoCapabilities: { outputs: [{ resolution: "720P", durations: [4, 10, 30] }], defaultResolution: "720P", defaultDuration: 10, dimensionStep: 2 },
+      outputResolutions: ["720P"],
+    }), protocol: "higgsfield_open" as const, modelId: "meta/muse-video-2.0" };
+    assert.equal(newNodeGenerationSettings("video", [muse]).durationSeconds, 10);
+    const next = serviceGenerationSettings(video({
+      modelConfigId: muse.id, videoMode: "first-last", firstFrameNodeId: "old", audioEnabled: false, resolution: "1080P",
+    }), muse, [], true);
+    assert.equal(next.firstFrameNodeId, undefined);
+    assert.equal(next.resolution, "720P");
+    assert.equal(next.audioEnabled, true);
+    assert.equal(backendBlocker(next, [], [muse]), null);
+    assert.equal(next.videoMode, "reference");
+    const image = media("image"), audio = media("audio");
+    const videos = Array.from({ length: 6 }, () => media("video"));
+    const source = videos[0]!;
+    assert.equal(backendBlocker(next, [image, audio, source], [muse]), null);
+    assert.ok(backendBlocker(next, videos, [muse]));
+    const edit = serviceGenerationSettings({ ...next, videoMode: "edit", aspectRatio: "3:4" }, muse);
+    assert.equal(edit.aspectRatio, "3:4");
+    assert.equal(backendBlocker(edit, [source, image], [muse]), null);
+    assert.ok(backendBlocker(edit, [image], [muse]));
+    assert.ok(backendBlocker(edit, [source, audio], [muse]));
+    assert.ok(backendBlocker(edit, videos.slice(0, 2), [muse]));
+    const extend = serviceGenerationSettings({ ...edit, videoMode: "extend" }, muse);
+    assert.equal(extend.aspectRatio, "auto");
+    assert.equal(backendBlocker(extend, [...videos, image, audio], [muse]), null);
+    assert.ok(backendBlocker(extend, [image, audio], [muse]));
+    assert.ok(backendBlocker(extend, [...videos, media("video")], [muse]));
+  });
+
   test("Backend Rules — MAGI-2 keeps ordinary image references, optional media prompts and native clip budgets", () => {
     // MAGI-2 keeps ordinary image references, optional media prompts and native clip budgets
     {

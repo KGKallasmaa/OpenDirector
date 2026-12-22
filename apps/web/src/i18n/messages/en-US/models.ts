@@ -328,6 +328,8 @@ export const models = {
   "models.protocolOption.opendevMagi": "OpenDev MAGI-2 API",
   "models.service.opendevMagiSummary": "Text and linked media to video",
   "models.service.opendevMagiReferences": "Use public HTTPS links for image, video, and audio references.",
+  "models.service.museSummary": "Muse Video 2.0 · Text, references, editing and extension",
+  "models.service.museReferences": "A prompt is required (up to 32,000 characters). Output is 720p for 4–30 seconds. Use up to 20 images, 5 videos and 5 audio clips as references. Edits and extensions require a source video. Edits accept additional images only. Extensions accept all reference types.",
   "models.service.higgsfieldNote": "Enter KEY_ID:KEY_SECRET from Higgsfield Open.",
   "models.service.klingOfficialPreviewReferences": "Use text or a first frame with an optional last frame. Finalize 480p drafts within 14 days for a separate charge.",
   "models.service.klingPreviewSummary": "Kling 4.5 Preview · Text or first/last frames",

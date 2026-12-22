@@ -1805,7 +1805,7 @@ def test_css_unitless_time_calc_lint_and_patch_css_warnings():
     assert any("IACVT" in w and "--clip-t" in w and "--d" in w for w in warns), warns
     assert any("0.34s" in w or "0.46s" in w for w in warns), warns
 
-    patch_res, _, _, mutated, _ = _execute_director_tool(
+    patch_res, next_web, _, mutated, _ = _execute_director_tool(
         "patch_css",
         {"css": broken_css},
         working_web={"baseWidth": 1920, "baseHeight": 1080, "html": base_html, "css": "", "script": "", "overrides": {}},
@@ -1816,8 +1816,13 @@ def test_css_unitless_time_calc_lint_and_patch_css_warnings():
         connected_videos=[],
         audio_titles=[],
     )
-    assert patch_res["ok"] is True and mutated is True
-    assert any("IACVT" in w for w in patch_res.get("lintWarnings", [])), patch_res
+    assert patch_res["ok"] is False and mutated is False
+    assert patch_res.get("errorCode") == "motion_contract_violation"
+    assert next_web["css"] == ""
+    assert any(
+        d.get("code") == "MOTION_CSS_TIME_UNIT_MISMATCH" and "IACVT" in d.get("message", "")
+        for d in patch_res.get("diagnostics", [])
+    ), patch_res
 
     valid_css = """
     .yr-l {
