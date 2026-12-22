@@ -916,3 +916,84 @@ def test_deeply_nested_json_body_returns_invalid_input(env):
                                headers={'content-type': 'application/json'})
     assert (response.status_code, response.json()['code']) == (422, 'invalid_input')
     assert response.headers['cache-control'] == 'no-store'
+
+
+def test_nested_index_field_removal_and_types_are_rejected_without_overwrite(env):
+    archive = zip_bytes({
+        'SKILL.md': text_doc('nested-base', 'Base', 'Body'),
+        'refs/a.md': 'resource',
+    })
+    created = import_doc(env.client, archive, 'nested-op')
+    assert created.status_code == 200
+    index_path = env.tmp / '.opendirector' / 'skill-library' / 'index.json'
+    original_bytes = index_path.read_bytes()
+    base = json.loads(original_bytes)
+    entry_id = next(iter(base['entries']))
+    original_doc = text_doc('nested-base', 'Base', 'Body')
+
+    def fresh():
+        return json.loads(json.dumps(base))
+
+    def mutate(label, change):
+        value = fresh()
+        change(value)
+        return label, value
+
+    cases = []
+    for field in ('id', 'name', 'state', 'createdAt', 'updatedAt', 'deletedAt', 'versions'):
+        cases.append(mutate(f'entry-missing-{field}',
+                            lambda value, field=field: value['entries'][entry_id].pop(field)))
+    for field in ('version', 'createdAt', 'documentFingerprint', 'metadata', 'document', 'resources'):
+        cases.append(mutate(f'version-missing-{field}',
+                            lambda value, field=field: value['entries'][entry_id]['versions'][0].pop(field)))
+    for field in ('name', 'description', 'requiredTools', 'extra'):
+        cases.append(mutate(f'metadata-missing-{field}',
+                            lambda value, field=field: value['entries'][entry_id]['versions'][0]['metadata'].pop(field)))
+    for field in ('path', 'digest', 'size'):
+        cases.append(mutate(f'resource-missing-{field}',
+                            lambda value, field=field: value['entries'][entry_id]['versions'][0]['resources'][0].pop(field)))
+    for field in ('operationId', 'action', 'requestFingerprint', 'response', 'createdAt'):
+        cases.append(mutate(f'operation-missing-{field}',
+                            lambda value, field=field: value['operations']['nested-op'].pop(field)))
+    for field in ('operationId', 'action', 'skillId', 'version', 'state', 'item'):
+        cases.append(mutate(f'receipt-missing-{field}',
+                            lambda value, field=field: value['operations']['nested-op']['response'].pop(field)))
+    for field in ('id', 'source', 'layer', 'state', 'name', 'description', 'version',
+                  'documentFingerprint', 'readOnly', 'effective', 'shadowedSources', 'shadowedLayers'):
+        cases.append(mutate(f'receipt-item-missing-{field}',
+                            lambda value, field=field: value['operations']['nested-op']['response']['item'].pop(field)))
+    cases.extend([
+        mutate('entry-state-value', lambda value: value['entries'][entry_id].update(state='unknown')),
+        mutate('entry-versions-type', lambda value: value['entries'][entry_id].update(versions={})),
+        mutate('version-number-bool', lambda value: value['entries'][entry_id]['versions'][0].update(version=True)),
+        mutate('resource-size-float', lambda value: value['entries'][entry_id]['versions'][0]['resources'][0].update(size=1.0)),
+        mutate('metadata-tools-type', lambda value: value['entries'][entry_id]['versions'][0]['metadata'].update(requiredTools='x')),
+        mutate('metadata-extra-type', lambda value: value['entries'][entry_id]['versions'][0]['metadata'].update(extra=[])),
+        mutate('receipt-flag-type', lambda value: value['operations']['nested-op']['response']['item'].update(readOnly='yes')),
+    ])
+
+    for label, value in cases:
+        raw = json.dumps(value, ensure_ascii=False).encode('utf-8')
+        index_path.write_bytes(raw)
+        service = SkillLibrary(CreationProjects(env.local))
+        with pytest.raises(ProjectError) as caught:
+            service.list(source='user')
+        assert caught.value.code == 'skill_storage_corrupt', label
+        assert index_path.read_bytes() == raw
+        with pytest.raises(ProjectError) as caught:
+            service.get(entry_id)
+        assert caught.value.code == 'skill_storage_corrupt', label
+        assert index_path.read_bytes() == raw
+        with pytest.raises(ProjectError) as caught:
+            service.import_skill(text_doc('blocked', 'Blocked', 'Body').encode(),
+                                 operation_id=f'blocked-{label}')
+        assert caught.value.code == 'skill_storage_corrupt', label
+        assert index_path.read_bytes() == raw
+        with pytest.raises(ProjectError) as caught:
+            service.import_skill(original_doc.encode(), operation_id='nested-op')
+        assert caught.value.code == 'skill_storage_corrupt', label
+        assert index_path.read_bytes() == raw
+
+    index_path.write_bytes(original_bytes)
+    restored = SkillLibrary(CreationProjects(env.local))
+    assert restored.get(entry_id).version == 1

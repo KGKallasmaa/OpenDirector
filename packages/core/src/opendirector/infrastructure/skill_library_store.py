@@ -24,7 +24,10 @@ import threading
 from filelock import FileLock
 from pydantic import ValidationError
 
-from opendirector.domain.creation.library_skills import SkillIndex, SkillMutationReceipt
+from opendirector.domain.creation.library_skills import (
+    SkillEntry, SkillIndex, SkillMetadata, SkillMutationReceipt, SkillOperationRecord,
+    SkillResource, SkillSummary, SkillVersionRecord,
+)
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.directories import sync_directory
 from opendirector.infrastructure.local_projects import child, staged_json
@@ -39,17 +42,134 @@ def _corrupt_index() -> ProjectError:
     return ProjectError('技能库索引损坏或格式版本不受支持，未覆盖原文件。', 409, code='skill_storage_corrupt')
 
 
+def _exact_fields(raw, model, label: str) -> dict:
+    if not isinstance(raw, dict) or set(raw) != set(model.model_fields):
+        raise ValueError(f'Invalid skill index {label} fields')
+    return raw
+
+
+def _strict_int(value, minimum: int, label: str) -> int:
+    if type(value) is not int or value < minimum:
+        raise ValueError(f'Invalid skill index {label}')
+    return value
+
+
+def _strict_str(value, label: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f'Invalid skill index {label}')
+    return value
+
+
+def _validate_raw_metadata(raw) -> None:
+    _exact_fields(raw, SkillMetadata, 'metadata')
+    _strict_str(raw['name'], 'metadata name')
+    _strict_str(raw['description'], 'metadata description')
+    if not isinstance(raw['requiredTools'], list) or any(not isinstance(item, str) for item in raw['requiredTools']):
+        raise ValueError('Invalid skill index metadata requiredTools')
+    if not isinstance(raw['extra'], dict):
+        raise ValueError('Invalid skill index metadata extra')
+
+
+def _validate_raw_resource(raw) -> None:
+    _exact_fields(raw, SkillResource, 'resource')
+    _strict_str(raw['path'], 'resource path')
+    _strict_str(raw['digest'], 'resource digest')
+    _strict_int(raw['size'], 0, 'resource size')
+
+
+def _validate_raw_version(raw) -> None:
+    _exact_fields(raw, SkillVersionRecord, 'version')
+    _strict_int(raw['version'], 1, 'version number')
+    _strict_str(raw['createdAt'], 'version createdAt')
+    _strict_str(raw['documentFingerprint'], 'version documentFingerprint')
+    _validate_raw_metadata(raw['metadata'])
+    _strict_str(raw['document'], 'version document')
+    if not isinstance(raw['resources'], list):
+        raise ValueError('Invalid skill index version resources')
+    for resource in raw['resources']:
+        _validate_raw_resource(resource)
+
+
+def _validate_raw_entry(raw) -> None:
+    _exact_fields(raw, SkillEntry, 'entry')
+    _strict_str(raw['id'], 'entry id')
+    _strict_str(raw['name'], 'entry name')
+    if raw['state'] not in {'active', 'deleted'}:
+        raise ValueError('Invalid skill index entry state')
+    _strict_str(raw['createdAt'], 'entry createdAt')
+    _strict_str(raw['updatedAt'], 'entry updatedAt')
+    if raw['deletedAt'] is not None and not isinstance(raw['deletedAt'], str):
+        raise ValueError('Invalid skill index entry deletedAt')
+    if not isinstance(raw['versions'], list) or not raw['versions']:
+        raise ValueError('Invalid skill index entry versions')
+    for version in raw['versions']:
+        _validate_raw_version(version)
+
+
+def _validate_raw_summary(raw) -> None:
+    _exact_fields(raw, SkillSummary, 'summary')
+    _strict_str(raw['id'], 'summary id')
+    if raw['source'] not in {'builtin', 'user', 'project'}:
+        raise ValueError('Invalid skill index summary source')
+    if raw['layer'] not in {'builtin', 'user', 'project', 'workspace'}:
+        raise ValueError('Invalid skill index summary layer')
+    if raw['state'] not in {'active', 'deleted'}:
+        raise ValueError('Invalid skill index summary state')
+    _strict_str(raw['name'], 'summary name')
+    _strict_str(raw['description'], 'summary description')
+    _strict_int(raw['version'], 1, 'summary version')
+    _strict_str(raw['documentFingerprint'], 'summary documentFingerprint')
+    if type(raw['readOnly']) is not bool or type(raw['effective']) is not bool:
+        raise ValueError('Invalid skill index summary flags')
+    if (not isinstance(raw['shadowedSources'], list)
+            or any(item not in {'builtin', 'user', 'project'} for item in raw['shadowedSources'])):
+        raise ValueError('Invalid skill index summary shadowedSources')
+    if (not isinstance(raw['shadowedLayers'], list)
+            or any(item not in {'builtin', 'user', 'project', 'workspace'} for item in raw['shadowedLayers'])):
+        raise ValueError('Invalid skill index summary shadowedLayers')
+
+
+def _validate_raw_receipt(raw) -> None:
+    _exact_fields(raw, SkillMutationReceipt, 'receipt')
+    _strict_str(raw['operationId'], 'receipt operationId')
+    if raw['action'] not in {'create', 'update', 'copy', 'delete'}:
+        raise ValueError('Invalid skill index receipt action')
+    _strict_str(raw['skillId'], 'receipt skillId')
+    _strict_int(raw['version'], 1, 'receipt version')
+    if raw['state'] not in {'active', 'deleted'}:
+        raise ValueError('Invalid skill index receipt state')
+    _validate_raw_summary(raw['item'])
+
+
+def _validate_raw_operation(key, raw) -> None:
+    _exact_fields(raw, SkillOperationRecord, 'operation')
+    _strict_str(raw['operationId'], 'operation operationId')
+    if raw['operationId'] != key:
+        raise ValueError('Mismatched skill index operation key')
+    if raw['action'] not in {'create', 'update', 'copy', 'delete'}:
+        raise ValueError('Invalid skill index operation action')
+    _strict_str(raw['requestFingerprint'], 'operation requestFingerprint')
+    if not isinstance(raw['response'], dict):
+        raise ValueError('Invalid skill index operation response')
+    _validate_raw_receipt(raw['response'])
+    _strict_str(raw['createdAt'], 'operation createdAt')
+
+
 def _parse_index(raw) -> SkillIndex:
-    if not isinstance(raw, dict):
-        raise ValueError('Skill index must be an object')
-    if set(raw) != {'version', 'revision', 'entries', 'operations'}:
-        raise ValueError('Skill index is incomplete or has unknown fields')
+    _exact_fields(raw, SkillIndex, 'root')
     if type(raw['version']) is not int or raw['version'] != 1:
         raise ValueError('Unsupported skill index version')
-    if type(raw['revision']) is not int or raw['revision'] < 1:
-        raise ValueError('Invalid skill index revision')
+    _strict_int(raw['revision'], 1, 'revision')
     if not isinstance(raw['entries'], dict) or not isinstance(raw['operations'], dict):
         raise ValueError('Invalid skill index collections')
+    for key, entry in raw['entries'].items():
+        _validate_raw_entry(entry)
+        if not isinstance(key, str) or key != entry['id']:
+            raise ValueError('Mismatched skill index entry key')
+    for key, operation in raw['operations'].items():
+        if not isinstance(key, str):
+            raise ValueError('Invalid skill index operation key')
+        _validate_raw_operation(key, operation)
     index = SkillIndex.model_validate(raw)
     for operation in index.operations.values():
         try:
