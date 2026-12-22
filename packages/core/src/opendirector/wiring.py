@@ -21,6 +21,7 @@ from opendirector.infrastructure.generation_results import GenerationResults
 from opendirector.infrastructure.library_store import LibraryStore
 from opendirector.infrastructure.library_store import media_kind as library_media_kind
 from opendirector.infrastructure.library_store import now as library_timestamp
+from opendirector.infrastructure.skill_library_store import SkillLibraryStore
 from opendirector.infrastructure.local_projects import child as child_path
 from opendirector.infrastructure.local_projects import read_json as read_json_file
 from opendirector.infrastructure.local_projects import write_json as write_json_file
@@ -83,6 +84,9 @@ class InfrastructureGateway:
 
     def library(self, state_dir: Path):
         return LibraryStore(state_dir)
+
+    def skill_library(self, state_dir: Path):
+        return SkillLibraryStore(state_dir)
 
     def media_kind(self, mime: str, name: str = ''):
         return library_media_kind(mime, name)

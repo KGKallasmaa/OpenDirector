@@ -1,0 +1,774 @@
+"""Global skill library: layers, immutable versions, idempotency and HTTP."""
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+import json
+from pathlib import Path
+import stat
+import subprocess
+from types import SimpleNamespace
+from uuid import uuid4
+import zipfile
+
+from fastapi.testclient import TestClient
+import pytest
+
+from opendirector import installation
+from opendirector.application.library.skill_library import SkillLibrary
+from opendirector.domain.creation.commands import parse_command
+from opendirector.domain.creation.library_skills import (
+    SKILL_MAX_DOCUMENT_BYTES,
+    SKILL_MAX_INPUT_BYTES,
+    SKILL_MAX_NORMALIZED_BYTES,
+    SKILL_MAX_RESOURCES,
+    SKILL_MAX_ZIP_ENTRIES,
+)
+from opendirector.domain.projects import ProjectError
+from opendirector.infrastructure.creation_projects import CreationProjects
+from opendirector.infrastructure.local_projects import LocalProjects
+from opendirector.wiring import configure_runtime
+from opendirector_api.main import create_app
+from opendirector_api.skills import MAX_JSON_BODY_BYTES
+from project_paths import project_dir
+
+pytestmark = pytest.mark.cpu
+
+
+def text_doc(name='demo-skill', description='Demo skill', body='Use this skill.\n',
+             extra='', required=''):
+    lines = ['---', f'name: {name}', f'description: {description}']
+    if required:
+        lines.append(f'requiredTools: {required}')
+    if extra:
+        lines.append(extra.rstrip('\n'))
+    lines += ['---', '', body]
+    return '\n'.join(lines)
+
+
+def zip_bytes(files: dict[str, bytes | str], *, symlink: str | None = None):
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        for path, data in files.items():
+            archive.writestr(path, data)
+        if symlink is not None:
+            info = zipfile.ZipInfo(symlink)
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            archive.writestr(info, 'target')
+    return buffer.getvalue()
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode('ascii')
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    configure_runtime()
+    builtin = tmp_path / 'builtin'
+    builtin.mkdir()
+    monkeypatch.setattr(installation, 'builtin_skills', lambda: builtin)
+    local = LocalProjects(tmp_path)
+    app = create_app(local)
+    client = TestClient(app, headers={'X-OpenDirector-Request': '1'})
+    yield SimpleNamespace(tmp=tmp_path, builtin=builtin, local=local, app=app, client=client)
+    client.close()
+
+
+def make_project(tmp_path, name='Skill Project'):
+    configure_runtime()
+    projects = CreationProjects(LocalProjects(tmp_path))
+    project_id = uuid4()
+    projects.execute(parse_command(dict(
+        projectId=project_id, commandId=uuid4(), type='project.create', payload={'name': name},
+    )))
+    return project_id, project_dir(tmp_path, project_id), projects
+
+
+def write_skill(root: Path, name: str, body: str = 'Body\n', description: str = 'Read-only skill', **resources):
+    folder = root / name
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'SKILL.md').write_text(
+        text_doc(name=name, description=description, body=body), encoding='utf-8')
+    for relative, content in resources.items():
+        path = folder / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content, encoding='utf-8')
+    return folder
+
+
+def import_doc(client, content: str | bytes, operation_id: str | None = None, **fields):
+    payload = {'content': content if isinstance(content, str) else b64(content),
+               'operationId': operation_id or str(uuid4()), **fields}
+    if isinstance(content, bytes):
+        payload['encoding'] = 'base64'
+    return client.post('/api/library/skills/import', json=payload)
+
+
+def test_three_layers_precedence_and_no_external_tools(env, monkeypatch):
+    workspace = env.tmp / '.opendirector' / 'skills'
+    write_skill(env.builtin, 'alpha', 'Builtin alpha')
+    write_skill(env.builtin, 'shared', 'Builtin shared')
+    write_skill(workspace, 'ws-only', 'Workspace only')
+    write_skill(workspace, 'shared', 'Workspace shared')
+    project_id, directory, _ = make_project(env.tmp)
+    project_skills = directory / '.opendirector' / 'skills'
+    write_skill(project_skills, 'proj-only', 'Project only')
+    write_skill(project_skills, 'shared', 'Project shared')
+
+    imported = import_doc(env.client, text_doc('user-only', 'User skill', 'User body'))
+    assert imported.status_code == 200, imported.text
+
+    # Discovery must not call an OpenCode/Pi binary or spawn subprocesses.
+    monkeypatch.setenv('PATH', '')
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **k: (_ for _ in ()).throw(AssertionError('spawned')))
+    monkeypatch.setattr(subprocess, 'run', lambda *a, **k: (_ for _ in ()).throw(AssertionError('spawned')))
+
+    all_items = env.client.get('/api/library/skills', params={'projectId': str(project_id)})
+    assert all_items.status_code == 200, all_items.text
+    rows = all_items.json()['items']
+    names = [row['name'] for row in rows]
+    assert names == sorted(names, key=lambda value: (value.casefold(),))
+    assert names.count('shared') == 1
+    shared = next(row for row in rows if row['name'] == 'shared')
+    assert shared['source'] == 'project' and shared['layer'] == 'project'
+    assert shared['shadowedSources'] == ['project', 'builtin']
+    assert shared['shadowedLayers'] == ['workspace', 'builtin']
+    assert {row['name'] for row in rows} == {'alpha', 'shared', 'user-only', 'ws-only', 'proj-only'}
+
+    without_project = env.client.get('/api/library/skills').json()['items']
+    assert {row['name'] for row in without_project} >= {'alpha', 'shared', 'user-only'}
+    assert not {'proj-only', 'ws-only'} & {row['name'] for row in without_project}
+
+    project_only = env.client.get('/api/library/skills', params={'source': 'project', 'projectId': str(project_id)})
+    assert project_only.status_code == 200
+    assert {row['name'] for row in project_only.json()['items']} == {'proj-only', 'shared', 'ws-only'}
+    missing_project = env.client.get('/api/library/skills', params={'source': 'project'})
+    assert (missing_project.status_code, missing_project.json()['code']) == (422, 'skill_project_required')
+    unknown_project = env.client.get('/api/library/skills', params={
+        'source': 'project', 'projectId': str(uuid4())})
+    assert unknown_project.status_code == 200
+    assert {row['name'] for row in unknown_project.json()['items']} == {'shared', 'ws-only'}
+
+    builtin = env.client.get('/api/library/skills', params={'source': 'builtin'}).json()['items']
+    assert {row['name'] for row in builtin} == {'alpha', 'shared'}
+    users = env.client.get('/api/library/skills', params={'source': 'user'}).json()['items']
+    assert [row['name'] for row in users] == ['user-only']
+
+    detail = env.client.get(f"/api/library/skills/{shared['id']}")
+    assert detail.status_code == 200
+    assert detail.json()['layer'] == 'project'
+    assert detail.json()['document'].endswith('Project shared')
+    assert detail.json()['shadowedSources'] == ['project', 'builtin']
+    assert [item['path'] for item in detail.json()['resources']] == []
+
+
+def test_preview_is_read_only_and_parses_text_and_nested_zip(env):
+    store = env.tmp / '.opendirector' / 'skill-library'
+    before = {str(path.relative_to(store)): path.read_bytes()
+              for path in store.rglob('*') if path.is_file()} if store.exists() else {}
+
+    doc = text_doc(
+        name='预览技能', description='来自 BOM 与 CRLF', body='Body\nline', required='[asset.read, search]',
+        extra='custom:\n  nested: true',
+    )
+    response = env.client.post('/api/library/skills/preview', json={
+        'content': b64(b'\xef\xbb\xbf' + doc.replace('\n', '\r\n').encode('utf-8')),
+        'encoding': 'base64',
+    })
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert preview['metadata']['name'] == '预览技能'
+    assert preview['metadata']['requiredTools'] == ['asset.read', 'search']
+    assert preview['metadata']['extra'] == {'custom': {'nested': True}}
+    assert '\r' not in preview['document'] and not preview['document'].startswith('\ufeff')
+    assert preview['resources'] == []
+
+    archive = zip_bytes({
+        'nested/SKILL.md': text_doc('archive-skill', 'Archive', 'Body\n'),
+        'nested/refs/guide.md': 'A\r\nB\r\n',
+        'nested/refs/data.json': '\ufeff{"ok": true}\n',
+    })
+    response = env.client.post('/api/library/skills/preview', json={
+        'content': b64(archive), 'encoding': 'base64', 'format': 'zip',
+    })
+    assert response.status_code == 200, response.text
+    zipped = response.json()
+    assert zipped['metadata']['name'] == 'archive-skill'
+    resources = {item['path']: item for item in zipped['resources']}
+    assert set(resources) == {'refs/guide.md', 'refs/data.json'}
+    assert resources['refs/guide.md']['size'] == 4  # "A\nB\n" after CRLF normalization
+    assert resources['refs/data.json']['size'] == len(b'{"ok": true}\n')
+
+    after = {str(path.relative_to(store)): path.read_bytes()
+             for path in store.rglob('*') if path.is_file()} if store.exists() else {}
+    assert before == after
+
+    imported = import_doc(env.client, archive, 'archive-import')
+    assert imported.status_code == 200, imported.text
+    skill_id = imported.json()['skillId']
+    detail = env.client.get(f'/api/library/skills/{skill_id}').json()
+    contents = {item['path']: item['content'] for item in detail['resources']}
+    assert contents == {'refs/guide.md': 'A\nB\n', 'refs/data.json': '{"ok": true}\n'}
+
+    preview_match = env.client.post('/api/library/skills/preview', json={
+        'content': text_doc('archive-skill', 'Archive', 'Body changed'),
+        'skillId': skill_id,
+    }).json()
+    assert preview_match['matches'][0]['source'] == 'user'
+    assert preview_match['matches'][0]['effective'] is True
+    assert preview_match['target']['id'] == skill_id
+    assert preview_match['target']['version'] == 1
+
+
+@pytest.mark.parametrize('label,content,status', [
+    ('missing-name', text_doc('', 'Desc', 'Body'), 422),
+    ('missing-description', '---\nname: x\n---\n\nBody\n', 422),
+    ('missing-body', '---\nname: x\ndescription: Desc\n---\n\n   ', 422),
+    ('duplicate-key', '---\nname: x\nname: y\ndescription: Desc\n---\n\nBody\n', 422),
+    ('anchor', '---\nname: x\ndescription: Desc\nvalue: &a 1\nother: *a\n---\n\nBody\n', 422),
+    ('tag', '---\nname: x\ndescription: Desc\nvalue: !!str hello\n---\n\nBody\n', 422),
+    ('non-string-key', '---\nname: x\ndescription: Desc\n1: value\n---\n\nBody\n', 422),
+    ('deep-yaml', '---\nname: x\ndescription: Desc\nvalue: ' + '[' * 17 + '1' + ']' * 17 + '\n---\n\nBody\n', 422),
+    ('wide-object', '---\nname: x\ndescription: Desc\n' + ''.join(
+        f'k{i}: value\n' for i in range(130)) + '---\n\nBody\n', 422),
+    ('wide-array', '---\nname: x\ndescription: Desc\nvalue: [' + ', '.join(
+        str(i) for i in range(260)) + ']\n---\n\nBody\n', 422),
+])
+def test_invalid_documents_are_rejected_without_echo(env, label, content, status):
+    secret = 'SECRET_UPLOAD_BODY_SHOULD_NOT_LEAK'
+    content = content.replace('Body', secret)
+    response = env.client.post('/api/library/skills/preview', json={'content': content})
+    assert response.status_code == status, (label, response.text)
+    assert response.json()['code'] == 'skill_format_invalid'
+    assert secret not in response.text
+    # The same failure through import must not consume the operationId.
+    operation = f'failed-{label}'
+    rejected = import_doc(env.client, content, operation)
+    assert rejected.status_code == status
+    accepted = import_doc(env.client, text_doc('ok-' + label, 'OK', 'Body'), operation)
+    assert accepted.status_code == 200, accepted.text
+
+
+@pytest.mark.parametrize('label,archive,status', [
+    ('path-traversal', {'SKILL.md': text_doc('x', 'D'), '../evil.md': 'x'}, 422),
+    ('absolute-path', {'SKILL.md': text_doc('x', 'D'), '/evil.md': 'x'}, 422),
+    ('backslash-path', {'SKILL.md': text_doc('x', 'D'), 'refs\\evil.md': 'x'}, 422),
+    ('unsupported-extension', {'SKILL.md': text_doc('x', 'D'), 'refs/run.py': 'print(1)'}, 422),
+    ('case-collision', {'SKILL.md': text_doc('x', 'D'), 'refs/A.md': 'a', 'refs/a.md': 'b'}, 422),
+    ('two-skill-files', {'SKILL.md': text_doc('x', 'D'), 'other/SKILL.md': text_doc('y', 'D')}, 422),
+    ('broken-utf8', {'SKILL.md': text_doc('x', 'D'), 'refs/a.md': b'\xff'}, 422),
+])
+def test_invalid_zip_documents_are_rejected_without_echo(env, label, archive, status):
+    payload = zip_bytes(archive)
+    secret = b'SECRET_UPLOAD_BODY_SHOULD_NOT_LEAK'
+    if label == 'broken-utf8':
+        payload = zip_bytes({'SKILL.md': text_doc('x', 'D'), 'refs/a.md': b'\xff' + secret})
+    response = env.client.post('/api/library/skills/preview', json={
+        'content': b64(payload), 'encoding': 'base64', 'format': 'zip',
+    })
+    assert response.status_code == status, (label, response.text)
+    assert response.json()['code'] == 'skill_format_invalid'
+    assert secret.decode() not in response.text
+
+
+def test_zip_limits_and_archive_safety(env):
+    symlink = zip_bytes({'SKILL.md': text_doc('linked', 'D')}, symlink='refs/link.md')
+    response = env.client.post('/api/library/skills/preview', json={
+        'content': b64(symlink), 'encoding': 'base64'})
+    assert (response.status_code, response.json()['code']) == (422, 'skill_format_invalid')
+
+    many_entries = {'SKILL.md': text_doc('many', 'D')}
+    many_entries.update({f'refs/f{i}.md': 'x' for i in range(SKILL_MAX_ZIP_ENTRIES)})
+    response = env.client.post('/api/library/skills/preview', json={
+        'content': b64(zip_bytes(many_entries)), 'encoding': 'base64'})
+    assert (response.status_code, response.json()['code']) == (413, 'skill_too_large')
+
+    too_many_resources = {'SKILL.md': text_doc('many', 'D')}
+    too_many_resources.update({f'refs/f{i}.md': 'x' for i in range(SKILL_MAX_RESOURCES + 1)})
+    response = env.client.post('/api/library/skills/preview', json={
+        'content': b64(zip_bytes(too_many_resources)), 'encoding': 'base64'})
+    assert (response.status_code, response.json()['code']) == (413, 'skill_too_large')
+
+    big_resource = {'SKILL.md': text_doc('big', 'D'), 'refs/big.md': 'x' * (SKILL_MAX_DOCUMENT_BYTES + 1)}
+    response = env.client.post('/api/library/skills/preview', json={
+        'content': b64(zip_bytes(big_resource)), 'encoding': 'base64'})
+    assert (response.status_code, response.json()['code']) == (413, 'skill_too_large')
+
+    total = {'SKILL.md': text_doc('total', 'D')}
+    for index in range(5):
+        total[f'refs/{index}.md'] = 'x' * (SKILL_MAX_DOCUMENT_BYTES - 1024)
+    assert sum(len(value.encode()) for value in total.values()) > SKILL_MAX_NORMALIZED_BYTES
+    response = env.client.post('/api/library/skills/preview', json={
+        'content': b64(zip_bytes(total)), 'encoding': 'base64'})
+    assert (response.status_code, response.json()['code']) == (413, 'skill_too_large')
+
+    oversized = env.client.post(
+        '/api/library/skills/preview', content=b'x' * (SKILL_MAX_INPUT_BYTES + 1),
+        headers={'content-type': 'text/plain'})
+    assert (oversized.status_code, oversized.json()['code']) == (413, 'skill_too_large')
+
+
+def test_immutable_versions_conflicts_names_and_delete(env):
+    write_skill(env.builtin, 'builtin-skill', 'Builtin body')
+    created = import_doc(env.client, text_doc('versioned', 'V1', 'First body'), 'create-v1')
+    assert created.status_code == 200, created.text
+    skill_id = created.json()['skillId']
+    v1_detail = env.client.get(f'/api/library/skills/{skill_id}').json()
+    v1_export = env.client.get(f'/api/library/skills/{skill_id}/export?version=1').content
+
+    updated = import_doc(env.client, text_doc('versioned', 'V2', 'Second body'),
+                         'update-v2', skillId=skill_id, expectedVersion=1)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()['version'] == 2
+    assert env.client.get(f'/api/library/skills/{skill_id}').json()['version'] == 2
+    old_detail = env.client.get(f'/api/library/skills/{skill_id}?version=1').json()
+    assert old_detail['metadata']['description'] == 'V1'
+    assert old_detail['documentFingerprint'] == v1_detail['documentFingerprint']
+    assert env.client.get(f'/api/library/skills/{skill_id}/export?version=1').content == v1_export
+    assert old_detail['versions'] == [1, 2]
+
+    stale = import_doc(env.client, text_doc('versioned', 'V3', 'Third body'),
+                       'stale', skillId=skill_id, expectedVersion=1)
+    assert (stale.status_code, stale.json()['code']) == (409, 'skill_version_conflict')
+    no_version = import_doc(env.client, text_doc('versioned', 'V3', 'Third body'),
+                            'no-version', skillId=skill_id)
+    assert no_version.status_code == 409
+    same_name = import_doc(env.client, text_doc('versioned', 'Other', 'Other body'), 'same-name')
+    assert (same_name.status_code, same_name.json()['code']) == (409, 'skill_name_conflict')
+    changed_name = import_doc(env.client, text_doc('renamed', 'V3', 'Third body'),
+                              'changed-name', skillId=skill_id, expectedVersion=2)
+    assert (changed_name.status_code, changed_name.json()['code']) == (409, 'skill_name_changed')
+    builtin_conflict = import_doc(env.client, text_doc('builtin-skill', 'X', 'Body'), 'builtin-name')
+    assert (builtin_conflict.status_code, builtin_conflict.json()['code']) == (409, 'skill_builtin_name_conflict')
+
+    builtin_id = env.client.get('/api/library/skills?source=builtin').json()['items'][0]['id']
+    readonly = import_doc(env.client, text_doc('builtin-skill', 'X', 'Body'),
+                          'readonly-update', skillId=builtin_id, expectedVersion=1)
+    assert (readonly.status_code, readonly.json()['code']) == (409, 'skill_read_only')
+
+    wrong_delete = env.client.request('DELETE', f'/api/library/skills/{skill_id}',
+                                      json={'operationId': 'delete-wrong', 'expectedVersion': 1})
+    assert (wrong_delete.status_code, wrong_delete.json()['code']) == (409, 'skill_version_conflict')
+    deleted = env.client.request('DELETE', f'/api/library/skills/{skill_id}',
+                                 json={'operationId': 'delete-ok', 'expectedVersion': 2})
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()['state'] == 'deleted'
+    assert all(row['id'] != skill_id for row in env.client.get('/api/library/skills').json()['items'])
+    assert env.client.get(f'/api/library/skills/{skill_id}').status_code == 404
+    fixed = env.client.get(f'/api/library/skills/{skill_id}?version=2')
+    assert (fixed.status_code, fixed.json()['state']) == (200, 'deleted')
+    assert env.client.get(f'/api/library/skills/{skill_id}/export?version=2').status_code == 200
+    cannot_update = import_doc(env.client, text_doc('versioned', 'V3', 'Third body'),
+                               'update-deleted', skillId=skill_id, expectedVersion=2)
+    assert cannot_update.status_code == 404
+
+    recreated = import_doc(env.client, text_doc('versioned', 'New', 'New body'), 'recreate')
+    assert recreated.status_code == 200
+    assert recreated.json()['skillId'] != skill_id
+    assert env.client.get(f'/api/library/skills/{skill_id}?version=1').json()['state'] == 'deleted'
+
+
+def test_operation_ids_replay_conflict_and_concurrent_imports(env):
+    doc = text_doc('idempotent', 'V1', 'First body')
+    first = import_doc(env.client, doc, 'same-op')
+    assert first.status_code == 200
+    skill_id = first.json()['skillId']
+    updated = import_doc(env.client, text_doc('idempotent', 'V2', 'Second body'),
+                         'update-op', skillId=skill_id, expectedVersion=1)
+    assert updated.status_code == 200
+    deleted = env.client.request('DELETE', f'/api/library/skills/{skill_id}',
+                                 json={'operationId': 'delete-op', 'expectedVersion': 2})
+    assert deleted.status_code == 200
+
+    replay = import_doc(env.client, doc, 'same-op')
+    assert replay.status_code == 200
+    assert replay.json() == first.json()
+    conflict = import_doc(env.client, text_doc('idempotent', 'Changed', 'Other'), 'same-op')
+    assert (conflict.status_code, conflict.json()['code']) == (409, 'skill_operation_conflict')
+    delete_replay = env.client.request('DELETE', f'/api/library/skills/{skill_id}',
+                                       json={'operationId': 'delete-op', 'expectedVersion': 2})
+    assert delete_replay.status_code == 200
+    assert delete_replay.json() == deleted.json()
+
+    # Same-name concurrent HTTP imports: exactly one succeeds, no lost update.
+    barrier_docs = [text_doc('race-skill', f'Race {index}', f'Body {index}') for index in range(6)]
+
+    def worker(index):
+        client = TestClient(env.app, headers={'X-OpenDirector-Request': '1'})
+        try:
+            return import_doc(client, barrier_docs[index], f'race-{index}')
+        finally:
+            client.close()
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        responses = list(pool.map(worker, range(6)))
+    statuses = [response.status_code for response in responses]
+    assert statuses.count(200) == 1, statuses
+    conflicts = [response for response in responses if response.status_code != 200]
+    assert all(response.status_code == 409 and response.json()['code'] == 'skill_name_conflict'
+               for response in conflicts)
+    rows = env.client.get('/api/library/skills', params={'source': 'user'}).json()['items']
+    assert [row['name'] for row in rows].count('race-skill') == 1
+    index = json.loads((env.tmp / '.opendirector' / 'skill-library' / 'index.json').read_text(encoding='utf-8'))
+    assert index['version'] == 1
+    assert sum(1 for entry in index['entries'].values() if entry['name'] == 'race-skill') == 1
+
+
+def test_atomic_crash_recovery_corrupt_index_and_blob_verification(env):
+    created = import_doc(env.client, text_doc('atomic', 'V1', 'First body'), 'atomic-v1')
+    assert created.status_code == 200
+    skill_id = created.json()['skillId']
+    store_root = env.tmp / '.opendirector' / 'skill-library'
+    index_path = store_root / 'index.json'
+    old_index = index_path.read_bytes()
+    old_blobs = set(path.name for path in (store_root / 'blobs').iterdir())
+
+    library = env.app.router.routes  # keep app alive; service is reached through a fresh one below
+    service = SkillLibrary(CreationProjects(env.local))
+    original_checkpoint = service.store._checkpoint
+
+    def crash_on_index(stage):
+        if stage == 'index_before_replace':
+            raise RuntimeError('injected index crash')
+
+    service.store._checkpoint = crash_on_index
+    with pytest.raises(RuntimeError):
+        service.import_skill(text_doc('crash-created', 'New', 'Body').encode(), operation_id='crash-new')
+    service.store._checkpoint = crash_on_index
+    with pytest.raises(RuntimeError):
+        service.import_skill(text_doc('atomic', 'V2', 'Second body').encode(),
+                             operation_id='crash-update', skill_id=skill_id, expected_version=1)
+    service.store._checkpoint = original_checkpoint
+
+    assert index_path.read_bytes() == old_index
+    assert set(path.name for path in (store_root / 'blobs').iterdir()) == old_blobs
+    restarted = SkillLibrary(CreationProjects(env.local))
+    detail = restarted.get(skill_id)
+    assert detail.version == 1 and detail.metadata.description == 'V1'
+    assert all(item.name != 'crash-created' for item in restarted.list(source='user').items)
+
+    # Corrupt and unknown-version indexes are refused without overwriting bytes.
+    corrupt = b'{not valid json'
+    index_path.write_bytes(corrupt)
+    with pytest.raises(ProjectError) as caught:
+        restarted.import_skill(text_doc('blocked', 'D', 'Body').encode(), operation_id='blocked')
+    assert caught.value.code == 'skill_storage_corrupt'
+    assert index_path.read_bytes() == corrupt
+    index_path.write_text(json.dumps({'version': 2, 'revision': 1, 'entries': {}, 'operations': {}}),
+                          encoding='utf-8')
+    unknown = index_path.read_bytes()
+    with pytest.raises(ProjectError) as caught:
+        restarted.list()
+    assert caught.value.code == 'skill_storage_corrupt'
+    assert index_path.read_bytes() == unknown
+
+    # Restore the valid index and verify blob checksum verification.
+    index_path.write_bytes(old_index)
+    index = json.loads(old_index)
+    entry = next(iter(index['entries'].values()))
+    document_sha = entry['versions'][0]['document']
+    blob_path = store_root / 'blobs' / document_sha
+    original_blob = blob_path.read_bytes()
+    blob_path.write_bytes(b'corrupt')
+    with pytest.raises(ProjectError) as caught:
+        restarted.get(skill_id)
+    assert caught.value.code == 'skill_blob_corrupt'
+    blob_path.unlink()
+    with pytest.raises(ProjectError) as caught:
+        restarted.get(skill_id)
+    assert caught.value.code == 'skill_blob_missing'
+    blob_path.write_bytes(original_blob)
+    assert restarted.get(skill_id).version == 1
+
+
+def test_export_roundtrip_no_host_fields_and_readonly_full_trees(env):
+    write_skill(env.builtin, 'simple-builtin', 'Builtin body', description='Portable builtin',
+                **{'refs/guide.md': 'Guide\n'})
+    source_doc = text_doc('portable', 'Portable', 'Portable body',
+                          extra='custom:\n  keep: [1, 2]', required='[asset.read]')
+    archive = zip_bytes({
+        'SKILL.md': source_doc,
+        'references/guide.md': 'Line1\r\nLine2\r\n',
+        'references/table.csv': 'a,b\n1,2\n',
+    })
+    created = import_doc(env.client, archive, 'portable-import')
+    assert created.status_code == 200, created.text
+    skill_id = created.json()['skillId']
+    detail = env.client.get(f'/api/library/skills/{skill_id}').json()
+    exported = env.client.get(f'/api/library/skills/{skill_id}/export')
+    assert exported.status_code == 200
+    assert exported.headers['content-type'].startswith('application/zip')
+    assert "filename*=UTF-8''portable.zip" in exported.headers['content-disposition']
+    with zipfile.ZipFile(BytesIO(exported.content)) as archive_out:
+        assert archive_out.namelist() == ['SKILL.md', 'references/guide.md', 'references/table.csv']
+        exported_doc = archive_out.read('SKILL.md').decode('utf-8')
+        assert 'skillId' not in exported_doc and 'source' not in exported_doc
+        assert skill_id not in exported_doc
+    preview = env.client.post('/api/library/skills/preview', json={
+        'content': b64(exported.content), 'encoding': 'base64',
+    })
+    assert preview.status_code == 200, preview.text
+    assert preview.json()['documentFingerprint'] == detail['documentFingerprint']
+    assert preview.json()['metadata']['extra'] == detail['metadata']['extra']
+
+    # Builtin copy/export stays portable when representable.
+    builtin = env.client.get('/api/library/skills?source=builtin').json()['items'][0]
+    builtin_export = env.client.get(f"/api/library/skills/{builtin['id']}/export")
+    assert builtin_export.status_code == 200
+    builtin_detail = env.client.get(f"/api/library/skills/{builtin['id']}").json()
+    builtin_preview = env.client.post('/api/library/skills/preview', json={
+        'content': b64(builtin_export.content), 'encoding': 'base64'}).json()
+    assert builtin_preview['documentFingerprint'] == builtin_detail['documentFingerprint']
+    copied = env.client.post(f"/api/library/skills/{builtin['id']}/copy",
+                             json={'operationId': 'copy-builtin', 'name': 'copied-builtin'})
+    assert copied.status_code == 200, copied.text
+
+    # Complex read-only trees retain every resource for inspection, while copy/export refuse loss.
+    project_id, directory, _ = make_project(env.tmp)
+    big_json = json.dumps({'payload': 'x' * (SKILL_MAX_DOCUMENT_BYTES + 4096)})
+    complex_dir = directory / '.opendirector' / 'skills' / 'complex-skill'
+    complex_dir.mkdir(parents=True)
+    (complex_dir / 'SKILL.md').write_text(text_doc('complex-skill', 'Complex', 'Body\n'), encoding='utf-8')
+    (complex_dir / 'assets').mkdir()
+    (complex_dir / 'assets' / 'large.json').write_text(big_json, encoding='utf-8')
+    (complex_dir / 'scripts').mkdir()
+    (complex_dir / 'scripts' / 'run.py').write_text('print(1)\n', encoding='utf-8')
+    (complex_dir / 'agents').mkdir()
+    (complex_dir / 'agents' / 'config.yaml').write_text('mode: test\n', encoding='utf-8')
+    rows = env.client.get('/api/library/skills', params={
+        'source': 'project', 'projectId': str(project_id)}).json()['items']
+    complex_item = next(row for row in rows if row['name'] == 'complex-skill')
+    complex_detail = env.client.get(f"/api/library/skills/{complex_item['id']}").json()
+    paths = {item['path']: item['size'] for item in complex_detail['resources']}
+    assert set(paths) == {'assets/large.json', 'scripts/run.py', 'agents/config.yaml'}
+    assert paths['assets/large.json'] == len(big_json)
+    refused = env.client.get(f"/api/library/skills/{complex_item['id']}/export")
+    assert (refused.status_code, refused.json()['code']) == (422, 'skill_export_unsupported')
+    refused_copy = env.client.post(f"/api/library/skills/{complex_item['id']}/copy",
+                                   json={'operationId': 'copy-complex', 'name': 'complex-copy'})
+    assert (refused_copy.status_code, refused_copy.json()['code']) == (422, 'skill_export_unsupported')
+    assert all(row['name'] != 'complex-copy' for row in env.client.get(
+        '/api/library/skills?source=user').json()['items'])
+
+def test_http_contract_auth_no_store_localization_and_body_limits(env):
+    doc = text_doc('http-skill', 'HTTP', 'Body')
+    missing_auth_client = TestClient(env.app)
+    forbidden = missing_auth_client.get('/api/library/skills')
+    assert forbidden.status_code == 403 and 'invalid_local_request' not in forbidden.text
+    assert forbidden.headers['cache-control'] == 'no-store'
+    cross = env.client.get('/api/library/skills', headers={'Origin': 'https://evil.example'})
+    assert cross.status_code == 403
+    assert cross.headers['cache-control'] == 'no-store'
+    wrong_host = TestClient(env.app, base_url='http://evil.example',
+                            headers={'X-OpenDirector-Request': '1'}).get('/api/library/skills')
+    assert wrong_host.status_code == 403
+    assert wrong_host.headers['cache-control'] == 'no-store'
+
+    invalid = env.client.post('/api/library/skills/preview', json={'content': 'not a skill'})
+    assert (invalid.status_code, invalid.json()['code']) == (422, 'skill_format_invalid')
+    assert invalid.headers['cache-control'] == 'no-store'
+    english = env.client.post('/api/library/skills/preview', json={'content': 'not a skill'},
+                              headers={'Accept-Language': 'en-US'})
+    assert english.status_code == 422
+    assert english.json()['detail'] == (
+        'The skill document is invalid. Check SKILL.md frontmatter, body, YAML metadata, paths and supported text files.')
+    chinese = env.client.post('/api/library/skills/preview', json={'content': 'not a skill'},
+                              headers={'Accept-Language': 'zh-CN'})
+    assert chinese.status_code == 422 and '技能文档' in chinese.json()['detail']
+
+    imported = import_doc(env.client, doc, 'http-import')
+    assert imported.status_code == 200
+    skill_id = imported.json()['skillId']
+    for method, url, kwargs in [
+        ('get', '/api/library/skills', {}),
+        ('get', f'/api/library/skills/{skill_id}', {}),
+        ('get', f'/api/library/skills/{skill_id}/export', {}),
+    ]:
+        response = getattr(env.client, method)(url, **kwargs)
+        assert response.status_code == 200, (url, response.text)
+        assert response.headers['cache-control'] == 'no-store'
+    unknown = env.client.get(f'/api/library/skills/{uuid4()}',
+                             headers={'Accept-Language': 'en-US'})
+    assert (unknown.status_code, unknown.json()['code']) == (404, 'skill_not_found')
+    assert unknown.headers['cache-control'] == 'no-store'
+    assert 'No skill' in unknown.json()['detail']
+
+    missing_operation = env.client.post('/api/library/skills/import',
+                                        content=doc.encode(), headers={'content-type': 'text/plain'})
+    assert (missing_operation.status_code, missing_operation.json()['code']) == (422, 'invalid_input')
+    raw_preview = env.client.post('/api/library/skills/preview', content=doc.replace(
+        'http-skill', 'raw-preview').encode(), headers={'content-type': 'text/plain'})
+    assert raw_preview.status_code == 200 and raw_preview.json()['metadata']['name'] == 'raw-preview'
+    raw_import = env.client.post('/api/library/skills/import', params={'operationId': 'raw-op'},
+                                 content=doc.replace('http-skill', 'raw-import').encode(),
+                                 headers={'content-type': 'text/plain'})
+    assert raw_import.status_code == 200 and raw_import.json()['version'] == 1
+    raw_zip = env.client.post('/api/library/skills/preview', content=zip_bytes({
+        'SKILL.md': doc.replace('http-skill', 'raw-zip'),
+        'refs/a.md': 'A',
+    }), headers={'content-type': 'application/zip'})
+    assert raw_zip.status_code == 200 and raw_zip.json()['metadata']['name'] == 'raw-zip'
+
+    # A body over the JSON cap is rejected before any JSON decode attempt.
+    oversized_json = env.client.post(
+        '/api/library/skills/preview', content=b'{' * (MAX_JSON_BODY_BYTES + 1),
+        headers={'content-type': 'application/json'})
+    assert (oversized_json.status_code, oversized_json.json()['code']) == (413, 'skill_too_large')
+    assert oversized_json.headers['cache-control'] == 'no-store'
+
+    # Cursor paging is stable and stale when the view changes.
+    for index in range(4):
+        imported = import_doc(env.client, text_doc(f'page-{index}', 'Page', 'Body'), f'page-op-{index}')
+        assert imported.status_code == 200
+    page1 = env.client.get('/api/library/skills', params={'source': 'user', 'search': 'page-', 'limit': 2}).json()
+    assert len(page1['items']) == 2 and page1['nextCursor']
+    page2 = env.client.get('/api/library/skills', params={
+        'source': 'user', 'search': 'page-', 'limit': 2, 'cursor': page1['nextCursor']}).json()
+    assert len(page2['items']) == 2 and page2['nextCursor'] is None
+    names = [row['name'] for row in page1['items'] + page2['items']]
+    assert names == sorted(names, key=lambda value: value.casefold())
+    import_doc(env.client, text_doc('page-new', 'Page', 'Body'), 'page-new-op')
+    stale = env.client.get('/api/library/skills', params={
+        'source': 'user', 'search': 'page-', 'limit': 2, 'cursor': page1['nextCursor']})
+    assert (stale.status_code, stale.json()['code']) == (409, 'skill_cursor_stale')
+    malformed = env.client.get('/api/library/skills', params={'cursor': 'not-a-cursor'})
+    assert (malformed.status_code, malformed.json()['code']) == (409, 'skill_cursor_stale')
+
+    query_deleted = env.client.request(
+        'DELETE', f'/api/library/skills/{skill_id}',
+        params={'operationId': 'query-delete', 'expectedVersion': 1})
+    assert query_deleted.status_code == 200 and query_deleted.json()['state'] == 'deleted'
+
+
+def test_bundled_skills_are_discoverable_with_complete_resources(tmp_path, monkeypatch):
+    configure_runtime()
+    repository = Path(__file__).resolve().parents[3]
+    real_root = repository / 'packages' / 'agent' / 'skills'
+    monkeypatch.setattr(installation, 'builtin_skills', lambda: real_root)
+    app = create_app(LocalProjects(tmp_path))
+    with TestClient(app, headers={'X-OpenDirector-Request': '1'}) as client:
+        rows = client.get('/api/library/skills', params={'source': 'builtin'}).json()['items']
+        char = next(row for row in rows if row['name'] == 'character-replacement')
+        detail = client.get(f"/api/library/skills/{char['id']}")
+        assert detail.status_code == 200
+        resources = {item['path']: item['size'] for item in detail.json()['resources']}
+        assert 'scripts/build_canvas_batch.py' in resources
+        assert 'assets/character-replacement-continuation.json' in resources
+        assert resources['assets/character-replacement-continuation.json'] > SKILL_MAX_DOCUMENT_BYTES
+        exported = client.get(f"/api/library/skills/{char['id']}/export")
+        assert (exported.status_code, exported.json()['code']) == (422, 'skill_export_unsupported')
+
+
+def test_storage_isolation_and_existing_library_gc(env):
+    asset = env.client.post('/api/library/items/upload?name=pic.png',
+                            content=b'\x89PNG\r\n\x1a\npixels', headers={'content-type': 'image/png'})
+    assert asset.status_code == 200, asset.text
+    asset_id = asset.json()['id']
+    library_blobs = env.tmp / '.opendirector' / 'library' / 'blobs'
+    skill_root = env.tmp / '.opendirector' / 'skill-library'
+    assert library_blobs.is_dir()
+    assert set(path.name for path in library_blobs.iterdir()) == {asset.json()['blob']}
+
+    imported = import_doc(env.client, text_doc('isolated-skill', 'Isolated', 'Body'), 'isolated-op')
+    assert imported.status_code == 200
+    skill_id = imported.json()['skillId']
+    skill_blobs = skill_root / 'blobs'
+    assert skill_blobs.is_dir() and skill_blobs.parent != library_blobs
+    skill_blob_names = set(path.name for path in skill_blobs.iterdir())
+    assert skill_blob_names and skill_blob_names.isdisjoint({asset.json()['blob']})
+
+    # Asset trash/purge GC only touches library/blobs and leaves skill blobs untouched.
+    assert env.client.post('/api/library/items/trash', json={'itemIds': [asset_id]}).status_code == 200
+    purged = env.client.request('DELETE', f'/api/library/trash/{asset_id}')
+    assert purged.status_code == 200
+    assert list(library_blobs.iterdir()) == []
+    assert set(path.name for path in skill_blobs.iterdir()) == skill_blob_names
+    detail = env.client.get(f'/api/library/skills/{skill_id}')
+    assert detail.status_code == 200 and detail.json()['version'] == 1
+
+    # Deleting the skill never touches asset-library storage.
+    other = env.client.post('/api/library/items/upload?name=other.png',
+                            content=b'other-bytes', headers={'content-type': 'image/png'})
+    assert other.status_code == 200
+    deleted = env.client.request('DELETE', f'/api/library/skills/{skill_id}',
+                                 json={'operationId': 'isolated-delete', 'expectedVersion': 1})
+    assert deleted.status_code == 200
+    assert (library_blobs / other.json()['blob']).is_file()
+    assert set(path.name for path in skill_blobs.iterdir()) == skill_blob_names
+    assert [row['id'] for row in env.client.get('/api/library/items').json()] == [other.json()['id']]
+
+
+def test_list_does_not_read_library_blobs_and_cross_instance_lock(env):
+    first = import_doc(env.client, text_doc('no-blob-read', 'No blob', 'Body'), 'no-blob-op')
+    second = import_doc(env.client, text_doc('no-blob-read-2', 'No blob', 'Body'), 'no-blob-op-2')
+    assert first.status_code == 200 and second.status_code == 200
+    service = SkillLibrary(CreationProjects(env.local))
+    service.store.read_blob = lambda sha: (_ for _ in ()).throw(AssertionError('list read a blob'))
+    listing = service.list(source='all', limit=50)
+    assert any(item.name == 'no-blob-read' for item in listing.items)
+
+    # Separate service instances still share the file lock; only one same-name import wins.
+    service_a = SkillLibrary(CreationProjects(env.local))
+    service_b = SkillLibrary(CreationProjects(env.local))
+    barrier = __import__('threading').Barrier(2)
+
+    def race(index):
+        target = service_a if index == 0 else service_b
+        barrier.wait()
+        try:
+            return target.import_skill(text_doc('cross-instance', f'Race {index}', 'Body').encode(),
+                                       operation_id=f'cross-{index}')
+        except ProjectError as error:
+            return error
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(race, range(2)))
+    successes = [item for item in results if isinstance(item, object) and not isinstance(item, ProjectError)]
+    failures = [item for item in results if isinstance(item, ProjectError)]
+    assert len(successes) == 1 and len(failures) == 1
+    assert failures[0].code == 'skill_name_conflict'
+    assert sum(1 for row in service.list(source='user').items if row.name == 'cross-instance') == 1
+
+
+def test_copy_idempotency_and_same_operation_concurrency(env):
+    source = import_doc(env.client, text_doc('copy-source', 'Source', 'Body'), 'copy-source-op')
+    assert source.status_code == 200
+    source_id = source.json()['skillId']
+    copied = env.client.post(f'/api/library/skills/{source_id}/copy',
+                             json={'operationId': 'copy-op', 'name': 'copy-dest'})
+    assert copied.status_code == 200, copied.text
+    replay = env.client.post(f'/api/library/skills/{source_id}/copy',
+                             json={'operationId': 'copy-op', 'name': 'copy-dest'})
+    assert replay.status_code == 200 and replay.json() == copied.json()
+    conflict = env.client.post(f'/api/library/skills/{source_id}/copy',
+                               json={'operationId': 'copy-op', 'name': 'copy-other'})
+    assert (conflict.status_code, conflict.json()['code']) == (409, 'skill_operation_conflict')
+    copy_id = copied.json()['skillId']
+    deleted = env.client.request('DELETE', f'/api/library/skills/{copy_id}',
+                                 json={'operationId': 'copy-delete', 'expectedVersion': 1})
+    assert deleted.status_code == 200
+    after_delete = env.client.post(f'/api/library/skills/{source_id}/copy',
+                                   json={'operationId': 'copy-op', 'name': 'copy-dest'})
+    assert after_delete.json() == copied.json()
+
+    same_doc = text_doc('same-op-race', 'Same op', 'Body')
+    barrier = __import__('threading').Barrier(2)
+
+    def worker():
+        client = TestClient(env.app, headers={'X-OpenDirector-Request': '1'})
+        try:
+            barrier.wait()
+            return import_doc(client, same_doc, 'same-op-race')
+        finally:
+            client.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda _: worker(), range(2)))
+    assert [response.status_code for response in responses] == [200, 200]
+    assert responses[0].json() == responses[1].json()
+    rows = [row for row in env.client.get('/api/library/skills', params={'source': 'user'}).json()['items']
+            if row['name'] == 'same-op-race']
+    assert len(rows) == 1 and rows[0]['version'] == 1

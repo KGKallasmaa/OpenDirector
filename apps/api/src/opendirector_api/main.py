@@ -44,6 +44,7 @@ from opendirector_api.agent import agent_routes
 from opendirector_api.memory import memory_routes
 from opendirector_api.motion import motion_routes
 from opendirector_api.library import library_routes
+from opendirector_api.skills import skill_routes
 from opendirector_api.voices import voice_routes
 from opendirector_api.local_h3 import local_h3_routes
 from opendirector.local_h3.manager import LocalH3Manager
@@ -189,6 +190,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     app.include_router(memory_routes(creation_projects))
     app.include_router(motion_routes(motion_generation, projects=creation_projects))
     app.include_router(library_routes(creation_projects))
+    app.include_router(skill_routes(creation_projects))
     app.include_router(voice_routes(creation_generation.voices))
     app.include_router(local_h3_routes(comfy))
     app.include_router(local_model_routes(local_models, engines, moss))
@@ -470,9 +472,13 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
 def register_access(app, lan_access):
     @app.middleware("http")
     async def local_requests(request: Request, call_next):
+        skill_api = request.url.path.startswith("/api/library/skills")
+        skill_headers = {"Cache-Control": "no-store"} if skill_api else {}
         if lan_access is not None:
             rejection = lan_access.reject(request)
             if rejection is not None:
+                if skill_api:
+                    rejection.headers["Cache-Control"] = "no-store"
                 return rejection
         if request.url.path.startswith("/api/"):
             if lan_access is None and request.url.hostname not in {"localhost", "127.0.0.1", "::1", "testserver"}:
@@ -484,6 +490,7 @@ def register_access(app, lan_access):
                         )
                     },
                     status_code=403,
+                    headers=skill_headers,
                 )
             origin = request.headers.get("origin")
             if lan_access is None and origin and urlparse(origin).hostname not in {"localhost", "127.0.0.1", "::1"}:
@@ -498,6 +505,7 @@ def register_access(app, lan_access):
                         )
                     },
                     status_code=403,
+                    headers=skill_headers,
                 )
             if request.headers.get("x-opendirector-request") != "1":
                 chinese = "无效的本地应用请求。"
@@ -511,12 +519,15 @@ def register_access(app, lan_access):
                         )
                     },
                     status_code=403,
+                    headers=skill_headers,
                 )
         response = await call_next(request)
         if lan_access is not None:
             response.headers['X-Frame-Options'] = 'DENY'
             response.headers['Cache-Control'] = 'no-store'
             response.headers['Referrer-Policy'] = 'no-referrer'
+        if skill_api:
+            response.headers['Cache-Control'] = 'no-store'
         return response
 
     @app.get("/api/health")
