@@ -383,7 +383,9 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
             value.url, value.apiKey.get_secret_value(), connection_type=value.connectionType,
             auth_mode=value.authMode, proxy_mode=value.proxyMode,
             capability_auto_check=value.capabilityAutoCheck,
-            provider_id=str(value.providerId) if value.providerId else None)
+            provider_id=str(value.providerId) if value.providerId else None,
+            request_id=str(value.requestId) if value.requestId else None,
+            previous_request_id=str(value.previousRequestId) if value.previousRequestId else None)
 
     @app.post('/api/model-configs/test-agent')
     async def test_agent_model(value: AgentModelTest):

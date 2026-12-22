@@ -74,7 +74,7 @@ WorkBuddy Code 使用 `codebuddy` 或 `cbc` 可执行程序。可独立安装 np
 
 Kimi 对话助手有两种计费方式，各自使用独立的 Key 和服务地址，按自己的账号选择对应预设。**月之暗面 Kimi 开放平台**按量计费：填写月之暗面开放平台的主大陆 API Key，预设会填入 `https://api.moonshot.cn/v1`。**月之暗面 Kimi Code 订阅**走 Kimi Code Plan 的套餐额度：填写该订阅发放的 Key，预设会填入 `https://api.kimi.com/coding/v1`。两种 Key 不能互换使用。两者都可点击“获取模型”列出该 Key 可用的模型，例如 `kimi-k3`、`kimi-k3.1-pro`。国际站端点不在这两个预设的覆盖范围内，请按自定义 OpenAI 兼容服务填写自己的地址。[月之暗面平台文档](https://platform.kimi.com/docs)、[Kimi Code 服务配置文档](https://moonshotai.github.io/kimi-cli/zh/configuration/providers.html)
 
-使用千问对话助手时，选择 **阿里云百炼（北京）** 并填写北京地域的 API Key。预设会选中 `qwen3.8-max`。服务地址可保留默认的北京通用地址，也可填写以 `/compatible-mode/v1` 结尾的北京业务空间专属地址。[百炼 OpenAI 兼容接口指南](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope)
+使用阿里云百炼时，打开**设置 → 模型接入**（或首次启动的模型设置），选择 **阿里云百炼（北京）** 并填写一个百炼 API Key。同一个预设覆盖对话、图片生成、视频（HappyWan）和语音合成，四个模态区域会直接显示在服务表单中：对话默认选中 `qwen3.8-max`，语音默认选中 `qwen3-tts-flash`，图片和视频各随机选中一个受支持的预设模型。其他没有被选中的预设模型可按需手动勾选，也可通过**手动添加**在界面中填写自定义模型 ID；保存图片、视频或语音配置时仍会校验支持的媒体模型 ID，对话则接受预设之外的 Agent 模型 ID。点击**保存服务**（首次设置中为**保存并继续**）即可一次保存全部四个模态；保存的第一个对话模型作为 Agent 默认模型。预设会填入北京兼容模式地址，语言模型编辑页也可填写新加坡兼容模式地址或以 `/compatible-mode/v1` 结尾的业务空间专属地址（媒体服务使用对应的工作空间地址）。API Key 必须属于同一地域或同一工作空间：密钥链接会按识别出的地域（北京、新加坡、东京、法兰克福、弗吉尼亚或中国香港）打开对应控制台，切换规范地址所在的地域会清空 API Key 输入框。[百炼 OpenAI 兼容接口指南](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope)
 
 自部署的对话服务需要至少 8192 token 的上下文：应用固定发送 `max_tokens: 8192`，
 若服务端的 `--max-model-len` 更小（例如 vLLM 的 4096 默认值），每次请求都会返回
@@ -127,11 +127,11 @@ vLLM-Omni 视频连接支持直接输入小数秒，例如 `6.583333`。CLI 可�
 
 使用 Pika Flex Turbo 等少步数 H3 适配器（每个请求都需要 LoRA 和对应的步数），或想用一个 vLLM-Omni 服务提供多个这样的变体时，参见随 OpenDirector 一起启动的[视频转发层](video-gateway.zh-CN.md)。
 
-### 阿里云百炼 HappyWan 视频
+### 阿里云百炼图片、视频与语音
 
-在视频模型接入中选择提供商 **阿里云百炼**，从百炼控制台复制按量付费 **Base URL** 和同一工作空间的 **API Key**。
+统一的 **阿里云百炼** 预设可用一个地域的 API Key 同时支持对话、图片生成、视频和语音合成。在「添加服务」中选择 **阿里云百炼（北京）**，然后从百炼控制台复制同一地域或同一工作空间的按量付费 **Base URL** 和 **API Key**。
 粘贴后核对自动识别的工作空间和地域。在高级连接设置中可查看实际请求地址。
-选择 `happywan` 或 `happywan-prime`。在视频节点选用模型，或通过对话让 Agent
+服务表单会直接列出对话、图片、视频和语音四种模态，每种模态默认勾选一个支持的预设模型；保留默认或改选其他支持的模型，保存一次即可用同一个 Key 启用。视频选择 `happywan` 或 `happywan-prime` 后，在视频节点选用模型，或通过对话让 Agent
 使用它。「首尾帧」可只指定一帧或同时指定两帧。「参考」可混用图、音频和视频。
 「编辑视频」与「延长视频」各需要一段源视频。编辑时还可以添加参考图和音频。打开「保存尾帧」后，JPEG 尾帧
 会随该次任务保存在版本历史里。[HappyWan API 参考](https://docs.bailian.console.aliyun.com/zh/model-studio/happywan-video-generation-api-reference)

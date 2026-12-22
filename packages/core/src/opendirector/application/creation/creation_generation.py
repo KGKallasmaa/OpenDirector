@@ -34,7 +34,7 @@ from opendirector.domain.creation.validation import ContractError
 from opendirector.domain.media.image_presets import preset_prompt
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.providers.minimax_speech import is_minimax_speech
-from opendirector.domain.providers import higgsfield, kling_models
+from opendirector.domain.providers import bailian, higgsfield, kling_models
 from opendirector.domain.providers.runninghub_models import runninghub_parameters
 from opendirector.domain.generation import GenerationFailure
 from opendirector.domain.projects import ProjectError
@@ -325,6 +325,8 @@ class CreationGeneration(GenerationRuntime):
                 params['voice'] = intent['voice']
             if intent.get('outputVideo'):
                 params['output_video'] = True
+        elif spec.kind == 'audio' and input_rules(config)['profile'] == 'bailian-speech':
+            params = dict(voice=intent.get('voice') or bailian.DEFAULT_VOICE)
         elif spec.kind == 'audio' and intent.get('voice'):
             params['voice' if config['protocol'] == 'openai' else 'speaker'] = intent['voice']
         if spec.kind == 'video':
@@ -431,7 +433,7 @@ class CreationGeneration(GenerationRuntime):
             profile = input_rules(config)['profile']
             return dict(kind=kind, size=parameters['size'],
                 quality=parameters.get('quality', 'auto'),
-                responseFormat='b64_json' if profile in {'vllm-omni-image', 'vllm-omni-qwen-image'} else 'url' if config['protocol'] == 'volcengine' or profile in {'moss-image', 'minimax-h3-image', 'bigmodel-glm-image', 'openrouter-image'} else None,
+                responseFormat='b64_json' if profile in {'vllm-omni-image', 'vllm-omni-qwen-image'} else 'url' if config['protocol'] == 'volcengine' or profile in {'moss-image', 'minimax-h3-image', 'bigmodel-glm-image', 'openrouter-image', 'bailian-image'} else None,
                 outputFormat='png', watermark=parameters.get('watermark_enabled', parameters.get('watermark')),
                 numInferenceSteps=parameters.get('num_inference_steps'), guidanceScale=parameters.get('guidance_scale'))
         if kind == 'audio' and parameters.get('creation_type') == 'music':
@@ -453,6 +455,8 @@ class CreationGeneration(GenerationRuntime):
                         subtitleAssetId=parameters.get('subtitleAssetId'),
                         generateSubtitles=parameters.get('generate_subtitles', True))
         if kind == 'audio':
+            if input_rules(config)['profile'] == 'bailian-speech':
+                return dict(kind=kind, voice=parameters['voice'], format='wav', sampleRate=24000)
             if input_rules(config)['profile'] in {'moss-speech', 'minimax-speech'}:
                 return dict(kind=kind, voice=parameters['voice'], format='mp3')
             if input_rules(config)['profile'] == 'zhipu-speech':

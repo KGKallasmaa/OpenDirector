@@ -23,6 +23,10 @@ import { classifyImportFile, readEditorResource } from "../../../apps/web/src/fe
 import { uploadIssue } from "../../../apps/web/src/features/library/uploadPolicy.ts";
 import { assetDisplayName } from "../../../apps/web/src/features/library/assetNames.ts";
 import {
+  getActiveLocale,
+  setActiveLocale,
+} from "../../../apps/web/src/i18n/messages.ts";
+import {
   insertMention,
   isCaretNavigationKey,
   mentionCategories,
@@ -854,6 +858,188 @@ test("Reference Mentions — asset labels collapse repeated media extensions but
   }
 });
 
+
+test("Reference Mentions — connected sources sort first with their marker while chat candidates stay unchanged", () => {
+  const image = (src: string) =>
+    createNode("image", undefined, { title: "女王.jpg", src });
+  const subject = (src: string) =>
+    createNode("subject", undefined, {
+      title: "主角",
+      subject: {
+        description: "",
+        category: "person",
+        auxiliaries: [],
+        main: { id: "main", title: "肖像", kind: "image", src },
+      },
+    });
+  const imageA = image("a"), imageB = image("b"), imageC = image("c");
+  const videoA = createNode("video", undefined, { title: "视频", src: "video-a" });
+  const videoB = createNode("video", undefined, { title: "视频", src: "video-b" });
+  const audio = createNode("audio", undefined, { title: "音频", src: "audio" });
+  const text = createNode("text", undefined, { title: "文本", text: "正文" });
+  const subjectNode = subject("subject");
+  const nodes = [
+    imageA, imageB, imageC, videoA, videoB, audio, text, subjectNode,
+  ];
+  const connected = new Set([
+    imageB.id, videoB.id, audio.id, text.id, subjectNode.id,
+  ]);
+  const original = getActiveLocale();
+  try {
+    setActiveLocale("zh-CN");
+    const choices = referenceCandidates(nodes, [], () => null, connected);
+    assert.deepEqual(
+      choices.map((choice) => choice.id),
+      [
+        `node:${imageB.id}`,
+        `node:${videoB.id}`,
+        `node:${audio.id}`,
+        `node:${text.id}`,
+        `node:${subjectNode.id}`,
+        `node:${imageA.id}`,
+        `node:${imageC.id}`,
+        `node:${videoA.id}`,
+      ],
+    );
+    assert.equal(new Set(choices.map((choice) => choice.id)).size, nodes.length);
+    assert.deepEqual(
+      choices.filter((choice) => choice.kind === "image").map((choice) => choice.title),
+      ["女王.jpg", "女王.jpg", "女王.jpg"],
+    );
+    assert.equal(
+      choices.find((choice) => choice.id === `node:${imageB.id}`)!.connected,
+      true,
+    );
+    assert.equal(
+      choices.find((choice) => choice.id === `node:${imageA.id}`)!.connected,
+      undefined,
+    );
+    assert.equal(
+      choices.find((choice) => choice.id === `node:${imageB.id}`)!.detail,
+      "图片 · 画布素材",
+    );
+    assert.equal(
+      choices.find((choice) => choice.id === `node:${imageA.id}`)!.detail,
+      "图片 · 画布素材",
+    );
+    assert.equal(
+      choices.find((choice) => choice.id === `node:${videoB.id}`)!.connected,
+      true,
+    );
+    assert.equal(
+      choices.find((choice) => choice.id === `node:${videoB.id}`)!.detail,
+      "视频 · 画布素材",
+    );
+    assert.deepEqual(mentionCategories(choices), [
+      "all", "image", "video", "audio", "text", "subject",
+    ]);
+
+    setActiveLocale("en-US");
+    const english = referenceCandidates(nodes, [], () => null, connected);
+    assert.equal(
+      english.find((choice) => choice.id === `node:${imageB.id}`)!.connected,
+      true,
+    );
+    assert.equal(
+      english.find((choice) => choice.id === `node:${imageB.id}`)!.detail,
+      "Images · Canvas media",
+    );
+    assert.equal(
+      english.find((choice) => choice.id === `node:${imageA.id}`)!.detail,
+      "Images · Canvas media",
+    );
+    assert.equal(
+      english.find((choice) => choice.id === `node:${videoB.id}`)!.detail,
+      "Video · Canvas media",
+    );
+
+    setActiveLocale("zh-CN");
+    const chat = referenceCandidates(nodes, []);
+    assert.deepEqual(
+      chat.map((choice) => choice.id),
+      nodes.map((node) => `node:${node.id}`),
+    );
+    assert.ok(
+      chat.every(
+        (choice) =>
+          choice.detail.endsWith(" · 画布素材") &&
+          !choice.detail.includes("已连接") &&
+          choice.connected === undefined,
+      ),
+    );
+    assert.equal(new Set(chat.map((choice) => choice.id)).size, nodes.length);
+  } finally {
+    setActiveLocale(original);
+  }
+});
+
+test("Reference Mentions — connected picker priority follows live generation input edges only", async () => {
+  const { incomingReferenceNodes } =
+    await import("../../../apps/web/src/features/canvas/generationReferenceContent.ts");
+  const { doc, source, target } = fixture();
+  const live = createNode("image", undefined, {
+    title: source.data.title,
+    src: "live",
+  });
+  const pinned = createNode("image", undefined, {
+    title: source.data.title,
+    src: "pinned",
+  });
+  const history = createNode("image", undefined, {
+    title: source.data.title,
+    src: "history",
+  });
+  const document = {
+    ...doc,
+    nodes: [pinned, live, history, target],
+    edges: [
+      {
+        id: "pinned",
+        source: pinned.id,
+        target: target.id,
+        intent: "generation_input" as const,
+        referenceBinding: "pinned" as const,
+      },
+      {
+        id: "live",
+        source: live.id,
+        target: target.id,
+        intent: "generation_input" as const,
+      },
+      {
+        id: "history",
+        source: history.id,
+        target: target.id,
+        intent: "post_edit_result" as const,
+      },
+    ],
+  };
+  const original = getActiveLocale();
+  try {
+    setActiveLocale("zh-CN");
+    const incoming = incomingReferenceNodes(document, target.id);
+    assert.deepEqual(incoming.map((node) => node.id), [live.id]);
+    const choices = referenceCandidates(
+      document.nodes,
+      [],
+      () => null,
+      new Set(incoming.map((node) => node.id)),
+    );
+    assert.deepEqual(
+      choices.map((choice) => choice.id),
+      [`node:${live.id}`, `node:${pinned.id}`, `node:${history.id}`],
+    );
+    assert.equal(new Set(choices.map((choice) => choice.id)).size, 3);
+    assert.equal(choices[0]!.connected, true);
+    assert.equal(choices[1]!.connected, undefined);
+    assert.equal(choices[2]!.connected, undefined);
+    assert.equal(choices[0]!.detail, "图片 · 画布素材");
+    assert.equal(choices[1]!.detail, "图片 · 画布素材");
+    assert.equal(choices[2]!.detail, "图片 · 画布素材");
+  } finally {
+    setActiveLocale(original);
+  }
+});
 
 test("Reference Mentions — skill slash commands follow the caret after text and atomic references", () => {
   // skill slash commands follow the caret after text and atomic references

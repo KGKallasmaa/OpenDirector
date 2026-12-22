@@ -105,6 +105,8 @@ export interface ModelConfig {
     | "opendev_magi"
     | "minimax_video_v2"
     | "happywan_video"
+    | "bailian_image"
+    | "bailian_audio"
     | "kling_video"
     | "runninghub"
     | "bigmodel_video"

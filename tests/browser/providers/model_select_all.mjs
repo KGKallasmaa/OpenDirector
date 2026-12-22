@@ -524,6 +524,169 @@ try {
     await wizard.close();
   }
 
+  const bailianWizard = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 1000 } });
+  try {
+    bailianWizard.setDefaultTimeout(15000);
+    await bailianWizard.addInitScript(() => localStorage.setItem("opendirector.locale.v1", "en-US"));
+    await bailianWizard.route("**/api/model-configs/discover", (route) =>
+      route.fulfill({ json: { models: ["qwen-max", "qwen-plus"] } }));
+    await bailianWizard.route("**/api/model-configs/discover-many", (route) => {
+      const { kinds: requested } = route.request().postDataJSON();
+      const models = {
+        agent: ["qwen-max", "qwen-plus"],
+        image: ["qwen-image-3.0"],
+        video: ["happywan"],
+        audio: ["qwen3-tts-flash"],
+      };
+      return route.fulfill({
+        json: {
+          results: requested.map(({ kind, protocol }) => ({
+            kind, protocol, error: null, models: models[kind] ?? [],
+          })),
+        },
+      });
+    });
+    const bailianProjectId = crypto.randomUUID();
+    await call(`/api/creation/projects/${bailianProjectId}/commands`, {
+      method: "POST",
+      body: { commandId: crypto.randomUUID(), projectId: bailianProjectId, type: "project.create",
+        payload: { name: `Model select Bailian ${bailianProjectId.slice(0, 8)}` } },
+    });
+    await bailianWizard.goto(`${base}/ai-tool/ai-canvas/${bailianProjectId}`);
+    const bailianDialog = bailianWizard.locator("dialog.cw-welcome");
+    await button(copy["en-US"].startSetup, bailianDialog).click();
+    await button(copy["en-US"].configureLanguage, bailianDialog).click();
+    await button(copy["en-US"].addLanguage, bailianDialog).click();
+    await bailianWizard.getByRole("combobox", { name: "Provider", exact: true }).click();
+    await bailianWizard.getByRole("option", { name: "Alibaba Cloud Model Studio (Beijing)", exact: true }).click();
+    await bailianDialog.locator("summary").filter({ hasText: "Advanced connection settings" }).click();
+    const bailianBeijing = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+    const bailianIntl = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1";
+    const bailianBase = bailianDialog.getByLabel("Service URL (Base URL)", { exact: true });
+    const bailianKey = bailianDialog.getByLabel("API Key", { exact: true });
+    const bailianProvider = bailianWizard.getByRole("combobox", { name: "Provider", exact: true });
+    await bailianDialog.getByText("Using the default Alibaba Cloud Model Studio (Beijing) address", { exact: true }).waitFor();
+    const beijingKeyLink = bailianDialog.getByRole("link", {
+      name: "Get a Model Studio API key (Beijing)", exact: true,
+    });
+    assert.equal(await beijingKeyLink.getAttribute("href"),
+      "https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key");
+    await bailianBase.fill(bailianIntl);
+    await bailianDialog.getByText("Using the default Alibaba Cloud Model Studio (Singapore) address", { exact: true }).waitFor();
+    assert.match(await bailianProvider.innerText(), /Alibaba Cloud Model Studio \(Singapore\)/);
+    const intlKeyLink = bailianDialog.getByRole("link", {
+      name: "Get a Model Studio API key (Singapore)", exact: true,
+    });
+    assert.equal(await intlKeyLink.getAttribute("href"),
+      "https://bailian.console.aliyun.com/ap-southeast-1/model/settings/api-key");
+    await bailianKey.fill("fixture-bailian");
+    await bailianBase.fill("https://ws-fixture.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1");
+    await bailianDialog.getByText("Detected workspace ws-fixture · Singapore", { exact: true }).waitFor();
+    assert.equal(await bailianKey.inputValue(), "fixture-bailian",
+      "canonical key carries into the same workspace region");
+    assert.equal(await bailianBase.inputValue(),
+      "https://ws-fixture.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1");
+    await bailianBase.fill(bailianBeijing);
+    assert.equal(await bailianKey.inputValue(), "",
+      "switching workspace region to canonical Beijing clears the key");
+    await bailianKey.fill("fixture-bailian");
+    await bailianBase.fill(bailianIntl);
+    assert.equal(await bailianKey.inputValue(), "",
+      "switching canonical Beijing to Singapore clears the key");
+    await bailianDialog.getByText("Using the default Alibaba Cloud Model Studio (Singapore) address", { exact: true }).waitFor();
+    await bailianBase.fill(bailianBeijing);
+    await bailianKey.fill("beijing-canonical");
+    await bailianBase.fill("https://ws-fixture.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1");
+    assert.equal(await bailianKey.inputValue(), "",
+      "switching canonical Beijing to Singapore workspace clears the key");
+    await bailianBase.fill(bailianIntl);
+    await bailianKey.fill("singapore-canonical");
+    await bailianBase.fill("https://ws-fixture.cn-beijing.maas.aliyuncs.com/compatible-mode/v1");
+    assert.equal(await bailianKey.inputValue(), "",
+      "switching canonical Singapore to Beijing workspace clears the key");
+    await bailianBase.fill(bailianIntl);
+    await bailianDialog.getByText("Using the default Alibaba Cloud Model Studio (Singapore) address", { exact: true }).waitFor();
+    await bailianKey.fill("fixture-bailian");
+    const bailianForm = bailianDialog.getByRole("form", { name: "Add service" });
+    const bailianAgent = bailianForm.getByRole("region", { name: "Chat agent" });
+    await bailianAgent.waitFor();
+    assert.equal(await bailianForm.getByRole("button", {
+      name: "Configure all modalities with one API key", exact: true,
+    }).count(), 0, "Bailian setup no longer requires the extra configure-all step");
+    await button(copy["en-US"].fetch, bailianDialog).click();
+    const qwenMaxBox = bailianAgent.getByRole("checkbox", { name: "qwen-max", exact: true });
+    const qwenPlusBox = bailianAgent.getByRole("checkbox", { name: "qwen-plus", exact: true });
+    const qwenPresetBox = bailianAgent.getByRole("checkbox", { name: "qwen3.8-max", exact: true });
+    await qwenMaxBox.waitFor();
+    assert.equal(await qwenPresetBox.isChecked(), true,
+      "the preset agent model stays the single default after discovery");
+    assert.equal(await qwenMaxBox.isChecked(), false);
+    assert.equal(await qwenPlusBox.isChecked(), false);
+    await qwenPresetBox.uncheck();
+    await qwenMaxBox.check();
+    await qwenPlusBox.uncheck();
+    await qwenPlusBox.check();
+    assert.equal(await qwenMaxBox.isChecked(), true,
+      "other discovered agent models can be selected manually");
+    assert.equal(await qwenPlusBox.isChecked(), true);
+    const bailianSaveWait = bailianWizard.waitForResponse((response) =>
+      response.url().endsWith("/api/model-configs/connections")
+      && response.request().method() === "POST");
+    await button(copy["en-US"].saveAndContinue, bailianDialog).click();
+    const bailianSave = await bailianSaveWait;
+    assert.ok(bailianSave.ok(), await bailianSave.text());
+    const bailianReceipt = await bailianSave.json();
+    createdConfigIds.push(...bailianReceipt.saved.map((item) => item.id));
+    const savedBailianAgent = bailianReceipt.saved.filter((item) => item.kind === "agent");
+    assert.deepEqual(savedBailianAgent.map((item) => item.modelId).sort(), ["qwen-max", "qwen-plus"]);
+    assert.equal(bailianReceipt.saved.every((item) => item.url === bailianIntl), true,
+      "all modalities keep the international canonical URL through multi-modal save");
+    const chosenBailianAgent = savedBailianAgent[0];
+    assert.ok(chosenBailianAgent);
+    await bailianDialog.getByRole("heading", { name: copy["en-US"].chooseHarness, exact: true }).waitFor();
+    const bailianAssistant = await call(`/api/creation/projects/${bailianProjectId}/assistant`, { page: bailianWizard });
+    assert.equal(bailianAssistant.modelSelections.agent, chosenBailianAgent.id,
+      "the first saved agent model becomes primary through multi-modal save");
+  } finally {
+    await bailianWizard.close();
+  }
+
+  const savedBailianEdit = await call("/api/model-configs/batch", {
+    method: "POST",
+    body: {
+      kind: "agent", url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      modelIds: ["qwen-plus"], apiKey: "fixture-bailian", protocol: "openai",
+      connectionType: "api", authMode: "bearer",
+    },
+  });
+  createdConfigIds.push(...savedBailianEdit.map((item) => item.id));
+  const bailianEdit = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 1000 } });
+  try {
+    bailianEdit.setDefaultTimeout(15000);
+    await bailianEdit.addInitScript(() => {
+      localStorage.setItem("opendirector.modelSetup.v1", "dismissed");
+      localStorage.setItem("opendirector.locale.v1", "en-US");
+    });
+    await bailianEdit.goto(await newProject("bailian-edit"));
+    await openAgentServices(copy["en-US"], bailianEdit);
+    await bailianEdit.locator(".cw-model-service").filter({ hasText: "qwen-plus" }).first()
+      .getByRole("button", { name: copy["en-US"].manage, exact: true }).click();
+    const editForm = bailianEdit.getByRole("form", { name: "Edit service", exact: true });
+    const editModel = editForm.getByRole("checkbox", { name: "qwen-plus", exact: true });
+    await editModel.waitFor();
+    assert.equal(await editModel.isChecked(), true);
+    await editForm.locator("summary").filter({ hasText: "Advanced connection settings" }).click();
+    await editForm.getByLabel("API Key", { exact: true }).fill("fixture-bailian-updated");
+    assert.equal(await editModel.isVisible(), true, "an API key edit keeps the saved model row");
+    assert.equal(await editModel.isChecked(), true, "an API key edit keeps the saved model selected");
+    const proxy = editForm.getByLabel("Network connection mode");
+    await proxy.selectOption(await proxy.inputValue() === "system" ? "direct" : "system");
+    assert.equal(await editModel.isVisible(), true, "a proxy edit keeps the saved model row");
+    assert.equal(await editModel.isChecked(), true, "a proxy edit keeps the saved model selected");
+  } finally {
+    await bailianEdit.close();
+  }
+
   const englishWizard = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 1000 } });
   try {
     englishWizard.setDefaultTimeout(15000);
@@ -621,6 +784,9 @@ try {
       "a long model list scrolls inside a bounded window",
       "the first-run wizard model list scrolls inside a bounded window",
       "the wizard lets the user pick one current model and saving lands directly on harness setup",
+      "the chosen current model stays primary through multi-modal Bailian save",
+      "international Bailian agent setup shows the regional key link, workspace note, and clears keys across canonical regions",
+      "editing a saved out-of-preset Bailian model keeps it visible and selected across key and proxy edits",
       "the first-run wizard current-model controls are localized in both languages",
       "a single selected language model is current and named in the footer in both languages",
       "each selected model exposes its service capability toggle and editable input modality controls",

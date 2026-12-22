@@ -683,6 +683,14 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
         from opendirector.domain.providers.zhipu_speech import validate_zhipu_speech_input
         text = spec.prompt if spec.promptContent is None else ''.join(part.text for part in spec.promptContent if part.type == 'text')
         validate_zhipu_speech_input(text, spec.parameters.voice)
+    elif rules.profile == 'bailian-image':
+        from opendirector.domain.providers import bailian
+        text = spec.prompt if spec.promptContent is None else ''.join(part.text for part in spec.promptContent if part.type == 'text')
+        bailian.validate_image_input(text, has_images=any(ref.asset.kind == 'image' for ref in references))
+    elif rules.profile == 'bailian-speech':
+        from opendirector.domain.providers import bailian
+        text = spec.prompt if spec.promptContent is None else ''.join(part.text for part in spec.promptContent if part.type == 'text')
+        bailian.validate_speech_input(text, spec.parameters.voice, has_references=bool(references))
     elif spec.kind == 'audio' and rules.voiceRequired and not spec.parameters.voice:
         raise ValueError('请填写服务音色 ID。')
     unique([(ref.referenceId, ref.asset.assetId) for ref in references], 'resolved reference assets')

@@ -1,11 +1,8 @@
 """Aliyun Model Studio's HappyWan video contract."""
-import re
-from urllib.parse import urlsplit
-
 from opendirector.domain.projects import ProjectError
+from opendirector.domain.providers import bailian
 
 MODELS = ('happywan', 'happywan-prime')
-REGIONS = ('cn-beijing', 'ap-southeast-1', 'ap-northeast-1', 'eu-central-1', 'us-east-1', 'cn-hongkong')
 RATIOS = ('21:9', '16:9', '4:3', '1:1', '3:4', '9:16')
 PRIME_4K_RATIOS = (*RATIOS, '17:9')
 FRAME_4K_RATIOS = tuple(ratio for ratio in PRIME_4K_RATIOS if ratio not in {'16:9', '17:9'})
@@ -14,14 +11,13 @@ IMAGE_BYTES = 30 * 1024 * 1024
 VIDEO_BYTES = 200 * 1024 * 1024
 AUDIO_BYTES = 15 * 1024 * 1024
 
-_WORKSPACE_HOST = re.compile(r'(?:llm|ws)-[a-z0-9]{1,59}\.(' + '|'.join(REGIONS) + r')\.maas\.aliyuncs\.com')
-
 
 def validate_connection(config):
-    url = urlsplit(config['url'])
-    if (url.scheme != 'https' or not _WORKSPACE_HOST.fullmatch(url.hostname or '') or url.port not in {None, 443}
-            or url.path.rstrip('/') not in {'', '/api/v1'} or url.username or url.password or url.query or url.fragment
-            or config.get('authMode', 'bearer') != 'bearer'):
+    try:
+        bailian.native_api_base(config['url'])
+    except ProjectError:
+        raise ProjectError('请填写有效的百炼 Base URL，并使用同一工作空间的 API Key。', 422, code='happywan_connection') from None
+    if config.get('authMode', 'bearer') != 'bearer':
         raise ProjectError('请填写有效的百炼 Base URL，并使用同一工作空间的 API Key。', 422, code='happywan_connection')
     if config['modelId'] not in MODELS:
         raise ProjectError('请选择 HappyWan 标准版或优速版。', 422, code='happywan_model')

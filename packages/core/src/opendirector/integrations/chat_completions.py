@@ -10,6 +10,7 @@ import httpx
 from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, trust_environment
 
 from opendirector.domain.projects import ProjectError
+from opendirector.domain.providers import bailian
 from opendirector.integrations.generation_errors import checked, provider_failure, transport_failure
 
 
@@ -293,7 +294,7 @@ class ChatCompletions:
         self.transport = transport
 
     async def _stream_responses(self, config: dict, payload: dict):
-        url = config["url"].rstrip("/") + "/responses"
+        url = bailian.compatible_api_base(config["url"]).rstrip("/") + "/responses"
         req_payload = _build_responses_payload(config, payload)
         tool_mode = bool(req_payload.get("tools"))
         try:
@@ -512,7 +513,7 @@ class ChatCompletions:
                 yield event
             return
 
-        url = config["url"].rstrip("/") + "/chat/completions"
+        url = bailian.compatible_api_base(config["url"]).rstrip("/") + "/chat/completions"
         hostname = (urlsplit(str(config.get("url") or "")).hostname or "").lower()
         # No automatic retry: retrying a paid request after a timeout can duplicate it.
         try:

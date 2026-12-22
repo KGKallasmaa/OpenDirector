@@ -223,7 +223,7 @@ try {
     .locator(`.react-flow__node[data-id="${source.id}"]`)
     .click({ position: { x: 40, y: 60 } });
   const toolbar = page.locator(".cw-selection-toolbar");
-  await toolbar.getByRole("button", { name: /^(Audio|More)$/ }).click();
+  await toolbar.getByRole("button", { name: "Enhance & audio", exact: true }).click();
   await page.getByRole("menuitem", { name: "Extract audio", exact: true }).click();
   await page.waitForFunction(
     () => document.querySelectorAll(".react-flow__node").length === 8,

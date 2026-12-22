@@ -41,7 +41,12 @@ async function checkTranscription(page, projectId, zh) {
   const moss = await deploy("moss-transcribe-diarize");
   const qwen = await deploy("qwen3-asr-0.6b");
   const panel = page.locator(".cw-node-task-panel");
-  const transcribe = page.getByRole("button", { name: zh ? "语音转录" : "Transcribe speech", exact: true });
+  const audioTools = page.getByRole("button", { name: zh ? "音频工具" : "Audio tools", exact: true });
+  const transcribeItem = page.getByRole("menuitem", { name: zh ? "语音转录" : "Transcribe speech", exact: true });
+  const clickTranscribe = async () => {
+    await audioTools.click();
+    await transcribeItem.click();
+  };
   const audio = page.locator(".react-flow__node").filter({ hasText: "demo.wav" });
   const tasksUrl = base + "/api/creation/projects/" + projectId + "/tool-tasks";
   await page.setViewportSize({ width: 1490, height: 900 });
@@ -51,7 +56,7 @@ async function checkTranscription(page, projectId, zh) {
     buffer: execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=440", "-t", "1", "-f", "wav", "pipe:1"]),
   });
   await audio.click({ position: { x: 20, y: 20 } });
-  await transcribe.click();
+  await clickTranscribe();
   const picker = panel.getByRole("combobox");
   await picker.waitFor();
   assert.deepEqual(await picker.locator("option").evaluateAll(items => items.map(item => item.value)), [moss.configId, qwen.configId]);
@@ -61,7 +66,7 @@ async function checkTranscription(page, projectId, zh) {
 
   await stop(moss);
   const accepted = page.waitForResponse(r => r.url() === tasksUrl && r.request().method() === "POST");
-  await transcribe.click();
+  await clickTranscribe();
   const response = await accepted;
   assert.equal(response.status(), 202);
   assert.equal((await response.json()).modelConfigIds["audio.transcribe"], qwen.configId);
@@ -73,7 +78,7 @@ async function checkTranscription(page, projectId, zh) {
 
   await stop(qwen);
   await audio.click({ position: { x: 20, y: 20 } });
-  await transcribe.click();
+  await clickTranscribe();
   await panel.getByText(zh ? /暂无可用的转录模型/ : /No transcription model is available/).waitFor();
   await panel.getByRole("button", { name: zh ? "模型设置" : "Model settings" }).waitFor();
   const { tasks } = await fetch(tasksUrl, { headers }).then(r => r.json());

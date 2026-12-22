@@ -113,6 +113,26 @@ def test_menu_derivations_follow_published_rules_then_the_catalog():
         'explicit-image-bytes': 10,
         'video-byte-fallback': DEFAULT_VIDEO_BYTES,
         'other-kinds-use-video-fallback': DEFAULT_VIDEO_BYTES,
+        'bailian-canonical-url': {
+            'kind': 'canonical', 'host': 'dashscope.aliyuncs.com', 'region': 'cn-beijing',
+        },
+        'bailian-intl-trailing-slashes': {
+            'kind': 'canonical', 'host': 'dashscope-intl.aliyuncs.com', 'region': 'ap-southeast-1',
+        },
+        'bailian-workspace-url': {
+            'kind': 'workspace', 'id': 'ws-demo',
+            'host': 'ws-demo.ap-southeast-1.maas.aliyuncs.com', 'region': 'ap-southeast-1',
+        },
+        'bailian-llm-workspace-url': {
+            'kind': 'workspace', 'id': 'llm-demo',
+            'host': 'llm-demo.cn-beijing.maas.aliyuncs.com', 'region': 'cn-beijing',
+        },
+        'bailian-rejects-canonical-anthropic': None,
+        'bailian-rejects-unsupported-region': None,
+        'bailian-rejects-credentials': None,
+        'bailian-rejects-query': None,
+        'bailian-rejects-lookalike': None,
+        'bailian-rejects-http': None,
     }
 
 

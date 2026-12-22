@@ -13,6 +13,7 @@ from opendirector.integrations.http_settings import MODEL_HTTP_HOOKS, auth_heade
 
 from opendirector.domain.library.assets import MAX_ASSET_BYTES
 from opendirector.domain.input_rules import input_rules
+from opendirector.domain.providers import bailian
 from opendirector.domain.providers.video_capabilities import validate_video_duration
 from opendirector.domain.providers.minimax_speech import is_minimax_speech
 from opendirector.domain.projects import ProjectError
@@ -31,7 +32,7 @@ from opendirector.integrations.vllm_omni import VllmOmniGeneration, download_omn
 from opendirector.integrations.fasth3 import generation_fields as fasth3_generation_fields
 from opendirector.integrations.comfyui import ComfyLocalGeneration, ComfyMossGeneration
 from opendirector.integrations.vllm_omni_image import VllmOmniImageGeneration
-from opendirector.integrations.model_adapters import (BigModelImages, MinimaxH3Images, MinimaxSpeech, MossImages, MossSpeech, OpenAISpeech,
+from opendirector.integrations.model_adapters import (BailianImages, BailianSpeech, BigModelImages, MinimaxH3Images, MinimaxSpeech, MossImages, MossSpeech, OpenAISpeech,
                                                     VllmOmniMusic, VllmOmniScore, ZhipuSpeech, image_parts)
 from opendirector.domain.providers.capabilities import ImageRequest, MusicRequest, ScoreRequest, SpeechRequest
 from opendirector.media.probe import require_ffprobe
@@ -78,6 +79,8 @@ class GenerationProviders(VolcengineGeneration):
         self.moss_speech = MossSpeech(transport, poll_interval)
         self.minimax_speech = MinimaxSpeech(transport, poll_interval, retry_delays)
         self.zhipu_speech = ZhipuSpeech(transport, poll_interval)
+        self.bailian_image = BailianImages(transport, poll_interval)
+        self.bailian_speech = BailianSpeech(transport, poll_interval)
 
     def _profile_adapter(self, config):
         if config and config.get('protocol') == 'openrouter':
@@ -119,6 +122,11 @@ class GenerationProviders(VolcengineGeneration):
             raise ProjectError('三维人体模型仅用于视频脱模，请选择生成模型。')
         if input_rules(config)['profile'] == 'vllm-omni-score':
             raise ProjectError('扒谱模型仅用于参照音乐生成，请选择音乐生成模型。')
+        if config.get('protocol') in {'bailian_image', 'bailian_audio'}:
+            bailian.validate_connection(kind, config)
+            if kind == 'audio':
+                require_ffprobe()
+            return
         adapter = self._profile_adapter(config)
         if adapter:
             return adapter.validate(kind, config)
@@ -156,6 +164,10 @@ class GenerationProviders(VolcengineGeneration):
         video_cache = (recovery_cache if suffix == 'mp4' and config
                        and config.get('protocol') == 'vllm_omni' and config.get('kind') == 'video' else None)
         # Accepted results remain downloadable after a model leaves the catalog.
+        if config and config.get('protocol') == 'bailian_image':
+            return 'png', await self.bailian_image.download(config, url)
+        if config and config.get('protocol') == 'bailian_audio':
+            return 'wav', await self.bailian_speech.download(config, url)
         if config and is_minimax_speech(config):
             result = await self.minimax_speech.download(config, url)
             return result.suffix, result.data
@@ -217,6 +229,17 @@ class GenerationProviders(VolcengineGeneration):
             return await self.openrouter.generate(config, task, submitted, result_ready=result_ready, recovery_cache=recovery_cache)
         if config.get('protocol') == 'happywan_video':
             return await self.happywan_video.generate(config, task, submitted, result_ready=result_ready, extra_ready=extra_ready)
+        if config.get('protocol') == 'bailian_image':
+            prepared = await asyncio.to_thread(generation_references, self.store, task, config)
+            width, height = map(int, task['parameters']['size'].split('x'))
+            result = await self.bailian_image.image(config, ImageRequest(prepared['prompt'], width, height),
+                                                    result_ready=result_ready)
+            return result.suffix, result.data
+        if config.get('protocol') == 'bailian_audio':
+            prepared = await asyncio.to_thread(generation_references, self.store, task, config)
+            result = await self.bailian_speech.speech(config, SpeechRequest(
+                prepared['prompt'], task['parameters'].get('voice')), result_ready=result_ready)
+            return result.suffix, result.data
         if config.get('protocol') == 'higgsfield_open':
             return await self.higgsfield_open.generate(config, task, submitted, result_ready=result_ready, recovery_cache=recovery_cache)
         if config.get('protocol') == 'opendev_magi':

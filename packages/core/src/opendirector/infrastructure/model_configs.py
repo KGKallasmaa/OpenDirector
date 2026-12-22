@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -9,6 +11,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from filelock import FileLock
 
 from opendirector.domain.projects import ProjectError, identifier
+from opendirector.domain.providers import bailian
 from opendirector.domain.providers.happywan import validate_connection as validate_happywan_connection
 from opendirector.domain.creation.models import STORAGE_KEYS, storage_ready
 from opendirector.domain.input_rules import input_rules, model_input_rules
@@ -90,21 +93,31 @@ class ModelConfigs:
         self.local_deployment = lambda config_id: None
         self.running_check = lambda config_id: None
 
-    def _read(self) -> list[dict]:
+    def _read_store(self) -> tuple[list[dict], dict]:
         path = self.path
         if not path.exists() and not path.is_symlink():
             path = legacy_state_file(self.repository, 'models.json')
             if path is None:
-                return []
+                return [], {}
         if os.name == 'posix' and path == self.path and not path.is_symlink():
             path.chmod(0o600)
-        return self._read_path(path)
+        return self._read_document(path)
+
+    def _read(self) -> list[dict]:
+        return self._read_store()[0]
 
     @staticmethod
     def _read_path(path: Path) -> list[dict]:
+        return ModelConfigs._read_document(path)[0]
+
+    @staticmethod
+    def _read_document(path: Path) -> tuple[list[dict], dict]:
         try:
             value = read_json(path)
             if value["version"] != 1 or not isinstance(value["models"], list):
+                raise ValueError()
+            requests = value.get('connectionRequests', {})
+            if not isinstance(requests, dict) or any(not isinstance(item, dict) for item in requests.values()):
                 raise ValueError()
             services = value.get('services', {})
             if not isinstance(services, dict) or any(not {'url', 'apiKey', 'connectionType', 'authMode'} <= set(service)
@@ -139,7 +152,7 @@ class ModelConfigs:
                 _validate_local_capabilities(item)
                 if item['authMode'] == 'bearer' and not fields['apiKey']:
                     raise ValueError()
-            return value["models"]
+            return value["models"], requests
         except (ValueError, TypeError, KeyError, AttributeError, ProjectError):
             raise ProjectError("模型配置文件无法读取，请检查 .opendirector/models.json；原文件未覆盖。", 409) from None
 
@@ -215,6 +228,8 @@ class ModelConfigs:
         connection = connection_fields(kind, connection_type, protocol, auth_mode, proxy_mode)
         if connection['protocol'] == 'happywan_video':
             validate_happywan_connection({**fields, **connection})
+        if connection['protocol'] in {'bailian_image', 'bailian_audio'}:
+            bailian.validate_connection(kind, {**fields, **connection})
         with self.lock:
             models = self._read()
             existing = next((item for item in models if item["id"] == config_id), None)
@@ -310,7 +325,7 @@ class ModelConfigs:
             if additions:
                 self._write(models + additions)
 
-    def _write(self, models: list[dict]) -> None:
+    def _write(self, models: list[dict], requests: dict | None = None) -> None:
         services = {}
         stored = []
         for model in models:
@@ -321,11 +336,21 @@ class ModelConfigs:
                 if 'capabilityAutoCheck' in item:
                     services[item['providerId']]['capabilityAutoCheck'] = item.pop('capabilityAutoCheck')
             stored.append(item)
-        write_json(self.path, {'version': 1, 'models': stored, 'services': services})
+        if requests is None and self.path.exists() and not self.path.is_symlink():
+            existing = read_json(self.path).get('connectionRequests', {})
+            if isinstance(existing, dict):
+                requests = existing
+        value = {'version': 1, 'models': stored, 'services': services}
+        if requests:
+            value['connectionRequests'] = requests
+        write_json(self.path, value)
 
-    def save_many(self, kind: str, url: str, model_ids: list[str], api_key: str,
-                  config_id: str | None = None, *, connection_type='api', protocol=None,
-                  auth_mode=None, proxy_mode=None, video_adapter=None, video_capabilities=None, input_modalities=None, model_options=None, capabilities_supplied=False, capability_auto_check=None, provider_id=None, storage=None, next_labs_token=None, append_only=False) -> list[dict]:
+    def _apply_many(self, models: list[dict], kind: str, url: str, model_ids: list[str], api_key: str,
+                    config_id: str | None = None, *, connection_type='api', protocol=None,
+                    auth_mode=None, proxy_mode=None, video_adapter=None, video_capabilities=None,
+                    input_modalities=None, model_options=None, capabilities_supplied=False,
+                    capability_auto_check=None, provider_id=None, storage=None, next_labs_token=None,
+                    append_only=False) -> tuple[list[dict], list[dict]]:
         if capability_auto_check is not None and type(capability_auto_check) is not bool:
             raise ProjectError('自动能力检查设置必须为布尔值。')
         if kind not in MODEL_KINDS or not 1 <= len(model_ids) <= 200:
@@ -340,117 +365,179 @@ class ModelConfigs:
         if connection['protocol'] == 'happywan_video':
             for field in fields:
                 validate_happywan_connection({**field, **connection})
+        if connection['protocol'] in {'bailian_image', 'bailian_audio'}:
+            for field in fields:
+                bailian.validate_connection(kind, {**field, **connection})
         if len({item['modelId'] for item in fields}) != len(fields):
             raise ProjectError('模型列表不能重复。')
-        with self.lock:
-            models = self._read()
-            existing = next((item for item in models if item['id'] == config_id), None)
-            if proxy_mode is None and existing:
-                connection['proxyMode'] = existing['proxyMode']
-            if config_id and not existing:
-                raise ProjectError('模型配置已被删除，请重新加载。', 404)
-            legacy_segmentation = existing and existing['kind'] == 'vision' and kind in {'image', 'video'}
-            if existing and existing['kind'] != kind and not legacy_segmentation:
-                raise ProjectError('不能修改模型所属类别。')
-            key = connection_key(fields[0]['url'], fields[0]['apiKey'], connection['authMode'], existing)
-            if append_only:
-                identity = {'kind': kind, 'url': fields[0]['url'], 'apiKey': key, **connection}
-                if not existing:
-                    requested = {field['modelId'] for field in fields}
-                    existing = next((item for item in models if item['modelId'] in requested and
-                                     all(item.get(k) == v for k, v in identity.items())), None)
+        existing = next((item for item in models if item['id'] == config_id), None)
+        if proxy_mode is None and existing:
+            connection['proxyMode'] = existing['proxyMode']
+        if config_id and not existing:
+            raise ProjectError('模型配置已被删除，请重新加载。', 404)
+        legacy_segmentation = existing and existing['kind'] == 'vision' and kind in {'image', 'video'}
+        if existing and existing['kind'] != kind and not legacy_segmentation:
+            raise ProjectError('不能修改模型所属类别。')
+        key = connection_key(fields[0]['url'], fields[0]['apiKey'], connection['authMode'], existing)
+        if append_only:
+            identity = {'kind': kind, 'url': fields[0]['url'], 'apiKey': key, **connection}
+            if not existing:
+                requested = {field['modelId'] for field in fields}
+                existing = next((item for item in models if item['modelId'] in requested and
+                                 all(item.get(k) == v for k, v in identity.items())), None)
+            if existing:
+                if any(existing.get(k) != v for k, v in identity.items()):
+                    raise ProjectError('此操作只能添加模型，请在设置中修改服务连接。', 409, code='model_append_conflict')
+                capability_auto_check = existing.get('capabilityAutoCheck')
+                storage = None
+        provider_id = provider_id or (existing.get('providerId', existing['id']) if existing else str(uuid4()))
+        auto_check = capability_auto_check if capability_auto_check is not None else (existing or {}).get('capabilityAutoCheck')
+        previous = [item for item in models
+                    if (item.get('providerId') == provider_id and (item['kind'] == kind or (legacy_segmentation and item['id'] == config_id)))
+                    or item['id'] == config_id]
+        # Storage belongs to the provider account, so rebuilding the model
+        # rows must carry it forward. A partial update (the UI never reads
+        # the keys back) merges into the stored account in this same write.
+        inherited_storage = next(
+            (item['storage'] for item in models
+             if (item.get('providerId') == provider_id or item['id'] == config_id) and item.get('storage')),
+            None,
+        )
+        storage_values = storage_settings(storage, existing=inherited_storage) if storage is not None else inherited_storage
+        peers = {item['modelId']: item for item in previous}
+        saved = []
+        for field in fields:
+            old = peers.get(field['modelId'])
+            if append_only and old:
+                saved.append(old)
+                continue
+            if not append_only and old is None and len(previous) == 1 and len(fields) == 1:
+                old = existing
+            item = {'id': old['id'] if old else str(uuid4()), 'kind': kind, **field, **connection,
+                    'apiKey': key, 'providerId': provider_id, 'videoAdapter': video_adapter or 'auto'}
+            self._upload_token(item, old or existing, next_labs_token)
+            if auto_check is not None:
+                item['capabilityAutoCheck'] = auto_check
+            if storage_values is not None:
+                item['storage'] = dict(storage_values)
+            options = model_options.get(field['modelId'], {})
+            item['videoAdapter'] = options.get('videoAdapter') or video_adapter or (old or {}).get('videoAdapter', 'auto')
+            modalities = options.get('inputModalities', input_modalities if input_modalities is not None else (old or {}).get('inputModalities'))
+            item['inputModalities'] = agent_input_modalities(kind, modalities)
+            caps = options.get('videoCapabilities', video_capabilities if capabilities_supplied or video_capabilities is not None else (old or {}).get('videoCapabilities'))
+            caps = _deployment_capabilities(old, item, caps)
+            item['videoCapabilities'] = check_video_config(kind, connection['protocol'], item['videoAdapter'], caps, item['modelId'])
+            _validate_model(item)
+            saved.append(item)
+        if append_only:
+            additions = [item for item in saved if item['modelId'] not in peers]
+            if additions:
                 if existing:
-                    if any(existing.get(k) != v for k, v in identity.items()):
-                        raise ProjectError('此操作只能添加模型，请在设置中修改服务连接。', 409, code='model_append_conflict')
-                    capability_auto_check = existing.get('capabilityAutoCheck')
-                    storage = None
-            provider_id = provider_id or (existing.get('providerId', existing['id']) if existing else str(uuid4()))
-            auto_check = capability_auto_check if capability_auto_check is not None else (existing or {}).get('capabilityAutoCheck')
-            previous = [item for item in models
-                        if (item.get('providerId') == provider_id and (item['kind'] == kind or (legacy_segmentation and item['id'] == config_id)))
-                        or item['id'] == config_id]
-            # Storage belongs to the provider account, so rebuilding the model
-            # rows must carry it forward. A partial update (the UI never reads
-            # the keys back) merges into the stored account in this same write.
-            inherited_storage = next(
-                (item['storage'] for item in models
-                 if (item.get('providerId') == provider_id or item['id'] == config_id) and item.get('storage')),
-                None,
-            )
-            storage_values = storage_settings(storage, existing=inherited_storage) if storage is not None else inherited_storage
-            peers = {item['modelId']: item for item in previous}
-            saved = []
-            for field in fields:
-                old = peers.get(field['modelId'])
-                if append_only and old:
-                    saved.append(old)
-                    continue
-                if not append_only and old is None and len(previous) == 1 and len(fields) == 1:
-                    old = existing
-                item = {'id': old['id'] if old else str(uuid4()), 'kind': kind, **field, **connection,
-                        'apiKey': key, 'providerId': provider_id, 'videoAdapter': video_adapter or 'auto'}
-                self._upload_token(item, old or existing, next_labs_token)
+                    existing['providerId'] = provider_id
+                return models + additions, [self._public(item) for item in saved]
+            return models, [self._public(item) for item in saved]
+        remaining = [item for item in models if item not in previous]
+        for item in remaining:
+            if item.get('providerId') == provider_id:
+                item.update(url=fields[0]['url'], apiKey=key, connectionType=connection['connectionType'], authMode=connection['authMode'], proxyMode=connection['proxyMode'])
                 if auto_check is not None:
                     item['capabilityAutoCheck'] = auto_check
                 if storage_values is not None:
                     item['storage'] = dict(storage_values)
-                options = model_options.get(field['modelId'], {})
-                item['videoAdapter'] = options.get('videoAdapter') or video_adapter or (old or {}).get('videoAdapter', 'auto')
-                modalities = options.get('inputModalities', input_modalities if input_modalities is not None else (old or {}).get('inputModalities'))
-                item['inputModalities'] = agent_input_modalities(kind, modalities)
-                caps = options.get('videoCapabilities', video_capabilities if capabilities_supplied or video_capabilities is not None else (old or {}).get('videoCapabilities'))
-                caps = _deployment_capabilities(old, item, caps)
-                item['videoCapabilities'] = check_video_config(kind, connection['protocol'], item['videoAdapter'], caps, item['modelId'])
-                _validate_model(item)
-                saved.append(item)
-            if append_only:
-                additions = [item for item in saved if item['modelId'] not in peers]
-                if additions:
-                    if existing:
-                        existing['providerId'] = provider_id
-                    self._write(models + additions)
-                return [self._public(item) for item in saved]
-            remaining = [item for item in models if item not in previous]
-            for item in remaining:
-                if item.get('providerId') == provider_id:
-                    item.update(url=fields[0]['url'], apiKey=key, connectionType=connection['connectionType'], authMode=connection['authMode'], proxyMode=connection['proxyMode'])
-                    if auto_check is not None:
-                        item['capabilityAutoCheck'] = auto_check
-                    if storage_values is not None:
-                        item['storage'] = dict(storage_values)
-            self._write(remaining + saved)
-            return [self._public(item) for item in saved]
+        return remaining + saved, [self._public(item) for item in saved]
+
+    def save_many(self, kind: str, url: str, model_ids: list[str], api_key: str,
+                  config_id: str | None = None, *, connection_type='api', protocol=None,
+                  auth_mode=None, proxy_mode=None, video_adapter=None, video_capabilities=None,
+                  input_modalities=None, model_options=None, capabilities_supplied=False,
+                  capability_auto_check=None, provider_id=None, storage=None, next_labs_token=None,
+                  append_only=False) -> list[dict]:
+        with self.lock:
+            models = self._read()
+            updated, saved = self._apply_many(
+                models, kind, url, model_ids, api_key, config_id,
+                connection_type=connection_type, protocol=protocol, auth_mode=auth_mode,
+                proxy_mode=proxy_mode, video_adapter=video_adapter,
+                video_capabilities=video_capabilities, input_modalities=input_modalities,
+                model_options=model_options, capabilities_supplied=capabilities_supplied,
+                capability_auto_check=capability_auto_check, provider_id=provider_id,
+                storage=storage, next_labs_token=next_labs_token, append_only=append_only)
+            if updated is not models:
+                self._write(updated)
+            return saved
 
     def save_connection(self, url: str, api_key: str, entries: list[dict], *, connection_type='api', auth_mode=None,
-                         proxy_mode=None, capability_auto_check=None, provider_id=None) -> dict:
+                         proxy_mode=None, capability_auto_check=None, provider_id=None, request_id=None,
+                         previous_request_id=None) -> dict:
         if not 1 <= len(entries) <= len(MODEL_KINDS):
             raise ProjectError('请选择 1—5 个模态。')
         if len({entry['kind'] for entry in entries}) != len(entries):
             raise ProjectError('同一连接中每个模态只能出现一次。')
         if capability_auto_check is not None and type(capability_auto_check) is not bool:
             raise ProjectError('自动能力检查设置必须为布尔值。')
-        model_fields(url, 'connection', api_key)
+        fields = model_fields(url, 'connection', api_key)
+        url, api_key = fields['url'], fields['apiKey']
+        auth_mode = auth_mode or ('none' if connection_type == 'self_hosted' else 'bearer')
+        proxy_mode = 'system' if proxy_mode is None else proxy_mode
+        fingerprint = hashlib.pbkdf2_hmac(
+            'sha256', json.dumps({
+                'url': url, 'apiKey': api_key, 'entries': entries, 'connectionType': connection_type,
+                'authMode': auth_mode, 'proxyMode': proxy_mode, 'capabilityAutoCheck': capability_auto_check,
+                'providerId': str(provider_id) if provider_id else None,
+                'previousRequestId': str(previous_request_id) if previous_request_id else None,
+            }, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode(),
+            b'opendirector:connection-request:v1', 100_000).hex()
         with self.lock:
-            existing = self._read()
-            reused = next((item for item in existing if provider_id and item.get('providerId') == str(provider_id)), None)
+            models, requests = self._read_store()
+            if request_id:
+                recorded = requests.get(str(request_id))
+                if recorded is not None:
+                    if recorded.get('fingerprint') != fingerprint:
+                        raise ProjectError('这次提交的内容已更改，请重新保存。', 409, code='connection_request_conflict')
+                    return recorded['receipt']
+            reused = next((item for item in models if provider_id and item.get('providerId') == str(provider_id)), None)
             if provider_id and reused is None:
                 raise ProjectError('连接已被删除，请重新加载。', 404)
-            shared = str(provider_id) if provider_id else str(uuid4())
+            previous = requests.get(str(previous_request_id)) if previous_request_id else None
+            prior_provider = (previous or {}).get('receipt', {}).get('providerId')
+            replace_provider = None
+            if provider_id:
+                shared = str(provider_id)
+                if previous_request_id and prior_provider == shared:
+                    replace_provider = shared
+            elif prior_provider and previous.get('url') == url and any(
+                    item.get('providerId') == prior_provider for item in models):
+                shared = prior_provider
+                replace_provider = shared
+            elif request_id:
+                shared = str(uuid5(NAMESPACE_URL, f'opendirector:connection-save:{request_id}'))
+            else:
+                shared = str(uuid4())
             saved, rejected = [], []
             for entry in entries:
                 try:
-                    saved.extend(self.save_many(entry['kind'], url, entry['modelIds'], api_key, provider_id=shared,
-                                                connection_type=connection_type, protocol=entry.get('protocol'),
-                                                auth_mode=auth_mode, proxy_mode=proxy_mode,
-                                                model_options=entry.get('modelOptions'),
-                                                capability_auto_check=capability_auto_check))
+                    models, entry_saved = self._apply_many(
+                        models, entry['kind'], url, entry['modelIds'], api_key, provider_id=shared,
+                        connection_type=connection_type, protocol=entry.get('protocol'),
+                        auth_mode=auth_mode, proxy_mode=proxy_mode,
+                        model_options=entry.get('modelOptions'),
+                        capability_auto_check=capability_auto_check)
+                    saved.extend(entry_saved)
                 except ProjectError as error:
                     rejected.append({'kind': entry['kind'], 'code': getattr(error, 'code', None) or 'connection_entry_invalid',
                                      'message': str(error)})
             if not saved:
                 raise ProjectError('这个连接没有保存任何模型。', 400, code='connection_entries_rejected')
-            peers = [item for item in self._read() if item.get('providerId') == shared]
-        return {'providerId': shared, 'saved': saved, 'rejected': rejected, 'kinds': sorted({item['kind'] for item in peers})}
+            if replace_provider:
+                submitted_kinds = {entry['kind'] for entry in entries}
+                models = [item for item in models if item.get('providerId') != replace_provider
+                          or item['kind'] in submitted_kinds]
+            peers = [item for item in models if item.get('providerId') == shared]
+            receipt = {'providerId': shared, 'saved': saved, 'rejected': rejected, 'kinds': sorted({item['kind'] for item in peers})}
+            if request_id:
+                requests[str(request_id)] = {'fingerprint': fingerprint, 'url': url, 'receipt': receipt}
+            self._write(models, requests if request_id else None)
+        return receipt
 
     def delete_service(self, config_id: str) -> None:
         with self.lock:

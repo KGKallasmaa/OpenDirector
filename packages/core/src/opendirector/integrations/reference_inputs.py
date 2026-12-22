@@ -274,6 +274,9 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
                 raise ProjectError('MiniMax 语音合成不支持参考素材，请直接填写朗读文本并选择音色。', 422, code='minimax_speech_reference')
             if rules['profile'] == 'zhipu-speech':
                 raise ProjectError('GLM-TTS 不支持参考素材，请直接填写朗读文本并选择音色。', 422, code='zhipu_speech_reference')
+            if rules['profile'] == 'bailian-speech':
+                raise ProjectError('阿里云百炼语音合成不支持参考素材，请直接填写朗读文本并选择音色。', 422,
+                                   code='bailian_speech_reference')
             raise ProjectError('MOSS 语音生成不支持参考素材，请直接填写朗读文本和音色 ID。', 422, code='moss_speech_reference')
         if rules.get('referencesAllowed'):
             return seed_audio_references(store, task, rules, result, overrides)
