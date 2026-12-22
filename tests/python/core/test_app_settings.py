@@ -93,14 +93,14 @@ def test_folders_use_manual_choices_only_after_restart_and_clear_to_environment(
         assert original['OPENDIRECTOR_ROOT']['source'] == 'OPENDIRECTOR_ROOT'
         assert original['HF_HOME']['cacheSource'] == 'HF_HUB_CACHE'
         assert original['HF_HOME']['source'] == 'HF_HOME'
+        assert original['HF_HOME']['disk'] is None
         assert client.put(url, json={'key': 'OPENDIRECTOR_ROOT', 'path': str(projects)}).is_success
         saved = client.put(url, json={'key': 'HF_HOME', 'path': str(models)}).json()
         assert saved['OPENDIRECTOR_ROOT']['next'] == str(projects.resolve())
         assert saved['HF_HOME']['nextCache'] == str(models.resolve() / 'hub')
         assert saved['HF_HOME']['nextSource'] == 'user'
-        assert saved['HF_HOME']['disk'] is None
         for key in ('OPENDIRECTOR_ROOT', 'HF_HOME'):
-            space = saved[key]['nextDisk']
+            space = saved[key]['disk']
             assert 0 <= space['freeBytes'] <= space['totalBytes']
             assert space['totalBytes'] > 0
         assert set(saved) == {'OPENDIRECTOR_ROOT', 'HF_HOME'}
@@ -142,6 +142,13 @@ def test_folders_use_manual_choices_only_after_restart_and_clear_to_environment(
     assert MossManager().layout.root == current / 'local-moss-sft'
 
 
+def stable_folders(snapshot):
+    for folder in snapshot.values():
+        if folder.get('disk'):
+            folder['disk'].pop('freeBytes')
+    return snapshot
+
+
 def test_web_picker_lists_only_folders_and_navigation_does_not_save(tmp_path, monkeypatch):
     monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(tmp_path))
     monkeypatch.setenv('OPENDIRECTOR_ROOT', str(tmp_path / 'projects-root'))
@@ -153,7 +160,7 @@ def test_web_picker_lists_only_folders_and_navigation_does_not_save(tmp_path, mo
     url = '/api/settings/folders'
     query = {'key': 'HF_HOME'}
     with TestClient(create_app(), headers={'X-OpenDirector-Request': '1'}) as client:
-        before = client.get(url).json()
+        before = stable_folders(client.get(url).json())
         browse = url + '/browse'
         assert client.post(browse, json=query, headers={'Origin': 'https://untrusted.example'}).status_code == 403
         assert client.post(browse, json=query, headers={'X-OpenDirector-Request': ''}).status_code == 403
@@ -168,9 +175,9 @@ def test_web_picker_lists_only_folders_and_navigation_does_not_save(tmp_path, mo
         assert client.post(browse, json={**query, 'path': listing['trail'][-2]['path']}).json() == initial
         assert listing['children'] == []
         assert client.post(browse, json={**query, 'path': 'relative'}).status_code == 422
-        assert client.get(url).json() == before
+        assert stable_folders(client.get(url).json()) == before
         assert not (parent / 'missing').exists()
-        saved = client.put(url, json=choice).json()
+        saved = stable_folders(client.put(url, json=choice).json())
         assert saved['HF_HOME']['next'] == str(selected.resolve())
         assert saved['OPENDIRECTOR_ROOT'] == before['OPENDIRECTOR_ROOT']
         assert client.post(browse, json=query).json()['path'] == str(selected.resolve())
@@ -182,7 +189,7 @@ def test_invalid_folder_changes_do_not_replace_saved_choice(tmp_path, monkeypatc
     url = '/api/settings/folders'
     valid = {'key': 'HF_HOME', 'path': str(tmp_path)}
     with TestClient(create_app(), headers={'X-OpenDirector-Request': '1'}) as client:
-        saved = client.put(url, json=valid).json()
+        saved = stable_folders(client.put(url, json=valid).json())
         assert client.put(url, json=valid, headers={'Origin': 'https://untrusted.example'}).status_code == 403
         assert client.put(url, json=valid, headers={'X-OpenDirector-Request': ''}).status_code == 403
         assert client.put(url, json={'key': 'PATH', 'path': None}).status_code == 422
@@ -191,7 +198,7 @@ def test_invalid_folder_changes_do_not_replace_saved_choice(tmp_path, monkeypatc
         assert client.put(url, json={**valid, 'path': str(tmp_path / 'missing')}).status_code == 422
         (tmp_path / 'hub').write_text('keep')
         assert client.put(url, json=valid).status_code == 422
-        assert client.get(url).json() == saved
+        assert stable_folders(client.get(url).json()) == saved
         assert (tmp_path / 'hub').read_text() == 'keep'
 
 

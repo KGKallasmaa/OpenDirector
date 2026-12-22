@@ -438,8 +438,7 @@ try {
     const settings = async () => {
       const locations = await (await fetch(folderUrl, { headers })).json();
       for (const location of Object.values(locations)) {
-        delete location.disk;
-        delete location.nextDisk;
+        if (location.disk) delete location.disk.freeBytes;
       }
       return locations;
     };
@@ -457,7 +456,12 @@ try {
     await picker.getByRole("button", { name: "New disk" }).click();
     await picker.getByRole("button", { name: zh ? "选择此文件夹" : "Select this folder" }).click();
     await projectFolder.getByRole("status").filter({ hasText: "New disk" }).waitFor();
-    await projectFolder.getByRole("status").locator(".cw-disk-track").waitFor();
+    const modelFolder = dialog.getByRole("group", { name: zh ? "本地模型目录" : "Local models folder" });
+    for (const folder of [projectFolder, modelFolder]) {
+      assert.equal(await folder.locator(".cw-disk-track:visible").count(), 1);
+      assert.match(await folder.innerText(), zh ? /磁盘可用 .+共 .+/ : /free of /);
+    }
+    assert.equal(await dialog.locator(".cw-model-storage details[open]").count(), 0);
     const foldersAfter = await settings();
     assert.equal(foldersAfter.OPENDIRECTOR_ROOT.current, foldersBefore.OPENDIRECTOR_ROOT.current);
     assert.match(foldersAfter.OPENDIRECTOR_ROOT.next, /New disk$/);
