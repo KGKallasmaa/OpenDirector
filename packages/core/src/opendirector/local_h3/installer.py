@@ -325,31 +325,33 @@ class Installer:
                                text=True, stdin=subprocess.DEVNULL, env={**os.environ, **self.layout.temporary_env()})
         return probe.returncode == 0
 
-    def ensure_venv(self) -> str | None:
+    def ensure_venv(self) -> tuple[str | None, str]:
         layout = self.layout
         if not layout.python.is_file():
             self._run([self.python, '-m', 'uv', 'venv', '--python', self.python, layout.venv])
-        if self._imports('pip'):
-            return None
-        index = None
-        if self._imports('ensurepip'):
-            self._run([layout.python, '-I', '-m', 'ensurepip', '--upgrade'])
-        else:
-            index = self._package_index('pip')
-            self._run([self.python, '-m', 'uv', 'pip', 'install', '--python', layout.python,
-                       '--index-url', index, 'pip'])
-        return index
+        probe = [layout.python, '-I', '-m', 'pip', '--version']
+        installed = self._imports('pip')
+        if installed or self._imports('ensurepip'):
+            if not installed:
+                self._run([layout.python, '-I', '-m', 'ensurepip', '--upgrade'])
+            try:
+                return None, self._run(probe)
+            except LocalH3Error:
+                pass
+        index = self._package_index('pip')
+        self._run([self.python, '-m', 'uv', 'pip', 'install', '--python', layout.python,
+                   '--reinstall', '--index-url', index, 'pip'])
+        return index, self._run(probe)
 
     def ensure_env(self) -> None:
         layout = self.layout
-        pip_index = self.ensure_venv()
+        pip_index, version = self.ensure_venv()
         torch_marker = layout.venv / 'torch-installed.txt'
         if not torch_marker.is_file() and self._imports('torch'):
             torch_marker.write_text('preinstalled', encoding='utf-8')
         need_torch = not torch_marker.is_file()
         need_requirements = not (layout.venv / 'requirements-installed.txt').is_file()
 
-        version = self._run([layout.python, '-I', '-m', 'pip', '--version'])
         major = re.match(r'pip (\d+)\.', version or '')
         progress = ('--progress-bar', 'raw') if major and int(major[1]) >= 25 else ()
         if need_requirements and not pip_index:

@@ -44,9 +44,17 @@ def recover(root: Path, index: str, dependency: Path):
     subprocess.run(pip, check=True)
     subprocess.run([layout.python, '-I', '-c', 'import torch, torchaudio, torchvision'], check=True)
 
+    subprocess.run([layout.python, '-I', '-c', """
+import pip
+from pathlib import Path
+Path(pip.__file__).with_name('__main__.py').unlink()
+"""], check=True)
+    subprocess.run([layout.python, '-I', '-c', 'import pip'], check=True)
+    assert subprocess.run(pip, capture_output=True).returncode != 0
     dependency.write_bytes(original)
     retry.on_output = print
     retry.ensure_env()
+    subprocess.run(pip, check=True)
     retry._run([layout.python, '-I', '-c', """
 import sys, tempfile
 from pathlib import Path

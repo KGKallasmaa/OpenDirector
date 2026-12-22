@@ -229,7 +229,7 @@ mirrors = ["https://pypi.tuna.tsinghua.edu.cn/packages/"]
   手动重新发起任务时重新选源。
 - `auto` 和 `prefer-mirrors` 优先选择响应最快的可用镜像，仅在初始探测没有可用镜像时选官方源。
   `custom` 仅探测自定义镜像，`official-only` 禁用镜像。配置无效时使用官方源。
-  内置镜像包括清华和阿里云（pip）、南京大学和上海交通大学（CUDA 13.0）、npmmirror（Python）和 hf-mirror.com（模型）。
+  内置镜像包括清华和阿里云（pip）、南京大学和上海交通大学（CUDA 13.0）和 npmmirror（Python）。Hugging Face 默认使用官方地址，只有显式配置后才会使用镜像。
 - 显式设置的非空 `HF_ENDPOINT` 固定 Hub 端点，包括 `official-only` 模式。
   取消该变量后按 TOML 选源。访问非官方端点时，Hub 下载进程禁用隐式登录。
 - 每个列表替换一类内置镜像，最多八个 HTTPS 地址，不含凭据、查询参数或片段。

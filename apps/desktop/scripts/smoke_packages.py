@@ -1,6 +1,8 @@
 """Loopback package index for the installed Windows deployment smoke."""
 
+import ensurepip
 import hashlib
+import shutil
 from contextlib import contextmanager
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -29,6 +31,9 @@ def wheel(root: Path, name: str, version: str, module: str):
 
 @contextmanager
 def serve_packages(root: Path):
+    bundled = next(Path(ensurepip.__file__).with_name('_bundled').glob('pip-*.whl'))
+    (root / 'pip').mkdir(parents=True)
+    shutil.copyfile(bundled, root / 'pip' / bundled.name)
     wheel(root, 'torch', TORCH_VERSION, 'class cuda:\n    @staticmethod\n    def is_available(): return True\n')
     wheel(root, 'torchvision', TORCHVISION_VERSION, '')
     wheel(root, 'torchaudio', TORCHAUDIO_VERSION, '')

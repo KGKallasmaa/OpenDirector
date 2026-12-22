@@ -393,7 +393,7 @@ def test_hub_local_failure_does_not_trigger_fallback(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(('name', 'mirror'), [
     ('python', 'https://cdn.npmmirror.com/binaries/python-build-standalone'),
-    ('huggingface', 'https://hf-mirror.com'),
+    ('huggingface', sources.ORIGINS['huggingface']),
 ])
 def test_default_runtime_mirror_stays_selected(tmp_path, monkeypatch, name, mirror):
     monkeypatch.delenv('HF_ENDPOINT', raising=False)
@@ -411,6 +411,7 @@ def test_default_runtime_mirror_stays_selected(tmp_path, monkeypatch, name, mirr
 
 
 def test_model_and_adapter_share_one_selection_per_session(tmp_path, monkeypatch):
+    (tmp_path / 'download-sources.toml').write_text('[sources.huggingface]\nmirrors=["https://hf-mirror.com"]')
     monkeypatch.delenv('HF_ENDPOINT', raising=False)
     monkeypatch.delenv('HF_HUB_OFFLINE', raising=False)
     probes = []

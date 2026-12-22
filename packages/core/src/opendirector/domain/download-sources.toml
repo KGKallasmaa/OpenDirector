@@ -23,7 +23,7 @@ mirrors = []
 
 [sources.huggingface]
 official = "https://huggingface.co"
-mirrors = ["https://hf-mirror.com"]
+mirrors = []
 
 [sources.modelscope]
 official = "https://modelscope.cn"
