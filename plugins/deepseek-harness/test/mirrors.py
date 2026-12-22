@@ -1,4 +1,5 @@
-from contextlib import chdir
+from contextlib import chdir, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from subprocess import CalledProcessError
 import sys
@@ -47,9 +48,13 @@ class MirrorTests(unittest.TestCase):
                 raise CalledProcessError(1, args)
 
             with patch.object(install.subprocess, 'run', run), patch.object(install, 'probe', return_value=1):
-                with self.assertRaises(CalledProcessError):
-                    install.install('1.2.3', root)
-            self.assertEqual(urls, ['https://a.test/test.whl'])
+                candidates = ['https://a.test/', 'https://b.test/']
+                for _ in range(2):
+                    receipt = StringIO()
+                    with redirect_stdout(receipt), self.assertRaises(CalledProcessError):
+                        install.install('1.2.3', root, candidates=candidates)
+                    candidates.remove(receipt.getvalue().strip())
+            self.assertEqual(urls, ['https://a.test/test.whl', 'https://b.test/test.whl'])
 
 
 if __name__ == '__main__':

@@ -117,10 +117,14 @@ async function probe(url, timeout) {
   return performance.now() - start
 }
 
+export function availableMirrors(policy, name) {
+  return policy.sources[name].mirrors.filter((url) => !(cooldowns.get(url) > Date.now()))
+}
+
 export async function selectSource(policy, name, suffix, measure = probe) {
   if (policy.selections?.has(name)) return policy.selections.get(name)
-  const { official, mirrors } = policy.sources[name]
-  const candidates = mirrors.filter((url) => !(cooldowns.get(url) > Date.now()))
+  const { official } = policy.sources[name]
+  const candidates = availableMirrors(policy, name)
   const times = await Promise.allSettled(candidates.map((url) => measure(url + suffix, policy.timeout)))
   let selected = official
   let best = Infinity

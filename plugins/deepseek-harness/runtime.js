@@ -1,5 +1,5 @@
 import { withLease, withOperation, operationState } from './operations.js'
-import { downloadPolicy, selectSource, failedSource } from './sources.js'
+import { availableMirrors, downloadPolicy, selectSource, failedSource } from './sources.js'
 import { findTool, privateTool } from './runtime-tools.js'
 import { layout, servicePath, launchWindowsService, windowsService } from './local-runtime.js'
 import {
@@ -522,16 +522,17 @@ async function prepareRuntime(dir, requestedVersion, progress) {
   installingVersion = version
   progress?.(phase, version)
   const index = await selectSource(policy, 'pip', '/opendirector/')
-  const prefix = policy.selections.get('pypi')
+  const mirrors = availableMirrors(policy, 'pypi')
   try {
     await run(
       layout(dir).python,
-      ['-I', fileURLToPath(new URL('./install.py', import.meta.url)), version, config, uv, index, prefix ?? ''],
+      ['-I', fileURLToPath(new URL('./install.py', import.meta.url)), version, config, uv, index, ...mirrors],
       { ...options, timeout: 600000 },
     )
   } catch (error) {
     failedSource(policy, 'pip', index)
-    if (prefix) failedSource(policy, 'pypi', prefix)
+    const prefix = error.stdout?.trim()
+    if (mirrors.includes(prefix)) failedSource(policy, 'pypi', prefix)
     throw error
   }
   phase = 'checkingRuntime'

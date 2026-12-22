@@ -83,19 +83,19 @@ def probe(url, timeout):
     return None
 
 
-def install(version, config, uv='uv', index=None, prefix=None):
+def install(version, config, uv='uv', index=None, candidates=()):
     args = ['--no-config', '--python', sys.executable, '--only-binary', ':all:']
     package = 'opendirector==' + version
     try:
         policy = policy_for(config)
     except (OSError, ValueError, RecursionError):
-        if index not in (None, ORIGINS['pip']) or prefix not in (None, '', ORIGIN):
+        if index not in (None, ORIGINS['pip']) or candidates:
             raise
         policy = None
     index = index or ORIGINS['pip']
     if index != ORIGINS['pip'] and index not in policy.mirrors['pip']:
         raise ValueError('index')
-    if prefix and prefix != ORIGIN and prefix not in policy.mirrors['pypi']:
+    if any(url not in policy.mirrors['pypi'] for url in candidates):
         raise ValueError('prefix')
     lock = Path.cwd() / 'pylock.toml'
     lock.unlink(missing_ok=True)
@@ -108,17 +108,18 @@ def install(version, config, uv='uv', index=None, prefix=None):
         wheel = next(pkg for pkg in packages if pkg['name'] == 'opendirector')['wheels'][0]['url']
         if not wheel.startswith(ORIGIN):
             raise ValueError('wheel')
-        if not prefix and policy:
-            candidates = policy.mirrors['pypi']
+        prefix = ORIGIN
+        if candidates:
             with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
                 delays = pool.map(lambda base: probe(base + wheel[len(ORIGIN):], policy.timeout), candidates)
                 verified = ((delay, base) for base, delay in zip(candidates, delays) if delay is not None)
                 prefix = min(verified, default=(0, ORIGIN))[1]
-        if prefix and prefix != ORIGIN:
+        if prefix != ORIGIN:
+            print(prefix, flush=True)
             lock.write_text(original.replace(ORIGIN, prefix), encoding='utf-8')
     subprocess.run([uv, 'pip', 'install', *args, '--no-index', '--require-hashes', '-r', str(lock)],
-                   check=True, timeout=420)
+                   check=True, timeout=420, stdout=subprocess.DEVNULL)
 
 
 if __name__ == '__main__':
-    install(sys.argv[1], Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5])
+    install(sys.argv[1], Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5:])

@@ -939,7 +939,7 @@ test('package discovery uses its selected index without switching', async (t) =>
 })
 
 test('bootstrap honors the repository mirror policy and never probes disabled mirrors', async (t) => {
-  const { downloadPolicy, selectSource, failedSource } = await import('../sources.js')
+  const { availableMirrors, downloadPolicy, selectSource, failedSource } = await import('../sources.js')
   const dir = await mkdtemp(join(tmpdir(), 'od-policy-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const origin = 'https://github.com/'
@@ -963,6 +963,11 @@ mirrors=["${custom}"]`,
   assert.deepEqual(await selectSource(await read('prefer-mirrors'), 'github', 'file', measure), custom)
   const policy = await read('custom')
   assert.deepEqual(policy.sources.pypi.mirrors, [])
+  const wheels = await read('auto')
+  const [first, ...rest] = availableMirrors(wheels, 'pypi')
+  assert.ok(first && rest.length)
+  failedSource(wheels, 'pypi', first)
+  assert.deepEqual(availableMirrors(await read('auto'), 'pypi'), rest)
   assert.deepEqual(await selectSource(policy, 'github', 'file', measure), custom)
   policy.selections = new Map()
   assert.equal(await selectSource(policy, 'github', 'file', measure), custom)
