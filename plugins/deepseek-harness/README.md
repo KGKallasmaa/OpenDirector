@@ -1,76 +1,103 @@
 # <img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/d5e67bb68f953861d591d3206344b046f3936b79/plugins/deepseek-harness/icon-64.png" width="32" height="32" alt="" /> OpenDirector
 
-**和你的 DeepSeek Harness 一起做视频。**
+## 让 DeepSeek 帮你剪视频
 
-OpenDirector 是一款开源 AI 视频创作与剪辑工具。让 DSH 把剧本拆成分镜，逐镜生成视频。你在画布上挑好喜欢的版本，再回到对话里说「用我刚选的镜头剪一支 15 秒预告」。你和 DSH 始终在同一个工程里创作。
+**「我换了第三个镜头。保留这一版，把开场剪到两秒。」**
 
-[看产品演示](https://thinkflowlab.github.io/OpenDirector/zh-cn/#promo) · [English](https://github.com/ThinkFlowLab/OpenDirector/blob/main/plugins/deepseek-harness/README.en.md)
+OpenDirector 是一款开源视频编辑器。在 DeepSeek Harness（DSH）里说出想法，让它用已有素材剪出第一版。在 OpenDirector 画布上挑镜头、在时间线上调节奏，保存后回到会话，让 DSH 读取你的改动继续剪。你们编辑的是同一个工程。
 
-<a href="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-01.png"><img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-01.png" width="32%" alt="OpenDirector v0.1.9 的模型、编辑与 Agent 协作能力" /></a>
-<a href="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-02.png"><img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-02.png" width="32%" alt="《玉子市场》单人和双人镜头替换前后对比" /></a>
-<a href="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-03.png"><img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-03.png" width="32%" alt="角色替换工坊中的三组角色参考图" /></a>
+在 DSH 桌面版打开 **插件 → 添加插件**，输入 `dsh-opendirector`，点击 **安装**。
 
-《玉子市场》角色替换实测 · 用 HappyWan Edit 替换 45 秒片段中的三位角色。点击图片查看原片和替换效果。
-
-- **前沿视频模型** · HappyWan、Kling 4.5 Preview、Seedance 2.6、MAGI-2、Meta Muse Video 2
-- **AI 视频编辑** · 替换角色、同时修改多个镜头、局部重拍或擦除字幕
-- **本地 AI 创作** · 通过 ComfyUI 或 vLLM-Omni 接入 MiniMax H3 Lite、MOSS-Image、YuE2 等模型
-- **对话与画布** · 从 DSH 侧栏打开工程，调整镜头、配乐和字幕，剪好后导出 MP4
-
-视频模型需在 OpenDirector 中另行配置。云端服务可能收费，本地模型受平台和硬件限制。
-
-## 安装插件，试剪一支咖啡广告
-
-1. 在 DeepSeek Harness 桌面版选择 **插件 → 添加插件**，输入 `dsh-opendirector`，点击 **安装**。
-2. 在侧栏打开 **OpenDirector**。如果没看到工程列表，先[连接 OpenDirector](#连接-opendirector)。
-3. 回到会话，先让 DSH 给你看分镜。
-
-> 新建「咖啡馆」工程，帮我做一支 30 秒的广告。拍店主开门、磨豆、拉花，最后是客人喝下第一口咖啡。先给我看分镜和时长，等我确认再生成视频。
-
-生成视频前，先在 OpenDirector 的 **设置 → 模型接入** 中配置视频模型。确认分镜后，让 DSH 生成镜头，按顺序排到时间线上。
-
-<details>
-<summary>更多示例：剪预告片、替换角色</summary>
-
-### ✂️ 把广告剪成 15 秒预告
-
-> 在「咖啡馆」工程里找出开门、拉花和客人喝咖啡的镜头。用拉花特写开场，让开门的铃声从第一帧就响起。先列出 15 秒预告的剪辑方案，保留原时间线。
-
-把「咖啡馆」换成你的工程名。在侧栏点击工程名，就能打开画布，调整剪辑点、移动字幕、试听配乐。
-
-### 🎭 只换一个镜头里的角色
-
-> 查看「咖啡馆」的时间线，列出店主出镜的镜头和时间码。我想把开门镜头里的店主换成参考图里的人，其他镜头保持原样。先帮我找出对应的素材。
-
-打开[角色替换工坊](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/character-workshop.zh-CN.md)，选择镜头和要替换的人物，添加参考图，预览结果后再决定用哪一版。
-
-</details>
-
-## 看一支完整短片
+[看 6 个镜头剪成的短片](https://thinkflowlab.github.io/OpenDirector/zh-cn/#film) · [看产品演示](https://thinkflowlab.github.io/OpenDirector/zh-cn/#promo) · [English](https://github.com/ThinkFlowLab/OpenDirector/blob/main/plugins/deepseek-harness/README.en.md)
 
 [![《我们还能赢》的 OpenDirector 工程画布，左侧是剧本，右侧是六个镜头、剪辑时间线和成片预览](https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/d5e67bb68f953861d591d3206344b046f3936b79/docs/guides/assets/dota2-short-film-canvas.jpg)](https://thinkflowlab.github.io/OpenDirector/zh-cn/#film)
 
 《我们还能赢》的六个镜头由 FastH3 生成，在 OpenDirector 中剪辑。[看剧本和制作过程](https://thinkflowlab.github.io/OpenDirector/zh-cn/guides/creative-harness/)
 
-## 用自己的素材和算力创作
+## 第一次打开，选哪个服务？
 
+从 DSH 侧栏打开 **OpenDirector**。已经看到工程列表或「当前工作区暂无工程」？连接已就绪，点 **返回会话**。否则打开服务菜单，按你的情况选一项。
+
+| 你的情况 | 操作 |
+| --- | --- |
+| 已经在用 OpenDirector 桌面应用 | 选 **桌面应用**。已运行就点 **连接**，未运行就打开开关。 |
+| 新电脑，想直接在 DSH 里开始 | 选 **后台服务 → 安装并启动**。已有后台服务时，直接连接或打开开关。 |
+| 工程在 NAS 或服务器上 | 选 **远程服务**，输入已授权的 HTTPS 地址或本机隧道地址，点 **连接**。会话调用还需要在 DSH 所在设备安装 OpenDirector CLI。 |
+
+Windows x64 和 Apple 芯片 Mac 支持自动准备后台服务依赖，也可选择 **桌面应用 → 下载安装**。已有服务占用工作区时，直接连接它即可。
+
+<details>
+<summary>查看 DSH 插件安装截图</summary>
+
+![在 DeepSeek Harness 的添加插件窗口输入 dsh-opendirector](https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/3a198ba61cbc3754e6afb5e4da87ca9735269760/docs/guides/assets/dsh-plugin-install.jpg)
+
+</details>
+
+## 选一条指令，开始第一次创作
+
+下面两条路径都可以先试，不用配置视频生成模型。DSH 需要可用的对话模型和执行工具的权限。首次打开 OpenDirector 若出现欢迎页，按提示连接助手。示例中的工程名可以替换成你自己的。
+
+### 我有素材，想剪个 15 秒预告
+
+还没有工程？先在 DSH 里说「新建一个叫『旅行』的 OpenDirector 工程」。在侧栏点工程名打开画布，把视频拖进工程。等保存完成，再回到 DSH 发送下面这句话。
+
+> 找到「旅行」工程，列出视频素材的名称和时长。按“出发、途中、到达”给我一份 15 秒剪辑方案，标明每段素材的入点和出点。看不出内容的片段先问我，暂时不要改工程。
+
+确认方案后再发下一条。
+
+> 按刚才的方案新建一条名为「旅行预告」的时间线，把片段排好，保留原时间线和源素材。完成后告诉我实际总时长和各段顺序。
+
+想看成片？在时间线上检查剪辑点和声音，确认后导出 MP4。
+
+### 我只有一个想法，想拍一支咖啡广告
+
+> 设计一支 15 秒的咖啡馆广告。从清晨开门到客人喝下第一口，拆成 5 个镜头，每镜 3 秒。先在会话里列出镜号、画面和声音，等我确认。不要生成图片或视频。
+
+喜欢这版？再发一条，把它变成可以亲手修改的文字卡。
+
+> 确认这版。新建「咖啡馆」工程，把每个镜头分别写成一张可编辑的画布文本卡，标题带镜号和时长，按顺序横排。只写文字，完成后告诉我工程 ID。
+
+在侧栏 **搜索工程** 中输入「咖啡馆」或工程 ID，打开工程。你应该能看到 5 张文字卡。试着把第 3 张改成「咖啡倒进透明冰杯，冰块轻响」，等到显示已保存。
+
+### 让 DSH 接着你的修改做
+
+> 重新读取「咖啡馆」画布，先复述第 3 张卡现在的内容。保留我的改动，给出两个能接上这个镜头的结尾，先别写回工程。
+
+选择结尾后，可以继续让 DSH 修改文字卡。准备好生成镜头时，在 OpenDirector 的 **设置 → 模型接入** 配置视频模型，先试一镜，满意后再生成其余镜头。云端调用可能收费，本地模型受平台和硬件限制。
+
+## 还能用它做什么？
+
+《玉子市场》角色替换实测 · 用 HappyWan Edit 替换 45 秒片段中的三位角色。点击图片放大对比原片和替换后的画面。
+
+<a href="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-02.png"><img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-02.png" width="48%" alt="《玉子市场》单人和双人镜头替换前后对比" /></a>
+<a href="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-03.png"><img src="https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/main/plugins/deepseek-harness/assets/v0.1.9/page-03.png" width="48%" alt="角色替换工坊中的三组角色参考图" /></a>
+
+<details>
+<summary>让 DSH 帮你定位要替换的镜头</summary>
+
+> 查看我已有的咖啡广告时间线，列出店主出镜的镜头和时间码。我想把开门镜头里的店主换成参考图里的人，其他镜头保持原样。先帮我找出对应的素材。
+
+打开[角色替换工坊](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/character-workshop.zh-CN.md)，选择镜头和要替换的人物，添加参考图，预览结果后再决定用哪一版。
+
+</details>
+
+- **视频模型** · HappyWan、Kling 4.5 Preview、Seedance 2.6、MAGI-2、Meta Muse Video 2
 - **修改已有视频**。用 vLLM-Omni 部署的 FastH3 局部重拍、擦除字幕或续写视频。
 - **在本机生成素材**。接入 [ComfyUI 或 vLLM-Omni](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/local-models.zh-CN.md)，生成画面、音乐和配音。
 - **在多台设备上继续剪辑**。用 [Docker](https://github.com/ThinkFlowLab/OpenDirector/blob/main/docs/guides/docker.zh-CN.md) 把 OpenDirector 部署到 NAS 或 Linux 服务器，再从 DSH 连接远程服务。
 
-## 连接 OpenDirector
+## 安装与连接常见问题
+
+<details>
+<summary>后台服务需要哪些依赖？安装卡住了怎么办？</summary>
+
+后台服务从 PyPI 安装。Windows x64 和 Apple 芯片 Mac 会自动下载缺少的 uv、Python 3.12、FFmpeg 和 ffprobe，不修改系统 PATH。其他平台需预装 uv、FFmpeg 和 ffprobe。
+
+安装前，面板会显示后台服务的最新兼容版本。安装过程中，进度旁会显示版本号。如果没查到版本，点击 **重新检测**，或直接安装，DSH 会再查一次。
 
 安装后台服务时，面板显示当前阶段和上次进展时间。两分钟没有切换阶段时，先检查网络和磁盘，等任务结束再重试。重新打开面板可查看同一安装任务。安装失败后，选择 **查看桌面应用** 可以先查看状态，确认后再安装或连接。切换不会搬移工程。
 
-DSH 会优先连接当前工作区里已启动的服务。桌面应用和后台服务默认共享 `~/.opendirector` 里的工程，Python 运行环境各自独立。 两种版本可以同时安装。指定启动时，如果另一种服务已占用工作区，请连接已有服务，或先关闭它再启动所选版本。
-
-打开工程列表上方的服务菜单，选择工程所在的位置。
-
-| 工程位置 | 操作 |
-| --- | --- |
-| 桌面应用 | 选择 **桌面应用**，打开开关即可启动。若已运行，点击 **连接**。首次使用时，Apple 芯片的 Mac 和 Windows x64 电脑可以直接 **下载安装**。 |
-| 后台服务 | Windows x64 和 Apple 芯片 Mac 会自动下载缺少的 uv、Python 3.12、FFmpeg 和 ffprobe，不修改系统 PATH。其他平台需预装 uv、FFmpeg 和 ffprobe。选择 **后台服务 → 安装并启动**，从 PyPI 安装适合这台电脑的最新稳定版。 |
-| NAS 或服务器 | 选择 **远程服务**，输入已授权的 HTTPS 服务地址或本地隧道地址，点击 **连接**。在运行 DSH 的设备上安装 OpenDirector CLI，供会话调用。 |
+</details>
 
 <details>
 <summary>下载源与安装校验</summary>
@@ -83,23 +110,14 @@ DSH 会优先连接当前工作区里已启动的服务。桌面应用和后台�
 
 </details>
 
-安装前，面板会显示后台服务的最新兼容版本。安装过程中，进度旁会显示版本号。如果没查到版本，点击 **重新检测**，或直接安装，DSH 会再查一次。
+<details>
+<summary>找不到以前的工程？</summary>
+
+DSH 会优先连接当前工作区里已启动的服务。桌面应用和后台服务默认共享 `~/.opendirector` 里的工程，Python 运行环境各自独立。两种版本可以同时安装。指定启动时，如果另一种服务已占用工作区，请连接已有服务，或先关闭它再启动所选版本。
 
 在 **搜索工程** 中输入部分名称或工程 ID，点击结果打开画布。切换工作区后，新建 DSH 会话继续创作。原服务上的任务会继续运行。
 
-也可以直接在会话里查找工程。
-
 > 找出名称里带「咖啡馆」的工程，按最近修改时间排序。列出工程名和 ID，先别打开工程。
-
-<details>
-<summary>查看 DSH 插件安装截图</summary>
-
-![在 DeepSeek Harness 的添加插件窗口输入 dsh-opendirector](https://raw.githubusercontent.com/ThinkFlowLab/OpenDirector/3a198ba61cbc3754e6afb5e4da87ca9735269760/docs/guides/assets/dsh-plugin-install.jpg)
-
-</details>
-
-<details>
-<summary>打开原有工作区或指定工程目录</summary>
 
 启动 DSH 前，将 `OPENDIRECTOR_ROOT` 设为工程所在的工作区。旧版 DSH 工作区位于 `$DSH_HOME/opendirector-connector/workspace`，默认路径为 `~/.dsh/opendirector-connector/workspace`。切换目录会保留原位置的工程。
 
