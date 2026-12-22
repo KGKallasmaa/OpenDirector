@@ -68,7 +68,7 @@ test("Studio srcdoc embeds the bundled Noto CJK font and exposes runtime errors 
   assert.match(srcdoc, /url\("\/fonts\/NotoSansCJKsc-Regular\.otf"\)\s*format\("opentype"\)/);
   assert.match(
     srcdoc,
-    /unicode-range:\s*U\+2E80-2EFF, U\+3000-303F, U\+31C0-31EF, U\+3400-4DBF, U\+4E00-9FFF, U\+F900-FAFF, U\+FE30-FE4F, U\+FF00-FFEF, U\+20000-2FA1F;/,
+    /unicode-range:\s*U\+2E80-2EFF, U\+2F00-2FDF, U\+3000-303F, U\+3040-309F, U\+30A0-30FF, U\+3100-312F, U\+3130-318F, U\+31A0-31BF, U\+31C0-31EF, U\+31F0-31FF, U\+3200-32FF, U\+3300-33FF, U\+3400-4DBF, U\+4E00-9FFF, U\+A960-A97F, U\+AC00-D7AF, U\+D7B0-D7FF, U\+F900-FAFF, U\+FE30-FE4F, U\+FF00-FFEF, U\+20000-2FA1F;/,
   );
   assert.doesNotMatch(srcdoc, /__NOTO_FONT_URL__/);
   assert.doesNotMatch(srcdoc, /__PIXEL_FONT_URL__/);

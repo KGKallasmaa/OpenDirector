@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from io import BytesIO
+import inspect
 import json
 import re
 import shutil
@@ -48,11 +49,12 @@ def _chinese_web(*, script: str = "") -> dict:
     }
 
 
-def _chinese_web_for_text(text: str) -> dict:
+def _web_for_text(text: str) -> dict:
     web = _chinese_web()
     web["html"] = (
         '<h1 data-clip-id="title" data-track="text" data-start="0" data-enter="none" '
-        f'style="position:absolute;left:0;top:0;width:640px;font-size:90px;color:#fff;">{text}</h1>'
+        "style=\"position:absolute;left:0;top:0;width:640px;font-size:90px;color:#fff;"
+        f"font-family:'Noto Sans CJK SC',sans-serif;\">{text}</h1>"
     )
     return web
 
@@ -137,8 +139,10 @@ def test_render_html_and_studio_preview_embed_bundled_noto_font() -> None:
         repo / "apps/web/src/features/motion/motionWebSrcdoc.ts"
     ).read_text(encoding="utf-8")
     expected_unicode_range = (
-        "unicode-range: U+2E80-2EFF, U+3000-303F, U+31C0-31EF, U+3400-4DBF, "
-        "U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-2FA1F;"
+        "unicode-range: U+2E80-2EFF, U+2F00-2FDF, U+3000-303F, U+3040-309F, U+30A0-30FF, "
+        "U+3100-312F, U+3130-318F, U+31A0-31BF, U+31C0-31EF, U+31F0-31FF, U+3200-32FF, "
+        "U+3300-33FF, U+3400-4DBF, U+4E00-9FFF, U+A960-A97F, U+AC00-D7AF, U+D7B0-D7FF, "
+        "U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF, U+20000-2FA1F;"
     )
     assert '@font-face' in css_source
     assert 'font-family: "Noto Sans CJK SC"' in css_source
@@ -193,6 +197,8 @@ def test_render_page_loads_bundled_cjk_font_only_for_cjk_text(tmp_path: Path) ->
     pages = [
         ("Hello World", "unloaded"),
         ("中文测试导出", "loaded"),
+        ("日本語テスト", "loaded"),
+        ("한국어 테스트", "loaded"),
     ]
     chrome = mwr._ChromePipeSession(chrome_bin, 640, 360)
     try:
@@ -207,7 +213,7 @@ def test_render_page_loads_bundled_cjk_font_only_for_cjk_text(tmp_path: Path) ->
             page = tmp_path / f"page-{index}.html"
             page.write_text(
                 build_web_motion_render_html(
-                    web=_chinese_web_for_text(text),
+                    web=_web_for_text(text),
                     duration=1.0,
                     fps=10,
                     media_bindings=[],
@@ -252,6 +258,11 @@ def test_render_page_loads_bundled_cjk_font_only_for_cjk_text(tmp_path: Path) ->
             assert statuses.get("Noto Sans CJK SC") == expected_noto_status, statuses
     finally:
         chrome.close()
+
+
+def test_inspect_default_deadline_uses_existing_maximum_cap() -> None:
+    default = inspect.signature(inspect_web_motion_frames).parameters["deadline_seconds"].default
+    assert default == 30.0
 
 
 def test_source_checkout_api_serves_bundled_font_for_http_render_pages(tmp_path: Path) -> None:

@@ -3308,7 +3308,7 @@ def inspect_web_motion_frames(
     media_bindings: list[dict[str, Any]] | None = None,
     base_url: str | None = None,
     extra_headers: dict[str, str] | None = None,
-    deadline_seconds: float = 15.0,
+    deadline_seconds: float = 30.0,
     project_id: str | None = None,
     assets_service: Any | None = None,
     cancel_event: threading.Event | None = None,
