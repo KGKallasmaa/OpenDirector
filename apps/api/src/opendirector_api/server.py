@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import uvicorn
 
+from opendirector.domain.access import local_access_config
 from opendirector.infrastructure.server_discovery import remove_server_discovery, write_server_discovery
 from opendirector.installation import initialize_folders
 
@@ -111,13 +112,13 @@ def main() -> None:
     from opendirector_api.main import create_app
 
     def application():
-        app = create_app()
+        app = create_app(access_config=local_access_config(container=args.container))
         if guard:
             register_workspace(workspace, Path(guard))
         return app
 
     config = uvicorn.Config(application, factory=True, host='0.0.0.0' if args.container else '127.0.0.1',
-                            port=args.port,
+                            port=args.port, proxy_headers=False,
                             log_config=logging_config(args.log_level), timeout_graceful_shutdown=10)
     server = LocalServer(config)
     if args.parent_control:

@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
+from opendirector.domain.access import loopback_base_url_from_server
 from opendirector.application.library.creation_assets import CreationAssets
 from opendirector.application.creation.creation_media_publication import (
     prepare_motion_publication,
@@ -115,6 +116,43 @@ def _normalize_optional_data_url(value: str | None) -> str | None:
 def _is_loopback_base_url(base_url: str) -> bool:
     parts = urlsplit(str(base_url or "").strip())
     return parts.scheme.lower() == "http" and (parts.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+
+
+def _loopback_base_url_from_server(server: Any) -> str | None:
+    return loopback_base_url_from_server(server)
+
+
+def _explicit_internal_base_url(value: Any) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    parts = urlsplit(raw)
+    if (
+        parts.scheme.lower() != "http"
+        or parts.username is not None
+        or parts.password is not None
+        or parts.path not in {"", "/"}
+        or parts.query
+        or parts.fragment
+        or parts.hostname not in {"127.0.0.1", "localhost", "::1"}
+    ):
+        return None
+    try:
+        port = parts.port or 80
+    except ValueError:
+        return None
+    return loopback_base_url_from_server((parts.hostname, port))
+
+
+def _render_base_url(request: Request) -> str | None:
+    app = request.scope.get("app")
+    state = getattr(app, "state", None)
+    if getattr(state, "lan_access", None) is not None:
+        return None
+    explicit = getattr(state, "motion_internal_base_url", None)
+    if explicit is not None:
+        return _explicit_internal_base_url(explicit)
+    return _loopback_base_url_from_server(request.scope.get("server"))
 
 
 class MotionTextInput(BaseModel):
@@ -330,7 +368,7 @@ def motion_routes(
 
     @router.post("/chat")
     async def chat_motion_director(body: MotionChatRequest, request: Request):
-        base_url = str(request.base_url).rstrip("/")
+        render_base_url = _render_base_url(request)
         extra_headers = {"X-OpenDirector-Request": "1"}
         desktop_token = request.headers.get("x-opendirector-desktop")
         if desktop_token:
@@ -363,7 +401,7 @@ def motion_routes(
                     reference_images=[item.model_dump() for item in body.referenceImages],
                     style_apply_layout=body.styleApplyLayout,
                     style_directive=body.styleDirective,
-                    render_base_url=base_url if _is_loopback_base_url(base_url) else None,
+                    render_base_url=render_base_url,
                     render_headers=extra_headers,
                     project_id=body.projectId,
                     assets_service=assets_svc,
@@ -412,7 +450,7 @@ def motion_routes(
 
     @router.post("/inspect-frames")
     async def inspect_motion_frames(body: MotionInspectFramesRequest, request: Request):
-        base_url = str(request.base_url).rstrip("/")
+        base_url = _render_base_url(request)
         extra_headers = {"X-OpenDirector-Request": "1"}
         desktop_token = request.headers.get("x-opendirector-desktop")
         if desktop_token:
@@ -455,7 +493,7 @@ def motion_routes(
                 seam_at=body.seamAt,
                 mobile_preview=body.mobilePreview,
                 media_bindings=visual_bindings,
-                base_url=base_url if _is_loopback_base_url(base_url) else None,
+                base_url=base_url,
                 extra_headers=extra_headers,
                 project_id=body.projectId,
                 assets_service=assets_svc,
@@ -542,7 +580,7 @@ def motion_routes(
 
     @router.post("/render-jobs")
     async def start_motion_render_job(body: MotionWebRenderRequest, request: Request):
-        base_url = str(request.base_url).rstrip("/")
+        base_url = _render_base_url(request)
         extra_headers = {"X-OpenDirector-Request": "1"}
         desktop_token = request.headers.get("x-opendirector-desktop")
         if desktop_token:
@@ -561,7 +599,7 @@ def motion_routes(
                 audio_sources=audio_sources,
                 audio_volume=body.audioVolume,
                 video_audio_volume=body.videoAudioVolume,
-                base_url=base_url if _is_loopback_base_url(base_url) else None,
+                base_url=base_url,
                 extra_headers=extra_headers,
                 project_id=body.projectId,
                 assets_service=assets_svc,

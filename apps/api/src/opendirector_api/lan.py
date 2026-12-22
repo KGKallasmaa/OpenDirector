@@ -9,6 +9,8 @@ from pathlib import Path
 import uvicorn
 from fastapi import Request, Response
 
+from opendirector.domain.access import AccessConfig, evaluate_asgi_scope, lan_access_config
+
 
 class LanAccess:
     def __init__(self, address: str, port: int, password: bytes, *, ssh_browser_port: int | None = None):
@@ -25,21 +27,21 @@ class LanAccess:
             raise ValueError('OpenDirector')
         self.expected_authorization = b'Basic ' + b64encode(b'od:' + password)
 
+    def access_config(self, scope: dict) -> AccessConfig:
+        if self.ssh_browser_port is not None and scope.get('scheme') == 'http':
+            return lan_access_config(
+                f'127.0.0.1:{self.ssh_browser_port}',
+                scheme='http',
+                required_server_hosts=('127.0.0.1',),
+                require_local_entry=True,
+            )
+        return lan_access_config(self.authority, scheme='https')
+
     def reject(self, request: Request) -> Response | None:
-        headers = request.headers
-        scheme, authority = 'https', self.authority
-        if self.ssh_browser_port is not None and request.scope['scheme'] == 'http':
-            server = request.scope.get('server')
-            if not server or server[0] != '127.0.0.1' or not request.client or request.client.host != '127.0.0.1':
-                return Response(status_code=403)
-            scheme, authority = 'http', f'127.0.0.1:{self.ssh_browser_port}'
-        if request.scope['scheme'] != scheme or headers.getlist('host') != [authority]:
+        decision = evaluate_asgi_scope(request.scope, self.access_config(request.scope))
+        if not decision.allowed:
             return Response(status_code=403)
-        if headers.getlist('origin') not in ([], [f'{scheme}://{authority}']):
-            return Response(status_code=403)
-        if headers.get('sec-fetch-site') in ('cross-site', 'same-site'):
-            return Response(status_code=403)
-        credentials = headers.getlist('authorization')
+        credentials = request.headers.getlist('authorization')
         if len(credentials) != 1 or not compare_digest(
             credentials[0].encode('latin1'), self.expected_authorization
         ):

@@ -2,7 +2,10 @@
   "schema_version": 1,
   "default_shard": "core",
   "shards": {
-    "core": [],
+    "core": [
+      "tests/python/core/test_access.py",
+      "tests/python/motion/test_motion_render_base_url.py"
+    ],
     "creation": [
       "tests/python/agent/test_assistant_revision.py",
       "tests/python/agent/test_bench_turn_timing.py",

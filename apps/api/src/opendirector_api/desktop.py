@@ -183,7 +183,7 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
                       'migrationAvailable': legacy is not None})
 
     server = DesktopServer(uvicorn.Config(app, log_config=logging_config(), access_log=False,
-                                         timeout_graceful_shutdown=15))
+                                         proxy_headers=False, timeout_graceful_shutdown=15))
 
     async def control() -> None:
         while True:
