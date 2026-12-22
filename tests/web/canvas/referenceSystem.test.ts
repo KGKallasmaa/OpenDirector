@@ -1351,3 +1351,15 @@ test("mixed kinds, missing sources and locked nodes cannot partially connect", (
     ["text", "video"],
   );
 });
+
+test("generation mentions rank connected identities first without changing other pickers", () => {
+  const nodes = ["one", "two", "three"].map((src) =>
+    createNode("image", undefined, { title: "same.png", mediaRole: "asset", src }),
+  );
+  const original = referenceCandidates(nodes, []);
+  const linked = referenceCandidates(nodes, [], () => null, new Set([nodes[2]!.id]));
+  assert.deepEqual(linked.map((item) => item.id), [2, 0, 1].map((index) => original[index]!.id));
+  assert.equal(linked[0]!.connected, true);
+  assert.equal(original[2]!.connected, undefined);
+  assert.deepEqual(linked.slice(1), original.slice(0, 2));
+});

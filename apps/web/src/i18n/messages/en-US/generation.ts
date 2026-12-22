@@ -323,6 +323,7 @@ export const generation = {
   "generation.frame.missingOriginal":
     "The original media is not connected. Choose it again.",
   "generation.frame.unavailableTag": " (media unavailable)",
+  "generation.frame.projectImages": "Project images",
   "generation.frame.addImage": "Add image reference…",
   "generation.reference.add": "Add reference",
   "generation.reference.addMusic": "Add reference music",

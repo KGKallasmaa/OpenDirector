@@ -415,6 +415,7 @@ test("first_last_frame_connections", async () => {
     await collapseCanvasAssistant(page);
 
     // Two distinct real images, each uploaded as its own canvas node.
+    let firstImage;
     for (const [index, color] of ["#d33", "#36c"].entries()) {
       const png = await page.evaluate((color) => {
         const canvas = document.createElement("canvas");
@@ -424,6 +425,7 @@ test("first_last_frame_connections", async () => {
         context.fillRect(0, 0, 256, 256);
         return canvas.toDataURL("image/png").split(",")[1];
       }, color);
+      if (index === 0) firstImage = Buffer.from(png, "base64");
       await page.getByLabel("选择本地素材文件", { exact: true }).setInputFiles({
         name: `frame-${index + 1}.png`,
         mimeType: "image/png",
@@ -540,6 +542,19 @@ test("first_last_frame_connections", async () => {
     assert.equal(role(images[0]), "first_frame");
     assert.equal(role(images[1]), "last_frame");
 
+    await last.selectOption("");
+    const lastRef = saved.references.find((ref) => ref.active && ref.role === "last_frame");
+    await until(snapshot, (value) => value.references.some((ref) =>
+      ref.active && ref.id === lastRef.id && ref.role !== "last_frame"), "connected image unassigned");
+    await last.selectOption("__add_reference__");
+    const existing = page.locator(".cw-lib-dialog");
+    await existing.getByRole("tab", { name: "画布", exact: true }).click();
+    await existing.getByText("当前画布", { exact: true }).click();
+    await existing.getByRole("checkbox", { name: "选择：frame-2.png" }).click();
+    await existing.locator(".cw-lib-footer button").click();
+    await until(snapshot, (value) => value.references.some((ref) =>
+      ref.active && ref.id === lastRef.id && ref.role === "last_frame"), "connected image reassigned");
+
     // The assignment survives a reload.
     await page.reload();
     await page
@@ -551,6 +566,7 @@ test("first_last_frame_connections", async () => {
       (value) => value === images[1],
       "last frame after reload",
     );
+    assert.equal((await snapshot()).references.filter((ref) => ref.active).length, 2);
     await node(videoId).locator(".cw-node-title").click({ button: "right" });
     await page.getByText("复制副本", { exact: true }).click();
     const duplicated = await until(
@@ -564,6 +580,58 @@ test("first_last_frame_connections", async () => {
         !saved.references.some((original) => original.id === ref.id));
       assert.equal(copied?.source.id, images[index]);
     }
+    await addCanvasNode(page, "视频");
+    await chooseGenerationModel(page, `config:${minimax.id}`);
+    await page.getByLabel("视频创作模式", { exact: true }).selectOption("first-last");
+    await last.selectOption("__add_reference__");
+    const library = page.locator(".cw-lib-dialog");
+    await library.getByRole("tab", { name: "画布", exact: true }).click();
+    await library.getByText("当前画布", { exact: true }).click();
+    await library.getByRole("checkbox", { name: "选择：frame-2.png" }).click();
+    await until(
+      snapshot,
+      (value) => value.canvasItems.length === duplicated.canvasItems.length + 1 &&
+        value.generationSpecs.filter((spec) => spec.parameters?.videoMode === "first_frame").length >= 3,
+      "new video and mode saved while the picker is open",
+    );
+    await page.waitForFunction(() => {
+      const thumbs = document.querySelectorAll(".cw-lib-dialog .cw-lib-thumb img");
+      return thumbs.length === 2 && [...thumbs].every((img) => img.naturalWidth > 0);
+    });
+    await library.locator(".cw-lib-footer button").click();
+    const updated = await until(
+      snapshot,
+      (value) => value.references.filter((ref) => ref.active).length === 5,
+      "frame selected through library",
+    );
+    const added = updated.references.find((ref) =>
+      ref.active && !duplicated.references.some((prior) => prior.id === ref.id));
+    assert.equal(added?.role, "last_frame");
+    assert.equal(added.source.id, images[1]);
+    const target = updated.canvasItems.find((item) =>
+      item.kind === "video" && !duplicated.canvasItems.some((old) => old.id === item.id));
+    await page.reload();
+    await page.getByText("已保存到本机", { exact: true }).waitFor({ state: "attached" });
+    await node(target.id).click();
+    assert.equal(await first.inputValue(), "");
+    assert.equal(await last.inputValue(), images[1]);
+    await first.selectOption("__add_reference__");
+    const name = `asset-${projectId.slice(0, 8)}.png`;
+    await library.locator('input[type="file"]').setInputFiles({
+      name, mimeType: "image/png", buffer: firstImage,
+    });
+    await library.getByRole("checkbox", { name: `选择：${name}` }).click();
+    await library.locator(".cw-lib-footer button").click();
+    await until(
+      snapshot,
+      (value) => value.references.filter((ref) => ref.active && ref.role === "first_frame").length === 3,
+      "first frame imported from library",
+    );
+    await page.reload();
+    await page.getByText("已保存到本机", { exact: true }).waitFor({ state: "attached" });
+    await node(target.id).click();
+    assert.ok(await first.inputValue());
+    assert.equal(await last.inputValue(), images[1]);
     assert.deepEqual(errors, []);
     console.log("first/last frame connections ok");
   } catch (error) {

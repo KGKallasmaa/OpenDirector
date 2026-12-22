@@ -46,10 +46,15 @@ try {
   });
   await page.route(/\/assistant\/runtimes\?probe=false$/, (route) =>
     route.fulfill({ json: [slowHarness, { ...codex, status: "checking" }, opencode, claude] }));
-  await page.route(/\/assistant\/runtimes\/(codex|opencode|claude)\/status$/, (route) =>
-    route.fulfill({ json: route.request().url().includes("codex") ? codex : route.request().url().includes("opencode") ? opencode : claude }));
+  const harnessStatus = { codex, opencode, claude };
+  await page.route(/\/assistant\/runtimes\/(codex|opencode|claude)\/status$/, (route) => {
+    const id = route.request().url().match(/runtimes\/([^/]+)\/status$/)?.[1] ?? "codex";
+    return route.fulfill({ json: harnessStatus[id] });
+  });
   await page.route("**/assistant/runtimes/default/status", (route) => route.fulfill({ json: defaultAgent }));
   const languageModel = `first-run-agent-${projectId.slice(0, 8)}`;
+  const secondLanguageModel = `first-run-agent-kept-${projectId.slice(0, 8)}`;
+  const unavailableHarnessModel = `first-run-agent-down-${projectId.slice(0, 8)}`;
   const videoModels = ["alpha", "beta"].map((suffix) => `first-run-video-${projectId.slice(0, 8)}-${suffix}`);
   const imageModel = `first-run-image-${projectId.slice(0, 8)}`;
   const chatImageModel = `chat-canvas-image-${projectId.slice(0, 8)}`;
@@ -66,6 +71,7 @@ try {
     const response = await route.fetch();
     const configs = await response.json();
     const models = configs.filter((item) => item.modelId === languageModel || item.modelId === chatImageModel ||
+      item.modelId === secondLanguageModel || item.modelId === unavailableHarnessModel ||
       (!onlyLanguage && !showBlockedImage && (videoModels.includes(item.modelId) || item.modelId === imageModel)));
     const savedLanguage = showSearchModels && configs.find((item) => item.modelId === languageModel);
     if (savedLanguage) models.push(
@@ -175,6 +181,8 @@ try {
   await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
   await welcome.getByRole("button", { name: "Continue", exact: true }).click();
   await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
+  const firstAssistant = await (await page.request.get(base + projectPath + "/assistant", { headers })).json();
+  assert.equal(firstAssistant.runtime, "default");
   assert.ok(await agentMode.isVisible() && await canvasMode.isVisible());
   assert.equal(await welcome.getByRole("checkbox").count(), 0);
   assert.equal(await welcome.getByRole("button", { name: "Import media" }).count(), 0);
@@ -233,6 +241,70 @@ try {
   const assistant = await page.request.get(base + projectPath + "/assistant", { headers });
   assert.ok(assistant.ok(), await assistant.text());
   assert.equal((await assistant.json()).runtime, "codex");
+
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await assistantTitle.waitFor();
+  await configureLanguage.click();
+  await welcome.getByRole("button", { name: "Add a language model", exact: true }).click();
+  await welcome.getByLabel("Service URL (Base URL)").fill("http://127.0.0.1:12345/v1");
+  await welcome.getByRole("button", { name: "Add manually" }).click();
+  await welcome.getByLabel(manualModelId, { exact: true }).fill(secondLanguageModel);
+  await welcome.getByRole("button", { name: "Add", exact: true }).click();
+  const savingSecond = page.waitForResponse((response) => response.url().endsWith("/api/model-configs/batch"));
+  await welcome.getByRole("button", { name: "Save and continue", exact: true }).click();
+  const secondReceipt = await savingSecond;
+  assert.ok(secondReceipt.ok(), await secondReceipt.text());
+  const [savedSecond] = await secondReceipt.json();
+  configuredIds.push(savedSecond.id);
+  await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
+  await welcome.getByText("Selected assistant: Codex", { exact: true }).waitFor();
+  const keptHarness = await (await page.request.get(base + projectPath + "/assistant", { headers })).json();
+  assert.equal(keptHarness.runtime, "codex");
+  assert.equal(keptHarness.modelSelections.agent, savedSecond.id);
+
+  await page.reload();
+  await welcomeTitle.waitFor();
+  await getStarted.click();
+  await assistantTitle.waitFor();
+  const reopenedHarness = await (await page.request.get(base + projectPath + "/assistant", { headers })).json();
+  assert.equal(reopenedHarness.runtime, "codex");
+  assert.equal(reopenedHarness.modelSelections.agent, savedSecond.id);
+
+  harnessStatus.codex = { ...codex, available: false };
+  await welcome.getByRole("button", { name: "Use an existing harness", exact: true }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll("dialog.cw-welcome button")]
+    .some((button) => button.textContent?.trim().startsWith("Codex") && button.disabled));
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await assistantTitle.waitFor();
+  await configureLanguage.click();
+  await welcome.getByRole("button", { name: "Add a language model", exact: true }).click();
+  await welcome.getByLabel("Service URL (Base URL)").fill("http://127.0.0.1:12345/v1");
+  await welcome.getByRole("button", { name: "Add manually" }).click();
+  await welcome.getByLabel(manualModelId, { exact: true }).fill(unavailableHarnessModel);
+  await welcome.getByRole("button", { name: "Add", exact: true }).click();
+  const savingUnavailable = page.waitForResponse((response) => response.url().endsWith("/api/model-configs/batch"));
+  await welcome.getByRole("button", { name: "Save and continue", exact: true }).click();
+  const unavailableReceipt = await savingUnavailable;
+  assert.ok(unavailableReceipt.ok(), await unavailableReceipt.text());
+  configuredIds.push(...(await unavailableReceipt.json()).map((model) => model.id));
+  await welcome.getByRole("alert")
+    .getByText("This assistant isn’t available right now. Check its setup or choose another way to connect.").waitFor();
+  const stoppedHarness = await (await page.request.get(base + projectPath + "/assistant", { headers })).json();
+  assert.equal(stoppedHarness.runtime, "codex");
+  assert.equal(stoppedHarness.modelSelections.agent, savedSecond.id);
+  harnessStatus.codex = codex;
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await assistantTitle.waitFor();
+  await welcome.getByRole("button", { name: "Use an existing harness", exact: true }).click();
+  await welcome.getByRole("button", { name: /^OpenCode/ }).click();
+  const opencodeLanguage = welcome.getByRole("searchbox", { name: "Search language models" });
+  await opencodeLanguage.waitFor();
+  await welcome.getByRole("button", { name: new RegExp(`^${languageModel}`) }).click();
+  await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
+  const switchedHarness = await (await page.request.get(base + projectPath + "/assistant", { headers })).json();
+  assert.equal(switchedHarness.runtime, "opencode");
 
   assert.equal(await welcome.getByRole("checkbox", { checked: true }).count(), 0);
   await canvasMode.click();

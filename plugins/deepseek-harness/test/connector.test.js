@@ -132,10 +132,8 @@ test('opening the panel restores a valid binding, falls back in order and respec
   const desktop = 'http://127.0.0.1:18661',
     local = 'http://127.0.0.1:18662',
     remote = 'https://studio.test'
-  for (const [folder, mode, url] of [
-    [dir, 'desktop', desktop],
-    [join(root, 'workspace'), 'api', local],
-  ]) {
+  async function publish(mode, url) {
+    const folder = dir
     await mkdir(join(folder, '.opendirector'), { recursive: true })
     await writeFile(
       join(folder, '.opendirector/server.json'),
@@ -149,6 +147,7 @@ test('opening the panel restores a valid binding, falls back in order and respec
       }),
     )
   }
+  await publish('desktop', desktop)
   let platform = hostPlatform()
   const live = new Set([desktop, local, remote])
   t.mock.method(globalThis, 'fetch', async (url) => {
@@ -189,8 +188,13 @@ test('opening the panel restores a valid binding, falls back in order and respec
   live.delete(remote)
   assert.equal(await open(), desktop)
   live.delete(desktop)
+  await publish('api', local)
   assert.equal((await r.status()).desktopUpdate, undefined)
   assert.equal(await open(), local)
+  assert.equal((await r.status()).shared.url, local)
+  assert.equal((await r.status()).running, null)
+  await r.change('install', null, (await r.status()).revision)
+  assert.equal((await r.status()).installed, false)
   live.delete(local)
   assert.equal(await open(), undefined)
   live.add(remote)
@@ -209,7 +213,11 @@ test('stop refuses a stale or foreign local service record without changing the 
   await mkdir(folder, { recursive: true })
   const old = process.env.DSH_HOME
   process.env.DSH_HOME = dir
+  const previous = process.env.OPENDIRECTOR_ROOT
+  process.env.OPENDIRECTOR_ROOT = workspace
   const r = await import('../runtime.js?stop-test').finally(() => {
+    if (previous === undefined) delete process.env.OPENDIRECTOR_ROOT
+    else process.env.OPENDIRECTOR_ROOT = previous
     if (old === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = old
   })
@@ -288,6 +296,34 @@ test('read the stopped installation without starting it or guessing an ambiguous
   assert.equal(installedVersion(dir), '0.1.8')
   await mkdir(join(site, 'opendirector-0.1.10.dist-info'))
   assert.equal(installedVersion(dir), undefined)
+})
+
+test('uninstall protects a workspace nested in the managed runtime', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'od-uninstall-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const root = join(dir, 'opendirector-connector')
+  const env = join(root, 'runtime-abc123')
+  const workspace = join(env, 'runtime', 'projects')
+  const { layout } = await import('../local-runtime.js')
+  const { site, cli } = layout(env)
+  await mkdir(join(site, 'opendirector-0.1.9.dist-info'), { recursive: true })
+  await mkdir(join(cli, '..'), { recursive: true })
+  await mkdir(workspace, { recursive: true })
+  await writeFile(join(env, 'runtime', 'pyvenv.cfg'), 'home = python')
+  await writeFile(cli, '')
+  await writeFile(join(workspace, 'project.json'), 'keep')
+  await writeFile(join(root, 'active-runtime.json'), JSON.stringify('runtime-abc123'))
+  const { DSH_HOME, OPENDIRECTOR_ROOT } = process.env
+  process.env.DSH_HOME = dir
+  process.env.OPENDIRECTOR_ROOT = workspace
+  const r = await import('../runtime.js?uninstall-test').finally(() => {
+    for (const [key, value] of Object.entries({ DSH_HOME, OPENDIRECTOR_ROOT })) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  await assert.rejects(r.change('uninstall', { id: 'runtime-abc123:0.1.9' }, 0), /uninstallFailed/)
+  assert.equal(await readFile(join(workspace, 'project.json'), 'utf8'), 'keep')
 })
 
 test('local polling coalesces checks, backs off offline and compares with the installed version', async () => {

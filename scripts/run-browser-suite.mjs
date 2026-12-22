@@ -88,6 +88,7 @@ const workflows = [
   },
   { name: "first-run setup", script: "tests/browser/canvas/first_run.mjs" },
   { name: "first-run harness without model", script: "tests/browser/canvas/first_run_harness_without_model.mjs" },
+  { name: "first-run added models", script: "tests/browser/canvas/first_run_added_models.mjs" },
   { name: "welcome draft preview", script: "tests/browser/canvas/welcome_draft_preview.mjs" },
   { name: "multimodal connection", script: "tests/browser/model_connection.mjs" },
   { name: "selection toolbar hover", script: "tests/browser/canvas/selection_toolbar_hover.mjs" },

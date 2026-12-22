@@ -507,4 +507,5 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 
 - **Trigger / 触发** — Offering local installation on Windows. / 在 Windows 上提供本地服务安装。
 - **Evidence / 证据** — The local installer in 0.2.1 used POSIX virtual environment paths and macOS launchctl even when Desktop used a Windows installer. A failed install could leave a CLI file behind. / 0.2.1 的本地服务安装流程仍使用 POSIX 虚拟环境路径和 macOS 的 launchctl。安装失败后可能留下命令行文件。
-- **Check / 检查** — Start with a clean Windows profile. Check a missing dependency, reopen the panel, retry installation and confirm that the local workspace connects and stops independently of Desktop. / 使用全新 Windows 配置，检查缺少依赖时的提示，重新打开面板后重试安装，确认独立工作区可以在不影响桌面版的情况下连接和停止。
+- **Check / 检查** — Start with a clean Windows profile. Check a missing dependency, reopen the panel, retry installation and confirm that a second profile reads the same projects without taking control of the running process. / 使用全新 Windows 配置，检查缺少依赖时的提示，重新打开面板后重试安装，确认第二个配置能读取相同工程，且不能关闭原进程。
+- **First installation / 首次安装** — A service pinned to 0.1.8 passed the lifecycle smoke even after PyPI offered 0.1.9. Compare the installed distribution and running version with an independent stable wheel resolution, then wait for the first update check. / 即使 PyPI 已提供 0.1.9，固定安装 0.1.8 仍能通过启停测试。应独立解析兼容稳定版，对照安装版本和运行版本，再等待首次更新检查完成。

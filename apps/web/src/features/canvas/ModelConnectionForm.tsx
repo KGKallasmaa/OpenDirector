@@ -108,11 +108,17 @@ function supportedMatch(
   return match && protocol ? { protocol, url: match.url } : undefined;
 }
 
+function defaultProtocol(kind: ConnectionKind, connectionType: "api" | "self_hosted"): Protocol {
+  return kind === "video" && connectionType === "self_hosted"
+    ? "vllm_omni" : PROTOCOL_OPTIONS[kind][0][0];
+}
+
 function rematch(
   state: KindState,
   kind: ConnectionKind,
   models: ModelConfig[],
   url: string,
+  connectionType: "api" | "self_hosted",
 ): KindState {
   if (state.protocolChosen) {
     const serviceUrl = protocolServiceUrl(kind, state.protocol, url) ?? url;
@@ -121,7 +127,7 @@ function rematch(
       : { ...state, serviceUrl, selectionInitialized: false };
   }
   const match = supportedMatch(kind, models, url);
-  const protocol = match?.protocol ?? PROTOCOL_OPTIONS[kind][0][0];
+  const protocol = match?.protocol ?? defaultProtocol(kind, connectionType);
   const serviceUrl = match?.url ?? url;
   return protocol === state.protocol && serviceUrl === state.serviceUrl
     ? state
@@ -202,6 +208,7 @@ function initialKindStates(
   draft: Partial<Record<ConnectionKind, ConnectionKindDraft>> | undefined,
   url: string,
   models: ModelConfig[],
+  connectionType: "api" | "self_hosted",
 ): Record<ConnectionKind, KindState> {
   const state = {} as Record<ConnectionKind, KindState>;
   for (const { id } of MODEL_KINDS) {
@@ -210,7 +217,7 @@ function initialKindStates(
     const match = protocolChosen ? undefined : supportedMatch(id, models, url);
     const protocol = protocolChosen
       ? value!.protocol!
-      : match?.protocol ?? value?.protocol ?? PROTOCOL_OPTIONS[id][0][0];
+      : match?.protocol ?? value?.protocol ?? defaultProtocol(id, connectionType);
     state[id] = {
       enabled: value?.enabled ?? (!draft && id === "agent"),
       protocol,
@@ -260,7 +267,7 @@ export function ModelConnectionForm({
   const [proxyMode, setProxyMode] = useState<"system" | "direct">(startDraft?.proxyMode ?? "direct");
   const [capabilityAutoCheck, setCapabilityAutoCheck] = useState(startDraft?.capabilityAutoCheck ?? true);
   const [kinds, setKinds] = useState(() =>
-    initialKindStates(initialState?.kinds ?? initialKinds, startUrl, catalog.models),
+    initialKindStates(initialState?.kinds ?? initialKinds, startUrl, catalog.models, connectionType),
   );
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState("");
@@ -560,7 +567,7 @@ export function ModelConnectionForm({
                     let changed = false;
                     const matched = { ...current };
                     for (const kind of Object.keys(current) as ConnectionKind[]) {
-                      const state = rematch(current[kind], kind, catalog.models, next);
+                      const state = rematch(current[kind], kind, catalog.models, next, connectionType);
                       if (state !== current[kind]) {
                         matched[kind] = state;
                         changed = true;
@@ -579,7 +586,12 @@ export function ModelConnectionForm({
                 onChange={(event) => {
                   resetDiscovery();
                   clearAttempts();
-                  setConnectionType(event.currentTarget.value as "api" | "self_hosted");
+                  const next = event.currentTarget.value as "api" | "self_hosted";
+                  setConnectionType(next);
+                  setKinds((current) => ({
+                    ...current,
+                    video: rematch(current.video, "video", catalog.models, url, next),
+                  }));
                 }}
               >
                 <option value="api">{t("models.service.providerApi")}</option>

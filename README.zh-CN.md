@@ -62,13 +62,14 @@
 
 ---
 
-OpenDirector 是本地优先的开源 AI 多模态创作工具（Video Harness），支持桌面端和浏览器。你可以让 Agent 生成素材，选好版本后在时间线上剪辑，再导出 MP4。
+**OpenDirector 是一款开源 AI 视频创作与剪辑工具。** 从一份剧本或一段视频开始，让 AI 助手设计分镜、生成画面、替换角色。你随时可以接手改台词、挑镜头，在时间线上剪出成片，导出 MP4。
 
-可接入自部署的 vLLM-Omni。支持的云端商业 API 包括 Seedance 2.5、HappyWan、Kling 4.5 Preview、Kling 4.0、MAGI-2 和 MiniMax-H3。
+- **生成视频** · 在同一个工程里使用 HappyWan、Kling 4.5 Preview、Seedance 2.6、MAGI-2 和 MiniMax-H3 等商业模型。
+- **修改已有视频** · 在[角色替换工坊](docs/guides/character-workshop.zh-CN.md)里按镜头换人，也可以用 vLLM-Omni 部署的 FastH3 局部重拍、擦除字幕或续写视频。
+- **在自己的设备上创作** · 通过 ComfyUI 或 vLLM-Omni 运行[本地模型](docs/guides/local-models.zh-CN.md)，生成视频、图片、音乐和配音。
+- **桌面与浏览器** · 在电脑上打开桌面版，或用 [Docker](docs/guides/docker.zh-CN.md) 把 OpenDirector 装到 NAS 或 Linux 服务器上，打开浏览器就能剪片。
 
-[本地部署](docs/guides/local-models.zh-CN.md)支持 [MiniMax H3 Lite](https://thinkflowlab.github.io/OpenDirector/zh-cn/guides/local-minimax-h3/)、MOSS-Image、YuE2-3B、Breeze-TTS-2、MOSS-TTS-Nano、Qwen3-ASR 和 MOSS-Transcribe-Diarize 等模型，具体取决于平台和硬件。
-
-你和 Agent 共用一个可编辑的工程。你可以随时切换**对话**和**画布**。任何能运行本机命令的 Agent 都可以调用 [`opendirector` CLI](docs/guides/cli.md)，继续操作这个工程。
+你和 Agent 共用一个可编辑的工程。你可以随时切换**对话**和**画布**。任何能运行本机命令的 Agent 都可以调用 [`opendirector cli`](docs/guides/cli.md)，继续操作这个工程。
 
 ## 架构
 
@@ -85,11 +86,30 @@ OpenDirector 的创作框架（Creative Harness）通过本地 Project Host 连�
 
 ## 最新动态 🔥
 
-- [2026/12/21] 我们在 [v0.1.9](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.9) 中推出了**角色替换工坊**，可以按镜头替换视频中的角色。这个版本还支持用 HappyWan Edit 编辑多个镜头、用 HappyWan 优速版生成 4K HDR 视频，以及把 DOCX 剧本拆成可编辑的文字分镜。我们还新增了 DeepSeek Harness 侧栏、OpenRouter 接入、Linux CUDA 本地模型自动部署和 Docker Compose 安装。
-- [2026/12/11] 我们发布了 [v0.1.8](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.8)，新增结构参考和视频脱模，重新生成视频时可以参考原片的动作和机位。这个版本还支持本地部署 MiniMax H3 轻量版、在 Motion Studio 中局部修改动效，以及用 Seed Audio 1.5 从文字生成音频。
-- [2026/12/04] 我们发布了 [v0.1.7](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.7)，新增 **Motion Studio**，支持在网页上编辑声明式动效、无头渲染 MP4 和通过 CLI 操作。这个版本还增加了对话和画布两种模式、从网页链接导入视频、版本对比与导出，以及本地视频压缩。
-- [2026/11/21] 我们发布了 [v0.1.5](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.5)，提供 macOS（Apple 芯片）和 Windows（x64）桌面安装包，以及可一键导入的官方示例画布。
-- [2026/11/06] 我们发布了 [v0.1.0](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.0)，这是 OpenDirector 的首个版本，支持 AI 生成、在画布上管理素材、编辑媒体，以及从时间线导出。
+- [2026/12/21] 我们发布了 [v0.1.9](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.9)，带来更强的视频生成、编辑和本地创作能力。
+  - 🎬 **前沿视频模型**：用 HappyWan、Kling 4.5 Preview、Seedance 2.6 生成镜头，用 HappyWan 优速版生成 4K HDR 视频。
+  - 🎭 **角色替换工坊**：自动拆分镜头，选中要替换的人物，其他镜头保留原片。
+  - ✂️ **AI 视频编辑**：用 HappyWan Edit 一次修改多个镜头，还能局部重拍、擦除字幕、续写视频。
+  - 📝 **剧本转分镜**：导入 Word 剧本，AI 自动拆成可编辑的分镜，改好台词就能逐镜生成视频。
+  - 💻 **本地 AI 创作**：用 MiniMax H3 Lite 生成视频，通过 ComfyUI 或 vLLM-Omni 在本地画分镜、作曲、配音。
+  - 📦 **NAS 部署**：用 Docker 把 OpenDirector 装到 NAS 或个人服务器上，打开浏览器就能剪片。
+- [2026/12/11] 我们发布了 [v0.1.8](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.8)，让新镜头沿用原片的动作和机位。
+  - 🎥 **结构参考与视频脱模**：从原片提取动作和机位，用它们指导新镜头的生成。
+  - 💻 **本地视频生成**：在 Windows 电脑上运行 MiniMax H3 Lite，直接在本机生成视频。
+  - ✨ **局部修改动效**：在 Motion Studio 里选中要改的部分，其他动效保持原样。
+  - 🎧 **文字生成音频**：写下想听到的声音，让 Seed Audio 1.5 生成音频。
+- [2026/12/04] 我们发布了 [v0.1.7](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.7)，推出动效工作台 Motion Studio。
+  - ✨ **动效制作**：在浏览器里编辑动效，也能用命令行直接渲染 MP4。
+  - 💬 **对话与画布**：在对话里告诉 AI 你想做什么，再切到画布上亲手调整。
+  - 🔗 **视频导入**：粘贴网页链接，把视频导入工程。
+  - 🎞️ **版本对比与导出**：对比同一镜头的不同版本，挑出喜欢的一版导出，还能在本地压缩视频。
+- [2026/11/21] 我们发布了 [v0.1.5](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.5)，把 OpenDirector 带到 Mac 和 Windows 桌面。
+  - 🖥️ **桌面安装包**：下载 macOS（Apple 芯片）或 Windows（x64）安装包，直接在电脑上开始创作。
+  - 🎬 **示例画布**：一键导入官方示例，看看镜头怎么编排，再动手改出自己的版本。
+- [2026/11/06] 我们发布了 [v0.1.0](https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v0.1.0)，从生成素材到导出成片，一个工程就能完成。
+  - 🎨 **AI 生成**：用 AI 为视频创作素材。
+  - ✂️ **画布编辑**：把素材放到画布上，边整理边剪辑。
+  - 🎬 **时间线导出**：把镜头按顺序排到时间线上，导出成片。
 
 ## 产品宣传片
 
@@ -181,6 +201,7 @@ opendirector serve
 ## 文档
 
 - [安装与更新](docs/guides/installation.zh-CN.md) — 环境准备、各平台安装、启动与更新。
+- [在 Windows 上运行 MiniMax H3 Lite](https://thinkflowlab.github.io/OpenDirector/zh-cn/guides/local-minimax-h3/) — 在本机生成视频。
 - [使用指南](docs/guides/user-guide.zh-CN.md) — 创作模式、模型接入、AI 协作、画布、媒体编辑与导出。
 - [故障排查](docs/guides/user-guide.zh-CN.md#故障排查) — 安装、网络与代理直连、生成、保存与导出问题。
 - [业务 CLI](docs/guides/cli.md) — 通过终端或 Agent Shell 操作工程与 Motion Studio。

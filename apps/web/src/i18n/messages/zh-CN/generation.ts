@@ -298,6 +298,7 @@ export const generation = {
   "generation.frame.noUse": "不使用{label}",
   "generation.frame.missingOriginal": "原素材未连接，请重选",
   "generation.frame.unavailableTag": "（素材不可用）",
+  "generation.frame.projectImages": "项目资产库",
   "generation.frame.addImage": "添加图片参考…",
   "generation.reference.add": "添加参考素材",
   "generation.reference.addMusic": "添加参照音乐",

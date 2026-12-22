@@ -1375,3 +1375,79 @@ def test_native_stop_drains_full_queue_and_releases_blocked_producers():
         await asyncio.wait_for(asyncio.gather(*producers), 1)
         assert queue.empty()
     asyncio.run(run())
+
+
+def test_media_launch_failure_stops_only_that_tool_for_the_turn(tmp_path):
+    from opendirector.agent.windows_media import run_tool
+
+    calls = []
+
+    def launch(args):
+        calls.append(args)
+        return 0xc0000142 if args[0] == 'broken' else 1
+
+    marker = tmp_path / 'ffmpeg.failed'
+    assert run_tool('broken', ['-version'], marker, launch) == 126
+    assert run_tool('broken', ['-version'], marker, launch) == 126
+    assert len(calls) == 1
+    for _ in range(2):
+        assert run_tool('healthy', ['two words'], tmp_path / 'ffprobe.failed', launch) == 1
+    assert len(calls) == 3
+    assert calls[-1] == ['healthy', 'two words']
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows media launcher')
+def test_windows_media_launcher_preserves_arguments_and_exit_status(tmp_path):
+    from opendirector.agent.windows_media import configure
+
+    import shutil
+
+    env = dict(os.environ)
+    configure(tmp_path, env)
+    for tool in ('ffmpeg', 'ffprobe'):
+        launcher = tmp_path / (tool + '.exe')
+        if not shutil.which(tool + '.exe'):
+            continue
+        assert launcher.is_file()
+        result = subprocess.run([launcher, '-version'], env=env, capture_output=True, timeout=15)
+        assert result.returncode == 0 and tool.encode() in result.stdout
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows media launcher')
+def test_codex_media_launchers_inherit_work_directory_access_and_expire(tmp_path):
+    from opendirector.agent.windows_media import turn_launchers
+
+    env = native.codex_environment()
+    with turn_launchers(tmp_path, env) as directory:
+        assert directory.parent == tmp_path
+        assert Path(env['PATH'].split(os.pathsep)[0]) == directory
+        (directory / 'ffmpeg.failed').write_text('0xc0000142', encoding='utf-8')
+    assert not directory.exists()
+    with turn_launchers(tmp_path, native.codex_environment()) as next_directory:
+        assert next_directory != directory
+        assert not (next_directory / 'ffmpeg.failed').exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows media launcher')
+def test_concurrent_media_launchers_share_one_failed_start(tmp_path):
+    from opendirector.agent.windows_media import turn_launchers
+
+    calls = tmp_path / 'starts'
+    python_cli(tmp_path / 'ffmpeg', """
+import ctypes, os, time
+with open(os.environ['MEDIA_CALLS'], 'a') as calls:
+    calls.write('started\\n')
+time.sleep(0.6)
+ctypes.windll.kernel32.ExitProcess(0xc0000142)
+""")
+    env = dict(os.environ, MEDIA_CALLS=str(calls), PATH=str(tmp_path) + os.pathsep + os.environ['PATH'])
+    with turn_launchers(tmp_path, env) as directory:
+        def invoke():
+            return subprocess.run([directory / 'ffmpeg.exe', '-version'], env=env, capture_output=True, timeout=20)
+
+        with ThreadPoolExecutor(2) as pool:
+            results = [pool.submit(invoke) for _ in range(2)]
+        for result in results:
+            assert result.result().returncode == 126
+            assert b'0xc0000142' in result.result().stderr
+        assert calls.read_text().splitlines() == ['started']

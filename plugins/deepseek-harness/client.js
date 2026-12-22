@@ -23,6 +23,13 @@ window.__ModuleLoader__.load({
       less: ['收起', 'Show fewer'],
 
       title: ['OpenDirector', 'OpenDirector'],
+      site: ['官网', 'Website'],
+      github: ['GitHub', 'GitHub'],
+      external: ['在新窗口打开', 'Opens in a new window'],
+      intro: [
+        '在对话里让 AI 剪出第一版，再到画布里挑镜头、调节奏。',
+        'Ask for a rough cut in chat, then refine each shot on the canvas.',
+      ],
       upgrade: ['立即升级', 'Upgrade now'],
       upgradeDesktop: ['升级并重启', 'Update and restart'],
       desktopDownload: ['正在下载桌面版…', 'Downloading OpenDirector Desktop…'],
@@ -88,10 +95,7 @@ window.__ModuleLoader__.load({
       missing: ['未发现', 'Not found'],
       found: ['已发现', 'Detected'],
       uninstalled: ['未安装', 'Not installed'],
-      setup: [
-        '在本机安装 OpenDirector，使用独立工作区。',
-        'Install OpenDirector locally with a separate workspace.',
-      ],
+      setup: ['本地服务与桌面版共享工程目录。', 'Local service and Desktop share the same projects.'],
       desktopStopped: ['未运行', 'Not running'],
       installDesktop: ['下载安装', 'Download and install'],
       startDesktop: ['启动并连接', 'Start and connect'],
@@ -114,6 +118,20 @@ window.__ModuleLoader__.load({
         'No desktop service found. Start OpenDirector first.',
       ],
       connect: ['连接', 'Connect'],
+      uninstall: ['卸载本地服务', 'Uninstall local service'],
+      uninstallConfirm: ['确认卸载', 'Uninstall'],
+      uninstallNotice: [
+        '只移除 DSH 安装的本地服务运行环境，保留工程、素材和设置。',
+        'Remove only the local runtime installed by DSH. Keep projects, media, and settings.',
+      ],
+      uninstalling: ['正在卸载…', 'Uninstalling…'],
+      uninstallFailed: [
+        '卸载失败。请检查运行环境是否仍在使用，以及你是否有权限删除它。',
+        'Uninstall failed. Check whether the runtime is still in use and you have permission to remove it.',
+      ],
+      latestVersion: ['最新兼容版', 'Latest compatible version'],
+      checkingVersion: ['正在查询最新版本…', 'Checking for the latest version…'],
+      versionUnavailable: ['暂时查不到版本，安装时会重试。', 'Version unavailable. Setup will check again.'],
       install: ['安装并启动', 'Install and start'],
       checking: ['正在验证服务…', 'Verifying service…'],
       preparing: ['正在准备运行环境…', 'Preparing runtime…'],
@@ -137,8 +155,8 @@ window.__ModuleLoader__.load({
       ],
       starting: ['正在启动…', 'Starting…'],
       notice: [
-        '从 PyPI 安装到独立工作区 · 需要 uv、FFmpeg 和 ffprobe',
-        'Install from PyPI in a separate workspace · Requires uv, FFmpeg and ffprobe',
+        '从 PyPI 安装到独立环境，与桌面版共享工程 · 需要 uv、FFmpeg 和 ffprobe',
+        'Install from PyPI in an isolated environment and share projects with Desktop · Requires uv, FFmpeg and ffprobe',
       ],
       linked: ['已连接', 'Connected'],
       disconnect: ['断开 DSH 连接', 'Disconnect DSH'],
@@ -209,7 +227,15 @@ window.__ModuleLoader__.load({
     const language = (i) => Object.fromEntries(Object.entries(strings).map(([k, v]) => [k, v[i]]))
     const css = `
       .odc{box-sizing:border-box;display:flex;flex-direction:column;height:100%;width:100%;overflow:auto;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);padding:clamp(20px,8vh,76px) 5% 24px}
-      .odc header{display:flex;align-items:center;justify-content:space-between;font-size:20px;font-weight:550}
+      .odc header{display:flex;align-items:center;flex-wrap:wrap;gap:6px 18px;font-size:20px;font-weight:550}
+      .odc-brand,.odc-links{display:flex;align-items:center;gap:9px}
+      .odc-links{flex-wrap:wrap;gap:4px 16px}
+      .odc header button{margin-left:auto;white-space:nowrap}
+      .odc .odc-intro{font-size:14px;margin:12px 0 -10px}
+      .odc a.odc-external{min-height:26px;padding:0;gap:4px;white-space:nowrap;font-weight:450;border-radius:3px}
+      .odc a.odc-external span:first-child{text-decoration:underline;text-underline-offset:3px;text-decoration-color:color-mix(in srgb,currentColor 40%,transparent)}
+      .odc a.odc-external:hover,.odc a.odc-external:focus-visible{color:var(--dsw-alias-label-primary)}
+      .odc a.odc-external:focus-visible{outline:2px solid currentColor;outline-offset:3px}
       .odc h2{font-size:19px;line-height:1.5;margin:16px 0 6px;font-weight:550}
       .odc p{color:var(--dsw-alias-label-secondary);font-size:14px;line-height:1.7;margin:0 auto;overflow-wrap:anywhere}
       .odc button,.odc a{display:inline-flex;align-items:center;justify-content:center;cursor:pointer;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;padding:6px 11px;border-radius:9px;background:none;border:0;text-decoration:none}
@@ -241,7 +267,6 @@ window.__ModuleLoader__.load({
       .odc .odc-update .odc-upgrade{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);padding:6px 12px;margin-left:auto;font-weight:500;text-decoration:none}
       .odc .odc-update .odc-upgrade:hover{opacity:.85}
       .odc-update{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--dsw-alias-label-secondary)}
-      .odc .odc-update a{text-decoration:underline;padding:0;color:var(--dsw-alias-label-primary);text-underline-offset:3px}
       .odc-actions{margin-left:auto;gap:6px}
       .odc-service p{font-size:13px;margin:8px 8px 0}
       .odc-form{padding:10px 0 0 8px}
@@ -319,6 +344,24 @@ window.__ModuleLoader__.load({
           'OpenDirector locales',
         )
         const t = ctx.locale.bind(ns)
+        const repository = 'https://github.com/ThinkFlowLab/OpenDirector'
+        const packagePage = (version) => 'https://pypi.org/project/opendirector/' + version + '/'
+        function externalLink(href, label, description = label) {
+          const title = description + ' · ' + t('external')
+          return h(
+            'a',
+            {
+              className: 'odc-external',
+              href,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              title,
+              'aria-label': title,
+            },
+            h('span', null, label),
+            h('span', { 'aria-hidden': true }, '↗'),
+          )
+        }
         function Presence({ children }) {
           const last = React.useRef(null)
           const element = React.useRef(null)
@@ -701,6 +744,7 @@ window.__ModuleLoader__.load({
                   { className: 'odc-menu', role: 'menu', 'aria-label': t('services'), onKeyDown: navigate },
                   ['desktop', 'local', 'remote'].map((k) => {
                     if (k === 'local') {
+                      if (data.shared) return item(k, 'v' + data.shared.version + ' · ' + data.shared.url)
                       const label = !data.installed
                         ? 'uninstalled'
                         : data.running?.unhealthy
@@ -708,7 +752,10 @@ window.__ModuleLoader__.load({
                           : data.running
                             ? 'running'
                             : 'stopped'
-                      const version = data.local?.version || (current?.kind === 'local' && current.version)
+                      const version =
+                        data.local?.version ||
+                        data.install?.latest ||
+                        (current?.kind === 'local' && current.version)
                       return item(k, [version && 'v' + version, t(label)].filter(Boolean).join(' · '))
                     }
                     const source = k === 'desktop' ? data.desktop : k === current?.kind ? current : null
@@ -732,6 +779,7 @@ window.__ModuleLoader__.load({
         function Panel() {
           const [upgradeTarget, confirmUpgrade] = React.useState(null)
           const [upgraded, setUpgraded] = React.useState(null)
+          const [removal, confirmRemoval] = React.useState(null)
           const [stopTarget, confirmStop] = React.useState(null)
           const [selection, select] = React.useState(null)
           const [data, set] = React.useState({})
@@ -753,6 +801,7 @@ window.__ModuleLoader__.load({
             const id = ++sequence.current
             const upgrading = action === 'upgrade' || action === 'upgradeDesktop'
             if (kind || action) {
+              confirmRemoval(null)
               confirmUpgrade(null)
               setUpgraded(null)
             }
@@ -761,20 +810,25 @@ window.__ModuleLoader__.load({
               pending.current = true
               wait({
                 kind,
+                installingVersion: action === 'install' ? data.install?.latest : undefined,
                 phase:
-                  action === 'local' && !data.running
-                    ? 'starting'
-                    : action === 'stop'
-                      ? 'stopping'
-                      : ['install', 'upgrade'].includes(action)
-                        ? 'preparing'
-                        : 'checking',
+                  action === 'uninstall'
+                    ? 'uninstalling'
+                    : action === 'local' && !data.running
+                      ? 'starting'
+                      : action === 'stop'
+                        ? 'stopping'
+                        : ['install', 'upgrade'].includes(action)
+                          ? 'preparing'
+                          : 'checking',
               })
             }
             try {
               const response = await (action
                 ? post(data, action, input)
-                : fetch('/api/dsh-opendirector/target', { cache: 'no-store' }))
+                : fetch('/api/dsh-opendirector/target' + (kind === 'refresh' ? '?refresh' : ''), {
+                    cache: 'no-store',
+                  }))
               const state = await response.json()
               if (id !== sequence.current) return
               if (!response.ok) {
@@ -839,7 +893,12 @@ window.__ModuleLoader__.load({
                   const response = await fetch('/api/dsh-opendirector/target', { cache: 'no-store' })
                   const state = await response.json()
                   if (!stopped && state.active && pending.current)
-                    wait({ kind: busy.kind, phase: state.phase, downloadProgress: state.downloadProgress })
+                    wait({
+                      kind: busy.kind,
+                      phase: state.phase,
+                      installingVersion: state.installingVersion || busy.installingVersion,
+                      downloadProgress: state.downloadProgress,
+                    })
                   else if (!stopped && pending.current) wait({ ...busy })
                 } catch {
                   if (!stopped && pending.current) wait({ ...busy })
@@ -847,7 +906,7 @@ window.__ModuleLoader__.load({
               },
               busy?.kind === 'desktop' || data.active === 'desktop'
                 ? 650
-                : locked || data.local?.checking
+                : locked || data.local?.checking || data.install?.checking
                   ? 1600
                   : 15000,
             )
@@ -882,6 +941,7 @@ window.__ModuleLoader__.load({
             upgradeTarget.running?.url === data.running?.url &&
             upgradeTarget.revision === data.revision
           const choose = (k) => {
+            confirmRemoval(null)
             confirmUpgrade(null)
             setUpgraded(null)
             confirmStop(null)
@@ -892,9 +952,17 @@ window.__ModuleLoader__.load({
           }
           const submit = () => request('remote', 'remote', url.trim())
           const remoteForm = remote && (configuring || !current)
+          const website =
+            'https://thinkflowlab.github.io/OpenDirector/' + (t('lang') === 'zh-CN' ? 'zh-cn/' : 'en/')
           const installed = data.installed
-          const hasPower = kind === 'local' && installed
+          const reuse =
+            kind === 'local'
+              ? data.shared || data.desktop
+              : kind === 'desktop' && !data.desktop && (data.shared || data.running)
+          const hasPower = kind === 'local' && installed && !reuse
           const powered = Boolean(data.running)
+          const canRemove = hasPower && !powered && data.uninstallId && !locked
+          const removing = canRemove && removal?.id === data.uninstallId && removal.revision === data.revision
           const stopping =
             hasPower &&
             stopTarget &&
@@ -921,6 +989,7 @@ window.__ModuleLoader__.load({
           const localBusy = locked && kind === 'local' && (busy?.kind || data.active) === 'local'
           let state = ''
           if (localBusy) state = phase
+          else if (reuse) state = online ? 'linked' : 'found'
           else if (kind === 'local') {
             if (!installed) state = 'uninstalled'
             else if (!powered) state = 'stopped'
@@ -950,6 +1019,13 @@ window.__ModuleLoader__.load({
               { className: 'primary', href: connected.url, target: '_blank', rel: 'noreferrer' },
               t('open'),
             )
+          else if (reuse)
+            action = button(
+              'connect',
+              () =>
+                data.desktop ? request('desktop', 'desktop', data.desktop.url) : request('local', 'local'),
+              true,
+            )
           else if (remoteForm) action = button('connect', submit, true, !url.trim())
           else if (kind === 'desktop') {
             if (data.desktop)
@@ -963,7 +1039,7 @@ window.__ModuleLoader__.load({
                 button(command, () => request(kind, command, { locale: t('lang') }), true),
               )
             } else action = button('refresh', () => request('refresh'), true)
-          } else if (current)
+          } else if (current && installed)
             action = button('retry', () => request(kind, kind === 'local' ? 'restart' : 'retry'), true)
           else action = button('install', () => request(kind, 'install'), true)
           return h(
@@ -973,9 +1049,26 @@ window.__ModuleLoader__.load({
             h(
               'header',
               null,
-              t('title'),
+              h(
+                'span',
+                { className: 'odc-brand' },
+                h('img', { src: icon, width: 25, height: 25, alt: '' }),
+                t('title'),
+              ),
+              h(
+                'nav',
+                { className: 'odc-links', 'aria-label': t('title') },
+                externalLink(website, t('site')),
+                externalLink(repository, t('github')),
+              ),
               h('button', { onClick: () => ctx.layout.selectPanel(null) }, t('chat')),
             ),
+            data.nonce &&
+              !connected &&
+              !installed &&
+              !reuse &&
+              kind === 'local' &&
+              h('p', { className: 'odc-intro' }, t('intro')),
             h(
               'div',
               { className: 'odc-desk' },
@@ -1001,6 +1094,10 @@ window.__ModuleLoader__.load({
                         className: 'odc-service',
                         onKeyDown: (e) => {
                           if (e.key === 'Escape' && !locked) {
+                            if (removing) {
+                              confirmRemoval(null)
+                              return
+                            }
                             if (confirming) {
                               confirmUpgrade(null)
                               return
@@ -1033,7 +1130,7 @@ window.__ModuleLoader__.load({
                               'aria-label': t('power'),
                               'aria-checked': powered,
                               title: stopping ? undefined : t(powered ? 'turnOff' : 'powerOn'),
-                              disabled: locked || Boolean(confirming),
+                              disabled: locked || Boolean(confirming || removing),
                               onClick: () => {
                                 fail(null)
                                 confirmUpgrade(null)
@@ -1072,7 +1169,33 @@ window.__ModuleLoader__.load({
                             ),
                           ),
                         state && h(ServiceStatus, { state, busy: localBusy, online: online && !hasPower }),
+                        kind === 'local' &&
+                          !reuse &&
+                          !installed &&
+                          !locked &&
+                          data.install &&
+                          h(
+                            'span',
+                            { role: 'status' },
+                            data.install.checking
+                              ? t('checkingVersion')
+                              : data.install.latest
+                                ? externalLink(
+                                    packagePage(data.install.latest),
+                                    t('latestVersion') + ' v' + data.install.latest,
+                                    t('latestVersion') +
+                                      ' v' +
+                                      data.install.latest +
+                                      ' · ' +
+                                      t('viewPackage'),
+                                  )
+                                : t('versionUnavailable'),
+                          ),
+                        localBusy &&
+                          (busy || data).installingVersion &&
+                          h('span', null, 'v' + (busy || data).installingVersion),
                         !remoteForm &&
+                          !removing &&
                           !confirming &&
                           h(
                             'div',
@@ -1083,7 +1206,40 @@ window.__ModuleLoader__.load({
                                 select(null)
                                 fail(null)
                               }),
+                            canRemove &&
+                              button('uninstall', () =>
+                                confirmRemoval({ id: data.uninstallId, revision: data.revision }),
+                              ),
                             action,
+                          ),
+                      ),
+                      fold(
+                        removing &&
+                          h(
+                            'div',
+                            {
+                              className: 'odc-update',
+                              role: 'alertdialog',
+                              'aria-label': t('uninstall'),
+                              'aria-describedby': 'odc-uninstall-notice',
+                            },
+                            h(
+                              'p',
+                              { id: 'odc-uninstall-notice' },
+                              h('strong', null, t('uninstall') + ' v' + data.local.version),
+                              h('br'),
+                              t('uninstallNotice'),
+                            ),
+                            h(
+                              'div',
+                              { className: 'odc-stop-actions' },
+                              h(
+                                'button',
+                                { type: 'button', autoFocus: true, onClick: () => confirmRemoval(null) },
+                                t('cancel'),
+                              ),
+                              button('uninstallConfirm', () => request('local', 'uninstall', removal)),
+                            ),
                           ),
                       ),
                       problem && h('p', { role: 'alert' }, t(problem)),
@@ -1099,6 +1255,7 @@ window.__ModuleLoader__.load({
                       ),
                       fold(
                         update &&
+                          !removing &&
                           !locked &&
                           h(
                             'p',
@@ -1108,17 +1265,11 @@ window.__ModuleLoader__.load({
                               (kind === 'desktop' ? data.desktop.version : data.local.version) +
                               ' → v' +
                               update,
-                            h(
-                              'a',
-                              {
-                                href:
-                                  kind === 'desktop'
-                                    ? 'https://github.com/ThinkFlowLab/OpenDirector/releases/tag/v' + update
-                                    : 'https://pypi.org/project/opendirector/' + update + '/',
-                                target: '_blank',
-                                rel: 'noopener noreferrer',
-                              },
-                              t(kind === 'desktop' ? 'releaseNotes' : 'viewPackage') + ' ↗',
+                            externalLink(
+                              kind === 'desktop'
+                                ? repository + '/releases/tag/v' + update
+                                : packagePage(update),
+                              t(kind === 'desktop' ? 'releaseNotes' : 'viewPackage'),
                             ),
                             kind === 'desktop' &&
                               data.desktopCanUpgrade &&
@@ -1246,6 +1397,7 @@ window.__ModuleLoader__.load({
                       kind === 'local' &&
                         !current &&
                         !installed &&
+                        !reuse &&
                         h('p', null, t(configuring ? 'notice' : 'setup')),
                     ),
                     connected &&

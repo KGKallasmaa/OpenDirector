@@ -16,14 +16,19 @@ export function referenceCandidates(
   nodes: readonly CanvasNode[],
   assets: readonly ReferenceAsset[],
   issue: (node: CanvasNode) => string | null = () => null,
+  connected?: ReadonlySet<string>,
 ): MentionOption[] {
   const options = nodeMentionOptions(
     nodes,
     issue,
     tNow("errors.refs.canvasMaterial"),
-  ).map(
-    (option) => ({ ...option, id: `node:${option.id}` }),
-  );
+  ).map((option) => ({
+    ...option,
+    id: `node:${option.id}`,
+    ...(connected?.has(option.id) ? { connected: true } : {}),
+  }));
+  if (connected?.size)
+    options.sort((a, b) => Number(!!b.connected) - Number(!!a.connected));
   for (const asset of assets) {
     if (asset.available === false) continue;
     if (!["image", "video", "audio", "text"].includes(asset.kind ?? ""))

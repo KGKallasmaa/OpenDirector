@@ -13,7 +13,7 @@ from urllib.request import getproxies
 from uuid import UUID, uuid4
 
 from opendirector.agent.model_gateway import ModelGateway
-from opendirector.agent import antigravity, cli_transport, deepseek, pi, windows_powershell
+from opendirector.agent import antigravity, cli_transport, deepseek, pi, windows_media, windows_powershell
 from opendirector.agent.cli_discovery import cli_executable
 from opendirector.agent.context import RunContext
 from opendirector.agent.canvas_links import canvas_link_rule
@@ -478,6 +478,8 @@ class NativeRuntime:
                         config['modelId'] if config else runtime_model, model_url, catalog, bridge_env=bridge_env,
                         **({'native_directory': native_work} if runtime == 'opencode' else {}),
                         **({'input_modalities': config.get('inputModalities', ['text'])} if run.runtime == 'default' else {}))
+                if os.name == 'nt':
+                    permissions.enter_context(windows_media.turn_launchers(work, env))
                 if runtime == 'opencode':
                     await windows_powershell.configure_opencode(args[0], native_work, env, Path(temporary))
                 if thinking != 'auto' and runtime == 'codex':
@@ -506,7 +508,9 @@ class NativeRuntime:
                 )
                 execution_context = (f'Execution directory: {work}\nNative session directory: {native_work}\n'
                     'Set the native shell workdir to this execution directory for file and media operations. '
-                    'Use inherited PATH to discover installed programs with Get-Command in PowerShell or command -v in POSIX shells. '
+                    'Prefer OpenDirector commands for media work. Use inherited PATH for other tools. '
+                    'If a tool cannot start or access is denied, do not retry or try alternate paths. '
+                    'Use an available project command or report the limitation. '
                     'Read source assets at their supplied absolute paths; do not move or modify them. '
                     'Write all intermediate files and outputs into the execution directory. '
                     + CLI_DISCOVERY

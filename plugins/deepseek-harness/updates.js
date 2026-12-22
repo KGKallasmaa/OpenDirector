@@ -52,7 +52,7 @@ export function uvEnvironment(path, home, source = process.env) {
   return env
 }
 
-export function resolveWheel(root, path) {
+export function resolveWheel(root, path, timeout = 15000) {
   return new Promise((resolve, reject) => {
     const child = execFile(
       'uv',
@@ -65,16 +65,17 @@ export function resolveWheel(root, path) {
         '--no-deps',
         '--no-config',
         '--no-python-downloads',
+        '--refresh-package',
+        'opendirector',
         '--only-binary',
         ':all:',
         '--prerelease',
         'disallow',
         '--index-url',
         'https://pypi.org/simple',
-        '--python',
-        layout(root).python,
+        ...(root ? ['--python', layout(root).python] : ['--python-version', '3.12']),
       ],
-      { cwd: root, env: uvEnvironment(path, homedir()), timeout: 15000, maxBuffer: 65536 },
+      { cwd: root || homedir(), env: uvEnvironment(path, homedir()), timeout, maxBuffer: 65536 },
       (error, stdout) => {
         const version = /^opendirector==([^\s]+)$/.exec(stdout.trim())?.[1]
         if (error || !version || !stable.test(version)) reject(Error('unavailable'))
@@ -90,24 +91,28 @@ export function localChecker(resolve, now = Date.now) {
   let next = 0
   let pending = false
   let latest
-  return (current) => {
-    if (!current || !stable.test(current)) return {}
+  return (current, refresh = false) => {
+    const preview = current === null
+    if (!preview && (!current || !stable.test(current))) return {}
+    if (preview && refresh) next = 0
     if (!pending && now() >= next) {
       pending = true
       void resolve()
         .then(
           (version) => {
             latest = version
-            next = now() + 24 * 3600000
+            next = now() + (preview ? 300000 : 24 * 3600000)
           },
           () => {
-            next = now() + 1800000
+            if (preview) latest = undefined
+            next = now() + (preview ? 60000 : 1800000)
           },
         )
         .finally(() => {
           pending = false
         })
     }
+    if (preview) return { latest, checking: pending }
     return { version: current, checking: pending, update: newer(current, latest) ? latest : undefined }
   }
 }

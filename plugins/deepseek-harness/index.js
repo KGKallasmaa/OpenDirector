@@ -21,7 +21,7 @@ export function apply(ctx) {
                   return reply({ projects: await listProjects(input, request.signal) })
                 await change(action, input, revision)
               }
-              return reply({ ...(await status()), nonce })
+              return reply({ ...(await status(new URL(request.url).searchParams.has('refresh'))), nonce })
             } catch (e) {
               return reply(
                 {
@@ -40,6 +40,7 @@ export function apply(ctx) {
                     'startFailed',
                     'stopFailed',
                     'installFailed',
+                    'uninstallFailed',
                     'upgradeFailed',
                     'desktopInstallFailed',
                     'desktopStartFailed',
