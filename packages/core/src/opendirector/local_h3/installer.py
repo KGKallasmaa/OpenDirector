@@ -250,10 +250,21 @@ class Installer:
                                text=True, stdin=subprocess.DEVNULL)
         return probe.returncode == 0
 
+    def ensure_venv(self) -> None:
+        layout = self.layout
+        if layout.python.is_file():
+            probe = subprocess.run([str(layout.python), '-I', '-m', 'pip', '--version'],
+                                   stdin=subprocess.DEVNULL, capture_output=True)
+            if probe.returncode == 0:
+                return
+        self._run([self.python, '-I', '-m', 'venv', layout.venv])
+        self._run([layout.python, '-I', '-m', 'pip', '--version'])
+
     def ensure_env(self) -> None:
         layout = self.layout
-        if not layout.python.is_file():
-            self._run([self.python, '-m', 'venv', layout.venv])
+        fresh = not layout.python.is_file()
+        self.ensure_venv()
+        if fresh:
             self._pip('pip', '--upgrade', 'pip')
         if not (layout.venv / 'torch-installed.txt').is_file():
             if self._imports('torch'):
