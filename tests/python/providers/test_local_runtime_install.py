@@ -582,7 +582,8 @@ def test_windows_index_is_fixed_until_explicit_retry(tmp_path, monkeypatch, name
     assert probes == [first, second] * 2
 
 
-def test_windows_environment_selects_indexes_before_download(tmp_path, monkeypatch):
+@pytest.mark.parametrize('bundled_ensurepip', [True, False])
+def test_windows_environment_selects_indexes_before_download(tmp_path, monkeypatch, bundled_ensurepip):
     from opendirector.local_h3.installer import Installer
 
     installer = Installer(tmp_path / 'windows')
@@ -598,16 +599,17 @@ def test_windows_environment_selects_indexes_before_download(tmp_path, monkeypat
     def run(args):
         if '--index-url' in args:
             events.append(('install', args[args.index('--index-url') + 1]))
-        else:
+        elif args[1:4] == ['-m', 'uv', 'venv']:
             layout.python.parent.mkdir(parents=True)
             layout.python.touch()
 
-    monkeypatch.setattr(installer, '_imports', lambda module: False)
+    monkeypatch.setattr(installer, '_imports', lambda module: bundled_ensurepip and module == 'ensurepip')
     monkeypatch.setattr(installer, '_package_index', index)
     monkeypatch.setattr(installer, '_run', run)
     installer.ensure_env()
-    assert events == [('select', 'pip'), ('select', 'torch-cu130'),
-                      ('install', sources.ORIGINS['pip']), ('install', sources.ORIGINS['torch-cu130']),
+    bootstrap = [] if bundled_ensurepip else [('install', sources.ORIGINS['pip'])]
+    assert events == [('select', 'pip'), *bootstrap, ('select', 'torch-cu130'),
+                      ('install', sources.ORIGINS['torch-cu130']),
                       ('install', sources.ORIGINS['pip'])]
 
 

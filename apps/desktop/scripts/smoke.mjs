@@ -17,7 +17,6 @@ try {
  const runtime = resolve(dirname(binary), process.platform === 'darwin' ? '../Resources/runtime' : 'resources/runtime');
  const { python } = JSON.parse(await readFile(join(runtime, 'manifest.json'), 'utf8'));
  const pythonBinary = join(runtime, python);
- // Exercise the relocated interpreter and its bundled ensurepip wheel without network access.
  const venv = join(directory, 'python env');
  const venvPython = join(venv, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
  const options = { cwd: directory, stdio: 'inherit', timeout: 90_000 };
@@ -25,7 +24,9 @@ try {
    execFileSync(pythonBinary, ['-I', '-B', '-c', 'import idlelib, tkinter; tkinter.Tcl()'], options);
  }
  execFileSync(pythonBinary, ['-I', '-B', '-m', 'pip', '--version'], options);
- execFileSync(pythonBinary, ['-I', '-B', '-m', 'venv', venv], options);
+ execFileSync(pythonBinary, ['-I', '-B', '-m', 'venv', venv], {
+   ...options, env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+ });
  execFileSync(venvPython, ['-I', '-B', '-m', 'pip', '--version'], options);
  const home = join(directory, 'agent');
  await mkdir(home);
