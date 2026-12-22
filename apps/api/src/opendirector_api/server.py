@@ -10,6 +10,11 @@ from uuid import uuid4
 import uvicorn
 
 from opendirector.infrastructure.server_discovery import remove_server_discovery, write_server_discovery
+from opendirector.infrastructure.source_mounts import (
+    SourceRootError,
+    startup_private_volumes,
+    validate_startup_source_roots,
+)
 from opendirector.installation import initialize_folders
 
 
@@ -33,6 +38,13 @@ def logging_config(level: str = 'info') -> dict[str, object]:
             'httpx': {'handlers': [], 'level': 'WARNING', 'propagate': True},
         },
     }
+
+
+def validate_container_source_roots(workspace: Path, guard: Path | None = None, *,
+                                     environ=None, scratch: Path = Path('/tmp'),
+                                     **kwargs):
+    volumes = startup_private_volumes(workspace, guard=guard, scratch=scratch)
+    return validate_startup_source_roots(environ=environ, private_volumes=volumes, **kwargs)
 
 
 def check_workspace(workspace: Path, guard: Path, existing: bool) -> None:
@@ -91,6 +103,10 @@ def main() -> None:
             parser.error(str(error))
         except OSError as error:
             parser.error(f'Cannot write workspace / 无法写入工程数据卷 {workspace}: {error}')
+        try:
+            validate_container_source_roots(workspace, Path(guard) if guard else None)
+        except SourceRootError as error:
+            parser.error(str(error))
     discovery = None
 
     class LocalServer(uvicorn.Server):

@@ -10,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from typing import Annotated, Literal
 from uuid import UUID
@@ -18,6 +19,11 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 import uvicorn
 
 from opendirector.infrastructure.server_discovery import remove_server_discovery, write_server_discovery
+from opendirector.infrastructure.source_mounts import (
+    SourceRootError,
+    startup_private_volumes,
+    validate_startup_source_roots,
+)
 from opendirector.installation import initialize_folders, legacy_workspace
 from opendirector_api.legacy_migration import DesktopMigration
 from opendirector_api.main import create_app
@@ -98,6 +104,20 @@ def bind_local_listener(preferred_port: int | None = None, *, max_attempts: int 
     raise last_error
 
 
+def validate_desktop_source_roots(startup_folder=None, *, environ=None, platform=None,
+                                  private_volumes=None, **kwargs):
+    explicit = dict(private_volumes or {})
+
+    def volumes():
+        workspace = startup_folder.repository if startup_folder is not None else None
+        merged = startup_private_volumes(workspace, scratch=Path(tempfile.gettempdir()))
+        merged.update(explicit)
+        return merged
+
+    return validate_startup_source_roots(
+        environ=environ, platform=platform, private_volumes=volumes, **kwargs)
+
+
 def runtime_check() -> dict[str, str]:
     from opendirector.agent.native import executable, version_command
     from opendirector.installation import web_root
@@ -147,8 +167,9 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
 
     emit({'type': 'starting', 'version': 1})
     with redirect_stdout(sys.stderr):
+        startup_folders = initialize_folders()
+        validate_desktop_source_roots(startup_folders)
         versions = await asyncio.to_thread(runtime_check)
-        initialize_folders()
         app = create_app(desktop_updates=desktop_updates)
         store = app.state.project_store
     legacy = legacy_workspace() if store else None
@@ -232,6 +253,10 @@ def main() -> None:
     try:
         message = Initialize.model_validate_json(sys.stdin.readline(65537))
         asyncio.run(serve(message.port, message.migrationToken))
+    except SourceRootError as error:
+        logging.getLogger(__name__).error('Desktop Host rejected source roots: %s', error)
+        print(json.dumps({'type': 'fatal', 'version': 1, 'message': str(error)}), flush=True)
+        raise SystemExit(1) from error
     except ValueError:
         print(json.dumps({'type': 'fatal', 'version': 1, 'message': 'Invalid desktop control message.'}), flush=True)
         raise SystemExit(1) from None
