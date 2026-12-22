@@ -16,11 +16,11 @@
 
 生效优先级为 `project > workspace > user > builtin`。多个层出现相同规范名称时，只有最高优先级的条目进入生效列表；低层条目不在生效列表中重复出现，并通过 `shadowedSources` 与 `shadowedLayers` 标明被覆盖来源。API 以 `source=project` 暴露两种只读工程层，用 `layer` 区分工程目录与工作区目录。只读发现完全由 Python 完成，不依赖 `opencode`、`pi`、CLI 可执行文件或子进程。
 
-列表查询 `source=all` 在未提供工程上下文时返回 `builtin` 与 `user`；提供 `projectId` 时同时合并工程层与工作区层。`source=project` 必须携带 `projectId`，缺失时拒绝请求。只读条目使用由层、工程标识与规范名称派生的稳定 UUIDv5 身份；用户条目使用持久化的 UUIDv4 身份。
+列表查询 `source=all` 在未提供工程上下文时返回 `builtin` 与 `user`；提供 `projectId` 时同时合并工程层与工作区层。`source=project` 必须携带 `projectId`，缺失时拒绝请求；`projectId` 指向不存在的工程时仍返回工作区层，不包含工程专属条目。只读条目使用由层、工程标识与规范名称派生的稳定 UUIDv5 身份；用户条目使用持久化的 UUIDv4 身份。
 
 ## 只读层与用户文档限制
 
-只读的 `builtin` 与 `project`/`workspace` 条目保留完整资源树，包括 `.py` 脚本、`.yaml` 配置和大 JSON 文件。下面的导入限制仅适用于单文本与 ZIP 形式的用户可移植文档。列表摘要只读取元数据，不读取技能库 blob；只读源元数据缓存按文件签名失效。
+只读的 `builtin` 与 `project`/`workspace` 条目保留完整资源树，包括 `.py` 脚本、`.yaml` 配置和大 JSON 文件。下面的导入限制仅适用于单文本与 ZIP 形式的用户可移植文档。列表摘要只读取元数据，不读取技能库 blob 存储；只读 `builtin`/`project` 发现会读取源文件计算文档指纹，并按文件签名缓存与失效。
 
 即使只读条目包含用户导入规则不接受的大文件或扩展名，仍可被查看。复制或导出只读资源树时会校验转换后的规范化文档及全部资源是否都能落在用户文档规则内；任何资源无法表示时返回受控错误 `skill_export_unsupported`，不会静默丢弃文件。只读层资源路径超过契约 512 字符上限时，详情、复制与导出同样返回受控错误，生效列表仍可正常列举。
 
@@ -108,11 +108,11 @@
 | `skill_name_changed` | 更新尝试改变规范名称 |
 | `skill_builtin_name_conflict` | 内置技能已使用该名称 |
 | `skill_read_only` | 尝试更新或删除内置/工程只读技能 |
-| `skill_format_invalid` | 文本、YAML、ZIP、路径、容器或嵌套 JSON 结构非法 |
+| `skill_format_invalid` | 文本、YAML、ZIP、路径或容器结构非法 |
 | `skill_too_large` | 输入、请求体、项数、资源数或规范化大小超过限制 |
 | `skill_cursor_stale` | 游标格式错误或列表视图已变化 |
 | `skill_operation_conflict` | `operationId` 被用于不同请求内容 |
 | `skill_storage_corrupt` | 已存在索引损坏、不完整或格式未知；原文件字节保持不变 |
 | `skill_blob_missing` / `skill_blob_corrupt` | 存储 blob 缺失或 SHA-256 校验失败 |
 | `skill_export_unsupported` | 只读资源树或路径无法在不丢失内容的前提下表示为可移植用户技能 |
-| `skill_project_required` / `skill_project_not_found` | 工程层查询缺少 `projectId` 或指定工程不存在 |
+| `skill_project_required` | 工程层查询缺少 `projectId` |

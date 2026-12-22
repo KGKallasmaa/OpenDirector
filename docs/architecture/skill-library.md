@@ -16,11 +16,11 @@ The service lives in `packages/core/src/opendirector/application/library/skill_l
 
 Effective precedence is `project > workspace > user > builtin`. When multiple layers contain the same canonical name, only the highest-priority entry enters the effective list; lower entries are not repeated there and are reported through `shadowedSources` and `shadowedLayers`. The API exposes `source=project` for both read-only project layers, with `layer` distinguishing them. Discovery is pure Python and does not require `opencode`, `pi`, a CLI binary or a subprocess.
 
-The API list query `source=all` returns `builtin` and `user` entries without a project context; when `projectId` is supplied it also includes the project and workspace layers. `source=project` requires `projectId` and rejects the request without it. Read-only identifiers are stable UUIDv5 values derived from the layer, project identity and canonical name; user identifiers are stored UUIDv4 values.
+The API list query `source=all` returns `builtin` and `user` entries without a project context; when `projectId` is supplied it also includes the project and workspace layers. `source=project` requires `projectId` and rejects the request without it; an unknown `projectId` still returns the workspace layer without project-specific entries. Read-only identifiers are stable UUIDv5 values derived from the layer, project identity and canonical name; user identifiers are stored UUIDv4 values.
 
 ## Read-only layers and user document limits
 
-Read-only `builtin` and `project`/`workspace` entries retain their complete resource trees, including `.py` scripts, `.yaml` files and large JSON files. Import limits below apply only to portable single-text and ZIP user documents. List summaries only read metadata and never read library blobs; source metadata caches are invalidated by file signatures.
+Read-only `builtin` and `project`/`workspace` entries retain their complete resource trees, including `.py` scripts, `.yaml` files and large JSON files. Import limits below apply only to portable single-text and ZIP user documents. List summaries read metadata only and never read skill-library blob storage. Read-only `builtin`/`project` discovery reads source files to compute document fingerprints, with file-signature caches invalidated when source files change.
 
 A read-only entry can be inspected even when it contains resources that user imports would reject. Copying or exporting a read-only tree verifies that the entire normalized document and every resource can be represented under the user-document rules. If any resource cannot be represented, the operation fails with the controlled `skill_export_unsupported` error instead of silently dropping files. A resource path longer than the contract's 512-character limit is rejected the same way for read-only detail, copy and export; the effective list remains available.
 
@@ -108,11 +108,11 @@ Stable lowercase snake_case codes are returned with Chinese and English (`ENGLIS
 | `skill_name_changed` | An update tried to change the canonical name |
 | `skill_builtin_name_conflict` | A built-in skill already uses the name |
 | `skill_read_only` | Update/delete was attempted on a built-in or project skill |
-| `skill_format_invalid` | Invalid text, YAML, ZIP, path, container or nested JSON structure |
+| `skill_format_invalid` | Invalid text, YAML, ZIP, path or container structure |
 | `skill_too_large` | Input, request body, entry count, resource count or normalized size exceeds limits |
 | `skill_cursor_stale` | Cursor is malformed or the list view changed |
 | `skill_operation_conflict` | `operationId` was reused with different request input |
 | `skill_storage_corrupt` | Existing index is damaged, incomplete or an unknown format; original bytes are retained |
 | `skill_blob_missing` / `skill_blob_corrupt` | Stored blob is missing or fails SHA-256 verification |
 | `skill_export_unsupported` | Read-only resource tree/path cannot be represented as a portable user skill without dropping content |
-| `skill_project_required` / `skill_project_not_found` | Project layer query omitted `projectId` or named an unknown project |
+| `skill_project_required` | Project layer query omitted `projectId` |
