@@ -328,10 +328,10 @@ class Supervisor:
                             'OPENDIRECTOR_H3_TOKEN': token})
         if cuda_uuid:
             environment['CUDA_VISIBLE_DEVICES'] = cuda_uuid
-        log = self.log_path.open('ab')
-        self._process = subprocess.Popen(args, cwd=str(self.layout.source), env=environment,
-                                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                         creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0))
+        with self.log_path.open('ab') as log:
+            self._process = subprocess.Popen(args, cwd=str(self.layout.source), env=environment,
+                                             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                             creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0))
         self._job = _guard_child(self._process)
         self._watch_exit(self._process)
         started = int(time.time())

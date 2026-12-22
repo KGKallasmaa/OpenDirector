@@ -94,6 +94,6 @@ async def sync_runtime(root, project, install, *, managed=None):
         except RuntimeError:
             error = log_tail(log, offset)
             failed = next((name for name, prefix in routes.items() if prefix.encode() in error), None)
-            if failed and not re.search(rb'\b404\b', error):
+            if failed:
                 choices[failed].failed()
             raise

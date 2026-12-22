@@ -183,7 +183,8 @@ def test_cold_breeze_cuda_warmup_budget():
             deadline.assert_called_once_with(seconds)
 
 
-def test_frozen_sync_only_reselects_after_explicit_retry(tmp_path, monkeypatch):
+@pytest.mark.parametrize('failure', ['Failed to fetch', 'HTTP 404'])
+def test_frozen_sync_only_reselects_after_explicit_retry(tmp_path, monkeypatch, failure):
 
     backend = backend_at(tmp_path, monkeypatch)
     (tmp_path / 'logs').mkdir()
@@ -214,7 +215,7 @@ def test_frozen_sync_only_reselects_after_explicit_retry(tmp_path, monkeypatch):
             assert routed != original
             assert routed.replace('https://mirror.test/packages/', sources.ORIGINS['pypi']) == original
             with log.open('a') as output:
-                output.write('Failed to fetch https://mirror.test/packages/missing.whl')
+                output.write(f'{failure} https://mirror.test/packages/missing.whl')
             raise RuntimeError
 
     monkeypatch.setattr(sources, 'probe', probe)

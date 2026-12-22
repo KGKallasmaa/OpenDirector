@@ -82,10 +82,15 @@ def exercise(workspace, weights, received):
         try:
             subprocess.run(['node', Path(__file__).with_name('smoke-moss.mjs'), base], check=True, timeout=960)
             record = httpx.get(base + url, headers=headers).raise_for_status().json()['deployment']
-            port = engine.manager.supervisor.running().port
+            supervisor = engine.manager.supervisor
+            port = supervisor.running().port
             nodes = httpx.get(f'http://127.0.0.1:{port}/object_info', timeout=60).raise_for_status().json()
             for family in ('moss_image', 'minimax_h3'):
                 assert any(family in node.get('python_module', '') for node in nodes.values()), family
+            stopped = httpx.post(base + url + '/actions', headers=headers, timeout=60,
+                                 json={'deploymentId': moss.RECIPE_ID, 'action': 'stop'}).raise_for_status()
+            assert stopped.json()['deployment']['state'] == 'stopped'
+            supervisor.require_stopped()
         except Exception:
             print(engine.manager.supervisor.log_tail())
             raise
@@ -109,6 +114,7 @@ assert sys.version_info[:2] == (3, 13) and torch.version.cuda == '13.0'
         assert len(received) == len(weights)
         stopped = client.post(url + '/actions', json={'deploymentId': moss.RECIPE_ID, 'action': 'stop'}).raise_for_status()
         assert stopped.json()['deployment']['state'] == 'stopped'
+        supervisor.require_stopped()
         print('MOSS restart retained the connection and reused weights')
 
 
