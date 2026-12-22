@@ -80,6 +80,7 @@ try {
   await assistantTitle.waitFor();
   await configureLanguage.click();
   await serviceUrl.fill("http://127.0.0.1:12345/v1");
+  await welcome.getByLabel("API Key", { exact: true }).fill("fixture-only");
   await welcome.getByRole("button", { name: "Add manually" }).click();
   await welcome.getByLabel(manualModelId, { exact: true }).fill(languageModel);
   await welcome.getByRole("button", { name: "Add", exact: true }).click();
@@ -100,6 +101,7 @@ try {
   await configureLanguage.click();
   await welcome.getByRole("button", { name: "Add a language model", exact: true }).click();
   await serviceUrl.fill("http://127.0.0.1:12345/v1");
+  await welcome.getByLabel("API Key", { exact: true }).fill("fixture-only");
   await welcome.getByRole("button", { name: "Fetch models", exact: true }).click();
   for (const model of addedLanguageModels) await welcome.getByRole("checkbox", { name: model, exact: true }).check();
   await welcome.getByRole("radio", { name: `Use ${addedLanguageModels[1]} as the current model`, exact: true }).check();
@@ -154,6 +156,7 @@ try {
   await welcome.getByRole("button", { name: "Add a language model", exact: true }).click();
   discoveredModels = freshLanguageModels;
   await serviceUrl.fill("http://127.0.0.1:12345/v1");
+  await welcome.getByLabel("API Key", { exact: true }).fill("fixture-only");
   await welcome.getByRole("button", { name: "Fetch models", exact: true }).click();
   for (const model of freshLanguageModels) await welcome.getByRole("checkbox", { name: model, exact: true }).check();
   const freshSave = page.waitForResponse((response) => response.url().endsWith("/api/model-configs/batch"));

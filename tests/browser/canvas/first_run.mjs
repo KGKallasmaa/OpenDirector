@@ -261,6 +261,7 @@ try {
   await configureLanguage.click();
   await welcome.getByRole("button", { name: "Add a language model", exact: true }).click();
   await welcome.getByLabel("Service URL (Base URL)").fill("http://127.0.0.1:12345/v1");
+  await welcome.getByLabel("API Key", { exact: true }).fill("fixture-only");
   await welcome.getByRole("button", { name: "Add manually" }).click();
   await welcome.getByLabel(manualModelId, { exact: true }).fill(secondLanguageModel);
   await welcome.getByRole("button", { name: "Add", exact: true }).click();
@@ -293,6 +294,7 @@ try {
   await configureLanguage.click();
   await welcome.getByRole("button", { name: "Add a language model", exact: true }).click();
   await welcome.getByLabel("Service URL (Base URL)").fill("http://127.0.0.1:12345/v1");
+  await welcome.getByLabel("API Key", { exact: true }).fill("fixture-only");
   await welcome.getByRole("button", { name: "Add manually" }).click();
   await welcome.getByLabel(manualModelId, { exact: true }).fill(unavailableHarnessModel);
   await welcome.getByRole("button", { name: "Add", exact: true }).click();
