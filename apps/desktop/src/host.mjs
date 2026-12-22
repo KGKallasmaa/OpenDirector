@@ -19,6 +19,30 @@ export const eventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('shutdown-complete') }),
 ]);
 
+export function startupDeadline(expire, platform = process.platform) {
+  const started = Date.now();
+  const limit = platform === 'win32' ? 120_000 : 60_000;
+  let waitingForPython = true;
+  let timer = setTimeout(() => {
+    waitingForPython = false;
+    expire();
+  }, limit);
+  return {
+    starting() {
+      if (!waitingForPython) return;
+      waitingForPython = false;
+      if (platform === 'win32' && Date.now() - started > limit - 60_000) {
+        clearTimeout(timer);
+        timer = setTimeout(expire, 60_000);
+      }
+    },
+    close() {
+      waitingForPython = false;
+      clearTimeout(timer);
+    },
+  };
+}
+
 export class Host {
   url;
   #migrationToken = randomBytes(32).toString('hex');
@@ -34,18 +58,20 @@ export class Host {
     this.child.stderr.pipe(log, { end: false });
     this.closed = new Promise(resolve => this.child.once('close', resolve));
     this.ready = new Promise((resolve, reject) => {
-      const deadline = setTimeout(() => reject(new Error('Host startup timed out')), 60_000);
+      const deadline = startupDeadline(() => reject(new Error('Host startup timed out')));
       const input = createInterface({ input: this.child.stdout });
       input.on('line', line => {
         try {
           if (line.length > 65536) throw new Error('Host message exceeds the control limit');
           const event = eventSchema.parse(JSON.parse(line));
-          if (event.type === 'ready') {
+          if (event.type === 'starting') {
+            deadline.starting();
+          } else if (event.type === 'ready') {
             this.url = event.url;
-            clearTimeout(deadline);
+            deadline.close();
             resolve(event);
           } else if (event.type === 'fatal') {
-            clearTimeout(deadline);
+            deadline.close();
             reject(new Error(event.message));
           } else if (event.type === 'shutdown-complete') {
             this.shutdownComplete = true;
@@ -56,14 +82,14 @@ export class Host {
             this.pending.delete(event.requestId);
           }
         } catch (error) {
-          clearTimeout(deadline);
+          deadline.close();
           reject(error);
           this.child.kill();
         }
       });
-      this.child.once('error', error => { clearTimeout(deadline); reject(error); });
+      this.child.once('error', error => { deadline.close(); reject(error); });
       this.child.once('close', code => {
-        clearTimeout(deadline);
+        deadline.close();
         reject(new Error(`Host exited (${code})`));
         for (const resolve of this.pending.values()) resolve(null);
         this.pending.clear();

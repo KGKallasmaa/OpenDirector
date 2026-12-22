@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { eventSchema, proxyRequest, videoPlayback, Host } from "../src/host.mjs";
+import { eventSchema, proxyRequest, videoPlayback, Host, startupDeadline } from "../src/host.mjs";
 import { messages } from "../src/locale.mjs";
 import { migrationMessages } from "../src/migration-locale.mjs";
 import { registerCommand } from "../src/command.mjs";
@@ -21,6 +21,27 @@ test('Host readiness rejects foreign origins and malformed control messages', ()
     assert.equal(eventSchema.safeParse({ ...ready, url }).success, false);
   }
   assert.equal(eventSchema.safeParse({ ...ready, url: 'http://127.0.0.1:23456' }).success, true);
+});
+
+test('Windows cold imports leave time for host setup without repeated starting events delaying failure', t => {
+  const clock = t.mock.timers;
+  clock.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  const expired = [];
+  const launch = (id, platform = 'win32') => startupDeadline(() => expired.push(id), platform);
+  const slow = launch('slow');
+  const ready = launch('ready');
+  launch('silent');
+  launch('mac', 'darwin');
+  clock.tick(90_000);
+  assert.deepEqual(expired, ['mac']);
+  slow.starting();
+  ready.starting();
+  clock.tick(30_000);
+  assert.deepEqual(expired, ['mac', 'silent']);
+  ready.close();
+  slow.starting();
+  clock.tick(30_000);
+  assert.deepEqual(expired, ['mac', 'silent', 'slow']);
 });
 
 test('Proxy forwards only the owned Host and streams media range responses', async () => {
