@@ -34,6 +34,7 @@ export const settings = {
   "settings.folderCurrent": "Active · {source}",
   "settings.hfCache": "Weight cache · {path} ({source})",
   "settings.hfCacheNext": "Weight cache after restart · {path} ({source})",
+  "settings.workspaceProjectsOverride": "Desktop project save directory stores projects at {path}. Model keys, settings, and catalog state remain in the active workspace.",
   "settings.workspaceNext": "After restart · {path} ({source})",
   "settings.general": "General",
   "settings.models": "Model connections",

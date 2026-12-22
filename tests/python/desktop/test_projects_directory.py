@@ -162,6 +162,45 @@ def test_legacy_migration_uses_custom_projects_root_and_keeps_state_at_data_root
     assert (target / '.opendirector/models.json').is_file()
 
 
+def test_shared_workspace_preference_and_desktop_projects_root_override(tmp_path, monkeypatch):
+    import opendirector.installation as installation
+
+    pref = tmp_path / 'pref'
+    pref.mkdir()
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    custom = tmp_path / 'custom'
+    custom.mkdir()
+    (pref / 'project-location.json').write_text(json.dumps({'initialize': str(shared)}), encoding='utf-8')
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(pref))
+    monkeypatch.delenv('OPENDIRECTOR_ROOT', raising=False)
+    monkeypatch.setattr(installation, '_host_folders', None)
+
+    local = LocalProjects(installation.data_root(), projects_root=custom)
+    assert local.default_root == shared.resolve() / 'projects'
+    assert local.root == custom.resolve()
+    assert local.projects_root_override == custom.resolve()
+    assert local.repository == (pref / 'workspace').resolve()
+    assert local.state_dir == (pref / 'workspace').resolve() / '.opendirector'
+
+    app = create_app(local)
+    with TestClient(app, headers={'X-OpenDirector-Request': '1'}) as client:
+        snapshot = client.get('/api/settings/folders').json()['OPENDIRECTOR_ROOT']
+        assert snapshot['current'] == str(shared.resolve())
+        assert snapshot['next'] == str(shared.resolve())
+        assert snapshot['projectsRoot'] == str(custom.resolve())
+        project_id = uuid4()
+        response = client.post(
+            f'/api/creation/projects/{project_id}/commands',
+            headers={'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4()),
+                     'Content-Type': 'application/json'},
+            json={'commandId': str(uuid4()), 'projectId': str(project_id), 'type': 'project.create',
+                  'expectedVersions': [], 'payload': {'name': 'Override project'}})
+        assert response.status_code == 200, response.text
+    assert (custom / str(project_id) / 'project.json').is_file()
+    assert not (shared / 'projects' / str(project_id)).exists()
+
+
 def test_desktop_initialize_validates_projects_root():
     assert Initialize.model_validate({'type': 'initialize', 'version': 1,
                                       'projectsRoot': '/tmp/Projects'}).projectsRoot == '/tmp/Projects'
@@ -266,3 +305,39 @@ def test_desktop_host_rejects_missing_custom_projects_root_without_fallback(tmp_
     assert '项目保存目录' in messages[-1]['message']
     assert not (workspace / 'projects').exists()
     assert not workspace.exists()
+
+def test_desktop_host_reports_effective_default_projects_root(tmp_path):
+    dist = tmp_path / 'dist'
+    dist.mkdir()
+    (dist / 'index.html').write_text('<!doctype html><title>OpenDirector</title>', encoding='utf-8')
+    pref = tmp_path / 'pref'
+    pref.mkdir()
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    (pref / 'project-location.json').write_text(json.dumps({'initialize': str(shared)}), encoding='utf-8')
+    env = _host_env(tmp_path / 'workspace')
+    env.pop('OPENDIRECTOR_ROOT', None)
+    env['OPENDIRECTOR_DESKTOP_DATA'] = str(pref)
+    process = subprocess.Popen(
+        [sys.executable, '-c', _host_runner(dist)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, env=env,
+    )
+    try:
+        assert process.stdin is not None and process.stdout is not None
+        process.stdin.write(json.dumps({'type': 'initialize', 'version': 1, 'port': 0}) + '\n')
+        process.stdin.flush()
+        assert json.loads(process.stdout.readline()) == {'type': 'starting', 'version': 1}
+        ready = json.loads(process.stdout.readline())
+        assert ready['type'] == 'ready'
+        expected = str((shared / 'projects').resolve())
+        assert ready['projectsRoot'] == expected
+        assert ready['defaultProjectsRoot'] == expected
+        process.stdin.write(json.dumps({'type': 'shutdown', 'requestId': 1}) + '\n')
+        process.stdin.flush()
+        assert json.loads(process.stdout.readline()) == {'type': 'shutdown-complete'}
+        assert process.wait(timeout=15) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)

@@ -145,6 +145,33 @@ export function validateProjectsDirectory(candidate) {
   return canonical;
 }
 
+export function sharedWorkspaceProjectsRoot(userData, log) {
+  let raw;
+  try {
+    raw = readFileSync(join(userData, 'project-location.json'), 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') log?.write?.('Shared workspace preference could not be read\n');
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    const value = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed.initialize : parsed;
+    if (typeof value !== 'string' || !value || value.includes('\0') || !isAbsolute(value)) return null;
+    return join(validateProjectsDirectory(value), 'projects');
+  } catch (error) {
+    if (error?.name !== 'ProjectsDirectoryPreferenceError') log?.write?.('Shared workspace preference is invalid\n');
+    return null;
+  }
+}
+
+export function resolveProjectsDirectoryDefaults({ envDefaultRoot, saved, hostDefaultRoot, userData, log }) {
+  const defaultRoot = hostDefaultRoot || sharedWorkspaceProjectsRoot(userData, log) || envDefaultRoot;
+  return {
+    defaultRoot,
+    saved: typeof saved === 'string' && saved && saved === defaultRoot ? null : saved,
+  };
+}
+
 export function projectsDirectorySnapshot({ active, saved, defaultRoot }) {
   const configured = typeof saved === 'string' && saved ? saved : null;
   const pending = configured ?? defaultRoot;

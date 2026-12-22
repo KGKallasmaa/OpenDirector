@@ -214,10 +214,11 @@ class LocalProjects:
     def __init__(self, repository: Path, projects_root: Path | None = None):
         self.repository = repository.resolve()
         self._custom_root = projects_root is not None
+        startup = folders()
+        home = startup.active.workspace.path if self.repository == startup.repository else self.repository
+        self.default_root = home / "projects"
         if projects_root is None:
-            startup = folders()
-            home = startup.active.workspace.path if self.repository == startup.repository else self.repository
-            self.root = home / "projects"
+            self.root = self.default_root
             self.state_dir = home / ".opendirector"
         else:
             raw = Path(projects_root).expanduser()
@@ -234,6 +235,7 @@ class LocalProjects:
                 raise ProjectError("项目保存目录不可写，请检查权限或选择其他目录。", 409, code="projects_directory_not_writable")
             self.root = root
             self.state_dir = self.repository / ".opendirector"
+        self.projects_root_override = self.root if self._custom_root else None
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.lock = FileLock(self.state_dir / "catalog.lock", timeout=15)
         self._project_locks: dict[str, FileLock] = {}

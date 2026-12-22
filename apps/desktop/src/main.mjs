@@ -16,7 +16,7 @@ import { permissionGranted } from './permissions.mjs';
 import {
   chooseProjectsDirectory, defaultProjectsRoot, isProjectsDirectoryError,
   projectsDirectorySnapshot, readProjectsDirectoryPreference, recoverProjectsDirectory,
-  restoreDefaultProjectsDirectory,
+  resolveProjectsDirectoryDefaults, restoreDefaultProjectsDirectory,
 } from './projects-directory.mjs';
 
 app.setName('OpenDirector');
@@ -55,13 +55,15 @@ catch (error) { if (error.code !== 'ENOENT') log.write(`Locale read failed: ${er
 try { migrationDeferred = readFileSync(deferredMigration, 'utf8') === 'true'; }
 catch (error) { if (error.code !== 'ENOENT') log.write('Legacy migration preference could not be read\n'); }
 
-const defaultProjectsRootPath = defaultProjectsRoot({ env: process.env });
+const envDefaultProjectsRootPath = defaultProjectsRoot({ env: process.env });
 let projectsDirectory = null;
 let projectsDirectoryError = null;
 let activeProjectsRoot = null;
 try { projectsDirectory = readProjectsDirectoryPreference(userData, log); }
 catch (error) { projectsDirectoryError = error; }
-if (projectsDirectory === defaultProjectsRootPath) projectsDirectory = null;
+let { defaultRoot: effectiveDefaultProjectsRoot, saved: initialProjectsDirectory } =
+  resolveProjectsDirectoryDefaults({ envDefaultRoot: envDefaultProjectsRootPath, saved: projectsDirectory, userData, log });
+projectsDirectory = initialProjectsDirectory;
 
 const updates = createUpdates({
   directory: userData, packaged: app.isPackaged, current: app.getVersion(),
@@ -98,16 +100,16 @@ function destroyMainWindow() {
 }
 
 function projectsDirectoryState() {
-  const active = activeProjectsRoot ?? projectsDirectory ?? defaultProjectsRootPath;
-  return projectsDirectorySnapshot({ active, saved: projectsDirectory, defaultRoot: defaultProjectsRootPath });
+  const active = activeProjectsRoot ?? projectsDirectory ?? effectiveDefaultProjectsRoot;
+  return projectsDirectorySnapshot({ active, saved: projectsDirectory, defaultRoot: effectiveDefaultProjectsRoot });
 }
 
 ipcMain.handle('desktop:projects-directory', event => trusted(event) ? projectsDirectoryState() : null);
 ipcMain.handle('desktop:projects-directory-choose', async event => {
   if (!trusted(event)) return null;
   const result = await chooseProjectsDirectory({
-    dialog, window: liveWindow(), userData, defaultRoot: defaultProjectsRootPath,
-    active: activeProjectsRoot ?? projectsDirectory ?? defaultProjectsRootPath,
+    dialog, window: liveWindow(), userData, defaultRoot: effectiveDefaultProjectsRoot,
+    active: activeProjectsRoot ?? projectsDirectory ?? effectiveDefaultProjectsRoot,
     saved: projectsDirectory, text: text(), log,
   });
   projectsDirectory = result.saved;
@@ -116,8 +118,8 @@ ipcMain.handle('desktop:projects-directory-choose', async event => {
 ipcMain.handle('desktop:projects-directory-restore', event => {
   if (!trusted(event)) return null;
   const result = restoreDefaultProjectsDirectory({
-    userData, defaultRoot: defaultProjectsRootPath,
-    active: activeProjectsRoot ?? projectsDirectory ?? defaultProjectsRootPath,
+    userData, defaultRoot: effectiveDefaultProjectsRoot,
+    active: activeProjectsRoot ?? projectsDirectory ?? effectiveDefaultProjectsRoot,
     saved: projectsDirectory, log,
   });
   projectsDirectory = result.saved;
@@ -259,7 +261,7 @@ async function start() {
   if (manifest.version !== 1 || manifest.platform !== process.platform || manifest.arch !== process.arch) throw new Error('Runtime platform does not match this application');
   const hostEnv = await resolveHostEnv({ runtimeBin: join(runtime, 'bin'), log });
   hostEnv.OPENDIRECTOR_DESKTOP_USER_DATA = userData;
-  activeProjectsRoot = projectsDirectory ?? defaultProjectsRootPath;
+  activeProjectsRoot = projectsDirectory ?? effectiveDefaultProjectsRoot;
   host = new Host({ python: join(runtime, manifest.python), log,
     env: { ...hostEnv, OPENDIRECTOR_DESKTOP_EXECUTABLE: process.execPath }, updates,
     projectsRoot: projectsDirectory ?? undefined,
@@ -268,6 +270,12 @@ async function start() {
   const ready = await host.ready;
   workspace = ready.workspace;
   migrationAvailable = ready.migrationAvailable ?? false;
+  ({ defaultRoot: effectiveDefaultProjectsRoot, saved: projectsDirectory } = resolveProjectsDirectoryDefaults({
+    envDefaultRoot: envDefaultProjectsRootPath,
+    saved: projectsDirectory,
+    hostDefaultRoot: ready.defaultProjectsRoot,
+    userData, log,
+  }));
   activeProjectsRoot = ready.projectsRoot ?? activeProjectsRoot;
   const ownedSession = session.fromPartition('persist:opendirector');
   ownedSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
@@ -417,8 +425,8 @@ async function fatal(error) {
   if (process.argv.includes('--smoke')) { app.exit(1); return; }
   if (isProjectsDirectoryError(error)) {
     const outcome = await recoverProjectsDirectory({
-      error, dialog, window: liveWindow(), userData, defaultRoot: defaultProjectsRootPath,
-      active: activeProjectsRoot ?? projectsDirectory ?? defaultProjectsRootPath,
+      error, dialog, window: liveWindow(), userData, defaultRoot: effectiveDefaultProjectsRoot,
+      active: activeProjectsRoot ?? projectsDirectory ?? effectiveDefaultProjectsRoot,
       saved: projectsDirectory, text: text(), log,
     });
     projectsDirectory = outcome.saved;

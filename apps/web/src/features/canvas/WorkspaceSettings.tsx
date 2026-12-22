@@ -66,6 +66,9 @@ export function WorkspaceSettings({ deployment = false }: { deployment?: boolean
                 {location.cache && location.cacheSource && (
                   <p>{t("settings.hfCache", { path: location.cache, source: sourceLabel(location.cacheSource) })}</p>
                 )}
+                {key === "OPENDIRECTOR_ROOT" && location.projectsRoot && (
+                  <p role="note">{t("settings.workspaceProjectsOverride", { path: location.projectsRoot })}</p>
+                )}
                 <p>{t(hint)}</p>
                 {location.custom && !editing && (!deployment || key !== "OPENDIRECTOR_ROOT") && (
                   <button className="cw-settings-button cw-settings-button-quiet" disabled={busy} onClick={() => void save(key, null)}>

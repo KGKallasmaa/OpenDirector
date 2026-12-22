@@ -35,6 +35,7 @@ export const settings = {
   "settings.folderCurrent": "当前生效 · {source}",
   "settings.hfCache": "权重缓存：{path}（{source}）",
   "settings.hfCacheNext": "重启后权重缓存将使用 {path}（{source}）",
+  "settings.workspaceProjectsOverride": "桌面端项目工程保存目录使用 {path} 保存工程；模型密钥、设置和 catalog 状态仍保存在当前生效的工作区中。",
   "settings.workspaceNext": "重启后将使用 {path}（{source}）",
   "settings.general": "通用",
   "settings.models": "模型接入",

@@ -190,7 +190,7 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
                 emit({'type': 'ready', 'version': 1, 'url': url, 'runtime': versions,
                       'workspace': str(store.repository) if store else None,
                       'migrationAvailable': legacy is not None,
-                      **({'projectsRoot': str(store.root)} if store else {})})
+                      **({'projectsRoot': str(store.root), 'defaultProjectsRoot': str(store.default_root)} if store else {})})
 
     server = DesktopServer(uvicorn.Config(app, log_config=logging_config(), access_log=False,
                                          timeout_graceful_shutdown=15))

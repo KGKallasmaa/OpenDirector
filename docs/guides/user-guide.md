@@ -336,7 +336,7 @@ Keep the page and editor open while rendering. Closing the editor or canceling s
 
 ## Save, back up, and download
 
-Choose the project data folder, local models folder, and ComfyUI runtime in **Settings → General**. Restart to open projects under `projects` in the selected project data folder. The Desktop app also has a separate **Project save directory** control that changes only the projects folder while keeping model keys, settings, and catalog state under the data root. Existing projects and credentials stay in place. If a drive is offline, reconnect it and restart, clear the unavailable selection and restart, or use the Desktop recovery dialog.
+Choose the project data folder, local models folder, and ComfyUI runtime in **Settings → General**. Restart to open projects under `projects` in the selected project data folder. The Desktop app also has a separate **Project save directory** control that takes precedence for the projects folder while keeping model keys, settings, and catalog state under the data root. Existing projects and credentials stay in place. If a drive is offline, reconnect it and restart, clear the unavailable selection and restart, or use the Desktop recovery dialog.
 
 - Use a node's download control to save its asset.
 - Use **Export canvas** at the top right to save a JSON copy of the canvas.

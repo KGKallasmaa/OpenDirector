@@ -20,6 +20,7 @@ interface WorkspaceLocation {
   custom: boolean;
   restartRequired: boolean;
   change: "folder" | "cache" | null;
+  projectsRoot?: string;
 }
 
 export interface Location {

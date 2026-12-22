@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import {
   chooseProjectsDirectory, clearProjectsDirectoryPreference, defaultProjectsRoot, isProjectsDirectoryError,
-  ProjectsDirectoryPreferenceError, projectsDirectoryErrorMessage, projectsDirectoryPreferenceFile,
-  readProjectsDirectoryPreference, recoverProjectsDirectory, restoreDefaultProjectsDirectory,
-  validateProjectsDirectory, writeProjectsDirectoryPreference,
+  ProjectsDirectoryPreferenceError, projectsDirectoryErrorMessage, projectsDirectoryPreferenceFile, projectsDirectorySnapshot,
+  readProjectsDirectoryPreference, recoverProjectsDirectory, resolveProjectsDirectoryDefaults,
+  restoreDefaultProjectsDirectory, sharedWorkspaceProjectsRoot, validateProjectsDirectory,
+  writeProjectsDirectoryPreference,
 } from '../src/projects-directory.mjs';
 import { eventSchema, hostFatalError } from '../src/host.mjs';
 import { messages } from '../src/locale.mjs';
@@ -30,6 +31,40 @@ test('default project directory follows the data root overrides', async t => {
     join(root, 'custom', 'projects'));
   assert.equal(defaultProjectsRoot({ env: { OPENDIRECTOR_DESKTOP_DATA: join(root, 'isolated') }, home: root }),
     join(root, 'isolated', 'workspace', 'projects'));
+});
+
+test('shared workspace preference supplies effective default and avoids phantom restart', async t => {
+  const style = await workspace(t);
+  const { root, userData, log } = style;
+  const envDefault = join(root, '.opendirector', 'projects');
+  const shared = join(root, 'shared workspace');
+  await mkdir(shared);
+  await writeFile(join(userData, 'project-location.json'), JSON.stringify({ initialize: shared }));
+  const sharedProjects = join(await realpath(shared), 'projects');
+  assert.equal(sharedWorkspaceProjectsRoot(userData, log), sharedProjects);
+  const defaults = resolveProjectsDirectoryDefaults({ envDefaultRoot: envDefault, saved: null, userData, log });
+  assert.equal(defaults.defaultRoot, sharedProjects);
+  assert.equal(defaults.saved, null);
+  const snapshot = projectsDirectorySnapshot({
+    active: defaults.defaultRoot, saved: defaults.saved, defaultRoot: defaults.defaultRoot,
+  });
+  assert.equal(snapshot.current, sharedProjects);
+  assert.equal(snapshot.pending, sharedProjects);
+  assert.equal(snapshot.configured, false);
+  assert.equal(snapshot.restartRequired, false);
+  const sameAsDefault = resolveProjectsDirectoryDefaults({
+    envDefaultRoot: envDefault, saved: sharedProjects, userData, log,
+  });
+  assert.equal(sameAsDefault.saved, null);
+  const hostDefault = join(root, 'host default', 'projects');
+  const hostDefaults = resolveProjectsDirectoryDefaults({
+    envDefaultRoot: envDefault, saved: null, hostDefaultRoot: hostDefault, userData, log,
+  });
+  assert.equal(hostDefaults.defaultRoot, hostDefault);
+  await writeFile(join(userData, 'project-location.json'), 'false');
+  assert.equal(sharedWorkspaceProjectsRoot(userData, log), null);
+  const fallback = resolveProjectsDirectoryDefaults({ envDefaultRoot: envDefault, saved: null, userData, log });
+  assert.equal(fallback.defaultRoot, envDefault);
 });
 
 test('project directory preference round-trips with private permissions and atomic cleanup', async t => {
@@ -180,8 +215,10 @@ test('Host fatal events preserve project directory error codes', () => {
   const plain = eventSchema.parse({ type: 'fatal', version: 1, message: 'other' });
   assert.equal(hostFatalError(plain).code, undefined);
   const ready = eventSchema.parse({ type: 'ready', version: 1, url: 'http://127.0.0.1:18000',
-    runtime: {}, workspace: '/workspace', projectsRoot: '/custom/projects' });
+    runtime: {}, workspace: '/workspace', projectsRoot: '/custom/projects',
+    defaultProjectsRoot: '/shared/projects' });
   assert.equal(ready.projectsRoot, '/custom/projects');
+  assert.equal(ready.defaultProjectsRoot, '/shared/projects');
 });
 
 test('startup recovery can choose another folder, restore default, or quit without fallback', async t => {

@@ -309,7 +309,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
             auth_mode=value.authMode, proxy_mode=value.proxyMode, video_adapter=value.videoAdapter,
             capability_auto_check=value.capabilityAutoCheck)
 
-    folders = FolderSettings(startup)
+    folders = FolderSettings(startup, projects_root=getattr(store, 'projects_root_override', None))
 
     @app.get('/api/settings/folders')
     def get_folder_locations():
