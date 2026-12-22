@@ -492,7 +492,6 @@ def _parse_open_zip(archive: zipfile.ZipFile, raw_digest: str) -> _ParsedSkill:
         metadata, body, document = _parse_metadata(_normalize_text(raw_files['SKILL.md']), require_body=True)
     except _InvalidDocument:
         raise _format_error() from None
-    # Recompute in normalized form so BOM/CRLF never affects the fingerprint.
     document_bytes = _normalize_text(raw_files['SKILL.md']).encode('utf-8')
     if len(document_bytes) > SKILL_MAX_DOCUMENT_BYTES:
         raise _too_large()
@@ -587,7 +586,6 @@ class SkillLibrary:
         self._readonly_cache: dict[tuple[str, str, str, str | None], tuple[tuple, _ReadOnlyItem | None]] = {}
         self._cache_lock = threading.RLock()
 
-    # -- public reads ------------------------------------------------------
 
     def list(self, *, source: str = 'all', project_id=None, search: str = '',
              limit: int = 50, cursor: str | None = None) -> SkillList:
@@ -704,7 +702,6 @@ class SkillLibrary:
             raise _too_large()
         return f'{content.metadata.name}.zip', payload
 
-    # -- public writes -----------------------------------------------------
 
     def import_skill(self, data: bytes, *, operation_id: str, skill_id=None,
                      expected_version: int | None = None,
@@ -851,7 +848,6 @@ class SkillLibrary:
             )
             return receipt
 
-    # -- internal: operation and index ------------------------------------
 
     @staticmethod
     def _validate_operation_id(value: str) -> None:
@@ -903,7 +899,6 @@ class SkillLibrary:
             resources=resources,
         )
 
-    # -- internal: read-only discovery ------------------------------------
 
     def _readonly_items(self, root: Path, source: str, layer: str, project_id: str | None) -> list[_ReadOnlyItem]:
         try:
@@ -1112,7 +1107,6 @@ class SkillLibrary:
                     read_only=True,
                 )))
                 order += 1
-        # Ensure project layers precede user, which precedes builtin.
         priority = {'project': 0, 'workspace': 1, 'user': 2, 'builtin': 3}
         candidates.sort(key=lambda pair: (priority.get(pair[1].layer, 9), pair[0], pair[1].name_key, str(pair[1].id)))
         if source == 'user':
@@ -1153,7 +1147,6 @@ class SkillLibrary:
             shadowedLayers=shadow_layers,
         )
 
-    # -- internal: resolution ---------------------------------------------
 
     def _raise_missing_or_readonly(self, index: SkillIndex, skill_id: UUID):
         if skill_id.version == 5:
@@ -1257,7 +1250,6 @@ class SkillLibrary:
                     layers.append(lower)
         return tuple(sources), tuple(layers)
 
-    # -- internal: preview/copy/export helpers ----------------------------
 
     @staticmethod
     def _ensure_user_content(document_bytes: bytes, resources: tuple[_Resource, ...]) -> None:
@@ -1287,7 +1279,6 @@ class SkillLibrary:
     def _ensure_portable(self, metadata: SkillMetadata, document_bytes: bytes,
                          resources: tuple[_Resource, ...]) -> None:
         self._ensure_user_content(document_bytes, resources)
-        # Rebuilding a copy with a new name must itself remain within user limits.
         try:
             text = document_bytes.decode('utf-8')
             _, body, _ = _split_document(text, require_body=True)

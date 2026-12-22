@@ -121,7 +121,6 @@ def test_three_layers_precedence_and_no_external_tools(env, monkeypatch):
     imported = import_doc(env.client, text_doc('user-only', 'User skill', 'User body'))
     assert imported.status_code == 200, imported.text
 
-    # Discovery must not call an OpenCode/Pi binary or spawn subprocesses.
     monkeypatch.setenv('PATH', '')
     monkeypatch.setattr(subprocess, 'Popen', lambda *a, **k: (_ for _ in ()).throw(AssertionError('spawned')))
     monkeypatch.setattr(subprocess, 'run', lambda *a, **k: (_ for _ in ()).throw(AssertionError('spawned')))
@@ -199,7 +198,7 @@ def test_preview_is_read_only_and_parses_text_and_nested_zip(env):
     assert zipped['metadata']['name'] == 'archive-skill'
     resources = {item['path']: item for item in zipped['resources']}
     assert set(resources) == {'refs/guide.md', 'refs/data.json'}
-    assert resources['refs/guide.md']['size'] == 4  # "A\nB\n" after CRLF normalization
+    assert resources['refs/guide.md']['size'] == 4
     assert resources['refs/data.json']['size'] == len(b'{"ok": true}\n')
 
     after = {str(path.relative_to(store)): path.read_bytes()
@@ -244,7 +243,6 @@ def test_invalid_documents_are_rejected_without_echo(env, label, content, status
     assert response.status_code == status, (label, response.text)
     assert response.json()['code'] == 'skill_format_invalid'
     assert secret not in response.text
-    # The same failure through import must not consume the operationId.
     operation = f'failed-{label}'
     rejected = import_doc(env.client, content, operation)
     assert rejected.status_code == status
@@ -393,7 +391,6 @@ def test_operation_ids_replay_conflict_and_concurrent_imports(env):
     assert delete_replay.status_code == 200
     assert delete_replay.json() == deleted.json()
 
-    # Same-name concurrent HTTP imports: exactly one succeeds, no lost update.
     barrier_docs = [text_doc('race-skill', f'Race {index}', f'Body {index}') for index in range(6)]
 
     def worker(index):
@@ -426,7 +423,6 @@ def test_atomic_crash_recovery_corrupt_index_and_blob_verification(env):
     old_index = index_path.read_bytes()
     old_blobs = set(path.name for path in (store_root / 'blobs').iterdir())
 
-    library = env.app.router.routes  # keep app alive; service is reached through a fresh one below
     service = SkillLibrary(CreationProjects(env.local))
     original_checkpoint = service.store._checkpoint
 
@@ -450,7 +446,6 @@ def test_atomic_crash_recovery_corrupt_index_and_blob_verification(env):
     assert detail.version == 1 and detail.metadata.description == 'V1'
     assert all(item.name != 'crash-created' for item in restarted.list(source='user').items)
 
-    # Corrupt and unknown-version indexes are refused without overwriting bytes.
     corrupt = b'{not valid json'
     index_path.write_bytes(corrupt)
     with pytest.raises(ProjectError) as caught:
@@ -465,7 +460,6 @@ def test_atomic_crash_recovery_corrupt_index_and_blob_verification(env):
     assert caught.value.code == 'skill_storage_corrupt'
     assert index_path.read_bytes() == unknown
 
-    # Restore the valid index and verify blob checksum verification.
     index_path.write_bytes(old_index)
     index = json.loads(old_index)
     entry = next(iter(index['entries'].values()))
@@ -514,7 +508,6 @@ def test_export_roundtrip_no_host_fields_and_readonly_full_trees(env):
     assert preview.json()['documentFingerprint'] == detail['documentFingerprint']
     assert preview.json()['metadata']['extra'] == detail['metadata']['extra']
 
-    # Builtin copy/export stays portable when representable.
     builtin = env.client.get('/api/library/skills?source=builtin').json()['items'][0]
     builtin_export = env.client.get(f"/api/library/skills/{builtin['id']}/export")
     assert builtin_export.status_code == 200
@@ -526,7 +519,6 @@ def test_export_roundtrip_no_host_fields_and_readonly_full_trees(env):
                              json={'operationId': 'copy-builtin', 'name': 'copied-builtin'})
     assert copied.status_code == 200, copied.text
 
-    # Complex read-only trees retain every resource for inspection, while copy/export refuse loss.
     project_id, directory, _ = make_project(env.tmp)
     big_json = json.dumps({'payload': 'x' * (SKILL_MAX_DOCUMENT_BYTES + 4096)})
     complex_dir = directory / '.opendirector' / 'skills' / 'complex-skill'
@@ -612,14 +604,12 @@ def test_http_contract_auth_no_store_localization_and_body_limits(env):
     }), headers={'content-type': 'application/zip'})
     assert raw_zip.status_code == 200 and raw_zip.json()['metadata']['name'] == 'raw-zip'
 
-    # A body over the JSON cap is rejected before any JSON decode attempt.
     oversized_json = env.client.post(
         '/api/library/skills/preview', content=b'{' * (MAX_JSON_BODY_BYTES + 1),
         headers={'content-type': 'application/json'})
     assert (oversized_json.status_code, oversized_json.json()['code']) == (413, 'skill_too_large')
     assert oversized_json.headers['cache-control'] == 'no-store'
 
-    # Cursor paging is stable and stale when the view changes.
     for index in range(4):
         imported = import_doc(env.client, text_doc(f'page-{index}', 'Page', 'Body'), f'page-op-{index}')
         assert imported.status_code == 200
@@ -680,7 +670,6 @@ def test_storage_isolation_and_existing_library_gc(env):
     skill_blob_names = set(path.name for path in skill_blobs.iterdir())
     assert skill_blob_names and skill_blob_names.isdisjoint({asset.json()['blob']})
 
-    # Asset trash/purge GC only touches library/blobs and leaves skill blobs untouched.
     assert env.client.post('/api/library/items/trash', json={'itemIds': [asset_id]}).status_code == 200
     purged = env.client.request('DELETE', f'/api/library/trash/{asset_id}')
     assert purged.status_code == 200
@@ -689,7 +678,6 @@ def test_storage_isolation_and_existing_library_gc(env):
     detail = env.client.get(f'/api/library/skills/{skill_id}')
     assert detail.status_code == 200 and detail.json()['version'] == 1
 
-    # Deleting the skill never touches asset-library storage.
     other = env.client.post('/api/library/items/upload?name=other.png',
                             content=b'other-bytes', headers={'content-type': 'image/png'})
     assert other.status_code == 200
@@ -710,7 +698,6 @@ def test_list_does_not_read_library_blobs_and_cross_instance_lock(env):
     listing = service.list(source='all', limit=50)
     assert any(item.name == 'no-blob-read' for item in listing.items)
 
-    # Separate service instances still share the file lock; only one same-name import wins.
     service_a = SkillLibrary(CreationProjects(env.local))
     service_b = SkillLibrary(CreationProjects(env.local))
     barrier = __import__('threading').Barrier(2)

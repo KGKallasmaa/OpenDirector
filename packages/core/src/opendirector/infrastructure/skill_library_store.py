@@ -203,7 +203,6 @@ class SkillLibraryStore:
     def _checkpoint(self, stage: str) -> None:
         """Fault-injection boundary used by storage recovery tests."""
 
-    # -- index -------------------------------------------------------------
 
     def _signature(self):
         try:
@@ -310,7 +309,6 @@ class SkillLibraryStore:
         with self._Transaction(self) as tx:
             yield tx
 
-    # -- blobs -------------------------------------------------------------
 
     def blob_path(self, sha: str) -> Path:
         if not isinstance(sha, str) or not _DIGEST.fullmatch(sha):
@@ -332,7 +330,6 @@ class SkillLibraryStore:
         sha = hashlib.sha256(data).hexdigest()
         path = self.blob_path(sha)
         if path.exists():
-            # Never reuse a path whose bytes no longer match its content address.
             existing = self.read_blob(sha)
             if existing != data:
                 raise ProjectError('技能内容校验失败，已保留原内容。', 409, code='skill_blob_corrupt')
