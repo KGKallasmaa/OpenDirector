@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import stat
 import subprocess
+import threading
 from types import SimpleNamespace
 from uuid import uuid4
 import zipfile
@@ -1165,3 +1166,237 @@ def test_readonly_lookups_only_load_matching_skill_resources(env, monkeypatch):
     assert project_skill / 'refs' / 'project.md' in reads
     assert env.builtin / 'builtin-target' / 'scripts' / 'large.py' not in reads
     assert env.builtin / 'builtin-other' / 'assets' / 'other.json' not in reads
+
+
+def run_with_mutation_after_metadata_scan(service, target_name, mutate, action):
+    original = service._readonly_meta
+    barrier = threading.Barrier(2)
+    mutated = threading.Event()
+    errors = []
+    state = {'triggered': False}
+
+    def wrapped_meta(*args, **kwargs):
+        meta = original(*args, **kwargs)
+        if meta is not None and meta.metadata.name == target_name and not state['triggered']:
+            state['triggered'] = True
+            barrier.wait(timeout=5)
+            if not mutated.wait(timeout=5):
+                raise RuntimeError('mutation did not finish')
+        return meta
+
+    def writer():
+        try:
+            barrier.wait(timeout=5)
+            mutate()
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            mutated.set()
+
+    service._readonly_meta = wrapped_meta
+    thread = threading.Thread(target=writer)
+    thread.start()
+    thrown = None
+    result = None
+    try:
+        result = action()
+    except BaseException as error:
+        thrown = error
+    finally:
+        service._readonly_meta = original
+        thread.join(timeout=5)
+    if errors:
+        raise errors[0]
+    assert state['triggered']
+    assert not thread.is_alive()
+    if thrown is not None:
+        raise thrown
+    return result
+
+
+
+def test_readonly_snapshot_rename_after_metadata_scan(env):
+    project_id, directory, _ = make_project(env.tmp)
+    project_skills = directory / '.opendirector' / 'skills'
+    target = project_skills / 'snapshot-old'
+    write_skill(project_skills, 'snapshot-a', 'First\n')
+
+    def reset():
+        target.mkdir(parents=True, exist_ok=True)
+        (target / 'SKILL.md').write_text(
+            text_doc('snapshot-old', 'Old', 'Old body\n'), encoding='utf-8')
+        refs = target / 'refs'
+        refs.mkdir(exist_ok=True)
+        (refs / 'a.md').write_text('old-resource', encoding='utf-8')
+
+    def mutate():
+        (target / 'SKILL.md').write_text(
+            text_doc('snapshot-new', 'New', 'New body\n'), encoding='utf-8')
+
+    reset()
+    seed = SkillLibrary(CreationProjects(env.local))
+    old_item = next(row for row in seed.list(source='project', project_id=project_id).items
+                    if row.name == 'snapshot-old')
+    old_id = old_item.id
+
+    for operation in ('detail', 'export', 'copy'):
+        reset()
+        service = SkillLibrary(CreationProjects(env.local))
+        if operation == 'detail':
+            action = lambda service=service: service.get(old_id, project_id=project_id)
+        elif operation == 'export':
+            action = lambda service=service: service.export(old_id, project_id=project_id)
+        else:
+            action = lambda service=service: service.copy(
+                old_id, 'snapshot-copy', operation_id='copy-rename')
+        with pytest.raises(ProjectError) as caught:
+            run_with_mutation_after_metadata_scan(
+                service, 'snapshot-old', mutate, action)
+        assert caught.value.code == 'skill_not_found', operation
+    assert env.client.get('/api/library/skills', params={'source': 'user'}).json()['items'] == []
+
+    reset()
+    service = SkillLibrary(CreationProjects(env.local))
+    listing = run_with_mutation_after_metadata_scan(
+        service, 'snapshot-old', mutate,
+        lambda: service.list(source='project', project_id=project_id, limit=10))
+    assert [item.name for item in listing.items] == ['snapshot-a', 'snapshot-new']
+    assert all(item.id != old_id for item in listing.items)
+    new_item = next(item for item in listing.items if item.name == 'snapshot-new')
+    new_detail = service.get(new_item.id, project_id=project_id)
+    assert new_detail.name == 'snapshot-new'
+    assert new_item.documentFingerprint == new_detail.documentFingerprint
+
+    reset()
+    seed_cursor = SkillLibrary(CreationProjects(env.local))
+    cursor = seed_cursor.list(source='project', project_id=project_id, limit=1).nextCursor
+    assert cursor is not None
+    cursor_service = SkillLibrary(CreationProjects(env.local))
+    with pytest.raises(ProjectError) as stale:
+        run_with_mutation_after_metadata_scan(
+            cursor_service, 'snapshot-old', mutate,
+            lambda: cursor_service.list(
+                source='project', project_id=project_id, limit=1, cursor=cursor))
+    assert stale.value.code == 'skill_cursor_stale'
+
+
+def test_readonly_snapshot_resource_change_after_metadata_scan(env):
+    project_id, directory, _ = make_project(env.tmp)
+    project_skills = directory / '.opendirector' / 'skills'
+    target = project_skills / 'snapshot-resource'
+    write_skill(project_skills, 'snapshot-a', 'First\n')
+
+    def reset():
+        target.mkdir(parents=True, exist_ok=True)
+        (target / 'SKILL.md').write_text(
+            text_doc('snapshot-resource', 'V1', 'Body V1\n'), encoding='utf-8')
+        refs = target / 'refs'
+        refs.mkdir(exist_ok=True)
+        (refs / 'data.md').write_text('A', encoding='utf-8')
+
+    def mutate():
+        (target / 'SKILL.md').write_text(
+            text_doc('snapshot-resource', 'V2', 'Body V2 longer\n'), encoding='utf-8')
+        (target / 'refs' / 'data.md').write_text('B' * 257, encoding='utf-8')
+
+    reset()
+    seed = SkillLibrary(CreationProjects(env.local))
+    old_item = next(row for row in seed.list(source='project', project_id=project_id).items
+                    if row.name == 'snapshot-resource')
+    skill_id = old_item.id
+
+    reset()
+    service = SkillLibrary(CreationProjects(env.local))
+    detail = run_with_mutation_after_metadata_scan(
+        service, 'snapshot-resource', mutate,
+        lambda: service.get(skill_id, project_id=project_id))
+    assert detail.id == skill_id and detail.name == 'snapshot-resource'
+    assert detail.metadata.description == 'V2'
+    assert detail.document.endswith('Body V2 longer\n')
+    assert detail.resources[0].content == 'B' * 257
+    assert detail.resources[0].size == 257
+    expected_fp = detail.documentFingerprint
+    assert expected_fp != old_item.documentFingerprint
+
+    reset()
+    service = SkillLibrary(CreationProjects(env.local))
+    _, exported = run_with_mutation_after_metadata_scan(
+        service, 'snapshot-resource', mutate,
+        lambda: service.export(skill_id, project_id=project_id))
+    with zipfile.ZipFile(BytesIO(exported)) as archive:
+        assert 'Body V2 longer' in archive.read('SKILL.md').decode('utf-8')
+        assert archive.read('refs/data.md') == ('B' * 257).encode('utf-8')
+    preview = env.client.post('/api/library/skills/preview', json={
+        'content': b64(exported), 'encoding': 'base64'})
+    assert preview.status_code == 200
+    assert preview.json()['documentFingerprint'] == expected_fp
+
+    reset()
+    service = SkillLibrary(CreationProjects(env.local))
+    receipt = run_with_mutation_after_metadata_scan(
+        service, 'snapshot-resource', mutate,
+        lambda: service.copy(
+            skill_id, 'snapshot-copied', operation_id='copy-resource-snapshot'))
+    copied = service.get(receipt.skillId)
+    assert copied.metadata.description == 'V2'
+    assert copied.resources[0].content == 'B' * 257
+    _, copied_export = service.export(receipt.skillId)
+    copied_preview = env.client.post('/api/library/skills/preview', json={
+        'content': b64(copied_export), 'encoding': 'base64'})
+    assert copied_preview.status_code == 200
+    assert copied_preview.json()['documentFingerprint'] == copied.documentFingerprint
+    assert copied.documentFingerprint != expected_fp
+
+    reset()
+    service = SkillLibrary(CreationProjects(env.local))
+    listing = run_with_mutation_after_metadata_scan(
+        service, 'snapshot-resource', mutate,
+        lambda: service.list(source='project', project_id=project_id, limit=10))
+    item = next(row for row in listing.items if row.name == 'snapshot-resource')
+    assert item.description == 'V2'
+    assert item.documentFingerprint == expected_fp
+    detail_again = service.get(item.id, project_id=project_id)
+    assert detail_again.metadata.description == 'V2'
+    assert item.documentFingerprint == detail_again.documentFingerprint
+
+    reset()
+    seed_cursor = SkillLibrary(CreationProjects(env.local))
+    cursor = seed_cursor.list(source='project', project_id=project_id, limit=1).nextCursor
+    assert cursor is not None
+    cursor_service = SkillLibrary(CreationProjects(env.local))
+    with pytest.raises(ProjectError) as stale:
+        run_with_mutation_after_metadata_scan(
+            cursor_service, 'snapshot-resource', mutate,
+            lambda: cursor_service.list(
+                source='project', project_id=project_id, limit=1, cursor=cursor))
+    assert stale.value.code == 'skill_cursor_stale'
+
+
+def test_readonly_snapshot_persistent_changes_return_controlled_stale(env, monkeypatch):
+    project_id, directory, _ = make_project(env.tmp)
+    project_skills = directory / '.opendirector' / 'skills'
+    write_skill(project_skills, 'snapshot-flap', 'Body\n')
+    service = SkillLibrary(CreationProjects(env.local))
+    original_read = Path.read_bytes
+    target = project_skills / 'snapshot-flap' / 'SKILL.md'
+    counter = {'value': 0}
+
+    def flapping_read(self):
+        if self == target:
+            counter['value'] += 1
+            self.write_text(text_doc(
+                'snapshot-flap', f"D{counter['value']}",
+                f"Body {'x' * (100 + counter['value'])}\n"), encoding='utf-8')
+        return original_read(self)
+
+    monkeypatch.setattr(Path, 'read_bytes', flapping_read)
+    with pytest.raises(ProjectError) as caught:
+        service.list(source='project', project_id=project_id)
+    assert caught.value.code == 'skill_source_stale'
+    response = env.client.get(
+        '/api/library/skills', params={'source': 'project', 'projectId': str(project_id)},
+        headers={'Accept-Language': 'en-US'})
+    assert (response.status_code, response.json()['code']) == (409, 'skill_source_stale')
+    assert response.headers['cache-control'] == 'no-store'
+    assert response.json()['detail'] == (
+        'The read-only skill files kept changing while they were read. Retry shortly.')

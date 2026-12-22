@@ -68,9 +68,14 @@ _MAX_YAML_ITEMS = 256
 _DIRECTORY_IGNORE = {'__pycache__', 'node_modules'}
 _ZIP_MAGIC = (b'PK\x03\x04', b'PK\x05\x06', b'PK\x07\x08')
 READONLY_CACHE_LIMIT = 256
+READONLY_SNAPSHOT_ATTEMPTS = 3
 
 
 class _InvalidDocument(ValueError):
+    pass
+
+
+class _ReadOnlySnapshotChanged(Exception):
     pass
 
 
@@ -88,6 +93,10 @@ def _format_error(message: str = '技能文档格式无效。') -> ProjectError:
 
 def _too_large() -> ProjectError:
     return ProjectError('技能文档超过大小、文件数量或资源数量上限。', 413, code='skill_too_large')
+
+
+def _source_stale() -> ProjectError:
+    return ProjectError('只读技能源文件在读取过程中持续变化，请稍后重试。', 409, code='skill_source_stale')
 
 
 def _name_key(name: str) -> str:
@@ -133,7 +142,7 @@ def _document_fingerprint(files: dict[str, bytes]) -> str:
 
 
 def _signature_token(signature: tuple) -> str:
-    payload = json.dumps([list(item) for item in signature], separators=(',', ':')).encode('utf-8')
+    payload = json.dumps(signature, separators=(',', ':')).encode('utf-8')
     return _digest_bytes(payload)
 
 
@@ -554,16 +563,26 @@ def _parse_user_document(data: bytes, format: SkillInputFormat = 'auto') -> _Par
     raise _format_error()
 
 
-def _walk_regular_files(root: Path) -> list[tuple[str, Path, os.stat_result]]:
+def _stat_values(info: os.stat_result) -> tuple:
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _walk_snapshot(root: Path) -> tuple[list[tuple[str, Path, os.stat_result]], dict[Path, os.stat_result]]:
     files: list[tuple[str, Path, os.stat_result]] = []
+    dir_infos: dict[Path, os.stat_result] = {}
     stack: list[tuple[Path, str]] = [(root, '')]
     while stack:
         folder, prefix = stack.pop()
         try:
+            folder_info = os.lstat(folder)
+            if not stat.S_ISDIR(folder_info.st_mode) or stat.S_ISLNK(folder_info.st_mode):
+                continue
             with os.scandir(folder) as entries:
                 items = list(entries)
         except OSError:
             continue
+        dir_infos[folder] = folder_info
         for entry in items:
             name = entry.name
             if (name.startswith('.') or name in _DIRECTORY_IGNORE or '\\' in name or ':' in name
@@ -582,7 +601,85 @@ def _walk_regular_files(root: Path) -> list[tuple[str, Path, os.stat_result]]:
             except OSError:
                 continue
     files.sort(key=lambda item: item[0])
-    return files
+    return files, dir_infos
+
+
+def _walk_regular_files(root: Path) -> list[tuple[str, Path, os.stat_result]]:
+    return _walk_snapshot(root)[0]
+
+
+def _group_skill_entries(root: Path, entries: list[tuple[str, Path, os.stat_result]]) -> dict[Path, list[tuple[str, Path, os.stat_result]]]:
+    groups: dict[Path, list[tuple[str, Path, os.stat_result]]] = {}
+    for rel, path, info in entries:
+        if path.name == 'SKILL.md':
+            groups[path.parent] = []
+    for rel, path, info in entries:
+        folder = path.parent
+        while folder not in groups:
+            if folder == root or folder.parent == folder:
+                folder = None
+                break
+            folder = folder.parent
+        if folder is not None:
+            relative = path.relative_to(folder).as_posix()
+            groups[folder].append((relative, path, info))
+    return groups
+
+
+def _nearest_group(folder: Path, groups: dict[Path, object]) -> Path | None:
+    current = folder
+    while True:
+        if current in groups:
+            return current
+        if current.parent == current:
+            return None
+        current = current.parent
+
+
+def _snapshots_from_walk(root: Path, entries, dir_infos: dict[Path, os.stat_result]):
+    groups = _group_skill_entries(root, entries)
+    dirs_by_owner: dict[Path, list[tuple[str, tuple]]] = {skill_root: [] for skill_root in groups}
+    for folder, info in dir_infos.items():
+        owner = _nearest_group(folder, groups)
+        if owner is None:
+            continue
+        relative = folder.relative_to(owner).as_posix()
+        dirs_by_owner[owner].append((relative, _stat_values(info)))
+    snapshots = {}
+    for skill_root, files in groups.items():
+        sorted_files = sorted(files, key=lambda item: item[0])
+        files_sig = tuple((rel, _stat_values(info)) for rel, _, info in sorted_files)
+        dirs_sig = tuple(sorted(dirs_by_owner[skill_root], key=lambda item: item[0]))
+        snapshots[skill_root] = (sorted_files, (files_sig, dirs_sig))
+    return snapshots
+
+
+def _snapshot_skill_root(skill_root: Path):
+    entries, dir_infos = _walk_snapshot(skill_root)
+    return _snapshots_from_walk(skill_root, entries, dir_infos).get(skill_root)
+
+
+def _verify_readonly_snapshot(skill_root: Path, files, signature) -> bool:
+    files_sig, dirs_sig = signature
+    try:
+        current_files = []
+        for rel, path in files:
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return False
+            current_files.append((rel, _stat_values(info)))
+        if tuple(current_files) != files_sig:
+            return False
+        current_dirs = []
+        for rel_dir, _ in dirs_sig:
+            folder = skill_root if rel_dir == '.' else skill_root / rel_dir
+            info = os.lstat(folder)
+            if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
+                return False
+            current_dirs.append((rel_dir, _stat_values(info)))
+        return tuple(current_dirs) == dirs_sig
+    except OSError:
+        return False
 
 
 def _build_zip(document_bytes: bytes, resources: tuple[_Resource, ...]) -> bytes:
@@ -627,6 +724,15 @@ class SkillLibrary:
             raise ProjectError('技能来源参数无效。', 422, code='invalid_input')
         if not isinstance(limit, int) or limit < 1 or limit > 200:
             raise ProjectError('列表数量必须在 1–200 之间。', 422, code='invalid_input')
+        for _ in range(READONLY_SNAPSHOT_ATTEMPTS):
+            try:
+                return self._list_snapshot(source, project_id, search, limit, cursor)
+            except _ReadOnlySnapshotChanged:
+                continue
+        raise _source_stale()
+
+    def _list_snapshot(self, source: str, project_id, search: str,
+                       limit: int, cursor: str | None) -> SkillList:
         index = self.store.read()
         candidates = self._candidates(index, source, project_id)
         effective: dict[str, tuple[_Candidate, list[str], list[str]]] = {}
@@ -669,6 +775,14 @@ class SkillLibrary:
     def preview(self, data: bytes, *, format: SkillInputFormat = 'auto', project_id=None,
                 skill_id=None) -> SkillPreviewResult:
         parsed = _parse_user_document(data, format)
+        for _ in range(READONLY_SNAPSHOT_ATTEMPTS):
+            try:
+                return self._preview_snapshot(parsed, project_id, skill_id)
+            except _ReadOnlySnapshotChanged:
+                continue
+        raise _source_stale()
+
+    def _preview_snapshot(self, parsed: _ParsedSkill, project_id, skill_id) -> SkillPreviewResult:
         index = self.store.read()
         candidates = self._candidates(index, 'all', project_id)
         name_key = _name_key(parsed.metadata.name)
@@ -947,25 +1061,14 @@ class SkillLibrary:
                 return []
         except OSError:
             return []
-        entries = _walk_regular_files(root)
-        groups: dict[Path, list[tuple[str, Path, os.stat_result]]] = {}
-        for rel, path, info in entries:
-            if path.name == 'SKILL.md':
-                groups[path.parent] = []
-        for rel, path, info in entries:
-            folder = path.parent
-            while folder not in groups:
-                if folder == root or folder.parent == folder:
-                    folder = None
-                    break
-                folder = folder.parent
-            if folder is not None:
-                relative = path.relative_to(folder).as_posix()
-                groups[folder].append((relative, path, info))
+        entries, dir_infos = _walk_snapshot(root)
+        snapshots = _snapshots_from_walk(root, entries, dir_infos)
         items: list[_ReadOnlyMeta] = []
-        for skill_root, files in sorted(groups.items(), key=lambda pair: str(pair[0])):
+        for skill_root in sorted(snapshots, key=lambda path: str(path)):
+            files, signature = snapshots[skill_root]
             if any(rel == 'SKILL.md' for rel, _, _ in files):
-                meta = self._readonly_meta(skill_root, source, layer, project_id, files=files)
+                meta = self._readonly_meta(skill_root, source, layer, project_id,
+                                           files=files, signature=signature)
                 if meta is not None:
                     items.append(meta)
         return items
@@ -974,15 +1077,6 @@ class SkillLibrary:
     def _readonly_cache_key(skill_root: Path, source: str, layer: str,
                             project_id: str | None) -> tuple[str, str, str, str | None]:
         return (str(skill_root), source, layer, project_id)
-
-    def _cached_readonly_fingerprint(self, meta: _ReadOnlyMeta) -> str | None:
-        cache_key = self._readonly_cache_key(meta.root, meta.source, meta.layer, meta.project_id)
-        with self._cache_lock:
-            cached = self._readonly_cache.get(cache_key)
-            if cached is None or cached.signature != meta.signature:
-                return None
-            self._readonly_cache.move_to_end(cache_key)
-            return cached.fingerprint
 
     def _remember_readonly(self, cache_key, signature, meta: _ReadOnlyMeta | None,
                            fingerprint: str | None = None) -> None:
@@ -1001,63 +1095,74 @@ class SkillLibrary:
                 self._readonly_cache.popitem(last=False)
 
     def _readonly_meta(self, skill_root: Path, source: str, layer: str, project_id: str | None,
-                       *, files) -> _ReadOnlyMeta | None:
+                       *, files, signature) -> _ReadOnlyMeta | None:
         cache_key = self._readonly_cache_key(skill_root, source, layer, project_id)
-        try:
-            file_list = list(files)
-            file_list.sort(key=lambda item: item[0])
-            skill_entry = next(((rel, path, info) for rel, path, info in file_list
+        current_files = list(files)
+        current_signature = signature
+        for attempt in range(READONLY_SNAPSHOT_ATTEMPTS):
+            if attempt:
+                snapshot = _snapshot_skill_root(skill_root)
+                if snapshot is None:
+                    return None
+                current_files, current_signature = snapshot
+            with self._cache_lock:
+                cached = self._readonly_cache.get(cache_key)
+                if cached is not None and cached.signature == current_signature:
+                    self._readonly_cache.move_to_end(cache_key)
+                    return cached.meta
+            sorted_files = sorted(current_files, key=lambda item: item[0])
+            skill_entry = next(((rel, path, info) for rel, path, info in sorted_files
                                 if rel == 'SKILL.md'), None)
             if skill_entry is None:
                 return None
-            signature = tuple(
-                (rel, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
-                for rel, _, info in file_list
-            )
-        except OSError:
-            return None
-        with self._cache_lock:
-            cached = self._readonly_cache.get(cache_key)
-            if cached is not None and cached.signature == signature:
-                self._readonly_cache.move_to_end(cache_key)
-                return cached.meta
-        _, skill_path, skill_info = skill_entry
-        try:
-            document = _normalize_text(skill_path.read_bytes())
-            document_bytes = document.encode('utf-8')
-            metadata, _, _ = _parse_metadata(document, require_body=False)
-            name_key = _name_key(metadata.name)
-            identity = uuid5(_SKILL_NAMESPACE,
-                             f'opendirector-skill:{layer}:{project_id or ""}:{name_key}')
-            meta = _ReadOnlyMeta(
-                id=identity,
-                source=source,
-                layer=layer,
-                project_id=project_id,
-                metadata=metadata,
-                name_key=name_key,
-                created_at=_time_from_ns(skill_info.st_mtime_ns),
-                root=skill_root,
-                files=tuple((rel, path) for rel, path, _ in file_list),
-                signature=signature,
-                document_digest=hashlib.sha256(document_bytes).digest(),
-                view_token=_signature_token(signature),
-            )
-        except (OSError, _InvalidDocument, ValueError):
+            _, skill_path, skill_info = skill_entry
+            file_refs = tuple((rel, path) for rel, path, _ in sorted_files)
             meta = None
-        self._remember_readonly(cache_key, signature, meta)
-        return meta
+            try:
+                document = _normalize_text(skill_path.read_bytes())
+                document_bytes = document.encode('utf-8')
+                metadata, _, _ = _parse_metadata(document, require_body=False)
+                name_key = _name_key(metadata.name)
+                identity = uuid5(_SKILL_NAMESPACE,
+                                 f'opendirector-skill:{layer}:{project_id or ""}:{name_key}')
+                meta = _ReadOnlyMeta(
+                    id=identity,
+                    source=source,
+                    layer=layer,
+                    project_id=project_id,
+                    metadata=metadata,
+                    name_key=name_key,
+                    created_at=_time_from_ns(skill_info.st_mtime_ns),
+                    root=skill_root,
+                    files=file_refs,
+                    signature=current_signature,
+                    document_digest=hashlib.sha256(document_bytes).digest(),
+                    view_token=_signature_token(current_signature),
+                )
+            except (OSError, _InvalidDocument, ValueError):
+                meta = None
+            if not _verify_readonly_snapshot(skill_root, file_refs, current_signature):
+                continue
+            self._remember_readonly(cache_key, current_signature, meta)
+            return meta
+        raise _source_stale()
 
-    def _materialize_readonly(self, meta: _ReadOnlyMeta) -> _ReadOnlyItem | None:
+    def _materialize_readonly(self, meta: _ReadOnlyMeta) -> _ReadOnlyItem:
+        files = meta.files
+        if not _verify_readonly_snapshot(meta.root, files, meta.signature):
+            raise _ReadOnlySnapshotChanged()
         try:
             raw_files: dict[str, bytes] = {}
-            for rel, path in meta.files:
+            for rel, path in files:
                 raw_files[rel] = path.read_bytes()
-            if 'SKILL.md' not in raw_files:
-                return None
             document = _normalize_text(raw_files['SKILL.md'])
             document_bytes = document.encode('utf-8')
             metadata, _, normalized = _parse_metadata(document, require_body=False)
+            name_key = _name_key(metadata.name)
+            identity = uuid5(_SKILL_NAMESPACE,
+                             f'opendirector-skill:{meta.layer}:{meta.project_id or ""}:{name_key}')
+            if identity != meta.id or name_key != meta.name_key or metadata != meta.metadata:
+                raise _ReadOnlySnapshotChanged()
             files_digest: dict[str, bytes] = {'SKILL.md': document_bytes}
             resources: list[_Resource] = []
             for rel in sorted(raw_files):
@@ -1072,15 +1177,23 @@ class SkillLibrary:
                     len(normalized_bytes), content, valid_text=valid,
                 ))
             fingerprint = _document_fingerprint(files_digest)
-            return _ReadOnlyItem(
-                id=meta.id, source=meta.source, layer=meta.layer, project_id=meta.project_id,
-                metadata=metadata, document=normalized, document_bytes=document_bytes,
-                resources=tuple(resources), fingerprint=fingerprint, created_at=meta.created_at,
-            )
-        except (OSError, _InvalidDocument, ValueError):
-            return None
+        except _ReadOnlySnapshotChanged:
+            raise
+        except (OSError, KeyError, _InvalidDocument, ValueError):
+            raise _ReadOnlySnapshotChanged() from None
+        if not _verify_readonly_snapshot(meta.root, files, meta.signature):
+            raise _ReadOnlySnapshotChanged()
+        cache_key = self._readonly_cache_key(meta.root, meta.source, meta.layer, meta.project_id)
+        self._remember_readonly(cache_key, meta.signature, meta, fingerprint)
+        return _ReadOnlyItem(
+            id=identity, source=meta.source, layer=meta.layer, project_id=meta.project_id,
+            metadata=metadata, document=normalized, document_bytes=document_bytes,
+            resources=tuple(resources), fingerprint=fingerprint, created_at=meta.created_at,
+        )
 
-    def _readonly_fingerprint(self, meta: _ReadOnlyMeta) -> str | None:
+    def _readonly_fingerprint(self, meta: _ReadOnlyMeta) -> str:
+        if not _verify_readonly_snapshot(meta.root, meta.files, meta.signature):
+            raise _ReadOnlySnapshotChanged()
         cache_key = self._readonly_cache_key(meta.root, meta.source, meta.layer, meta.project_id)
         with self._cache_lock:
             cached = self._readonly_cache.get(cache_key)
@@ -1099,12 +1212,13 @@ class SkillLibrary:
                 digest.update(rel.encode('utf-8') + b'\0' + content_digest)
             fingerprint = 'sha256:' + digest.hexdigest()
         except OSError:
-            return None
+            raise _ReadOnlySnapshotChanged() from None
+        if not _verify_readonly_snapshot(meta.root, meta.files, meta.signature):
+            raise _ReadOnlySnapshotChanged()
         self._remember_readonly(cache_key, meta.signature, meta, fingerprint)
         return fingerprint
 
-    def _candidate_from_meta(self, meta: _ReadOnlyMeta, *, with_fingerprint: bool = True) -> _Candidate:
-        fingerprint = self._cached_readonly_fingerprint(meta) if with_fingerprint else None
+    def _candidate_from_meta(self, meta: _ReadOnlyMeta) -> _Candidate:
         return _Candidate(
             id=meta.id,
             source=meta.source,
@@ -1113,7 +1227,7 @@ class SkillLibrary:
             name_key=meta.name_key,
             description=meta.metadata.description,
             version=1,
-            fingerprint=fingerprint,
+            fingerprint=None,
             read_only=True,
             view_token=meta.view_token,
             readonly=meta,
@@ -1150,6 +1264,14 @@ class SkillLibrary:
     def _readonly_by_id(self, skill_id: UUID, project_id=None) -> _ReadOnlyItem | None:
         if skill_id.version != 5:
             return None
+        for _ in range(READONLY_SNAPSHOT_ATTEMPTS):
+            try:
+                return self._readonly_by_id_snapshot(skill_id, project_id)
+            except _ReadOnlySnapshotChanged:
+                continue
+        raise _source_stale()
+
+    def _readonly_by_id_snapshot(self, skill_id: UUID, project_id=None) -> _ReadOnlyItem | None:
         roots = [(self._builtin_root(), 'builtin', 'builtin', None)]
         if project_id is not None:
             roots.extend(self._project_layer_roots(project_id))
@@ -1257,9 +1379,10 @@ class SkillLibrary:
 
     def _candidate_summary(self, candidate: _Candidate, shadow_sources: tuple[str, ...],
                            shadow_layers: tuple[str, ...], *, effective: bool = True) -> SkillSummary | None:
-        fingerprint = candidate.fingerprint
-        if candidate.read_only and fingerprint is None and candidate.readonly is not None:
+        if candidate.read_only and candidate.readonly is not None:
             fingerprint = self._readonly_fingerprint(candidate.readonly)
+        else:
+            fingerprint = candidate.fingerprint
         if fingerprint is None:
             return None
         return self._summary(candidate, shadow_sources, shadow_layers,
