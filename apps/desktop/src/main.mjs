@@ -448,7 +448,6 @@ async function start() {
         onExit: () => { if (!quitting) void fatal(new Error(text().interrupted)); },
       });
       host = candidate;
-      log.write('Startup: local service spawned\n');
       return { host: candidate, ready: candidate.ready };
     },
     stopHost: async failed => {
