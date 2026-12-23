@@ -990,6 +990,10 @@ window.__ModuleLoader__.load({
               if (!kind) fail((e) => (e?.kind ? e : null))
               if (followUp && action && !upgrading) {
                 const next = followUp(state)
+                if (next?.error) {
+                  fail({ kind, code: next.error })
+                  return
+                }
                 if (next) {
                   wait({ kind, phase: next.phase || 'stopping' })
                   const result = await post(state, next.action, next.input)
@@ -1615,11 +1619,20 @@ window.__ModuleLoader__.load({
                                 restartFocus.current = 'result'
                                 if (restartIntent.adopt) {
                                   const targetId = restartIntent.id
-                                  request(kind, 'adoptDesktop', { id: targetId }, false, (state) => ({
-                                    action: 'restartDesktop',
-                                    input: { id: state.desktopControl?.id || targetId },
-                                    phase: 'stopping',
-                                  }))
+                                  request(kind, 'adoptDesktop', { id: targetId }, false, (state) => {
+                                    const nextControl = state.desktopControl
+                                    if (
+                                      nextControl?.id !== targetId ||
+                                      nextControl.state !== 'running' ||
+                                      nextControl.external
+                                    )
+                                      return { error: 'changed' }
+                                    return {
+                                      action: 'restartDesktop',
+                                      input: { id: targetId },
+                                      phase: 'stopping',
+                                    }
+                                  })
                                 } else {
                                   manage('restart', restartIntent)
                                 }

@@ -215,6 +215,30 @@ try {
     assert.equal(await power.count(), 1)
     assert.equal(await page.getByText(externalPermissionText).count(), 0)
 
+    await mount(lang, externalState, [
+      {
+        revision: 8,
+        ...adoptedState,
+        desktopControl: { ...desktop, id: 'other-desktop', state: 'running', external: false },
+      },
+    ])
+    await click(restartDesktop)
+    await page
+      .getByRole('alertdialog', { name: restartDesktop })
+      .getByRole('button', { name: manageAndRestart, exact: true })
+      .click()
+    await page
+      .getByRole('alert', { name: '' })
+      .getByText(zh ? '服务已变化，请重新检测。' : 'Service changed. Check again.')
+      .waitFor()
+    await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'alert')
+    assert.deepEqual(await requests(), [
+      { action: 'adoptDesktop', input: { id: 'desktop' }, revision: 7 },
+    ])
+    assert.equal(await power.count(), 1)
+    assert.equal(await page.getByText(externalPermissionText).count(), 0)
+    await page.getByRole('button', { name: restartDesktop, exact: true }).waitFor()
+
     await mount(lang, adoptedState)
     const adoptedRestart = page.getByRole('button', { name: restartDesktop, exact: true })
     await adoptedRestart.waitFor()
