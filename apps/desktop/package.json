@@ -54,7 +54,8 @@
       "oneClick": false,
       "perMachine": false,
       "allowElevation": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "include": "installer/windows/installer.nsh"
     },
     "linux": {
       "target": "dir",

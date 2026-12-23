@@ -1,0 +1,152 @@
+; OpenDirector Windows installer progress stage reporting.
+;
+; electron-builder's default NSIS Installing page and the Nsis7z extraction
+; plugin both update the same native progress bar (control 1004). The two
+; writers use different ranges and make the bar move backwards. Instead, hide
+; that bar and show a single localized stage label (control 1006) updated only
+; by this include. No numeric percentage is shown because extraction progress
+; cannot be estimated reliably.
+
+!ifndef BUILD_UNINSTALLER
+
+Var /GLOBAL odIsOverwrite
+
+!macro odLangStringNonChinese NAME TEXT
+  LangString ${NAME} 1033 "${TEXT}"
+  LangString ${NAME} 1031 "${TEXT}"
+  LangString ${NAME} 1036 "${TEXT}"
+  LangString ${NAME} 3082 "${TEXT}"
+  LangString ${NAME} 1041 "${TEXT}"
+  LangString ${NAME} 1042 "${TEXT}"
+  LangString ${NAME} 1040 "${TEXT}"
+  LangString ${NAME} 1043 "${TEXT}"
+  LangString ${NAME} 1030 "${TEXT}"
+  LangString ${NAME} 1053 "${TEXT}"
+  LangString ${NAME} 1044 "${TEXT}"
+  LangString ${NAME} 1035 "${TEXT}"
+  LangString ${NAME} 1049 "${TEXT}"
+  LangString ${NAME} 2070 "${TEXT}"
+  LangString ${NAME} 1046 "${TEXT}"
+  LangString ${NAME} 1045 "${TEXT}"
+  LangString ${NAME} 1058 "${TEXT}"
+  LangString ${NAME} 1029 "${TEXT}"
+  LangString ${NAME} 1051 "${TEXT}"
+  LangString ${NAME} 1038 "${TEXT}"
+  LangString ${NAME} 1025 "${TEXT}"
+  LangString ${NAME} 1055 "${TEXT}"
+  LangString ${NAME} 1054 "${TEXT}"
+  LangString ${NAME} 1066 "${TEXT}"
+!macroend
+
+!insertmacro odLangStringNonChinese odStagePreparing "Preparing to install..."
+LangString odStagePreparing 2052 "正在准备安装…"
+LangString odStagePreparing 1028 "正在準備安裝…"
+
+!insertmacro odLangStringNonChinese odStageOverwrite "Removing old version; auto-retry if files are in use..."
+LangString odStageOverwrite 2052 "正在移除旧版本，文件被占用时自动重试…"
+LangString odStageOverwrite 1028 "正在移除舊版本，檔案被佔用時自動重試…"
+
+!insertmacro odLangStringNonChinese odStageExtract "Extracting and copying; auto-retry if files are in use..."
+LangString odStageExtract 2052 "正在解压并复制，文件被占用时自动重试…"
+LangString odStageExtract 1028 "正在解壓縮並複製，檔案被佔用時自動重試…"
+
+!insertmacro odLangStringNonChinese odStageFinalize "Creating shortcuts and finishing setup..."
+LangString odStageFinalize 2052 "正在创建快捷方式并完成安装…"
+LangString odStageFinalize 1028 "正在建立捷徑並完成安裝…"
+
+; Keep existing registers intact; only update the single visible status label.
+!macro odSetStage STAGE
+  Push $0
+  Push $1
+  ${IfNot} ${Silent}
+    FindWindow $0 "#32770" "" $HWNDPARENT
+    ${If} $0 != 0
+      GetDlgItem $1 $0 1006
+      ${If} $1 != 0
+        SendMessage $1 ${WM_SETTEXT} 0 "STR:$(${STAGE})"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $1
+  Pop $0
+!macroend
+
+; Preserve electron-builder's default uninstall error handling before updating
+; the stage shown to the user.
+!macro odCheckUninstallResult
+  IfErrors 0 +3
+  DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
+  Return
+
+  ${if} $R0 != 0
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
+    DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
+    SetErrorLevel 2
+    Quit
+  ${endif}
+!macroend
+
+!macro customPageAfterChangeDir
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW odInstFilesShow
+
+  Function odInstFilesShow
+    Push $0
+    Push $1
+    ${IfNot} ${Silent}
+      FindWindow $0 "#32770" "" $HWNDPARENT
+      ${If} $0 != 0
+        GetDlgItem $1 $0 1004
+        ${If} $1 != 0
+          ShowWindow $1 ${SW_HIDE}
+        ${EndIf}
+      ${EndIf}
+
+      ${If} ${isUpdated}
+        StrCpy $odIsOverwrite "1"
+      ${Else}
+        ReadRegStr $1 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
+        ${If} $1 != ""
+          StrCpy $odIsOverwrite "1"
+        ${ElseIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+          StrCpy $odIsOverwrite "1"
+        ${Else}
+          StrCpy $odIsOverwrite "0"
+        ${EndIf}
+      ${EndIf}
+
+      ${If} $odIsOverwrite == "1"
+        !insertmacro odSetStage odStageOverwrite
+      ${Else}
+        !insertmacro odSetStage odStagePreparing
+      ${EndIf}
+    ${EndIf}
+    Pop $1
+    Pop $0
+  FunctionEnd
+!macroend
+
+!macro customUnInstallCheck
+  !insertmacro odCheckUninstallResult
+  ${If} $installMode != "all"
+    !insertmacro odSetStage odStageExtract
+  ${EndIf}
+!macroend
+
+!macro customUnInstallCheckCurrentUser
+  !insertmacro odCheckUninstallResult
+  !insertmacro odSetStage odStageExtract
+!macroend
+
+!macro customFiles_x64
+  !insertmacro odSetStage odStageFinalize
+!macroend
+
+!macro customFiles_arm64
+  !insertmacro odSetStage odStageFinalize
+!macroend
+
+!macro customFiles_ia32
+  !insertmacro odSetStage odStageFinalize
+!macroend
+
+!endif
