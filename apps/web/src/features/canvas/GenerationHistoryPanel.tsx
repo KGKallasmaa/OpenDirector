@@ -147,7 +147,7 @@ export function GenerationHistoryPanel({
                   ? t("generation.history.toolInterrupted")
                   : job.videoIssue?.title ?? labels[job.status]}
           </small>
-          {job.videoIssue && !job.failure
+          {job.videoIssue
             ? <small>{job.videoIssue.detail}</small>
             : job.message && <small>{job.message}</small>}
           {job.videoDuration?.requestedSeconds !== undefined && (

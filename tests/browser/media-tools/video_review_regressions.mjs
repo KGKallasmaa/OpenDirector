@@ -254,9 +254,25 @@ async function videoFailureFlow({ page, path, first, select, locale }) {
     const command = request.postDataJSON();
     if (command.type === "job.recover") recoveries.push(command.payload.jobId);
   };
+  const closeHistory = page.getByRole("button", { name: en ? "Close sidebar" : "关闭侧栏", exact: true });
+  const checkHistory = async (stage, detail) => {
+    await page.getByRole("button", { name: en ? "Generation history" : "生成历史", exact: true }).click();
+    const row = page.locator(".cw-history-entry").first();
+    const text = await row.innerText();
+    const title = await notice.locator("strong").innerText();
+    assert.equal(text.split(title).length, 2, text);
+    assert.match(text, detail);
+    if (process.env.CREATION_SCREENSHOTS) await page.screenshot({
+      path: join(process.env.CREATION_SCREENSHOTS, `history-${stage}-${locale}.png`),
+    });
+    return row;
+  };
   page.on("request", recordRecovery);
   videoFault = "download";
-  await notice.getByRole("button", { name: en ? "Check original task" : "查询原任务" }).click();
+  const waiting = await checkHistory("waiting", en ? /may still be working.*before submitting again/i : /可能仍在生成.*请勿重复提交/);
+  if (en) await waiting.getByRole("button", { name: "Check the original task again" }).click();
+  await closeHistory.click();
+  if (!en) await notice.getByRole("button", { name: "查询原任务" }).click();
   const generated = en ? /video was generated/i : /视频已生成/;
   await issue("download", generated);
   const downloadJob = (await call(path)).jobs.at(-1);
@@ -269,6 +285,8 @@ async function videoFailureFlow({ page, path, first, select, locale }) {
   if (process.env.CREATION_SCREENSHOTS) await page.screenshot({
     path: join(process.env.CREATION_SCREENSHOTS, `download-${locale}.png`),
   });
+  const download = await checkHistory("download", en ? /original task.*avoid duplicate charges/i : /从原任务下载.*避免重复付费/);
+  if (en) await closeHistory.click();
   videoFault = undefined;
   const pending = Promise.withResolvers();
   const holdRecovery = async (route) => {
@@ -279,8 +297,9 @@ async function videoFailureFlow({ page, path, first, select, locale }) {
   };
   await page.route("**/commands", holdRecovery);
   try {
-    await notice.getByRole("button", { name: en ? "Resume download" : "恢复下载" }).click();
-    const button = notice.getByRole("button");
+    const resume = (en ? notice : download).getByRole("button", { name: en ? "Resume download" : "恢复下载" });
+    await resume.click();
+    const button = en ? notice.getByRole("button") : resume;
     await until(() => button.isDisabled(), Boolean, "pending recovery");
     await button.evaluate((element) => element.click());
   } finally {
@@ -290,6 +309,7 @@ async function videoFailureFlow({ page, path, first, select, locale }) {
     (s) => s.jobs.some((j) => j.id === originalJob.id && j.status === "succeeded"),
     "same-job video download");
   await page.unroute("**/commands", holdRecovery);
+  if (!en) await closeHistory.click();
   await notice.waitFor({ state: "detached" });
   assert.equal(resumed.jobs.length, interrupted.jobs.length);
   assert.equal(resumed.jobs.at(-1).externalTaskId, originalJob.externalTaskId);
