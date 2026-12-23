@@ -937,7 +937,7 @@
   border-color: rgba(127, 127, 127, 0.5);
 }
 .cw-local-dialog-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: grid; place-items: center; z-index: 60; padding: 24px; }
-.cw-local-dialog { width: min(1080px, 96vw); max-height: 88vh; overflow: auto; background: #17181c; color: #f2f2f2; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 16px; padding: 20px 22px; }
+.cw-local-dialog { width: min(1080px, 96vw); max-height: calc(100vh - 48px); overflow: auto; background: #17181c; color: #f2f2f2; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 16px; padding: 20px 22px; }
 .cw-local-dialog header { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
 .cw-local-dialog header h3 { margin: 0 0 4px; }
 .cw-local-dialog header p { margin: 0; font-size: 12px; opacity: 0.66; }
