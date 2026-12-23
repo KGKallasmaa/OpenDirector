@@ -1090,6 +1090,7 @@ try {
       assert.equal(posts, 1);
       assert.ok(await button.isDisabled());
       await dialog.getByRole("status").filter({ hasText: unknownText }).waitFor();
+      assert.equal(await dialog.locator(".cw-omni-steps").count(), 0);
       assert.ok(failedReads >= 2);
       assert.ok(await button.isDisabled());
       assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
@@ -1097,6 +1098,16 @@ try {
       await dialog.locator(".cw-local-back").click();
       const cardUnknown = windowsMoss.getByRole("status").filter({ hasText: unknownText });
       await cardUnknown.waitFor();
+      const unconfirmedLabel = zh ? "部署状态待确认" : "Deployment status unconfirmed";
+      await windowsMoss.getByRole("status").filter({ hasText: unconfirmedLabel }).waitFor();
+      assert.equal(
+        await windowsMoss.getByText(zh ? "尚未部署" : "Not deployed", { exact: true }).count(),
+        0,
+      );
+      assert.notEqual(
+        await windowsMoss.locator(".cw-local-card-status span").getAttribute("data-ready"),
+        "true",
+      );
       const cardRecheck = windowsMoss.getByRole("button", { name: recheckText, exact: true });
       await cardRecheck.waitFor();
       const cardDeploy = windowsMoss.getByRole("button", { name: deployText, exact: true });

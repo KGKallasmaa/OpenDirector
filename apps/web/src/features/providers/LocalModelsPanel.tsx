@@ -922,9 +922,9 @@ export function LocalModelsPanel({
           {wizard.referenceAudio && (
             <p className="cw-local-note">{t("localModels.voiceHint")}</p>
           )}
-          {!target && !targetSubmission && wizard.engine === "comfyui" && wizard.kind === "image" ? (
+          {!target && !targetSubmission && !targetUnknown && wizard.engine === "comfyui" && wizard.kind === "image" ? (
             <ol className="cw-omni-steps">{setupStages.map(key => <li key={key}>{t(key)}</li>)}</ol>
-          ) : !target && !targetSubmission && <ol className="cw-omni-steps">
+          ) : !target && !targetSubmission && !targetUnknown && <ol className="cw-omni-steps">
             {[
               "localModels.step.environment",
               "localModels.step.download",
@@ -1206,18 +1206,20 @@ export function LocalModelsPanel({
                   <div
                     className="cw-local-card-status"
                     role="status"
-                    aria-live={deploying ? "polite" : undefined}
+                    aria-live={deploying || unknown ? "polite" : undefined}
                     aria-busy={deploying ? "true" : undefined}
                   >
-                    <span data-ready={!deploying && deployment?.state === "ready"}>
-                      {deploying
-                        ? t("localModels.submitting")
-                        : deployment
-                          ? <>
-                              {stage && `${stage}/${setupStages.length} · `}
-                              {t(localDeploymentStatusKey(deployment))}
-                            </>
-                          : t("localModels.notInstalled")}
+                    <span data-ready={!unknown && !deploying && deployment?.state === "ready"}>
+                      {unknown
+                        ? t("localModels.statusUnconfirmed")
+                        : deploying
+                          ? t("localModels.submitting")
+                          : deployment
+                            ? <>
+                                {stage && `${stage}/${setupStages.length} · `}
+                                {t(localDeploymentStatusKey(deployment))}
+                              </>
+                            : t("localModels.notInstalled")}
                     </span>
                     <small>
                       {downloadSize(recipe)}
