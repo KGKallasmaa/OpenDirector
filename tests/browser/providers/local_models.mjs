@@ -561,6 +561,7 @@ try {
     const failedLabel = zh ? "部署失败" : "Setup failed";
     const unknownText = zh ? "无法确认部署状态" : "Deployment status is unknown";
     const recheckText = zh ? "重新检查状态" : "Recheck status";
+    const progressingText = zh ? "正在下载模型权重" : "Downloading model weights";
     const downloadError = zh
       ? "下载未完成，重试会继续已有下载。"
       : "The download did not finish. Retry to resume it.";
@@ -892,6 +893,8 @@ try {
     const errorRecoveryDeployment = { id: recipeId, recipeId, state: "preparing", installed: false,
       accelerated: false, errorCode: null, progress: { phase: "creating_environment" },
       attempt: 1, statusRevision: 1 };
+    const acceptedProgressDeployment = { ...errorRecoveryDeployment, state: "downloading",
+      statusRevision: 2, progress: { phase: "downloading_weights", completedBytes: 3, totalBytes: 5 } };
     const openDeployWizard = async () => {
       await windowsMoss.getByRole("button", { name: deployText, exact: true }).click();
       const button = dialog.getByRole("button", { name: downloadText, exact: true });
@@ -1003,7 +1006,7 @@ try {
       let acceptNext = false;
       let snapshotMode = "baseline";
       const unrouteSnapshot = await installSnapshotRoute(page, snapshotUrl, async (json) => {
-        if (snapshotMode === "receipt") json.deployments.push(errorRecoveryDeployment);
+        if (snapshotMode === "receipt") json.deployments.push(acceptedProgressDeployment);
         else baselineReads++;
         return json;
       });
@@ -1043,7 +1046,7 @@ try {
       assert.equal(posts, 1);
       acceptNext = true;
       await button.click();
-      await dialog.getByText(zh ? "正在创建运行环境" : "Creating the runtime environment", { exact: true }).waitFor();
+      await dialog.getByText(progressingText, { exact: true }).waitFor();
       assert.equal(posts, 2);
       await unrouteSnapshot();
       await unrouteAction();
@@ -1066,7 +1069,7 @@ try {
           baselineReads++;
           return json;
         }
-        json.deployments.push(errorRecoveryDeployment);
+        json.deployments.push(acceptedProgressDeployment);
         return json;
       });
       const unrouteAction = await installRoute(page, actionUrl, async (route) => {
@@ -1137,7 +1140,7 @@ try {
       acceptRetry = true;
       const retryButton = await openDeployWizard();
       await retryButton.click();
-      await dialog.getByText(zh ? "正在创建运行环境" : "Creating the runtime environment", { exact: true }).waitFor();
+      await dialog.getByText(progressingText, { exact: true }).waitFor();
       assert.equal(posts, 2);
       await unrouteSnapshot();
       await unrouteAction();
