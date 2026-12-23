@@ -196,7 +196,17 @@ test("every single node kind converges primary bar to <= 5 controls without losi
       "preview",
       "more",
     ]);
-    assert.equal(actionsById.get("assistant")?.iconOnly, true);
+    for (const id of ["video-cut", "video-enhance", "assistant"]) {
+      assert.equal(actionsById.get(id)?.iconOnly, true, id);
+      assert.ok(actionsById.get(id)?.label, id);
+    }
+    const roomy = buildSelectionToolbarModel({
+      node: video, t, compactVideo: false, ...fullCallbacks([]),
+    });
+    assert.ok(roomy);
+    const roomyActions = collectActionIds(roomy).actionsById;
+    for (const id of ["video-cut", "video-enhance", "assistant"])
+      assert.ok(!roomyActions.get(id)?.iconOnly, id);
     assert.equal(optionsById.get("video-edit")?.setup, true);
     assert.equal(optionsById.get("video-compress")?.description, "Unavailable");
     for (const expectedTool of [

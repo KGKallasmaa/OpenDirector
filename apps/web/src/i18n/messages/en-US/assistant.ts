@@ -267,6 +267,7 @@ export const assistant = {
   "assistant.modelPicker.tabs": "Model types",
   "assistant.modelPicker.empty": "No {kind} models yet",
   "assistant.modelPicker.add": "Add model",
+  "assistant.modelPicker.reselect": "The selected model is unavailable. Choose a model again or check model connections.",
   "assistant.modelPicker.listAria": "{kind} models",
   "assistant.choice.aria": "{label}: {value}",
   "assistant.choice.unset": "Not configured",

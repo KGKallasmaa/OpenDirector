@@ -5,6 +5,7 @@ open project directories or choose where files live.
 """
 from collections.abc import Iterable
 import hashlib
+import os
 from typing import BinaryIO
 from uuid import UUID
 
@@ -15,6 +16,18 @@ from opendirector.domain.projects import ProjectError
 
 CHUNK_BYTES = 1024 * 1024
 MAX_CREATION_TEXT_BYTES = 1024 * 1024
+
+
+def decode_creation_text(content: bytes) -> str:
+    if len(content) > MAX_CREATION_TEXT_BYTES:
+        raise ProjectError('文本素材应不超过 1 MiB。', 413)
+    try:
+        text = content.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        raise ProjectError('文本素材需使用 UTF-8 编码。') from None
+    if any(ord(char) < 32 and char not in '\t\r\n' for char in text):
+        raise ProjectError('文件包含非文本内容，请导入 UTF-8 文本。')
+    return text
 
 
 class AssetFileWrite(Contract):
@@ -30,9 +43,19 @@ class AssetFileDelete(Contract):
     size: int = Field(strict=True, ge=0, description='Content size in bytes.')
 
 
-def stream_identity(stream):
+def file_signature(stream):
+    stat = os.fstat(stream.fileno())
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def stream_identity(stream, *, check=None):
     digest, size = hashlib.sha256(), 0
-    while chunk := stream.read(CHUNK_BYTES):
+    while True:
+        if check:
+            check()
+        chunk = stream.read(CHUNK_BYTES)
+        if not chunk:
+            break
         digest.update(chunk)
         size += len(chunk)
     return 'sha256:' + digest.hexdigest(), size
