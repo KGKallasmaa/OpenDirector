@@ -94,7 +94,7 @@ export function aspectRatioChoices(input: {
     ];
   }
   if (input.kind === "video" && input.publishedRatios != null) {
-    if (input.videoMode === "control" || input.videoMode === "edit" || input.videoMode === "extend" || (input.videoMode === "first-last" && input.modelId !== "kling-4.5-preview" && input.protocol !== "openrouter" && input.protocol !== "higgsfield_open" && input.protocol !== "happywan_video" && input.protocol !== "runninghub" && input.protocol !== "comfyui")) return ["auto"];
+    if (input.videoMode === "control" || (input.videoMode === "edit" && input.protocol !== "higgsfield_open") || input.videoMode === "extend" || (input.videoMode === "first-last" && input.modelId !== "kling-4.5-preview" && input.protocol !== "openrouter" && input.protocol !== "higgsfield_open" && input.protocol !== "happywan_video" && input.protocol !== "runninghub" && input.protocol !== "comfyui")) return ["auto"];
     return ["auto", ...input.publishedRatios];
   }
   const framed = input.protocol === "volcengine" || input.dimensioned;

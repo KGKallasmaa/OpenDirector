@@ -6,8 +6,6 @@ import { promisify } from 'node:util'
 
 const defaults = parse(readFileSync(new URL('./download-sources.toml', import.meta.url), 'utf8'))
 const bootstrap = {
-  pip: ['https://pypi.tuna.tsinghua.edu.cn/simple', 'https://mirrors.aliyun.com/pypi/simple'],
-  python: ['https://registry.npmmirror.com/-/binary/python-build-standalone'],
   github: ['https://gh-proxy.com/https://github.com/'],
 }
 const exec = promisify(execFile)
@@ -119,17 +117,25 @@ async function probe(url, timeout) {
   return performance.now() - start
 }
 
-export async function ranked(policy, name, suffix, measure = probe) {
-  const { official, mirrors } = policy.sources[name]
-  const candidates = mirrors.filter((url) => !(cooldowns.get(url) > Date.now()))
-  if (!candidates.length) return [official]
-  if (policy.mode === 'auto') candidates.push(official)
+export function availableMirrors(policy, name) {
+  return policy.sources[name].mirrors.filter((url) => !(cooldowns.get(url) > Date.now()))
+}
+
+export async function selectSource(policy, name, suffix, measure = probe) {
+  if (policy.selections?.has(name)) return policy.selections.get(name)
+  const { official } = policy.sources[name]
+  const candidates = availableMirrors(policy, name)
   const times = await Promise.allSettled(candidates.map((url) => measure(url + suffix, policy.timeout)))
-  const ranked = candidates
-    .filter((_, i) => times[i].status === 'fulfilled')
-    .sort((a, b) => times[candidates.indexOf(a)].value - times[candidates.indexOf(b)].value)
-  if (!ranked.includes(official)) ranked.push(official)
-  return ranked.concat(candidates.filter((url) => !ranked.includes(url)).slice(0, 2))
+  let selected = official
+  let best = Infinity
+  for (const [i, time] of times.entries()) {
+    if (time.status === 'fulfilled' && time.value < best) {
+      selected = candidates[i]
+      best = time.value
+    }
+  }
+  policy.selections?.set(name, selected)
+  return selected
 }
 
 export function failedSource(policy, name, url) {

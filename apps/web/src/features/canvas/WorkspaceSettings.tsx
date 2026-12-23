@@ -1,11 +1,37 @@
-import type { FolderKey, FolderLocations, FolderSource } from "../../backend/folders";
+import type { DiskSpace, FolderKey, FolderLocations, FolderSource } from "../../backend/folders";
 import { useEffect, useState } from "react";
 import { FolderPicker } from "./FolderPicker";
 import { CanvasIcon } from "./CanvasIcon";
 import { errorMessage, json, request as apiRequest } from "../../backend/api";
 import { useI18n } from "../../i18n/I18nProvider";
 
-export function WorkspaceSettings({ deployment = false }: { deployment?: boolean }) {
+function capacity(bytes: number) {
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let index = 0;
+  while (bytes >= 1000 && index < units.length - 1) {
+    bytes /= 1000;
+    index++;
+  }
+  return `${Number(bytes.toFixed(bytes < 100 ? 1 : 0))} ${units[index]}`;
+}
+
+function FolderDisk({ disk }: { disk?: DiskSpace | null }) {
+  const { t } = useI18n();
+  if (disk === undefined) return null;
+  if (!disk) return <span className="cw-folder-disk">{t("settings.diskUnavailable")}</span>;
+  const available = disk.freeBytes / disk.totalBytes;
+  const percent = Math.round(100 * (1 - available));
+  const tone = available <= 0.1 ? "critical" : available <= 0.2 ? "low" : "normal";
+  return (
+    <span className="cw-folder-disk" data-tone={tone}>
+      <span className="cw-disk-track" aria-hidden="true"><span style={{ width: `${percent}%` }} /></span>
+      <span>{t("settings.diskSpace", { free: capacity(disk.freeBytes), total: capacity(disk.totalBytes) })}</span>
+      <span className="cw-disk-used">{t("settings.diskUsed", { percent })}</span>
+    </span>
+  );
+}
+
+export function WorkspaceSettings() {
   const { t } = useI18n();
   const [locations, setLocations] = useState<FolderLocations>();
   const [busy, setBusy] = useState(false);
@@ -43,53 +69,53 @@ export function WorkspaceSettings({ deployment = false }: { deployment?: boolean
   const fields = [
     ["OPENDIRECTOR_ROOT", "settings.workspace", "settings.workspaceHint"],
     ["HF_HOME", "settings.hfHome", "settings.hfHomeHint"],
-    ["COMFY_RUNTIME_ROOT", "settings.comfyRuntime", "settings.comfyRuntimeHint"],
   ] as const;
   return (
     <>
       {fields.map(([key, label, hint]) => {
         const location = locations?.[key];
         if (!location) return null;
+        const pending = location.restartRequired;
+        const clear = location.custom && !editing && (
+          <button className="cw-settings-button cw-settings-button-quiet" disabled={busy} onClick={() => void save(key, null)}>
+            {t("settings.workspaceReset")}
+          </button>
+        );
         return (
           <div key={key} className="cw-settings-field cw-workspace-field" role="group" aria-label={t(label)}>
             <div className="cw-folder-info">
-              <details open={deployment}>
+              <details>
                 <summary onKeyDown={event => {
                   if (event.key === " ") event.stopPropagation();
                 }}>
                   <strong>{t(label)}</strong>
-                  <span className="cw-folder-path">{location.current}</span>
-                  <span className="cw-folder-source">{sourceLabel(location.source, true)}</span>
+                  <span className="cw-folder-location">
+                    <span className="cw-folder-path" role={pending ? "status" : undefined} title={location.next}>
+                      {location.next}
+                    </span>
+                    <FolderDisk disk={location.disk} />
+                  </span>
+                  <span className="cw-folder-source">
+                    {pending ? t("settings.workspaceNext") : sourceLabel(location.source, true)}
+                  </span>
                   <CanvasIcon name="chevronDown" size={14} />
                 </summary>
-                <p>{t("settings.folderCurrent", { source: sourceLabel(location.source) })}</p>
+                <p>{t("settings.folderCurrent", { source: sourceLabel(location.source) })} {pending && location.current}</p>
                 {location.cache && location.cacheSource && (
                   <p>{t("settings.hfCache", { path: location.cache, source: sourceLabel(location.cacheSource) })}</p>
                 )}
-                <p>{t(hint)}</p>
-                {location.custom && !editing && (!deployment || key !== "OPENDIRECTOR_ROOT") && (
-                  <button className="cw-settings-button cw-settings-button-quiet" disabled={busy} onClick={() => void save(key, null)}>
-                    {t("settings.workspaceReset")}
-                  </button>
+                {pending && location.nextCache && location.nextCacheSource && (
+                  <p>{t("settings.hfCacheNext", { path: location.nextCache, source: sourceLabel(location.nextCacheSource) })}</p>
                 )}
+                <p>{t(hint)}</p>
+                {!pending && clear}
               </details>
-              {location.restartRequired && location.change === "folder" && location.nextCache && location.nextCacheSource && (
-                <p>{t("settings.hfCacheNext", { path: location.nextCache, source: sourceLabel(location.nextCacheSource) })}</p>
-              )}
-              {location.restartRequired && (
-                <p role="status">
-                  {location.change === "folder"
-                    ? t("settings.workspaceNext", { path: location.next, source: sourceLabel(location.nextSource) })
-                    : location.nextCache && location.nextCacheSource && t("settings.hfCacheNext", {
-                        path: location.nextCache, source: sourceLabel(location.nextCacheSource),
-                      })}
-                </p>
-              )}
             </div>
-            {(!deployment || key !== "OPENDIRECTOR_ROOT") && <button className="cw-settings-button" disabled={busy}
+            {pending && clear}
+            <button className="cw-settings-button" disabled={busy}
               onClick={() => { setError(""); setEditing(key); }}>
               {t("settings.workspaceChoose")}
-            </button>}
+            </button>
           </div>
         );
       })}

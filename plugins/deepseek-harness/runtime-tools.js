@@ -1,4 +1,4 @@
-import { downloadPolicy, ranked, failedSource } from './sources.js'
+import { downloadPolicy, selectSource, failedSource } from './sources.js'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, rename, rm } from 'node:fs/promises'
@@ -67,25 +67,20 @@ export async function privateTool(
     const original = isWheel ? spec.wheel : release + tool + '-' + target
     const suffix = original.slice(policy.sources[category].official.length)
     const dest = isWheel ? join(dir, 'uv.whl') : staged
-    let failure
-    for (const prefix of await ranked(policy, category, suffix)) {
+    const prefix = await selectSource(policy, category, suffix)
+    try {
+      const limit = (isWheel ? 24 : 128) * 1024 * 1024
       try {
-        const limit = (isWheel ? 24 : 128) * 1024 * 1024
-        try {
-          await get(prefix + suffix, dest, limit)
-        } catch (error) {
-          if (![18, 56].includes(error.code)) throw error
-          await get(prefix + suffix, dest, limit)
-        }
-        await verify(dest, isWheel ? spec.archive : spec[tool])
-        failure = undefined
-        break
+        await get(prefix + suffix, dest, limit)
       } catch (error) {
-        failedSource(policy, category, prefix)
-        failure = error
+        if (![18, 56].includes(error.code)) throw error
+        await get(prefix + suffix, dest, limit)
       }
+      await verify(dest, isWheel ? spec.archive : spec[tool])
+    } catch (error) {
+      failedSource(policy, category, prefix)
+      throw error
     }
-    if (failure) throw failure
     if (isWheel) {
       await promisify(execFile)(
         systemTar,

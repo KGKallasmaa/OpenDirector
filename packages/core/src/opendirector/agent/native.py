@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from urllib.request import getproxies
 from uuid import UUID, uuid4
 
+from opendirector.agent.capabilities import declared_model_input_modalities
 from opendirector.agent.model_gateway import ModelGateway
 from opendirector.agent import antigravity, cli_transport, deepseek, pi, windows_media, windows_powershell
 from opendirector.agent.cli_discovery import cli_executable
@@ -319,16 +320,43 @@ def event_like(runtime: str, raw: dict) -> bool:
     return True
 
 
-def text_events(runtime: str, raw: dict) -> list[dict]:
-    kind = raw.get('type')
+def codex_failure_code(error) -> str | None:
+    info = error.get('codexErrorInfo') if isinstance(error, dict) else None
+    if isinstance(info, dict):
+        info = next(iter(info), None)
+    if info == 'unauthorized':
+        return 'harness_authentication'
+    if info == 'usageLimitExceeded':
+        return 'harness_quota'
+    return None
+
+
+def codex_terminal_failure(raw: dict) -> str | None:
+    if raw.get('type') == 'turn.failed' or (raw.get('type') == 'error' and raw.get('willRetry') is False):
+        return codex_failure_code(raw.get('error'))
+    return None
+
+
+def check_cli_login(runtime: str, raw: dict) -> None:
+    if runtime == 'codex' and codex_terminal_failure(raw) == 'harness_authentication':
+        raise ProjectError('请重新登录 Codex。', 401, code='agent_cli_login')
     if runtime in CLAUDE_PROTOCOL and raw.get('error') == 'authentication_failed':
         raise ProjectError('Claude Code 登录已过期，请在终端执行 claude auth login 后重试。' if runtime == 'claude'
                            else 'WorkBuddy 登录已过期，请在终端运行 codebuddy 并执行 /login 后重试。', 401,
                            code='agent_cli_login')
+
+
+def cli_turn_failed(raw: dict) -> bool:
+    return raw.get('type') == 'turn.failed' or (raw.get('type') == 'result' and bool(raw.get('is_error')))
+
+
+def text_events(runtime: str, raw: dict) -> list[dict]:
+    check_cli_login(runtime, raw)
+    kind = raw.get('type')
     if runtime == 'codex' and kind == 'error':
         # Codex also emits this event while reconnecting. Wait for turn.failed or process exit.
         return []
-    if kind in {'error', 'turn.failed'} or kind == 'result' and raw.get('is_error'):
+    if kind == 'error' or cli_turn_failed(raw):
         raise ProjectError(f'{runtime} 运行失败，请检查登录、模型或原生轨迹。', 502)
     if runtime == 'opencode' and kind == 'text':
         part = raw.get('part')
@@ -471,6 +499,7 @@ class NativeRuntime:
                     model = ModelGateway(
                         config, thinking, token, str(project_id), str(turn_id), self.transport,
                         trace_path=directory / 'agent-runs' / f'{turn_id}.model.jsonl',
+                        attachments=run.image_attachments,
                     )
                 model_server = await asyncio.start_server(model.connect, '127.0.0.1', 0) if model else None
                 model_url = f'http://127.0.0.1:{model_server.sockets[0].getsockname()[1]}' if model_server else ''
@@ -482,7 +511,7 @@ class NativeRuntime:
                     args, env = command(run.runtime, work, endpoint, token,
                         config['modelId'] if config else runtime_model, model_url, catalog, bridge_env=bridge_env,
                         **({'native_directory': native_work} if runtime == 'opencode' else {}),
-                        **({'input_modalities': config.get('inputModalities', ['text'])} if run.runtime == 'default' else {}))
+                        **({'input_modalities': declared_model_input_modalities(run.runtime, config)} if run.runtime == 'default' else {}))
                 if os.name == 'nt':
                     permissions.enter_context(windows_media.turn_launchers(work, env))
                 if runtime == 'opencode':

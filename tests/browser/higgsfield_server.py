@@ -40,11 +40,18 @@ def preview_clip(size):
                   '-preset', 'ultrafast', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4')
 
 
-clips = {'480p': preview_clip('854x480'), '1080p': preview_clip('1920x1080')}
-audio = ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=24000', '-t', '2', '-f', 'wav')
+clips = {'480p': preview_clip('854x480'), '720p': preview_clip('1280x720'), '1080p': preview_clip('1920x1080')}
+audio = ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=24000', '-t', '4', '-f', 'wav')
 mp3 = ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=24000', '-t', '2', '-f', 'mp3')
 image = BytesIO()
 Image.new('RGB', (320, 180), '#516a8e').save(image, 'PNG')
+media_files = {
+    'image.png': (image.getvalue(), 'image/png'),
+    'video.mp4': (video, 'video/mp4'),
+    'guide.mp4': (clips['480p'], 'video/mp4'),
+    'audio.wav': (audio, 'audio/wav'),
+    'unsupported.mp3': (mp3, 'audio/mpeg'),
+}
 calls, jobs = [], {}
 
 
@@ -52,7 +59,11 @@ def cloud(request):
     path = request.url.path
     if request.url.host == '93.184.216.34':
         assert 'authorization' not in request.headers
-        calls.append(dict(method=request.method, path=path, size=len(request.content)))
+        if request.method == 'PUT':
+            name, = [name for name, (data, _) in media_files.items() if data == request.content]
+            calls.append(dict(method='PUT', path=path, size=len(request.content), name=name))
+        else:
+            calls.append(dict(method=request.method, path=path, size=len(request.content)))
         return httpx.Response(200, content=clips.get(path[1:-4], video) if request.method == 'GET' else b'')
     assert request.url.host == 'api.higgsfield.ai'
     assert request.headers['authorization'] == 'Key fixture-id:fixture-secret'
@@ -60,12 +71,14 @@ def cloud(request):
         identity = str(uuid4())
         return httpx.Response(200, json=dict(upload_url=f'https://93.184.216.34/upload/{identity}',
             public_url=f'https://93.184.216.34/input/{identity}', upload_headers={}))
-    if request.method == 'POST' and path.startswith(('/sand/magi-2/', '/kling-video/v4.5-preview/')):
+    if request.method == 'POST' and path.startswith(('/meta/muse-video-2.0/', '/sand/magi-2/', '/kling-video/v4.5-preview/')):
         key = request.headers['Idempotency-Key']
         payload = json.loads(request.content)
         calls.append(dict(method='POST', path=path, key=key, payload=payload))
         resolution = 'fixture'
-        if path.startswith('/kling-video/'):
+        if path.startswith('/meta/muse-video-2.0/'):
+            resolution = '720p'
+        elif path.startswith('/kling-video/'):
             if path.endswith('/finalize-draft'):
                 assert set(payload) == {'draft_id'} and jobs[payload['draft_id']]['resolution'] == '480p'
                 resolution = '1080p'
@@ -105,8 +118,7 @@ async def health():
 
 @app.get('/api/magi2-test-media/{name}')
 async def media(name: str):
-    data, mime = {'image.png': (image.getvalue(), 'image/png'), 'video.mp4': (video, 'video/mp4'),
-                  'audio.wav': (audio, 'audio/wav'), 'unsupported.mp3': (mp3, 'audio/mpeg')}[name]
+    data, mime = media_files[name]
     return Response(data, media_type=mime)
 
 

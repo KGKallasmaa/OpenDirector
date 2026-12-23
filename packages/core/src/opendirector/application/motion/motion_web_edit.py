@@ -9,6 +9,10 @@ import string
 import subprocess
 from typing import Any
 
+from opendirector.application.motion.motion_contract import (
+    MotionContractReport,
+    MotionDiagnostic,
+)
 from opendirector.application.motion.motion_generation import _normalize_hex_color
 from opendirector.application.motion.motion_skills import read_motion_skill
 from opendirector.application.motion.motion_web_render import _strip_outer_stage_wrapper
@@ -401,7 +405,7 @@ def sanitize_web_doc(raw: Any, fallback: dict[str, Any] | None = None) -> dict[s
 
     bw = raw.get("baseWidth", base.get("baseWidth", 1920))
     bh = raw.get("baseHeight", base.get("baseHeight", 1080))
-    return {
+    doc: dict[str, Any] = {
         "version": 1,
         "baseWidth": int(max(320, min(3840, bw))) if isinstance(bw, (int, float)) else 1920,
         "baseHeight": int(max(240, min(2160, bh))) if isinstance(bh, (int, float)) else 1080,
@@ -411,6 +415,10 @@ def sanitize_web_doc(raw: Any, fallback: dict[str, Any] | None = None) -> dict[s
         "script": str(raw.get("script", base.get("script", "")) or "")[:65536],
         "overrides": overrides,
     }
+    raw_transparent = raw.get("transparentBackground", base.get("transparentBackground", False))
+    if isinstance(raw_transparent, bool) and raw_transparent:
+        doc["transparentBackground"] = True
+    return doc
 
 
 class _ClipInventoryParser(HTMLParser):
@@ -1281,6 +1289,26 @@ def _reconcile_overrides_after_upsert(
 
 
 _EXTERNAL_URL_RE = re.compile(r"(?:https?://)[^\s\"'()<>]+", re.I)
+_XML_NAMESPACE_URLS = frozenset(
+    {
+        "http://www.w3.org/2000/svg",
+        "https://www.w3.org/2000/svg",
+        "http://www.w3.org/1999/xlink",
+        "https://www.w3.org/1999/xlink",
+        "http://www.w3.org/xml/1998/namespace",
+        "http://www.w3.org/1999/xhtml",
+    }
+)
+
+
+def _find_external_urls(text: str) -> list[str]:
+    if not text:
+        return []
+    return [
+        url
+        for url in _EXTERNAL_URL_RE.findall(text)
+        if url.rstrip("/").lower() not in _XML_NAMESPACE_URLS
+    ]
 _ROOT_ORTHOGONAL_CLOBBER_RE = re.compile(r"\.style\.(?:translate|scale|rotate)\s*=")
 _ITALIC_CSS_RE = re.compile(r"font-style\s*:\s*italic\b", re.I)
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -1601,8 +1629,18 @@ def _detect_css_unitless_time_mismatches(css: str) -> list[str]:
     return issues
 
 
-def _lint_motion_composition(web: dict[str, Any], duration: float) -> list[str]:
-    warnings: list[str] = []
+def _parse_optional_float(raw: Any) -> float | None:
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+        return val if val == val and abs(val) != float("inf") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def evaluate_motion_contract(web: dict[str, Any], duration: float) -> MotionContractReport:
+    diagnostics: list[MotionDiagnostic] = []
     html = str(web.get("html") or "")
     css = str(web.get("css") or "")
     script = str(web.get("script") or "")
@@ -1625,29 +1663,85 @@ def _lint_motion_composition(web: dict[str, Any], duration: float) -> list[str]:
             except ValueError:
                 pass
     if not seen_ids:
-        warnings.append("No [data-clip-id] elements found in html; canvas clips will not be editable or visible on the timeline.")
-    if dup_ids:
-        warnings.append(f"Duplicate data-clip-id(s) detected: {', '.join(dup_ids[:5])}.")
+        diagnostics.append(
+            MotionDiagnostic(
+                code="MOTION_NO_CLIPS",
+                severity="error",
+                stage="contract",
+                field="html",
+                message="No [data-clip-id] elements found in html; canvas clips will not be editable or visible on the timeline.",
+                repair_hint="Wrap each visual or text element in a unique `data-clip-id` container with `data-track` and `data-start`/`data-end`.",
+            )
+        )
+    for cid in dup_ids:
+        diagnostics.append(
+            MotionDiagnostic(
+                code="MOTION_DUPLICATE_CLIP_ID",
+                severity="error",
+                stage="contract",
+                clip_id=cid,
+                field="html",
+                message=f"Duplicate data-clip-id detected: {cid}.",
+                repair_hint="Give every `[data-clip-id]` element a unique kebab-case identifier.",
+            )
+        )
 
-    ext_html = _EXTERNAL_URL_RE.findall(html)
-    ext_css = _EXTERNAL_URL_RE.findall(css)
-    if ext_html or ext_css:
-        warnings.append("External http(s) URL detected in HTML/CSS; offline export may fail or render blank. Use bundled fonts/assets or generate_image.")
+    ext_html = _find_external_urls(html)
+    ext_css = _find_external_urls(css)
+    for ext_field, ext_matches in (("html", ext_html), ("css", ext_css)):
+        if ext_matches:
+            diagnostics.append(
+                MotionDiagnostic(
+                    code="MOTION_EXTERNAL_URL",
+                    severity="error",
+                    stage="contract",
+                    field=ext_field,
+                    message=f"External http(s) URL detected in {ext_field.upper()}; offline export may fail or render blank. Use bundled fonts/assets or generate_image.",
+                    repair_hint="Remove external http(s) URLs and use bundled fonts, local reference assets, or `generate_image`.",
+                )
+            )
 
     if script:
         stripped = _strip_js_comments_and_strings(script)
         if _ROOT_ORTHOGONAL_CLOBBER_RE.search(stripped):
-            warnings.append("Script assigns `.style.translate/scale/rotate`; use `.style.transform` so user drag/scale/rotate overrides stay intact.")
+            diagnostics.append(
+                MotionDiagnostic(
+                    code="MOTION_ORTHOGONAL_TRANSFORM_CLOBBER",
+                    severity="error",
+                    stage="contract",
+                    field="script",
+                    message="Script assigns `.style.translate/scale/rotate`; use `.style.transform` so user drag/scale/rotate overrides stay intact.",
+                    repair_hint="Replace `.style.translate`, `.style.scale`, or `.style.rotate` assignments with `.style.transform`.",
+                )
+            )
 
     if _ITALIC_CSS_RE.search(css) and _CJK_CHAR_RE.search(html):
-        warnings.append("`font-style: italic` found alongside CJK text; avoid italicizing CJK characters.")
+        diagnostics.append(
+            MotionDiagnostic(
+                code="MOTION_CJK_ITALIC",
+                severity="warning",
+                stage="contract",
+                field="css",
+                message="`font-style: italic` found alongside CJK text; avoid italicizing CJK characters.",
+                repair_hint="Remove `font-style: italic` from CJK text styles.",
+            )
+        )
 
     time_calc_issues = _detect_css_unitless_time_mismatches(css)
     if time_calc_issues:
-        warnings.append(
-            f"Invalid CSS calc() mixing unitless runtime time vars (`--clip-t`/`--t`/`--duration`/`--clip-source-t`) with `s`/`ms` time units ({'; '.join(time_calc_issues[:3])}). "
-            "Browsers silently drop the entire property as IACVT (`transform: none`, `opacity: 1`, `mask-image: none`) with zero JS errors! "
-            "Remove `s`/`ms` from delay/duration numbers and custom vars used in `calc()` (e.g. `--d: 0.05; --r: 0.6; clamp(0, calc((var(--clip-t) - var(--d)) / var(--r)), 1)`), or compute transforms in `script(ctx)`."
+        diagnostics.append(
+            MotionDiagnostic(
+                code="MOTION_CSS_TIME_UNIT_MISMATCH",
+                severity="error",
+                stage="contract",
+                field="css",
+                message=(
+                    f"Invalid CSS calc() mixing unitless runtime time vars (`--clip-t`/`--t`/`--duration`/`--clip-source-t`) with `s`/`ms` time units ({'; '.join(time_calc_issues[:3])}). "
+                    "Browsers silently drop the entire property as IACVT (`transform: none`, `opacity: 1`, `mask-image: none`) with zero JS errors! "
+                    "Remove `s`/`ms` from delay/duration numbers and custom vars used in `calc()` (e.g. `--d: 0.05; --r: 0.6; clamp(0, calc((var(--clip-t) - var(--d)) / var(--r)), 1)`), or compute transforms in `script(ctx)`."
+                ),
+                repair_hint="Use unitless numbers for delay/duration CSS vars inside `calc()` with `--clip-t`/`--t`/`--duration`.",
+            )
         )
 
     inv_parser = _ClipInventoryParser()
@@ -1656,6 +1750,31 @@ def _lint_motion_composition(web: dict[str, Any], duration: float) -> list[str]:
     except Exception:
         pass
     raw_by_id = {c["id"]: c for c in inv_parser.clips}
+
+    raw_overrides = web.get("overrides") if isinstance(web.get("overrides"), dict) else {}
+    invalid_timing_ids: list[str] = []
+    for raw_clip in inv_parser.clips:
+        cid = raw_clip["id"]
+        attrs = raw_clip["attrs"]
+        ov = raw_overrides.get(cid) if isinstance(raw_overrides.get(cid), dict) else {}
+        s_val = _parse_optional_float(ov.get("start") if "start" in ov else attrs.get("data-start"))
+        e_val = _parse_optional_float(ov.get("end") if "end" in ov else attrs.get("data-end"))
+        effective_start = 0.0 if s_val is None else s_val
+        if effective_start < 0.0 or (e_val is not None and e_val <= effective_start):
+            if cid not in invalid_timing_ids:
+                invalid_timing_ids.append(cid)
+    for cid in invalid_timing_ids:
+        diagnostics.append(
+            MotionDiagnostic(
+                code="MOTION_INVALID_CLIP_TIMING",
+                severity="error",
+                stage="contract",
+                clip_id=cid,
+                field="end",
+                message=f"Invalid clip timing (`end <= start` or `start < 0`) detected on: {cid}.",
+                repair_hint="Ensure every clip has `data-start >= 0` and `data-end > data-start`.",
+            )
+        )
 
     clips = _parse_web_clips_summary(web, safe_dur)
     visible = [c for c in clips if not c.get("hidden")]
@@ -1686,17 +1805,35 @@ def _lint_motion_composition(web: dict[str, Any], duration: float) -> list[str]:
             if has_global_clip_inset
             else f"all {len(unlocked_non_video)} unlocked foreground clip(s) use full-stage `inset: 0`"
         )
-        warnings.append(
-            f"Full-stage unlocked `inset: 0` layout detected ({reason}); this breaks stage hit-testing, dragging, and marquee selection. "
-            "Size foreground `[data-clip-id]` boxes tightly around their subjects and keep full-bleed grounds/scrims `data-locked=\"true\"`."
+        diagnostics.append(
+            MotionDiagnostic(
+                code="MOTION_FULL_STAGE_INSET",
+                severity="error",
+                stage="contract",
+                field="css" if has_global_clip_inset else "html",
+                message=(
+                    f"Full-stage unlocked `inset: 0` layout detected ({reason}); this breaks stage hit-testing, dragging, and marquee selection. "
+                    "Size foreground `[data-clip-id]` boxes tightly around their subjects and keep full-bleed grounds/scrims `data-locked=\"true\"`."
+                ),
+                repair_hint="Give foreground `[data-clip-id]` clips tight bounding boxes and mark full-bleed background clips `data-locked=\"true\"`.",
+            )
         )
 
     text_clips = [c for c in visible if c.get("track") == "text"]
     if not any(c.get("track") == "text" for c in clips) and html:
         if _has_visible_copy_tags(html):
-            warnings.append(
-                "Zero `data-track=\"text\"` clips found despite visible heading/paragraph text (`<h1>`-`<h4>`, `<p>`) in HTML; "
-                "separate headlines and captions into leaf `data-track=\"text\" data-editable=\"text\"` clips so copy is editable on stage and in the Text tab."
+            diagnostics.append(
+                MotionDiagnostic(
+                    code="MOTION_NO_TEXT_TRACK",
+                    severity="warning",
+                    stage="contract",
+                    field="html",
+                    message=(
+                        "Zero `data-track=\"text\"` clips found despite visible heading/paragraph text (`<h1>`-`<h4>`, `<p>`) in HTML; "
+                        "separate headlines and captions into leaf `data-track=\"text\" data-editable=\"text\"` clips so copy is editable on stage and in the Text tab."
+                    ),
+                    repair_hint="Move headlines and captions into leaf `data-track=\"text\" data-editable=\"text\"` clips.",
+                )
             )
 
     compound_text_ids: list[str] = []
@@ -1709,19 +1846,36 @@ def _lint_motion_composition(web: dict[str, Any], duration: float) -> list[str]:
             or raw["attrs"].get("data-editable", "").strip().lower() == "text"
         )
         if is_declared_text and (raw["hasChildElements"] or raw["hasRichVisual"]):
-            compound_text_ids.append(c["id"])
-    if compound_text_ids:
-        warnings.append(
-            f"Compound text clip(s) wrapping structural child elements ({', '.join(compound_text_ids[:4])}): "
-            "`data-track=\"text\"` and `data-editable=\"text\"` must be plain text leaf elements (only `<br>` or `.od-word-token` allowed) "
-            "so inline stage editing and `overrides.text` work reliably."
+            if c["id"] not in compound_text_ids:
+                compound_text_ids.append(c["id"])
+    for cid in compound_text_ids:
+        diagnostics.append(
+            MotionDiagnostic(
+                code="MOTION_COMPOUND_TEXT_CLIP",
+                severity="error",
+                stage="contract",
+                clip_id=cid,
+                field="html",
+                message=(
+                    f"Compound text clip(s) wrapping structural child elements ({cid}): "
+                    "`data-track=\"text\"` and `data-editable=\"text\"` must be plain text leaf elements (only `<br>` or `.od-word-token` allowed) "
+                    "so inline stage editing and `overrides.text` work reliably."
+                ),
+                repair_hint="Keep `data-track=\"text\"` clips as plain text leaves (only `<br>` or `.od-word-token`) and place shapes/containers in `data-track=\"motion\"`.",
+            )
         )
 
     if len(visible_fg) >= 2 and safe_dur >= 2.0:
         earliest_fg = min(float(c["start"]) for c in visible_fg)
         if earliest_fg > 0.5:
-            warnings.append(
-                f"Opening frame may look empty: earliest foreground clip starts at {earliest_fg:.2f}s (bring an initial visual in by 0.0–0.4s)."
+            diagnostics.append(
+                MotionDiagnostic(
+                    code="MOTION_OPENING_EMPTY",
+                    severity="warning",
+                    stage="contract",
+                    message=f"Opening frame may look empty: earliest foreground clip starts at {earliest_fg:.2f}s (bring an initial visual in by 0.0–0.4s).",
+                    repair_hint="Start an opening visual clip within 0.0–0.4s.",
+                )
             )
 
     short_holds: list[str] = []
@@ -1741,8 +1895,14 @@ def _lint_motion_composition(web: dict[str, Any], duration: float) -> list[str]:
         if settled < 0.85:
             short_holds.append(f"{c['id']} ({settled:.2f}s)")
     if short_holds:
-        warnings.append(
-            f"Short settled text hold (<0.85s after entrance): {', '.join(short_holds[:4])}. Extend clip span or tighten copy."
+        diagnostics.append(
+            MotionDiagnostic(
+                code="MOTION_SHORT_TEXT_HOLD",
+                severity="warning",
+                stage="contract",
+                message=f"Short settled text hold (<0.85s after entrance): {', '.join(short_holds[:4])}. Extend clip span or tighten copy.",
+                repair_hint="Extend text clip duration so settled hold is at least 0.85s.",
+            )
         )
 
     sorted_text = sorted(text_clips, key=lambda c: (float(c["start"]), float(c["end"])))
@@ -1754,8 +1914,14 @@ def _lint_motion_composition(web: dict[str, Any], duration: float) -> list[str]:
         if b_start > a_start + 0.4 and 0.01 < (a_end - b_start) < 0.65:
             overlaps.append(f"{a['id']}({a_end:.2f}s) vs {b['id']}({b_start:.2f}s)")
     if overlaps:
-        warnings.append(
-            f"Sequential text overlap detected: {', '.join(overlaps[:3])}. Leave >=0.15s clean handoff gap between sequential text beats."
+        diagnostics.append(
+            MotionDiagnostic(
+                code="MOTION_TEXT_OVERLAP",
+                severity="warning",
+                stage="contract",
+                message=f"Sequential text overlap detected: {', '.join(overlaps[:3])}. Leave >=0.15s clean handoff gap between sequential text beats.",
+                repair_hint="Separate sequential text clips by at least 0.15s.",
+            )
         )
 
     has_video_clip = any(c.get("track") == "video" for c in visible)
@@ -1772,8 +1938,14 @@ def _lint_motion_composition(web: dict[str, Any], duration: float) -> list[str]:
                 max_gap = g
                 gap_span = (events[i], events[i + 1])
         if max_gap > 4.0:
-            warnings.append(
-                f"Static dead stretch ({max_gap:.1f}s from {gap_span[0]:.1f}s to {gap_span[1]:.1f}s with no clip changes and no script); add visual progression or tighten pacing."
+            diagnostics.append(
+                MotionDiagnostic(
+                    code="MOTION_STATIC_STRETCH",
+                    severity="warning",
+                    stage="contract",
+                    message=f"Static dead stretch ({max_gap:.1f}s from {gap_span[0]:.1f}s to {gap_span[1]:.1f}s with no clip changes and no script); add visual progression or tighten pacing.",
+                    repair_hint="Add visual progression or tighten clip pacing during long static intervals.",
+                )
             )
 
     animated = [c for c in visible_fg if str(c.get("enterEffect") or "none") != "none"]
@@ -1784,11 +1956,21 @@ def _lint_motion_composition(web: dict[str, Any], duration: float) -> list[str]:
             counts[eff] = counts.get(eff, 0) + 1
         top_eff, top_cnt = max(counts.items(), key=lambda kv: kv[1])
         if top_cnt / len(animated) >= 0.8:
-            warnings.append(
-                f"Uniform entrance detected ({top_cnt}/{len(animated)} clips use `{top_eff}`); vary motion by visual role."
+            diagnostics.append(
+                MotionDiagnostic(
+                    code="MOTION_UNIFORM_ENTRANCE",
+                    severity="warning",
+                    stage="contract",
+                    message=f"Uniform entrance detected ({top_cnt}/{len(animated)} clips use `{top_eff}`); vary motion by visual role.",
+                    repair_hint="Vary entrance animations across visual roles.",
+                )
             )
 
-    return warnings
+    return MotionContractReport(diagnostics=tuple(diagnostics))
+
+
+def _lint_motion_composition(web: dict[str, Any], duration: float) -> list[str]:
+    return evaluate_motion_contract(web, duration).all_messages()
 
 
 def execute_motion_edit(
@@ -1987,7 +2169,16 @@ def execute_motion_edit(
             fallback=working_web,
         )
         clips = _parse_web_clips_summary(next_web, next_dur)
-        lint_warnings = _lint_motion_composition(next_web, next_dur)
+        report = evaluate_motion_contract(next_web, next_dur)
+        if not report.ok:
+            return (
+                report.to_rejection_payload(),
+                working_web,
+                working_duration,
+                False,
+                f"contract violation ({', '.join(report.error_codes()[:2])})",
+            )
+        lint_warnings = report.warning_messages()
         res_obj: dict[str, Any] = {
             "ok": True,
             "clipCount": len(clips),
@@ -2230,8 +2421,18 @@ def execute_motion_edit(
                 "no-op patch",
             )
 
+        before_report = evaluate_motion_contract(working_web, working_duration)
         next_web["overrides"] = overrides
         next_web = sanitize_web_doc(next_web)
+        after_report = evaluate_motion_contract(next_web, working_duration)
+        if after_report.should_reject_incremental(before_report):
+            return (
+                after_report.to_rejection_payload(),
+                working_web,
+                working_duration,
+                False,
+                f"contract violation ({', '.join(after_report.error_codes()[:2])})",
+            )
         res_payload: dict[str, Any] = {
             "ok": True,
             "patchedIds": patched,
@@ -2240,6 +2441,8 @@ def execute_motion_edit(
         }
         if unchanged:
             res_payload["unchangedIds"] = unchanged
+        if after_report.errors:
+            res_payload["remainingDiagnostics"] = [d.to_dict() for d in after_report.errors]
         return res_payload, next_web, working_duration, True, f"{len(patched)} patched"
 
     if name == "upsert_clip_html":
@@ -2309,7 +2512,17 @@ def execute_motion_edit(
                 "error": "The resulting HTML/CSS exceeds 131072 characters. Remove unused content before retrying.",
             }, working_web, working_duration, False, "source too large"
         next_web = sanitize_web_doc({**working_web, "html": next_html, "css": next_css, "overrides": next_overrides})
-        lint_warnings = _lint_motion_composition(next_web, working_duration)
+        before_report = evaluate_motion_contract(working_web, working_duration)
+        after_report = evaluate_motion_contract(next_web, working_duration)
+        if after_report.should_reject_incremental(before_report):
+            return (
+                after_report.to_rejection_payload(),
+                working_web,
+                working_duration,
+                False,
+                f"contract violation ({', '.join(after_report.error_codes()[:2])})",
+            )
+        lint_warnings = after_report.warning_messages()
         upsert_res: dict[str, Any] = {
             "ok": True,
             "id": cid,
@@ -2322,6 +2535,8 @@ def execute_motion_edit(
             upsert_res["activeOverrides"] = next_web["overrides"][cid]
         if lint_warnings:
             upsert_res["lintWarnings"] = lint_warnings
+        if after_report.errors:
+            upsert_res["remainingDiagnostics"] = [d.to_dict() for d in after_report.errors]
         return (
             upsert_res,
             next_web,
@@ -2368,7 +2583,17 @@ def execute_motion_edit(
             next_css = cur_css.replace(find_raw, replace_str) if replace_all else cur_css.replace(find_raw, replace_str, 1)
             replacements = count if replace_all else 1
             next_web = sanitize_web_doc({**working_web, "css": next_css})
-            lint_warnings = _lint_motion_composition(next_web, working_duration)
+            before_report = evaluate_motion_contract(working_web, working_duration)
+            after_report = evaluate_motion_contract(next_web, working_duration)
+            if after_report.should_reject_incremental(before_report):
+                return (
+                    after_report.to_rejection_payload(),
+                    working_web,
+                    working_duration,
+                    False,
+                    f"contract violation ({', '.join(after_report.error_codes()[:2])})",
+                )
+            lint_warnings = after_report.warning_messages()
             patch_res: dict[str, Any] = {
                 "ok": True,
                 "mode": "patched",
@@ -2377,6 +2602,8 @@ def execute_motion_edit(
             }
             if lint_warnings:
                 patch_res["lintWarnings"] = lint_warnings
+            if after_report.errors:
+                patch_res["remainingDiagnostics"] = [d.to_dict() for d in after_report.errors]
             return (
                 patch_res,
                 next_web,
@@ -2387,10 +2614,22 @@ def execute_motion_edit(
         if has_full_css:
             next_css = str(args.get("css") or "")
             next_web = sanitize_web_doc({**working_web, "css": next_css})
-            lint_warnings = _lint_motion_composition(next_web, working_duration)
+            before_report = evaluate_motion_contract(working_web, working_duration)
+            after_report = evaluate_motion_contract(next_web, working_duration)
+            if after_report.should_reject_incremental(before_report):
+                return (
+                    after_report.to_rejection_payload(),
+                    working_web,
+                    working_duration,
+                    False,
+                    f"contract violation ({', '.join(after_report.error_codes()[:2])})",
+                )
+            lint_warnings = after_report.warning_messages()
             replace_res: dict[str, Any] = {"ok": True, "mode": "replaced", "cssChars": len(next_web["css"])}
             if lint_warnings:
                 replace_res["lintWarnings"] = lint_warnings
+            if after_report.errors:
+                replace_res["remainingDiagnostics"] = [d.to_dict() for d in after_report.errors]
             return (
                 replace_res,
                 next_web,
@@ -2447,8 +2686,26 @@ def execute_motion_edit(
                 return {"ok": False, "errorReason": "motion_script_invalid", "error": script_err}, working_web, working_duration, False, "invalid script"
             replacements = count if replace_all else 1
             next_web = sanitize_web_doc({**working_web, "script": next_script})
+            before_report = evaluate_motion_contract(working_web, working_duration)
+            after_report = evaluate_motion_contract(next_web, working_duration)
+            if after_report.should_reject_incremental(before_report):
+                return (
+                    after_report.to_rejection_payload(),
+                    working_web,
+                    working_duration,
+                    False,
+                    f"contract violation ({', '.join(after_report.error_codes()[:2])})",
+                )
+            patch_script_res: dict[str, Any] = {
+                "ok": True,
+                "mode": "patched",
+                "replacements": replacements,
+                "scriptChars": len(next_web["script"]),
+            }
+            if after_report.errors:
+                patch_script_res["remainingDiagnostics"] = [d.to_dict() for d in after_report.errors]
             return (
-                {"ok": True, "mode": "patched", "replacements": replacements, "scriptChars": len(next_web["script"])},
+                patch_script_res,
                 next_web,
                 working_duration,
                 True,
@@ -2460,8 +2717,21 @@ def execute_motion_edit(
             if script_err:
                 return _frame_script_rejection(script_err), working_web, working_duration, False, "invalid script"
             next_web = sanitize_web_doc({**working_web, "script": next_script})
+            before_report = evaluate_motion_contract(working_web, working_duration)
+            after_report = evaluate_motion_contract(next_web, working_duration)
+            if after_report.should_reject_incremental(before_report):
+                return (
+                    after_report.to_rejection_payload(),
+                    working_web,
+                    working_duration,
+                    False,
+                    f"contract violation ({', '.join(after_report.error_codes()[:2])})",
+                )
+            replace_script_res: dict[str, Any] = {"ok": True, "mode": "replaced", "scriptChars": len(next_web["script"])}
+            if after_report.errors:
+                replace_script_res["remainingDiagnostics"] = [d.to_dict() for d in after_report.errors]
             return (
-                {"ok": True, "mode": "replaced", "scriptChars": len(next_web["script"])},
+                replace_script_res,
                 next_web,
                 working_duration,
                 True,
@@ -2515,8 +2785,23 @@ def execute_motion_edit(
                 "errorArgs": {"section": section, "limit": 131072, "size": size},
                 "error": "The resulting HTML/CSS exceeds 131072 characters. Remove unused content before retrying.",
             }, working_web, working_duration, False, "source too large"
+        before_report = evaluate_motion_contract(working_web, working_duration)
         next_web = sanitize_web_doc({**working_web, "html": next_html, "css": next_css, "overrides": next_overrides})
-        return {"ok": True, "removedIds": sorted(removed), "removedCount": len(removed)}, next_web, working_duration, bool(removed), f"removed {len(removed)}"
+        if removed:
+            after_report = evaluate_motion_contract(next_web, working_duration)
+            if after_report.should_reject_incremental(before_report):
+                return (
+                    after_report.to_rejection_payload(),
+                    working_web,
+                    working_duration,
+                    False,
+                    f"contract violation ({', '.join(after_report.error_codes()[:2])})",
+                )
+            rm_res: dict[str, Any] = {"ok": True, "removedIds": sorted(removed), "removedCount": len(removed)}
+            if after_report.errors:
+                rm_res["remainingDiagnostics"] = [d.to_dict() for d in after_report.errors]
+            return rm_res, next_web, working_duration, True, f"removed {len(removed)}"
+        return {"ok": True, "removedIds": [], "removedCount": 0}, next_web, working_duration, False, "removed 0"
 
     if name == "reorder_clip":
         cid = str(args.get("id") or "").strip()

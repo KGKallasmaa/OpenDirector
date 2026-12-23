@@ -16,7 +16,7 @@ from opendirector.application.creation.creation_generation import CreationGenera
 from opendirector.application.media_tools.creation_tool_assets import CreationToolAssets
 from opendirector.domain.creation.commands import parse_command
 from opendirector.domain.generation import GenerationError
-from opendirector.domain.providers.higgsfield import BASE, KLING, MODEL, parameters
+from opendirector.domain.providers.higgsfield import BASE, KLING, MUSE, MODEL, parameters
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.generation_results import GenerationResults
 from opendirector.infrastructure.model_configs import ModelConfigs
@@ -108,7 +108,7 @@ class Cloud:
             return httpx.Response(200, json=dict(upload_url=f'https://upload.example.test/{self.uploads}?signature=private',
                 public_url=f'https://cdn.example.test/input-{self.uploads}', upload_headers={'x-amz-tagging': 'source=fixture'}))
         if request.method == 'POST':
-            assert request.url.path.startswith(('/sand/magi-2/', '/kling-video/v4.5-preview/'))
+            assert request.url.path.startswith(('/meta/muse-video-2.0/', '/sand/magi-2/', '/kling-video/v4.5-preview/'))
             return httpx.Response(202, json=accepted())
         assert str(request.url) == accepted()['status_url']
         return httpx.Response(200, json=complete())
@@ -142,7 +142,7 @@ async def test_catalog_does_not_claim_to_validate_credentials():
     def unexpected(request):
         pytest.fail('Higgsfield has no model-discovery endpoint in this integration')
     rows = await read_service_models(config(), httpx.MockTransport(unexpected))
-    assert [row['id'] for row in rows] == [MODEL, KLING]
+    assert [row['id'] for row in rows] == [MODEL, KLING, MUSE]
     assert rows[1]['videoCapabilities']['defaultDuration'] == 10
 
 
@@ -401,6 +401,8 @@ def video_bytes(tmp_path_factory):
 @pytest.mark.anyio
 async def test_shared_commands_adopt_results_and_reopen_project(tmp_path_factory, video_bytes):
     for model_id, mode, roles in [
+        (MUSE, 'first_frame', []), (MUSE, 'reference', []), (MUSE, 'reference', ['reference']),
+        (MUSE, 'edit', ['reference', 'reference']), (MUSE, 'extend', ['reference']),
         (MODEL, 'first_frame', []), (MODEL, 'first_frame', ['first_frame', 'last_frame']),
         (MODEL, 'reference', ['reference']), (KLING, 'first_frame', []),
         (KLING, 'first_frame', ['first_frame']), (KLING, 'first_frame', ['first_frame', 'last_frame']),
@@ -418,13 +420,16 @@ async def check_shared_commands_adopt_results_and_reopen_project(tmp_path, video
     assets = CreationToolAssets(projects)
     media = Media()
     refs = [assets.import_file(str(pid), str(uuid4()), 'frame.png', media.asset(pid, media.add())[0], session) for _ in roles]
+    if model_id == MUSE and mode in ('edit', 'extend'):
+        refs[0] = assets.import_file(str(pid), str(uuid4()), 'source.mp4', video_bytes, session)
     spec_id, item_id = uuid4(), uuid4()
     receipt = send(projects, pid, 'canvas.createGeneration', session=session,
         spec=dict(id=spec_id, projectId=pid, kind='video', purpose='generation', modelConfigId=model['id'],
-                  prompt='Animate', parameters=dict(videoMode=mode, durationSeconds=4, resolution='1080P', generateAudio=model_id == KLING)),
+                  prompt='Animate', parameters=dict(videoMode=mode, durationSeconds=4,
+                      resolution='720P' if model_id == MUSE else '1080P', generateAudio=model_id != MODEL)),
         item=dict(id=item_id, projectId=pid, kind='video', binding=dict(role='generation', objectRef=dict(id=spec_id))),
         references=[dict(id=uuid4(), projectId=pid, targetSpecId=spec_id, binding='pinned', role=role, order=index,
-                        source=dict(assetId=asset['id'], revision=1, fingerprint=asset['fingerprint'], kind='image'))
+                        source=dict(assetId=asset['id'], revision=1, fingerprint=asset['fingerprint'], kind=asset['kind']))
                     for index, (asset, role) in enumerate(zip(refs, roles, strict=True))])
     assert receipt.status == 'applied', receipt
     before = projects.snapshot(pid)
@@ -455,7 +460,21 @@ async def check_shared_commands_adopt_results_and_reopen_project(tmp_path, video
         if source == 'agent':
             assert job.agentRunId == turn and job.agentCallId == call_id
         assert job.adopted is True
-        if model_id == KLING:
+        if model_id == MUSE:
+            route = 'text-to-video' if not roles else 'reference-to-video' if mode == 'reference' else mode
+            request, = [r for r in cloud.requests if r.url.path == '/meta/muse-video-2.0/' + route]
+            assert request.headers['Idempotency-Key'] == str(job.id)
+            body = dict(duration=4, resolution='720p', prompt='Animate')
+            if mode != 'extend':
+                body['aspect_ratio'] = '16:9'
+            if mode in ('edit', 'extend'):
+                body['video_url'] = 'https://cdn.example.test/input-1'
+            if mode == 'edit':
+                body['image_urls'] = ['https://cdn.example.test/input-2']
+            if mode == 'reference' and roles:
+                body['image_urls'] = ['https://cdn.example.test/input-1']
+            assert json.loads(request.content) == body
+        elif model_id == KLING:
             request, = [r for r in cloud.requests if r.url.path.startswith('/kling-video/')]
             assert request.headers['Idempotency-Key'] == str(job.id)
             assert request.url.path == f'/{KLING}/' + ('image-to-video' if roles else 'text-to-video')
@@ -497,6 +516,13 @@ def test_shared_rejection_has_translatable_code_and_never_creates_job(tmp_path_f
         from opendirector_api.localization import localized_error_for_language
         translated = localized_error_for_language('en-US', chinese=receipt.issues[0].message, status=422, code=receipt.issues[0].code)
         assert '15,000' in translated and 'Text-to-video' in translated
+        muse = configs.save('video', BASE, MUSE, config()['apiKey'], protocol='higgsfield_open')
+        command = generation_command(project, muse, prompt='A paper boat',
+            parameters={'videoMode': 'first_frame'}, references=[asset['id']])
+        receipt = runner.prepare(command, session=session, source=source)
+        assert receipt.status == 'rejected'
+        assert receipt.issues[0].code == 'higgsfield_muse_media'
+        assert not projects.snapshot(pid).jobs
 
 
 @pytest.mark.anyio
@@ -605,6 +631,61 @@ async def check_cancel_distinguishes_request_from_remote_confirmation(tmp_path, 
             assert projects.snapshot(pid).jobs[-1].remoteCancellation == 'confirmed'
     finally:
         await runner.close()
+
+
+def test_muse_text_and_native_limits():
+    cfg = dict(config(), modelId=MUSE)
+    assert parameters(cfg, {}, 'first_frame', False) == dict(
+        operation='text-to-video', ratio='16:9', resolution='720P', duration=10)
+    assert parameters(cfg, {'aspectRatio': '3:4', 'durationSeconds': 30}, 'first_frame', False)['ratio'] == '3:4'
+    for intent in ({'durationSeconds': 3}, {'durationSeconds': 31}, {'durationSeconds': 4.5},
+                   {'resolution': '1080P'}, {'generateAudio': False}, {'aspectRatio': '2:1'}):
+        with pytest.raises(ProjectError):
+            parameters(cfg, intent, 'first_frame', False)
+    media = Media()
+    adapter = HiggsfieldOpenGeneration(media)
+    value = task(prompt='船' * 32000)
+    assert adapter.prepare_inputs(value['projectId'], value, cfg)['prompt'] == value['prompt']
+    for changes in (dict(prompt=' '), dict(prompt='船' * 32001), dict(referenceIds=[media.add()])):
+        with pytest.raises(ProjectError) as exc:
+            adapter.prepare_inputs(value['projectId'], dict(value, **changes), cfg)
+        assert exc.value.code == ('higgsfield_muse_media' if 'referenceIds' in changes else 'higgsfield_muse')
+
+
+def test_muse_primary_video_and_ordered_guides():
+    cfg = dict(config(), modelId=MUSE)
+    media = Media()
+    ids = [media.add(kind, seconds=4) for kind in ('image', 'video', 'audio', 'video', 'video')]
+    urls = {key: f'https://cdn.example.test/{index}' for index, key in enumerate(ids)}
+    adapter = HiggsfieldOpenGeneration(media)
+    for mode in ('reference', 'extend'):
+        args = parameters(cfg, dict(aspectRatio='3:4'), mode, True)
+        value = dict(task(), videoMode=mode, referenceIds=ids, parameters=args)
+        prepared = adapter.prepare_inputs(value['projectId'], value, cfg)
+        path, body = adapter.payload(cfg, value, prepared, urls)
+        expected = dict(prompt=value['prompt'], resolution='720p', duration=10, image_urls=[urls[ids[0]]],
+                        audio_urls=[urls[ids[2]]], video_urls=[urls[ids[3]], urls[ids[4]]])
+        if mode == 'extend':
+            assert path == '/meta/muse-video-2.0/extend'
+            expected['video_url'] = urls[ids[1]]
+        else:
+            assert path == '/meta/muse-video-2.0/reference-to-video'
+            expected['aspect_ratio'] = '3:4'
+            expected['video_urls'].insert(0, urls[ids[1]])
+        assert body == expected
+    mentions = [dict(type='reference', assetId=key, name='guide') for key in reversed(ids)]
+    mentions.append(dict(type='reference', assetId=str(uuid4()), name='private', transmission='context_only'))
+    prompt = adapter.prepare_inputs(value['projectId'], dict(value, promptContent=mentions), cfg)['prompt']
+    assert prompt == '@Video2@Video1@Audio1the source video@Image1'
+    for seconds in (3.99, 27):
+        clips = [ids[1], media.add('video', seconds=seconds)]
+        with pytest.raises(ProjectError) as exc:
+            adapter.prepare_inputs(value['projectId'], dict(value, referenceIds=clips), cfg)
+        assert exc.value.code == 'higgsfield_muse_duration'
+    for mode, refs in [('edit', ids[:3]), ('edit', ids[3:]), ('extend', ids[:1])]:
+        with pytest.raises(ProjectError) as exc:
+            adapter.prepare_inputs(value['projectId'], dict(value, videoMode=mode, referenceIds=refs), cfg)
+        assert exc.value.code == 'higgsfield_muse_' + mode
 
 
 def test_preview_auto_filters_by_duration():

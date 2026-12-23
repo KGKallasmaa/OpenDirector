@@ -69,6 +69,23 @@ H3 预设的时长为 4–15 秒。若服务支持分段接续长视频，可在
 
 ## 提供商与逐模型设置
 
+### Higgsfield Open 的 Muse Video 2.0
+
+在**设置 → 模型接入 → 视频模型**中选择 Higgsfield Open，填写 `KEY_ID:KEY_SECRET`，启用 `meta/muse-video-2.0`。画布和 Agent 使用相同的输入规则。
+
+| 操作 | 输入 |
+| --- | --- |
+| [文生视频](https://open.higgsfield.ai/models/meta/muse-video-2.0/text-to-video/playground) | 只填写提示词，不连接媒体。 |
+| [参考生成](https://open.higgsfield.ai/models/meta/muse-video-2.0/reference-to-video/playground) | 至少连接一个文件。可混用最多 20 张图片、5 段视频和 5 段音频。用 `@Image1`、`@Video1`、`@Audio1` 指代各类素材中的第一项。 |
+| [视频编辑](https://open.higgsfield.ai/models/meta/muse-video-2.0/edit/playground) | 连接一段源视频，可另加最多 20 张图片。在提示词中说明要修改和保留的内容。 |
+| [视频续写](https://open.higgsfield.ai/models/meta/muse-video-2.0/extend/playground) | 按参考顺序取第一段视频作为源视频。可另加最多 20 张图片、5 段视频和 5 段音频。描述接下来发生的动作。结果只包含新增片段，画幅跟随源视频。 |
+
+每次都需填写提示词，最多 32,000 字符。输出固定为 720p，时长为 4 到 30 秒的整数，默认 10 秒。除续写外，画幅可选 16:9（默认）、9:16、4:3、3:4、1:1 或 21:9。模型不提供音频开关。
+
+视频使用 MP4，音频使用 WAV，每段至少 4 秒。所有输入视频含源视频合计不超过 30 秒。OpenDirector 也限制输入音频合计不超过 30 秒。要连续播放原片和续写片段，请在时间线上依次排列两段视频。
+
+### 其他视频连接
+
 Higgsfield Open 通过同一个视频连接支持 `sand/magi-2`：文本、首尾帧和图片、视频、音频混合参考。输出为 1080p，时长支持 4–30 秒，可以关闭生成音频。接入、输入限制与恢复说明见 [MAGI-2 指南](higgsfield-magi-2.zh-CN.md)。
 
 在**设置 → 模型接入 → 视频模型**里添加或编辑 **Higgsfield Open**，使用 `https://api.higgsfield.ai` 和 `KEY_ID:KEY_SECRET`，勾选 `kling-video/v4.5-preview` 后保存。画布和 Agent 都可直接生成 1080p 成片，时长为 3–45 秒的整数，默认 10 秒。[文生视频](https://open.higgsfield.ai/models/kling-video/v4.5-preview/text-to-video/api-reference)需输入提示词，可选画幅，默认 16:9。[图生视频](https://open.higgsfield.ai/models/kling-video/v4.5-preview/image-to-video/api-reference)需要首帧，尾帧和提示词可选，画幅跟随首帧。合并后的提示词上限为 52,000 字符。不支持混合参考和音频开关。

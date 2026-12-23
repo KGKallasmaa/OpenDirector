@@ -56,8 +56,8 @@ import projectFixture from "../../fixtures/creation-project.json" with { type: "
         resolution: "auto",
         generateAudio: false,
       },
-      patch: { durationSeconds: 5, audioEnabled: true },
-      expected: { durationSeconds: 5, generateAudio: true },
+      patch: { videoMode: "edit", durationSeconds: 5, audioEnabled: true },
+      expected: { videoMode: "edit", durationSeconds: 5, generateAudio: true },
     },
     {
       kind: "audio",

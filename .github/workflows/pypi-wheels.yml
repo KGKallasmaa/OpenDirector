@@ -201,11 +201,11 @@ jobs:
           fi
       - name: Install the verified TestPyPI wheel and run the isolated smoke test
         run: |
-          venv="${RUNNER_TEMP//\\//}/wheel-venv"
+          venv="${RUNNER_TEMP//'\'//}/wheel-venv"
           python -m venv "$venv"
           installed="$venv/bin/python"
           if [[ "$RUNNER_OS" == Windows ]]; then installed="$venv/Scripts/python.exe"; fi
-          "$installed" -m pip --isolated download --no-cache-dir --no-deps --only-binary=:all: \
+          "$installed" -m pip --isolated download --cache-dir "$venv/pip-cache" --no-deps --only-binary=:all: \
             --index-url https://test.pypi.org/simple/ --dest index-wheels "opendirector==$VERSION"
           python -m scripts.ci.release_wheel_hashes index-wheels --single
           "$installed" -m pip --isolated install --index-url https://pypi.org/simple/ index-wheels/*.whl

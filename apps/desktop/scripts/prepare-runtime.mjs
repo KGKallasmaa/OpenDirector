@@ -3,7 +3,6 @@ import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import { dirname, join, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stageMacMediaLibraries } from './mac-media.mjs';
-import { trimMacPython, trimWindowsPython } from './trim-python.mjs';
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const root = resolve(desktop, '../..');
@@ -46,10 +45,8 @@ run('uv', [
   '--python', python, '--constraint', constraints, join(wheels, wheel),
 ]);
 if (process.platform === 'darwin') {
-  trimMacPython(join(pythonDirectory, distribution));
   stageMacMediaLibraries(media, join(runtime, 'bin'));
 } else if (process.platform === 'win32') {
-  trimWindowsPython(join(pythonDirectory, distribution));
   const bin = join(runtime, 'bin');
   for (const name of readdirSync(bin)) {
     if (/^(av(codec|device|filter|format|util)|postproc|swresample|swscale)-\d+\.dll$/i.test(name)) {
@@ -80,6 +77,7 @@ run(python, ['-I', '-B', '-X', 'utf8', '-c',
     'assert not (BUNDLED / "bin").exists()',
     'assert (BUNDLED / "pi/dist/bundle/cli.js").is_file()',
     'assert (BUNDLED / "pi/node_modules/@silvia-odwyer/photon-node/photon_rs_bg.wasm").is_file()',
+    'assert (BUNDLED / "pi/node_modules/jiti/package.json").is_file()',
   ].join('\n')]);
 const pythonRelative = relative(runtime, python);
 const desktopExecutable = process.platform === 'darwin' ? '../../MacOS/OpenDirector' : process.platform === 'win32' ? '../../OpenDirector.exe' : '../../opendirector-desktop';

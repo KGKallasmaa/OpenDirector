@@ -728,6 +728,11 @@ class MotionWebDoc(Contract):
         max_length=128,
         description='Non-destructive per-clip editable overrides keyed by data-clip-id.',
     )
+    transparentBackground: bool = Field(
+        default=False,
+        exclude_if=lambda v: not v,
+        description='Whether the stage background renders transparent for overlay compositing.',
+    )
 
 
 class MotionChatToolRecord(Contract):

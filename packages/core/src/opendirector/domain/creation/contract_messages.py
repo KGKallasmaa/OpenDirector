@@ -114,6 +114,18 @@ CONTRACT_MESSAGES = {
         '动效编辑未通过校验，请检查片段、样式或脚本参数后重试。',
         'Motion edit did not pass validation. Check the clip, stylesheet, or script parameters and retry.',
     ),
+    'motion_contract_violation': (
+        '动效内容未通过结构化契约校验（{codes}），请按诊断提示修复后重试。',
+        'Motion composition failed structural contract checks ({codes}). Fix the reported diagnostics and retry.',
+    ),
+    'motion_repair_no_progress': (
+        '动效自动修复未取得进展，已停止继续重试并保留最近正常版本。',
+        'Motion repair made no progress; stopped retrying and preserved the last clean checkpoint.',
+    ),
+    'motion_budget_exhausted': (
+        '本轮动效修复或检查预算已用尽，请基于当前已保存版本继续调整。',
+        'Motion repair or inspection budget exhausted for this turn; continue from the current checkpoint.',
+    ),
     'role_restricted': (
         '动效片段已锁定，无法修改、重排或删除：{clips}。如需修改请显式启用解锁。',
         'Locked motion clip(s) cannot be modified, reordered, or removed: {clips}. Pass unlock=true to edit locked clips.',
@@ -125,6 +137,10 @@ CONTRACT_MESSAGES = {
     'motion_script_invalid': (
         '动效脚本未通过语法或安全校验，请检查脚本后重试。',
         'Motion script failed syntax or safety validation. Check script and retry.',
+    ),
+    'motion_frame_format': (
+        '动效渲染帧格式或尺寸无效，请重试。',
+        'Motion PNG frame dimensions or color format mismatch.',
     ),
     'motion_patches_empty': (
         '补丁列表不能为空。',

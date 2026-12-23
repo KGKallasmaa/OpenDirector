@@ -73,9 +73,11 @@ def test_folders_use_manual_choices_only_after_restart_and_clear_to_environment(
     monkeypatch.setenv('HF_HOME', str(tmp_path / 'home'))
     monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'weights'))
     from opendirector.local_h3.moss_runtime import MossManager
-    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path / 'old runtime'))
-    runtime = tmp_path / 'new runtime'
-    runtime.mkdir()
+    from opendirector.local_download_sources import config_root
+    monkeypatch.delenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', raising=False)
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_USER_DATA', str(tmp_path / 'desktop'))
+    current = (tmp_path / 'current' / '.opendirector' / 'local-inference').resolve()
+    (tmp_path / '.opendirector-comfy-runtime.json').write_text('"missing"')
     original_weight = tmp_path / 'weights' / 'old.bin'
     original_weight.parent.mkdir()
     original_weight.write_bytes(b'old')
@@ -86,30 +88,40 @@ def test_folders_use_manual_choices_only_after_restart_and_clear_to_environment(
     headers = {'X-OpenDirector-Request': '1'}
     url = '/api/settings/folders'
     with TestClient(create_app(), headers=headers) as client:
+        assert client.patch('/api/settings', json={'removeWatermark': False}).is_success
         original = client.get(url).json()
         assert original['OPENDIRECTOR_ROOT']['source'] == 'OPENDIRECTOR_ROOT'
         assert original['HF_HOME']['cacheSource'] == 'HF_HUB_CACHE'
         assert original['HF_HOME']['source'] == 'HF_HOME'
+        assert original['HF_HOME']['disk'] is None
         assert client.put(url, json={'key': 'OPENDIRECTOR_ROOT', 'path': str(projects)}).is_success
         saved = client.put(url, json={'key': 'HF_HOME', 'path': str(models)}).json()
         assert saved['OPENDIRECTOR_ROOT']['next'] == str(projects.resolve())
         assert saved['HF_HOME']['nextCache'] == str(models.resolve() / 'hub')
         assert saved['HF_HOME']['nextSource'] == 'user'
-        assert saved['COMFY_RUNTIME_ROOT'] == original['COMFY_RUNTIME_ROOT']
-        changed = client.put(url, json={'key': 'COMFY_RUNTIME_ROOT', 'path': str(runtime)}).json()
-        assert changed['COMFY_RUNTIME_ROOT']['source'] == 'OPENDIRECTOR_LOCAL_MODELS_ROOT'
-        assert changed['COMFY_RUNTIME_ROOT']['next'] == str(runtime.resolve())
-        assert MossManager().layout.root == tmp_path / 'old runtime' / 'local-moss-sft'
+        for key in ('OPENDIRECTOR_ROOT', 'HF_HOME'):
+            space = saved[key]['disk']
+            assert 0 <= space['freeBytes'] <= space['totalBytes']
+            assert space['totalBytes'] > 0
+        assert set(saved) == {'OPENDIRECTOR_ROOT', 'HF_HOME'}
+        assert client.put(url, json={'key': 'COMFY_RUNTIME_ROOT', 'path': str(models)}).status_code == 422
+        assert config_root() == current
+        assert MossManager().layout.root == current / 'local-moss-sft'
         assert saved["HF_HOME"]["restartRequired"] and saved["HF_HOME"]["change"] == "folder"
         assert data_root() == (tmp_path / 'current').resolve()
         assert huggingface_paths() == (tmp_path / 'home', tmp_path / 'weights')
     startup_choice.cache_clear()
     with TestClient(create_app(), headers=headers) as client:
         assert data_root() == (tmp_path / 'current').resolve()
+        assert client.get('/api/settings').json()['removeWatermark'] is False
+        assert not (projects / '.opendirector' / 'settings.json').exists()
         assert client.app.state.project_store.root == projects.resolve() / 'projects'
         assert client.app.state.project_store.database.is_file()
         assert huggingface_paths() == (models.resolve(), models.resolve() / 'hub')
-        assert MossManager().layout.root == runtime.resolve() / 'local-moss-sft'
+        runtime = projects.resolve() / '.opendirector' / 'local-inference'
+        assert config_root() == runtime
+        assert client.app.state.local_models.backend.root == runtime
+        assert MossManager().layout.root == runtime / 'local-moss-sft'
         layout = MossManager().layout
         assert layout.models == models.resolve() / 'hub'
         layout.ensure()
@@ -123,13 +135,18 @@ def test_folders_use_manual_choices_only_after_restart_and_clear_to_environment(
         assert cleared['HF_HOME']['current'] == str(models.resolve())
         assert cleared['HF_HOME']['nextCacheSource'] == 'HF_HUB_CACHE'
         assert cleared['OPENDIRECTOR_ROOT']['nextSource'] == 'OPENDIRECTOR_ROOT'
-        reset = client.put(url, json={'key': 'COMFY_RUNTIME_ROOT', 'path': None}).json()
-        assert reset['COMFY_RUNTIME_ROOT']['nextSource'] == 'OPENDIRECTOR_LOCAL_MODELS_ROOT'
-        assert reset['COMFY_RUNTIME_ROOT']['current'] == str(runtime.resolve())
+        assert config_root() == runtime
     startup_choice.cache_clear()
     assert data_root() == (tmp_path / 'current').resolve()
     assert huggingface_paths() == (tmp_path / 'home', tmp_path / 'weights')
-    assert MossManager().layout.root == (tmp_path / 'old runtime' / 'local-moss-sft').resolve()
+    assert MossManager().layout.root == current / 'local-moss-sft'
+
+
+def stable_folders(snapshot):
+    for folder in snapshot.values():
+        if folder.get('disk'):
+            folder['disk'].pop('freeBytes')
+    return snapshot
 
 
 def test_web_picker_lists_only_folders_and_navigation_does_not_save(tmp_path, monkeypatch):
@@ -143,7 +160,7 @@ def test_web_picker_lists_only_folders_and_navigation_does_not_save(tmp_path, mo
     url = '/api/settings/folders'
     query = {'key': 'HF_HOME'}
     with TestClient(create_app(), headers={'X-OpenDirector-Request': '1'}) as client:
-        before = client.get(url).json()
+        before = stable_folders(client.get(url).json())
         browse = url + '/browse'
         assert client.post(browse, json=query, headers={'Origin': 'https://untrusted.example'}).status_code == 403
         assert client.post(browse, json=query, headers={'X-OpenDirector-Request': ''}).status_code == 403
@@ -158,9 +175,9 @@ def test_web_picker_lists_only_folders_and_navigation_does_not_save(tmp_path, mo
         assert client.post(browse, json={**query, 'path': listing['trail'][-2]['path']}).json() == initial
         assert listing['children'] == []
         assert client.post(browse, json={**query, 'path': 'relative'}).status_code == 422
-        assert client.get(url).json() == before
+        assert stable_folders(client.get(url).json()) == before
         assert not (parent / 'missing').exists()
-        saved = client.put(url, json=choice).json()
+        saved = stable_folders(client.put(url, json=choice).json())
         assert saved['HF_HOME']['next'] == str(selected.resolve())
         assert saved['OPENDIRECTOR_ROOT'] == before['OPENDIRECTOR_ROOT']
         assert client.post(browse, json=query).json()['path'] == str(selected.resolve())
@@ -172,7 +189,7 @@ def test_invalid_folder_changes_do_not_replace_saved_choice(tmp_path, monkeypatc
     url = '/api/settings/folders'
     valid = {'key': 'HF_HOME', 'path': str(tmp_path)}
     with TestClient(create_app(), headers={'X-OpenDirector-Request': '1'}) as client:
-        saved = client.put(url, json=valid).json()
+        saved = stable_folders(client.put(url, json=valid).json())
         assert client.put(url, json=valid, headers={'Origin': 'https://untrusted.example'}).status_code == 403
         assert client.put(url, json=valid, headers={'X-OpenDirector-Request': ''}).status_code == 403
         assert client.put(url, json={'key': 'PATH', 'path': None}).status_code == 422
@@ -181,7 +198,7 @@ def test_invalid_folder_changes_do_not_replace_saved_choice(tmp_path, monkeypatc
         assert client.put(url, json={**valid, 'path': str(tmp_path / 'missing')}).status_code == 422
         (tmp_path / 'hub').write_text('keep')
         assert client.put(url, json=valid).status_code == 422
-        assert client.get(url).json() == saved
+        assert stable_folders(client.get(url).json()) == saved
         assert (tmp_path / 'hub').read_text() == 'keep'
 
 

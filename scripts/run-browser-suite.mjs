@@ -15,6 +15,7 @@ const workflows = [
   { name: "locale", script: "tests/browser/docs/locale.mjs" },
   { name: "creation closure", script: "scripts/verify_creation_browser.mjs" },
   { name: "assistant activity", script: "tests/browser/agent/assistant_activity.mjs" },
+  { name: "assistant Harness selection", script: "tests/browser/agent/assistant_harness_selection.mjs" },
   { name: "assistant wait outcome", script: "tests/browser/agent/assistant_wait_outcome.mjs" },
   {
     name: "generation reference",
