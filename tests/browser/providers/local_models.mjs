@@ -702,10 +702,11 @@ try {
     await unrouteAction2();
     await reload.click();
     await windowsMoss.getByRole("button", { name: deployText, exact: true }).waitFor();
-    const failedDeployment = { id: recipeId + "-failed", recipeId, state: "failed", installed: false,
+    const failedDeployment = { id: recipeId, recipeId, state: "failed", installed: false,
       accelerated: false, errorCode: "local_model_download", progress: null };
+    let snapshotHasFailed = true;
     const unrouteSnapshot3 = await installSnapshotRoute(page, snapshotUrl, async (json) => {
-      json.deployments.push(failedDeployment);
+      if (snapshotHasFailed) json.deployments.push(failedDeployment);
       return json;
     });
     await reload.click();
@@ -714,7 +715,56 @@ try {
     await windowsMoss.getByRole("button", { name: zh ? "查看详情" : "Details", exact: true }).click();
     await dialog.getByRole("status").filter({ hasText: failedLabel }).waitFor();
     await dialog.getByText(downloadError, { exact: true }).waitFor();
-    assert.equal(await dialog.getByRole("button", { name: zh ? "重新尝试" : "Retry", exact: true }).count(), 1);
+    const retry = () => dialog.getByRole("button", { name: zh ? "重新尝试" : "Retry", exact: true });
+    assert.equal(await retry().count(), 1);
+    const retryGate = Promise.withResolvers();
+    let retryPosts = 0;
+    const retryPreparingDeployment = { ...failedDeployment, state: "preparing",
+      progress: { phase: "creating_environment" } };
+    const unrouteAction3 = await installRoute(page, actionUrl, async (route) => {
+      assert.equal(route.request().postDataJSON().action, "deploy");
+      retryPosts++;
+      await retryGate.promise;
+      await route.fulfill({ json: { deployment: retryPreparingDeployment } });
+    });
+    await retry().click();
+    await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
+    assert.ok(await retry().isDisabled());
+    await retry().evaluate((button) => button.click());
+    await page.waitForTimeout(50);
+    assert.equal(retryPosts, 1);
+    retryGate.resolve();
+    await dialog.getByRole("status").filter({ hasText: failedLabel }).waitFor();
+    await dialog.getByText(downloadError, { exact: true }).waitFor();
+    await retry().waitFor();
+    assert.ok(await retry().isEnabled());
+    assert.equal(
+      await dialog.getByText(
+        zh ? "正在创建运行环境" : "Creating the runtime environment",
+        { exact: true },
+      ).count(),
+      0,
+    );
+    assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
+    assert.equal(retryPosts, 1);
+    await unrouteAction3();
+    snapshotHasFailed = false;
+    let failedReceiptPosts = 0;
+    const unrouteAction3b = await installRoute(page, actionUrl, async (route) => {
+      assert.equal(route.request().postDataJSON().action, "deploy");
+      failedReceiptPosts++;
+      await route.fulfill({ json: { deployment: failedDeployment } });
+    });
+    await retry().click();
+    for (let attempt = 0; attempt < 100 && !(await retry().isEnabled()); attempt++)
+      await page.waitForTimeout(10);
+    assert.ok(await retry().isEnabled());
+    await dialog.getByRole("status").filter({ hasText: failedLabel }).waitFor();
+    await dialog.getByText(downloadError, { exact: true }).waitFor();
+    assert.equal(failedReceiptPosts, 1);
+    await page.waitForTimeout(50);
+    assert.equal(failedReceiptPosts, 1);
+    await unrouteAction3b();
     await dialog.locator(".cw-local-back").click();
     await unrouteSnapshot3();
     await reload.click();

@@ -215,6 +215,16 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       );
       if (localSubmissionSettled(deployment, submission, next.revision)) {
         resolved.push(recipe);
+        const receipt = submission.receipt;
+        if (
+          receipt?.state === "failed" &&
+          !(
+            deployment?.state === "failed" &&
+            deployment.id === receipt.id &&
+            deployment.errorCode === receipt.errorCode
+          )
+        )
+          applied = mergeLocalDeployment(applied, receipt) ?? applied;
       } else if (submission.receipt) {
         applied = mergeLocalDeployment(applied, submission.receipt) ?? applied;
       }

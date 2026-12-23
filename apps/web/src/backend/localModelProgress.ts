@@ -104,10 +104,17 @@ export function localSubmissionSettled(
   snapshotRevision?: number,
 ): boolean {
   if (submission.action === "remove") return deployment === undefined;
+  if (submission.action === "stop") return deployment?.state === "stopped";
+  if (submission.receipt?.state === "failed") return true;
   if (!deployment) return false;
-  if (submission.action === "stop") return deployment.state === "stopped";
-  if (submission.receipt?.state === "failed")
-    return deployment.state === "failed" && deployment.id === submission.receipt.id;
+  if (deployment.state === "failed") {
+    if (submission.receipt) return true;
+    if (submission.previousState !== "failed") return true;
+    return (
+      submission.previousErrorCode !== undefined &&
+      deployment.errorCode !== submission.previousErrorCode
+    );
+  }
   if (submission.action === "restart") {
     if (!activeDeploymentStates.has(deployment.state)) return false;
     if (
@@ -124,13 +131,6 @@ export function localSubmissionSettled(
     return (
       !submission.receipt ||
       deploymentRank(deployment) >= deploymentRank(submission.receipt)
-    );
-  }
-  if (deployment.state === "failed") {
-    if (submission.previousState !== "failed") return true;
-    return (
-      submission.previousErrorCode !== undefined &&
-      deployment.errorCode !== submission.previousErrorCode
     );
   }
   if (!activeDeploymentStates.has(deployment.state)) return false;

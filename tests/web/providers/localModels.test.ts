@@ -140,8 +140,45 @@ test("Local deployment submissions wait for an action-specific result", () => {
   assert.equal(localSubmissionSettled(preparing, receipt), false);
   assert.equal(localSubmissionWaiting(receipt, downloading), undefined);
   assert.equal(localSubmissionWaiting(receipt, preparing), receipt);
-  assert.equal(localSubmissionSettled(failed, receipt), false);
+  assert.equal(localSubmissionSettled(failed, receipt), true);
+  assert.equal(localSubmissionWaiting(receipt, failed), undefined);
   assert.equal(localSubmissionSettled(downloading, receipt), true);
+
+  const retrying: LocalSubmission = {
+    action: "deploy",
+    state: "accepted",
+    previousState: "failed",
+    previousErrorCode: "local_model_download",
+    receipt: preparing,
+  };
+  assert.equal(localSubmissionSettled(failed, retrying), true);
+  assert.equal(localSubmissionWaiting(retrying, failed), undefined);
+
+  const failedReceipt: LocalSubmission = {
+    action: "deploy",
+    state: "accepted",
+    previousState: "failed",
+    previousErrorCode: "local_model_download",
+    receipt: failed,
+  };
+  const otherFailed = deployment({
+    id: "other",
+    state: "failed",
+    errorCode: "local_model_download",
+  });
+  assert.equal(localSubmissionSettled(failed, failedReceipt), true);
+  assert.equal(localSubmissionSettled(otherFailed, failedReceipt), true);
+  assert.equal(localSubmissionSettled(preparing, failedReceipt), true);
+  assert.equal(localSubmissionSettled(undefined, failedReceipt), true);
+  assert.equal(localSubmissionWaiting(failedReceipt, otherFailed), undefined);
+
+  const restartFailed: LocalSubmission = {
+    action: "restart",
+    state: "accepted",
+    previousState: "ready",
+    receipt: preparing,
+  };
+  assert.equal(localSubmissionSettled(failed, restartFailed), true);
 
   const stop: LocalSubmission = {
     action: "stop",
