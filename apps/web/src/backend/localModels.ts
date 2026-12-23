@@ -3,6 +3,7 @@ import { ApiError, errorMessage, json, request } from "./api.ts";
 import {
   compareLocalDeployments,
   localDeploymentBaseline,
+  localSubmissionAtBaseline,
   localSubmissionSettled,
   mergeLocalDeployment,
   type LocalDeploymentBaseline,
@@ -160,6 +161,7 @@ export interface LocalSubmission {
   receipt?: LocalDeployment;
   reconcileDeadline?: number;
   reconcileError?: string;
+  releaseOnBaseline?: boolean;
 }
 
 const reconciliationTimeoutMs = 8000;
@@ -298,8 +300,10 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       }
       if (
         submission.state === "reconciling" &&
-        submission.reconcileDeadline !== undefined &&
-        now >= submission.reconcileDeadline
+        ((submission.releaseOnBaseline &&
+          localSubmissionAtBaseline(deployment, submission)) ||
+          (submission.reconcileDeadline !== undefined &&
+            now >= submission.reconcileDeadline))
       )
         expired.push(recipe);
     }
@@ -468,12 +472,13 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
         state: "reconciling",
         reconcileDeadline: Date.now() + reconciliationTimeoutMs,
         reconcileError: failureMessage,
+        releaseOnBaseline: serverError,
       });
       if (alive.current) setError(failureMessage);
       const refreshed = await load();
       const remaining = submissions.current[recipe];
       if (remaining?.operationId === operationId) {
-        if (rejected || serverError) {
+        if (rejected) {
           updateSubmission(recipe, null);
           if (alive.current) setError(failureMessage);
           throw failure;

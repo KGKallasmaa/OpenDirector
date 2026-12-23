@@ -4,6 +4,7 @@ import {
   compareLocalDeployments,
   localDeploymentBaseline,
   localDeploymentErrorKey,
+  localSubmissionAtBaseline,
   localDeploymentStatusKey,
   localSubmissionSettled,
   localSubmissionWaiting,
@@ -421,6 +422,67 @@ test("Revisions advance across restarts so restored snapshots are not stale", ()
   assert.equal(
     mergeLocalDeployment(snapshot([omniBefore]), omniAfter)?.deployments[0],
     omniAfter,
+  );
+});
+
+test("Reconciling failure release requires a confirmed baseline snapshot", () => {
+  const baseline = deployment({
+    state: "failed",
+    errorCode: "local_model_download",
+    attempt: 1,
+    statusRevision: 5,
+  });
+  const server = submission({
+    action: "deploy",
+    state: "reconciling",
+    baseline: localDeploymentBaseline(baseline),
+    releaseOnBaseline: true,
+    reconcileError: "server error",
+  });
+  assert.equal(localSubmissionAtBaseline(baseline, server), true);
+  assert.equal(
+    localSubmissionAtBaseline(
+      deployment({ ...baseline, attempt: 2, state: "preparing" }),
+      server,
+    ),
+    false,
+  );
+  assert.equal(localSubmissionAtBaseline(undefined, server), false);
+
+  const empty = submission({
+    action: "deploy",
+    state: "reconciling",
+    baseline: undefined,
+    releaseOnBaseline: true,
+  });
+  assert.equal(localSubmissionAtBaseline(undefined, empty), true);
+  assert.equal(
+    localSubmissionAtBaseline(
+      deployment({ attempt: 1, state: "preparing" }),
+      empty,
+    ),
+    false,
+  );
+
+  const readyBaseline = deployment({
+    state: "ready",
+    installed: true,
+    attempt: 4,
+    statusRevision: 8,
+  });
+  const restart = submission({
+    action: "restart",
+    state: "reconciling",
+    baseline: localDeploymentBaseline(readyBaseline),
+    releaseOnBaseline: true,
+  });
+  assert.equal(localSubmissionAtBaseline(readyBaseline, restart), true);
+  assert.equal(
+    localSubmissionAtBaseline(
+      deployment({ ...readyBaseline, state: "starting", attempt: 5 }),
+      restart,
+    ),
+    false,
   );
 });
 

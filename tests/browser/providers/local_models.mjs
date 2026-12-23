@@ -901,29 +901,63 @@ try {
       await reload.click();
       await windowsMoss.getByRole("button", { name: deployText, exact: true }).waitFor();
     };
-    for (const serverStatus of [500, 503]) {
+    for (const scenario of [
+      { serverStatus: 500, follow: "baseline" },
+      { serverStatus: 503, follow: "receipt" },
+    ]) {
       let posts = 0;
+      let postFinished = false;
+      let failedReads = 0;
       let baselineReads = 0;
+      let receiptReads = 0;
+      let snapshotMode = "fail";
       const unrouteSnapshot = await installSnapshotRoute(page, snapshotUrl, async (json) => {
-        baselineReads++;
+        if (!postFinished) return json;
+        if (snapshotMode === "fail") {
+          failedReads++;
+          return { fixtureStatus: 503, fixtureBody: { detail: "reconciliation unavailable" } };
+        }
+        if (snapshotMode === "receipt") {
+          receiptReads++;
+          json.deployments.push(errorRecoveryDeployment);
+        } else {
+          baselineReads++;
+        }
         return json;
       });
       const unrouteAction = await installRoute(page, actionUrl, async (route) => {
         posts++;
-        await route.fulfill({ status: serverStatus, json: { detail: `server error ${serverStatus}` } });
+        postFinished = true;
+        await route.fulfill({ status: scenario.serverStatus, json: { detail: `server error ${scenario.serverStatus}` } });
       });
       const button = await openDeployWizard();
       await button.click();
       await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
+      for (let attempt = 0; attempt < 800 && failedReads < 1; attempt++)
+        await page.waitForTimeout(10);
+      assert.ok(failedReads >= 1);
+      await page.waitForTimeout(100);
+      assert.ok(await button.isDisabled());
+      await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
       await button.evaluate((element) => element.click());
       await page.waitForTimeout(50);
       assert.equal(posts, 1);
-      await waitEnabled(button, 12000);
-      assert.ok(baselineReads >= 1);
-      await dialog.getByRole("alert").filter({ hasText: `server error ${serverStatus}` }).waitFor();
-      assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
-      await page.waitForTimeout(200);
-      assert.equal(posts, 1);
+      assert.ok(await button.isDisabled());
+      if (scenario.follow === "baseline") {
+        snapshotMode = "baseline";
+        await waitEnabled(button, 12000);
+        assert.ok(baselineReads >= 1);
+        await dialog.getByRole("alert").filter({ hasText: `server error ${scenario.serverStatus}` }).waitFor();
+        assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
+        await page.waitForTimeout(200);
+        assert.equal(posts, 1);
+      } else {
+        snapshotMode = "receipt";
+        await dialog.getByText(zh ? "正在创建运行环境" : "Creating the runtime environment", { exact: true }).waitFor();
+        assert.ok(receiptReads >= 1);
+        assert.equal(posts, 1);
+        assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
+      }
       await unrouteSnapshot();
       await unrouteAction();
       await leaveDeployWizard();
