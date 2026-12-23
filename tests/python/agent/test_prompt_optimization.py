@@ -590,6 +590,104 @@ async def test_prompt_optimization_timeout_has_its_own_error_and_copy(monkeypatc
 
 
 @pytest.mark.merge
+def test_prompt_optimization_route_localizes_shared_stream_errors_for_normal_caller(project):
+    store, project_id, session = project
+    item, _ = media(project, kind='image')
+    ModelConfigs(store.local.repository).save(
+        'agent', 'http://127.0.0.1:12345/v1', 'fixture-text', '', auth_mode='none')
+    mode = ['required']
+
+    def model(request):
+        if mode[0] == 'required':
+            return httpx.Response(200, json={
+                'choices': [{'message': {'role': 'assistant', 'content': 'OK'}, 'finish_reason': 'stop'}],
+            })
+        return httpx.Response(200, headers={'content-type': 'text/plain'}, text='not streamed')
+
+    app = create_app(store.local, chat_provider=ChatCompletions(httpx.MockTransport(model)))
+    with TestClient(app, headers={
+            'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': session}) as client:
+        url = f'/api/creation/projects/{project_id}/items/{item.id}/optimize-prompt'
+        english = client.post(url, json={'prompt': 'A quiet story'},
+                              headers={'Accept-Language': 'en-US'})
+        assert english.status_code == 502, english.text
+        assert english.json()['code'] == 'chat_stream_required'
+        assert english.json()['detail'] == (
+            'The chat request requires a streaming response (stream: true), but the service returned '
+            'a regular JSON completion response. Check that the service supports streaming responses.'
+        )
+        chinese = client.post(url, json={'prompt': 'A quiet story'},
+                              headers={'Accept-Language': 'zh-CN'})
+        assert chinese.status_code == 502
+        assert chinese.json()['code'] == 'chat_stream_required'
+        assert '对话请求要求流式响应' in chinese.json()['detail']
+
+        mode[0] = 'unrecognized'
+        english = client.post(url, json={'prompt': 'A quiet story'},
+                              headers={'Accept-Language': 'en-US'})
+        assert english.status_code == 502, english.text
+        assert english.json()['code'] == 'chat_stream_unrecognized'
+        assert english.json()['detail'] == (
+            'No recognizable streaming response was received, so the response type could not be '
+            'determined. Check the service address and Chat Completions compatibility.'
+        )
+        assert 'does not support' not in english.json()['detail'].lower()
+
+
+@pytest.mark.anyio
+async def test_normal_chat_caller_localizes_shared_stream_errors_and_keeps_interrupted_stream_distinct():
+    from opendirector.application.prompt_optimization import PromptOptimization
+    from opendirector.integrations.chat_completions import ChatCompletions
+    from opendirector_api.localization import localized_error_for_language
+
+    config = {'url': 'http://127.0.0.1:12345/v1', 'modelId': 'fixture',
+              'apiKey': 'test-secret', 'authMode': 'bearer'}
+
+    def plain_json(request):
+        assert request.headers['authorization'] == 'Bearer test-secret'
+        return httpx.Response(200, json={
+            'choices': [{'message': {'role': 'assistant', 'content': 'OK'}, 'finish_reason': 'stop'}],
+        })
+
+    optimization = PromptOptimization(None, None, ChatCompletions(httpx.MockTransport(plain_json)))
+    with pytest.raises(ProjectError) as required:
+        await optimization._configured_reply(config, [], 'auto')
+    assert (required.value.status, required.value.code) == (502, 'chat_stream_required')
+    en = localized_error_for_language('en-US', chinese=str(required.value),
+                                      status=required.value.status, code=required.value.code)
+    assert 'requires a streaming response' in en and 'regular JSON completion response' in en
+    assert localized_error_for_language('zh-CN', chinese=str(required.value),
+                                        status=required.value.status, code=required.value.code) == str(required.value)
+    assert 'test-secret' not in str(required.value)
+
+    def unrecognized(request):
+        return httpx.Response(200, headers={'content-type': 'text/plain'}, text='not streamed test-secret')
+
+    optimization = PromptOptimization(None, None, ChatCompletions(httpx.MockTransport(unrecognized)))
+    with pytest.raises(ProjectError) as unclassified:
+        await optimization._configured_reply(config, [], 'auto')
+    assert (unclassified.value.status, unclassified.value.code) == (502, 'chat_stream_unrecognized')
+    en = localized_error_for_language('en-US', chinese=str(unclassified.value),
+                                      status=unclassified.value.status, code=unclassified.value.code)
+    assert 'No recognizable streaming response' in en and 'does not support' not in en.lower()
+    assert localized_error_for_language('zh-CN', chinese=str(unclassified.value),
+                                        status=unclassified.value.status, code=unclassified.value.code) == str(unclassified.value)
+
+    def interrupted(request):
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=(
+            b'data: {"choices":[{"delta":{"content":"Partial"},"finish_reason":null}]}\n\n'
+        ))
+
+    optimization = PromptOptimization(None, None, ChatCompletions(httpx.MockTransport(interrupted)))
+    with pytest.raises(ProjectError) as partial:
+        await optimization._configured_reply(config, [], 'auto')
+    assert partial.value.status == 502
+    assert partial.value.code not in {'chat_stream_required', 'chat_stream_unrecognized'}
+    assert partial.value.code == 'operation_rejected'
+    assert '模型连接意外结束' in str(partial.value) and '已生成内容已保留' in str(partial.value)
+
+
+@pytest.mark.merge
 def test_prompt_preview_disconnect_closes_model_stream(tmp_path, monkeypatch):
     from opendirector.application.prompt_optimization import PromptOptimization
 

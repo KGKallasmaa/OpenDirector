@@ -56,6 +56,28 @@ class GenerationFailure(BaseModel):
         return data
 
 
+_AGENT_TEST_CATEGORIES = frozenset({
+    'authentication', 'permission', 'input', 'quota', 'rate_limit', 'temporary', 'provider',
+})
+_AGENT_TEST_STATUS_CATEGORIES = {
+    401: 'authentication', 403: 'permission', 402: 'quota', 429: 'rate_limit',
+    400: 'input', 404: 'input', 413: 'input', 422: 'input',
+}
+
+
+def agent_test_category(category: str | None, http_status: int | None) -> str | None:
+    """Prefer a provider-confirmed failure category over a generic HTTP status."""
+    if isinstance(category, str) and category in _AGENT_TEST_CATEGORIES:
+        return category
+    if isinstance(http_status, int) and not isinstance(http_status, bool):
+        inferred = _AGENT_TEST_STATUS_CATEGORIES.get(http_status)
+        if inferred:
+            return inferred
+        if http_status >= 500:
+            return 'temporary'
+    return category if isinstance(category, str) and category else None
+
+
 class GenerationError(ProjectError):
     def __init__(self, details: GenerationFailure, status=502, message=None):
         super().__init__(message or f'{details.message} {details.suggestion} 不会自动重新提交。', status)

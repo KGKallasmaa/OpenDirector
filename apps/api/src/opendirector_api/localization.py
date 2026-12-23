@@ -9,6 +9,7 @@ import re
 from fastapi import Request
 
 
+from opendirector.domain.generation import agent_test_category
 from opendirector.domain.memory_errors import observation_error_message
 from opendirector.domain.timeline_errors import timeline_error_message
 from opendirector.domain.library.url_import import url_import_message
@@ -434,6 +435,8 @@ ENGLISH_BY_CODE = {
     "chat_output_length_limit": "The model response reached the maximum output token limit and was truncated. Increase the max output tokens and try again.",
     "chat_content_filtered": "The model response was blocked by the provider's content safety rules. Adjust the prompt and try again.",
     "chat_incomplete_response": "The model response did not finish normally (it may have hit a length limit or content filter). Any generated content has been preserved.",
+    "chat_stream_required": "The chat request requires a streaming response (stream: true), but the service returned a regular JSON completion response. Check that the service supports streaming responses.",
+    "chat_stream_unrecognized": "No recognizable streaming response was received, so the response type could not be determined. Check the service address and Chat Completions compatibility.",
     "invalid_input": "The request is invalid. Check the required fields and their formats.",
     "invalid_project": "The project or asset identifier is invalid.",
     "command_conflict": "This operation ID was already used with different input. Use a new operation ID for changed input, or inspect the original receipt.",
@@ -551,28 +554,28 @@ def agent_test_message(code: str, chinese: str, details: dict | None = None) -> 
         status_match = re.search(r'HTTP ([0-9]{3})', chinese)
         status = int(status_match[1]) if status_match else None
     category = data.get('category')
+    effective = agent_test_category(category if isinstance(category, str) else None, status)
     where = f' (HTTP {status})' if status else ''
     if code == 'agent_test_authentication':
-        if status == 403 or category == 'permission':
+        if effective == 'permission':
             hint = 'the service denied access; check that the API key is valid and allowed for this address and model'
-        elif status == 401 or category == 'authentication':
+        elif effective == 'authentication':
             hint = 'the service rejected authentication; check that the API key is valid, unexpired and allowed for this address'
         else:
             hint = 'the service rejected authentication or access; check the API key and service permissions'
         return f'Chat test failed{where}: {hint}. Nothing was changed.'
-    if status == 402 or category == 'quota':
+    if effective == 'quota':
         hint = 'the account balance or plan quota is insufficient; check the account balance and plan quota'
-    elif status == 429 or category == 'rate_limit':
+    elif effective == 'rate_limit':
         hint = 'the service is rate limiting requests or the quota is limited; try again later'
-    elif status == 404:
-        hint = 'check the service address, /chat/completions endpoint and model ID'
-    elif category == 'temporary':
+    elif effective == 'temporary':
         hint = 'the model service is temporarily unavailable; try again later'
-    elif status and status >= 500:
-        hint = 'the service is temporarily unavailable; try again later'
-    elif status in {400, 413, 422} or category == 'input':
-        hint = 'the service rejected the chat test request; check the model ID and request parameters'
-    elif category == 'provider':
+    elif effective == 'input':
+        if status == 404:
+            hint = 'check the service address, /chat/completions endpoint and model ID'
+        else:
+            hint = 'the service rejected the chat test request; check the model ID and request parameters'
+    elif effective == 'provider':
         hint = 'the service could not complete the chat test request; check the service address, model and API key'
     else:
         hint = 'check the service address, model and API key'

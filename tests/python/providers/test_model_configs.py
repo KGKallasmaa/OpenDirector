@@ -500,6 +500,45 @@ def test_agent_test_route_serializes_upstream_http_errors_without_500(
             assert (store.state_dir / 'models.json').read_bytes() == before
 
 
+def test_agent_test_route_keeps_confirmed_category_when_http_status_disagrees(tmp_path):
+    import httpx
+    from opendirector.integrations.chat_completions import ChatCompletions
+
+    def handle(request):
+        assert request.headers['authorization'] == 'Bearer test-secret'
+        return httpx.Response(403, json={
+            'error': {'code': 'insufficient_quota', 'message': 'quota exhausted test-secret'},
+        }, headers={'X-Request-Id': 'req-mismatch'})
+
+    with make_api_case(tmp_path, ChatCompletions(httpx.MockTransport(handle))) as (client, store):
+        saved = client.post('/api/model-configs', json=payload()).json()
+        before = (store.state_dir / 'models.json').read_bytes()
+        for language, expected in [
+            ('zh-CN', '账户余额或套餐额度不足'),
+            ('en-US', 'account balance or plan quota is insufficient'),
+        ]:
+            response = client.post('/api/model-configs/test-agent', json=payload(
+                configId=saved['id'], apiKey=''), headers={'Accept-Language': language})
+            assert response.status_code == 502, response.text
+            body = response.json()
+            assert body['code'] == 'agent_test_http_error'
+            assert body['details']['stage'] == 'chat_test'
+            assert body['details']['httpStatus'] == 403
+            assert body['details']['category'] == 'quota'
+            assert body['details']['providerCode'] == 'insufficient_quota'
+            assert body['details']['requestId'] == 'req-mismatch'
+            assert 'HTTP 403' in body['detail'] and expected in body['detail']
+            if language == 'zh-CN':
+                assert 'API Key' not in body['detail'] and '无权访问' not in body['detail']
+            else:
+                assert 'API key' not in body['detail']
+                assert 'authentication' not in body['detail'].lower()
+                assert 'denied access' not in body['detail'].lower()
+            for forbidden in ('test-secret', 'quota exhausted', '提交结果不明', '不会自动重新提交'):
+                assert forbidden not in response.text
+            assert (store.state_dir / 'models.json').read_bytes() == before
+
+
 @pytest.mark.parametrize('provider_code,expected_category,zh_fragment,en_fragment', [
     ('insufficient_quota', 'quota', '账户余额或套餐额度不足', 'account balance or plan quota is insufficient'),
     ('55000000', 'temporary', '模型服务暂时不可用', 'the model service is temporarily unavailable'),
