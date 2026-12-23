@@ -265,15 +265,31 @@ class ComfyEngine:
     @staticmethod
     def _raw_error_code(error: Exception) -> str:
         code = getattr(error, 'code', None)
+        if code == 'local_model_start':
+            cause = getattr(error, '__cause__', None)
+            if isinstance(cause, BaseException):
+                cause_code = getattr(cause, 'code', None)
+                return (cause_code if isinstance(cause_code, str) and cause_code
+                        else type(cause).__name__)
         return code if isinstance(code, str) and code else type(error).__name__
+
+    @staticmethod
+    def _is_busy(error: Exception) -> bool:
+        if getattr(error, 'code', None) == 'local_model_busy':
+            return True
+        cause = getattr(error, '__cause__', None)
+        return getattr(cause, 'code', None) == 'local_model_busy'
 
     def _failure_code(self, error: Exception, phase: str = 'install') -> str:
         if phase == 'register':
             return 'local_model_register'
+        if phase == 'start':
+            return 'local_model_start'
         if isinstance(error, ProjectError) and error.code:
             return error.code
         return {'local_h3_space': 'local_model_disk',
                 'local_h3_python': 'local_model_runtime',
+                'local_model_python': 'local_model_runtime',
                 'local_h3_source': 'local_model_runtime',
                 'local_h3_download': 'local_model_download',
                 'local_h3_integrity': 'local_model_integrity',
@@ -444,8 +460,12 @@ class ComfyEngine:
                             self.logs.mark('register')
                             code = self._fail_install(error, phase)
                             raise local_error(code) from error
-                        self.logs.mark('failed', error='local_model_start')
-                        raise
+                        if self._is_busy(error):
+                            self.logs.append_runtime_line(f'ERROR [{self._raw_error_code(error)}]')
+                            self.logs.mark('failed', error='local_model_busy')
+                            raise local_error('local_model_busy') from error
+                        self._fail_install(error, 'start')
+                        raise local_error('local_model_start') from error
                     self._clear_failure()
                     self.logs.mark('service')
                     return {'pid': running.pid, 'port': running.port}
@@ -634,7 +654,11 @@ class MossEngine(ComfyEngine):
                     self.logs.mark('register')
                     code = self._fail_install(error, phase)
                     raise local_error(code) from error
-                self.logs.mark('failed', error='local_model_start')
-                raise
+                if self._is_busy(error):
+                    self.logs.append_runtime_line(f'ERROR [{self._raw_error_code(error)}]')
+                    self.logs.mark('failed', error='local_model_busy')
+                    raise local_error('local_model_busy') from error
+                self._fail_install(error, 'start')
+                raise local_error('local_model_start') from error
             self.logs.mark('service')
             self._clear_failure()
