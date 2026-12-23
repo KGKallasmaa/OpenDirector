@@ -106,6 +106,48 @@ def test_custom_projects_root_keeps_state_and_old_projects_in_place(tmp_path):
     assert (data / '.opendirector/settings.json').is_file()
 
 
+def test_live_shared_folder_switch_preserves_desktop_projects_override(tmp_path, monkeypatch):
+    import opendirector.installation as installation
+
+    pref = tmp_path / 'pref'
+    pref.mkdir()
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    custom = tmp_path / 'custom'
+    custom.mkdir()
+    new = tmp_path / 'new'
+    new.mkdir()
+    (pref / 'project-location.json').write_text(json.dumps({'initialize': str(shared)}), encoding='utf-8')
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(pref))
+    monkeypatch.delenv('OPENDIRECTOR_ROOT', raising=False)
+    monkeypatch.setattr(installation, '_host_folders', None)
+    local = LocalProjects(installation.data_root(), projects_root=custom)
+    app = create_app(local)
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4()),
+               'Content-Type': 'application/json'}
+    with TestClient(app, headers={'X-OpenDirector-Request': '1'}) as client:
+        project_id = uuid4()
+        response = client.post(
+            f'/api/creation/projects/{project_id}/commands', headers=headers,
+            json={'commandId': str(uuid4()), 'projectId': str(project_id), 'type': 'project.create',
+                  'expectedVersions': [], 'payload': {'name': 'Override survives live switch'}})
+        assert response.status_code == 200, response.text
+        switched = client.put('/api/settings/folders', json={'key': 'OPENDIRECTOR_ROOT', 'path': str(new)},
+                              headers=headers)
+        assert switched.status_code == 200, switched.text
+        snapshot = switched.json()['OPENDIRECTOR_ROOT']
+        assert snapshot['current'] == str(new.resolve())
+        assert snapshot['projectsRoot'] == str(custom.resolve())
+        assert snapshot['stateRoot'] == str(local.repository)
+        assert app.state.project_store.root == custom.resolve()
+        assert app.state.project_store.default_root == new.resolve() / 'projects'
+        assert (custom / str(project_id) / 'project.json').is_file()
+        assert not (new / 'projects' / str(project_id)).exists()
+        assert not (new / '.opendirector' / 'catalog.sqlite3').exists()
+        assert not (new / '.opendirector' / 'models.json').exists()
+        assert not (new / '.opendirector' / 'settings.json').exists()
+
+
 def test_invalid_custom_projects_root_fails_without_falling_back(tmp_path, monkeypatch):
     data = tmp_path / 'data'
     missing = tmp_path / 'missing'

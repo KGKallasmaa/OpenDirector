@@ -1,3 +1,4 @@
+import { returnToSetup } from "./folderSwitch";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { errorMessage } from "../../backend/api";
 import {
@@ -98,6 +99,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
 }) {
   const { t, locale, setLocale } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
+  const localDialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const taskFocus = useRef<{ capability: FirstRunMedia; target: "configuration" | "choice" } | null>(null);
   const cancelModelButtons = useRef(new Map<FirstRunCapability, HTMLButtonElement>());
@@ -107,18 +109,18 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
   const exampleButton = useRef<HTMLButtonElement>(null);
   const focusAfterExample = useRef(false);
   const fieldGroup = useId();
-  const [screen, setScreen] = useState<Screen>("intro");
+  const [screen, setScreen] = useState<Screen>(returnToSetup?.assistant ? "tasks" : "intro");
   const [direction, setDirection] = useState<"forward" | "back">("forward");
   const [importReturns, setImportReturns] = useState(0);
   const [editing, setEditing] = useState<ModelEditor | null>(null);
   const [modelQuery, setModelQuery] = useState("");
   const [harnessTarget, setHarnessTarget] = useState<RuntimeInfo | null>(null);
   const [languagePicked, setLanguagePicked] = useState(false);
-  const [trail, setTrail] = useState<Screen[]>([]);
+  const [trail, setTrail] = useState<Screen[]>(returnToSetup?.assistant ? ["intro", "assistant", "mode"] : []);
   const [lockedEditor, setLockedEditor] = useState<FirstRunCapability | null>(null);
-  const [assistant, setAssistant] = useState<string | null>(null);
-  const [localImages, setLocalImages] = useState(false);
-  const [tasks, setTasks] = useState<Partial<Record<FirstRunMedia, SelectedTask>>>({});
+  const [assistant, setAssistant] = useState<string | null>(returnToSetup?.assistant ?? null);
+  const [localImages, setLocalImages] = useState(Boolean(returnToSetup?.assistant));
+  const [tasks, setTasks] = useState<Partial<Record<FirstRunMedia, SelectedTask>>>(returnToSetup?.assistant ? { text_to_image: { type: "models" } } : {});
   const [modelSelections, setModelSelections] = useState<Partial<Record<FirstRunMedia, string>>>({});
   const [runtimes, setRuntimes] = useState<RuntimeInfo[]>([]);
   const [dsh, setDsh] = useState<HarnessStatus>("checking");
@@ -182,6 +184,12 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
     heading.current?.focus();
     if (dialog.current) dialog.current.scrollTop = 0;
   }, [screen, editing]);
+  useLayoutEffect(() => {
+    const element = localDialog.current;
+    if (!localImages || !element) return;
+    element.showModal();
+    return () => element.close();
+  }, [localImages]);
   useLayoutEffect(() => {
     const pending = taskFocus.current;
     if (!pending || !isTaskStep) return;
@@ -845,7 +853,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
       </div>
       {localImages && (
         <dialog className="cw-settings-dialog cw-first-local" aria-label={t("firstRun.localTitle")}
-          ref={element => { if (element && !element.open) element.showModal(); }}
+          ref={localDialog}
           onKeyDown={event => event.stopPropagation()}
           onCancel={event => {
             if (event.target === event.currentTarget) setLocalImages(false);
@@ -861,7 +869,7 @@ export function WelcomeScreen({ catalog, projectId, onEnterWorkspace, onCreate, 
             ))}
           </div>
           <p>{t("firstRun.localHint")}</p>
-          <LocalModelsPanel client={catalog.localModels} initialKind="image" />
+          <LocalModelsPanel client={catalog.localModels} initialKind="image" assistant={assistant ?? undefined} />
         </dialog>
       )}
     </dialog>

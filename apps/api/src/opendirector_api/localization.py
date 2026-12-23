@@ -26,6 +26,8 @@ from opendirector.domain.providers.local_models import ERRORS as LOCAL_MODEL_ERR
 
 ENGLISH_BY_CODE = {
     'folder_changed': 'Folder selection changed. Restart and try again.',
+    'folder_switching': 'The folder changed or is switching. Refresh the page and try again.',
+    'folder_busy': 'Finish active tasks, stop local models and close other editing windows before switching folders.',
     'folder_unavailable': 'Choose an existing writable folder.',
     'folder_browse_failed': 'Cannot open this folder. Check read permissions or choose another folder.',
     "context_budget_exceeded": "This turn's context is over the request budget. Shorten the current message or remove some attachments or references; alternatively, start a new conversation or clear archived conversations, then retry.",
@@ -473,6 +475,7 @@ ENGLISH_BY_CODE = {
     "reference_invalid": "A reference is no longer valid. Select it again and retry.",
     "role_restricted": "This item does not allow that operation.",
     "result_not_adoptable": "A side artifact such as an audio track or subtitle cannot replace the adopted result. Generate again or adopt the primary output.",
+    "result_not_rejectable": "A side artifact (audio track or subtitle) cannot be rejected on its own.",
     "canvas_run_layout_extent": "Canvas positions or dimensions are too large to arrange. Resize the affected items.",
     "canvas_run_layout_group": "Run layout is only available for top-level groups.",
     "canvas_run_layout_conflict": "Locked Run areas overlap. Unlock one of the groups and try again.",

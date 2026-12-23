@@ -85,6 +85,24 @@ def entry_model_options(entry) -> dict:
 
 def create_app(store: LocalProjects | None = None, chat_provider=None, generation_provider=None, capability_probe=None,
                *, local_inference_backend=None, desktop_updates=None, lan_access: LanAccess | None = None) -> FastAPI:
+    from .live_folders import LiveFolders
+
+    projects_override = getattr(store, 'projects_root_override', None)
+
+    def build(initial=None, backend=None):
+        if initial is None and projects_override is not None:
+            initial = LocalProjects(startup_folders().repository, projects_root=projects_override)
+        return _build_app(initial, chat_provider, generation_provider, capability_probe,
+                          backend, desktop_updates, lan_access)
+
+    app = build(store, local_inference_backend)
+    if app.state.project_store is not None:
+        LiveFolders(app, build)
+    return app
+
+
+def _build_app(store, chat_provider, generation_provider, capability_probe, local_inference_backend,
+               desktop_updates, lan_access):
     configure_runtime()
     startup = startup_folders()
     if startup.unavailable:
@@ -391,6 +409,27 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     projects_override = getattr(store, 'projects_root_override', None)
     folders = FolderSettings(startup, projects_root=projects_override,
                              state_root=store.repository if projects_override else None)
+    app.state.folder_settings = folders
+
+    def check_runtimes():
+        from .live_folders import busy
+        for manager in (local_h3, local_moss):
+            if manager.supervisor.running():
+                raise busy()
+
+    def bind_cache(paths, updates):
+        local_models.bind_cache(paths.home.path, paths.hub.path, updates)
+        for engine in (comfy, moss):
+            engine.manager.layout.models = paths.hub.path
+            engine.catalog_revision += 1
+
+    app.state.folder_busy = lambda: bool(
+        creation_generation.accepting or creation_tools.accepting or pipelines.accepting or pipelines.workers
+        or local_models.processes or any(local_models.requests.values()) or local_models.runtime_lock.locked()
+        or any(lock.locked() for lock in local_models.lifecycle_locks.values())
+        or comfy.lock.locked() or moss.lock.locked())
+    app.state.check_runtimes = check_runtimes
+    app.state.bind_cache = bind_cache
 
     @app.get('/api/settings/folders')
     def get_folder_locations():
@@ -683,5 +722,8 @@ def register_folder_actions(app: FastAPI, settings: FolderSettings):
         return settings.browse(value)
 
     @app.put('/api/settings/folders')
-    def set_folder_location(value: FolderSelection, token: str | None = Header(None, alias='If-Match')):
-        return settings.save(value, token)
+    async def set_folder_location(request: Request, value: FolderSelection,
+                                  token: str | None = Header(None, alias='If-Match')):
+        if settings.startup.unavailable:
+            return await asyncio.to_thread(settings.save, value, token)
+        return await app.state.live_folders.apply(request, value)
