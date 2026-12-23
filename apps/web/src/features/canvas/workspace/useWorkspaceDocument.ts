@@ -664,8 +664,6 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
           const known = new Set(
             (projection.basis?.canvasItems ?? []).map((item) => item.id),
           );
-          // Publish the refreshed document synchronously before any history
-          // flush can persist the previous document against this new baseline.
           projection.supersedeDocument(current);
           if (projection.baseline && projection.baseline !== current)
             projection.supersedeDocument(projection.baseline);

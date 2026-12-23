@@ -1746,7 +1746,6 @@ test("node_versions", async () => {
       const replacementAssetId = replacement.asset.assetId;
       assert.notEqual(historyAssetId, replacementAssetId);
       if (kind === "video") {
-        // Reproduce the history-open flush racing an external materialize refresh.
         await page.evaluate(
           async ({ projectId, itemId, replacementAssetId }) => {
             const { workspaceProjection } = await import(

@@ -2476,15 +2476,11 @@ export class CreationProjection {
     );
   }
 
-  /** Publish the document the workspace currently owns so stale queued saves
-   * cannot interpret a superseded snapshot as a local edit. */
   markActiveDocument(document: CanvasDocument) {
     this.activeDocument = document;
     this.supersededDocuments.delete(document);
   }
 
-  /** A refreshed server projection replaced this document. A persisted copy
-   * captured before the refresh must not overwrite the newer binding. */
   supersedeDocument(document: CanvasDocument) {
     this.supersededDocuments.add(document);
   }
