@@ -689,6 +689,28 @@ def test_restart_keeps_model_identity_rotates_credentials_and_never_trusts_old_r
         assert service.configs.list()[0]['id'] == original['configId']
 
 
+def test_restart_advances_status_revision_on_restored_state(tmp_path):
+    with application(tmp_path) as (client, _, _):
+        ready = deploy(client)
+        assert ready['attempt'] == 1
+    with application(tmp_path) as (client, _, _):
+        restored = next(
+            item for item in client.get('/api/local-models').json()['deployments']
+            if item['id'] == ready['id']
+        )
+        assert restored['state'] == 'stopped'
+        assert restored['attempt'] == ready['attempt']
+        assert restored['statusRevision'] > ready['statusRevision']
+    with application(tmp_path) as (client, _, _):
+        restored_again = next(
+            item for item in client.get('/api/local-models').json()['deployments']
+            if item['id'] == ready['id']
+        )
+        assert restored_again['state'] == 'stopped'
+        assert restored_again['attempt'] == ready['attempt']
+        assert restored_again['statusRevision'] > restored['statusRevision']
+
+
 def test_failure_does_not_publish_model_and_retry_reuses_download(tmp_path):
     backend = FakeBackend(tmp_path)
     backend.fail_ready = True

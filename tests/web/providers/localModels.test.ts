@@ -288,6 +288,142 @@ test("Local deployment submissions settle by action and authoritative revision",
   assert.equal(localSubmissionSettled(undefined, remove), true);
 });
 
+test("Delayed start and restart snapshots cannot settle on the previous state", () => {
+  const stoppedBaseline = deployment({
+    state: "stopped",
+    installed: true,
+    attempt: 1,
+    statusRevision: 4,
+  });
+  const start = submission({
+    action: "start",
+    state: "submitting",
+    baseline: localDeploymentBaseline(stoppedBaseline),
+  });
+  assert.equal(
+    localSubmissionSettled(
+      deployment({ state: "stopped", attempt: 2, statusRevision: 1 }),
+      start,
+    ),
+    false,
+  );
+  assert.equal(
+    localSubmissionSettled(
+      deployment({ state: "stopping", attempt: 2, statusRevision: 2 }),
+      start,
+    ),
+    false,
+  );
+  assert.equal(
+    localSubmissionSettled(
+      deployment({ state: "starting", attempt: 2, statusRevision: 3 }),
+      start,
+    ),
+    true,
+  );
+  assert.equal(
+    localSubmissionSettled(
+      deployment({
+        state: "failed",
+        errorCode: "local_model_start",
+        attempt: 2,
+        statusRevision: 3,
+      }),
+      start,
+    ),
+    true,
+  );
+
+  const readyBaseline = deployment({
+    state: "ready",
+    installed: true,
+    attempt: 4,
+    statusRevision: 8,
+  });
+  const restart = submission({
+    action: "restart",
+    state: "submitting",
+    baseline: localDeploymentBaseline(readyBaseline),
+  });
+  assert.equal(
+    localSubmissionSettled(
+      deployment({ state: "stopped", attempt: 5, statusRevision: 1 }),
+      restart,
+    ),
+    false,
+  );
+  assert.equal(
+    localSubmissionSettled(
+      deployment({ state: "starting", attempt: 5, statusRevision: 2 }),
+      restart,
+    ),
+    true,
+  );
+  assert.equal(
+    localSubmissionSettled(
+      deployment({ state: "ready", attempt: 5, statusRevision: 5 }),
+      restart,
+    ),
+    true,
+  );
+});
+
+test("Revisions advance across restarts so restored snapshots are not stale", () => {
+  const beforeRestart = deployment({
+    id: "moss-image-sft-comfyui",
+    recipeId: "moss-image-sft-comfyui",
+    state: "ready",
+    installed: true,
+    attempt: 4,
+    statusRevision: 8,
+    configId: "config-one",
+  });
+  const afterRestart = deployment({
+    ...beforeRestart,
+    state: "stopped",
+    statusRevision: 9,
+  });
+  assert.equal(
+    compareLocalDeployments(afterRestart, beforeRestart),
+    "newer",
+  );
+  assert.equal(
+    compareLocalDeployments(beforeRestart, afterRestart),
+    "stale",
+  );
+  assert.equal(
+    compareLocalDeployments(
+      deployment({ ...afterRestart, statusRevision: 8 }),
+      beforeRestart,
+    ),
+    "stale",
+  );
+  assert.equal(
+    mergeLocalDeployment(snapshot([beforeRestart]), afterRestart)
+      ?.deployments[0],
+    afterRestart,
+  );
+
+  const omniBefore = deployment({
+    id: "omni-deployment",
+    recipeId: "qwen3-omni",
+    state: "running",
+    installed: true,
+    attempt: 2,
+    statusRevision: 12,
+  });
+  const omniAfter = deployment({
+    ...omniBefore,
+    state: "stopped",
+    statusRevision: 13,
+  });
+  assert.equal(compareLocalDeployments(omniAfter, omniBefore), "newer");
+  assert.equal(
+    mergeLocalDeployment(snapshot([omniBefore]), omniAfter)?.deployments[0],
+    omniAfter,
+  );
+});
+
 test("Local deployment waiting hides the submitting state once progress is authoritative", () => {
   const baseline = deployment({ state: "failed", errorCode: "local_model_download", attempt: 1 });
   const pending = submission({ state: "submitting", baseline: localDeploymentBaseline(baseline) });

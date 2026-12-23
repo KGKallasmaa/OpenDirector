@@ -224,14 +224,40 @@ class ComfyEngine:
         self.worker: threading.Thread | None = None
         self.failure: str | None = None
         self.lock = asyncio.Lock()
-        self._attempt = 0
-        self._status_revision = 0
+        self._transition: dict[str, object] | None = None
+        self._attempt, self._status_revision = self._load_revision()
         self._observed_signature: str | None = None
+
+    def _revision_path(self):
+        return self.manager.root / 'local-engine-revision.json'
+
+    def _load_revision(self) -> tuple[int, int]:
+        try:
+            value = json.loads(self._revision_path().read_text(encoding='utf-8'))
+            return max(0, int(value.get('attempt', 0))), max(0, int(value.get('statusRevision', 0)))
+        except (OSError, ValueError, TypeError, AttributeError):
+            return 0, 0
+
+    def _persist_revision(self) -> None:
+        try:
+            path = self._revision_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + '.tmp')
+            temporary.write_text(json.dumps({'attempt': self._attempt, 'statusRevision': self._status_revision}),
+                                  encoding='utf-8')
+            temporary.replace(path)
+        except (OSError, ValueError, TypeError):
+            logger.warning('Unable to persist local engine revision counters', exc_info=True)
 
     def _begin_attempt(self) -> None:
         self._attempt += 1
         self._status_revision += 1
         self._observed_signature = None
+        self._persist_revision()
+
+    def _begin_transition(self, state: str, *, installed: bool, progress: dict[str, object] | None = None) -> None:
+        self._transition = {'state': state, 'installed': installed, 'progress': progress}
+        self._begin_attempt()
 
     def directories(self) -> dict[str, str]:
         return {'runtime': str(self.manager.root / 'runtime'), 'weights': str(self.manager.layout.models),
@@ -249,11 +275,17 @@ class ComfyEngine:
         if signature != self._observed_signature:
             self._observed_signature = signature
             self._status_revision += 1
+            self._persist_revision()
         record['attempt'] = self._attempt
         record['statusRevision'] = self._status_revision
         return record
 
     async def _deployment(self, recipe_id: str) -> dict[str, object] | None:
+        if self._transition is not None and not self.installing:
+            return {'id': recipe_id, 'recipeId': recipe_id,
+                    'installed': self._transition.get('installed', True),
+                    'state': self._transition['state'], 'errorCode': None,
+                    'progress': self._transition.get('progress')}
         if self.installing:
             progress = await asyncio.to_thread(self.progress)
             return {'id': recipe_id, 'recipeId': recipe_id, 'installed': False,
@@ -340,10 +372,11 @@ class ComfyEngine:
             raise ProjectError(str(error), 409, code=error.code)
         if not set(capabilities).issubset(catalog.CAPABILITY_IDS):
             raise local_error('local_model_recipe', 422)
-        self._begin_attempt()
         self.failure = None
+        self._begin_transition('preparing', installed=False, progress={'phase': 'resolving_files'})
 
         def run() -> None:
+            self._transition = None
             try:
                 self.install_runtime(capabilities or None)
                 self.register_connection(None, True)
@@ -354,7 +387,11 @@ class ComfyEngine:
                 self.failure = str(error)
 
         self.worker = threading.Thread(target=run, name='local-h3-install', daemon=True)
-        self.worker.start()
+        try:
+            self.worker.start()
+        except Exception:
+            self._transition = None
+            raise
         return {'started': True}
 
     async def connect(self, capabilities: list[str] | None, allow_stopped: bool) -> dict[str, object]:
@@ -385,40 +422,54 @@ class ComfyEngine:
                 if command.action == 'deploy':
                     return self.begin_install(command.accept_license, capabilities)
                 if command.action in ('start', 'restart'):
-                    self._begin_attempt()
-                    if command.action == 'restart':
-                        await asyncio.to_thread(self.manager.stop)
-                        self.catalog_revision += 1
-                    self.logs.mark('start', begin=True)
+                    self.failure = None
+                    self._begin_transition('starting', installed=True,
+                                           progress={'phase': 'launching_process'})
                     try:
-                        running = await asyncio.to_thread(self.manager.start)
-                        await self.connect(None, False)
-                    except Exception:
-                        self.logs.mark('failed', error='local_model_start')
-                        raise
-                    self.logs.mark('service')
-                    return {'pid': running.pid, 'port': running.port}
+                        try:
+                            if command.action == 'restart':
+                                await asyncio.to_thread(self.manager.stop)
+                                self.catalog_revision += 1
+                            self.logs.mark('start', begin=True)
+                            running = await asyncio.to_thread(self.manager.start)
+                            await self.connect(None, False)
+                        except Exception:
+                            self.failure = 'local_model_start'
+                            self.logs.mark('failed', error='local_model_start')
+                            raise
+                        self.logs.mark('service')
+                        return {'pid': running.pid, 'port': running.port}
+                    finally:
+                        self._transition = None
                 if command.action == 'stop':
-                    stopped = await asyncio.to_thread(self.manager.stop)
-                    self.logs.mark('stopped')
-                    self.catalog_revision += 1
-                    return {'stopped': stopped}
+                    self._transition = {'state': 'stopping', 'installed': True, 'progress': None}
+                    try:
+                        stopped = await asyncio.to_thread(self.manager.stop)
+                        self.logs.mark('stopped')
+                        self.catalog_revision += 1
+                        return {'stopped': stopped}
+                    finally:
+                        self._transition = None
                 if command.action != 'remove' or not (capabilities or command.models or command.framework):
                     raise local_error('local_model_recipe', 422)
                 if not set(capabilities).issubset(catalog.CAPABILITY_IDS):
                     raise local_error('local_model_recipe', 422)
-                value = await asyncio.to_thread(self.manager.uninstall, capabilities or None,
-                                                models=command.models, framework=command.framework)
-                self.failure = None
-                if not any(value.capabilities.values()) or command.framework:
-                    for item in self.connections():
-                        self.configs.delete(item['id'])
-                        self.catalog_revision += 1
-                elif self.connections():
-                    await self.connect(None, True)
-                result = value.as_dict()
-                result['install'] = {'running': False, 'error': None, 'progress': self.progress()}
-                return result
+                self._transition = {'state': 'stopping', 'installed': True, 'progress': None}
+                try:
+                    value = await asyncio.to_thread(self.manager.uninstall, capabilities or None,
+                                                    models=command.models, framework=command.framework)
+                    self.failure = None
+                    if not any(value.capabilities.values()) or command.framework:
+                        for item in self.connections():
+                            self.configs.delete(item['id'])
+                            self.catalog_revision += 1
+                    elif self.connections():
+                        await self.connect(None, True)
+                    result = value.as_dict()
+                    result['install'] = {'running': False, 'error': None, 'progress': self.progress()}
+                    return result
+                finally:
+                    self._transition = None
             except LocalH3Error as error:
                 raise ProjectError(str(error), error.status, code=error.code) from None
 
@@ -477,10 +528,14 @@ class MossEngine(ComfyEngine):
         return None
 
     async def _deployment(self, recipe_id: str) -> dict[str, object] | None:
-        if not self.installing and not self.failure and self.manager.removed:
+        if self._transition is None and not self.installing and not self.failure and self.manager.removed:
             return None
         record = await super()._deployment(recipe_id)
         if record:
+            if self._transition is not None and not self.installing:
+                record['accelerated'] = self.install_accelerated if self._transition.get('state') == 'preparing' else self.manager.accelerated
+                record['configId'] = next((item['id'] for item in self.connections()), None)
+                return record
             if record['state'] == 'running':
                 record['state'] = 'ready'
             record['accelerated'] = self.install_accelerated if self.installing else self.manager.accelerated
@@ -504,6 +559,7 @@ class MossEngine(ComfyEngine):
         return record
 
     def install(self, accelerated: bool) -> None:
+        self._transition = None
         try:
             capabilities = ['t2i', 'accelerated'] if accelerated else ['t2i']
             self.install_runtime(capabilities)
@@ -541,32 +597,46 @@ class MossEngine(ComfyEngine):
         async with self.lock:
             self.check_idle()
             if command.action == 'remove':
+                self._transition = {'state': 'stopping', 'installed': True, 'progress': None}
                 try:
-                    await asyncio.to_thread(self.manager.remove, models=command.models, framework=command.framework)
-                except LocalH3Error as error:
-                    raise ProjectError(str(error), error.status, code=error.code) from None
-                for item in self.connections():
-                    self.configs.delete(item['id'])
-                    self.catalog_revision += 1
-                self.failure = None
-                return
+                    try:
+                        await asyncio.to_thread(self.manager.remove, models=command.models, framework=command.framework)
+                    except LocalH3Error as error:
+                        raise ProjectError(str(error), error.status, code=error.code) from None
+                    for item in self.connections():
+                        self.configs.delete(item['id'])
+                        self.catalog_revision += 1
+                    self.failure = None
+                    return
+                finally:
+                    self._transition = None
             if command.action == 'deploy':
                 if await asyncio.to_thread(self.manager.supervisor.running):
                     raise local_error('local_model_busy')
                 await asyncio.to_thread(self.manager.installer.select_profile)
-                self._begin_attempt()
                 self.failure = None
                 self.install_accelerated = command.accelerated is not False
+                self._begin_transition('preparing', installed=False, progress={'phase': 'resolving_files'})
                 self.worker = threading.Thread(target=self.install, args=(self.install_accelerated,),
                                                name='local-moss-install', daemon=True)
-                self.worker.start()
+                try:
+                    self.worker.start()
+                except Exception:
+                    self._transition = None
+                    raise
                 return
-            if command.action == 'restart':
-                await asyncio.to_thread(self.manager.stop)
-            self._begin_attempt()
-            self.logs.mark('start', begin=True)
+            self.failure = None
+            self._begin_transition('starting', installed=True,
+                                   progress={'phase': 'launching_process'})
             try:
-                await asyncio.to_thread(self.start_and_connect, command.accelerated)
-            except Exception:
-                self.logs.mark('failed', error='local_model_start')
-                raise
+                try:
+                    if command.action == 'restart':
+                        await asyncio.to_thread(self.manager.stop)
+                    self.logs.mark('start', begin=True)
+                    await asyncio.to_thread(self.start_and_connect, command.accelerated)
+                except Exception:
+                    self.failure = 'local_model_start'
+                    self.logs.mark('failed', error='local_model_start')
+                    raise
+            finally:
+                self._transition = None

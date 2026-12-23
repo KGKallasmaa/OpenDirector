@@ -145,6 +145,15 @@ export function isNewDeploymentAttempt(
   return (deployment.attempt ?? 0) > (baseline.attempt ?? 0);
 }
 
+const newAttemptConsistentStates = new Set<LocalDeployment["state"]>([
+  "preparing",
+  "downloading",
+  "starting",
+  "running",
+  "ready",
+  "failed",
+]);
+
 export function localSubmissionSettled(
   deployment: LocalDeployment | undefined,
   submission: LocalSubmission,
@@ -161,8 +170,17 @@ export function localSubmissionSettled(
       (attempt === baselineAttempt && revision > baselineRevision)
     );
   }
-  if (!submission.baseline) return true;
-  return isNewDeploymentAttempt(deployment, submission.baseline);
+  if (submission.action === "deploy") {
+    if (!submission.baseline) return true;
+    return (
+      isNewDeploymentAttempt(deployment, submission.baseline) &&
+      deployment.state !== "stopping"
+    );
+  }
+  return (
+    isNewDeploymentAttempt(deployment, submission.baseline) &&
+    newAttemptConsistentStates.has(deployment.state)
+  );
 }
 
 export function localSubmissionWaiting(

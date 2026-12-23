@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { errorMessage, json, request } from "./api.ts";
+import { ApiError, errorMessage, json, request } from "./api.ts";
 import {
   compareLocalDeployments,
   localDeploymentBaseline,
@@ -249,10 +249,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       const deployment = applied.deployments.find(
         (item) => item.recipeId === recipe,
       );
-      if (
-        localSubmissionSettled(deployment, submission) ||
-        submission.state === "reconciling"
-      )
+      if (localSubmissionSettled(deployment, submission))
         resolved.push(recipe);
     }
     const updatedReceipts = { ...receipts.current };
@@ -399,11 +396,22 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       }
       const pending = submissions.current[recipe];
       if (pending?.operationId !== operationId) return;
+      const rejected =
+        failure instanceof ApiError &&
+        failure.status !== null &&
+        failure.status >= 400 &&
+        failure.status < 500;
       updateSubmission(recipe, { ...pending, state: "reconciling" });
       if (alive.current) setError(errorMessage(failure));
       const refreshed = await load();
       const remaining = submissions.current[recipe];
-      if (remaining?.operationId === operationId) return;
+      if (remaining?.operationId === operationId) {
+        if (rejected) {
+          updateSubmission(recipe, null);
+          throw failure;
+        }
+        return;
+      }
       const deployment = current.current?.deployments.find(
         (item) => item.recipeId === recipe,
       );

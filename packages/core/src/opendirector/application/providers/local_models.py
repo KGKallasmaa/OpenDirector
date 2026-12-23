@@ -50,8 +50,10 @@ class LocalModels:
                     identifier(value['configId'])
                 self.records[value['id']] = {**value, 'registered': value.get('registered', False) or value.get('configId') in configured,
                                               'attempt': int(value.get('attempt') or 1),
-                                              'statusRevision': int(value.get('statusRevision') or 1),
+                                              'statusRevision': int(value.get('statusRevision') or 0) + 1,
                                               'state': 'stopped', 'errorCode': None, 'progress': None}
+            if self.records:
+                self._save()
             if any(item['registered'] for item in self.records.values()):
                 await self.backend.start_gateway(self.acquire)
                 for record in self.records.values():

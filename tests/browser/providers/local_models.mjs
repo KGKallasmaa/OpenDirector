@@ -840,14 +840,16 @@ try {
       progress: { phase: "creating_environment" } };
     let ambiguousPosts = 0;
     let ambiguousAccepted = false;
-    let reconciliationAvailable = false;
+    let reconciliationMode = "fail";
     let reconciliationReads = 0;
+    let reconciliationBaselineReads = 0;
     const unrouteSnapshot5 = await installSnapshotRoute(page, snapshotUrl, async (json) => {
       if (!ambiguousAccepted) return json;
       reconciliationReads++;
-      if (!reconciliationAvailable)
+      if (reconciliationMode === "fail")
         return { fixtureStatus: 503, fixtureBody: { detail: "reconciliation unavailable" } };
-      json.deployments.push(lostReceiptDeployment);
+      if (reconciliationMode === "receipt") json.deployments.push(lostReceiptDeployment);
+      else reconciliationBaselineReads++;
       return json;
     });
     const unrouteAction5 = await installRoute(page, actionUrl, async (route) => {
@@ -867,7 +869,16 @@ try {
     await ambiguousDownload.evaluate((button) => button.click());
     await page.waitForTimeout(50);
     assert.equal(ambiguousPosts, 1);
-    reconciliationAvailable = true;
+    reconciliationMode = "baseline";
+    for (let attempt = 0; attempt < 800 && reconciliationBaselineReads < 1; attempt++)
+      await page.waitForTimeout(10);
+    assert.ok(reconciliationBaselineReads >= 1);
+    await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
+    assert.ok(await ambiguousDownload.isDisabled());
+    await ambiguousDownload.evaluate((button) => button.click());
+    await page.waitForTimeout(50);
+    assert.equal(ambiguousPosts, 1);
+    reconciliationMode = "receipt";
     await dialog.getByText(zh ? "正在创建运行环境" : "Creating the runtime environment", { exact: true }).waitFor();
     assert.equal(ambiguousPosts, 1);
     assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
@@ -883,14 +894,35 @@ try {
       attempt: 2, statusRevision: 1,
       progress: { phase: "creating_environment" } };
     const readyDeployment = { ...stoppedDeployment, id: recipeId + "-ready", state: "ready", revision: 2,
-      attempt: 2, statusRevision: 2 };
+      attempt: 2, statusRevision: 3 };
     const startGate = Promise.withResolvers();
     let startPosts = 0;
     let startSnapshotState = "stopped";
+    const startSnapshotReads = { stopped: 0, newStopped: 0, starting: 0, ready: 0 };
     const unrouteSnapshot4 = await installSnapshotRoute(page, snapshotUrl, async (json) => {
-      json.deployments.push(
-        startSnapshotState === "ready" ? readyDeployment : stoppedDeployment,
-      );
+      if (startSnapshotState === "new-stopped") {
+        startSnapshotReads.newStopped++;
+        json.deployments.push({
+          ...stoppedDeployment,
+          attempt: 2,
+          statusRevision: 1,
+        });
+      } else if (startSnapshotState === "starting") {
+        startSnapshotReads.starting++;
+        json.deployments.push({
+          ...stoppedDeployment,
+          state: "starting",
+          attempt: 2,
+          statusRevision: 2,
+          progress: { phase: "launching_process" },
+        });
+      } else if (startSnapshotState === "ready") {
+        startSnapshotReads.ready++;
+        json.deployments.push(readyDeployment);
+      } else {
+        startSnapshotReads.stopped++;
+        json.deployments.push(stoppedDeployment);
+      }
       return json;
     });
     const unrouteAction4 = await installRoute(page, actionUrl, async (route) => {
@@ -915,6 +947,25 @@ try {
     assert.ok(await startButton.isDisabled());
     await startButton.evaluate((button) => button.click());
     await page.waitForTimeout(50);
+    assert.equal(startPosts, 1);
+    startSnapshotState = "new-stopped";
+    for (let attempt = 0; attempt < 800 && startSnapshotReads.newStopped < 1; attempt++)
+      await page.waitForTimeout(10);
+    assert.ok(startSnapshotReads.newStopped >= 1);
+    await page.waitForTimeout(50);
+    await startPending.waitFor();
+    assert.ok(await startButton.isDisabled());
+    await startButton.evaluate((button) => button.click());
+    await page.waitForTimeout(50);
+    assert.equal(startPosts, 1);
+    startSnapshotState = "starting";
+    for (let attempt = 0; attempt < 800 && startSnapshotReads.starting < 1; attempt++)
+      await page.waitForTimeout(10);
+    assert.ok(startSnapshotReads.starting >= 1);
+    await managedStartCard
+      .getByText(zh ? "正在启动模型进程" : "Starting the model process", { exact: true })
+      .waitFor();
+    assert.equal(await managedStartCard.getByText(submittingText, { exact: true }).count(), 0);
     assert.equal(startPosts, 1);
     startSnapshotState = "ready";
     await managedStartCard
