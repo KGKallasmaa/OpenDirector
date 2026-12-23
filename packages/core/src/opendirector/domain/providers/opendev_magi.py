@@ -2,7 +2,7 @@
 import ipaddress
 from urllib.parse import urlsplit
 
-from .higgsfield import normalize_output
+from . import higgsfield
 from ..projects import ProjectError
 
 
@@ -53,7 +53,7 @@ def validate_reference_urls(links):
 
 def parameters(config, intent):
     validate_model(config)
-    output = normalize_output(config, intent)
+    output = higgsfield.normalize_output(higgsfield.MODEL, config.get('videoCapabilities'), intent)
     links = intent.get('referenceMediaUrls', ())
     validate_reference_urls(links)
     return {**output, 'referenceMediaUrls': list(links)}

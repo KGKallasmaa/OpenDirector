@@ -221,10 +221,10 @@ opendirector serve
 可以[在 GitHub 给仓库加 Star](https://github.com/ThinkFlowLab/OpenDirector)，支持项目。
 
 <p align="center">
-  <a href="https://github.com/ThinkFlowLab/OpenDirector">
+  <a href="https://www.star-history.com/#ThinkFlowLab/OpenDirector&amp;Date">
     <picture>
-      <source media="(prefers-reduced-motion: reduce)" srcset="docs/guides/assets/star-opendirector.png" />
-      <img src="docs/guides/assets/star-opendirector.gif" alt="操作示意：打开 GitHub 上的 ThinkFlowLab/OpenDirector，点击 Star 支持项目" width="800" />
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ThinkFlowLab/OpenDirector&amp;type=Date&amp;theme=dark" />
+      <img src="https://api.star-history.com/svg?repos=ThinkFlowLab/OpenDirector&amp;type=Date" alt="ThinkFlowLab/OpenDirector 的 GitHub Star 数量变化趋势" width="800" />
     </picture>
   </a>
 </p>

@@ -30,15 +30,10 @@ export function staleAssembly(
   resource: CanvasResource,
 ) {
   if (!source) return false;
-  if (resource.kind === "text") {
-    return Boolean(
-      source.data.backendAssetId &&
-        resource.assetId &&
-        resource.assetId !== source.data.backendAssetId,
-    );
-  }
-  const media = sourceResource(source).src;
-  return Boolean(media && resource.src && resource.src !== media);
+  const { backendAssetId, src } = source.data;
+  if (backendAssetId && resource.assetId && resource.assetId !== backendAssetId)
+    return true;
+  return Boolean(resource.kind !== "text" && src && resource.src && resource.src !== src);
 }
 
 export function assemblyIssue(source: CanvasNode, target: CanvasNode) {

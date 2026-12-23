@@ -352,35 +352,22 @@ class LocalInferenceBackend:
 
     async def _hub_download(self, args, sample, log_id, on_progress):
         route = SourceRoute(self.root, 'huggingface', sample)
-        endpoint = await route.next()
-        while endpoint:
-            env = self.environment()
-            env['HF_ENDPOINT'] = endpoint
-            if endpoint != ORIGINS['huggingface']:
-                env['HF_HUB_DISABLE_IMPLICIT_TOKEN'] = '1'
-                for key in ('HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN', 'HF_TOKEN_PATH'):
-                    env.pop(key, None)
-            retry = False
-            missing = False
+        endpoint = await route.select()
+        env = self.environment()
+        env['HF_ENDPOINT'] = endpoint
+        if endpoint != ORIGINS['huggingface']:
+            env['HF_HUB_DISABLE_IMPLICIT_TOKEN'] = '1'
+            for key in ('HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN', 'HF_TOKEN_PATH'):
+                env.pop(key, None)
 
-            def progress(value):
-                nonlocal retry, missing
-                if 'sourceFailure' in value:
-                    retry = True
-                    missing = value['sourceFailure'] == 404
-                else:
-                    on_progress(value)
+        def progress(value):
+            if 'sourceFailure' not in value:
+                on_progress(value)
+            else:
+                route.failed()
 
-            try:
-                await self._run([self.python, '-I', '-B', WORKER, *args], env=env,
-                                log_id=log_id, on_progress=progress)
-                return
-            except RuntimeError:
-                if not retry:
-                    raise
-                endpoint = await route.next(missing=missing)
-                if not endpoint:
-                    raise
+        await self._run([self.python, '-I', '-B', WORKER, *args], env=env,
+                        log_id=log_id, on_progress=progress)
 
     async def download(self, recipe: ModelRecipe, revision: str | None, on_progress: Progress, *,
                        log_id: str | None = None) -> tuple[str, str]:

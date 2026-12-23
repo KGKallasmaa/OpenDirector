@@ -50,6 +50,7 @@ export function ModelCapabilityCard({
     connection.videoAdapter ??
     "auto";
   const officialPreview = connection.protocol === "kling_video" && modelId === "kling-4.5-preview";
+  const muse = connection.protocol === "higgsfield_open" && modelId === "meta/muse-video-2.0";
   const klingPreview = connection.protocol === "higgsfield_open" && modelId === "kling-video/v4.5-preview";
   const official = [
     "minimax_video_v2",
@@ -179,6 +180,8 @@ export function ModelCapabilityCard({
               ? "models.service.opendevMagiSummary"
               : klingPreview || officialPreview
               ? "models.service.klingPreviewSummary"
+              : muse
+              ? "models.service.museSummary"
               : connection.protocol === "higgsfield_open"
               ? "models.service.higgsfieldSummary"
               : connection.protocol === "happywan_video"
@@ -219,6 +222,8 @@ export function ModelCapabilityCard({
               ? "models.service.klingOfficialPreviewReferences"
               : klingPreview
               ? "models.service.klingPreviewReferences"
+              : muse
+              ? "models.service.museReferences"
               : connection.protocol === "higgsfield_open"
               ? "models.service.higgsfieldReferences"
               : connection.protocol === "happywan_video"

@@ -55,8 +55,6 @@ try {
   await setup.getByText("OpenDirector needs a configured language model to understand what you want to create, plan the work, and use tools.", { exact: true }).waitFor();
   await setup.getByRole("button", { name: "Set up a language model", exact: true }).click();
   await page.getByRole("button", { name: /^fixture-agent/ }).click();
-  await setup.getByRole("heading", { name: "Choose an existing harness", exact: true }).waitFor();
-  await setup.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("heading", { name: "Choose how to create" }).waitFor();
   await welcome.selectOption("zh-CN");
   await checkModeChoices("创作方式", "对话创作", "画布创作");

@@ -2,20 +2,29 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+import math
+import re
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 from opendirector.domain.creation.assets import AssetRef
 
 
 MemoryKind = Literal['constraint', 'preference', 'decision', 'fact', 'observation', 'correction']
 MemoryStatus = Literal['candidate', 'active', 'superseded', 'suppressed', 'tombstone']
-MemorySource = Literal['preference-change', 'published-asset', 'revision', 'decision', 'remember']
+MemorySource = Literal['preference-change', 'published-asset', 'revision', 'decision', 'remember', 'observation-record']
 FINGERPRINT_PATTERN = r'^sha256:[0-9a-f]{64}$'
 TOOLS_DIGEST = 'sha256:' + sha256(b'opendirector:agent-tools:v1').hexdigest()
 MEMORY_SECTION_NAMES = ('rules', 'observations', 'decisions')
+RENDERER_VERSION = 'opendirector:memory-render:v2'
+MEDIA_CARD_ROLES = ('reference', 'first_frame', 'output', 'adopted', 'rejected')
+MEDIA_CARD_STATUSES = ('current', 'stale', 'missing', 'tombstone')
+OBSERVATION_STRUCTURED_MAX_BYTES = 2048
+OBSERVATION_STRUCTURED_MAX_STRING = 512
+OBSERVATION_STRUCTURED_MAX_DEPTH = 6
+_BASE64_LIKE = re.compile(r'^[A-Za-z0-9+/]{128,}={0,2}$')
 
 
 class MemoryModel(BaseModel):
@@ -56,6 +65,80 @@ class MemoryRecord(MemoryModel):
     tombstonedAt: str | None = Field(default=None, max_length=64)
 
 
+def _validate_observation_text(value: str) -> str:
+    text = str(value or '').strip()
+    if not text:
+        raise ValueError('must not be blank')
+    return text
+
+
+def canonical_observation_structured(structured: dict) -> str:
+    """Validate and serialize one bounded observation payload deterministically."""
+    if not isinstance(structured, dict) or not structured:
+        raise ValueError('structured observation must be a non-empty object')
+
+    def walk(value, depth: int) -> None:
+        if depth > OBSERVATION_STRUCTURED_MAX_DEPTH:
+            raise ValueError('structured observation is nested too deeply')
+        if value is None or isinstance(value, bool):
+            return
+        if isinstance(value, int):
+            return
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError('structured observation values must be finite')
+            return
+        if isinstance(value, str):
+            if len(value) > OBSERVATION_STRUCTURED_MAX_STRING:
+                raise ValueError('structured observation strings must be at most 512 characters')
+            if value.lstrip().lower().startswith('data:'):
+                raise ValueError('structured observation must not embed data URIs or bytes')
+            if len(value) >= 128 and _BASE64_LIKE.fullmatch(value):
+                raise ValueError('structured observation must not embed encoded bytes')
+            return
+        if isinstance(value, list):
+            for item in value:
+                walk(item, depth + 1)
+            return
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise ValueError('structured observation keys must be strings')
+                walk(item, depth + 1)
+            return
+        raise ValueError('structured observation contains a non-JSON value')
+
+    walk(structured, 0)
+    try:
+        encoded = json.dumps(
+            structured, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False,
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError('structured observation must be valid JSON') from error
+    if len(encoded.encode('utf-8')) > OBSERVATION_STRUCTURED_MAX_BYTES:
+        raise ValueError('structured observation must be at most 2048 canonical bytes')
+    return encoded
+
+
+class ObservationRecordInput(MemoryModel):
+    assetRef: AssetRef
+    purpose: str = Field(min_length=1, max_length=120)
+    structured: dict[str, JsonValue] = Field(min_length=1)
+    confidence: float = Field(ge=0, le=1)
+    method: str = Field(min_length=1, max_length=64)
+
+    @field_validator('purpose', 'method')
+    @classmethod
+    def _clean_text(cls, value: str) -> str:
+        return _validate_observation_text(value)
+
+    @field_validator('structured')
+    @classmethod
+    def _bounded_structured(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        canonical_observation_structured(value)
+        return value
+
+
 class MemoryJournalEntry(MemoryModel):
     v: Literal[1] = 1
     id: UUID
@@ -70,6 +153,37 @@ class MemoryJournalEntry(MemoryModel):
     publishedAssets: tuple[dict, ...] = ()
     decisionIds: tuple[str, ...] = ()
     revised: bool = False
+
+
+class MemoryObservationEntry(MemoryModel):
+    v: Literal[1] = 1
+    id: UUID
+    seq: int = Field(ge=1)
+    at: str = Field(min_length=1, max_length=64)
+    conversationId: UUID
+    turnId: UUID
+    type: Literal['observation'] = 'observation'
+    assetRef: AssetRef
+    assetName: str | None = Field(default=None, max_length=255)
+    purpose: str = Field(min_length=1, max_length=120)
+    structured: dict[str, JsonValue] = Field(min_length=1)
+    confidence: float = Field(ge=0, le=1)
+    method: str = Field(min_length=1, max_length=64)
+    configFingerprint: str = Field(pattern=FINGERPRINT_PATTERN)
+
+    @field_validator('purpose', 'method')
+    @classmethod
+    def _clean_text(cls, value: str) -> str:
+        return _validate_observation_text(value)
+
+    @field_validator('structured')
+    @classmethod
+    def _bounded_structured(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        canonical_observation_structured(value)
+        return value
+
+
+JournalEntry = MemoryJournalEntry | MemoryObservationEntry
 
 
 class MemoryCounts(MemoryModel):
@@ -122,6 +236,11 @@ def config_fingerprint(
     provider_id: str | None = None,
     protocol: str | None = None,
     input_modalities: tuple[str, ...] | list[str] = (),
+    capability_version: str = '',
+    image_input: bool | None = None,
+    image_input_reason: str = '',
+    image_transport: str = '',
+    image_transport_version: str = '',
     skills_digest: str = '',
     tools_digest: str = TOOLS_DIGEST,
 ) -> str:
@@ -133,6 +252,13 @@ def config_fingerprint(
         'providerId': provider_id,
         'protocol': protocol,
         'inputModalities': sorted(str(item) for item in input_modalities),
+        'capabilityVersion': capability_version,
+        'effectiveCapability': {
+            'imageInput': image_input,
+            'reason': image_input_reason,
+            'transport': image_transport,
+            'transportVersion': image_transport_version,
+        },
         'skillsDigest': skills_digest,
         'toolsDigest': tools_digest,
     }

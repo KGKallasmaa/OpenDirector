@@ -106,11 +106,15 @@ class ProjectSnapshot(Contract):
                 spec = specs.get(item.binding.objectRef.id)
                 if spec is None or spec.kind != item.kind or spec.purpose != 'generation':
                     raise ValueError('Generation node points to a missing or wrong-kind spec')
+                override = item.binding.materialOverride
+                if item.kind == 'audio' and override and override.kind == 'video':
+                    if assets[override.assetId].provenance.importedFrom != 'generated':
+                        raise ValueError('Audio nodes can only retain video from an imported generation')
                 # Retained images are verified generation outputs, published
                 # edits, or outputs a canvas archive carried in with their own
                 # recorded source. A bare upload still cannot claim to be one.
-                if item.kind == 'image' and item.binding.materialOverride:
-                    output = assets[item.binding.materialOverride.assetId]
+                if item.kind == 'image' and override:
+                    output = assets[override.assetId]
                     retained = output.provenance.source in {'generated', 'edited', 'imported'}
                     if not retained or (output.provenance.source == 'edited' and not output.provenance.sources):
                         raise ValueError('Image overrides require recorded generation or edit provenance')

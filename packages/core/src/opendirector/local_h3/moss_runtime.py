@@ -106,6 +106,13 @@ class MossManager(LocalH3Manager):
             raise local_error('local_model_runtime')
         return super().client()
 
+    def check_cuda(self) -> None:
+        try:
+            self.installer._run([self.layout.python, '-s', '-c',
+                                 'import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)'])
+        except (LocalH3Error, OSError):
+            raise local_error('local_moss_cuda') from None
+
     def start(self, accelerated: bool | None = None) -> Running:
         mode = self.accelerated if accelerated is None else accelerated
         gpu = self.installer.check_device()
@@ -118,11 +125,7 @@ class MossManager(LocalH3Manager):
             if mode != self.accelerated:
                 raise local_error('local_model_busy')
             return self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=profile.vram_args)
-        try:
-            self.installer._run([self.layout.python, '-s', '-c',
-                                 'import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)'])
-        except (LocalH3Error, OSError):
-            raise local_error('local_moss_cuda') from None
+        self.check_cuda()
         if mode:
             try:
                 self.installer.ensure_models(capabilities=['accelerated'])

@@ -1,5 +1,15 @@
 import type { LocalDeployment } from "./localModels.ts";
 
+export function comfySetupStage(deployment: LocalDeployment) {
+  if (deployment.installed) return null;
+  const phase = deployment.progress?.phase;
+  if (deployment.state === "preparing" || (deployment.state === "downloading" && phase === "downloading_package"))
+    return 1;
+  if (deployment.state === "downloading" && phase === "downloading_weights") return 2;
+  if (deployment.state === "starting" && phase === "launching_process") return 3;
+  return null;
+}
+
 export function formatTransferBytes(bytes: number): string {
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];
   const value = Math.max(0, Number.isFinite(bytes) ? bytes : 0);

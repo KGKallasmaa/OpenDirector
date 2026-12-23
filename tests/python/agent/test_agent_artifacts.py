@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from pathlib import Path
 import shutil
@@ -762,4 +763,98 @@ async def test_public_queries_share_http_and_agent_results(publication, tmp_path
     scoped = await gateway.call('wrong-scope', 'query', {'type': 'project.get', 'projectId': str(uuid4())})
     assert scoped.error
     assert business.projects.snapshot(run.project_id) == before
+    await gateway.close()
+
+
+@pytest.mark.anyio
+async def test_observation_record_tool_validates_asset_and_journals_only(publication, monkeypatch):
+    from opendirector.domain.memory import MemoryObservationEntry
+    from opendirector.infrastructure.memory_store import MemoryStore
+
+    business, run, work = publication
+    Image.new('RGB', (12, 8), 'blue').save(work / 'frame.png')
+    published = publish(publication, str(work / 'frame.png'))
+    asset = published['asset']
+    asset_ref = published['reference']
+    run.conversation_id = uuid4()
+    run.config_fingerprint = 'sha256:' + 'a' * 64
+    payload = {
+        'assetRef': asset_ref,
+        'purpose': 'composition',
+        'structured': {'summary': 'blue frame'},
+        'confidence': 0.8,
+        'method': 'vision-model',
+    }
+    gateway = ToolGateway(business, run)
+    gateway.execution_directory = work
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'off')
+    disabled = await gateway.call('observation-off', 'observation_record', payload)
+    assert disabled.error is None
+    assert disabled.value == {'status': 'disabled', 'recorded': False, 'mode': 'off'}
+    assert not (run.directory / 'memory').exists()
+
+    monkeypatch.setenv('OPENDIRECTOR_MEMORY', 'shadow')
+    stale = {**payload, 'assetRef': {**asset_ref, 'fingerprint': 'sha256:' + '0' * 64}}
+    mismatch = await gateway.call('observation-stale', 'observation_record', stale)
+    assert mismatch.error and mismatch.value['code'] == 'observation_asset_mismatch' and mismatch.release_id
+    wrong_kind = {**payload, 'assetRef': {**asset_ref, 'kind': 'video'}}
+    kind_error = await gateway.call('observation-kind', 'observation_record', wrong_kind)
+    assert kind_error.error and kind_error.value['code'] == 'observation_asset_mismatch'
+    blank = {**payload, 'purpose': '   '}
+    invalid = await gateway.call('observation-blank', 'observation_record', blank)
+    assert invalid.error and invalid.release_id
+    assert not (run.directory / 'memory').exists()
+
+    run.task_stage = 'planning'
+    recorded = await gateway.call('observation-ok', 'observation_record', payload)
+    assert recorded.error is None, recorded
+    value = recorded.value
+    assert value['status'] == 'recorded' and value['recorded'] is True
+    assert value['mode'] == 'shadow' and value['journalSeq'] == 1
+    assert value['assetId'] == asset['id']
+    assert value['fingerprint'] == asset['fingerprint']
+    assert value['observationId'].count('-') == 4
+    store = MemoryStore(run.directory)
+    entries, corrupt = store.read_journal(run.conversation_id)
+    assert not corrupt and len(entries) == 1
+    entry = entries[0]
+    assert isinstance(entry, MemoryObservationEntry)
+    assert entry.assetName == 'frame.png'
+    assert entry.assetRef.model_dump(mode='json') == asset_ref
+    assert entry.structured == {'summary': 'blue frame'}
+    assert store.read_versions() == ([], False)
+    assert not store.context_index_path.exists()
+    replay = await gateway.call('observation-ok', 'observation_record', payload)
+    assert replay.error is None and replay.value == value
+
+    run.config_fingerprint = None
+    no_config = await gateway.call(
+        'observation-config', 'observation_record', {**payload, 'purpose': 'second'},
+    )
+    assert no_config.error and no_config.value['code'] == 'observation_config_unavailable'
+    saved_conversation = run.conversation_id
+    run.config_fingerprint = 'sha256:' + 'a' * 64
+    run.conversation_id = None
+    no_context = await gateway.call(
+        'observation-context', 'observation_record', {**payload, 'purpose': 'third'},
+    )
+    assert no_context.error and no_context.value['code'] == 'observation_context_missing'
+    run.conversation_id = saved_conversation
+    audit = run.observation_audit
+    assert [(item['status'], item['reason']) for item in audit] == [
+        ('rejected', 'observation_disabled'),
+        ('rejected', 'observation_asset_mismatch'),
+        ('rejected', 'observation_asset_mismatch'),
+        ('rejected', invalid.value.get('code') or 'observation_rejected'),
+        ('accepted', 'observation_accepted'),
+        ('rejected', 'observation_config_unavailable'),
+        ('rejected', 'observation_context_missing'),
+    ]
+    accepted = audit[4]
+    assert accepted['observationId'] == value['observationId']
+    assert accepted['fingerprint'] == asset['fingerprint']
+    assert accepted['assetRef']['assetId'] == asset['id']
+    assert 'purpose' not in accepted and 'structured' not in accepted
+    assert 'blue frame' not in json.dumps(audit)
     await gateway.close()
