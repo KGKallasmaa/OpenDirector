@@ -110,8 +110,8 @@ window.__ModuleLoader__.load({
       startDesktop: ['启动并连接', 'Start and connect'],
       desktopPowerOff: ['关闭或重启桌面应用？', 'Quit or restart the desktop app?'],
       desktopPowerHint: [
-        '关闭窗口只会隐藏桌面应用，断开 DSH 也不会停止服务。点击开关可退出或重启。',
-        'Closing the window only hides Desktop. Switching services or disconnecting keeps it running. Use the switch to quit or restart.',
+        '关闭窗口只会隐藏桌面应用，断开 DSH 也不会停止服务。点击开关可退出或重启，也可直接选择「重启桌面应用」。',
+        'Closing the window only hides Desktop. Switching services or disconnecting keeps it running. Use the switch to quit or restart, or select Restart desktop app directly.',
       ],
       desktopWarning: [
         '先保存工作，等待任务完成。退出会停止桌面应用及其服务。重启会先退出，若 DSH 原已连接此应用，会尝试重新连接。已保存的工程会保留。',
@@ -287,11 +287,26 @@ window.__ModuleLoader__.load({
         '此服务由外部启动，当前仅可连接。',
         'This service was started outside DSH. You can connect to it without managing it.',
       ],
+      desktopExternalService: [
+        '此桌面应用由外部启动，当前仅有连接权限，无法关闭、重启或升级。接管后 DSH 可关闭、重启和升级该实例；重启会先退出原进程，并在原已连接时尝试重新连接。已保存的工程会保留。',
+        'This desktop app was started outside DSH. You currently have connection access only, so you cannot quit, restart or update it. Manage the desktop app to let DSH quit, restart and update this instance. Restart quits the original process first and reconnects if previously connected. Saved projects are kept.',
+      ],
       adoptDesktop: ['接管桌面应用', 'Manage desktop app'],
       adoptNotice: [
         '允许 DSH 关闭、重启和升级此桌面应用实例？',
         'Allow DSH to quit, restart and update this running Desktop instance?',
       ],
+      restartDesktop: ['重启桌面应用', 'Restart desktop app'],
+      restartDesktopNotice: [
+        '先保存工作并等待任务完成。重启会先退出原桌面应用进程；若 DSH 原已连接此应用，会尝试重新连接。已保存的工程会保留。',
+        'Save your work and wait for jobs to finish. Restart quits the original Desktop process first and reconnects if DSH was previously connected. Saved projects are kept.',
+      ],
+      adoptRestartNotice: [
+        '当前仅有连接权限。继续会先接管此桌面应用，允许 DSH 关闭、重启和升级该实例，然后重启：先退出原进程，并在原已连接时尝试重新连接。已保存的工程会保留。',
+        'You currently have connection access only. Continuing first manages the desktop app, allowing DSH to quit, restart and update this instance, then restarts it: the original process quits first and DSH reconnects if previously connected. Saved projects are kept.',
+      ],
+      adoptAndRestart: ['接管并重启', 'Manage and restart'],
+      restartNow: ['确认重启', 'Restart now'],
       allow: ['允许', 'Allow'],
       upgradeDesktopStopped: ['升级后桌面应用仍将保持关闭。', 'Desktop will stay off after the update.'],
       upgradeDesktopRunning: [
@@ -338,7 +353,9 @@ window.__ModuleLoader__.load({
       .odc-stop{position:absolute;z-index:6;left:50%;transform:translateX(-50%);margin-top:10px;width:296px;box-sizing:border-box;padding:14px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-base);box-shadow:0 8px 30px #0003;line-height:1.5}
       @container(max-width:400px){.odc-power-wrap{position:static}.odc-stop{width:min(296px,100%)}}
       .odc .odc-stop p{margin:5px 0 12px;line-height:1.5;text-wrap:balance}
-      .odc-stop strong{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:550}
+      .odc-stop strong,.odc-update strong{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:550}
+      .odc .odc-update .odc-restart-confirm{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font-weight:500}
+      .odc .odc-update .odc-restart-confirm:hover{opacity:.85}
       .odc-stop-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
       .odc-stop-actions button{border:1px solid var(--dsw-alias-border-l2);border-radius:8px}
       .odc-stop-actions button:last-child{color:#fff;background:#bb452b;border-color:transparent}
@@ -871,6 +888,7 @@ window.__ModuleLoader__.load({
           const [upgraded, setUpgraded] = React.useState(null)
           const [removal, confirmRemoval] = React.useState(null)
           const [stopTarget, confirmStop] = React.useState(null)
+          const [restartIntent, confirmRestart] = React.useState(null)
           const [selection, select] = React.useState(null)
           const [data, set] = React.useState({})
           const [draft, edit] = React.useState(null)
@@ -886,7 +904,7 @@ window.__ModuleLoader__.load({
               headers: { 'Content-Type': 'application/json', 'X-OD-Connector': snapshot.nonce },
               body: JSON.stringify({ action, input, revision: snapshot.revision }),
             })
-          async function request(kind = '', action = '', input, opening = false) {
+          async function request(kind = '', action = '', input, opening = false, followUp = null) {
             if (pending.current) return
             const id = ++sequence.current
             const upgrading = action === 'upgrade' || action === 'upgradeDesktop'
@@ -894,6 +912,7 @@ window.__ModuleLoader__.load({
               confirmAdoption(null)
               confirmRemoval(null)
               confirmUpgrade(null)
+              confirmRestart(null)
               setUpgraded(null)
             }
             if (kind || action || !data.nonce) fail(null)
@@ -950,10 +969,8 @@ window.__ModuleLoader__.load({
                 set(state)
                 return
               }
-              set(state)
-              if (upgrading) setUpgraded({ kind, version: input.update })
-              else if (action && action !== 'acknowledge') {
-                const managing = [
+              const managing = (name) =>
+                [
                   'stop',
                   'stopDesktop',
                   'restart',
@@ -961,11 +978,44 @@ window.__ModuleLoader__.load({
                   'uninstall',
                   'uninstallDesktop',
                   'adoptDesktop',
-                ].includes(action)
-                select(managing && state.connected?.kind !== kind ? kind : null)
+                ].includes(name)
+              set(state)
+              if (upgrading) setUpgraded({ kind, version: input.update })
+              else if (action && action !== 'acknowledge') {
+                select(managing(action) && state.connected?.kind !== kind ? kind : null)
                 edit(null)
               }
               if (!kind) fail((e) => (e?.kind ? e : null))
+              if (followUp && action && !upgrading) {
+                const next = followUp(state)
+                if (next) {
+                  wait({ kind, phase: next.phase || 'stopping' })
+                  const result = await post(state, next.action, next.input)
+                  const updated = await result.json()
+                  if (id !== sequence.current) return
+                  if (!result.ok) {
+                    const fresh = await fetch('/api/dsh-opendirector/target', { cache: 'no-store' })
+                      .then((r) => r.ok && r.json())
+                      .catch(() => null)
+                    if (id !== sequence.current) return
+                    if (fresh?.nonce && fresh.revision != null) set(fresh)
+                    fail({ kind, code: updated.error || 'offline' })
+                    return
+                  }
+                  if (!updated.nonce || updated.revision == null) {
+                    fail({ kind: '', code: 'reload' })
+                    return
+                  }
+                  set(updated)
+                  if (next.action && next.action !== 'acknowledge') {
+                    select(
+                      managing(next.action) && updated.connected?.kind !== kind ? kind : null,
+                    )
+                    edit(null)
+                  }
+                  if (!kind) fail((e) => (e?.kind ? e : null))
+                }
+              }
             } catch {
               if (id === sequence.current) fail({ kind, code: 'offline' })
             } finally {
@@ -1054,6 +1104,12 @@ window.__ModuleLoader__.load({
             adoption &&
             adoption.id === control.id &&
             adoption.revision === data.revision
+          const restarting =
+            desktop &&
+            control &&
+            restartIntent &&
+            restartIntent.id === control.id &&
+            restartIntent.revision === data.revision
           const confirming =
             upgradeTarget &&
             !external &&
@@ -1072,6 +1128,7 @@ window.__ModuleLoader__.load({
             confirmUpgrade(null)
             setUpgraded(null)
             confirmStop(null)
+            confirmRestart(null)
             if (k === 'refresh') return request('refresh')
             if (k === 'disconnect') return request(bound.kind, 'disconnect')
             fail(null)
@@ -1102,9 +1159,14 @@ window.__ModuleLoader__.load({
             else request(kind, action, target)
           }
           const powerButton = React.useRef(null)
+          const restartButton = React.useRef(null)
           const cancelStop = () => {
             confirmStop(null)
             powerButton.current?.focus()
+          }
+          const cancelRestart = () => {
+            confirmRestart(null)
+            restartButton.current?.focus()
           }
           React.useEffect(() => {
             if (!stopping) return
@@ -1244,6 +1306,11 @@ window.__ModuleLoader__.load({
                               confirmAdoption(null)
                               return
                             }
+                            if (restarting) {
+                              e.stopPropagation()
+                              cancelRestart()
+                              return
+                            }
                             if (removing) {
                               confirmRemoval(null)
                               return
@@ -1288,6 +1355,7 @@ window.__ModuleLoader__.load({
                               onClick: () => {
                                 fail(null)
                                 confirmUpgrade(null)
+                                confirmRestart(null)
                                 if (powered) {
                                   const target = desktop
                                     ? { id: control.id, revision: data.revision }
@@ -1382,11 +1450,35 @@ window.__ModuleLoader__.load({
                               }),
                             desktop &&
                               external &&
-                              button('adoptDesktop', () =>
+                              button('adoptDesktop', () => {
+                                confirmRestart(null)
                                 confirmAdoption({
                                   id: control.id,
                                   revision: data.revision,
-                                }),
+                                })
+                              }),
+                            desktop &&
+                              control &&
+                              !locked &&
+                              (external || (hasPower && powered)) &&
+                              h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  ref: restartButton,
+                                  onClick: () => {
+                                    fail(null)
+                                    confirmAdoption(null)
+                                    confirmUpgrade(null)
+                                    confirmStop(null)
+                                    confirmRestart({
+                                      id: control.id,
+                                      revision: data.revision,
+                                      adopt: external,
+                                    })
+                                  },
+                                },
+                                t('restartDesktop'),
                               ),
                             canRemove &&
                               button(uninstallLabel, () =>
@@ -1444,7 +1536,11 @@ window.__ModuleLoader__.load({
                           button('acknowledge', () => request(kind, 'acknowledge')),
                         ),
                       conflict && h('p', null, t(desktop ? 'localInUse' : 'desktopInUse')),
-                      external && !adopting && !unhealthy && h('p', null, t('externalService')),
+                      external &&
+                        !adopting &&
+                        !restarting &&
+                        !unhealthy &&
+                        h('p', null, t(desktop ? 'desktopExternalService' : 'externalService')),
                       adopting &&
                         h(
                           'div',
@@ -1470,6 +1566,51 @@ window.__ModuleLoader__.load({
                                 id: adoption.id,
                               }),
                             true,
+                          ),
+                        ),
+                      restarting &&
+                        h(
+                          'div',
+                          {
+                            className: 'odc-update',
+                            role: 'alertdialog',
+                            'aria-label': t('restartDesktop'),
+                            'aria-describedby': 'odc-restart-notice',
+                          },
+                          h('strong', null, t('restartDesktop')),
+                          h(
+                            'p',
+                            { id: 'odc-restart-notice' },
+                            t(restartIntent.adopt ? 'adoptRestartNotice' : 'restartDesktopNotice'),
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              autoFocus: true,
+                              onClick: cancelRestart,
+                            },
+                            t('cancel'),
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'odc-restart-confirm',
+                              onClick: () => {
+                                if (restartIntent.adopt) {
+                                  const targetId = restartIntent.id
+                                  request(kind, 'adoptDesktop', { id: targetId }, false, (state) => ({
+                                    action: 'restartDesktop',
+                                    input: { id: state.desktopControl?.id || targetId },
+                                    phase: 'stopping',
+                                  }))
+                                } else {
+                                  manage('restart', restartIntent)
+                                }
+                              },
+                            },
+                            t(restartIntent.adopt ? 'adoptAndRestart' : 'restartNow'),
                           ),
                         ),
                       problem && h('p', { role: 'alert' }, t(problem)),

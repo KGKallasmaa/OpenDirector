@@ -36,17 +36,39 @@ try {
   const click = (label) => page.getByRole('button', { name: label, exact: true }).click()
   const running = { url: 'http://127.0.0.1:8142', pid: 412 }
   const desktop = { id: 'desktop', version: '0.1.8' }
-  async function mount(language, state) {
+  async function mount(language, state, posts = []) {
     await page.goto('about:blank')
     await page.evaluate(
-      ({ language, state }) => {
+      ({ language, state, posts }) => {
         window.language = language
+        window.requests = []
+        let current = { nonce: 'test', revision: 7, pluginVersion: '0.2.5', ...state }
+        let postIndex = 0
         window.fetch = async (_, options) => {
-          if (options?.method === 'POST') window.sent = JSON.parse(options.body)
-          return Response.json({ nonce: 'test', revision: 7, pluginVersion: '0.2.5', ...state })
+          if (options?.method === 'POST') {
+            const body = JSON.parse(options.body)
+            if (body.action === 'listProjects') return Response.json({ projects: [] })
+            window.sent = body
+            window.requests.push(body)
+            const next = posts[postIndex++]
+            if (next?.error) {
+              if (next.state) current = { ...current, ...next.state, nonce: 'test' }
+              return Response.json({ error: next.error }, { status: 400 })
+            }
+            if (next) {
+              current = {
+                ...current,
+                ...next,
+                nonce: 'test',
+                revision: next.revision ?? current.revision,
+              }
+            }
+            return Response.json(current)
+          }
+          return Response.json(current)
         }
       },
-      { language, state },
+      { language, state, posts },
     )
     await page.addScriptTag({ content: harness })
     await page.addScriptTag({ path: fileURLToPath(new URL('../client.js', import.meta.url)) })
@@ -55,6 +77,9 @@ try {
   async function sent() {
     await page.waitForFunction(() => window.sent)
     return page.evaluate(() => window.sent)
+  }
+  async function requests() {
+    return page.evaluate(() => window.requests)
   }
   for (const lang of ['zh', 'en']) {
     const zh = lang === 'zh'
@@ -113,6 +138,104 @@ try {
     assert.equal(await page.evaluate(() => window.sent), undefined)
     await click(zh ? '允许' : 'Allow')
     assert.deepEqual(await sent(), { action: 'adoptDesktop', input: { id: 'desktop' }, revision: 7 })
+
+    const restartDesktop = zh ? '重启桌面应用' : 'Restart desktop app'
+    const manageAndRestart = zh ? '接管并重启' : 'Manage and restart'
+    const restartNow = zh ? '确认重启' : 'Restart now'
+    const externalState = {
+      desktop: { version: desktop.version, url: running.url },
+      desktopControl: { ...desktop, state: 'running', external: true },
+    }
+    const adoptedState = {
+      bound: { kind: 'desktop', url: running.url },
+      connected: { kind: 'desktop', url: running.url, version: desktop.version },
+      desktop: { version: desktop.version, url: running.url },
+      desktopControl: { ...desktop, state: 'running', external: false },
+    }
+    const externalPermissionText = zh
+      ? /仅.*连接权限.*接管.*关闭.*重启.*升级.*退出原进程.*重新连接.*工程.*保留/
+      : /connection access only.*quit.*restart.*update.*Manage.*reconnect.*projects are kept/i
+    const externalRestartText = zh
+      ? /仅.*连接权限.*接管.*关闭.*重启.*升级.*退出原进程.*重新连接.*工程.*保留/
+      : /connection access only.*quit.*restart.*update.*original process quits.*reconnects.*projects are kept/i
+    const adoptedRestartText = zh
+      ? /保存工作.*等待任务完成.*先退出原.*进程.*重新连接.*工程.*保留/
+      : /save your work.*wait for jobs.*original Desktop process.*reconnects.*projects are kept/i
+
+    await mount(lang, externalState, [
+      { revision: 8, ...adoptedState },
+      {
+        revision: 9,
+        connected: { kind: 'desktop', url: running.url, version: desktop.version },
+        desktopControl: { ...desktop, state: 'running', external: false },
+      },
+    ])
+    assert.equal(await power.count(), 0)
+    await page.getByText(externalPermissionText).waitFor()
+    await click(restartDesktop)
+    const externalRestartDialog = page.getByRole('alertdialog', { name: restartDesktop })
+    await externalRestartDialog.getByText(externalRestartText).waitFor()
+    assert.deepEqual(await requests(), [])
+    await externalRestartDialog.getByRole('button', { name: zh ? '取消' : 'Cancel', exact: true }).click()
+    assert.deepEqual(await requests(), [])
+    await page.waitForFunction((label) => document.activeElement?.textContent === label, restartDesktop)
+    await click(restartDesktop)
+    await page
+      .getByRole('alertdialog', { name: restartDesktop })
+      .getByRole('button', { name: manageAndRestart, exact: true })
+      .click()
+    await page.waitForFunction(() => window.requests.length === 2)
+    assert.deepEqual(await requests(), [
+      { action: 'adoptDesktop', input: { id: 'desktop' }, revision: 7 },
+      { action: 'restartDesktop', input: { id: 'desktop' }, revision: 8 },
+    ])
+
+    await mount(lang, externalState, [{ revision: 8, ...adoptedState }, { error: 'desktopStartFailed' }])
+    await click(restartDesktop)
+    await page
+      .getByRole('alertdialog', { name: restartDesktop })
+      .getByRole('button', { name: manageAndRestart, exact: true })
+      .click()
+    await page
+      .getByRole('alert', { name: '' })
+      .getByText(zh ? /未能连接桌面应用/ : /Could not connect/)
+      .waitFor()
+    assert.deepEqual(await requests(), [
+      { action: 'adoptDesktop', input: { id: 'desktop' }, revision: 7 },
+      { action: 'restartDesktop', input: { id: 'desktop' }, revision: 8 },
+    ])
+    assert.equal(await power.count(), 1)
+    assert.equal(await page.getByText(externalPermissionText).count(), 0)
+
+    await mount(lang, adoptedState)
+    const adoptedRestart = page.getByRole('button', { name: restartDesktop, exact: true })
+    await adoptedRestart.waitFor()
+    assert.equal(await page.getByRole('switch').count(), 1)
+    await adoptedRestart.click()
+    await page
+      .getByRole('alertdialog', { name: restartDesktop })
+      .getByText(adoptedRestartText)
+      .waitFor()
+    assert.deepEqual(await requests(), [])
+    await page.keyboard.press('Escape')
+    await page.waitForFunction((label) => document.activeElement?.textContent === label, restartDesktop)
+    assert.deepEqual(await requests(), [])
+    await adoptedRestart.click()
+    await page
+      .getByRole('alertdialog', { name: restartDesktop })
+      .getByRole('button', { name: zh ? '取消' : 'Cancel', exact: true })
+      .click()
+    assert.deepEqual(await requests(), [])
+    await adoptedRestart.click()
+    await page
+      .getByRole('alertdialog', { name: restartDesktop })
+      .getByRole('button', { name: restartNow, exact: true })
+      .click()
+    assert.deepEqual(await sent(), { action: 'restartDesktop', input: { id: 'desktop' }, revision: 7 })
+    assert.deepEqual(await requests(), [
+      { action: 'restartDesktop', input: { id: 'desktop' }, revision: 7 },
+    ])
+
     const offer = { ...desktop, update: '0.1.9', stopped: true }
     await mount(lang, {
       bound: { kind: 'desktop' },
