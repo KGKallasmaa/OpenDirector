@@ -133,7 +133,7 @@
       "lanes": [
         "gate"
       ],
-      "note": "Mounts /tests/browser/assistant_activity_fixture.tsx through Vite to check unsettled job waits in en-US and zh-CN; not in the production lane for the same reason as assistant_activity.mjs."
+      "note": "Mounts /tests/browser/assistant_activity_fixture.tsx through Vite to check streaming job wait labels and terminal reply convergence in en-US and zh-CN; not in the production lane for the same reason as assistant_activity.mjs."
     },
     {
       "file": "agent/assistant_auxiliary_panels.mjs",

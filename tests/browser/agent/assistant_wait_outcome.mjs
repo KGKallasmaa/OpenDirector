@@ -31,39 +31,65 @@ const tools = [
   { id: "cli:5", name: "opendirector project show", textOffset: 0, status: "complete" },
 ];
 const reply = { id: "reply", role: "assistant", status: "complete", text: "Both images are ready.", tools };
+const streamingReply = { ...reply, status: "streaming", text: "" };
 const expected = {
   "en-US": {
-    summary: "5/5 complete · 1 wait not finished · 2 with jobs still running",
+    streamingSummary: "5/5 complete · 1 wait not finished · 2 with jobs still running",
+    terminalSummary: "5/5 complete",
     unsettled: "Not finished",
     jobsRunning: "Jobs running",
     done: "Complete",
   },
   "zh-CN": {
-    summary: "5/5 已完成 · 1 次等待未结束 · 2 次返回时仍有任务运行",
+    streamingSummary: "5/5 已完成 · 1 次等待未结束 · 2 次返回时仍有任务运行",
+    terminalSummary: "5/5 已完成",
     unsettled: "未结束",
     jobsRunning: "仍有任务运行",
     done: "已完成",
   },
 };
+const mount = (value, locale) => page.evaluate(async ({ value, locale }) => {
+  if (window.replyFixture) window.replyFixture.unmount();
+  const { mountReply } = await import("/tests/browser/assistant_activity_fixture.tsx");
+  window.replyFixture = mountReply(document.getElementById("activity-test"));
+  window.replyFixture.render(value, false, locale);
+}, { value, locale });
+const openDetails = async () => {
+  const history = page.locator(".cw-chat-execution-history");
+  if (await history.getAttribute("open") === null) await history.locator(":scope > summary").click();
+  const segments = page.locator(".cw-chat-segments > .cw-chat-segment");
+  await segments.first().waitFor();
+  assert.equal(await segments.count(), 1);
+  const segment = segments.first();
+  if (await segment.getAttribute("open") === null) await segment.locator(":scope > summary").click();
+  const records = segment.locator(".cw-chat-segment-calls > details");
+  await records.first().waitFor();
+  return { history, records };
+};
 try {
   await page.goto(base + "/tests/browser/assistant_activity.html");
-  await page.evaluate(async () => {
-    const { mountReply } = await import("/tests/browser/assistant_activity_fixture.tsx");
-    window.replyFixture = mountReply(document.getElementById("activity-test"));
-  });
   for (const [locale, text] of Object.entries(expected)) {
-    await page.evaluate(({ value, locale }) => window.replyFixture.render(value, false, locale), { value: reply, locale });
+    for (const status of ["complete", "interrupted"]) {
+      await mount({ ...reply, status }, locale);
+      const history = page.locator(".cw-chat-execution-history");
+      await history.locator(":scope > summary .cw-chat-long").getByText(text.terminalSummary, { exact: true }).waitFor();
+      const { records } = await openDetails();
+      assert.equal(await page.locator(".cw-chat-execution-history .cw-chat-execution-history").count(), 0);
+      assert.equal(await records.count(), 5);
+      assert.deepEqual(await records.evaluateAll((items) => items.map((item) => item.className)),
+        Array(5).fill("cw-chat-activity is-complete"));
+      assert.deepEqual(await records.locator(":scope > summary small").allInnerTexts(), Array(5).fill(text.done));
+      assert.equal(await page.getByText(text.unsettled, { exact: true }).count(), 0);
+      assert.equal(await page.getByText(text.jobsRunning, { exact: true }).count(), 0);
+    }
+
+    await mount(streamingReply, locale);
     const history = page.locator(".cw-chat-execution-history");
-    await history.locator(":scope > summary .cw-chat-long").getByText(text.summary, { exact: true }).waitFor();
-    await history.locator(":scope > summary").click();
-    const segment = page.locator(".cw-chat-segments > .cw-chat-segment");
-    await segment.waitFor();
-    assert.equal(await segment.count(), 1);
-    assert.equal(await page.locator(".cw-chat-execution-history .cw-chat-execution-history").count(), 0);
-    await segment.locator(":scope > summary").click();
-    const records = segment.locator(".cw-chat-segment-calls > details");
-    await records.first().locator(":scope > summary small").getByText(text.unsettled, { exact: true }).waitFor();
+    await history.locator(":scope > summary .cw-chat-long").getByText(text.streamingSummary, { exact: true }).waitFor();
+    const { records } = await openDetails();
     assert.equal(await records.count(), 5);
+    assert.equal(await page.locator(".cw-chat-execution-history .cw-chat-execution-history").count(), 0);
+    await records.first().locator(":scope > summary small").getByText(text.unsettled, { exact: true }).waitFor();
     assert.deepEqual(await records.evaluateAll((items) => items.map((item) => item.className)), [
       "cw-chat-activity is-unsettled",
       "cw-chat-activity is-jobs-running",
@@ -76,11 +102,10 @@ try {
     const other = locale === "en-US" ? expected["zh-CN"] : expected["en-US"];
     assert.equal(await page.getByText(other.unsettled, { exact: true }).count(), 0);
     assert.equal(await page.getByText(other.jobsRunning, { exact: true }).count(), 0);
-    await segment.locator(":scope > summary").click();
-    await history.locator(":scope > summary").click();
   }
   assert.deepEqual(errors, []);
-  console.log("assistant wait outcome: unsettled waits shown in en-US and zh-CN");
+  console.log("assistant wait outcome: streaming waits shown and terminal replies converged in en-US and zh-CN");
 } finally {
+  await page.evaluate(() => window.replyFixture?.unmount()).catch(() => {});
   await browser.close();
 }

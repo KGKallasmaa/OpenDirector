@@ -55,12 +55,15 @@ function waitSatisfied(tool: ChatTool): boolean {
   return false;
 }
 
-export function toolDisplayStatus(tool: ChatTool): ToolDisplayStatus {
-  if (tool.status !== "complete" || !tool.waitOutcome || tool.waitOutcome.settled) return tool.status;
+export function toolDisplayStatus(tool: ChatTool, streaming: boolean): ToolDisplayStatus {
+  if (!streaming || tool.status !== "complete" || !tool.waitOutcome || tool.waitOutcome.settled) return tool.status;
   return waitSatisfied(tool) ? "jobsRunning" : "unsettled";
 }
 
-export function toolCounts(tools: readonly ChatTool[]): Record<ToolDisplayStatus, number> {
+export function toolCounts(
+  tools: readonly ChatTool[],
+  streaming: boolean,
+): Record<ToolDisplayStatus, number> {
   const counts: Record<ToolDisplayStatus, number> = {
     running: 0,
     complete: 0,
@@ -70,7 +73,7 @@ export function toolCounts(tools: readonly ChatTool[]): Record<ToolDisplayStatus
     interrupted: 0,
   };
   for (const tool of tools) {
-    const display = toolDisplayStatus(tool);
+    const display = toolDisplayStatus(tool, streaming);
     if (tool.status === "complete") {
       counts.complete += 1;
       if (display !== "complete") counts[display] += 1;

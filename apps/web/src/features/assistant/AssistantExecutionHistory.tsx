@@ -139,7 +139,7 @@ export function ExecutionHistory({ message, segments, disclosure, renderTool, t 
 }) {
   const streaming = message.status === "streaming";
   const tools = message.tools ?? [];
-  const counts = toolCounts(tools);
+  const counts = toolCounts(tools, streaming);
   const open = disclosure.isOpen("history");
   const hidden = disclosure.hidden("history") ?? 0;
   const running = [...segments].reverse().find((segment) => segment.state === "running");

@@ -199,17 +199,70 @@ test("Assistant Activity — compaction progress takes priority over thinking, p
     };
     const failedWait: ChatTool = { ...allExpired, id: "failed-wait", status: "failed" };
 
-    assert.equal(toolDisplayStatus(allExpired), "unsettled");
-    assert.equal(toolDisplayStatus(anySatisfied), "jobsRunning");
-    assert.equal(toolDisplayStatus(zeroDuration), "jobsRunning");
-    assert.equal(toolDisplayStatus(settled), "complete");
-    assert.equal(toolDisplayStatus(tool("old", 0)), "complete");
-    assert.equal(toolDisplayStatus(legacyZero), "jobsRunning");
-    assert.equal(toolDisplayStatus(legacyAny), "jobsRunning");
-    assert.equal(toolDisplayStatus(failedWait), "failed");
+    assert.equal(toolDisplayStatus(allExpired, true), "unsettled");
+    assert.equal(toolDisplayStatus(anySatisfied, true), "jobsRunning");
+    assert.equal(toolDisplayStatus(zeroDuration, true), "jobsRunning");
+    assert.equal(toolDisplayStatus(settled, true), "complete");
+    assert.equal(toolDisplayStatus(tool("old", 0), true), "complete");
+    assert.equal(toolDisplayStatus(legacyZero, true), "jobsRunning");
+    assert.equal(toolDisplayStatus(legacyAny, true), "jobsRunning");
+    assert.equal(toolDisplayStatus(failedWait, true), "failed");
     assert.deepEqual(
-      toolCounts([allExpired, anySatisfied, zeroDuration, settled, tool("a", 0), tool("b", 0, "interrupted")]),
+      toolCounts([allExpired, anySatisfied, zeroDuration, settled, tool("a", 0), tool("b", 0, "interrupted")], true),
       { running: 0, complete: 5, unsettled: 1, jobsRunning: 2, failed: 0, interrupted: 1 },
+    );
+  }
+});
+
+test("Assistant Activity — wait labels converge once the reply is terminal", () => {
+  const timedOutWait: ChatTool = {
+    ...tool("timed-out-wait", 0, "complete"),
+    name: "query",
+    arguments: { type: "job.status", waitSeconds: 60, until: "all" },
+    waitOutcome: {
+      kind: "job.status",
+      settled: false,
+      satisfied: false,
+      until: "all",
+      waitSeconds: 60,
+      statuses: { running: 2 },
+    },
+  };
+  const satisfiedWait: ChatTool = {
+    ...tool("satisfied-wait", 0, "complete"),
+    name: "query",
+    arguments: { type: "job.status", waitSeconds: 60, until: "any" },
+    waitOutcome: {
+      kind: "job.status",
+      settled: false,
+      satisfied: true,
+      until: "any",
+      waitSeconds: 60,
+      statuses: { succeeded: 1, running: 1 },
+    },
+  };
+  const failedWait: ChatTool = { ...timedOutWait, id: "failed-wait", status: "failed" };
+  const startedWait: ChatTool = { ...timedOutWait, id: "running-wait", status: "running" };
+  const interruptedWait: ChatTool = { ...timedOutWait, id: "interrupted-wait", status: "interrupted" };
+
+  assert.equal(toolDisplayStatus(timedOutWait, true), "unsettled");
+  assert.equal(toolDisplayStatus(satisfiedWait, true), "jobsRunning");
+  assert.deepEqual(
+    toolCounts([timedOutWait, satisfiedWait, failedWait, startedWait, interruptedWait], true),
+    { running: 1, complete: 2, unsettled: 1, jobsRunning: 1, failed: 1, interrupted: 1 },
+  );
+
+  const isStreaming = (status: ChatMessage["status"]) => status === "streaming";
+  for (const status of ["complete", "interrupted", "stopped"] as const) {
+    const streaming = isStreaming(status);
+    assert.equal(toolDisplayStatus(timedOutWait, streaming), "complete");
+    assert.equal(toolDisplayStatus(satisfiedWait, streaming), "complete");
+    assert.equal(toolDisplayStatus(failedWait, streaming), "failed");
+    assert.equal(toolDisplayStatus(startedWait, streaming), "running");
+    assert.equal(toolDisplayStatus(interruptedWait, streaming), "interrupted");
+    assert.deepEqual(
+      toolCounts([timedOutWait, satisfiedWait, failedWait, startedWait, interruptedWait], streaming),
+      { running: 1, complete: 2, unsettled: 0, jobsRunning: 0, failed: 1, interrupted: 1 },
     );
   }
 });
