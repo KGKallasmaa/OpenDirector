@@ -29,20 +29,24 @@ _AGENT_TEST_UNKNOWN_MESSAGE = '对话测试失败：模型服务返回了无法�
 
 
 def _agent_test_http_message(status, category):
-    if status == 401 or category == 'authentication':
-        hint = 'API Key 无效、已过期或未被该服务接受'
-    elif status == 403 or category == 'permission':
+    if status == 403 or category == 'permission':
         hint = '该 API Key 无权访问该地址或模型'
+    elif status == 401 or category == 'authentication':
+        hint = 'API Key 无效、已过期或未被该服务接受'
     elif status == 402 or category == 'quota':
-        hint = '账户余额或套餐额度不足'
+        hint = '账户余额或套餐额度不足，请核对账户余额和套餐额度'
     elif status == 429 or category == 'rate_limit':
-        hint = '请求过于频繁或额度受限'
+        hint = '请求过于频繁或额度受限，请稍后重试'
     elif status == 404:
         hint = '请检查服务地址、/chat/completions 接口和模型 ID'
+    elif category == 'temporary':
+        hint = '模型服务暂时不可用，请稍后重试'
     elif status and status >= 500:
-        hint = '服务端暂时不可用'
+        hint = '服务端暂时不可用，请稍后重试'
     elif status in {400, 413, 422} or category == 'input':
-        hint = '服务拒绝了测试对话请求，请检查模型 ID 与请求参数'
+        hint = '模型服务拒绝了测试对话请求，请检查模型 ID 与请求参数'
+    elif category == 'provider':
+        hint = '模型服务未能完成测试对话请求，请检查服务地址、模型和 API Key'
     else:
         hint = '请检查服务地址、模型 ID 和 API Key'
     label = f'（HTTP {status}）' if status else ''
@@ -81,12 +85,9 @@ def _agent_test_failure(error):
                                     code='agent_test_timeout', details=dict(AGENT_TEST_STAGE))
             return ProjectError(_AGENT_TEST_CONNECTION_MESSAGE, 502,
                                 code='agent_test_connection', details=dict(AGENT_TEST_STAGE))
-        if category in {'input', 'quota', 'rate_limit', 'provider'}:
-            return ProjectError(_agent_test_http_message(None, category), 502,
+        if category in {'input', 'quota', 'rate_limit', 'provider', 'temporary'}:
+            return ProjectError(_agent_test_http_message(status, category), 502,
                                 code='agent_test_http_error', details=details)
-        if category == 'temporary':
-            return ProjectError(_AGENT_TEST_CONNECTION_MESSAGE, 502,
-                                code='agent_test_connection', details=details)
         return ProjectError(_AGENT_TEST_UNKNOWN_MESSAGE, 502,
                             code='agent_test_unknown', details=details)
     if error.code == 'chat_stream_required':

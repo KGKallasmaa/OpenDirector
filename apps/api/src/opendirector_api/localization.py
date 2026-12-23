@@ -542,32 +542,40 @@ MODEL_LIST_HINTS = {
 }
 
 
-def agent_test_message(code: str, chinese: str) -> str | None:
+def agent_test_message(code: str, chinese: str, details: dict | None = None) -> str | None:
     if code not in {'agent_test_authentication', 'agent_test_http_error'}:
         return None
-    status_match = re.search(r'HTTP ([0-9]{3})', chinese)
-    status = int(status_match[1]) if status_match else None
+    data = details if isinstance(details, dict) else {}
+    status = data.get('httpStatus')
+    if not isinstance(status, int) or isinstance(status, bool):
+        status_match = re.search(r'HTTP ([0-9]{3})', chinese)
+        status = int(status_match[1]) if status_match else None
+    category = data.get('category')
     where = f' (HTTP {status})' if status else ''
     if code == 'agent_test_authentication':
-        if status == 403:
+        if status == 403 or category == 'permission':
             hint = 'the service denied access; check that the API key is valid and allowed for this address and model'
-        elif status == 401:
+        elif status == 401 or category == 'authentication':
             hint = 'the service rejected authentication; check that the API key is valid, unexpired and allowed for this address'
         else:
             hint = 'the service rejected authentication or access; check the API key and service permissions'
         return f'Chat test failed{where}: {hint}. Nothing was changed.'
-    if status in {402, 429}:
-        hint = 'the account may be out of quota or rate limited'
+    if status == 402 or category == 'quota':
+        hint = 'the account balance or plan quota is insufficient; check the account balance and plan quota'
+    elif status == 429 or category == 'rate_limit':
+        hint = 'the service is rate limiting requests or the quota is limited; try again later'
     elif status == 404:
         hint = 'check the service address, /chat/completions endpoint and model ID'
+    elif category == 'temporary':
+        hint = 'the model service is temporarily unavailable; try again later'
     elif status and status >= 500:
-        hint = 'the service is temporarily unavailable'
-    elif status in {400, 413, 422}:
+        hint = 'the service is temporarily unavailable; try again later'
+    elif status in {400, 413, 422} or category == 'input':
         hint = 'the service rejected the chat test request; check the model ID and request parameters'
-    elif status:
-        hint = 'the service rejected the chat test request; check the service address, model and API key'
-    else:
+    elif category == 'provider':
         hint = 'the service could not complete the chat test request; check the service address, model and API key'
+    else:
+        hint = 'check the service address, model and API key'
     return f'Chat test failed{where}: {hint}. Nothing was changed.'
 
 
@@ -620,6 +628,7 @@ def localized_error_for_language(
     status: int,
     code: str = "operation_rejected",
     required_capability: Capability | None = None,
+    details: dict | None = None,
 ) -> str:
     if code == 'reference_invalid' and chinese == PICTURE_MISMATCH and wants_english_language(language):
         return 'The picture numbers in the prompt do not match this segment’s image references.'
@@ -640,7 +649,7 @@ def localized_error_for_language(
         if translated:
             return translated
     if code.startswith('agent_test_'):
-        translated = agent_test_message(code, chinese)
+        translated = agent_test_message(code, chinese, details)
         if translated:
             return translated
     size_limit = re.fullmatch(r'模型声明超过 (\d+) MB，未修改配置。', chinese)
@@ -713,6 +722,7 @@ def localized_error(
     status: int,
     code: str = "operation_rejected",
     required_capability: Capability | None = None,
+    details: dict | None = None,
 ) -> str:
     return localized_error_for_language(
         request.headers.get("accept-language"),
@@ -720,6 +730,7 @@ def localized_error(
         status=status,
         code=code,
         required_capability=required_capability,
+        details=details,
     )
 
 

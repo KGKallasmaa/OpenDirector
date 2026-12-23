@@ -500,6 +500,48 @@ def test_agent_test_route_serializes_upstream_http_errors_without_500(
             assert (store.state_dir / 'models.json').read_bytes() == before
 
 
+@pytest.mark.parametrize('provider_code,expected_category,zh_fragment,en_fragment', [
+    ('insufficient_quota', 'quota', '账户余额或套餐额度不足', 'account balance or plan quota is insufficient'),
+    ('55000000', 'temporary', '模型服务暂时不可用', 'the model service is temporarily unavailable'),
+])
+def test_agent_test_route_reports_http_200_sse_provider_errors_in_both_languages(
+        tmp_path, provider_code, expected_category, zh_fragment, en_fragment):
+    import json
+    import httpx
+    from opendirector.integrations.chat_completions import ChatCompletions
+
+    event = json.dumps({'error': {
+        'code': provider_code, 'message': 'provider error body test-secret',
+    }})
+
+    def handle(request):
+        assert request.headers['authorization'] == 'Bearer test-secret'
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'},
+                              content=f'data: {event}\n\n'.encode())
+
+    with make_api_case(tmp_path, ChatCompletions(httpx.MockTransport(handle))) as (client, store):
+        saved = client.post('/api/model-configs', json=payload()).json()
+        before = (store.state_dir / 'models.json').read_bytes()
+        for language, expected in [('zh-CN', zh_fragment), ('en-US', en_fragment)]:
+            response = client.post('/api/model-configs/test-agent', json=payload(
+                configId=saved['id'], apiKey=''), headers={'Accept-Language': language})
+            assert response.status_code == 502, response.text
+            body = response.json()
+            assert body['code'] == 'agent_test_http_error'
+            assert body['details']['stage'] == 'chat_test'
+            assert body['details']['httpStatus'] == 200
+            assert body['details']['category'] == expected_category
+            assert body['details']['providerCode'] == provider_code
+            assert 'HTTP 200' in body['detail'] and expected in body['detail']
+            if expected_category == 'temporary':
+                assert '连接' not in body['detail'] and '代理' not in body['detail']
+                assert 'connection' not in body['detail'].lower()
+                assert 'proxy' not in body['detail'].lower()
+            for forbidden in ('test-secret', 'provider error body', '提交结果不明', '不会自动重新提交'):
+                assert forbidden not in response.text
+            assert (store.state_dir / 'models.json').read_bytes() == before
+
+
 def test_project_error_handler_serializes_generation_failure_details(tmp_path, monkeypatch):
     from opendirector.application.providers.model_catalog import ModelCatalog
     from opendirector.domain.generation import GenerationError, GenerationFailure

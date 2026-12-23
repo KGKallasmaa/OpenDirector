@@ -666,6 +666,7 @@ def register_folder_actions(app: FastAPI, settings: FolderSettings):
     @app.exception_handler(ProjectError)
     async def project_error(request, error):
         required_capability = error.capability if isinstance(error, MissingToolModelError) else None
+        details = serializable_error_details(error.details) if error.details is not None else None
         return JSONResponse(
             {
                 "detail": localized_error(
@@ -674,10 +675,11 @@ def register_folder_actions(app: FastAPI, settings: FolderSettings):
                     status=error.status,
                     code=error.code,
                     required_capability=required_capability,
+                    details=details if isinstance(details, dict) else None,
                 ),
                 "code": error.code,
                 **({'requiredCapability': required_capability} if required_capability else {}),
-                **({"details": serializable_error_details(error.details)} if error.details is not None else {}),
+                **({"details": details} if details is not None else {}),
             },
             status_code=error.status,
         )

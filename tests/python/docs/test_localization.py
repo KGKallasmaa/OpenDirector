@@ -186,11 +186,46 @@ def test_agent_test_errors_are_localized_by_code_and_keep_http_status() -> None:
     assert localized_error_for_language(
         'en-US', chinese=http_zh, status=502, code='agent_test_http_error'
     ) == (
-        'Chat test failed (HTTP 503): the service is temporarily unavailable. '
-        'Nothing was changed.'
+        'Chat test failed (HTTP 503): the service is temporarily unavailable; '
+        'try again later. Nothing was changed.'
     )
     assert '模型列表' not in localized_error_for_language(
         'zh-CN', chinese=http_zh, status=502, code='agent_test_http_error')
+    detail_cases = [
+        ('agent_test_authentication', {'httpStatus': 403, 'category': 'permission'},
+         'HTTP 403', 'the service denied access'),
+        ('agent_test_http_error', {'httpStatus': 402, 'category': 'quota'},
+         'HTTP 402', 'the account balance or plan quota is insufficient'),
+        ('agent_test_http_error', {'httpStatus': 429, 'category': 'rate_limit'},
+         'HTTP 429', 'the service is rate limiting requests'),
+        ('agent_test_http_error', {'httpStatus': 404, 'category': 'input'},
+         'HTTP 404', 'check the service address, /chat/completions endpoint and model ID'),
+        ('agent_test_http_error', {'httpStatus': 500, 'category': 'temporary'},
+         'HTTP 500', 'the model service is temporarily unavailable'),
+        ('agent_test_http_error', {'httpStatus': 400, 'category': 'input'},
+         'HTTP 400', 'the service rejected the chat test request'),
+        ('agent_test_http_error', {'httpStatus': 413, 'category': 'input'},
+         'HTTP 413', 'the service rejected the chat test request'),
+        ('agent_test_http_error', {'httpStatus': 422, 'category': 'input'},
+         'HTTP 422', 'the service rejected the chat test request'),
+        ('agent_test_http_error', {'httpStatus': 200, 'category': 'quota'},
+         'HTTP 200', 'the account balance or plan quota is insufficient'),
+        ('agent_test_http_error', {'httpStatus': 200, 'category': 'temporary'},
+         'HTTP 200', 'the model service is temporarily unavailable'),
+        ('agent_test_http_error', {'httpStatus': 200, 'category': 'input'},
+         'HTTP 200', 'the service rejected the chat test request'),
+        ('agent_test_http_error', {'httpStatus': 200, 'category': 'rate_limit'},
+         'HTTP 200', 'the service is rate limiting requests'),
+        ('agent_test_http_error', {'httpStatus': 200, 'category': 'provider'},
+         'HTTP 200', 'the service could not complete the chat test request'),
+    ]
+    for code, details, status_fragment, expected_fragment in detail_cases:
+        english = localized_error_for_language(
+            'en-US', chinese='对话测试失败。未修改配置。', status=502,
+            code=code, details=details)
+        assert status_fragment in english and expected_fragment in english
+        assert 'Nothing was changed' in english
+        assert 'The upstream service failed' not in english
 
 
 def test_a_side_artifact_is_refused_in_the_interface_language():
