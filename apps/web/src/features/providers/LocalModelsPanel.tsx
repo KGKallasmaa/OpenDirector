@@ -71,7 +71,7 @@ function MemoryFacts({ device }: { device: LocalModelsSnapshot["device"] }) {
       {!unified && (
         <div>
           <dt>{t("models.localH3.checkRam")}</dt>
-          <dd>{device.memoryBytes ? gib(device.memoryBytes) + " GiB" : t("localModels.unknown")}</dd>
+          <dd>{device.memoryBytes ? gib(device.memoryBytes) + " GiB" : t("localModels.submissionUnknown")}</dd>
         </div>
       )}
       {(unified || gpu) && (
@@ -83,7 +83,7 @@ function MemoryFacts({ device }: { device: LocalModelsSnapshot["device"] }) {
           <dd>
             {!unified && <span>{label} · </span>}
             {ratio !== null && used != null && (unified ? "≈ " : "") + gib(used) + " / "}
-            {total ? gib(total) + " GiB" : t("localModels.unknown")}
+            {total ? gib(total) + " GiB" : t("localModels.submissionUnknown")}
             {ratio !== null && percent !== null ? (
               <span className="cw-memory-track" role="meter" aria-label={hint}
                 aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={value}>
@@ -523,13 +523,19 @@ export function LocalModelsPanel({
   const submissionFor = (recipeId: string): LocalSubmission | undefined => {
     const submission = client.submitting[recipeId];
     return submission &&
+      submission.state !== "unknown" &&
       (submission.action === "deploy" || submission.action === "start")
       ? submission
       : undefined;
   };
+  const unknownSubmissionFor = (recipeId: string): LocalSubmission | undefined => {
+    const submission = client.submitting[recipeId];
+    return submission?.state === "unknown" ? submission : undefined;
+  };
   const targetSubmission = wizard
     ? localSubmissionWaiting(submissionFor(wizard.id), target)
     : undefined;
+  const targetUnknown = wizard ? unknownSubmissionFor(wizard.id) : undefined;
   const checkSpace = wizard?.memoryProfile && !target?.installed && !(target && deploymentBusy(target.state));
   const space = useInstallationSpace(checkSpace ? wizard.id : undefined,
     (wizard && acceleration[wizard.id]) ?? target?.accelerated ?? true);
@@ -964,6 +970,17 @@ export function LocalModelsPanel({
               )}
             </div>
           )}
+          {targetUnknown && (
+            <div className="cw-local-remove cw-local-unknown" role="status" aria-live="polite">
+              <p>{t("localModels.submissionUnknown")}</p>
+              <button
+                className="cw-settings-button"
+                onClick={() => void client.reconcile(wizard.id)}
+              >
+                {t("localModels.recheckStatus")}
+              </button>
+            </div>
+          )}
           {wizard.platformSupported && (
             <DeploymentLogs wizard key={wizard.id} recipe={wizard.id} engine={engineName(wizard)}
               device={snapshot.device} deployment={target} />
@@ -1129,6 +1146,7 @@ export function LocalModelsPanel({
             {matches.map(({ recipe, options }) => {
               const deployment = deployments.get(recipe.id);
               const deploying = localSubmissionWaiting(submissionFor(recipe.id), deployment);
+              const unknown = unknownSubmissionFor(recipe.id);
               const busy = deployment && deploymentBusy(deployment.state);
               const stage = deployment && recipe.engine === "comfyui" && recipe.kind === "image"
                 ? comfySetupStage(deployment) : null;
@@ -1215,6 +1233,17 @@ export function LocalModelsPanel({
                           "localModels.error.generic",
                       )}
                     </p>
+                  )}
+                  {unknown && (
+                    <div className="cw-local-remove cw-local-unknown" role="status" aria-live="polite">
+                      <p>{t("localModels.submissionUnknown")}</p>
+                      <button
+                        className="cw-settings-button"
+                        onClick={() => void client.reconcile(recipe.id)}
+                      >
+                        {t("localModels.recheckStatus")}
+                      </button>
+                    </div>
                   )}
                   <div className="cw-local-actions">
                     {!deployment ||

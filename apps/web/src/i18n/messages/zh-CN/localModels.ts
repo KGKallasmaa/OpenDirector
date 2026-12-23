@@ -108,6 +108,8 @@ export const localModels = {
   "localModels.experimental": "实验性",
   "localModels.notInstalled": "尚未部署",
   "localModels.submitting": "正在提交部署请求…",
+  "localModels.submissionUnknown": "无法确认部署状态，请重新检查状态后再操作。",
+  "localModels.recheckStatus": "重新检查状态",
   "localModels.state.preparing": "正在准备推理环境",
   "localModels.state.preparingWeights": "正在准备模型权重",
   "localModels.state.downloading": "正在下载模型",

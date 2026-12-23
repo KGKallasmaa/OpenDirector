@@ -4,7 +4,9 @@ import {
   compareLocalDeployments,
   localDeploymentBaseline,
   localSubmissionAtBaseline,
+  localSubmissionDeadlineOutcome,
   localSubmissionSettled,
+  localSubmissionSnapshotOutcome,
   mergeLocalDeployment,
   type LocalDeploymentBaseline,
 } from "./localModelProgress.ts";
@@ -151,7 +153,11 @@ export function deploymentBusy(state: DeploymentState) {
   return ["preparing", "downloading", "starting", "stopping"].includes(state);
 }
 
-export type LocalSubmissionState = "submitting" | "accepted" | "reconciling";
+export type LocalSubmissionState =
+  | "submitting"
+  | "accepted"
+  | "reconciling"
+  | "unknown";
 
 export interface LocalSubmission {
   operationId: string;
@@ -188,6 +194,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
   const current = useRef<LocalModelsSnapshot | null>(null);
   const submissions = useRef<Record<string, LocalSubmission>>({});
   const receipts = useRef<Record<string, LocalDeployment>>({});
+  const notices = useRef<Record<string, string>>({});
   const operationSerial = useRef(0);
   const changed = useRef(onCatalogChanged);
   changed.current = onCatalogChanged;
@@ -205,32 +212,32 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
     },
     [],
   );
-  const expireReconciling = useCallback((): {
-    expired: boolean;
-    message: string;
-  } => {
+  const expireReconciling = useCallback((): string => {
     const now = Date.now();
     const updated = { ...submissions.current };
-    let expired = false;
+    let changed = false;
     let message = "";
     for (const [recipe, submission] of Object.entries(updated)) {
+      const deployment = current.current?.deployments.find(
+        (item) => item.recipeId === recipe,
+      );
       if (
-        submission.state === "reconciling" &&
-        submission.reconcileDeadline !== undefined &&
-        now >= submission.reconcileDeadline
+        localSubmissionDeadlineOutcome(deployment, submission, now) === "unknown"
       ) {
+        updated[recipe] = { ...submission, state: "unknown" };
+        changed = true;
         if (!message && submission.reconcileError)
           message = submission.reconcileError;
-        delete updated[recipe];
-        expired = true;
       }
     }
-    if (!expired) return { expired: false, message: "" };
+    if (!changed) return message;
     submissions.current = updated;
     if (alive.current) setSubmitting(updated);
-    return { expired: true, message };
+    return message;
   }, []);
-  const load = useCallback(async (): Promise<LocalModelsSnapshot | null> => {
+  const load = useCallback(async (
+    reconcileRecipe?: string,
+  ): Promise<LocalModelsSnapshot | null> => {
     const serial = ++requestId.current;
     let next: LocalModelsSnapshot;
     try {
@@ -239,18 +246,22 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       );
     } catch (failure) {
       if (alive.current && serial === requestId.current) {
-        const expired = expireReconciling();
-        if (expired.expired) {
-          setError(expired.message || errorMessage(failure));
-        } else {
-          const reconciling = Object.values(submissions.current).find(
+        const expiredMessage = expireReconciling();
+        const pendingError =
+          Object.values(submissions.current).find(
             (submission) =>
-              submission.state === "reconciling" && submission.reconcileError,
-          );
-          setError(
-            reconciling?.reconcileError || errorMessage(failure),
-          );
-        }
+              (submission.state === "reconciling" ||
+                submission.state === "unknown") &&
+              submission.reconcileError,
+          )?.reconcileError || "";
+        const noticeError =
+          Object.values(notices.current).find(Boolean) || "";
+        setError(
+          expiredMessage ||
+            pendingError ||
+            noticeError ||
+            errorMessage(failure),
+        );
       }
       return null;
     }
@@ -288,29 +299,44 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
         ? next
         : { ...next, deployments };
     const resolved: string[] = [];
-    const expired: string[] = [];
+    const released: string[] = [];
+    const updatedSubmissions = { ...submissions.current };
+    let submissionsChanged = false;
     const now = Date.now();
     for (const [recipe, submission] of Object.entries(submissions.current)) {
       const deployment = applied.deployments.find(
         (item) => item.recipeId === recipe,
       );
-      if (localSubmissionSettled(deployment, submission)) {
+      const outcome = localSubmissionSnapshotOutcome(deployment, submission, {
+        now,
+        manual: reconcileRecipe === recipe,
+      });
+      if (outcome === "settled") {
         resolved.push(recipe);
-        continue;
+        delete updatedSubmissions[recipe];
+        delete notices.current[recipe];
+        submissionsChanged = true;
+      } else if (outcome === "release") {
+        released.push(recipe);
+        delete updatedSubmissions[recipe];
+        if (submission.reconcileError)
+          notices.current[recipe] = submission.reconcileError;
+        submissionsChanged = true;
+      } else if (outcome === "unknown") {
+        updatedSubmissions[recipe] = { ...submission, state: "unknown" };
+        submissionsChanged = true;
+      } else if (outcome === "reconcile") {
+        updatedSubmissions[recipe] = {
+          ...submission,
+          state: "reconciling",
+        };
+        submissionsChanged = true;
       }
-      if (
-        submission.state === "reconciling" &&
-        ((submission.releaseOnBaseline &&
-          localSubmissionAtBaseline(deployment, submission)) ||
-          (submission.reconcileDeadline !== undefined &&
-            now >= submission.reconcileDeadline))
-      )
-        expired.push(recipe);
     }
-    const expiredMessage =
-      expired
+    const releasedMessage =
+      released
         .map((recipe) => submissions.current[recipe]?.reconcileError)
-        .find(Boolean) ?? "";
+        .find(Boolean) || "";
     const updatedReceipts = { ...receipts.current };
     for (const [recipe, receipt] of Object.entries(updatedReceipts)) {
       const snapshotDeployment = next.deployments.find(
@@ -329,20 +355,19 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
     receipts.current = updatedReceipts;
     current.current = applied;
     setSnapshot(applied);
-    if (resolved.length || expired.length) {
-      const updated = { ...submissions.current };
-      for (const recipe of [...resolved, ...expired]) delete updated[recipe];
-      submissions.current = updated;
-      setSubmitting(updated);
+    if (submissionsChanged) {
+      submissions.current = updatedSubmissions;
+      if (alive.current) setSubmitting(updatedSubmissions);
     }
-    const reconcilingError =
-      expiredMessage ||
+    const pendingError =
       Object.values(submissions.current).find(
         (submission) =>
-          submission.state === "reconciling" && submission.reconcileError,
-      )?.reconcileError ||
-      "";
-    setError(reconcilingError);
+          (submission.state === "reconciling" ||
+            submission.state === "unknown") &&
+          submission.reconcileError,
+      )?.reconcileError || "";
+    const noticeError = Object.values(notices.current).find(Boolean) || "";
+    setError(releasedMessage || pendingError || noticeError);
     if (previous && applied.catalogRevision !== previous.catalogRevision) {
       try {
         await changed.current();
@@ -351,16 +376,21 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       }
     }
     return applied;
-  }, []);
+  }, [expireReconciling]);
   const refresh = useCallback(async () => {
+    notices.current = {};
     await load();
+  }, [load]);
+  const reconcile = useCallback(async (recipe: string) => {
+    delete notices.current[recipe];
+    await load(recipe);
   }, [load]);
   useEffect(() => {
     alive.current = true;
     let timer: ReturnType<typeof setTimeout>;
     let disposed = false;
     const poll = async () => {
-      await refresh();
+      await load();
       if (!disposed)
         timer = setTimeout(
           poll,
@@ -380,14 +410,14 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       requestId.current++;
       clearTimeout(timer);
     };
-  }, [refresh]);
+  }, [load]);
   const watchLibrary = useCallback(() => {
     libraryOpen.current = true;
-    void refresh();
+    void load();
     return () => {
       libraryOpen.current = false;
     };
-  }, [refresh]);
+  }, [load]);
   const act = async (
     path: string,
     options: RequestInit,
@@ -403,13 +433,15 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
           (item) => item.recipeId === knownRecipe,
         )
       : undefined;
-    if (knownRecipe)
+    if (knownRecipe) {
+      delete notices.current[knownRecipe];
       updateSubmission(knownRecipe, {
         operationId,
         action,
         state: "submitting",
         baseline: localDeploymentBaseline(previous),
       });
+    }
     try {
       setError("");
       const receipt = await request<unknown>(path, options);
@@ -520,6 +552,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       ),
     error,
     refresh,
+    reconcile,
     submitting,
     start: (id: string) => {
       const recipe = current.current?.deployments.find(

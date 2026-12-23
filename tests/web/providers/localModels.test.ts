@@ -6,7 +6,10 @@ import {
   localDeploymentErrorKey,
   localSubmissionAtBaseline,
   localDeploymentStatusKey,
+  localSubmissionDeadlineOutcome,
+  localSubmissionObservedProgress,
   localSubmissionSettled,
+  localSubmissionSnapshotOutcome,
   localSubmissionWaiting,
   mergeLocalDeployment,
 } from "../../../apps/web/src/backend/localModelProgress.ts";
@@ -635,4 +638,108 @@ test("Local deployment waiting hides the submitting state once progress is autho
   const receipt = deployment({ state: "preparing", attempt: 2, statusRevision: 1 });
   assert.equal(localSubmissionWaiting({ ...pending, state: "accepted", receipt }, receipt), undefined);
   assert.equal(localSubmissionWaiting(undefined, receipt), undefined);
+});
+
+test("Reconciliation deadline keeps the guard unknown without releasing", () => {
+  const failedBaseline = deployment({
+    id: "deployment-deploy",
+    state: "failed",
+    errorCode: "local_model_download",
+    attempt: 1,
+    statusRevision: 5,
+  });
+  const reconciling = submission({
+    action: "deploy",
+    state: "reconciling",
+    baseline: localDeploymentBaseline(failedBaseline),
+    releaseOnBaseline: true,
+    reconcileDeadline: 1000,
+    reconcileError: "server error",
+  });
+  assert.equal(localSubmissionDeadlineOutcome(failedBaseline, reconciling, 999), "wait");
+  assert.equal(localSubmissionDeadlineOutcome(failedBaseline, reconciling, 1000), "unknown");
+  assert.equal(localSubmissionSnapshotOutcome(failedBaseline, reconciling, { now: 1000 }), "release");
+  const unknown: LocalSubmission = { ...reconciling, state: "unknown" };
+  assert.equal(localSubmissionWaiting(unknown, failedBaseline), unknown);
+  assert.equal(localSubmissionSnapshotOutcome(failedBaseline, unknown, { now: 2000 }), "wait");
+  assert.equal(localSubmissionDeadlineOutcome(failedBaseline, unknown, 9999), "wait");
+
+  const ambiguous = submission({
+    action: "deploy",
+    state: "reconciling",
+    baseline: localDeploymentBaseline(failedBaseline),
+    reconcileDeadline: 1000,
+    reconcileError: "request timeout",
+  });
+  assert.equal(localSubmissionSnapshotOutcome(failedBaseline, ambiguous, { now: 1000 }), "unknown");
+
+  const ready = deployment({
+    id: "deployment-stop",
+    state: "ready",
+    installed: true,
+    attempt: 4,
+    statusRevision: 8,
+  });
+  const stop = submission({
+    action: "stop",
+    state: "reconciling",
+    baseline: localDeploymentBaseline(ready),
+    releaseOnBaseline: true,
+    reconcileDeadline: 1000,
+    reconcileError: "server error",
+  });
+  const stopping = deployment({ ...ready, state: "stopping", statusRevision: 9 });
+  assert.equal(localSubmissionObservedProgress(stopping, stop), true);
+  assert.equal(localSubmissionDeadlineOutcome(stopping, stop, 9999), "wait");
+  assert.equal(localSubmissionSnapshotOutcome(stopping, stop, { now: 9999 }), "wait");
+  assert.equal(localSubmissionWaiting(stop, stopping), stop);
+  const stopped = deployment({ ...ready, state: "stopped", statusRevision: 10 });
+  assert.equal(localSubmissionSnapshotOutcome(stopped, stop, { now: 9999 }), "settled");
+  assert.equal(localSubmissionWaiting(stop, stopped), undefined);
+});
+
+test("Manual reconciliation releases confirmed baseline and settles new attempts", () => {
+  const failedBaseline = deployment({
+    id: "deployment-deploy",
+    state: "failed",
+    errorCode: "local_model_download",
+    attempt: 1,
+    statusRevision: 5,
+  });
+  const unknown = submission({
+    action: "deploy",
+    state: "unknown",
+    baseline: localDeploymentBaseline(failedBaseline),
+    releaseOnBaseline: true,
+    reconcileDeadline: 1000,
+    reconcileError: "server error",
+  });
+  assert.equal(localSubmissionSnapshotOutcome(failedBaseline, unknown, { now: 2000 }), "wait");
+  assert.equal(localSubmissionSnapshotOutcome(failedBaseline, unknown, { now: 2000, manual: true }), "release");
+  const newAttempt = deployment({
+    ...failedBaseline,
+    attempt: 2,
+    statusRevision: 1,
+    state: "preparing",
+  });
+  assert.equal(localSubmissionSnapshotOutcome(newAttempt, unknown, { now: 2000, manual: true }), "settled");
+
+  const ready = deployment({
+    id: "deployment-stop",
+    state: "ready",
+    installed: true,
+    attempt: 4,
+    statusRevision: 8,
+  });
+  const stopUnknown = submission({
+    action: "stop",
+    state: "unknown",
+    baseline: localDeploymentBaseline(ready),
+    reconcileError: "server error",
+  });
+  const stopping = deployment({ ...ready, state: "stopping", statusRevision: 9 });
+  assert.equal(localSubmissionSnapshotOutcome(stopping, stopUnknown, { now: 2000, manual: true }), "reconcile");
+  assert.equal(localSubmissionWaiting(stopUnknown, stopping), stopUnknown);
+  const stopped = deployment({ ...ready, state: "stopped", statusRevision: 10 });
+  assert.equal(localSubmissionSnapshotOutcome(stopped, stopUnknown, { now: 2000, manual: true }), "settled");
 });

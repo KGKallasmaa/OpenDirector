@@ -158,6 +158,56 @@ export function localSubmissionAtBaseline(
   return attempt <= baselineAttempt && revision <= baselineRevision;
 }
 
+export function localSubmissionObservedProgress(
+  deployment: LocalDeployment | undefined,
+  submission: LocalSubmission,
+): boolean {
+  return (
+    deployment !== undefined &&
+    !localSubmissionAtBaseline(deployment, submission)
+  );
+}
+
+export function localSubmissionDeadlineOutcome(
+  deployment: LocalDeployment | undefined,
+  submission: LocalSubmission,
+  now: number,
+): "unknown" | "wait" {
+  if (submission.state !== "reconciling") return "wait";
+  if (
+    submission.reconcileDeadline === undefined ||
+    now < submission.reconcileDeadline
+  )
+    return "wait";
+  if (localSubmissionObservedProgress(deployment, submission)) return "wait";
+  return "unknown";
+}
+
+export function localSubmissionSnapshotOutcome(
+  deployment: LocalDeployment | undefined,
+  submission: LocalSubmission,
+  options: { now: number; manual?: boolean },
+): "settled" | "release" | "unknown" | "reconcile" | "wait" {
+  if (localSubmissionSettled(deployment, submission)) return "settled";
+  const baseline = localSubmissionAtBaseline(deployment, submission);
+  if (submission.state === "reconciling") {
+    if (baseline) {
+      if (submission.releaseOnBaseline || options.manual) return "release";
+      return localSubmissionDeadlineOutcome(
+        deployment,
+        submission,
+        options.now,
+      ) === "unknown"
+        ? "unknown"
+        : "wait";
+    }
+    return options.manual ? "reconcile" : "wait";
+  }
+  if (submission.state === "unknown" && options.manual)
+    return baseline ? "release" : "reconcile";
+  return "wait";
+}
+
 const newAttemptConsistentStates = new Set<LocalDeployment["state"]>([
   "preparing",
   "downloading",

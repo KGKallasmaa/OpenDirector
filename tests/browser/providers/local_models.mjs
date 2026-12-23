@@ -559,6 +559,8 @@ try {
     const downloadText = zh ? "下载并启动" : "Download and start";
     const deployText = zh ? "部署模型" : "Set up model";
     const failedLabel = zh ? "部署失败" : "Setup failed";
+    const unknownText = zh ? "无法确认部署状态" : "Deployment status is unknown";
+    const recheckText = zh ? "重新检查状态" : "Recheck status";
     const downloadError = zh
       ? "下载未完成，重试会继续已有下载。"
       : "The download did not finish. Retry to resume it.";
@@ -1011,6 +1013,7 @@ try {
           await route.abort("failed");
           return;
         }
+        snapshotMode = "receipt";
         await route.fulfill({ json: { deployment: errorRecoveryDeployment } });
       });
       const button = await openDeployWizard();
@@ -1023,16 +1026,106 @@ try {
       await page.waitForTimeout(50);
       assert.equal(posts, 1);
       assert.ok(await button.isDisabled());
-      await waitEnabled(button, 12000);
+      await dialog.getByRole("status").filter({ hasText: unknownText }).waitFor();
       assert.ok(baselineReads >= 2);
+      assert.ok(await button.isDisabled());
+      assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
       assert.equal(posts, 1);
       await page.waitForTimeout(200);
       assert.equal(posts, 1);
+      const recheck = dialog.getByRole("button", { name: recheckText, exact: true });
+      await recheck.click();
+      await waitEnabled(button, 3000);
       await dialog.getByRole("alert").first().waitFor();
-      assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
+      assert.equal(await dialog.getByRole("status").filter({ hasText: unknownText }).count(), 0);
+      assert.equal(posts, 1);
+      await page.waitForTimeout(200);
+      assert.equal(posts, 1);
       acceptNext = true;
-      snapshotMode = "receipt";
       await button.click();
+      await dialog.getByText(zh ? "正在创建运行环境" : "Creating the runtime environment", { exact: true }).waitFor();
+      assert.equal(posts, 2);
+      await unrouteSnapshot();
+      await unrouteAction();
+      await leaveDeployWizard();
+    }
+    {
+      let posts = 0;
+      let postFinished = false;
+      let snapshotMode = "fail";
+      let acceptRetry = false;
+      let failedReads = 0;
+      let baselineReads = 0;
+      const unrouteSnapshot = await installSnapshotRoute(page, snapshotUrl, async (json) => {
+        if (!postFinished) return json;
+        if (snapshotMode === "fail") {
+          failedReads++;
+          return { fixtureStatus: 503, fixtureBody: { detail: "reconciliation unavailable" } };
+        }
+        if (snapshotMode === "baseline") {
+          baselineReads++;
+          return json;
+        }
+        json.deployments.push(errorRecoveryDeployment);
+        return json;
+      });
+      const unrouteAction = await installRoute(page, actionUrl, async (route) => {
+        posts++;
+        postFinished = true;
+        if (!acceptRetry) {
+          await route.fulfill({ status: 503, json: { detail: "server error 503" } });
+          return;
+        }
+        snapshotMode = "receipt";
+        await route.fulfill({ json: { deployment: errorRecoveryDeployment } });
+      });
+      const button = await openDeployWizard();
+      await button.click();
+      await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
+      for (let attempt = 0; attempt < 800 && failedReads < 1; attempt++)
+        await page.waitForTimeout(10);
+      assert.ok(failedReads >= 1);
+      await button.evaluate((element) => element.click());
+      await page.waitForTimeout(50);
+      assert.equal(posts, 1);
+      assert.ok(await button.isDisabled());
+      await dialog.getByRole("status").filter({ hasText: unknownText }).waitFor();
+      assert.ok(failedReads >= 2);
+      assert.ok(await button.isDisabled());
+      assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
+      assert.equal(posts, 1);
+      await dialog.locator(".cw-local-back").click();
+      const cardUnknown = windowsMoss.getByRole("status").filter({ hasText: unknownText });
+      await cardUnknown.waitFor();
+      const cardRecheck = windowsMoss.getByRole("button", { name: recheckText, exact: true });
+      await cardRecheck.waitFor();
+      const cardDeploy = windowsMoss.getByRole("button", { name: deployText, exact: true });
+      assert.ok(await cardDeploy.isDisabled());
+      let readsBefore = failedReads;
+      await cardRecheck.click();
+      for (let attempt = 0; attempt < 300 && failedReads <= readsBefore; attempt++)
+        await page.waitForTimeout(10);
+      assert.ok(failedReads > readsBefore);
+      await page.waitForTimeout(150);
+      await cardUnknown.waitFor();
+      assert.ok(await cardDeploy.isDisabled());
+      assert.equal(posts, 1);
+      await dialog.getByRole("alert").filter({ hasText: "server error 503" }).waitFor();
+      snapshotMode = "baseline";
+      readsBefore = baselineReads;
+      await cardRecheck.click();
+      for (let attempt = 0; attempt < 300 && baselineReads <= readsBefore; attempt++)
+        await page.waitForTimeout(10);
+      assert.ok(baselineReads > readsBefore);
+      await waitEnabled(cardDeploy, 3000);
+      await dialog.getByRole("alert").filter({ hasText: "server error 503" }).waitFor();
+      assert.equal(await cardUnknown.count(), 0);
+      assert.equal(posts, 1);
+      await page.waitForTimeout(200);
+      assert.equal(posts, 1);
+      acceptRetry = true;
+      const retryButton = await openDeployWizard();
+      await retryButton.click();
       await dialog.getByText(zh ? "正在创建运行环境" : "Creating the runtime environment", { exact: true }).waitFor();
       assert.equal(posts, 2);
       await unrouteSnapshot();
@@ -1163,6 +1256,11 @@ try {
     assert.ok(await stopButton.isDisabled());
     await stopButton.evaluate((element) => element.click());
     await page.waitForTimeout(50);
+    assert.equal(stopPosts, 1);
+    const stopDeadline = Date.now() + 8500;
+    while (Date.now() < stopDeadline) await page.waitForTimeout(100);
+    assert.ok(await stopButton.isDisabled());
+    assert.equal(await managedStartCard.getByRole("status").filter({ hasText: unknownText }).count(), 0);
     assert.equal(stopPosts, 1);
     stopSnapshotState = "stopped";
     await managedStartCard.getByRole("button", { name: zh ? "启动模型" : "Start model", exact: true }).waitFor();
