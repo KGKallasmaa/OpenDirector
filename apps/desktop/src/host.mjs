@@ -156,6 +156,19 @@ export function ownedURL(value) {
   return url?.protocol === 'opendirector:' && url.hostname === 'app' && !url.port && !url.username && !url.password;
 }
 
+export function trustedSenderEvent(event, currentWindow, isOwned = ownedURL) {
+  if (!currentWindow || currentWindow.isDestroyed?.()) return false;
+  const contents = currentWindow.webContents;
+  if (!contents || event?.sender !== contents) return false;
+  const frame = contents.mainFrame;
+  if (!frame || event.senderFrame !== frame) return false;
+  try {
+    return !!isOwned(event.senderFrame.url);
+  } catch {
+    return false;
+  }
+}
+
 const PLAYBACK_PREFIX = '/_video/';
 const uuid = z.uuid();
 const playableTypes = new Set(['video/mp4', 'video/webm']);

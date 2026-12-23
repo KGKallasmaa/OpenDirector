@@ -7,9 +7,10 @@ import { homedir } from 'node:os';
 import { migrationWizard } from './migration-wizard.mjs';
 import { migrationMessages } from './migration-locale.mjs';
 import { createUpdates } from './updates.mjs';
-import { Host, ownedURL, proxyRequest, videoPlayback } from './host.mjs';
+import { Host, ownedURL, proxyRequest, trustedSenderEvent, videoPlayback } from './host.mjs';
 import { resolveHostEnv } from './environment.mjs';
 import { messages, localeFor } from './locale.mjs';
+import { createStartupController, presentWindow, startupActionFromURL, startupView } from './startup.mjs';
 import { commandPath } from './command.mjs';
 import { showCommandGuide } from './command-guide.mjs';
 import { permissionGranted } from './permissions.mjs';
@@ -27,6 +28,10 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'opendirector', privileges: {
 let host;
 const playback = videoPlayback();
 let window;
+let startupWindow;
+let startupController;
+let ownedSession;
+let projectSubscription;
 let migration;
 let workspace;
 let migrationAvailable = false;
@@ -35,6 +40,7 @@ let managingCommand = false;
 let exporting = false;
 let quitting = false;
 let quitPending = false;
+let pendingActivation = false;
 let locale = localeFor(app.getLocale());
 const text = () => messages[locale];
 const userData = app.getPath('userData');
@@ -75,18 +81,23 @@ function liveWindow() {
 
 function showMainWindow() {
   if (quitting) return;
-  const current = liveWindow();
-  current?.show();
-  current?.focus();
+  if (startupController) {
+    startupController.present();
+    return;
+  }
+  pendingActivation = true;
 }
 
 function destroyMainWindow() {
-  liveWindow()?.destroy();
+  for (const current of [liveWindow(), startupWindow]) {
+    if (current && !current.isDestroyed()) current.destroy();
+  }
+  window = undefined;
+  startupWindow = undefined;
 }
 
 function trusted(event) {
-  const current = liveWindow();
-  return !!current && event.sender === current.webContents && event.senderFrame === current.webContents.mainFrame && ownedURL(event.senderFrame.url);
+  return trustedSenderEvent(event, liveWindow());
 }
 ipcMain.on('desktop:locale', (event, value) => {
   if (!trusted(event) || !['en-US', 'zh-CN'].includes(value)) return;
@@ -208,22 +219,76 @@ async function manageCommand() {
   }
 }
 
-async function start() {
-  void updates.start();
-  powerMonitor.on('resume', updates.resume);
-  app.once('will-quit', updates.stop);
-  menu();
-  const manifest = JSON.parse(readFileSync(join(runtime, 'manifest.json'), 'utf8'));
-  if (typeof manifest.python !== 'string' || manifest.python.startsWith('/') || manifest.python.split(/[\\/]/).includes('..')) throw new Error('Invalid runtime Python path');
-  if (manifest.version !== 1 || manifest.platform !== process.platform || manifest.arch !== process.arch) throw new Error('Runtime platform does not match this application');
-  const hostEnv = await resolveHostEnv({ runtimeBin: join(runtime, 'bin'), log });
-  hostEnv.OPENDIRECTOR_DESKTOP_USER_DATA = userData;
-  host = new Host({ python: join(runtime, manifest.python), log,
-    env: { ...hostEnv, OPENDIRECTOR_DESKTOP_EXECUTABLE: process.execPath }, updates,
-    onExit: () => { if (!quitting) void fatal(new Error(text().interrupted)); },
+function startupViewFor(state, detail = '') {
+  return startupView({
+    locale, state, detail, messages, logFile,
+    theme: nativeTheme.shouldUseDarkColors ? 'dark' : 'light',
   });
-  ({ workspace, migrationAvailable } = await host.ready);
-  const ownedSession = session.fromPartition('persist:opendirector');
+}
+
+const startupViews = new WeakMap();
+
+function applyStartupView(current, view) {
+  if (!current || current.isDestroyed()) return;
+  startupViews.set(current, view);
+  if (current.webContents.isLoadingMainFrame?.()) return;
+  void current.webContents.executeJavaScript(`window.startupUpdate?.(${JSON.stringify(view)});`)
+    .catch(error => log.write(`Startup page update failed: ${error.message}\n`));
+}
+
+function createStartupWindow(view) {
+  const current = new BrowserWindow({
+    width: 520, height: 360, minWidth: 420, minHeight: 300, show: true,
+    title: 'OpenDirector', autoHideMenuBar: true,
+    backgroundColor: view.theme === 'dark' ? '#141414' : '#f7f8fa',
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true },
+  });
+  startupWindow = current;
+  current.setMenuBarVisibility(false);
+  current.removeMenu();
+  startupViews.set(current, view);
+  current.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  current.webContents.on('will-navigate', (event, url) => {
+    const action = startupActionFromURL(url);
+    event.preventDefault();
+    if (action) void startupController?.perform(action);
+  });
+  current.webContents.on('did-finish-load', () => {
+    const latest = startupViews.get(current);
+    if (latest) applyStartupView(current, latest);
+  });
+  current.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
+    log.write(`Startup page exited: reason=${reason} exitCode=${exitCode}\n`);
+  });
+  current.on('close', event => {
+    if (!quitting) {
+      event.preventDefault();
+      current.hide();
+    }
+  });
+  current.on('closed', () => {
+    startupViews.delete(current);
+    if (startupWindow === current) startupWindow = undefined;
+  });
+  void current.loadFile(join(here, 'startup.html'), { query: {
+    locale: view.locale, theme: view.theme, state: view.state,
+    title: view.title, detail: view.detail,
+    retry: view.strings.retry, logs: view.strings.logs, quit: view.strings.quit,
+  } }).catch(error => log.write(`Startup page failed to load: ${error.message}\n`));
+  if (pendingActivation) {
+    pendingActivation = false;
+    presentWindow(current);
+  }
+  return current;
+}
+
+function updateStartupWindow(current, view) {
+  applyStartupView(current, view);
+}
+
+function configureOwnedSession() {
+  if (ownedSession) return ownedSession;
+  ownedSession = session.fromPartition('persist:opendirector');
   ownedSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
     permissionGranted(permission, requestingOrigin));
   ownedSession.setPermissionRequestHandler((contents, permission, callback, details) => {
@@ -232,7 +297,6 @@ async function start() {
     callback(renderer && (permission === 'fullscreen' ?
       ownedURL(details.requestingUrl) : permissionGranted(permission, details.requestingUrl)));
   });
-  let projectSubscription;
   ownedSession.protocol.handle('opendirector', request => proxyRequest(request, host, async (url, options) => {
     const pathname = new URL(url).pathname;
     if (options.method === 'GET' && /^\/api\/creation\/projects\/[^/]+\/subscribe$/.test(pathname)) {
@@ -249,36 +313,44 @@ async function start() {
     return options.duplex || assetMedia ? fetch(url, options) : net.fetch(url, options);
   }, playback));
   ownedSession.on('will-download', (_event, item) => item.setSaveDialogOptions({ title: text().save }));
-  window = new BrowserWindow({ width: 1440, height: 960, minWidth: 800, minHeight: 600, show: false, title: 'OpenDirector',
+  return ownedSession;
+}
+
+async function openApplication({ host: activeHost, ready, startupWindow: startWindow }) {
+  ({ workspace, migrationAvailable } = ready);
+  const owned = configureOwnedSession();
+  const mainWindow = new BrowserWindow({ width: 1440, height: 960, minWidth: 800, minHeight: 600, show: false, title: 'OpenDirector',
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 18 },
       vibrancy: 'sidebar', visualEffectState: 'active', backgroundColor: '#00000000' } : {}),
     ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: windowsCaption() } : {}),
-    webPreferences: { session: ownedSession, preload: join(here, 'preload.cjs'), nodeIntegration: false,
+    webPreferences: { session: owned, preload: join(here, 'preload.cjs'), nodeIntegration: false,
       contextIsolation: true, sandbox: true, webSecurity: true },
   });
-  window.on('closed', () => {
+  window = mainWindow;
+  mainWindow.on('closed', () => {
     projectSubscription?.abort();
-    window = undefined;
+    projectSubscription = undefined;
+    if (window === mainWindow) window = undefined;
   });
-  if (process.platform === 'win32') window.setMenuBarVisibility(false);
+  if (process.platform === 'win32') mainWindow.setMenuBarVisibility(false);
   if (desktopChrome) {
     const fullscreen = value => liveWindow()?.webContents.send('desktop:fullscreen', value);
-    window.on('enter-full-screen', () => fullscreen(true));
-    window.on('leave-full-screen', () => fullscreen(false));
-    window.webContents.on('did-finish-load', () => { if (liveWindow()) fullscreen(window.isFullScreen()); });
+    mainWindow.on('enter-full-screen', () => fullscreen(true));
+    mainWindow.on('leave-full-screen', () => fullscreen(false));
+    mainWindow.webContents.on('did-finish-load', () => { if (liveWindow()) fullscreen(mainWindow.isFullScreen()); });
     if (process.platform === 'darwin') {
-      for (const event of ['minimize', 'hide', 'restore', 'show']) window.on(event, applyBackdrop);
+      for (const event of ['minimize', 'hide', 'restore', 'show']) mainWindow.on(event, applyBackdrop);
     }
   }
   const traceURL = url => {
     const target = new URL(url);
     return ownedURL(url) && target.pathname === '/' && target.searchParams.has('traceProject');
   };
-  window.webContents.setWindowOpenHandler(({ url }) => {
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (traceURL(url)) {
       const trace = new BrowserWindow({
-        parent: window, width: 1100, height: 760,
-        webPreferences: { session: ownedSession, nodeIntegration: false,
+        parent: mainWindow, width: 1100, height: 760,
+        webPreferences: { session: owned, nodeIntegration: false,
           contextIsolation: true, sandbox: true, webSecurity: true },
       });
       if (process.platform !== 'darwin') trace.removeMenu();
@@ -295,14 +367,14 @@ async function start() {
     }
     return { action: 'deny' };
   });
-  window.webContents.on('will-navigate', (event, url) => { if (!ownedURL(url)) event.preventDefault(); });
-  window.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
+  mainWindow.webContents.on('will-navigate', (event, url) => { if (!ownedURL(url)) event.preventDefault(); });
+  mainWindow.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
     exporting = false;
     log.write(`Renderer exited: reason=${reason} exitCode=${exitCode}\n`);
   });
-  window.on('close', event => { if (!quitting) { event.preventDefault(); window.hide(); } });
+  mainWindow.on('close', event => { if (!quitting) { event.preventDefault(); mainWindow.hide(); } });
   migration = migrationWizard({
-    parent: window, host, getLocale: () => locale, log,
+    parent: mainWindow, host: activeHost, getLocale: () => locale, log,
     preferredProject: () => preferredLegacyProject,
     deferred: () => migrationDeferred,
     setDeferred: value => {
@@ -317,14 +389,87 @@ async function start() {
     onClose: () => { if (!quitting) liveWindow()?.focus(); },
   });
   menu();
-  await window.loadURL('opendirector://app/');
-  if (quitting || !liveWindow()) return;
+  try {
+    await mainWindow.loadURL('opendirector://app/');
+  } catch (error) {
+    migration?.destroy();
+    migration = undefined;
+    if (!mainWindow.isDestroyed()) mainWindow.destroy();
+    throw error;
+  }
+  if (quitting || mainWindow.isDestroyed()) {
+    if (!mainWindow.isDestroyed()) mainWindow.destroy();
+    return;
+  }
+  if (startWindow && !startWindow.isDestroyed()) startWindow.destroy();
   showMainWindow();
   if (migrationAvailable && !process.argv.includes('--smoke')) {
     void migration.open({ automatic: true });
   }
+  return mainWindow;
+}
+
+async function quitFromStartup() {
+  if (quitting) return;
+  quitting = true;
+  migration?.destroy();
+  destroyMainWindow();
+  try {
+    await host?.stop();
+  } finally {
+    host = undefined;
+    app.quit();
+  }
+}
+
+async function start() {
+  startupController = createStartupController({
+    createStartupWindow,
+    updateStartupWindow,
+    destroyWindow: current => {
+      if (!current || current.isDestroyed()) return;
+      current.destroy();
+      if (startupWindow === current) startupWindow = undefined;
+    },
+    startHost: async () => {
+      log.write('Startup: preparing local service\n');
+      const manifest = JSON.parse(readFileSync(join(runtime, 'manifest.json'), 'utf8'));
+      if (typeof manifest.python !== 'string' || manifest.python.startsWith('/') || manifest.python.split(/[\\/]/).includes('..')) throw new Error('Invalid runtime Python path');
+      if (manifest.version !== 1 || manifest.platform !== process.platform || manifest.arch !== process.arch) throw new Error('Runtime platform does not match this application');
+      const hostEnv = await resolveHostEnv({ runtimeBin: join(runtime, 'bin'), log });
+      hostEnv.OPENDIRECTOR_DESKTOP_USER_DATA = userData;
+      const candidate = new Host({ python: join(runtime, manifest.python), log,
+        env: { ...hostEnv, OPENDIRECTOR_DESKTOP_EXECUTABLE: process.execPath }, updates,
+        onExit: () => { if (!quitting) void fatal(new Error(text().interrupted)); },
+      });
+      host = candidate;
+      log.write('Startup: local service spawned\n');
+      return { host: candidate, ready: candidate.ready };
+    },
+    stopHost: async failed => {
+      try { await failed?.stop(); } finally { if (host === failed) host = undefined; }
+    },
+    openMain: openApplication,
+    openDiagnostics: async () => {
+      const error = await shell.openPath(logs);
+      if (error) log.write(`Could not open diagnostics folder: ${error}\n`);
+    },
+    quit: quitFromStartup,
+    viewFor: startupViewFor,
+    getMainWindow: liveWindow,
+    log: message => log.write(`${message}\n`),
+    isQuitting: () => quitting,
+  });
+  const starting = startupController.start();
+  void updates.start();
+  powerMonitor.on('resume', updates.resume);
+  app.once('will-quit', updates.stop);
+  menu();
+  await starting;
+  if (quitting) return;
   if (process.argv.includes('--smoke')) {
     try {
+      if (!liveWindow()) throw new Error('Desktop did not reach the main window');
       const { smokeWindow } = await import('../scripts/smoke-window.mjs');
       const result = await smokeWindow({ window, host, getLocale: () => locale });
       for (const event of ['activate', 'second-instance']) {
@@ -346,7 +491,7 @@ async function start() {
       console.error(error);
       quitting = true;
       destroyMainWindow();
-      await host.stop();
+      await host?.stop();
       app.exit(1);
     }
   }

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <title>OpenDirector</title>
+  <link rel="stylesheet" href="startup.css">
+  <script src="startup.js" defer></script>
+</head>
+<body>
+  <main class="startup" aria-live="polite">
+    <div class="spinner" id="progress" aria-hidden="true"></div>
+    <h1 id="title">OpenDirector</h1>
+    <p id="detail"></p>
+    <div class="actions" id="actions" hidden>
+      <button type="button" id="retry" data-action="retry"></button>
+      <button type="button" id="logs" data-action="logs"></button>
+      <button type="button" id="quit" data-action="quit"></button>
+    </div>
+  </main>
+</body>
+</html>

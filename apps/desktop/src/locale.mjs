@@ -1,6 +1,10 @@
 export const messages = {
   'en-US': {
     app: 'OpenDirector', startup: 'OpenDirector could not start', retry: 'Retry', quit: 'Quit', cancel: 'Cancel',
+    startupStarting: 'Starting OpenDirector',
+    startupWaiting: 'Waiting for the local service to become ready. First startup after installation can take a moment.',
+    startupErrorSummary: 'The local service could not start. Try again or open the diagnostics folder.',
+    startupTimeout: 'The local service did not start in time.',
     interrupted: 'The local service stopped. Restart OpenDirector to reconnect. Existing remote jobs are not automatically cancelled.',
     running: 'Agent, generation or export work is active, or its status could not be checked. Quitting interrupts local work. Remote jobs may continue and incur charges. Quit now?',
     edit: 'Edit', view: 'View', undo: 'Undo', redo: 'Redo', cut: 'Cut', copy: 'Copy', paste: 'Paste', selectAll: 'Select all', fullscreen: 'Toggle fullscreen', devtools: 'Developer tools',
@@ -27,6 +31,10 @@ export const messages = {
   },
   'zh-CN': {
     app: 'OpenDirector', startup: 'OpenDirector 无法启动', retry: '重试', quit: '退出', cancel: '取消',
+    startupStarting: '正在启动 OpenDirector',
+    startupWaiting: '正在等待本地服务就绪。安装后的首次启动可能需要一些时间。',
+    startupErrorSummary: '本地服务未能启动。请重试或打开诊断目录。',
+    startupTimeout: '本地服务未能在规定时间内启动。',
     interrupted: '本地服务已停止，请重启 OpenDirector 重新连接。已有远端任务不会自动取消。',
     running: 'Agent、生成或导出任务仍在运行，或无法确认任务状态。退出会中断本地工作；远端任务可能继续运行并产生费用。是否退出？',
     edit: '编辑', view: '视图', undo: '撤销', redo: '重做', cut: '剪切', copy: '复制', paste: '粘贴', selectAll: '全选', fullscreen: '切换全屏', devtools: '开发者工具',
