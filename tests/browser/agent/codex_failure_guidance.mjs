@@ -40,6 +40,9 @@ try {
   await page.route("**/assistant/runtimes/codex/models*", route => route.fulfill({ json: [
     { id: "test-alt", label: "Alternate fixture", efforts: [] },
   ] }));
+  await page.route(/\/api\/harness-generation\?runtime=codex(?:&model_id=[^&]+)?$/, route => route.fulfill({
+    json: { adapters: { codex: ["agent", "image"] }, connections: [], models: [] },
+  }));
   await page.route(/\/api\/model-configs$/, async route => {
     const response = await route.fetch();
     await route.fulfill({ response, json: (await response.json()).filter(item => item.kind !== "agent") });
@@ -95,6 +98,7 @@ try {
     path: join(process.env.CREATION_SCREENSHOTS, "codex-configuration-en-US.png"),
   });
   assert.equal(turnPosts, 1);
+  const initialPosts = turnPosts;
   await editor.click();
   await page.waitForFunction(element => element.isContentEditable && document.activeElement === element,
     await editor.elementHandle());
@@ -122,7 +126,7 @@ try {
   }
   await chooseModel("Alternate fixture", "test-alt");
   const selected = panel.locator(".cw-agent-picker .chat-picker-trigger").filter({ hasText: "Alternate fixture" });
-  async function checkRecovery() {
+  async function checkRecovery(stage) {
     await selected.waitFor();
     await failure.filter({ hasText: /config\.toml/ }).waitFor();
     assert.match(await last.innerText(), /Partial response/);
@@ -131,11 +135,15 @@ try {
     assert.equal(chat.draft, "Keep this draft");
     assert.equal(chat.runtimeModel, "test-alt");
     assert.deepEqual(chat.messages, first);
-    assert.equal(turnPosts, 1);
+    assert.equal(turnPosts, initialPosts);
+    console.log(JSON.stringify({
+      projectId, stage, initialPosts, extraTurnPosts: turnPosts - initialPosts,
+      partial: chat.messages.at(-1).text, draft: chat.draft, model: chat.runtimeModel,
+    }));
   }
-  await checkRecovery();
+  await checkRecovery("model-selected");
   await page.goto(url);
-  await checkRecovery();
+  await checkRecovery("reopened");
   await send("invalid_api_key", "agent_cli_login", /Run codex login in a terminal/);
   await send("unclassified", "agent_cli_turn_failed", /could not finish/);
   assert.doesNotMatch(await failure.innerText(), /sign.in|log.in|credentials/i);
@@ -154,6 +162,7 @@ try {
   await failure.filter({ hasText: "所选模型" }).waitFor();
   await recovery.getByRole("button", { name: "重新检查 Codex" }).waitFor();
   assert.match(await panel.innerText(), /修正 config\.toml/);
+  assert.match(await panel.innerText(), /未登录或凭据被拒绝/);
   assert.equal(await panel.getByText(/Run codex login in a terminal/).count(), 0);
   assert.ok(await recovery.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   if (process.env.CREATION_SCREENSHOTS) await page.screenshot({
