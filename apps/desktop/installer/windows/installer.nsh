@@ -1,13 +1,13 @@
 !ifndef BUILD_UNINSTALLER
 
-!define OD_INCLUDE_DIR "${__FILEDIR__}"
+!addincludedir "${__FILEDIR__}"
 
 !include "getProcessInfo.nsh"
 Var /GLOBAL pid
 Var /GLOBAL odIsOverwrite
 
 !macro customCheckAppRunning
-  !include "${OD_INCLUDE_DIR}/extract-stage.nsh"
+  !include "extract-stage.nsh"
   !insertmacro IS_POWERSHELL_AVAILABLE
   !insertmacro _CHECK_APP_RUNNING
 !macroend

@@ -80,13 +80,16 @@ test('NSIS include hides the native progress bar and reports distinct localized 
 
   assert.match(source, /^!ifndef BUILD_UNINSTALLER\b/m);
   assert.ok(source.trimEnd().endsWith('!endif'));
-  assert.match(source, /!define\s+OD_INCLUDE_DIR\s+"\$\{__FILEDIR__\}"/);
+  assert.match(source, /!addincludedir\s+"\$\{__FILEDIR__\}"/);
+  assert.doesNotMatch(source, /!include\s+"[^"]*[\\/]extract-stage\.nsh"/);
+  assert.doesNotMatch(source, /\$\{[^}]+\}\/extract-stage\.nsh/);
+  assert.doesNotMatch(source, /OD_INCLUDE_DIR/);
   assert.match(source, /!include\s+"getProcessInfo\.nsh"/);
   assert.match(source, /Var\s+\/GLOBAL\s+pid\b/);
 
   const checkAppRunning = macroBody(source, 'customCheckAppRunning');
   const checkParts = [
-    '!include "${OD_INCLUDE_DIR}/extract-stage.nsh"',
+    '!include "extract-stage.nsh"',
     '!insertmacro IS_POWERSHELL_AVAILABLE',
     '!insertmacro _CHECK_APP_RUNNING',
   ];
