@@ -288,8 +288,8 @@ window.__ModuleLoader__.load({
         'This service was started outside DSH. You can connect to it without managing it.',
       ],
       desktopExternalService: [
-        '此桌面应用由外部启动，当前仅有连接权限，无法关闭、重启或升级。接管后 DSH 可关闭、重启和升级该实例；重启会先退出原进程，并在原已连接时尝试重新连接。已保存的工程会保留。',
-        'This desktop app was started outside DSH. You currently have connection access only, so you cannot quit, restart or update it. Manage the desktop app to let DSH quit, restart and update this instance. Restart quits the original process first and reconnects if previously connected. Saved projects are kept.',
+        '此桌面应用由外部启动，当前仅有连接权限。接管后 DSH 可关闭、重启和升级该实例；重启会先退出原进程，并在原已连接时尝试重新连接。已保存的工程会保留。',
+        'This desktop app was started outside DSH. You currently have connection access only. Managing it lets DSH quit, restart and update this instance. Restart quits the original process first and reconnects if previously connected. Saved projects are kept.',
       ],
       adoptDesktop: ['接管桌面应用', 'Manage desktop app'],
       adoptNotice: [
@@ -356,6 +356,8 @@ window.__ModuleLoader__.load({
       .odc-stop strong,.odc-update strong{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:550}
       .odc .odc-update .odc-restart-confirm{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font-weight:500}
       .odc .odc-update .odc-restart-confirm:hover{opacity:.85}
+      .odc .odc-update.odc-restart-dialog{width:100%;box-sizing:border-box;margin-top:12px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-base)}
+      .odc .odc-restart-dialog strong,.odc .odc-restart-dialog p{flex-basis:100%;margin:0}
       .odc-stop-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
       .odc-stop-actions button{border:1px solid var(--dsw-alias-border-l2);border-radius:8px}
       .odc-stop-actions button:last-child{color:#fff;background:#bb452b;border-color:transparent}
@@ -1112,6 +1114,7 @@ window.__ModuleLoader__.load({
             restartIntent.revision === data.revision
           const confirming =
             upgradeTarget &&
+            !restarting &&
             !external &&
             !unhealthy &&
             update &&
@@ -1160,13 +1163,15 @@ window.__ModuleLoader__.load({
           }
           const powerButton = React.useRef(null)
           const restartButton = React.useRef(null)
+          const restartFocus = React.useRef(null)
+          const alertRef = React.useRef(null)
           const cancelStop = () => {
             confirmStop(null)
             powerButton.current?.focus()
           }
           const cancelRestart = () => {
+            restartFocus.current = 'entry'
             confirmRestart(null)
-            restartButton.current?.focus()
           }
           React.useEffect(() => {
             if (!stopping) return
@@ -1180,6 +1185,14 @@ window.__ModuleLoader__.load({
               document.removeEventListener('focusin', dismiss)
             }
           }, [stopping])
+          React.useEffect(() => {
+            if (restarting || locked) return
+            const target = restartFocus.current
+            if (!target) return
+            restartFocus.current = null
+            if (target === 'result' && problem) alertRef.current?.focus()
+            else restartButton.current?.focus()
+          }, [restarting, locked, problem])
           const phase = busy?.phase || data.phase || 'checking'
           const localBusy = locked && kind === 'local' && (busy?.kind || data.active) === 'local'
           let state = ''
@@ -1332,7 +1345,7 @@ window.__ModuleLoader__.load({
                       h(
                         'div',
                         { className: 'odc-bar' },
-                        h(ServiceMenu, { kind, data, updates, disabled: locked, onChoose: choose }),
+                        h(ServiceMenu, { kind, data, updates, disabled: locked || restarting, onChoose: choose }),
                         hasPower &&
                           h(
                             'div',
@@ -1351,7 +1364,7 @@ window.__ModuleLoader__.load({
                                 : desktop
                                   ? t(powered ? powerOff : 'startDesktop')
                                   : t(powered ? 'turnOff' : 'powerOn'),
-                              disabled: locked || Boolean(conflict || confirming || removing),
+                              disabled: locked || Boolean(conflict || confirming || removing || restarting),
                               onClick: () => {
                                 fail(null)
                                 confirmUpgrade(null)
@@ -1439,6 +1452,7 @@ window.__ModuleLoader__.load({
                           !remoteForm &&
                           !removing &&
                           !confirming &&
+                          !restarting &&
                           h(
                             'div',
                             { className: 'odc-actions' },
@@ -1490,7 +1504,7 @@ window.__ModuleLoader__.load({
                             action,
                           ),
                       ),
-                      desktop && hasPower && powered && h('small', null, t('desktopPowerHint')),
+                      desktop && hasPower && powered && !restarting && h('small', null, t('desktopPowerHint')),
                       fold(
                         removing &&
                           h(
@@ -1572,7 +1586,7 @@ window.__ModuleLoader__.load({
                         h(
                           'div',
                           {
-                            className: 'odc-update',
+                            className: 'odc-update odc-restart-dialog',
                             role: 'alertdialog',
                             'aria-label': t('restartDesktop'),
                             'aria-describedby': 'odc-restart-notice',
@@ -1598,6 +1612,7 @@ window.__ModuleLoader__.load({
                               type: 'button',
                               className: 'odc-restart-confirm',
                               onClick: () => {
+                                restartFocus.current = 'result'
                                 if (restartIntent.adopt) {
                                   const targetId = restartIntent.id
                                   request(kind, 'adoptDesktop', { id: targetId }, false, (state) => ({
@@ -1613,7 +1628,8 @@ window.__ModuleLoader__.load({
                             t(restartIntent.adopt ? 'adoptAndRestart' : 'restartNow'),
                           ),
                         ),
-                      problem && h('p', { role: 'alert' }, t(problem)),
+                      problem &&
+                        h('p', { role: 'alert', ref: alertRef, tabIndex: -1 }, t(problem)),
                       localBusy && installation && h('p', { role: 'status' },
                         t('lastProgress').replace('{time}', new Date(installation.updatedAt).toLocaleTimeString()),
                         Date.now() - installation.updatedAt >= 120000 && h('strong', null, ' ', t('slowInstall')),
@@ -1638,6 +1654,7 @@ window.__ModuleLoader__.load({
                         update &&
                           !adopting &&
                           !removing &&
+                          !restarting &&
                           !locked &&
                           h(
                             'p',
@@ -1674,6 +1691,7 @@ window.__ModuleLoader__.load({
                                   className: 'odc-upgrade',
                                   onClick: () => {
                                     fail(null)
+                                    confirmRestart(null)
                                     confirmUpgrade({
                                       ...(desktop
                                         ? data.desktopStoppedOffer || {

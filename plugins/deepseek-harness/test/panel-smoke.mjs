@@ -154,7 +154,7 @@ try {
     }
     const externalPermissionText = zh
       ? /仅.*连接权限.*接管.*关闭.*重启.*升级.*退出原进程.*重新连接.*工程.*保留/
-      : /connection access only.*quit.*restart.*update.*Manage.*reconnect.*projects are kept/i
+      : /connection access only.*Managing.*quit.*restart.*update.*reconnect.*projects are kept/i
     const externalRestartText = zh
       ? /仅.*连接权限.*接管.*关闭.*重启.*升级.*退出原进程.*重新连接.*工程.*保留/
       : /connection access only.*quit.*restart.*update.*original process quits.*reconnects.*projects are kept/i
@@ -175,6 +175,8 @@ try {
     await click(restartDesktop)
     const externalRestartDialog = page.getByRole('alertdialog', { name: restartDesktop })
     await externalRestartDialog.getByText(externalRestartText).waitFor()
+    assert.equal(await page.getByRole('alertdialog').count(), 1)
+    assert.equal(await page.getByRole('button', { name: restartDesktop, exact: true }).count(), 0)
     assert.deepEqual(await requests(), [])
     await externalRestartDialog.getByRole('button', { name: zh ? '取消' : 'Cancel', exact: true }).click()
     assert.deepEqual(await requests(), [])
@@ -189,6 +191,7 @@ try {
       { action: 'adoptDesktop', input: { id: 'desktop' }, revision: 7 },
       { action: 'restartDesktop', input: { id: 'desktop' }, revision: 8 },
     ])
+    await page.waitForFunction((label) => document.activeElement?.textContent === label, restartDesktop)
 
     await mount(lang, externalState, [{ revision: 8, ...adoptedState }, { error: 'desktopStartFailed' }])
     await click(restartDesktop)
@@ -200,6 +203,11 @@ try {
       .getByRole('alert', { name: '' })
       .getByText(zh ? /未能连接桌面应用/ : /Could not connect/)
       .waitFor()
+    await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'alert')
+    assert.match(
+      await page.evaluate(() => document.activeElement?.textContent || ''),
+      zh ? /未能连接桌面应用/ : /Could not connect/,
+    )
     assert.deepEqual(await requests(), [
       { action: 'adoptDesktop', input: { id: 'desktop' }, revision: 7 },
       { action: 'restartDesktop', input: { id: 'desktop' }, revision: 8 },
@@ -211,14 +219,22 @@ try {
     const adoptedRestart = page.getByRole('button', { name: restartDesktop, exact: true })
     await adoptedRestart.waitFor()
     assert.equal(await page.getByRole('switch').count(), 1)
+    const powerHint = page.getByText(
+      zh ? /关闭窗口.*断开.*开关.*重启/ : /Closing the window.*disconnecting.*switch.*restart/i,
+    )
+    await powerHint.waitFor()
     await adoptedRestart.click()
     await page
       .getByRole('alertdialog', { name: restartDesktop })
       .getByText(adoptedRestartText)
       .waitFor()
+    assert.equal(await page.getByRole('alertdialog').count(), 1)
+    assert.equal(await page.getByRole('button', { name: restartDesktop, exact: true }).count(), 0)
+    assert.equal(await powerHint.count(), 0)
     assert.deepEqual(await requests(), [])
     await page.keyboard.press('Escape')
     await page.waitForFunction((label) => document.activeElement?.textContent === label, restartDesktop)
+    assert.equal(await powerHint.count(), 1)
     assert.deepEqual(await requests(), [])
     await adoptedRestart.click()
     await page
@@ -235,6 +251,33 @@ try {
     assert.deepEqual(await requests(), [
       { action: 'restartDesktop', input: { id: 'desktop' }, revision: 7 },
     ])
+    await page.waitForFunction((label) => document.activeElement?.textContent === label, restartDesktop)
+
+    const upgradeState = { ...adoptedState, desktopUpdate: '0.1.9', desktopCanUpgrade: true }
+    await mount(lang, upgradeState)
+    const upgradeEntry = page.getByRole('button', {
+      name: zh ? '升级并重启' : 'Update and restart',
+      exact: true,
+    })
+    await upgradeEntry.waitFor()
+    await click(restartDesktop)
+    await page.getByRole('alertdialog', { name: restartDesktop }).waitFor()
+    assert.equal(await page.getByRole('alertdialog').count(), 1)
+    assert.equal(await upgradeEntry.count(), 0)
+    await page
+      .getByRole('alertdialog', { name: restartDesktop })
+      .getByRole('button', { name: zh ? '取消' : 'Cancel', exact: true })
+      .click()
+    await upgradeEntry.waitFor()
+    await upgradeEntry.click()
+    const upgradeDialog = page.getByRole('alertdialog', {
+      name: zh ? '确认升级' : 'Confirm upgrade',
+    })
+    await upgradeDialog.waitFor()
+    assert.equal(await page.getByRole('alertdialog').count(), 1)
+    assert.equal(await page.getByRole('button', { name: restartDesktop, exact: true }).count(), 0)
+    await upgradeDialog.getByRole('button', { name: zh ? '取消' : 'Cancel', exact: true }).click()
+    await page.getByRole('button', { name: restartDesktop, exact: true }).waitFor()
 
     const offer = { ...desktop, update: '0.1.9', stopped: true }
     await mount(lang, {
