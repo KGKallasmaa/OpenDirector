@@ -225,8 +225,9 @@ class ComfyEngine:
         self.starting = False
         self.lock = asyncio.Lock()
 
-    def _phase(self, phase: str, *, milestone: str | None = None, step: str | None = None, **extra) -> None:
-        self.manager.installer.record_phase(phase, step=step, milestone=milestone, **extra)
+    def _phase(self, phase: str, *, milestone: str | None = None, step: str | None = None,
+               reset: bool = False, **extra) -> None:
+        self.manager.installer.record_phase(phase, step=step, milestone=milestone, reset=reset, **extra)
 
     def _failure_values(self) -> tuple[str | None, str | None]:
         if self.failure:
@@ -403,7 +404,7 @@ class ComfyEngine:
                         self.catalog_revision += 1
                     self._clear_failure()
                     self.logs.mark('start', begin=True)
-                    self._phase('launching_process', milestone='launching_process')
+                    self._phase('launching_process', milestone='launching_process', reset=True)
                     self.starting = True
                     try:
                         try:
@@ -604,7 +605,7 @@ class MossEngine(ComfyEngine):
                 await asyncio.to_thread(self.manager.stop)
             self._clear_failure()
             self.logs.mark('start', begin=True)
-            self._phase('launching_process', milestone='launching_process')
+            self._phase('launching_process', milestone='launching_process', reset=True)
             self.starting = True
             try:
                 try:

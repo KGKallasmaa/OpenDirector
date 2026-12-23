@@ -232,9 +232,10 @@ class Installer:
         os.replace(temporary, path)
 
     def _phase_update(self, state: dict, phase: str, *, step: str | None = None,
-                      milestone: str | None = None, extra: dict | None = None) -> None:
+                      milestone: str | None = None, extra: dict | None = None,
+                      reset: bool = False) -> None:
         now = int(time.time() * 1000)
-        changed = state.get('phase') != phase
+        changed = reset or state.get('phase') != phase
         if changed or not isinstance(state.get('phaseStartedAt'), int):
             state['phaseStartedAt'] = now
         state['phase'] = phase
@@ -244,7 +245,7 @@ class Installer:
         if step is not None:
             state['step'] = step
         if milestone is not None:
-            if state.get('milestone') != milestone:
+            if reset or state.get('milestone') != milestone:
                 state['milestoneAt'] = now
             state['milestone'] = milestone
         if extra:
@@ -256,9 +257,10 @@ class Installer:
         return {key: value[key] for key in self.progress_keys if key in value and value[key] is not None}
 
     def record_phase(self, phase: str, *, step: str | None = None, milestone: str | None = None,
-                     progress: Callable[[dict], None] | None = None, **extra) -> dict:
+                     progress: Callable[[dict], None] | None = None, reset: bool = False,
+                     **extra) -> dict:
         state = self._active_state if self._active_state is not None else _read_json(self.layout.state)
-        self._phase_update(state, phase, step=step, milestone=milestone, extra=extra)
+        self._phase_update(state, phase, step=step, milestone=milestone, extra=extra, reset=reset)
         self._write_state(state)
         snapshot = self.progress_snapshot(state)
         callback = progress or (self._active_progress if self._active_state is not None else None)

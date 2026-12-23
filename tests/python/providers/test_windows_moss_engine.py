@@ -669,6 +669,69 @@ def test_explicit_comfy_start_exposes_progress_in_deployment(tmp_path, monkeypat
     assert installer.failure_info() == (None, None)
 
 
+@pytest.mark.parametrize('engine_kind', ['moss', 'comfy'])
+@pytest.mark.parametrize('action', ['start', 'restart'])
+def test_retry_start_resets_same_phase_timestamps(tmp_path, monkeypatch, engine_kind, action):
+    if engine_kind == 'moss':
+        engine = engine_for(tmp_path)
+        recipe = engine.recipes()[0]
+        status = {'installed': True, 'running': False, 'env_ready': True, 'weights_bytes': 1,
+                  'capabilities': {'t2i': True}}
+        connection = {'kind': 'image', 'url': 'http://127.0.0.1:18288', 'modelId': moss.MODEL_ID,
+                      'localCapabilities': ['t2i']}
+        run = lambda: engine.execute(
+            recipe, LocalAction(action=action, deployment_id=moss.RECIPE_ID, accelerated=False))
+    else:
+        engine = ComfyEngine(LocalH3Manager(tmp_path / 'h3'), engine_host(tmp_path))
+        recipe = engine.recipes()[0]
+        status = {'installed': True, 'running': False, 'env_ready': True, 'weights_bytes': 1,
+                  'capabilities': {'t2v': True}}
+        connection = {'kind': 'video', 'url': 'http://127.0.0.1:18288', 'modelId': catalog.MODEL_ID,
+                      'localCapabilities': ['t2v']}
+        run = lambda: engine.perform(LocalAction(action=action))
+    installer = engine.manager.installer
+    installer.record_phase('launching_process', milestone='launching_process')
+    state = json.loads(installer.layout.state.read_text(encoding='utf-8'))
+    old = 1_000_000
+    state.update({'phaseStartedAt': old, 'milestoneAt': old, 'lastProgressAt': old})
+    installer.layout.state.write_text(json.dumps(state), encoding='utf-8')
+    installer.record_failure('local_model_start', 'launching_process')
+    assert installer.failure_info() == ('local_model_start', 'launching_process')
+    entered, release = threading.Event(), threading.Event()
+
+    def start(*args, **kwargs):
+        entered.set()
+        assert release.wait(3)
+        return Running(11, 18288, 0)
+
+    monkeypatch.setattr(engine.manager, 'start', start)
+    monkeypatch.setattr(engine.manager, 'stop', lambda: True)
+    monkeypatch.setattr(engine.manager, 'status', lambda *args, **kwargs: status)
+    monkeypatch.setattr(engine.manager, 'connection', lambda *args, **kwargs: connection)
+    attempt_start = round(time.time() * 1000)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(asyncio.run, run())
+        try:
+            assert entered.wait(3)
+            record = asyncio.run(engine.deployment(recipe.id))
+            assert record['state'] == 'starting'
+            progress = record['progress']
+            assert progress['phase'] == 'launching_process'
+            assert progress['milestone'] == 'launching_process'
+            assert progress['phaseStartedAt'] >= attempt_start
+            assert progress['milestoneAt'] >= attempt_start
+            assert progress['lastProgressAt'] >= attempt_start
+            assert progress['phaseStartedAt'] > old and progress['milestoneAt'] > old
+            assert record.get('errorCode') is None
+            assert record.get('failureStage') is None
+            assert engine.failure_code() is None
+        finally:
+            release.set()
+        task.result(3)
+    assert engine.failure is None
+    assert installer.failure_info() == (None, None)
+
+
 def test_moss_busy_start_does_not_poison_running_deployment(tmp_path, monkeypatch):
     engine = engine_for(tmp_path)
     installer = engine.manager.installer

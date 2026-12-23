@@ -772,14 +772,17 @@ def test_local_h3_status_clears_failure_while_retry_starts(tmp_path, monkeypatch
     root = tmp_path / 'h3'
     monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(root))
     installer = Installer(root)
-    installer.record_phase('checking_environment', step='environment', milestone='checking_environment')
-    installer.record_failure('local_model_start', 'checking_environment')
+    installer.record_phase('launching_process', milestone='launching_process')
+    state = json.loads(installer.layout.state.read_text(encoding='utf-8'))
+    old = 1_000_000
+    state.update({'phaseStartedAt': old, 'milestoneAt': old, 'lastProgressAt': old})
+    installer.layout.state.write_text(json.dumps(state), encoding='utf-8')
+    installer.record_failure('local_model_start', 'launching_process')
     entered, release = threading.Event(), threading.Event()
     with application(tmp_path) as (client, _, _):
         engine, _ = client.app.state.local_engines.resolve('comfyui-h3-lite')
 
         def start():
-            installer.record_phase('waiting_service', milestone='process_launched')
             entered.set()
             assert release.wait(3)
             return SimpleNamespace(pid=11, port=18288)
@@ -789,6 +792,7 @@ def test_local_h3_status_clears_failure_while_retry_starts(tmp_path, monkeypatch
             'kind': 'video', 'url': 'http://127.0.0.1:18288', 'modelId': catalog.MODEL_ID,
             'localCapabilities': ['t2v']})
         assert client.get('/api/local-h3/status').json()['install']['error'] == 'local_model_start'
+        attempt_start = round(time.time() * 1000)
         with ThreadPoolExecutor(max_workers=1) as pool:
             task = pool.submit(client.post, '/api/local-h3/start')
             try:
@@ -796,8 +800,12 @@ def test_local_h3_status_clears_failure_while_retry_starts(tmp_path, monkeypatch
                 body = client.get('/api/local-h3/status').json()
                 assert body['install']['error'] is None
                 progress = body['install']['progress']
-                assert progress['phase'] == 'waiting_service'
-                assert progress['milestone'] == 'process_launched'
+                assert progress['phase'] == 'launching_process'
+                assert progress['milestone'] == 'launching_process'
+                assert progress['phaseStartedAt'] >= attempt_start
+                assert progress['milestoneAt'] >= attempt_start
+                assert progress['lastProgressAt'] >= attempt_start
+                assert progress['phaseStartedAt'] > old and progress['milestoneAt'] > old
                 assert engine.failure_code() is None
                 assert installer.failure_info() == (None, None)
             finally:
