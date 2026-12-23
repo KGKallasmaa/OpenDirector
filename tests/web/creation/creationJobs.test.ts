@@ -164,6 +164,50 @@ import {
     }
   });
 
+  test("a healthy remote poll stays active and a stalled result transfer retains its own timeout", () => {
+    const { snapshot } = fixture();
+    const active = videoFailure({ status: "running", phase: "poll", errorDetails: null,
+      createdAt: "2025-01-01T00:00:00Z", recovery: "remote", resumeAllowed: false });
+    const rows = creationJobs({ ...snapshot, jobs: [videoFailure(), active] });
+    assert.equal(videoIssuesByNode(rows).size, 0);
+    assert.equal(rows[0]!.status, "running");
+    assert.equal(generationTaskActions(rows[0]!, true).recover, false);
+    const transfer = videoFailure(
+      { status: "interrupted", recovery: "remote", resumeAllowed: true },
+      { stage: "download", category: "temporary", message: "下载生成结果时，等待超过允许时长。", providerStatus: null },
+    );
+    const [row] = creationJobs({ ...snapshot, jobs: [transfer] });
+    assert.equal(row!.videoIssue?.kind, "download");
+    assert.match(row!.videoIssue!.title, /下载超时|download timed out/i);
+    assert.equal(generationTaskActions(row!, true).recover, true);
+  });
+
+  test("the node and history give the same save-limit guidance for declared and streaming video", () => {
+    const { snapshot } = fixture();
+    const locale = getActiveLocale();
+    try {
+      for (const language of ["zh-CN", "en-US"] as const) {
+        setActiveLocale(language);
+        for (const sizeKind of ["total", "received"] as const) {
+          const job = videoFailure(
+            { recovery: "download", resumeAllowed: true },
+            { stage: "download", category: "local", httpStatus: 413, providerStatus: null,
+              videoSaveLimit: { bytes: 1048577, limitBytes: 1048576, sizeKind } },
+          );
+          const [row] = creationJobs({ ...snapshot, jobs: [job] });
+          assert.equal(row!.videoLimitExceeded, true);
+          assert.equal(row!.videoIssue?.kind, "download");
+          assert.equal(row!.videoIssue!.detail, row!.message);
+          assert.match(row!.videoIssue!.detail, language === "zh-CN" ? /1 MiB.*通用设置/ : /1 MiB.*General settings/);
+          assert.equal(/总大小未知|total size is unknown/.test(row!.videoIssue!.detail), sizeKind === "received");
+          assert.equal(generationTaskActions(row!, true).recover, true);
+        }
+      }
+    } finally {
+      setActiveLocale(locale);
+    }
+  });
+
   test("only the latest video attempt can flag a node, independently of other jobs or old previews", () => {
     const { snapshot, active } = fixture();
     const failed = videoFailure();

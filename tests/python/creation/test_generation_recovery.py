@@ -196,7 +196,7 @@ def check_invalid_video_stream_recovers_original_job_without_resubmission(contex
         job, = snapshot.jobs
         assert job.recovery == 'remote' and job.resumeAllowed and job.errorDetails.stage == 'download'
         if failure == 'timeout':
-            assert job.status == 'interrupted' and '下载' in job.errorDetails.message
+            assert job.status == 'interrupted' and job.errorDetails.message == '下载生成结果时，等待超过允许时长。'
         assert not snapshot.assets and not snapshot.results and url not in job.model_dump_json()
         restarted = CreationGeneration(store, configs, provider)
         await restarted.start()

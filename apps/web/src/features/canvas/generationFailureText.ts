@@ -37,6 +37,7 @@ const BY_MESSAGE: Record<string, MessageKey> = {
   "供应商任务已过期。": "errors.generationFailure.expired",
   "供应商未找到该任务。": "errors.generationFailure.notFoundTask",
   "生成接口或模型不存在。": "errors.generationFailure.notFoundEndpoint",
+  "下载生成结果时，等待超过允许时长。": "generation.videoIssue.downloadTimeout",
   "生成结果下载失败。": "errors.generationFailure.download",
   "生成结果地址解析为非公网地址，下载已停止。": "errors.generationFailure.downloadAddress",
   "生成结果地址无效或指向非公网地址，下载已停止。": "errors.generationFailure.downloadAddress",
@@ -212,8 +213,11 @@ export function videoGenerationIssue(
       (job.runningHubSucceededAt && stage === "poll" && !error?.providerStatus)) {
     return {
       kind: "download",
-      title: t("generation.videoIssue.download"),
-      detail: t((error && downloadReason(error)) ?? "generation.videoIssue.checkDownload"),
+      title: t(error && BY_MESSAGE[error.message] === "generation.videoIssue.downloadTimeout"
+        ? "generation.videoIssue.downloadTimeout" : "generation.videoIssue.download"),
+      detail: error && generatedVideoLimitFailure(error)
+        ? generationFailureMessage(error, t)
+        : t((error && downloadReason(error)) ?? "generation.videoIssue.checkDownload"),
     };
   }
   if (stage === "save" || stage === "adopt" || job.recovery === "local") {

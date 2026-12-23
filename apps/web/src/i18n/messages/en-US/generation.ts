@@ -472,6 +472,7 @@ export const generation = {
   "generation.error.sourceMissing": "The reference source no longer exists.",
   "generation.videoIssue.notice": "“{name}” · {title}. {detail}",
   "generation.videoIssue.failed": "Video generation failed",
+  "generation.videoIssue.downloadTimeout": "Result download timed out",
   "generation.videoIssue.download": "Result download failed",
   "generation.videoIssue.waiting": "Status check interrupted",
   "generation.videoIssue.timeout": "Status check timed out",

@@ -380,7 +380,7 @@ class GenerationRuntime(ABC):
                 timed_out = 'poll' if stage == 'submit' and task.get('externalTaskId') else stage
                 details = transport_failure(timed_out, timeout=True).details
                 if timed_out == 'download':
-                    task['error'] = '生成结果下载失败。'
+                    task['error'] = '下载生成结果时，等待超过允许时长。'
                     details = details.model_copy(update={'message': task['error']})
                 elif task.get('externalTaskId'):
                     details = details.model_copy(update={'message': task['error']})

@@ -430,6 +430,7 @@ export const generation = {
   "generation.error.sourceMissing": "参考源已不存在。",
   "generation.videoIssue.notice": "「{name}」{title}。{detail}",
   "generation.videoIssue.failed": "视频生成失败",
+  "generation.videoIssue.downloadTimeout": "结果下载超时",
   "generation.videoIssue.download": "结果下载失败",
   "generation.videoIssue.waiting": "任务查询中断",
   "generation.videoIssue.timeout": "任务查询超时",
