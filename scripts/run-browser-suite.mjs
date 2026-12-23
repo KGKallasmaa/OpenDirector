@@ -32,7 +32,6 @@ const workflows = [
   { name: "Zhipu model settings feedback", script: "tests/browser/providers/zhipu_provider.mjs" },
   { name: "capability discovery", script: "tests/browser/providers/capability_discovery.mjs" },
   { name: "canvas composer placement", script: "tests/browser/canvas/canvas_composer_placement.mjs" },
-  { name: "desktop drag regions", script: "tests/browser/canvas/desktop_drag_regions.mjs" },
   { name: "created node focus", script: "tests/browser/canvas/created_node_focus.mjs" },
   {
     name: "assistant reference dedupe",
@@ -97,6 +96,7 @@ const workflows = [
   { name: "model editor hosts", script: "tests/browser/providers/model_editor_hosts.mjs" },
   { name: "motion studio", script: "tests/browser/motion/motion_studio.mjs" },
   { name: "grouped coordinate space", script: "tests/browser/canvas/canvas_group_position_space.mjs" },
+  { name: "desktop drag regions", script: "tests/browser/canvas/desktop_drag_regions.mjs" },
 ];
 
 const { values } = parseArgs({
