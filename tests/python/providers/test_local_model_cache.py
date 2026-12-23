@@ -107,6 +107,58 @@ def test_cached_weights_report_zero_transfer_without_rewriting_shared_main(tmp_p
     assert messages[-1]['snapshot'] == str(snapshot)
 
 
+def test_worker_heartbeat_thread_emits_fresh_heartbeat_during_snapshot(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setenv('HF_HOME', str(tmp_path / 'hf'))
+    backend = local_inference.LocalInferenceBackend(tmp_path / 'workspace')
+    monkeypatch.setenv('HF_HUB_CACHE', str(backend.cache))
+    folder = backend.cache / 'models--org--model'
+    snapshot = folder / 'snapshots/pinned'
+    snapshot.mkdir(parents=True)
+    (snapshot / 'config.json').write_text('{}')
+    hub = ModuleType('huggingface_hub')
+    hub.HfApi = lambda: SimpleNamespace(model_info=lambda *args, **kwargs:
+        SimpleNamespace(sha='pinned', siblings=[SimpleNamespace(size=2, rfilename='config.json')]))
+    hub.try_to_load_from_cache = lambda *args, **kwargs: str(snapshot / 'config.json')
+    started, release = threading.Event(), threading.Event()
+
+    def snapshot_download(repo, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return str(snapshot)
+
+    hub.snapshot_download = snapshot_download
+    tqdm = ModuleType('tqdm.auto')
+    tqdm.tqdm = type('Progress', (), {})
+    monkeypatch.setitem(sys.modules, 'huggingface_hub', hub)
+    monkeypatch.setitem(sys.modules, 'tqdm.auto', tqdm)
+    messages = []
+    monkeypatch.setattr(local_model_worker, 'emit', lambda **value: messages.append(value))
+    monkeypatch.setattr(local_model_worker, 'HEARTBEAT_SECONDS', 0.01)
+    result = []
+    thread = threading.Thread(target=lambda: result.append(local_model_worker.download('org/model', 'pinned')))
+    thread.start()
+    try:
+        assert started.wait(2)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            beats = [value for value in messages if value.get('phase') == 'downloading_weights'
+                     and 'heartbeatAt' in value]
+            if len(beats) >= 2 and beats[-1]['heartbeatAt'] > beats[0]['heartbeatAt']:
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail('worker heartbeat thread did not advance heartbeatAt')
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert result == [None]
+    assert messages[-1]['snapshot'] == str(snapshot)
+
+
 def test_launch_pins_codec_snapshot_in_configured_hf_cache(tmp_path, monkeypatch):
     monkeypatch.setenv('HF_HOME', str(tmp_path / 'hf'))
     backend = local_inference.LocalInferenceBackend(tmp_path / 'workspace')

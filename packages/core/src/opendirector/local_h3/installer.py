@@ -19,7 +19,7 @@ from zipfile import ZipFile
 import httpx
 
 from opendirector import local_hardware
-from opendirector.download_progress import DownloadSampler
+from opendirector.download_progress import DownloadHeartbeat, DownloadSampler
 from opendirector.local_download_sources import ORIGINS, SourceRoute, config_root, hub_offline
 from opendirector.local_h3 import catalog, modelscope
 from opendirector.local_h3.errors import LocalH3Error
@@ -253,10 +253,12 @@ class Installer:
         url = prefix + artifact.path
         target = directory / artifact.filename
         self.transfer = PackageTransfer(url, artifact.size)
+        heartbeat = DownloadHeartbeat(self.transfer.sampler).start()
         try:
             modelscope.download(client, url, target, size=artifact.size, sha256=artifact.sha256,
                                 progress=self.transfer.update, events=self.transfer.event)
         finally:
+            heartbeat.stop()
             self.transfer = None
         return target
 
@@ -371,6 +373,7 @@ class Installer:
         previous_sampler = self.weight_progress
         active = sampler or DownloadSampler()
         self.weight_progress = active
+        heartbeat = DownloadHeartbeat(active).start()
 
         def publish() -> None:
             if on_snapshot:
@@ -445,6 +448,7 @@ class Installer:
                 progress('', total, total)
             return results
         finally:
+            heartbeat.stop()
             self.weight_progress = previous_sampler
             if owned:
                 client.close()

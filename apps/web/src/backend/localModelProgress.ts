@@ -69,13 +69,19 @@ export function localProgressMetrics(
       ? progress.status
       : null;
   const sampledAt = valid(progress?.sampledAt) ? progress.sampledAt : null;
-  const stale = sampledAt !== null && now - sampledAt > STALL_FALLBACK_MS;
+  const heartbeatAt =
+    valid(progress?.heartbeatAt)
+      ? progress.heartbeatAt
+      : sampledAt;
+  const stale =
+    (sampledAt !== null && now - sampledAt > STALL_FALLBACK_MS) ||
+    (heartbeatAt !== null && now - heartbeatAt > STALL_FALLBACK_MS);
   const downloadPhase =
     phase === "downloading_package" ||
     phase === "downloading_weights" ||
     phase === "downloading_dependency";
   const status: ProgressStatus | null = declaredStatus
-    ? declaredStatus === "transferring" && speed === 0
+    ? declaredStatus === "transferring" && (speed === 0 || stale)
       ? "stalled"
       : declaredStatus
     : phase === "finalizing_download"
@@ -120,10 +126,6 @@ export function localProgressMetrics(
     nextRetryAt !== null
       ? Math.max(0, Math.ceil((nextRetryAt - now) / 1000))
       : null;
-  const heartbeatAt =
-    valid(progress?.heartbeatAt)
-      ? progress.heartbeatAt
-      : sampledAt;
   const heartbeatSeconds =
     heartbeatAt !== null
       ? Math.max(0, Math.floor((now - heartbeatAt) / 1000))
@@ -131,7 +133,7 @@ export function localProgressMetrics(
   const lastProgressAt =
     valid(progress?.lastProgressAt)
       ? progress.lastProgressAt
-      : sampledAt;
+      : heartbeatAt ?? sampledAt;
   const stalledSeconds =
     lastProgressAt !== null
       ? Math.max(0, Math.floor((now - lastProgressAt) / 1000))

@@ -179,6 +179,91 @@ def test_download_resumes_partial_range_after_retry_without_rewinding_progress(t
     assert events[waiting + 1]['status'] == 'transferring'
 
 
+def test_multi_worker_progress_keeps_transferring_while_other_worker_advances(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setattr(modelscope, 'RETRIES', 2)
+    chunk_bytes = 128 * 1024
+    data = b'\x05' * (2 * chunk_bytes)
+    digest = hashlib.sha256(data).hexdigest()
+    failed = set()
+    handler_lock = threading.Lock()
+    slow_chunk = []
+    stream_release = threading.Event()
+    real_sleep = time.sleep
+    sleep_calls = []
+    sleep_lock = threading.Lock()
+    two_sleeping = threading.Event()
+    release_first = threading.Event()
+    release_second = threading.Event()
+
+    class SlowStream(httpx.SyncByteStream):
+        def __init__(self, payload):
+            self.payload = payload
+
+        def __iter__(self):
+            yield self.payload[:modelscope.PROGRESS_BLOCK_BYTES]
+            assert stream_release.wait(5)
+            yield self.payload[modelscope.PROGRESS_BLOCK_BYTES:]
+
+    def sleep(_):
+        with sleep_lock:
+            index = len(sleep_calls)
+            sleep_calls.append(index)
+            if index == 1:
+                two_sleeping.set()
+        if index == 0:
+            assert release_first.wait(5)
+        else:
+            assert release_second.wait(5)
+
+    monkeypatch.setattr(modelscope.time, 'sleep', sleep)
+
+    def handler(request):
+        rng = request.headers.get('range')
+        if rng == 'bytes=0-0':
+            return httpx.Response(206, content=data[:1],
+                                  headers={'content-range': f'bytes 0-0/{len(data)}'})
+        start, end = (int(value) for value in rng.removeprefix('bytes=').split('-'))
+        with handler_lock:
+            if start not in failed:
+                failed.add(start)
+                raise httpx.ConnectError('offline', request=request)
+            if not slow_chunk:
+                slow_chunk.append(start)
+                return httpx.Response(206, stream=SlowStream(data[start:end + 1]))
+        return httpx.Response(206, content=data[start:end + 1])
+
+    events = []
+    progress = []
+    destination = tmp_path / 'model.bin'
+    result = []
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        thread = threading.Thread(target=lambda: result.append(modelscope.download(
+            client, 'https://mirror.example/model.bin', destination, size=len(data), sha256=digest,
+            workers=2, chunk_bytes=chunk_bytes,
+            progress=lambda done, total: progress.append((done, total)), events=events.append)))
+        thread.start()
+        try:
+            assert two_sleeping.wait(3)
+            assert events[-1]['status'] == 'waiting_retry'
+            release_first.set()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and not any(
+                    done >= modelscope.PROGRESS_BLOCK_BYTES for done, _ in progress):
+                real_sleep(0.01)
+            assert any(done >= modelscope.PROGRESS_BLOCK_BYTES for done, _ in progress)
+            assert events[-1]['status'] == 'transferring'
+        finally:
+            stream_release.set()
+            release_second.set()
+            thread.join(5)
+    assert result == ['downloaded']
+    assert destination.read_bytes() == data
+    waiting = next(index for index, event in enumerate(events) if event['status'] == 'waiting_retry')
+    assert any(event['status'] == 'transferring' for event in events[waiting + 1:])
+
+
 def test_reused_download_reports_verification_stage(tmp_path):
     data = b'cached-weight'
     destination = tmp_path / 'model.bin'
@@ -204,7 +289,11 @@ def test_range_fetch_reports_intermediate_bytes_before_chunk_completes(tmp_path)
         written = modelscope._fetch_range(client, 'https://mirror.example/model.bin', 0, len(data) - 1, part,
                                           on_progress=seen.append)
     assert written == len(data)
-    assert seen == [1024 * 1024, len(data)]
+    assert len(seen) > 2
+    assert seen[0] == modelscope.PROGRESS_BLOCK_BYTES
+    assert seen[-1] == len(data)
+    assert all(0 < later - earlier <= modelscope.PROGRESS_BLOCK_BYTES
+               for earlier, later in zip([0, *seen], seen))
 
 
 def test_download_stops_scheduling_after_a_source_fails_and_resumes_on_the_next(tmp_path, monkeypatch):

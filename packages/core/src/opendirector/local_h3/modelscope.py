@@ -25,6 +25,7 @@ from opendirector.local_download_sources import ORIGINS
 from opendirector.local_h3.errors import LocalH3Error
 
 CHUNK_BYTES = 32 * 1024 ** 2
+PROGRESS_BLOCK_BYTES = 64 * 1024
 WORKERS = 6
 RETRIES = 5
 
@@ -140,7 +141,7 @@ def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Pat
                                                 request=response.request, response=response)
                 with part.open('r+b') as handle:
                     handle.seek(request_start)
-                    for block in response.iter_bytes(1024 * 1024):
+                    for block in response.iter_bytes(PROGRESS_BLOCK_BYTES):
                         handle.write(block)
                         written += len(block)
                         if on_progress:
@@ -192,7 +193,8 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
     transferred = sum(item[2] - item[1] + 1 for item in done)
     lock = threading.Lock()
     partial: dict[int, int] = {}
-    retrying: dict[int, tuple[int, float]] = {}
+    worker_states: dict[int, tuple[str, int | None, float | None]] = {}
+    last_state: tuple[str, int | None, float | None] = ('transferring', None, None)
     reported = transferred
 
     def publish_progress() -> None:
@@ -203,30 +205,51 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
             if progress:
                 progress(current, size)
 
+    def publish_state() -> None:
+        nonlocal last_state
+        if any(state[0] == 'transferring' for state in worker_states.values()):
+            target = ('transferring', None, None)
+        else:
+            waiting = [state for state in worker_states.values() if state[0] == 'waiting_retry']
+            if not waiting:
+                return
+            target = max(waiting, key=lambda item: (item[1] or 0, item[2] or 0))
+        if target == last_state:
+            return
+        last_state = target
+        completed = min(size, transferred + sum(partial.values()))
+        if target[0] == 'transferring':
+            notify('transferring', completed=completed, total=size)
+        else:
+            notify('waiting_retry', completed=completed, total=size,
+                   retryAttempt=target[1], retryDelaySeconds=target[2])
+
     notify('transferring', completed=transferred, total=size, resetSampling=True)
     if progress:
         progress(transferred, size)
 
     def chunk_retry(index: int, attempt: int, delay: float) -> None:
         with lock:
-            retrying[index] = (attempt, delay)
-            notify('waiting_retry', completed=min(size, transferred + sum(partial.values())),
-                   total=size, retryAttempt=attempt, retryDelaySeconds=delay)
+            worker_states[index] = ('waiting_retry', attempt, delay)
+            publish_state()
 
     def chunk_start(index: int, attempt: int) -> None:
         with lock:
-            retrying.pop(index, None)
-            if not retrying:
-                notify('transferring', completed=min(size, transferred + sum(partial.values())), total=size)
+            worker_states[index] = ('transferring', None, None)
+            publish_state()
 
     def work(chunk: tuple[int, int, int]) -> None:
         nonlocal transferred
         index, start, end = chunk
+        with lock:
+            worker_states[index] = ('transferring', None, None)
+            publish_state()
 
         def chunk_progress(written: int) -> None:
             with lock:
                 partial[index] = max(0, written)
                 publish_progress()
+                publish_state()
 
         written = _fetch_range(client, final_url, start, end, part,
                                on_progress=chunk_progress,
@@ -234,12 +257,13 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
                                on_start=lambda attempt: chunk_start(index, attempt))
         with lock:
             partial.pop(index, None)
-            retrying.pop(index, None)
+            worker_states.pop(index, None)
             done.append([index, start, end])
             done.sort()
             _write_meta(part, size, sha256, done)
             transferred += written
             publish_progress()
+            publish_state()
 
     limit = max(1, workers)
     with ThreadPoolExecutor(max_workers=limit) as pool:

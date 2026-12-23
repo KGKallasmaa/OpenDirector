@@ -1,6 +1,7 @@
+import time
 import pytest
 
-from opendirector.download_progress import DownloadSampler
+from opendirector.download_progress import DownloadHeartbeat, DownloadSampler
 from opendirector.local_h3.installer import PackageTransfer
 
 
@@ -62,10 +63,17 @@ def test_zero_byte_heartbeat_keeps_rate_and_started_then_marks_stalled():
     sampler.update(600, 1000)
     resumed = sampler.snapshot()
     assert resumed['status'] == 'transferring'
-    assert resumed['bytesPerSecond'] == 6.7
+    assert resumed['bytesPerSecond'] is None
     assert resumed['completedBytes'] == 600
-    assert resumed['etaSeconds'] == 60
+    assert resumed['etaReason'] == 'sampling'
     assert resumed['heartbeatAt'] == 1017000
+    now[0] = 18.0
+    wall[0] = 1018.0
+    sampler.update(700, 1000)
+    measured = sampler.snapshot()
+    assert measured['bytesPerSecond'] == 100.0
+    assert measured['etaSeconds'] == 3
+    assert measured['heartbeatAt'] == 1018000
 
 
 def test_progress_at_twenty_second_intervals_keeps_rate_eta_and_stall_between_updates():
@@ -82,12 +90,12 @@ def test_progress_at_twenty_second_intervals_keeps_rate_eta_and_stall_between_up
     assert first['heartbeatAt'] == 1020000
     now[0] = 35.0
     wall[0] = 1035.0
-    stalled = sampler.snapshot()
-    assert stalled['status'] == 'stalled'
-    assert stalled['bytesPerSecond'] == 10.0
-    assert stalled['etaReason'] == 'stalled'
-    assert stalled['heartbeatAt'] == 1020000
-    assert stalled['sampledAt'] == 1035000
+    between = sampler.snapshot()
+    assert between['status'] == 'transferring'
+    assert between['bytesPerSecond'] == 10.0
+    assert between['etaSeconds'] == 80
+    assert between['heartbeatAt'] == 1020000
+    assert between['sampledAt'] == 1035000
     now[0] = 40.0
     wall[0] = 1040.0
     sampler.update(400, 1000)
@@ -96,6 +104,14 @@ def test_progress_at_twenty_second_intervals_keeps_rate_eta_and_stall_between_up
     assert second['bytesPerSecond'] == 10.0
     assert second['etaSeconds'] == 60
     assert second['heartbeatAt'] == 1040000
+    now[0] = 66.0
+    wall[0] = 1066.0
+    stalled = sampler.snapshot()
+    assert stalled['status'] == 'stalled'
+    assert stalled['bytesPerSecond'] == 10.0
+    assert stalled['etaReason'] == 'stalled'
+    assert stalled['heartbeatAt'] == 1040000
+    assert stalled['sampledAt'] == 1066000
 
 
 def test_waiting_retry_and_verifying_states_and_sampling_reset_on_resume():
@@ -242,3 +258,23 @@ def test_retry_resume_keeps_rate_and_eta_without_counting_replayed_prefix():
     next_value = transfer.snapshot
     assert next_value['bytesPerSecond'] == 524288.0
     assert next_value['etaSeconds'] == 2
+
+
+def test_download_heartbeat_advances_only_while_active():
+    sampler = DownloadSampler()
+    sampler.select('slow.bin', 'downloading_weights', completed=0, total=1000, rate_completed=0)
+    initial = sampler.snapshot()
+    with DownloadHeartbeat(sampler, interval=0.01):
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            current = sampler.snapshot()
+            if current['heartbeatAt'] > initial['heartbeatAt']:
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail('active downloader heartbeat did not advance')
+    stopped_at = sampler.snapshot()['heartbeatAt']
+    time.sleep(0.04)
+    stopped = sampler.snapshot()
+    assert stopped['heartbeatAt'] == stopped_at
+    assert stopped['sampledAt'] >= initial['sampledAt']

@@ -9,7 +9,38 @@ import time
 RATE_WINDOW_SECONDS = 5.0
 MIN_SAMPLE_SECONDS = 0.5
 STALL_AFTER_SECONDS = 12.0
+HEARTBEAT_INTERVAL_SECONDS = 1.0
 TRANSFER_STATUSES = ('transferring', 'waiting_retry', 'verifying', 'stalled')
+
+
+class DownloadHeartbeat:
+    def __init__(self, sampler: 'DownloadSampler', interval: float = HEARTBEAT_INTERVAL_SECONDS):
+        self.sampler = sampler
+        self.interval = interval
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> 'DownloadHeartbeat':
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name='download-progress-heartbeat', daemon=True)
+            self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            self.sampler.heartbeat()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+            self._thread = None
+
+    def __enter__(self) -> 'DownloadHeartbeat':
+        return self.start()
+
+    def __exit__(self, *_args) -> None:
+        self.stop()
 
 
 class DownloadSampler:
@@ -36,6 +67,8 @@ class DownloadSampler:
         self._last_activity_mono = now
         self._last_activity_at = wall
         self._heartbeat_at = wall
+        self._slow_cadence = False
+        self._stall_window = stall_after
         self._retry_attempt: int | None = None
         self._next_retry_at: int | None = None
 
@@ -48,6 +81,8 @@ class DownloadSampler:
         self._last_activity_mono = now
         self._last_activity_at = wall
         self._heartbeat_at = wall
+        self._slow_cadence = False
+        self._stall_window = self.stall_after
 
     def select(self, artifact: str, phase: str, *, completed: int | None = None,
                total: int | None = None, rate_completed: int | None = None) -> None:
@@ -113,12 +148,30 @@ class DownloadSampler:
                 self._completed = completed
             rate_value = completed if rate_completed is None else max(0, int(rate_completed))
             rate_progressed = rate_value > self._rate_completed
+            active = progressed or rate_progressed
+            gap = now - self._last_activity_mono
+            if (active and self.status == 'transferring' and gap >= self.stall_after
+                    and not self._slow_cadence and self._rate is not None):
+                self._rate_completed = rate_value
+                self._samples = deque([(now, rate_value)])
+                self._rate = None
+                self._last_activity_mono = now
+                self._last_activity_at = wall
+                self._slow_cadence = False
+                self._stall_window = self.stall_after
+                return
             if rate_progressed:
                 self._rate_completed = rate_value
                 self._samples.append((now, rate_value))
                 self._trim(now)
                 self._recompute_rate()
-            if progressed or rate_progressed:
+            if active:
+                if gap >= self.stall_after:
+                    self._slow_cadence = True
+                    self._stall_window = max(self.stall_after, gap * 1.25)
+                else:
+                    self._slow_cadence = False
+                    self._stall_window = self.stall_after
                 self._last_activity_mono = now
                 self._last_activity_at = wall
 
@@ -168,7 +221,7 @@ class DownloadSampler:
                 if span >= self.min_sample_seconds and self._rate_completed > first:
                     self._rate = round((self._rate_completed - first) / span, 1)
             effective = self.status
-            if effective == 'transferring' and now - self._last_activity_mono >= self.stall_after:
+            if effective == 'transferring' and now - self._last_activity_mono >= self._stall_window:
                 effective = 'stalled'
             rate = self._rate
             total = self._total

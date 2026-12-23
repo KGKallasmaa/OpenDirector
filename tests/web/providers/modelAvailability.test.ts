@@ -818,6 +818,67 @@ test("Local Model Progress — localProgressMetrics", () => {
   }
 });
 
+test("Local Model Progress — stale evidence degrades explicit transferring to stalled", () => {
+  const deployment = (progress: Record<string, unknown>) =>
+    ({
+      state: "downloading",
+      progress: {
+        phase: "downloading_package",
+        status: "transferring",
+        completedBytes: 500,
+        totalBytes: 1000,
+        bytesPerSecond: 1024,
+        sampledAt: 10000,
+        heartbeatAt: 10000,
+        lastProgressAt: 10000,
+        phaseStartedAt: 0,
+        ...progress,
+      },
+    }) as LocalDeployment;
+  try {
+    setActiveLocale("en-US");
+    const t = (key: Parameters<typeof translate>[1], params?: Parameters<typeof translate>[2]) =>
+      translate("en-US", key, params);
+    const stale = localProgressMetrics(deployment({}), 61000);
+    assert.equal(stale.status, "stalled");
+    assert.equal(stale.etaSeconds, null);
+    assert.equal(stale.etaReason, "stalled");
+    assert.equal(stale.speed, 1024);
+    assert.equal(stale.heartbeatSeconds, 51);
+    assert.equal(stale.stalledSeconds, 51);
+    const staleLabels = localTransferLabels(stale, true, t);
+    assert.equal(
+      staleLabels.speedLabel,
+      "No new data for 51s · heartbeat 51s ago · Last speed 1.00 KiB/s",
+    );
+    assert.doesNotMatch(staleLabels.speedLabel, /^Speed /);
+    assert.equal(staleLabels.etaLabel, "Remaining time paused while waiting for new data");
+
+    const staleHeartbeat = localProgressMetrics(
+      deployment({ sampledAt: 60000, heartbeatAt: 10000, lastProgressAt: 10000 }),
+      61000,
+    );
+    assert.equal(staleHeartbeat.status, "stalled");
+    assert.equal(staleHeartbeat.etaSeconds, null);
+    assert.equal(staleHeartbeat.etaReason, "stalled");
+    assert.equal(staleHeartbeat.heartbeatSeconds, 51);
+
+    const fresh = localProgressMetrics(
+      deployment({ sampledAt: 60000, heartbeatAt: 60000, lastProgressAt: 59000 }),
+      61000,
+    );
+    assert.equal(fresh.status, "transferring");
+    assert.equal(fresh.etaSeconds, 1);
+    assert.equal(fresh.etaReason, null);
+    assert.equal(fresh.heartbeatSeconds, 1);
+    const freshLabels = localTransferLabels(fresh, true, t);
+    assert.equal(freshLabels.speedLabel, "Speed 1.00 KiB/s");
+    assert.equal(freshLabels.etaLabel, "Remaining 0:01");
+  } finally {
+    setActiveLocale("en-US");
+  }
+});
+
 test("Local Model Progress — transfer labels distinguish status, last speed, ETA and heartbeat in both locales", () => {
   try {
     for (const [locale, expected] of [

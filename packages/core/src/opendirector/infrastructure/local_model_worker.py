@@ -18,6 +18,7 @@ from opendirector.download_progress import DownloadSampler
 
 Metadata = TypeVar('Metadata')
 EMIT_LOCK = threading.Lock()
+HEARTBEAT_SECONDS = 1.0
 
 
 def install_metal_extensions():
@@ -119,6 +120,11 @@ class DownloadProgress:
         with self.lock:
             return dict(self.sampler.snapshot())
 
+    def heartbeat(self):
+        with self.lock:
+            self.sampler.heartbeat()
+            return dict(self.sampler.snapshot())
+
     def publish(self):
         emit(**self.snapshot())
 
@@ -176,8 +182,8 @@ def download(repo, revision, dependencies=()):
     emit(artifact=repo, revision=artifacts[0][1].sha, totalBytes=sum(total for total, _ in sizes.values()))
     stopped = threading.Event()
     def heartbeat():
-        while not stopped.wait(1):
-            tracker.publish()
+        while not stopped.wait(HEARTBEAT_SECONDS):
+            emit(**tracker.heartbeat())
     reporter = threading.Thread(target=heartbeat, daemon=True)
     reporter.start()
     primary_snapshot = None

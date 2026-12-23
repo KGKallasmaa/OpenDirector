@@ -336,6 +336,56 @@ def test_ensure_models_publishes_retry_verify_and_cross_file_reset_with_cumulati
     assert len(phase_starts) == 1
 
 
+def test_installer_starts_and_stops_heartbeat_for_package_and_weight_transfers(tmp_path, monkeypatch):
+    from opendirector.local_h3 import installer as module
+
+    events = []
+    samplers = []
+
+    class FakeHeartbeat:
+        def __init__(self, sampler, interval=1.0):
+            self.sampler = sampler
+            samplers.append(sampler)
+            events.append('create')
+
+        def start(self):
+            events.append('start')
+            return self
+
+        def stop(self):
+            events.append('stop')
+
+    monkeypatch.setattr(module, 'DownloadHeartbeat', FakeHeartbeat)
+    engine = engine_for(tmp_path)
+    installer = engine.manager.installer
+    item = catalog.Artifact('weight.bin', 12, hashlib.sha256(b'x' * 12).hexdigest())
+    monkeypatch.setattr(installer, 'model_files', lambda *args, **kwargs: [item])
+    monkeypatch.setattr(module.modelscope, 'verify', lambda *args: False)
+    monkeypatch.setattr(module.modelscope, 'remaining_bytes', lambda *args: 0)
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 100 * 1024 ** 3)
+    monkeypatch.setattr(installer, '_from_source', lambda route, transfer: transfer('https://mirror.test'))
+
+    def fake_download(client, url, target, *, size, sha256, progress, events=None):
+        if events:
+            events({'status': 'transferring', 'completed': 0, 'total': size, 'resetSampling': True})
+        if progress:
+            progress(size, size)
+        return 'downloaded'
+
+    monkeypatch.setattr(module.modelscope, 'download', fake_download)
+    installer._package(None, 'https://mirror.test/', module.EXTRACTOR, tmp_path)
+    assert events == ['create', 'start', 'stop']
+    assert installer.transfer is None
+    events.clear()
+    samplers.clear()
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(500))) as client:
+        installer._client = client
+        installer.ensure_models()
+    assert events == ['create', 'start', 'stop']
+    assert installer.weight_progress is None
+    assert samplers
+
+
 def test_portable_transfer_reports_current_file_and_resets_on_retry(tmp_path, monkeypatch):
     from opendirector.local_h3 import installer as module
 

@@ -28,7 +28,7 @@ Cards and list rows use the publisher avatar bundled with the app. If no avatar 
 
 **Weights** lists cached catalog revisions and their dependencies. Open a snapshot folder entry to copy its path. Select a linked deployment to manage it. Remove all linked deployments before deleting a revision. Check other applications that use the same cache first. Shared files can reduce the space reclaimed.
 
-On Windows, **Overall setup** tracks three stages for MOSS-Image-SFT. It prepares the environment and dependencies, downloads the model weights, then starts and registers the model. Each stage can take a different amount of time. **Current file** shows the percentage and speed for one package and resets for each new file. When the size is unknown, the panel shows bytes received. **All weights** measures the combined bytes of the required weights, including verified files reused from the cache; its speed resets when moving to the next file while completed bytes stay cumulative. Downloads refresh a shared heartbeat sample about once a second and show a trusted speed, remaining time when the rate and total size are known, and elapsed time for the current phase. The panel names each transfer state explicitly: downloading, waiting to retry with the attempt and countdown, verifying downloaded files, or stalled with the time since new data and the last heartbeat. Failed ranges report retry waits instead of showing an unexplained zero speed. The model is available when the status changes to **Running**.
+On Windows, **Overall setup** tracks three stages for MOSS-Image-SFT. It prepares the environment and dependencies, downloads the model weights, then starts and registers the model. Each stage can take a different amount of time. **Current file** shows the percentage and speed for one package and resets for each new file. When the size is unknown, the panel shows bytes received. **All weights** measures the combined bytes of the required weights, including verified files reused from the cache; its speed resets when moving to the next file while completed bytes stay cumulative. An active downloader runs a shared heartbeat ticker about once a second and stops it when the transfer finishes; reading progress snapshots alone does not refresh the heartbeat. The panel shows a trusted speed, remaining time when the rate and total size are known, and elapsed time for the current phase. Range reads report progress in small blocks so slow continuous streams do not flicker as stalled, and the stall threshold adapts to the recent slow progress cadence; a transfer with no new data still becomes stalled and shows the time since new data and the last heartbeat. After a genuine stall resumes, speed and ETA sampling restart instead of averaging in the idle gap, while continuous slow progress still builds a rate and ETA. Non-transferring states label retained speed as **Last speed**. The panel names each transfer state explicitly: downloading, waiting to retry with the attempt and countdown, verifying downloaded files, or stalled with the time since new data and the last heartbeat. Failed ranges report retry waits instead of showing an unexplained zero speed. The model is available when the status changes to **Running**.
 
 **Download source** identifies the selected mirror or official index. If pip reports a different host for the file link, **File host** shows it separately.
 
@@ -105,10 +105,13 @@ dependencies. Model revisions and the runtime dependency set are recorded.
 Cards and deployment details show downloaded bytes, the total including required
 models, a percentage, a recent network transfer speed, remaining time and elapsed
 phase time. Cached and resumed bytes contribute to completion, while network speed
-measures received bytes; sampling restarts after a wait or file switch without
-discarding completed bytes. Downloading, waiting to retry, verifying and stalled
-states are labeled explicitly, and stalled waits show the last heartbeat and time
-since new data. During startup, the page shows process launch, waiting for
+measures received bytes; sampling restarts after a stall, wait or file switch without
+discarding completed bytes, and continuous slow progress still builds a rate and ETA.
+An active downloader refreshes a heartbeat about once a second and stops it when the
+transfer finishes. Downloading, waiting to retry, verifying and stalled states are
+labeled explicitly, retained speed is shown as **Last speed** outside active transfer,
+and stalled waits show the last heartbeat and time since new data. During startup,
+the page shows process launch, waiting for
 loading/service response, health/model-identity checks and registration, with
 elapsed time for the current phase.
 

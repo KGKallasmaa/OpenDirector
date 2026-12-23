@@ -435,6 +435,20 @@ def test_cached_and_reconstructed_bytes_are_separate_from_network_rate():
     assert progress.snapshot()['completedBytes'] == 1500
 
 
+def test_worker_heartbeat_advances_without_polling():
+    now, wall = [0.0], [100.0]
+    progress = DownloadProgress({'main': (1000, 400)}, clock=lambda: now[0], wall_clock=lambda: wall[0])
+    initial = progress.snapshot()
+    wall[0] = 101.0
+    polled = progress.snapshot()
+    assert polled['heartbeatAt'] == initial['heartbeatAt']
+    assert polled['sampledAt'] == 101000
+    beat = progress.heartbeat()
+    assert beat['heartbeatAt'] == 101000
+    wall[0] = 102.0
+    assert progress.snapshot()['heartbeatAt'] == 101000
+
+
 def test_parallel_reconstruction_cannot_exceed_the_artifact_size():
     progress = DownloadProgress({'main': (1000, 200)})
     progress.update('main', 'reconstruct', 1200)
