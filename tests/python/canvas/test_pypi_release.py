@@ -159,7 +159,67 @@ def test_publish_timeout_lists_missing_wheels_after_final_check(wheels, monkeypa
     assert "Timed out verifying the release wheels on https://test.pypi.org" in message
     for filename in checksums:
         assert filename in message
-    assert fake_time.now == pypi_release.VERIFY_TIMEOUT_SECONDS
+    assert fake_time.now == pypi_release.VERIFY_TIMEOUT_SECONDS - 15
+
+
+def test_publish_deadline_includes_slow_metadata_request(wheels, monkeypatch):
+    directory, checksums = wheels
+    fake_time = install_fake_time(monkeypatch)
+    verification_started = None
+
+    def open_request(request, timeout):
+        assert timeout == 15
+        fake_time.now += timeout
+        raise HTTPError(request.full_url, 404, "Not Found", {}, None)
+
+    def upload(args, check):
+        nonlocal verification_started
+        verification_started = fake_time.now
+
+    monkeypatch.setattr(pypi_release.urllib.request, "urlopen", open_request)
+    monkeypatch.setattr(pypi_release.subprocess, "run", upload)
+    with pytest.raises(ValueError) as caught:
+        pypi_release.publish("testpypi", "0.1.8", directory)
+    assert verification_started is not None
+    assert fake_time.now - verification_started == pypi_release.VERIFY_TIMEOUT_SECONDS
+    for filename in checksums:
+        assert filename in str(caught.value)
+
+
+def test_publish_retry_waits_for_delayed_json_after_partial_preflight(wheels, monkeypatch):
+    directory, checksums = wheels
+    fake_time = install_fake_time(monkeypatch)
+    filenames = list(checksums)
+    state = {"uploaded": False, "upload_time": None}
+    uploads = []
+
+    def open_request(request, timeout):
+        assert timeout == 15
+        assert request.full_url.endswith("/pypi/opendirector/0.1.8/json")
+        if not state["uploaded"]:
+            visible = filenames[:1]
+        elif fake_time.now < state["upload_time"] + 30:
+            raise HTTPError(request.full_url, 404, "Not Found", {}, None)
+        elif fake_time.now < state["upload_time"] + 120:
+            visible = filenames[:1]
+        else:
+            visible = filenames
+        return io.BytesIO(json.dumps({
+            "urls": [entry(name, checksums[name]) for name in visible],
+        }).encode())
+
+    def upload(args, check):
+        assert check
+        names = [Path(path).name for path in args[args.index("--repository-url") + 2:]]
+        uploads.append(names)
+        state["uploaded"] = True
+        state["upload_time"] = fake_time.now
+
+    monkeypatch.setattr(pypi_release.urllib.request, "urlopen", open_request)
+    monkeypatch.setattr(pypi_release.subprocess, "run", upload)
+    pypi_release.publish("testpypi", "0.1.8", directory)
+    assert uploads == [sorted(filenames[1:])]
+    assert fake_time.now >= state["upload_time"] + 120
 
 
 def test_verify_only_waits_for_delayed_json_propagation(wheels, tmp_path, monkeypatch):

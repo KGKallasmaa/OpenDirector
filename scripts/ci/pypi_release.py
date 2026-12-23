@@ -16,6 +16,7 @@ INDEXES = {
     "pypi": ("https://pypi.org", "https://upload.pypi.org/legacy/"),
 }
 PLATFORMS = ("macosx_15_0_arm64", "manylinux_2_35_x86_64", "win_amd64")
+METADATA_REQUEST_TIMEOUT_SECONDS = 15
 VERIFY_TIMEOUT_SECONDS = 480
 VERIFY_INITIAL_DELAY_SECONDS = 2
 VERIFY_MAX_DELAY_SECONDS = 20
@@ -36,7 +37,7 @@ def missing_wheels(index, version, checksums):
     url = f"{index}/pypi/opendirector/{version}/json"
     request = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with urllib.request.urlopen(request, timeout=METADATA_REQUEST_TIMEOUT_SECONDS) as response:
             published = {entry["filename"]: entry for entry in json.load(response)["urls"]}
     except urllib.error.HTTPError as error:
         if error.code == 404:
@@ -51,7 +52,7 @@ def missing_wheels(index, version, checksums):
 
 
 def wait_for_published_wheels(index, version, checksums):
-    deadline = time.monotonic() + VERIFY_TIMEOUT_SECONDS
+    deadline = time.monotonic() + VERIFY_TIMEOUT_SECONDS - METADATA_REQUEST_TIMEOUT_SECONDS
     delay = VERIFY_INITIAL_DELAY_SECONDS
     while True:
         missing = missing_wheels(index, version, checksums)
