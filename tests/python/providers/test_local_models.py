@@ -406,6 +406,30 @@ def test_repeated_deploy_is_idempotent_cancel_preserves_revision_and_retry_resum
         assert backend.installs == 1 and len(client.get('/api/model-configs').json()) == 1
 
 
+def test_deployment_attempt_and_status_revision_advance_across_retries(tmp_path):
+    backend = FakeBackend(tmp_path)
+    backend.fail_ready = True
+    route = '/api/local-models/recipes/moss-tts-nano/actions'
+    with application(tmp_path, backend) as (client, service, _):
+        first = client.post(route, json={'action': 'deploy'}).json()['deployment']
+        assert first['attempt'] == 1
+        failed = wait_state(client, first['id'], 'failed')
+        assert failed['attempt'] == 1 and failed['statusRevision'] > first['statusRevision']
+        first_revision = failed['statusRevision']
+        backend.fail_ready = False
+        retry = client.post(route, json={'action': 'deploy'}).json()['deployment']
+        assert retry['id'] == failed['id'] and retry['attempt'] == 2
+        ready = wait_state(client, first['id'], 'ready')
+        assert ready['attempt'] == 2 and ready['statusRevision'] > max(first_revision, retry['statusRevision'])
+        assert client.post(route, json={'action': 'stop', 'deploymentId': ready['id']}).status_code == 200
+        stopped = wait_state(client, first['id'], 'stopped')
+        assert stopped['attempt'] == 2 and stopped['statusRevision'] > ready['statusRevision']
+        started = client.post(route, json={'action': 'start', 'deploymentId': ready['id']}).json()['deployment']
+        assert started['attempt'] == 3
+        assert wait_state(client, first['id'], 'ready')['attempt'] == 3
+        assert service.record(first['id'])['attempt'] == 3
+
+
 def test_active_request_prevents_stopping_its_model_but_allows_other_models(tmp_path):
     with application(tmp_path) as (client, service, _):
         value = deploy(client)
@@ -1211,6 +1235,8 @@ class FixtureEngine:
                               actions=('start', 'stop'))
         self.config_id = config_id
         self.state = 'ready'
+        self.attempt = 1
+        self.status_revision = 1
 
     def recipes(self) -> list[Recipe]:
         return [self.recipe]
@@ -1224,12 +1250,16 @@ class FixtureEngine:
     async def deployment(self, recipe_id: str) -> dict[str, object]:
         assert recipe_id == self.recipe.id
         return {'id': 'fixture-install', 'recipeId': recipe_id, 'installed': True,
-                'state': self.state, 'configId': self.config_id}
+                'state': self.state, 'configId': self.config_id,
+                'attempt': self.attempt, 'statusRevision': self.status_revision}
 
     async def execute(self, recipe: Recipe, command: LocalAction) -> None:
         assert recipe == self.recipe
         assert command.deployment_id == 'fixture-install'
         self.state = {'stop': 'stopped', 'start': 'ready'}[command.action]
+        if command.action == 'start':
+            self.attempt += 1
+        self.status_revision += 1
         self.catalog_revision += 1
 
 

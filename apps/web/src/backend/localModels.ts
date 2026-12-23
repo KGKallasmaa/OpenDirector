@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage, json, request } from "./api.ts";
 import {
+  compareLocalDeployments,
+  localDeploymentBaseline,
   localSubmissionSettled,
   mergeLocalDeployment,
+  type LocalDeploymentBaseline,
 } from "./localModelProgress.ts";
 
 export type LocalAction = "deploy" | "start" | "stop" | "restart" | "remove";
@@ -57,6 +60,8 @@ export interface LocalDeployment {
   errorCode: string | null;
   installed: boolean;
   revision: string | null;
+  attempt?: number;
+  statusRevision?: number;
   totalBytes: number | null;
   progress: {
     step?: string;
@@ -145,14 +150,13 @@ export function deploymentBusy(state: DeploymentState) {
   return ["preparing", "downloading", "starting", "stopping"].includes(state);
 }
 
-export type LocalSubmissionState = "submitting" | "accepted";
+export type LocalSubmissionState = "submitting" | "accepted" | "reconciling";
 
 export interface LocalSubmission {
+  operationId: string;
   action: LocalAction;
   state: LocalSubmissionState;
-  previousState?: DeploymentState;
-  previousErrorCode?: string | null;
-  previousRevision?: number;
+  baseline?: LocalDeploymentBaseline;
   receipt?: LocalDeployment;
 }
 
@@ -177,6 +181,8 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
   const [submitting, setSubmitting] = useState<Record<string, LocalSubmission>>({});
   const current = useRef<LocalModelsSnapshot | null>(null);
   const submissions = useRef<Record<string, LocalSubmission>>({});
+  const receipts = useRef<Record<string, LocalDeployment>>({});
+  const operationSerial = useRef(0);
   const changed = useRef(onCatalogChanged);
   changed.current = onCatalogChanged;
   const alive = useRef(true);
@@ -207,28 +213,64 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
     }
     if (!alive.current || serial !== requestId.current) return null;
     const previous = current.current;
-    const resolved: string[] = [];
-    let applied = next;
-    for (const [recipe, submission] of Object.entries(submissions.current)) {
-      const deployment = next.deployments.find(
-        (item) => item.recipeId === recipe,
-      );
-      if (localSubmissionSettled(deployment, submission, next.revision)) {
-        resolved.push(recipe);
-        const receipt = submission.receipt;
+    const byRecipe = new Map(
+      next.deployments.map((item) => [item.recipeId, item] as const),
+    );
+    if (previous) {
+      for (const existing of previous.deployments) {
+        const candidate = byRecipe.get(existing.recipeId);
         if (
-          receipt?.state === "failed" &&
-          !(
-            deployment?.state === "failed" &&
-            deployment.id === receipt.id &&
-            deployment.errorCode === receipt.errorCode
-          )
+          candidate &&
+          compareLocalDeployments(candidate, existing) === "stale"
         )
-          applied = mergeLocalDeployment(applied, receipt) ?? applied;
-      } else if (submission.receipt) {
-        applied = mergeLocalDeployment(applied, submission.receipt) ?? applied;
+          byRecipe.set(existing.recipeId, existing);
       }
     }
+    for (const [recipe, receipt] of Object.entries(receipts.current)) {
+      const existing = byRecipe.get(recipe);
+      if (!existing) byRecipe.set(recipe, receipt);
+      else if (compareLocalDeployments(receipt, existing) === "newer")
+        byRecipe.set(recipe, receipt);
+    }
+    const deployments = next.deployments.map(
+      (item) => byRecipe.get(item.recipeId) ?? item,
+    );
+    for (const [recipe, deployment] of byRecipe) {
+      if (!next.deployments.some((item) => item.recipeId === recipe))
+        deployments.push(deployment);
+    }
+    const applied =
+      deployments.length === next.deployments.length &&
+      deployments.every((item, index) => item === next.deployments[index])
+        ? next
+        : { ...next, deployments };
+    const resolved: string[] = [];
+    for (const [recipe, submission] of Object.entries(submissions.current)) {
+      const deployment = applied.deployments.find(
+        (item) => item.recipeId === recipe,
+      );
+      if (
+        localSubmissionSettled(deployment, submission) ||
+        submission.state === "reconciling"
+      )
+        resolved.push(recipe);
+    }
+    const updatedReceipts = { ...receipts.current };
+    for (const [recipe, receipt] of Object.entries(updatedReceipts)) {
+      const snapshotDeployment = next.deployments.find(
+        (item) => item.recipeId === recipe,
+      );
+      if (
+        snapshotDeployment &&
+        compareLocalDeployments(snapshotDeployment, receipt) !== "stale"
+      )
+        delete updatedReceipts[recipe];
+    }
+    for (const recipe of resolved) {
+      const submission = submissions.current[recipe];
+      if (submission?.action === "remove") delete updatedReceipts[recipe];
+    }
+    receipts.current = updatedReceipts;
     current.current = applied;
     setSnapshot(applied);
     setError("");
@@ -261,7 +303,9 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
           poll,
           current.current?.deployments.some((item) =>
             deploymentBusy(item.state),
-          ) || Object.keys(submissions.current).length
+          ) ||
+          Object.keys(submissions.current).length ||
+          Object.keys(receipts.current).length
             ? 1000
             : 5000,
         );
@@ -288,6 +332,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
     knownRecipe?: string,
   ) => {
     if (knownRecipe && submissions.current[knownRecipe]) return;
+    const operationId = String(++operationSerial.current);
     let trackedRecipe = knownRecipe;
     const previousSnapshot = current.current;
     const previous = knownRecipe
@@ -297,11 +342,10 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       : undefined;
     if (knownRecipe)
       updateSubmission(knownRecipe, {
+        operationId,
         action,
         state: "submitting",
-        previousState: previous?.state,
-        previousErrorCode: previous?.errorCode ?? null,
-        previousRevision: previousSnapshot?.revision,
+        baseline: localDeploymentBaseline(previous),
       });
     try {
       setError("");
@@ -310,38 +354,71 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       const recipe = deployment?.recipeId ?? knownRecipe;
       trackedRecipe = recipe;
       if (deployment) {
-        requestId.current++;
-        const merged = mergeLocalDeployment(current.current, deployment);
-        if (merged) {
-          current.current = merged;
-          if (alive.current) {
-            setSnapshot(merged);
-            setError("");
+        const existing = current.current?.deployments.find(
+          (item) => item.recipeId === deployment.recipeId,
+        );
+        if (
+          !existing ||
+          compareLocalDeployments(deployment, existing) !== "stale"
+        ) {
+          requestId.current++;
+          receipts.current = {
+            ...receipts.current,
+            [deployment.recipeId]: deployment,
+          };
+          const merged = mergeLocalDeployment(current.current, deployment);
+          if (merged && merged !== current.current) {
+            current.current = merged;
+            if (alive.current) {
+              setSnapshot(merged);
+              setError("");
+            }
           }
         }
       }
       if (recipe) {
         const pending = submissions.current[recipe];
-        updateSubmission(recipe, {
-          action,
-          state: "accepted",
-          previousState: pending?.previousState,
-          previousErrorCode: pending?.previousErrorCode,
-          previousRevision: pending?.previousRevision,
-          ...(deployment ? { receipt: deployment } : {}),
-        });
+        if (pending?.operationId === operationId)
+          updateSubmission(recipe, {
+            ...pending,
+            state: "accepted",
+            ...(deployment ? { receipt: deployment } : {}),
+          });
       }
-      if (knownRecipe && knownRecipe !== recipe)
-        updateSubmission(knownRecipe, null);
+      if (knownRecipe && knownRecipe !== recipe) {
+        const known = submissions.current[knownRecipe];
+        if (known?.operationId === operationId)
+          updateSubmission(knownRecipe, null);
+      }
       await load();
+    } catch (failure) {
+      const recipe = trackedRecipe;
+      if (!recipe) {
+        if (alive.current) setError(errorMessage(failure));
+        throw failure;
+      }
+      const pending = submissions.current[recipe];
+      if (pending?.operationId !== operationId) return;
+      updateSubmission(recipe, { ...pending, state: "reconciling" });
+      if (alive.current) setError(errorMessage(failure));
+      const refreshed = await load();
+      const remaining = submissions.current[recipe];
+      if (remaining?.operationId === operationId) return;
+      const deployment = current.current?.deployments.find(
+        (item) => item.recipeId === recipe,
+      );
+      if (
+        refreshed &&
+        deployment &&
+        localSubmissionSettled(deployment, pending)
+      )
+        return;
+      throw failure;
+    }
+    try {
       await changed.current();
     } catch (failure) {
-      if (trackedRecipe) {
-        if (submissions.current[trackedRecipe]?.state === "submitting")
-          updateSubmission(trackedRecipe, null);
-      }
       if (alive.current) setError(errorMessage(failure));
-      throw failure;
     }
   };
   return {

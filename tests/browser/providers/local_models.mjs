@@ -156,6 +156,7 @@ async function checkCudaSetup(page, dialog, locale, zh) {
     }
     if (submitted) json.deployments.push({
       id: "fixture-cuda", recipeId, state: "downloading", installed: false,
+      attempt: 1, statusRevision: 1,
       progress: { phase: "merging_adapter", completed: 126, total: 252 },
     });
     await route.fulfill({ response, json });
@@ -562,12 +563,19 @@ try {
       ? "下载未完成，重试会继续已有下载。"
       : "The download did not finish. Retry to resume it.";
     let setupPhase = "package";
+    let setupRevision = 1;
     const progressFor = () => setupPhase === "start" ? { phase: "launching_process" }
+      : setupPhase === "environment" ? { phase: "creating_environment" }
       : setupPhase === "weights" ? { step: "weights", phase: "downloading_weights", completedBytes: 3, totalBytes: 5 }
       : { phase: "downloading_package", percent: 25, completedBytes: 1048576, totalBytes: 4194304,
         artifact: "torch-2.13.0.whl", bytesPerSecond: 1048576, sourceHost: "mirror.test", fileHost: "cdn.test" };
-    const mockedDeployment = () => ({ id: recipeId, recipeId, state: setupPhase === "start" ? "starting" : "downloading",
-      installed: false, accelerated: false, progress: progressFor() });
+    const mockedDeployment = () => ({
+      id: recipeId, recipeId,
+      state: setupPhase === "start" ? "starting" : setupPhase === "environment" ? "preparing" : "downloading",
+      installed: false, accelerated: false, attempt: 1, statusRevision: setupRevision,
+      progress: progressFor(),
+    });
+    const setSetupPhase = (next) => { setupPhase = next; setupRevision++; };
     const actionGate = Promise.withResolvers();
     const snapshotGate = Promise.withResolvers();
     let actionPosts = 0;
@@ -630,14 +638,19 @@ try {
     await dialog.getByText("torch-2.13.0.whl", { exact: true }).waitFor();
     await dialog.getByText("1.00 MiB / 4.00 MiB", { exact: true }).waitFor();
     if (evidence) await dialog.screenshot({ path: evidence + "/package-" + locale + ".png" });
-    setupPhase = "weights";
+    setSetupPhase("environment");
+    await dialog.getByText(zh ? "正在创建运行环境" : "Creating the runtime environment", { exact: true }).waitFor();
+    await dialog.getByText(zh ? "整体部署 · 第 1/3 阶段" : "Overall setup · Stage 1 of 3").waitFor();
+    assert.equal(await currentStage.innerText(), zh ? "环境与依赖" : "Environment and dependencies");
+    assert.equal(await dialog.getByText(zh ? "正在下载依赖包" : "Downloading a package", { exact: true }).count(), 0);
+    setSetupPhase("weights");
     await dialog.getByText(zh ? "全部权重 60%" : "All weights 60%").waitFor();
     assert.equal(await currentStage.innerText(), zh ? "模型权重" : "Model weights");
-    setupPhase = "start";
+    setSetupPhase("start");
     await dialog.getByText(zh ? "整体部署 · 第 3/3 阶段" : "Overall setup · Stage 3 of 3").waitFor();
     assert.equal(await currentStage.innerText(), zh ? "启动与注册" : "Start and register");
     assert.equal(await dialog.locator(".cw-local-operation progress").count(), 0);
-    setupPhase = "package";
+    setSetupPhase("package");
     await dialog.getByText(zh ? "当前文件 25%" : "Current file 25%", { exact: true }).waitFor();
     const cancelSetup = { name: zh ? "取消部署" : "Cancel setup", exact: true };
     assert.equal(await dialog.getByRole("button", cancelSetup).count(), 0);
@@ -659,7 +672,8 @@ try {
     let snapshotMode = "stale";
     let staleSnapshotCalls = 0;
     const acceptedDeployment = { id: recipeId, recipeId, state: "downloading", installed: false,
-      accelerated: false, progress: { phase: "downloading_weights", completedBytes: 3, totalBytes: 5 } };
+      accelerated: false, attempt: 1, statusRevision: 3,
+      progress: { phase: "downloading_weights", completedBytes: 3, totalBytes: 5 } };
     const unrouteSnapshot2 = await installSnapshotRoute(page, snapshotUrl, async (json) => {
       if (!failedActionDone) return json;
       staleSnapshotCalls++;
@@ -712,10 +726,34 @@ try {
     await reload.click();
     await windowsMoss.getByRole("button", { name: deployText, exact: true }).waitFor();
     const failedDeployment = { id: recipeId, recipeId, state: "failed", installed: false,
-      accelerated: false, errorCode: "local_model_download", progress: null };
-    let snapshotHasFailed = true;
+      accelerated: false, errorCode: "local_model_download", progress: null,
+      attempt: 1, statusRevision: 5 };
+    const retryPreparingDeployment = { ...failedDeployment, state: "preparing", errorCode: null,
+      attempt: 2, statusRevision: 1,
+      progress: { phase: "creating_environment" } };
+    const retryProgressDeployment = { ...failedDeployment, state: "downloading",
+      errorCode: null, attempt: 2, statusRevision: 2,
+      progress: { phase: "downloading_weights", completedBytes: 3, totalBytes: 5 } };
+    const retryFailedDeployment = { ...failedDeployment, attempt: 2, statusRevision: 3 };
+    const retryFailedAgainDeployment = { ...failedDeployment, attempt: 3, statusRevision: 1 };
+    let snapshotMode3 = "failed";
+    let holdStaleFailure = false;
+    let staleFailureCalls = 0;
+    let staleFailureServed = false;
+    const staleFailureGate = Promise.withResolvers();
     const unrouteSnapshot3 = await installSnapshotRoute(page, snapshotUrl, async (json) => {
-      if (snapshotHasFailed) json.deployments.push(failedDeployment);
+      if (snapshotMode3 === "failed") {
+        staleFailureCalls++;
+        json.deployments.push(failedDeployment);
+        if (holdStaleFailure) await staleFailureGate.promise;
+        staleFailureServed = true;
+      } else if (snapshotMode3 === "progress") {
+        json.deployments.push(retryProgressDeployment);
+      } else if (snapshotMode3 === "retryFailed") {
+        json.deployments.push(retryFailedDeployment);
+      } else if (snapshotMode3 === "retryFailedAgain") {
+        json.deployments.push(retryFailedAgainDeployment);
+      }
       return json;
     });
     await reload.click();
@@ -728,14 +766,15 @@ try {
     assert.equal(await retry().count(), 1);
     const retryGate = Promise.withResolvers();
     let retryPosts = 0;
-    const retryPreparingDeployment = { ...failedDeployment, state: "preparing",
-      progress: { phase: "creating_environment" } };
     const unrouteAction3 = await installRoute(page, actionUrl, async (route) => {
       assert.equal(route.request().postDataJSON().action, "deploy");
       retryPosts++;
       await retryGate.promise;
       await route.fulfill({ json: { deployment: retryPreparingDeployment } });
     });
+    holdStaleFailure = true;
+    staleFailureCalls = 0;
+    staleFailureServed = false;
     await retry().click();
     await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
     assert.ok(await retry().isDisabled());
@@ -743,26 +782,35 @@ try {
     await page.waitForTimeout(50);
     assert.equal(retryPosts, 1);
     retryGate.resolve();
+    await dialog.getByText(zh ? "正在创建运行环境" : "Creating the runtime environment", { exact: true }).waitFor();
+    await dialog.getByText(zh ? "整体部署 · 第 1/3 阶段" : "Overall setup · Stage 1 of 3").waitFor();
+    assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
+    assert.equal(await dialog.getByRole("status").filter({ hasText: failedLabel }).count(), 0);
+    assert.equal(await retry().count(), 0);
+    assert.equal(retryPosts, 1);
+    holdStaleFailure = false;
+    staleFailureGate.resolve();
+    for (let attempt = 0; attempt < 200 && !staleFailureServed; attempt++)
+      await page.waitForTimeout(10);
+    assert.ok(staleFailureCalls >= 1 && staleFailureServed);
+    await page.waitForTimeout(50);
+    await dialog.getByText(zh ? "正在创建运行环境" : "Creating the runtime environment", { exact: true }).waitFor();
+    assert.equal(await dialog.getByRole("status").filter({ hasText: failedLabel }).count(), 0);
+    assert.equal(await retry().count(), 0);
+    assert.equal(await dialog.locator(".cw-omni-progress").getByText(downloadError, { exact: true }).count(), 0);
+    await unrouteAction3();
+    snapshotMode3 = "progress";
+    await dialog.getByText(zh ? "正在下载模型权重" : "Downloading model weights", { exact: true }).waitFor();
+    assert.equal(await dialog.locator(".cw-setup-stages [aria-current=step]").innerText(), zh ? "模型权重" : "Model weights");
+    snapshotMode3 = "retryFailed";
     await dialog.getByRole("status").filter({ hasText: failedLabel }).waitFor();
     await dialog.getByText(downloadError, { exact: true }).waitFor();
-    await retry().waitFor();
     await waitEnabled(retry());
-    assert.equal(
-      await dialog.getByText(
-        zh ? "正在创建运行环境" : "Creating the runtime environment",
-        { exact: true },
-      ).count(),
-      0,
-    );
-    assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
-    assert.equal(retryPosts, 1);
-    await unrouteAction3();
-    snapshotHasFailed = false;
     let failedReceiptPosts = 0;
     const unrouteAction3b = await installRoute(page, actionUrl, async (route) => {
       assert.equal(route.request().postDataJSON().action, "deploy");
       failedReceiptPosts++;
-      await route.fulfill({ json: { deployment: failedDeployment } });
+      await route.fulfill({ json: { deployment: retryFailedAgainDeployment } });
     });
     await retry().click();
     await waitEnabled(retry());
@@ -773,25 +821,75 @@ try {
     assert.equal(failedReceiptPosts, 1);
     await unrouteAction3b();
     await dialog.locator(".cw-local-back").click();
+    snapshotMode3 = "retryFailedAgain";
+    const catchUp3 = page.waitForResponse((response) =>
+      response.url().endsWith("/api/local-models?library=true") && response.ok());
+    await reload.click();
+    await catchUp3;
+    await page.waitForTimeout(50);
+    await windowsMoss.getByRole("status").filter({ hasText: failedLabel }).waitFor();
     await unrouteSnapshot3();
+    const cleared3 = page.waitForResponse((response) =>
+      response.url().endsWith("/api/local-models?library=true") && response.ok());
+    await reload.click();
+    await cleared3;
+    await windowsMoss.getByRole("button", { name: deployText, exact: true }).waitFor();
+    await windowsMoss.getByRole("button", { name: deployText, exact: true }).click();
+    const lostReceiptDeployment = { id: recipeId, recipeId, state: "preparing", installed: false,
+      accelerated: false, attempt: 1, statusRevision: 1,
+      progress: { phase: "creating_environment" } };
+    let ambiguousPosts = 0;
+    let ambiguousAccepted = false;
+    let reconciliationAvailable = false;
+    let reconciliationReads = 0;
+    const unrouteSnapshot5 = await installSnapshotRoute(page, snapshotUrl, async (json) => {
+      if (!ambiguousAccepted) return json;
+      reconciliationReads++;
+      if (!reconciliationAvailable)
+        return { fixtureStatus: 503, fixtureBody: { detail: "reconciliation unavailable" } };
+      json.deployments.push(lostReceiptDeployment);
+      return json;
+    });
+    const unrouteAction5 = await installRoute(page, actionUrl, async (route) => {
+      assert.equal(route.request().postDataJSON().action, "deploy");
+      ambiguousPosts++;
+      ambiguousAccepted = true;
+      await route.abort("failed");
+    });
+    const ambiguousDownload = dialog.getByRole("button", { name: downloadText, exact: true });
+    await ambiguousDownload.click();
+    await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
+    for (let attempt = 0; attempt < 300 && reconciliationReads < 1; attempt++)
+      await page.waitForTimeout(10);
+    assert.ok(reconciliationReads >= 1);
+    assert.ok(await ambiguousDownload.isDisabled());
+    await dialog.getByRole("alert").first().waitFor();
+    await ambiguousDownload.evaluate((button) => button.click());
+    await page.waitForTimeout(50);
+    assert.equal(ambiguousPosts, 1);
+    reconciliationAvailable = true;
+    await dialog.getByText(zh ? "正在创建运行环境" : "Creating the runtime environment", { exact: true }).waitFor();
+    assert.equal(ambiguousPosts, 1);
+    assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
+    await unrouteSnapshot5();
+    await unrouteAction5();
+    await dialog.locator(".cw-local-back").click();
     await reload.click();
     await windowsMoss.getByRole("button", { name: deployText, exact: true }).waitFor();
     const stoppedDeployment = { id: recipeId + "-stopped", recipeId, state: "stopped", installed: true,
-      accelerated: false, errorCode: null, progress: null, totalBytes: 1024, revision: null };
+      accelerated: false, errorCode: null, progress: null, totalBytes: 1024, revision: null,
+      attempt: 1, statusRevision: 1 };
     const preparingDeployment = { ...stoppedDeployment, state: "preparing",
+      attempt: 2, statusRevision: 1,
       progress: { phase: "creating_environment" } };
-    const readyDeployment = { ...stoppedDeployment, id: recipeId + "-ready", state: "ready", revision: 2 };
+    const readyDeployment = { ...stoppedDeployment, id: recipeId + "-ready", state: "ready", revision: 2,
+      attempt: 2, statusRevision: 2 };
     const startGate = Promise.withResolvers();
     let startPosts = 0;
-    let startActionDone = false;
-    let startSnapshotState = "preparing";
+    let startSnapshotState = "stopped";
     const unrouteSnapshot4 = await installSnapshotRoute(page, snapshotUrl, async (json) => {
       json.deployments.push(
-        startSnapshotState === "ready"
-          ? readyDeployment
-          : startActionDone
-            ? preparingDeployment
-            : stoppedDeployment,
+        startSnapshotState === "ready" ? readyDeployment : stoppedDeployment,
       );
       return json;
     });
@@ -800,7 +898,6 @@ try {
       if (body.action === "start") {
         startPosts++;
         await startGate.promise;
-        startActionDone = true;
         await route.fulfill({ json: { deployment: preparingDeployment } });
         return;
       }
@@ -819,20 +916,20 @@ try {
     await startButton.evaluate((button) => button.click());
     await page.waitForTimeout(50);
     assert.equal(startPosts, 1);
-    startGate.resolve();
-    await managedStartCard
-      .getByRole("status")
-      .filter({ hasText: zh ? "正在创建运行环境" : "Creating the runtime environment" })
-      .waitFor();
-    assert.equal(startPosts, 1);
-    assert.equal(await managedStartCard.getByText(submittingText, { exact: true }).count(), 0);
     startSnapshotState = "ready";
-    await page.locator(".cw-library-tabs").getByRole("button").first().click();
-    await reload.click();
-    await page.locator(".cw-library-tabs").getByRole("button").nth(1).click();
     await managedStartCard
       .getByRole("button", { name: zh ? "停止模型" : "Stop model", exact: true })
       .waitFor();
+    assert.equal(await managedStartCard.getByText(submittingText, { exact: true }).count(), 0);
+    assert.equal(startPosts, 1);
+    startGate.resolve();
+    await page.waitForTimeout(100);
+    await managedStartCard
+      .getByRole("button", { name: zh ? "停止模型" : "Stop model", exact: true })
+      .waitFor();
+    assert.equal(await managedStartCard.getByText(submittingText, { exact: true }).count(), 0);
+    assert.equal(await managedStartCard.getByText(zh ? "正在创建运行环境" : "Creating the runtime environment", { exact: true }).count(), 0);
+    assert.equal(startPosts, 1);
     await unrouteSnapshot4();
     await unrouteAction4();
     await page.locator(".cw-library-tabs").getByRole("button").first().click();

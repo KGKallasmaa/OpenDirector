@@ -65,79 +65,104 @@ export function mergeLocalDeployment(
   deployment: LocalDeployment,
 ): LocalModelsSnapshot | null {
   if (!snapshot) return null;
-  const exists = snapshot.deployments.some(
+  const existing = snapshot.deployments.find(
     (item) => item.recipeId === deployment.recipeId,
   );
+  if (!existing)
+    return { ...snapshot, deployments: [...snapshot.deployments, deployment] };
+  if (compareLocalDeployments(deployment, existing) === "stale")
+    return snapshot;
   return {
     ...snapshot,
-    deployments: exists
-      ? snapshot.deployments.map((item) =>
-          item.recipeId === deployment.recipeId ? deployment : item,
-        )
-      : [...snapshot.deployments, deployment],
+    deployments: snapshot.deployments.map((item) =>
+      item.recipeId === deployment.recipeId ? deployment : item,
+    ),
   };
 }
 
-const activeDeploymentStates = new Set<LocalDeployment["state"]>([
-  "preparing",
-  "downloading",
-  "starting",
-  "running",
-  "ready",
-]);
+export interface LocalDeploymentBaseline {
+  id?: string;
+  attempt?: number;
+  statusRevision?: number;
+  state?: LocalDeployment["state"];
+  errorCode?: string | null;
+}
 
-const deploymentStateRank: Partial<Record<LocalDeployment["state"], number>> = {
-  preparing: 1,
-  downloading: 2,
-  starting: 3,
-  running: 4,
-  ready: 4,
-};
+export function localDeploymentBaseline(
+  deployment: LocalDeployment | undefined,
+): LocalDeploymentBaseline | undefined {
+  if (!deployment) return undefined;
+  return {
+    id: deployment.id,
+    attempt: deployment.attempt,
+    statusRevision: deployment.statusRevision,
+    state: deployment.state,
+    errorCode: deployment.errorCode,
+  };
+}
 
-function deploymentRank(deployment: LocalDeployment) {
-  return deploymentStateRank[deployment.state] ?? 0;
+function deploymentOrder(
+  deployment: Pick<LocalDeployment, "attempt" | "statusRevision">,
+) {
+  return [deployment.attempt ?? 0, deployment.statusRevision ?? 0] as const;
+}
+
+function deploymentContent(deployment: LocalDeployment) {
+  return JSON.stringify([
+    deployment.id,
+    deployment.recipeId,
+    deployment.state,
+    deployment.errorCode,
+    deployment.installed,
+    deployment.revision ?? null,
+    deployment.totalBytes ?? null,
+    deployment.accelerated ?? null,
+    deployment.configId ?? null,
+    deployment.progress ?? null,
+  ]);
+}
+
+export function compareLocalDeployments(
+  candidate: LocalDeployment,
+  existing: LocalDeployment,
+): "newer" | "same" | "stale" {
+  const [candidateAttempt, candidateRevision] = deploymentOrder(candidate);
+  const [existingAttempt, existingRevision] = deploymentOrder(existing);
+  if (candidateAttempt !== existingAttempt)
+    return candidateAttempt > existingAttempt ? "newer" : "stale";
+  if (candidateRevision !== existingRevision)
+    return candidateRevision > existingRevision ? "newer" : "stale";
+  return deploymentContent(candidate) === deploymentContent(existing)
+    ? "same"
+    : "stale";
+}
+
+export function isNewDeploymentAttempt(
+  deployment: LocalDeployment,
+  baseline: LocalDeploymentBaseline | undefined,
+): boolean {
+  if (!baseline) return true;
+  return (deployment.attempt ?? 0) > (baseline.attempt ?? 0);
 }
 
 export function localSubmissionSettled(
   deployment: LocalDeployment | undefined,
   submission: LocalSubmission,
-  snapshotRevision?: number,
 ): boolean {
   if (submission.action === "remove") return deployment === undefined;
-  if (submission.action === "stop") return deployment?.state === "stopped";
-  if (submission.receipt?.state === "failed") return true;
   if (!deployment) return false;
-  if (deployment.state === "failed") {
-    if (submission.receipt) return true;
-    if (submission.previousState !== "failed") return true;
+  if (submission.action === "stop") {
+    if (deployment.state !== "stopped") return false;
+    if (!submission.baseline) return true;
+    const [attempt, revision] = deploymentOrder(deployment);
+    const [baselineAttempt, baselineRevision] = deploymentOrder(submission.baseline);
     return (
-      submission.previousErrorCode !== undefined &&
-      deployment.errorCode !== submission.previousErrorCode
+      attempt > baselineAttempt ||
+      (attempt === baselineAttempt && revision > baselineRevision)
     );
   }
-  if (submission.action === "restart") {
-    if (!activeDeploymentStates.has(deployment.state)) return false;
-    if (
-      (submission.previousState === "ready" ||
-        submission.previousState === "running") &&
-      deployment.state === submission.previousState &&
-      submission.receipt?.state !== deployment.state
-    )
-      return (
-        snapshotRevision !== undefined &&
-        submission.previousRevision !== undefined &&
-        snapshotRevision > submission.previousRevision
-      );
-    return (
-      !submission.receipt ||
-      deploymentRank(deployment) >= deploymentRank(submission.receipt)
-    );
-  }
-  if (!activeDeploymentStates.has(deployment.state)) return false;
-  return (
-    !submission.receipt ||
-    deploymentRank(deployment) >= deploymentRank(submission.receipt)
-  );
+  if (!submission.baseline) return true;
+  return isNewDeploymentAttempt(deployment, submission.baseline);
 }
 
 export function localSubmissionWaiting(
@@ -145,11 +170,7 @@ export function localSubmissionWaiting(
   deployment: LocalDeployment | undefined,
 ): LocalSubmission | undefined {
   if (!submission) return undefined;
-  if (
-    deployment &&
-    (deployment === submission.receipt ||
-      localSubmissionSettled(deployment, submission))
-  )
+  if (deployment && localSubmissionSettled(deployment, submission))
     return undefined;
   return submission;
 }

@@ -49,6 +49,8 @@ class LocalModels:
                 if value.get('configId'):
                     identifier(value['configId'])
                 self.records[value['id']] = {**value, 'registered': value.get('registered', False) or value.get('configId') in configured,
+                                              'attempt': int(value.get('attempt') or 1),
+                                              'statusRevision': int(value.get('statusRevision') or 1),
                                               'state': 'stopped', 'errorCode': None, 'progress': None}
             if any(item['registered'] for item in self.records.values()):
                 await self.backend.start_gateway(self.acquire)
@@ -64,11 +66,13 @@ class LocalModels:
 
     def _save(self):
         self.backend.save([{key: item.get(key) for key in
-            ('id', 'recipeId', 'configId', 'snapshot', 'revision', 'installed', 'totalBytes', 'registered', 'accelerated')}
+            ('id', 'recipeId', 'configId', 'snapshot', 'revision', 'installed', 'totalBytes', 'registered', 'accelerated',
+             'attempt', 'statusRevision')}
             for item in self.records.values()])
 
     def _update(self, record, *, affects_catalog=False, **changes):
         record.update(changes)
+        record['statusRevision'] = int(record.get('statusRevision') or 0) + 1
         self.revision += 1
         if affects_catalog:
             self.catalog_revision += 1
@@ -83,7 +87,8 @@ class LocalModels:
                 'deployments': self.deployments()}
 
     def deployments(self) -> list[dict[str, object]]:
-        fields = ('id', 'recipeId', 'configId', 'state', 'errorCode', 'progress', 'installed', 'revision', 'totalBytes', 'accelerated')
+        fields = ('id', 'recipeId', 'configId', 'state', 'errorCode', 'progress', 'installed', 'revision', 'totalBytes',
+                  'accelerated', 'attempt', 'statusRevision')
         return [{key: item.get(key) for key in fields} for item in self.records.values()]
 
     def record(self, deployment_id):
@@ -146,8 +151,10 @@ class LocalModels:
             deployment_id = str(uuid4())
             record = {'id': deployment_id, 'recipeId': recipe_id,
                       'configId': str(uuid5(UUID(deployment_id), 'model-config')), 'installed': False, 'registered': False,
-                      'revision': None, 'snapshot': None, 'totalBytes': None}
+                      'revision': None, 'snapshot': None, 'totalBytes': None,
+                      'attempt': 0, 'statusRevision': 0}
             self.records[record['id']] = record
+        record['attempt'] = int(record.get('attempt') or 0) + 1
         if accelerated is not None:
             record['accelerated'] = accelerated
         elif 'optionalAdapter' in self.recipes[recipe_id] and record.get('accelerated') is None:

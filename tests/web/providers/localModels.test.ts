@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  compareLocalDeployments,
+  localDeploymentBaseline,
   localDeploymentErrorKey,
   localDeploymentStatusKey,
   localSubmissionSettled,
@@ -23,6 +25,8 @@ const deployment = (
   errorCode: null,
   installed: false,
   revision: null,
+  attempt: 1,
+  statusRevision: 1,
   totalBytes: null,
   progress: null,
   ...changes,
@@ -46,6 +50,15 @@ const snapshot = (
   runtime: { id: "runtime-one", state: "ready", shared: true },
   recipes: [],
   deployments,
+});
+
+const submission = (
+  changes: Partial<LocalSubmission> = {},
+): LocalSubmission => ({
+  operationId: "operation-one",
+  action: "deploy",
+  state: "accepted",
+  ...changes,
 });
 
 test("Local deployment status unifies preparation phases and failures", () => {
@@ -86,23 +99,132 @@ test("Local deployment status unifies preparation phases and failures", () => {
   assert.equal(localDeploymentErrorKey(null), null);
 });
 
-test("Local deployment receipts update the matching snapshot record immediately", () => {
-  const previous = deployment({
-    state: "downloading",
-    progress: { phase: "downloading_package" },
+test("Local deployment freshness uses authoritative attempt and status revision", () => {
+  const oldFailure = deployment({
+    state: "failed",
+    errorCode: "local_model_download",
+    attempt: 1,
+    statusRevision: 5,
   });
-  const receipt = deployment({
+  const retryReceipt = deployment({
     state: "preparing",
     progress: { phase: "creating_environment" },
+    attempt: 2,
+    statusRevision: 1,
   });
-  const added = mergeLocalDeployment(snapshot([]), receipt);
-  assert.deepEqual(added?.deployments, [receipt]);
-  const replaced = mergeLocalDeployment(snapshot([previous]), receipt);
-  assert.deepEqual(replaced?.deployments, [receipt]);
-  assert.equal(snapshot([previous]).deployments[0].state, "downloading");
-  assert.equal(mergeLocalDeployment(null, receipt), null);
+  const delayedReceipt = deployment({
+    state: "preparing",
+    progress: { phase: "creating_environment" },
+    attempt: 2,
+    statusRevision: 1,
+  });
+  const ready = deployment({
+    state: "ready",
+    attempt: 2,
+    statusRevision: 4,
+  });
+  assert.equal(compareLocalDeployments(retryReceipt, oldFailure), "newer");
+  assert.equal(compareLocalDeployments(oldFailure, retryReceipt), "stale");
+  assert.equal(compareLocalDeployments(delayedReceipt, ready), "stale");
+  assert.equal(compareLocalDeployments(ready, delayedReceipt), "newer");
+
+  const packageDownload = deployment({
+    state: "downloading",
+    progress: { phase: "downloading_package" },
+    attempt: 3,
+    statusRevision: 2,
+  });
+  const preparingEnvironment = deployment({
+    state: "preparing",
+    progress: { phase: "creating_environment" },
+    attempt: 3,
+    statusRevision: 3,
+  });
+  assert.equal(
+    compareLocalDeployments(preparingEnvironment, packageDownload),
+    "newer",
+  );
+  assert.equal(
+    compareLocalDeployments(packageDownload, preparingEnvironment),
+    "stale",
+  );
+
+  const initial = snapshot([oldFailure]);
+  const withReceipt = mergeLocalDeployment(initial, retryReceipt);
+  assert.deepEqual(withReceipt?.deployments, [retryReceipt]);
+  const afterDelayedOldFailure = mergeLocalDeployment(withReceipt, oldFailure);
+  assert.deepEqual(afterDelayedOldFailure?.deployments, [retryReceipt]);
+  const withNewerSnapshot = mergeLocalDeployment(
+    afterDelayedOldFailure,
+    preparingEnvironment,
+  );
+  assert.deepEqual(withNewerSnapshot?.deployments, [preparingEnvironment]);
+  assert.equal(
+    mergeLocalDeployment(withNewerSnapshot, packageDownload)?.deployments[0],
+    preparingEnvironment,
+  );
+  assert.deepEqual(mergeLocalDeployment(snapshot([]), retryReceipt)?.deployments, [
+    retryReceipt,
+  ]);
+  assert.equal(mergeLocalDeployment(null, retryReceipt), null);
+  assert.equal(initial.deployments[0].state, "failed");
 });
-test("Local deployment submissions wait for an action-specific result", () => {
+
+test("Old failure snapshots do not settle an accepted retry", () => {
+  const oldFailure = deployment({
+    state: "failed",
+    errorCode: "local_model_download",
+    attempt: 1,
+    statusRevision: 5,
+  });
+  const retrying = submission({
+    baseline: localDeploymentBaseline(oldFailure),
+    receipt: deployment({
+      state: "preparing",
+      progress: { phase: "creating_environment" },
+      attempt: 2,
+      statusRevision: 1,
+    }),
+  });
+
+  assert.equal(localSubmissionSettled(oldFailure, retrying), false);
+  assert.equal(localSubmissionWaiting(retrying, oldFailure), retrying);
+
+  const currentProgress = deployment({
+    state: "downloading",
+    progress: { phase: "downloading_weights", completedBytes: 3, totalBytes: 5 },
+    attempt: 2,
+    statusRevision: 2,
+  });
+  assert.equal(localSubmissionSettled(currentProgress, retrying), true);
+  assert.equal(localSubmissionWaiting(retrying, currentProgress), undefined);
+
+  const state = mergeLocalDeployment(snapshot([currentProgress]), oldFailure);
+  assert.deepEqual(state?.deployments, [currentProgress]);
+});
+
+test("A genuine same-error terminal retry settles on the new attempt", () => {
+  const oldFailure = deployment({
+    state: "failed",
+    errorCode: "local_model_download",
+    attempt: 1,
+    statusRevision: 5,
+  });
+  const retrying = submission({
+    baseline: localDeploymentBaseline(oldFailure),
+  });
+  const newFailure = deployment({
+    state: "failed",
+    errorCode: "local_model_download",
+    attempt: 2,
+    statusRevision: 1,
+  });
+  assert.equal(localSubmissionSettled(oldFailure, retrying), false);
+  assert.equal(localSubmissionSettled(newFailure, retrying), true);
+  assert.equal(localSubmissionWaiting(retrying, newFailure), undefined);
+});
+
+test("Local deployment submissions settle by action and authoritative revision", () => {
   const stopped = deployment({ id: "existing", state: "stopped" });
   const failed = deployment({
     id: "existing",
@@ -113,102 +235,64 @@ test("Local deployment submissions wait for an action-specific result", () => {
     id: "existing",
     state: "preparing",
     progress: { phase: "creating_environment" },
+    attempt: 2,
+    statusRevision: 1,
   });
-  const downloading = deployment({
-    id: "existing",
-    state: "downloading",
-    progress: { phase: "downloading_weights" },
+
+  const deployFromEmpty = submission({ baseline: undefined });
+  assert.equal(localSubmissionSettled(undefined, deployFromEmpty), false);
+  assert.equal(localSubmissionSettled(preparing, deployFromEmpty), true);
+
+  const deployAfterFailure = submission({
+    baseline: localDeploymentBaseline(deployment({ id: "existing", state: "failed", attempt: 1 })),
   });
-  const deploy: LocalSubmission = {
-    action: "deploy",
-    state: "accepted",
-    previousState: "failed",
-    previousErrorCode: "local_model_download",
-  };
-  assert.equal(localSubmissionSettled(undefined, deploy), false);
-  assert.equal(localSubmissionSettled(failed, deploy), false);
-  assert.equal(localSubmissionSettled(stopped, deploy), false);
-  assert.equal(localSubmissionSettled(preparing, deploy), true);
+  assert.equal(localSubmissionSettled(failed, deployAfterFailure), false);
+  assert.equal(
+    localSubmissionSettled(deployment({ ...failed, attempt: 2 }), deployAfterFailure),
+    true,
+  );
+  assert.equal(localSubmissionSettled(preparing, deployAfterFailure), true);
+  assert.equal(localSubmissionSettled(stopped, deployAfterFailure), false);
 
-  const receipt: LocalSubmission = {
-    action: "deploy",
-    state: "accepted",
-    previousState: "failed",
-    previousErrorCode: "local_model_download",
-    receipt: downloading,
-  };
-  assert.equal(localSubmissionSettled(preparing, receipt), false);
-  assert.equal(localSubmissionWaiting(receipt, downloading), undefined);
-  assert.equal(localSubmissionWaiting(receipt, preparing), receipt);
-  assert.equal(localSubmissionSettled(failed, receipt), true);
-  assert.equal(localSubmissionWaiting(receipt, failed), undefined);
-  assert.equal(localSubmissionSettled(downloading, receipt), true);
-
-  const retrying: LocalSubmission = {
-    action: "deploy",
-    state: "accepted",
-    previousState: "failed",
-    previousErrorCode: "local_model_download",
-    receipt: preparing,
-  };
-  assert.equal(localSubmissionSettled(failed, retrying), true);
-  assert.equal(localSubmissionWaiting(retrying, failed), undefined);
-
-  const failedReceipt: LocalSubmission = {
-    action: "deploy",
-    state: "accepted",
-    previousState: "failed",
-    previousErrorCode: "local_model_download",
-    receipt: failed,
-  };
-  const otherFailed = deployment({
-    id: "other",
-    state: "failed",
-    errorCode: "local_model_download",
-  });
-  assert.equal(localSubmissionSettled(failed, failedReceipt), true);
-  assert.equal(localSubmissionSettled(otherFailed, failedReceipt), true);
-  assert.equal(localSubmissionSettled(preparing, failedReceipt), true);
-  assert.equal(localSubmissionSettled(undefined, failedReceipt), true);
-  assert.equal(localSubmissionWaiting(failedReceipt, otherFailed), undefined);
-
-  const restartFailed: LocalSubmission = {
-    action: "restart",
-    state: "accepted",
-    previousState: "ready",
-    receipt: preparing,
-  };
-  assert.equal(localSubmissionSettled(failed, restartFailed), true);
-
-  const stop: LocalSubmission = {
+  const readyBaseline = localDeploymentBaseline(
+    deployment({ state: "ready", attempt: 4, statusRevision: 8 }),
+  );
+  const stop = submission({
     action: "stop",
-    state: "accepted",
-    previousState: "ready",
-  };
-  assert.equal(localSubmissionSettled(deployment({ state: "ready" }), stop), false);
-  assert.equal(localSubmissionSettled(deployment({ state: "stopped" }), stop), true);
+    baseline: readyBaseline,
+  });
+  assert.equal(localSubmissionSettled(deployment({ state: "ready", attempt: 4, statusRevision: 8 }), stop), false);
+  assert.equal(localSubmissionSettled(deployment({ state: "stopped", attempt: 4, statusRevision: 8 }), stop), false);
+  assert.equal(localSubmissionSettled(deployment({ state: "stopped", attempt: 4, statusRevision: 9 }), stop), true);
 
-  const restart: LocalSubmission = {
+  const restart = submission({
     action: "restart",
-    state: "accepted",
-    previousState: "ready",
-  };
-  assert.equal(localSubmissionSettled(deployment({ state: "ready" }), restart), false);
-  assert.equal(localSubmissionSettled(preparing, restart), true);
-  const restarting: LocalSubmission = {
-    action: "restart",
-    state: "accepted",
-    previousState: "ready",
-    previousRevision: 4,
-    receipt: preparing,
-  };
-  assert.equal(localSubmissionSettled(deployment({ state: "ready" }), restarting, 4), false);
-  assert.equal(localSubmissionSettled(deployment({ state: "ready" }), restarting, 5), true);
+    baseline: readyBaseline,
+  });
+  assert.equal(localSubmissionSettled(deployment({ state: "ready", attempt: 4, statusRevision: 9 }), restart), false);
+  assert.equal(localSubmissionSettled(deployment({ state: "preparing", attempt: 5, statusRevision: 1 }), restart), true);
+  assert.equal(localSubmissionSettled(failed, restart), false);
 
-  const remove: LocalSubmission = {
+  const failedReceipt = submission({
+    baseline: localDeploymentBaseline(deployment({ state: "failed", attempt: 1 })),
+    receipt: deployment({ state: "failed", errorCode: "local_model_download", attempt: 2, statusRevision: 1 }),
+  });
+  assert.equal(localSubmissionSettled(deployment({ state: "failed", attempt: 1, statusRevision: 5 }), failedReceipt), false);
+  assert.equal(localSubmissionSettled(deployment({ state: "failed", errorCode: "local_model_download", attempt: 2, statusRevision: 1 }), failedReceipt), true);
+
+  const remove = submission({
     action: "remove",
-    state: "accepted",
-  };
+    baseline: localDeploymentBaseline(stopped),
+  });
   assert.equal(localSubmissionSettled(stopped, remove), false);
   assert.equal(localSubmissionSettled(undefined, remove), true);
+});
+
+test("Local deployment waiting hides the submitting state once progress is authoritative", () => {
+  const baseline = deployment({ state: "failed", errorCode: "local_model_download", attempt: 1 });
+  const pending = submission({ state: "submitting", baseline: localDeploymentBaseline(baseline) });
+  assert.equal(localSubmissionWaiting(pending, baseline), pending);
+  const receipt = deployment({ state: "preparing", attempt: 2, statusRevision: 1 });
+  assert.equal(localSubmissionWaiting({ ...pending, state: "accepted", receipt }, receipt), undefined);
+  assert.equal(localSubmissionWaiting(undefined, receipt), undefined);
 });

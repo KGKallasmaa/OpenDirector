@@ -92,7 +92,8 @@ class LocalEngines:
 
     @staticmethod
     def public_record(record: dict[str, object]) -> dict[str, object]:
-        return {key: record[key] for key in ('id', 'recipeId', 'state', 'installed', 'errorCode', 'capabilities', 'configId')
+        return {key: record[key] for key in ('id', 'recipeId', 'state', 'installed', 'errorCode', 'capabilities',
+                                             'configId', 'attempt', 'statusRevision')
                 if key in record}
 
     async def inventory(self) -> dict[str, object]:
@@ -223,6 +224,14 @@ class ComfyEngine:
         self.worker: threading.Thread | None = None
         self.failure: str | None = None
         self.lock = asyncio.Lock()
+        self._attempt = 0
+        self._status_revision = 0
+        self._observed_signature: str | None = None
+
+    def _begin_attempt(self) -> None:
+        self._attempt += 1
+        self._status_revision += 1
+        self._observed_signature = None
 
     def directories(self) -> dict[str, str]:
         return {'runtime': str(self.manager.root / 'runtime'), 'weights': str(self.manager.layout.models),
@@ -232,6 +241,19 @@ class ComfyEngine:
         return [catalog.library_recipe(system=self.device['platform'], arch=self.device['arch'])]
 
     async def deployment(self, recipe_id: str) -> dict[str, object] | None:
+        record = await self._deployment(recipe_id)
+        if record is None:
+            self._observed_signature = None
+            return None
+        signature = json.dumps(record, sort_keys=True, default=str)
+        if signature != self._observed_signature:
+            self._observed_signature = signature
+            self._status_revision += 1
+        record['attempt'] = self._attempt
+        record['statusRevision'] = self._status_revision
+        return record
+
+    async def _deployment(self, recipe_id: str) -> dict[str, object] | None:
         if self.installing:
             progress = await asyncio.to_thread(self.progress)
             return {'id': recipe_id, 'recipeId': recipe_id, 'installed': False,
@@ -318,6 +340,7 @@ class ComfyEngine:
             raise ProjectError(str(error), 409, code=error.code)
         if not set(capabilities).issubset(catalog.CAPABILITY_IDS):
             raise local_error('local_model_recipe', 422)
+        self._begin_attempt()
         self.failure = None
 
         def run() -> None:
@@ -362,6 +385,7 @@ class ComfyEngine:
                 if command.action == 'deploy':
                     return self.begin_install(command.accept_license, capabilities)
                 if command.action in ('start', 'restart'):
+                    self._begin_attempt()
                     if command.action == 'restart':
                         await asyncio.to_thread(self.manager.stop)
                         self.catalog_revision += 1
@@ -452,10 +476,10 @@ class MossEngine(ComfyEngine):
             return moss.RECIPE_ID
         return None
 
-    async def deployment(self, recipe_id: str) -> dict[str, object] | None:
+    async def _deployment(self, recipe_id: str) -> dict[str, object] | None:
         if not self.installing and not self.failure and self.manager.removed:
             return None
-        record = await super().deployment(recipe_id)
+        record = await super()._deployment(recipe_id)
         if record:
             if record['state'] == 'running':
                 record['state'] = 'ready'
@@ -530,6 +554,7 @@ class MossEngine(ComfyEngine):
                 if await asyncio.to_thread(self.manager.supervisor.running):
                     raise local_error('local_model_busy')
                 await asyncio.to_thread(self.manager.installer.select_profile)
+                self._begin_attempt()
                 self.failure = None
                 self.install_accelerated = command.accelerated is not False
                 self.worker = threading.Thread(target=self.install, args=(self.install_accelerated,),
@@ -538,6 +563,7 @@ class MossEngine(ComfyEngine):
                 return
             if command.action == 'restart':
                 await asyncio.to_thread(self.manager.stop)
+            self._begin_attempt()
             self.logs.mark('start', begin=True)
             try:
                 await asyncio.to_thread(self.start_and_connect, command.accelerated)

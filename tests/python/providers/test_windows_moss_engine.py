@@ -175,11 +175,14 @@ def test_moss_lifecycle_with_range_download_and_persisted_modes(tmp_path, monkey
 
     with httpx.Client(transport=httpx.MockTransport(fetch)) as client:
         installer._client = client
-        command('deploy', accelerated=False)
+        first = command('deploy', accelerated=False)
         engine.worker.join(5)
         assert not engine.installing
         record = asyncio.run(engines.deployment(moss.RECIPE_ID))
         assert record['state'] == 'ready'
+        assert record['id'] == first['id'] == moss.RECIPE_ID
+        assert record['attempt'] == first['attempt'] == 1
+        assert record['statusRevision'] > first['statusRevision']
         logs = asyncio.run(engines.logs(moss.RECIPE_ID, '', (), ''))
         assert [part['phase'] for part in logs['parts']] == ['environment', 'download', 'start', 'service']
         assert any(files[0].path in text for _, text in logs['parts'][1]['rows'])
@@ -198,9 +201,15 @@ def test_moss_lifecycle_with_range_download_and_persisted_modes(tmp_path, monkey
             patch.setattr(local_hardware, 'nvidia_gpus', lambda: ())
             assert MossManager(manager.root).memory_profile == profile
         assert engines.job_metadata(config) == {'localEngine': 'comfyui', 'localRecipeId': moss.RECIPE_ID}
-        assert command('stop')['state'] == 'stopped'
+        stopped = command('stop')
+        assert stopped['state'] == 'stopped'
+        assert stopped['attempt'] == record['attempt'] == 1
+        assert stopped['statusRevision'] > record['statusRevision']
         assert not MossManager(manager.root).accelerated
-        assert command('start', accelerated=True)['state'] == 'ready'
+        started = command('start', accelerated=True)
+        assert started['state'] == 'ready'
+        assert started['attempt'] == 2
+        assert started['statusRevision'] > stopped['statusRevision']
         assert requests[-1].endswith(moss.LORA.filename)
         assert MossManager(manager.root).accelerated
         updated, = engine.connections()
@@ -210,9 +219,12 @@ def test_moss_lifecycle_with_range_download_and_persisted_modes(tmp_path, monkey
         assert not engine.connections()
         assert all((manager.layout.models / item.path).exists() for item in files)
         monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 1024 ** 3)
-        command('deploy')
+        redeployed = command('deploy')
+        assert redeployed['id'] == moss.RECIPE_ID and redeployed['attempt'] == 3
         engine.worker.join(5)
-        assert asyncio.run(engines.deployment(moss.RECIPE_ID))['state'] == 'ready'
+        final_record = asyncio.run(engines.deployment(moss.RECIPE_ID))
+        assert final_record['state'] == 'ready'
+        assert final_record['attempt'] == 3
         assert len(requests) == len(files)
         assert command('remove') is None
         assert not engine.cached_weight().inUse
@@ -228,9 +240,31 @@ def test_moss_deployment_progress(tmp_path, step, state):
     engine.progress = lambda: {'step': step, 'downloaded': 12, 'total': 24}
     record = asyncio.run(engine.deployment(moss.RECIPE_ID))
     assert record['state'] == state
+    assert record['id'] == moss.RECIPE_ID
+    assert record['attempt'] == 0 and record['statusRevision'] >= 1
     if step == 'weights':
         assert record['progress']['completedBytes'] == 12
         assert record['progress']['totalBytes'] == 24
+
+
+def test_moss_package_download_to_environment_preparing_advances_status_revision(tmp_path):
+    engine = engine_for(tmp_path)
+    engine.worker = SimpleNamespace(is_alive=lambda: True)
+    engine.progress = lambda: {
+        'step': 'package', 'phase': 'downloading_package', 'artifact': 'portable.7z',
+        'completedBytes': 10, 'totalBytes': 20, 'sourceHost': 'mirror.test',
+    }
+    downloading = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert downloading['id'] == moss.RECIPE_ID
+    assert downloading['state'] == 'downloading'
+    assert downloading['progress']['phase'] == 'downloading_package'
+    engine.progress = lambda: {'step': 'environment'}
+    preparing = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert preparing['id'] == downloading['id'] == moss.RECIPE_ID
+    assert preparing['state'] == 'preparing'
+    assert preparing['progress']['phase'] == 'creating_environment'
+    assert preparing['attempt'] == downloading['attempt']
+    assert preparing['statusRevision'] > downloading['statusRevision']
 
 
 def test_portable_transfer_reports_current_file_and_resets_on_retry(tmp_path, monkeypatch):
