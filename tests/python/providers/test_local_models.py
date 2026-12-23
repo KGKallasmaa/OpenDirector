@@ -727,11 +727,65 @@ def test_local_model_registration_failure_is_distinct(tmp_path, monkeypatch, fai
         assert response.status_code == 202
         value = wait_state(client, response.json()['id'], 'failed')
         assert value['errorCode'] == 'local_model_register'
-        assert value['progress'] is None
+        assert value['failureStage'] == 'registering_model'
+        assert value['progress']['phase'] == 'registering_model'
+        assert value['progress']['milestone'] == 'service_ready'
+        assert isinstance(value['progress']['phaseStartedAt'], int)
+        assert isinstance(value['progress']['lastProgressAt'], int)
         assert client.get('/api/model-configs').json() == []
         logs = client.get('/api/local-models/recipes/moss-image-base/logs').json()
         assert logs['options'][0]['error'] == 'local_model_register'
         assert logs['parts']
+
+
+def test_local_model_failure_receipt_survives_reopen_and_retry_clears(tmp_path, monkeypatch):
+    backend = FakeBackend(tmp_path)
+    with application(tmp_path, backend) as (client, service, _):
+        async def fail_gateway(acquire):
+            raise RuntimeError('gateway unavailable')
+
+        monkeypatch.setattr(backend, 'start_gateway', fail_gateway)
+        response = client.post('/api/local-models', json={'recipeId': 'moss-image-base'})
+        assert response.status_code == 202
+        failed = wait_state(client, response.json()['id'], 'failed')
+        assert failed['errorCode'] == 'local_model_register'
+        assert failed['failureStage'] == 'registering_model'
+        started = failed['progress']['phaseStartedAt']
+
+    saved = json.loads(backend.state_file.read_text(encoding='utf-8'))['deployments'][0]
+    assert saved['id'] == failed['id']
+    assert saved['state'] == 'failed'
+    assert saved['errorCode'] == 'local_model_register'
+    assert saved['failureStage'] == 'registering_model'
+    assert saved['progress']['phase'] == 'registering_model'
+    assert saved['progress']['phaseStartedAt'] == started
+
+    with application(tmp_path) as (client, service, reopened_backend):
+        reopened = client.get('/api/local-models').json()['deployments'][0]
+        assert reopened['id'] == failed['id']
+        assert reopened['state'] == 'failed'
+        assert reopened['errorCode'] == 'local_model_register'
+        assert reopened['failureStage'] == 'registering_model'
+        assert reopened['progress']['phase'] == 'registering_model'
+        assert reopened['progress']['milestone'] == 'service_ready'
+        assert reopened['progress']['phaseStartedAt'] == started
+        retry = client.post(f"/api/local-models/{failed['id']}/start")
+        assert retry.status_code == 202
+        ready = wait_state(client, failed['id'], 'ready')
+        assert ready['errorCode'] is None
+        assert ready.get('failureStage') is None
+        assert ready['progress'] is None
+        row = json.loads(reopened_backend.state_file.read_text(encoding='utf-8'))['deployments'][0]
+        for key in ('state', 'errorCode', 'failureStage', 'progress'):
+            assert key not in row
+
+    with application(tmp_path) as (client, _, _):
+        reopened = client.get('/api/local-models').json()['deployments'][0]
+        assert reopened['id'] == failed['id']
+        assert reopened['state'] == 'stopped'
+        assert reopened['errorCode'] is None
+        assert reopened.get('failureStage') is None
+        assert reopened['progress'] is None
 
 
 def test_local_h3_status_reads_persisted_failure(tmp_path, monkeypatch):

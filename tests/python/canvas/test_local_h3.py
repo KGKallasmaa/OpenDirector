@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import json
 import os
@@ -87,6 +88,28 @@ def test_download_is_resumable(tmp_path, range_server, monkeypatch):
         modelscope.download(client, f'{range_server}/model', destination, size=len(PAYLOAD),
                             sha256=hashlib.sha256(PAYLOAD).hexdigest(), workers=2, chunk_bytes=256 * 1024)
     assert destination.read_bytes() == PAYLOAD
+
+
+def test_download_preserves_disk_full_without_retrying(tmp_path, range_server, monkeypatch):
+    destination = tmp_path / 'model.safetensors'
+    part = destination.with_name(destination.name + '.part')
+    original_open = Path.open
+    attempts = []
+
+    def fail_open(self, mode='r', *args, **kwargs):
+        if self == part and mode == 'r+b':
+            attempts.append(mode)
+            raise OSError(errno.ENOSPC, 'No space left on device')
+        return original_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', fail_open)
+    monkeypatch.setattr(modelscope.time, 'sleep', lambda _: None)
+    with httpx.Client() as client, pytest.raises(OSError) as error:
+        modelscope.download(client, f'{range_server}/model', destination, size=len(PAYLOAD),
+                            sha256=hashlib.sha256(PAYLOAD).hexdigest(), workers=1,
+                            chunk_bytes=len(PAYLOAD))
+    assert error.value.errno == errno.ENOSPC
+    assert attempts == ['r+b']
 
 
 def test_download_rejects_bad_digest(tmp_path, range_server):

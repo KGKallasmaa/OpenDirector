@@ -1,5 +1,6 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import errno
 import hashlib
 import json
 import sys
@@ -790,6 +791,192 @@ def test_comfy_busy_start_does_not_poison_or_leave_open_log(tmp_path, monkeypatc
     logs = asyncio.run(LocalEngines(engine).logs('comfyui-h3-lite', '', (), ''))
     assert logs['options'][0]['error'] == 'local_model_busy'
     assert logs['options'][0]['finished'] is not None
+
+
+@pytest.mark.parametrize('engine_kind', ['moss', 'comfy'])
+@pytest.mark.parametrize(('scenario', 'expected', 'stage'), [
+    ('download', 'local_model_download', 'downloading_package'),
+    ('extraction-disk', 'local_model_disk', 'extracting_environment'),
+])
+def test_runtime_package_download_and_extraction_failures_keep_their_cause(
+    tmp_path, monkeypatch, engine_kind, scenario, expected, stage,
+):
+    from opendirector.local_h3 import installer as installer_module
+    from opendirector.local_h3 import modelscope
+
+    if engine_kind == 'moss':
+        engine = engine_for(tmp_path)
+        recipe_id = moss.RECIPE_ID
+    else:
+        engine = ComfyEngine(LocalH3Manager(tmp_path / 'h3'), engine_host(tmp_path))
+        recipe_id = engine.recipes()[0].id
+    installer = engine.manager.installer
+    monkeypatch.setattr(type(installer), 'platform_ok', True)
+    monkeypatch.setattr(installer_module, 'installation_space', lambda *args, **kwargs: ())
+    monkeypatch.setattr(installer_module, 'require_space', lambda *args, **kwargs: None)
+
+    def download(client, url, target, *, size, sha256, progress):
+        progress(0, size)
+        if scenario == 'download':
+            raise httpx.ConnectError('offline', request=httpx.Request('GET', url))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b'x')
+        progress(size, size)
+        return 'downloaded'
+
+    def extract(args, cwd=None):
+        if 'x' in args:
+            raise OSError(errno.ENOSPC, 'No space left on device')
+        return ''
+
+    monkeypatch.setattr(modelscope, 'download', download)
+    monkeypatch.setattr(installer, '_run', extract)
+    if engine_kind == 'moss':
+        engine.install(False)
+    else:
+        engine.begin_install(True, ['t2v'])
+        engine.worker.join(5)
+        assert not engine.worker.is_alive()
+    assert engine.failure == expected
+    assert engine.failure_stage == stage
+    record = asyncio.run(engine.deployment(recipe_id))
+    assert record['state'] == 'failed'
+    assert record['errorCode'] == expected
+    assert record['failureStage'] == stage
+    state = json.loads(installer.layout.state.read_text(encoding='utf-8'))
+    assert state['errorCode'] == expected and state['failureStage'] == stage
+    logs = asyncio.run(LocalEngines(engine).logs(recipe_id, '', (), ''))
+    assert logs['options'][0]['error'] == expected
+    assert logs['parts']
+
+
+def moss_start_engine(tmp_path, monkeypatch):
+    engine = engine_for(tmp_path)
+    manager = engine.manager
+    installer = manager.installer
+    launches = []
+    monkeypatch.setattr(MossInstaller, 'platform_ok', True)
+    monkeypatch.setattr(installer, 'status', lambda *args, **kwargs: SimpleNamespace(installed=True))
+    monkeypatch.setattr(manager, 'status', lambda *args, **kwargs: {
+        'installed': True, 'running': bool(launches), 'env_ready': True, 'weights_bytes': 1,
+        'capabilities': {'t2i': True}})
+    monkeypatch.setattr(manager, 'check_cuda', lambda: None)
+    monkeypatch.setattr(manager, 'stop', lambda: True)
+    monkeypatch.setattr(manager.supervisor, 'running', lambda: launches[-1] if launches else None)
+    monkeypatch.setattr(manager.supervisor, 'start', lambda **kwargs: launches.append(Running(11, 18288, 0)) or launches[-1])
+    monkeypatch.setattr(manager, 'connection', lambda *args, **kwargs: {
+        'kind': 'image', 'url': 'http://127.0.0.1:18288', 'modelId': moss.MODEL_ID,
+        'localCapabilities': ['t2i', 'accelerated']})
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 100 * 1024 ** 3)
+    installer.record_phase('finalizing_download', step='installed', milestone='installation_complete')
+    return engine, installer, launches
+
+
+@pytest.mark.parametrize('action', ['start', 'restart'])
+def test_moss_explicit_start_downloads_missing_adapter_with_measured_progress(tmp_path, monkeypatch, action):
+    from opendirector.local_h3 import modelscope
+
+    adapter_bytes = b'0123456789'
+    adapter = catalog.Artifact('loras/test-adapter.safetensors', len(adapter_bytes),
+                               hashlib.sha256(adapter_bytes).hexdigest())
+    monkeypatch.setattr(moss, 'LORA', adapter)
+    engine, installer, launches = moss_start_engine(tmp_path, monkeypatch)
+    recipe = engine.recipes()[0]
+    order = []
+    started, release = threading.Event(), threading.Event()
+
+    def download(client, url, target, *, size, sha256, progress):
+        order.append('download-start')
+        progress(0, size)
+        progress(4, size)
+        started.set()
+        assert release.wait(3)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(adapter_bytes)
+        progress(size, size)
+        order.append('download-end')
+        return 'downloaded'
+
+    monkeypatch.setattr(modelscope, 'download', download)
+    original_start = engine.manager.supervisor.start
+
+    def start(**kwargs):
+        order.append('supervisor-start')
+        return original_start(**kwargs)
+
+    monkeypatch.setattr(engine.manager.supervisor, 'start', start)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(asyncio.run, engine.execute(
+            recipe, LocalAction(action=action, deployment_id=moss.RECIPE_ID, accelerated=True)))
+        try:
+            assert started.wait(3)
+            record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+            progress = record['progress']
+            assert record['state'] == 'downloading'
+            assert progress['phase'] == 'downloading_weights'
+            assert progress['milestone'] == 'downloading_weights'
+            assert progress['artifact'] == adapter.path
+            assert progress['downloaded'] == 4 and progress['total'] == 10
+            assert progress['completedBytes'] == 4 and progress['totalBytes'] == 10
+            assert progress['percent'] == 40
+            assert isinstance(progress['phaseStartedAt'], int)
+            assert isinstance(progress['lastProgressAt'], int)
+            assert order == ['download-start'] and not launches
+        finally:
+            release.set()
+        task.result(5)
+    record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert record['state'] == 'ready'
+    assert record['errorCode'] is None
+    assert record.get('progress') is None
+    assert order == ['download-start', 'download-end', 'supervisor-start']
+    assert len(launches) == 1 and engine.failure is None
+    assert installer.progress_snapshot()['phase'] == 'registering_model'
+
+
+@pytest.mark.parametrize('action', ['start', 'restart'])
+@pytest.mark.parametrize(('failure', 'expected'), [
+    ('network', 'local_model_download'),
+    ('disk', 'local_model_disk'),
+])
+def test_moss_explicit_start_missing_adapter_failure_reports_download_stage(
+    tmp_path, monkeypatch, action, failure, expected,
+):
+    from opendirector.local_h3 import modelscope
+
+    adapter_bytes = b'0123456789'
+    adapter = catalog.Artifact('loras/test-adapter.safetensors', len(adapter_bytes),
+                               hashlib.sha256(adapter_bytes).hexdigest())
+    monkeypatch.setattr(moss, 'LORA', adapter)
+    engine, installer, launches = moss_start_engine(tmp_path, monkeypatch)
+    recipe = engine.recipes()[0]
+
+    def download(client, url, target, *, size, sha256, progress):
+        progress(0, size)
+        progress(4, size)
+        if failure == 'network':
+            raise httpx.ConnectError('offline', request=httpx.Request('GET', url))
+        raise OSError(errno.ENOSPC, 'No space left on device')
+
+    monkeypatch.setattr(modelscope, 'download', download)
+    with pytest.raises(ProjectError) as raised:
+        asyncio.run(engine.execute(
+            recipe, LocalAction(action=action, deployment_id=moss.RECIPE_ID, accelerated=True)))
+    assert raised.value.code == expected
+    assert engine.failure == expected
+    assert engine.failure_stage == 'downloading_weights'
+    assert not launches
+    record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert record['state'] == 'failed'
+    assert record['errorCode'] == expected
+    assert record['failureStage'] == 'downloading_weights'
+    state = json.loads(installer.layout.state.read_text(encoding='utf-8'))
+    assert state['phase'] == 'downloading_weights'
+    assert state['errorCode'] == expected
+    assert state['failureStage'] == 'downloading_weights'
+    logs = asyncio.run(LocalEngines(engine).logs(moss.RECIPE_ID, '', (), ''))
+    assert logs['options'][0]['error'] == expected
+    assert logs['parts']
 
 
 def test_moss_start_adapter_disk_error_remains_disk(tmp_path, monkeypatch):

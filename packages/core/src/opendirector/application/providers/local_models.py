@@ -64,8 +64,12 @@ class LocalModels:
                 seen.add(value['recipeId'])
                 if value.get('configId'):
                     identifier(value['configId'])
+                failed = value.get('state') == 'failed'
                 self.records[value['id']] = {**value, 'registered': value.get('registered', False) or value.get('configId') in configured,
-                                              'state': 'stopped', 'errorCode': None, 'progress': None}
+                                              'state': 'failed' if failed else 'stopped',
+                                              'errorCode': value.get('errorCode') if failed else None,
+                                              'failureStage': value.get('failureStage') if failed else None,
+                                              'progress': value.get('progress') if failed else None}
             if any(item['registered'] for item in self.records.values()):
                 await self.backend.start_gateway(self.acquire)
                 for record in self.records.values():
@@ -79,9 +83,14 @@ class LocalModels:
             raise
 
     def _save(self):
-        self.backend.save([{key: item.get(key) for key in
-            ('id', 'recipeId', 'configId', 'snapshot', 'revision', 'installed', 'totalBytes', 'registered', 'accelerated')}
-            for item in self.records.values()])
+        rows = []
+        for item in self.records.values():
+            row = {key: item.get(key) for key in
+                   ('id', 'recipeId', 'configId', 'snapshot', 'revision', 'installed', 'totalBytes', 'registered', 'accelerated')}
+            if item.get('state') == 'failed':
+                row.update({key: item.get(key) for key in ('state', 'errorCode', 'failureStage', 'progress')})
+            rows.append(row)
+        self.backend.save(rows)
 
     def _update(self, record, *, affects_catalog=False, **changes):
         record.update(changes)
@@ -99,7 +108,8 @@ class LocalModels:
                 'deployments': self.deployments()}
 
     def deployments(self) -> list[dict[str, object]]:
-        fields = ('id', 'recipeId', 'configId', 'state', 'errorCode', 'progress', 'installed', 'revision', 'totalBytes', 'accelerated')
+        fields = ('id', 'recipeId', 'configId', 'state', 'errorCode', 'failureStage', 'progress', 'installed',
+                  'revision', 'totalBytes', 'accelerated')
         return [{key: item.get(key) for key in fields} for item in self.records.values()]
 
     def record(self, deployment_id):
@@ -168,7 +178,7 @@ class LocalModels:
             record['accelerated'] = accelerated
         elif 'optionalAdapter' in self.recipes[recipe_id] and record.get('accelerated') is None:
             record['accelerated'] = True
-        self._update(record, state='preparing', errorCode=None, progress=None)
+        self._update(record, state='preparing', errorCode=None, failureStage=None, progress=None)
         self._save()
         self.tasks[record['id']] = asyncio.create_task(self._deploy(record))
         return record
@@ -282,16 +292,20 @@ class LocalModels:
             self._update(record, affects_catalog=True, state='ready', progress=None)
         except asyncio.CancelledError:
             await self._stop_process(record)
-            self._update(record, affects_catalog=True, state='stopped', progress=None)
+            self._update(record, affects_catalog=True, state='stopped', errorCode=None,
+                         failureStage=None, progress=None)
             logs.mark('stopped')
             self._save()
             raise
         except Exception as error:
             logger.exception('Managed local model deployment failed (%s)', recipe['id'])
+            progress = dict(record['progress']) if isinstance(record.get('progress'), dict) else None
+            stage = progress.get('phase') if progress else None
             await self._stop_process(record)
             code = error.code if isinstance(error, ProjectError) else record.get('errorCode') or phase_error
             logs.mark('failed', error=code)
-            self._update(record, affects_catalog=True, state='failed', errorCode=code, progress=None)
+            self._update(record, affects_catalog=True, state='failed', errorCode=code,
+                         failureStage=stage, progress=progress)
             self._save()
         finally:
             self.tasks.pop(record['id'], None)
@@ -380,7 +394,8 @@ class LocalModels:
             await asyncio.gather(task, return_exceptions=True)
         await self._stop_process(record)
         DeploymentLogs(self.backend.root / 'logs', record['recipeId']).mark('stopped')
-        self._update(record, affects_catalog=True, state='stopped', progress=None)
+        self._update(record, affects_catalog=True, state='stopped', errorCode=None,
+                     failureStage=None, progress=None)
         self._save()
 
     async def _stop_process(self, record):
@@ -415,7 +430,9 @@ class LocalModels:
                     if record and self.processes.get(deployment_id) is process and record['state'] == 'ready' and not process.alive:
                         await self._stop_process(record)
                         DeploymentLogs(self.backend.root / 'logs', record['recipeId']).mark('failed', error='local_model_start')
-                        self._update(record, affects_catalog=True, state='failed', errorCode='local_model_start')
+                        self._update(record, affects_catalog=True, state='failed', errorCode='local_model_start',
+                                     failureStage='waiting_service')
+                        self._save()
 
     async def close(self):
         self.closed = True
@@ -424,7 +441,7 @@ class LocalModels:
             await asyncio.gather(self.monitor, return_exceptions=True)
         async def stop_record(record):
             async with self.lifecycle_locks[record['recipeId']]:
-                if self.records.get(record['id']) is record:
+                if self.records.get(record['id']) is record and record['state'] != 'failed':
                     await self._stop(record, force=True)
         stopped = await asyncio.gather(*(stop_record(record) for record in list(self.records.values())), return_exceptions=True)
         await self.backend.close()

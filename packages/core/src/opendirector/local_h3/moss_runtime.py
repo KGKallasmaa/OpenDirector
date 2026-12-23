@@ -127,10 +127,29 @@ class MossManager(LocalH3Manager):
             return self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=profile.vram_args)
         self.check_cuda()
         if mode:
+            files = self.installer.model_files(capabilities=['accelerated'])
+            artifact = files[0].path if len(files) == 1 else ''
+            total = sum(item.size for item in files)
+            downloading = any(not self.installer.layout.has_weight(item) for item in files)
+            if downloading:
+                self.installer.record_phase('downloading_weights', step='weights',
+                    milestone='downloading_weights', artifact=artifact, downloaded=0, total=total, percent=0)
+
+            def progress(name: str, done: int, size: int) -> None:
+                nonlocal downloading
+                if not downloading and done >= size:
+                    return
+                downloading = True
+                self.installer.record_phase('downloading_weights', step='weights',
+                    milestone='downloading_weights', artifact=name or artifact, downloaded=done,
+                    total=size, percent=round(done * 100 / size) if size else 0)
+
             try:
-                self.installer.ensure_models(capabilities=['accelerated'])
+                self.installer.ensure_models(capabilities=['accelerated'], progress=progress)
             except (LocalH3Error, OSError, httpx.HTTPError) as error:
                 raise local_error(classify_local_failure(error, 'downloading_weights')) from error
+            if downloading:
+                self.installer.record_phase('launching_process', milestone='launching_process')
         running = self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=profile.vram_args)
         try:
             state = _read_json(self.layout.state)

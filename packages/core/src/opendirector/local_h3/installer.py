@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import platform
@@ -320,7 +321,11 @@ class Installer:
         return detail
 
     def _from_source(self, route, transfer):
-        endpoint = asyncio.run(route.select())
+        try:
+            endpoint = asyncio.run(route.select())
+        except httpx.HTTPError as error:
+            path = urlsplit(route.sample).path.rsplit('/', 1)[-1] or type(error).__name__
+            raise LocalH3Error('local_h3_download', path=path) from error
         self.source_host = source_host(endpoint)
         try:
             if self.on_output and self.source_host:
@@ -343,6 +348,8 @@ class Installer:
             modelscope.download(client, url, target, size=artifact.size, sha256=artifact.sha256,
                                 progress=self.transfer.update)
             completed = True
+        except httpx.HTTPError as error:
+            raise LocalH3Error('local_h3_download', path=artifact.filename) from error
         finally:
             self.transfer = None
         if completed:
@@ -401,8 +408,12 @@ class Installer:
             wheel.unlink(missing_ok=True)
             self.record_phase('checking_environment', step='source', milestone='environment_extracted')
             return self._version()
-        except (OSError, httpx.HTTPError) as error:
+        except OSError as error:
+            if error.errno == errno.ENOSPC:
+                raise
             raise LocalH3Error('local_h3_source', detail=type(error).__name__) from error
+        except httpx.HTTPError as error:
+            raise LocalH3Error('local_h3_download', path='source') from error
 
     def _version(self) -> str:
         path = self.layout.source / 'comfyui_version.py'

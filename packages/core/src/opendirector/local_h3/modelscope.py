@@ -9,6 +9,7 @@ and the finished file is checked against the pinned SHA-256.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -141,6 +142,8 @@ def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Pat
                     raise OSError(f'short range body: {written} != {expected}')
                 return written
         except (httpx.HTTPError, OSError) as error:
+            if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+                raise
             last_error = error
             time.sleep(min(2 ** attempt, 10))
     raise LocalH3Error('local_h3_download', path=part.name) from last_error

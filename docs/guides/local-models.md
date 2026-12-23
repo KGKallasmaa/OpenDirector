@@ -44,7 +44,7 @@ Select the search icon to find text or the copy icon to copy the visible log. Se
 
 The latest 30 attempts per recipe have stage boundaries. Older unindexed files are available separately. Each stage shows recent output up to 64 KiB, 800 lines and 4096 characters per line. Copy and download use the filtered view. **Copy diagnostics** includes the device, engine, attempt and last 80 unfiltered displayed lines. Review the content before sharing, even after automatic credential masking.
 
-Setup failures keep distinct results for environment preparation (`local_model_runtime`), disk space (`local_model_disk`), downloads (`local_model_download`), file verification (`local_model_integrity`), startup (`local_model_start`) and registration (`local_model_register`). The failure stage and complete technical logs remain available for diagnosis.
+Setup failures keep distinct results for environment preparation (`local_model_runtime`), disk space (`local_model_disk`), downloads (`local_model_download`), file verification (`local_model_integrity`), startup (`local_model_start`) and registration (`local_model_register`). The failure stage and complete technical logs remain available for diagnosis. A terminal failure result survives closing and reopening the app, and retrying clears it. Package download, disk and startup failures keep their cause instead of being reported as a generic environment failure.
 
 ## Linux GPU setup
 
