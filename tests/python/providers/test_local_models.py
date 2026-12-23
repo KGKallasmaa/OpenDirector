@@ -106,9 +106,12 @@ class FakeBackend(MetalInferenceBackend):
 
     async def download(self, recipe, revision, progress):
         self.downloads.append((recipe['id'], revision))
+        now = round(time.time() * 1000)
         progress({'phase': 'downloading_weights', 'revision': recipe['revision'], 'artifact': recipe['modelId'],
                   'totalBytes': recipe['downloadBytes'], 'completedBytes': (recipe['downloadBytes'] + 3) // 4,
-                  'bytesPerSecond': 2 * 1024 ** 2, 'sampledAt': round(time.time() * 1000)})
+                  'bytesPerSecond': 2 * 1024 ** 2, 'sampledAt': now, 'heartbeatAt': now,
+                  'lastProgressAt': now, 'status': 'transferring', 'rateReady': True,
+                  'etaSeconds': 12, 'etaReason': None, 'sampleSeconds': 1.5})
         held = self.download_holds.get(recipe['id'], self.hold_download)
         while not held.is_set():
             await asyncio.sleep(.01)
@@ -449,6 +452,11 @@ def test_download_does_not_block_another_model_and_stop_is_independent(tmp_path)
         downloading = client.post('/api/local-models', json={'recipeId': 'moss-image-base'}).json()
         value = wait_state(client, downloading['id'], 'downloading')
         assert value['progress']['completedBytes'] > 0 and value['progress']['bytesPerSecond'] > 0
+        assert value['progress']['status'] == 'transferring'
+        assert value['progress']['etaSeconds'] == 12 and value['progress']['etaReason'] is None
+        assert value['progress']['rateReady'] is True
+        assert value['progress']['heartbeatAt'] == value['progress']['sampledAt']
+        assert value['progress']['phaseStartedAt'] > 0
         other = deploy(client, 'moss-tts-nano')
         assert service.record(downloading['id'])['state'] == 'downloading'
         assert service.record(other['id'])['state'] == 'ready'

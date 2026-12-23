@@ -256,16 +256,22 @@ class ComfyEngine:
         return self.worker is not None and self.worker.is_alive()
 
     def progress(self) -> dict[str, object] | None:
-        transfer = self.manager.installer.transfer
+        installer = self.manager.installer
+        transfer = installer.transfer
         if transfer is not None:
             return transfer.snapshot or {'step': 'dependencies', 'phase': 'installing_dependencies',
                                          'sourceHost': transfer.index}
+        if installer.weight_progress is not None:
+            return installer.weight_snapshot()
         try:
-            value = json.loads(self.manager.installer.layout.state.read_text(encoding='utf-8'))
+            value = json.loads(installer.layout.state.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             return None
-        progress = {key: value[key] for key in ('step', 'artifact', 'downloaded', 'total', 'percent') if key in value}
-        if host := self.manager.installer.source_host:
+        fields = ('step', 'phase', 'artifact', 'downloaded', 'total', 'percent', 'completedBytes', 'totalBytes',
+                  'bytesPerSecond', 'sampledAt', 'heartbeatAt', 'phaseStartedAt', 'lastProgressAt', 'status',
+                  'rateReady', 'etaSeconds', 'etaReason', 'sampleSeconds', 'retryAttempt', 'nextRetryAt')
+        progress = {key: value[key] for key in fields if key in value}
+        if host := installer.source_host:
             progress['sourceHost'] = host
         return progress
 
@@ -466,8 +472,9 @@ class MossEngine(ComfyEngine):
             if progress := record.get('progress'):
                 step = progress.get('step')
                 if step == 'weights':
-                    progress.update(phase='downloading_weights', completedBytes=progress.get('downloaded'),
-                                    totalBytes=progress.get('total'))
+                    progress.setdefault('phase', 'downloading_weights')
+                    progress['completedBytes'] = progress.get('completedBytes', progress.get('downloaded'))
+                    progress['totalBytes'] = progress.get('totalBytes', progress.get('total'))
                 elif step == 'package':
                     record['state'] = 'downloading'
                 elif step == 'dependencies':

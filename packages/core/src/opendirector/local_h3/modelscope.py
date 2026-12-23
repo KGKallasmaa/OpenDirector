@@ -122,10 +122,15 @@ def _range_target(client: httpx.Client, url: str, size: int) -> str:
         return str(response.url)
 
 
-def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Path) -> int:
+def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Path, *,
+                 on_progress: Callable[[int], None] | None = None,
+                 on_retry: Callable[[int, float], None] | None = None,
+                 on_start: Callable[[int], None] | None = None) -> int:
     last_error: Exception | None = None
     expected = end - start + 1
     for attempt in range(RETRIES):
+        if attempt and on_start:
+            on_start(attempt)
         try:
             with client.stream('GET', url, headers={'Range': f'bytes={start}-{end}'}) as response:
                 if response.status_code != 206:
@@ -137,24 +142,41 @@ def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Pat
                     for block in response.iter_bytes(1024 * 1024):
                         handle.write(block)
                         written += len(block)
+                        if on_progress:
+                            on_progress(written)
                 if written != expected:
                     raise OSError(f'short range body: {written} != {expected}')
                 return written
         except (httpx.HTTPError, OSError) as error:
             last_error = error
-            time.sleep(min(2 ** attempt, 10))
+            if attempt + 1 >= RETRIES:
+                break
+            delay = float(min(2 ** attempt, 10))
+            if on_retry:
+                on_retry(attempt + 1, delay)
+            time.sleep(delay)
     raise LocalH3Error('local_h3_download', path=part.name) from last_error
 
 
 def download(client: httpx.Client, url: str, destination: Path, *, size: int, sha256: str,
              workers: int = WORKERS, chunk_bytes: int = CHUNK_BYTES,
              progress: Callable[[int, int], None] | None = None,
-             cancel: threading.Event | None = None) -> str:
+             cancel: threading.Event | None = None,
+             events: Callable[[dict], None] | None = None) -> str:
     """Download one immutable artifact; returns 'reused' or 'downloaded'."""
+    def notify(status: str, **extra) -> None:
+        if events:
+            events({'status': status, **extra})
+
+    existed = destination.is_file()
+    if existed:
+        notify('verifying', completed=size, total=size)
     if verify(destination, size, sha256):
         if progress:
             progress(size, size)
         return 'reused'
+    if existed:
+        notify('transferring', completed=0, total=size, resetSampling=True)
     destination.parent.mkdir(parents=True, exist_ok=True)
     part = destination.with_name(destination.name + '.part')
     final_url = url if url.startswith(ORIGINS['huggingface'] + '/') else _range_target(client, url, size)
@@ -168,21 +190,56 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
     pending = [item for item in _chunks(size, chunk_bytes) if item[0] not in done_indexes]
     transferred = sum(item[2] - item[1] + 1 for item in done)
     lock = threading.Lock()
+    partial: dict[int, int] = {}
+    retrying: dict[int, tuple[int, float]] = {}
+    reported = transferred
 
+    def publish_progress() -> None:
+        nonlocal reported
+        current = min(size, transferred + sum(partial.values()))
+        if current > reported:
+            reported = current
+            if progress:
+                progress(current, size)
+
+    notify('transferring', completed=transferred, total=size, resetSampling=True)
     if progress:
         progress(transferred, size)
+
+    def chunk_retry(index: int, attempt: int, delay: float) -> None:
+        with lock:
+            partial[index] = 0
+            retrying[index] = (attempt, delay)
+            notify('waiting_retry', completed=min(size, transferred + sum(partial.values())),
+                   total=size, retryAttempt=attempt, retryDelaySeconds=delay)
+
+    def chunk_start(index: int, attempt: int) -> None:
+        with lock:
+            retrying.pop(index, None)
+            if not retrying:
+                notify('transferring', completed=min(size, transferred + sum(partial.values())), total=size)
 
     def work(chunk: tuple[int, int, int]) -> None:
         nonlocal transferred
         index, start, end = chunk
-        written = _fetch_range(client, final_url, start, end, part)
+
+        def chunk_progress(written: int) -> None:
+            with lock:
+                partial[index] = max(0, written)
+                publish_progress()
+
+        written = _fetch_range(client, final_url, start, end, part,
+                               on_progress=chunk_progress,
+                               on_retry=lambda attempt, delay: chunk_retry(index, attempt, delay),
+                               on_start=lambda attempt: chunk_start(index, attempt))
         with lock:
+            partial.pop(index, None)
+            retrying.pop(index, None)
             done.append([index, start, end])
             done.sort()
             _write_meta(part, size, sha256, done)
             transferred += written
-            if progress:
-                progress(min(transferred, size), size)
+            publish_progress()
 
     limit = max(1, workers)
     with ThreadPoolExecutor(max_workers=limit) as pool:
@@ -214,6 +271,7 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
             raise failure
     if progress:
         progress(size, size)
+    notify('verifying', completed=size, total=size)
     if sha256_file(part) != sha256:
         part.unlink(missing_ok=True)
         part.with_name(part.name + '.json').unlink(missing_ok=True)

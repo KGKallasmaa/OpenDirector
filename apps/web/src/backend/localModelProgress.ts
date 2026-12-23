@@ -1,5 +1,14 @@
 import type { LocalDeployment } from "./localModels.ts";
 
+const STALL_FALLBACK_MS = 12000;
+const PROGRESS_STATUSES = [
+  "transferring",
+  "waiting_retry",
+  "verifying",
+  "stalled",
+] as const;
+type ProgressStatus = (typeof PROGRESS_STATUSES)[number];
+
 export function comfySetupStage(deployment: LocalDeployment) {
   if (deployment.installed) return null;
   const phase = deployment.progress?.phase;
@@ -27,6 +36,11 @@ export function formatTransferBytes(bytes: number): string {
   return `${scaled.toFixed(unit === 0 ? 0 : scaled < 10 ? 2 : 1)} ${units[unit]}`;
 }
 
+export function formatProgressDuration(seconds: number): string {
+  const value = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
+}
+
 export function localProgressMetrics(
   deployment: LocalDeployment,
   now = Date.now(),
@@ -42,17 +56,85 @@ export function localProgressMetrics(
     ? Math.min(progress.completedBytes, total ?? Infinity)
     : null;
   const speed = valid(progress?.bytesPerSecond)
-    ? valid(progress?.sampledAt) && now - progress.sampledAt > 6000
-      ? 0
-      : progress.bytesPerSecond
+    ? progress.bytesPerSecond
     : null;
   const seconds = valid(progress?.phaseStartedAt)
     ? Math.max(0, Math.floor((now - progress.phaseStartedAt) / 1000))
     : null;
-  const elapsed =
-    seconds === null
-      ? null
-      : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  const elapsed = seconds === null ? null : formatProgressDuration(seconds);
+  const phase = progress?.phase;
+  const declaredStatus =
+    progress?.status && PROGRESS_STATUSES.includes(progress.status)
+      ? progress.status
+      : null;
+  const sampledAt = valid(progress?.sampledAt) ? progress.sampledAt : null;
+  const stale = sampledAt !== null && now - sampledAt > STALL_FALLBACK_MS;
+  const downloadPhase =
+    phase === "downloading_package" ||
+    phase === "downloading_weights" ||
+    phase === "downloading_dependency";
+  const status: ProgressStatus | null = declaredStatus
+    ? declaredStatus === "transferring" && speed === 0
+      ? "stalled"
+      : declaredStatus
+    : phase === "finalizing_download"
+      ? "verifying"
+      : downloadPhase
+        ? speed === 0 || stale
+          ? "stalled"
+          : "transferring"
+        : null;
+  let etaSeconds: number | null = null;
+  if (
+    status === "transferring" &&
+    valid(progress?.etaSeconds)
+  ) {
+    etaSeconds = progress.etaSeconds;
+  } else if (
+    status === "transferring" &&
+    speed !== null &&
+    speed > 0 &&
+    total !== null &&
+    completed !== null
+  ) {
+    etaSeconds = Math.max(0, Math.ceil((total - completed) / speed));
+  }
+  const etaReason = etaSeconds !== null || status === null
+    ? null
+    : status !== "transferring"
+      ? status
+      : total === null
+        ? "unknown_total"
+        : speed === null || speed <= 0
+          ? "sampling"
+          : null;
+  const retryAttempt =
+    valid(progress?.retryAttempt) && progress.retryAttempt >= 1
+      ? Math.floor(progress.retryAttempt)
+      : null;
+  const nextRetryAt = valid(progress?.nextRetryAt)
+    ? progress.nextRetryAt
+    : null;
+  const retrySeconds =
+    nextRetryAt !== null
+      ? Math.max(0, Math.ceil((nextRetryAt - now) / 1000))
+      : null;
+  const heartbeatAt =
+    valid(progress?.heartbeatAt)
+      ? progress.heartbeatAt
+      : sampledAt;
+  const heartbeatSeconds =
+    heartbeatAt !== null
+      ? Math.max(0, Math.floor((now - heartbeatAt) / 1000))
+      : null;
+  const lastProgressAt =
+    valid(progress?.lastProgressAt)
+      ? progress.lastProgressAt
+      : sampledAt;
+  const stalledSeconds =
+    lastProgressAt !== null
+      ? Math.max(0, Math.floor((now - lastProgressAt) / 1000))
+      : null;
   return {
     total,
     completed,
@@ -62,5 +144,13 @@ export function localProgressMetrics(
       total !== null && completed !== null
         ? Math.floor((completed / total) * 100)
         : null,
+    status,
+    etaSeconds,
+    etaReason,
+    retryAttempt,
+    nextRetryAt,
+    retrySeconds,
+    heartbeatSeconds,
+    stalledSeconds,
   };
 }

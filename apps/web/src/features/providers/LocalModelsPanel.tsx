@@ -17,6 +17,7 @@ import {
 } from "../../backend/localModels.ts";
 import {
   comfySetupStage,
+  formatProgressDuration,
   formatTransferBytes,
   localProgressMetrics,
 } from "../../backend/localModelProgress.ts";
@@ -115,6 +116,14 @@ const errorKeys: Record<string, MessageKey> = {
   local_model_start: "localModels.error.start",
 };
 
+const etaReasonKeys: Record<string, MessageKey> = {
+  sampling: "localModels.eta.sampling",
+  unknown_total: "localModels.eta.unknownTotal",
+  waiting_retry: "localModels.eta.waitingRetry",
+  verifying: "localModels.eta.verifying",
+  stalled: "localModels.eta.stalled",
+};
+
 const phaseKeys: Record<string, MessageKey> = {
   waiting_runtime: "localModels.phase.waitingRuntime",
   creating_environment: "localModels.phase.creatingEnvironment",
@@ -185,6 +194,37 @@ function LocalDeploymentProgress({
   const scope = phase === "downloading_package" ? t("localModels.stage.file")
     : phase === "downloading_weights" && deployment.progress?.step === "weights"
       ? t("localModels.stage.allWeights") : null;
+  const retryAttempt = metrics.retryAttempt ?? 1;
+  const transferStatus = metrics.status;
+  const statusLabel = transferStatus === "waiting_retry"
+    ? metrics.retrySeconds !== null
+      ? t("localModels.transfer.waitingRetryIn", { seconds: metrics.retrySeconds, attempt: retryAttempt })
+      : t("localModels.transfer.waitingRetry", { attempt: retryAttempt })
+    : transferStatus === "verifying"
+      ? t("localModels.transfer.verifying")
+      : transferStatus === "stalled"
+        ? metrics.heartbeatSeconds !== null
+          ? t("localModels.transfer.stalled", {
+              seconds: metrics.stalledSeconds ?? 0,
+              heartbeat: metrics.heartbeatSeconds,
+            })
+          : t("localModels.transfer.stalledPlain", { seconds: metrics.stalledSeconds ?? 0 })
+        : null;
+  const speedValue = metrics.speed === null
+    ? t("localModels.measuringSpeed")
+    : `${formatTransferBytes(metrics.speed)}/s`;
+  const speedLabel = statusLabel !== null
+    ? metrics.speed !== null && metrics.speed > 0
+      ? `${statusLabel} · ${t("localModels.downloadSpeed", { speed: speedValue })}`
+      : statusLabel
+    : t("localModels.downloadSpeed", { speed: speedValue });
+  const etaLabel = download
+    ? metrics.etaSeconds !== null
+      ? t("localModels.downloadEta", { time: formatProgressDuration(metrics.etaSeconds) })
+      : metrics.etaReason !== null
+        ? t(etaReasonKeys[metrics.etaReason] ?? "localModels.eta.unavailable")
+        : null
+    : null;
   return (
     <div
       className="cw-local-operation"
@@ -226,14 +266,8 @@ function LocalDeploymentProgress({
                 ? formatTransferBytes(metrics.completed)
                 : `${formatTransferBytes(metrics.completed)} / ${formatTransferBytes(metrics.total)}`}
           </span>
-          <span>
-            {t("localModels.downloadSpeed", {
-              speed:
-                metrics.speed === null
-                  ? t("localModels.measuringSpeed")
-                  : `${formatTransferBytes(metrics.speed)}/s`,
-            })}
-          </span>
+          <span>{speedLabel}</span>
+          {etaLabel && <span>{etaLabel}</span>}
         </div>
       )}
       {(phase === "downloading_dependency" || (!compact && phase === "downloading_package")) && deployment.progress?.artifact && (

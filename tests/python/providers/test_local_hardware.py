@@ -401,26 +401,35 @@ def check_metal_uses_managed_interpreter_for_every_recipe(tmp_path, monkeypatch,
 
 def test_cached_and_reconstructed_bytes_are_separate_from_network_rate():
     now = [0.0]
-    progress = DownloadProgress({'main': (1000, 400), 'codec': (500, 0)}, clock=lambda: now[0])
+    wall = [100.0]
+    progress = DownloadProgress({'main': (1000, 400), 'codec': (500, 0)},
+                               clock=lambda: now[0], wall_clock=lambda: wall[0])
     assert progress.snapshot()['completedBytes'] == 400
     assert progress.snapshot()['bytesPerSecond'] is None
     progress.update('main', 'reconstruct', 100)
     now[0] = 2
-    assert progress.snapshot()['bytesPerSecond'] == 0
+    assert progress.snapshot()['bytesPerSecond'] is None
     progress.update('main', 'transfer', 50)
     now[0] = 3
     value = progress.snapshot()
     assert value['completedBytes'] == 500 and value['totalBytes'] == 1500
-    assert value['bytesPerSecond'] == pytest.approx(16.7)
+    assert value['bytesPerSecond'] == pytest.approx(25.0)
+    assert value['status'] == 'transferring'
+    assert value['etaSeconds'] == 40
     progress.select('codec', 'downloading_dependency')
     progress.update('codec', 'reconstruct', 300)
     progress.update('codec', 'transfer', 150)
     now[0] = 4
     value = progress.snapshot()
     assert value['completedBytes'] == 800 and value['artifact'] == 'codec'
-    assert value['bytesPerSecond'] == 50
-    now[0] = 12
-    assert progress.snapshot()['bytesPerSecond'] == 0
+    assert value['bytesPerSecond'] == 150
+    now[0] = 20
+    wall[0] = 120.0
+    stalled = progress.snapshot()
+    assert stalled['bytesPerSecond'] == 150
+    assert stalled['status'] == 'stalled'
+    assert stalled['etaSeconds'] is None and stalled['etaReason'] == 'stalled'
+    assert stalled['sampledAt'] > value['sampledAt']
     progress.finish('main')
     progress.finish('codec')
     assert progress.snapshot()['completedBytes'] == 1500

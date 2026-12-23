@@ -98,6 +98,73 @@ def test_download_rejects_bad_digest(tmp_path, range_server):
     assert not destination.exists()
 
 
+def test_download_reports_retry_waits_resume_and_verification(tmp_path, monkeypatch):
+    monkeypatch.setattr(modelscope, 'RETRIES', 3)
+    delays = []
+    monkeypatch.setattr(modelscope.time, 'sleep', lambda delay: delays.append(delay))
+    data = b'abcdefgh'
+    digest = hashlib.sha256(data).hexdigest()
+    attempts = []
+
+    def handler(request):
+        rng = request.headers.get('range')
+        if rng == 'bytes=0-0':
+            return httpx.Response(206, content=data[:1],
+                                  headers={'content-range': f'bytes 0-0/{len(data)}'})
+        if rng == 'bytes=0-3':
+            attempts.append(rng)
+            if len(attempts) == 1:
+                raise httpx.ConnectError('offline', request=request)
+        start, end = (int(value) for value in rng.removeprefix('bytes=').split('-'))
+        return httpx.Response(206, content=data[start:end + 1])
+
+    events = []
+    progress = []
+    destination = tmp_path / 'model.bin'
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        status = modelscope.download(
+            client, 'https://mirror.example/model.bin', destination, size=len(data), sha256=digest,
+            workers=1, chunk_bytes=4, progress=lambda done, total: progress.append((done, total)),
+            events=events.append)
+    assert status == 'downloaded' and destination.read_bytes() == data
+    assert delays == [1.0]
+    retry = next(event for event in events if event['status'] == 'waiting_retry')
+    assert retry['retryAttempt'] == 1 and retry['retryDelaySeconds'] == 1.0
+    assert [event['status'] for event in events].count('verifying') >= 1
+    assert events[-1]['status'] == 'verifying'
+    waiting = next(index for index, event in enumerate(events) if event['status'] == 'waiting_retry')
+    assert any(event['status'] == 'transferring' for event in events[waiting + 1:])
+    assert progress[-1] == (len(data), len(data))
+
+
+def test_reused_download_reports_verification_stage(tmp_path):
+    data = b'cached-weight'
+    destination = tmp_path / 'model.bin'
+    destination.write_bytes(data)
+    events = []
+    progress = []
+    with httpx.Client() as client:
+        status = modelscope.download(
+            client, 'https://mirror.example/model.bin', destination, size=len(data),
+            sha256=hashlib.sha256(data).hexdigest(), events=events.append,
+            progress=lambda done, total: progress.append((done, total)))
+    assert status == 'reused'
+    assert [event['status'] for event in events] == ['verifying']
+    assert progress == [(len(data), len(data))]
+
+
+def test_range_fetch_reports_intermediate_bytes_before_chunk_completes(tmp_path):
+    data = b'x' * (1024 * 1024 + 128 * 1024)
+    part = tmp_path / 'model.bin.part'
+    part.write_bytes(b'\0' * len(data))
+    seen = []
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(206, content=data))) as client:
+        written = modelscope._fetch_range(client, 'https://mirror.example/model.bin', 0, len(data) - 1, part,
+                                          on_progress=seen.append)
+    assert written == len(data)
+    assert seen == [1024 * 1024, len(data)]
+
+
 def test_download_stops_scheduling_after_a_source_fails_and_resumes_on_the_next(tmp_path, monkeypatch):
     monkeypatch.setattr(modelscope, 'RETRIES', 1)
     monkeypatch.setattr(modelscope.time, 'sleep', lambda _: None)

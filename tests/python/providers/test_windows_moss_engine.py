@@ -233,6 +233,85 @@ def test_moss_deployment_progress(tmp_path, step, state):
         assert record['progress']['totalBytes'] == 24
 
 
+def test_moss_deployment_progress_passes_speed_eta_status_and_retry_details(tmp_path):
+    engine = engine_for(tmp_path)
+    engine.worker = SimpleNamespace(is_alive=lambda: True)
+    engine.progress = lambda: {
+        'step': 'weights', 'phase': 'downloading_weights', 'artifact': moss.VAE.path,
+        'downloaded': 12, 'total': 24, 'completedBytes': 12, 'totalBytes': 24,
+        'bytesPerSecond': 6.0, 'sampledAt': 5000, 'heartbeatAt': 5000, 'phaseStartedAt': 1000,
+        'lastProgressAt': 4000, 'status': 'waiting_retry', 'rateReady': True,
+        'etaSeconds': None, 'etaReason': 'waiting_retry', 'retryAttempt': 2, 'nextRetryAt': 9000,
+    }
+    record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    progress = record['progress']
+    assert record['state'] == 'downloading'
+    assert progress['phase'] == 'downloading_weights'
+    assert progress['completedBytes'] == 12 and progress['totalBytes'] == 24
+    assert progress['bytesPerSecond'] == 6.0
+    assert progress['status'] == 'waiting_retry'
+    assert progress['etaSeconds'] is None and progress['etaReason'] == 'waiting_retry'
+    assert progress['retryAttempt'] == 2 and progress['nextRetryAt'] == 9000
+    assert progress['phaseStartedAt'] == 1000 and progress['heartbeatAt'] == 5000
+
+
+def test_live_weight_sampler_keeps_progress_heartbeat_available(tmp_path):
+    from opendirector.download_progress import DownloadSampler
+
+    engine = engine_for(tmp_path)
+    engine.worker = SimpleNamespace(is_alive=lambda: True)
+    sampler = DownloadSampler()
+    sampler.select(moss.VAE.path, 'downloading_weights', completed=12, total=24, rate_completed=12)
+    engine.manager.installer.weight_progress = sampler
+    progress = engine.progress()
+    assert progress['step'] == 'weights'
+    assert progress['phase'] == 'downloading_weights'
+    assert progress['artifact'] == moss.VAE.path
+    assert progress['completedBytes'] == 12 and progress['totalBytes'] == 24
+    assert progress['status'] == 'transferring'
+    assert progress['sampledAt'] > 0 and progress['phaseStartedAt'] > 0
+
+
+def test_ensure_models_publishes_retry_verify_and_cross_file_reset_with_cumulative_bytes(tmp_path, monkeypatch):
+    from opendirector.local_h3 import installer as module
+
+    installer = MossInstaller(tmp_path)
+    first = catalog.Artifact('first.bin', 100, hashlib.sha256(b'a' * 100).hexdigest())
+    second = catalog.Artifact('second.bin', 60, hashlib.sha256(b'b' * 60).hexdigest())
+    monkeypatch.setattr(installer, 'model_files', lambda *args, **kwargs: [first, second])
+    monkeypatch.setattr(module.modelscope, 'verify', lambda *args: False)
+    monkeypatch.setattr(module.modelscope, 'remaining_bytes', lambda *args: 0)
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 100 * 1024 ** 3)
+    monkeypatch.setattr(installer, '_from_source', lambda route, transfer: transfer('https://mirror.example'))
+    snapshots = []
+
+    def fake_download(client, url, destination, *, size, sha256, progress, events=None):
+        events({'status': 'transferring', 'completed': 0, 'total': size, 'resetSampling': True})
+        progress(size // 2, size)
+        events({'status': 'waiting_retry', 'retryAttempt': 2, 'retryDelaySeconds': 3})
+        events({'status': 'transferring'})
+        progress(size, size)
+        events({'status': 'verifying', 'completed': size, 'total': size})
+        return 'downloaded'
+
+    monkeypatch.setattr(module.modelscope, 'download', fake_download)
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(500))) as client:
+        installer._client = client
+        results = installer.ensure_models(on_snapshot=snapshots.append)
+    assert results == {first.path: 'downloaded', second.path: 'downloaded'}
+    assert not installer.weight_progress
+    second_snapshots = [item for item in snapshots if item['artifact'] == second.path]
+    assert second_snapshots
+    assert any(item['completedBytes'] == 100 for item in second_snapshots)
+    assert all(item['totalBytes'] == 160 for item in second_snapshots)
+    retry = next(item for item in snapshots if item['status'] == 'waiting_retry')
+    assert retry['retryAttempt'] == 2 and retry['etaReason'] == 'waiting_retry'
+    verify = next(item for item in snapshots if item['status'] == 'verifying')
+    assert verify['etaReason'] == 'verifying'
+    phase_starts = {item['phaseStartedAt'] for item in snapshots}
+    assert len(phase_starts) == 1
+
+
 def test_portable_transfer_reports_current_file_and_resets_on_retry(tmp_path, monkeypatch):
     from opendirector.local_h3 import installer as module
 
@@ -241,13 +320,17 @@ def test_portable_transfer_reports_current_file_and_resets_on_retry(tmp_path, mo
     installer = engine.manager.installer
     attempts = []
 
-    def transfer(client, url, target, *, size, sha256, progress):
+    def transfer(client, url, target, *, size, sha256, progress, events=None):
+        events({'status': 'transferring', 'completed': 0, 'total': size, 'resetSampling': True})
         progress(0, size)
         progress(100, size)
         current = asyncio.run(engine.deployment(moss.RECIPE_ID))['progress']
         assert current['artifact'] == module.PORTABLE.filename
         assert current['completedBytes'] == 100 and current['totalBytes'] == size
         assert current['phase'] == 'downloading_package' and 'secret' not in str(current)
+        assert current['status'] == 'transferring'
+        assert current['phaseStartedAt'] > 0 and current['sampledAt'] > 0
+        assert current['etaSeconds'] is None and current['etaReason'] == 'sampling'
         attempts.append(current['sourceHost'])
         if len(attempts) == 1:
             raise LocalH3Error('local_h3_download', path=target.name)

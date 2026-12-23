@@ -693,7 +693,7 @@ test("ComfyUI setup stages follow the operation, independent of file percentages
 });
 
 test("Local Model Progress — localProgressMetrics", () => {
-  // download metrics use bytes and expire a stale transfer rate
+  // download metrics use bytes, keep a trusted rate past six seconds and estimate ETA
   {
     const deployment = {
       progress: {
@@ -701,7 +701,10 @@ test("Local Model Progress — localProgressMetrics", () => {
         totalBytes: 1024,
         bytesPerSecond: 2048,
         sampledAt: 10000,
+        heartbeatAt: 10000,
+        lastProgressAt: 10000,
         phaseStartedAt: 0,
+        status: "transferring",
       },
     } as LocalDeployment;
     assert.deepEqual(localProgressMetrics(deployment, 11000), {
@@ -710,9 +713,92 @@ test("Local Model Progress — localProgressMetrics", () => {
       speed: 2048,
       elapsed: "0:11",
       percent: 25,
+      status: "transferring",
+      etaSeconds: 1,
+      etaReason: null,
+      retryAttempt: null,
+      nextRetryAt: null,
+      retrySeconds: null,
+      heartbeatSeconds: 1,
+      stalledSeconds: 1,
     });
-    assert.equal(localProgressMetrics(deployment, 17000).speed, 0);
+    const slow = localProgressMetrics(deployment, 17000);
+    assert.equal(slow.speed, 2048);
+    assert.equal(slow.status, "transferring");
+    assert.equal(slow.etaSeconds, 1);
+    assert.equal(slow.heartbeatSeconds, 7);
     assert.equal(formatTransferBytes(2048), "2.00 KiB");
+  }
+  // explicit transfer states explain zero rate, retries, verification and stalls
+  {
+    const deployment = {
+      progress: {
+        completedBytes: 1024,
+        totalBytes: 4096,
+        bytesPerSecond: 2048,
+        sampledAt: 20000,
+        heartbeatAt: 20000,
+        lastProgressAt: 8000,
+        phaseStartedAt: 0,
+        status: "stalled",
+      },
+    } as LocalDeployment;
+    const stalled = localProgressMetrics(deployment, 20000);
+    assert.equal(stalled.status, "stalled");
+    assert.equal(stalled.speed, 2048);
+    assert.equal(stalled.etaSeconds, null);
+    assert.equal(stalled.etaReason, "stalled");
+    assert.equal(stalled.stalledSeconds, 12);
+    assert.equal(stalled.heartbeatSeconds, 0);
+
+    deployment.progress = {
+      ...deployment.progress,
+      status: "waiting_retry",
+      retryAttempt: 2,
+      nextRetryAt: 21000,
+      sampledAt: 17000,
+      heartbeatAt: 17000,
+      lastProgressAt: 16500,
+    };
+    const retry = localProgressMetrics(deployment, 17000);
+    assert.equal(retry.status, "waiting_retry");
+    assert.equal(retry.etaSeconds, null);
+    assert.equal(retry.etaReason, "waiting_retry");
+    assert.equal(retry.retryAttempt, 2);
+    assert.equal(retry.retrySeconds, 4);
+
+    deployment.progress = {
+      ...deployment.progress,
+      status: "verifying",
+      nextRetryAt: undefined,
+      retryAttempt: undefined,
+    };
+    const verifying = localProgressMetrics(deployment, 17000);
+    assert.equal(verifying.status, "verifying");
+    assert.equal(verifying.speed, 2048);
+    assert.equal(verifying.etaSeconds, null);
+    assert.equal(verifying.etaReason, "verifying");
+
+    deployment.progress = {
+      ...deployment.progress,
+      status: "transferring",
+      bytesPerSecond: 0,
+    };
+    const zero = localProgressMetrics(deployment, 17000);
+    assert.equal(zero.status, "stalled");
+    assert.equal(zero.etaSeconds, null);
+    assert.equal(zero.etaReason, "stalled");
+
+    deployment.progress = {
+      completedBytes: 100,
+      totalBytes: null,
+      bytesPerSecond: 2048,
+      status: "transferring",
+      sampledAt: 17000,
+    };
+    const unknown = localProgressMetrics(deployment, 17000);
+    assert.equal(unknown.etaSeconds, null);
+    assert.equal(unknown.etaReason, "unknown_total");
   }
   // file counts never become byte progress and invalid totals stay indeterminate
   {

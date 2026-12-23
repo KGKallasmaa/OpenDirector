@@ -203,7 +203,8 @@ class LocalModels:
                 if primary and value.get('totalBytes') is not None:
                     record['totalBytes'] = value['totalBytes']
                 fields = ('phase', 'artifact', 'completedBytes', 'totalBytes', 'bytesPerSecond', 'sampledAt',
-                          'completed', 'total', 'unit')
+                          'heartbeatAt', 'lastProgressAt', 'status', 'rateReady', 'etaSeconds', 'etaReason',
+                          'sampleSeconds', 'retryAttempt', 'nextRetryAt', 'completed', 'total', 'unit')
                 self._progress(record, {key: value[key] for key in fields if key in value})
 
             with download_session():

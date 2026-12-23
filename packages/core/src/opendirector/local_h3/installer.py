@@ -19,6 +19,7 @@ from zipfile import ZipFile
 import httpx
 
 from opendirector import local_hardware
+from opendirector.download_progress import DownloadSampler
 from opendirector.local_download_sources import ORIGINS, SourceRoute, config_root, hub_offline
 from opendirector.local_h3 import catalog, modelscope
 from opendirector.local_h3.errors import LocalH3Error
@@ -167,27 +168,32 @@ def source_host(url: str) -> str:
 
 
 class PackageTransfer:
-    def __init__(self, url):
+    def __init__(self, url, total=None, *, clock=time.monotonic, wall_clock=time.time):
         self.index = source_host(url)
         self.artifact = urlsplit(url).path.rsplit('/', 1)[-1]
-        self.snapshot = None
-        self.previous = None
+        self.sampler = DownloadSampler(clock=clock, wall_clock=wall_clock)
+        self.sampler.select(self.artifact, 'downloading_package', completed=0, total=total, rate_completed=0)
 
     def update(self, done, total):
-        now = time.monotonic()
-        stamp = int(time.time() * 1000)
-        previous = self.previous
-        speed = None
-        started = stamp
-        if previous and done > previous[0] and previous[1] == total and now > previous[2]:
-            speed = round((done - previous[0]) / (now - previous[2]))
-            started = previous[3]
-        self.previous = (done, total, now, started)
-        self.snapshot = dict(step='package', phase='downloading_package', artifact=self.artifact, sourceHost=self.index,
-                             fileHost=self.index,
-                             completedBytes=done, totalBytes=total, bytesPerSecond=speed,
-                             phaseStartedAt=started, sampledAt=stamp,
-                             percent=min(100, done * 100 // total) if total else 0)
+        self.sampler.update(done, total)
+
+    def event(self, value):
+        status = value.get('status')
+        if status == 'transferring':
+            if value.get('resetSampling'):
+                completed = value.get('completed')
+                self.sampler.reset_sampling(completed=int(completed) if completed is not None else None,
+                                            total=value.get('total'))
+            self.sampler.set_status('transferring')
+        elif status:
+            self.sampler.set_status(status, retry_attempt=value.get('retryAttempt'),
+                                    retry_delay_seconds=value.get('retryDelaySeconds'))
+
+    @property
+    def snapshot(self):
+        value = self.sampler.snapshot()
+        value.update(step='package', sourceHost=self.index, fileHost=self.index)
+        return value
 
 
 class Installer:
@@ -207,6 +213,7 @@ class Installer:
         self._client = client
         self.on_output: Callable[[str], None] | None = None
         self.transfer: PackageTransfer | None = None
+        self.weight_progress: DownloadSampler | None = None
         self.source_host = ''
 
     @property
@@ -245,10 +252,10 @@ class Installer:
     def _package(self, client, prefix, artifact, directory):
         url = prefix + artifact.path
         target = directory / artifact.filename
-        self.transfer = PackageTransfer(url)
+        self.transfer = PackageTransfer(url, artifact.size)
         try:
             modelscope.download(client, url, target, size=artifact.size, sha256=artifact.sha256,
-                                progress=self.transfer.update)
+                                progress=self.transfer.update, events=self.transfer.event)
         finally:
             self.transfer = None
         return target
@@ -345,30 +352,75 @@ class Installer:
     def weights_ready(self, capabilities=None, reference: bool = False) -> bool:
         return all(self.layout.has_weight(artifact) for artifact in self.model_files(capabilities, reference))
 
+    def weight_snapshot(self, sampler: DownloadSampler | None = None) -> dict:
+        active = sampler or self.weight_progress
+        assert active is not None
+        value = active.snapshot()
+        value.update(step='weights', sourceHost=self.source_host,
+                     downloaded=value['completedBytes'], total=value['totalBytes'])
+        return value
+
     def ensure_models(self, *, capabilities=None, reference: bool = False,
-                      progress: Callable[[str, int, int], None] | None = None) -> dict[str, str]:
+                      progress: Callable[[str, int, int], None] | None = None,
+                      on_snapshot: Callable[[dict], None] | None = None,
+                      sampler: DownloadSampler | None = None) -> dict[str, str]:
         layout = self.layout
         layout.models.mkdir(parents=True, exist_ok=True)
         client, owned = self._client_or_new()
+        previous_sampler = self.weight_progress
+        active = sampler or DownloadSampler()
+        self.weight_progress = active
+
+        def publish() -> None:
+            if on_snapshot:
+                on_snapshot(self.weight_snapshot(active))
+
         try:
             files = self.model_files(capabilities, reference)
             total = sum(artifact.size for artifact in files)
+            active.select('', 'downloading_weights', completed=0, total=total, rate_completed=0)
+            publish()
             finished = 0
             results = {}
             routes = {}
             for artifact in files:
                 url = self.artifact_url(artifact)
                 offset = finished
+                active.select(artifact.path, 'downloading_weights', completed=offset, total=total,
+                              rate_completed=offset)
+                active.set_status('transferring')
+                publish()
 
                 def report(done: int, _size: int, *, name=artifact.path, base=offset) -> None:
+                    active.update(base + done, total)
                     if progress:
                         progress(name, base + done, total)
+                    publish()
+
+                def event(value: dict, *, base=offset) -> None:
+                    status = value.get('status')
+                    if status == 'transferring':
+                        if value.get('resetSampling'):
+                            done = value.get('completed') or 0
+                            active.reset_sampling(completed=base + int(done), total=total,
+                                                  rate_completed=base + int(done))
+                        active.set_status('transferring')
+                    elif status:
+                        active.set_status(status, retry_attempt=value.get('retryAttempt'),
+                                          retry_delay_seconds=value.get('retryDelaySeconds'))
+                    publish()
 
                 destination = layout.models / artifact.path
-                if modelscope.verify(layout.weight(artifact), artifact.size, artifact.sha256):
+                target = layout.weight(artifact)
+                if target.is_file():
+                    active.set_status('verifying')
+                    publish()
+                if modelscope.verify(target, artifact.size, artifact.sha256):
+                    active.set_status('transferring')
                     report(artifact.size, artifact.size)
                     results[artifact.path] = 'reused'
                 else:
+                    active.set_status('transferring')
                     remaining = modelscope.remaining_bytes(destination, artifact.size, artifact.sha256)
                     require_space(layout.models, local_hardware.disk_free_bytes(layout.models), remaining)
                     name = 'huggingface' if url.startswith(ORIGINS['huggingface'] + '/') else 'modelscope'
@@ -378,16 +430,19 @@ class Installer:
                     if name not in routes:
                         routes[name] = SourceRoute(config_root(), name, suffix)
 
-                    def transfer(endpoint):
+                    def transfer(endpoint, *, destination=destination, artifact=artifact, suffix=suffix):
                         return modelscope.download(client, endpoint + suffix, destination,
-                                                   size=artifact.size, sha256=artifact.sha256, progress=report)
+                                                   size=artifact.size, sha256=artifact.sha256,
+                                                   progress=report, events=event)
 
                     results[artifact.path] = self._from_source(routes[name], transfer)
                 finished += artifact.size
+                publish()
             if progress:
                 progress('', total, total)
             return results
         finally:
+            self.weight_progress = previous_sampler
             if owned:
                 client.close()
 
@@ -484,10 +539,15 @@ class Installer:
         state.update({'startedAt': started, 'comfyuiVersion': catalog.COMFYUI_VERSION,
                       'capabilities': selected})
 
+        def write_state() -> None:
+            temporary = self.layout.state.with_name(self.layout.state.name + '.tmp')
+            temporary.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+            temporary.replace(self.layout.state)
+
         def emit(step: str, **extra) -> None:
             state['step'] = step
             state.update(extra)
-            self.layout.state.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+            write_state()
             if progress:
                 progress({'step': step, **extra})
 
@@ -497,15 +557,30 @@ class Installer:
             raise LocalH3Error('local_h3_source', detail=f'ComfyUI {version} != {catalog.COMFYUI_VERSION}')
         emit('environment')
         self.ensure_env()
-        emit('weights', total=total, artifact='', downloaded=0, percent=0)
-        self.ensure_models(capabilities=capabilities, reference=reference,
-                           progress=lambda name, done, total: emit(
-                               'weights', artifact=name, downloaded=done, total=total,
-                               percent=round(done * 100 / total) if total else 0))
+        weight_sampler = DownloadSampler()
+        weight_sampler.select('', 'downloading_weights', completed=0, total=total, rate_completed=0)
+        self.weight_progress = weight_sampler
+        emitted = [0.0, None]
+
+        def publish_weight(snapshot: dict) -> None:
+            now = time.monotonic()
+            key = (snapshot.get('status'), snapshot.get('artifact'), snapshot.get('retryAttempt'))
+            if key != emitted[1] or now - emitted[0] >= 0.25 or snapshot.get('completedBytes') == snapshot.get('totalBytes'):
+                emitted[0], emitted[1] = now, key
+                emit('weights', **{key: value for key, value in snapshot.items() if key != 'step'})
+
+        try:
+            emit('weights', **{key: value for key, value in self.weight_snapshot(weight_sampler).items()
+                               if key != 'step'})
+            self.ensure_models(capabilities=capabilities, reference=reference,
+                               on_snapshot=publish_weight, sampler=weight_sampler)
+        finally:
+            if self.weight_progress is weight_sampler:
+                self.weight_progress = None
         state.update({'installedAt': int(time.time()), 'step': 'installed',
                       'downloaded': total, 'percent': 100,
                       'enabledCapabilities': sorted(self._enabled_capabilities() | set(selected))})
-        self.layout.state.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+        write_state()
         if progress:
             progress({'step': 'installed'})
         return self.status(capabilities=capabilities, reference=reference)
