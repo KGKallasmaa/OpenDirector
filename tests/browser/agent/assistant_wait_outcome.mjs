@@ -54,6 +54,12 @@ const mount = (value, locale) => page.evaluate(async ({ value, locale }) => {
   window.replyFixture = mountReply(document.getElementById("activity-test"));
   window.replyFixture.render(value, false, locale);
 }, { value, locale });
+const renderInPlace = (value, locale) => page.evaluate(({ value, locale }) => {
+  window.__historyNode = document.querySelector(".cw-chat-execution-history");
+  window.__waitOutcomesBefore = JSON.stringify(value.tools.map((tool) => tool.waitOutcome ?? null));
+  window.__transitionValue = value;
+  window.replyFixture.render(value, false, locale);
+}, { value, locale });
 const openDetails = async () => {
   const history = page.locator(".cw-chat-execution-history");
   if (await history.getAttribute("open") === null) await history.locator(":scope > summary").click();
@@ -66,6 +72,35 @@ const openDetails = async () => {
   await records.first().waitFor();
   return { history, records };
 };
+const assertStreamingState = async (locale, text) => {
+  const history = page.locator(".cw-chat-execution-history");
+  await history.locator(":scope > summary .cw-chat-long").getByText(text.streamingSummary, { exact: true }).waitFor();
+  const { records } = await openDetails();
+  assert.equal(await records.count(), 5);
+  assert.equal(await page.locator(".cw-chat-execution-history .cw-chat-execution-history").count(), 0);
+  await records.first().locator(":scope > summary small").getByText(text.unsettled, { exact: true }).waitFor();
+  assert.deepEqual(await records.evaluateAll((items) => items.map((item) => item.className)), [
+    "cw-chat-activity is-unsettled",
+    "cw-chat-activity is-jobs-running",
+    "cw-chat-activity is-jobs-running",
+    "cw-chat-activity is-complete",
+    "cw-chat-activity is-complete",
+  ]);
+  assert.deepEqual(await records.locator(":scope > summary small").allInnerTexts(),
+    [text.unsettled, text.jobsRunning, text.jobsRunning, text.done, text.done]);
+  const other = locale === "en-US" ? expected["zh-CN"] : expected["en-US"];
+  assert.equal(await page.getByText(other.unsettled, { exact: true }).count(), 0);
+  assert.equal(await page.getByText(other.jobsRunning, { exact: true }).count(), 0);
+};
+const assertTerminalRows = async (text, records) => {
+  assert.equal(await page.locator(".cw-chat-execution-history .cw-chat-execution-history").count(), 0);
+  assert.equal(await records.count(), 5);
+  assert.deepEqual(await records.evaluateAll((items) => items.map((item) => item.className)),
+    Array(5).fill("cw-chat-activity is-complete"));
+  assert.deepEqual(await records.locator(":scope > summary small").allInnerTexts(), Array(5).fill(text.done));
+  assert.equal(await page.getByText(text.unsettled, { exact: true }).count(), 0);
+  assert.equal(await page.getByText(text.jobsRunning, { exact: true }).count(), 0);
+};
 try {
   await page.goto(base + "/tests/browser/assistant_activity.html");
   for (const [locale, text] of Object.entries(expected)) {
@@ -74,34 +109,33 @@ try {
       const history = page.locator(".cw-chat-execution-history");
       await history.locator(":scope > summary .cw-chat-long").getByText(text.terminalSummary, { exact: true }).waitFor();
       const { records } = await openDetails();
-      assert.equal(await page.locator(".cw-chat-execution-history .cw-chat-execution-history").count(), 0);
-      assert.equal(await records.count(), 5);
-      assert.deepEqual(await records.evaluateAll((items) => items.map((item) => item.className)),
-        Array(5).fill("cw-chat-activity is-complete"));
-      assert.deepEqual(await records.locator(":scope > summary small").allInnerTexts(), Array(5).fill(text.done));
-      assert.equal(await page.getByText(text.unsettled, { exact: true }).count(), 0);
-      assert.equal(await page.getByText(text.jobsRunning, { exact: true }).count(), 0);
+      await assertTerminalRows(text, records);
     }
 
     await mount(streamingReply, locale);
-    const history = page.locator(".cw-chat-execution-history");
-    await history.locator(":scope > summary .cw-chat-long").getByText(text.streamingSummary, { exact: true }).waitFor();
-    const { records } = await openDetails();
-    assert.equal(await records.count(), 5);
-    assert.equal(await page.locator(".cw-chat-execution-history .cw-chat-execution-history").count(), 0);
-    await records.first().locator(":scope > summary small").getByText(text.unsettled, { exact: true }).waitFor();
-    assert.deepEqual(await records.evaluateAll((items) => items.map((item) => item.className)), [
-      "cw-chat-activity is-unsettled",
-      "cw-chat-activity is-jobs-running",
-      "cw-chat-activity is-jobs-running",
-      "cw-chat-activity is-complete",
-      "cw-chat-activity is-complete",
-    ]);
-    assert.deepEqual(await records.locator(":scope > summary small").allInnerTexts(),
-      [text.unsettled, text.jobsRunning, text.jobsRunning, text.done, text.done]);
-    const other = locale === "en-US" ? expected["zh-CN"] : expected["en-US"];
-    assert.equal(await page.getByText(other.unsettled, { exact: true }).count(), 0);
-    assert.equal(await page.getByText(other.jobsRunning, { exact: true }).count(), 0);
+    await assertStreamingState(locale, text);
+
+    for (const status of ["complete", "interrupted"]) {
+      await mount(streamingReply, locale);
+      await assertStreamingState(locale, text);
+      await renderInPlace({ ...reply, status }, locale);
+      const history = page.locator(".cw-chat-execution-history");
+      await history.locator(":scope > summary .cw-chat-long").getByText(text.terminalSummary, { exact: true }).waitFor();
+      await page.waitForFunction(() => {
+        const node = document.querySelector(".cw-chat-execution-history");
+        return node !== null && !node.hasAttribute("open");
+      });
+      const state = await page.evaluate(() => ({
+        sameNode: window.__historyNode === document.querySelector(".cw-chat-execution-history"),
+        waitOutcomesBefore: window.__waitOutcomesBefore,
+        waitOutcomesAfter: JSON.stringify(window.__transitionValue.tools.map((tool) => tool.waitOutcome ?? null)),
+      }));
+      assert.equal(state.sameNode, true);
+      assert.equal(state.waitOutcomesAfter, state.waitOutcomesBefore);
+      assert.match(state.waitOutcomesAfter, /"settled":false/);
+      const { records } = await openDetails();
+      await assertTerminalRows(text, records);
+    }
   }
   assert.deepEqual(errors, []);
   console.log("assistant wait outcome: streaming waits shown and terminal replies converged in en-US and zh-CN");
