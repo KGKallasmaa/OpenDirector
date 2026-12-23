@@ -743,7 +743,69 @@ def test_local_h3_status_reads_persisted_failure(tmp_path, monkeypatch):
     with application(tmp_path) as (client, _, _):
         body = client.get('/api/local-h3/status').json()
         assert body['install']['error'] == 'local_model_register'
-        assert body['install']['progress']['phase'] == 'registering_model'
+        progress = body['install']['progress']
+        assert progress['phase'] == 'registering_model'
+        assert progress['milestone'] == 'registering_model'
+        assert isinstance(progress['phaseStartedAt'], int)
+        assert isinstance(progress['lastProgressAt'], int)
+
+
+def test_local_h3_status_exposes_extraction_progress(tmp_path, monkeypatch):
+    root = tmp_path / 'h3'
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(root))
+    installer = Installer(root)
+    snapshot = installer.record_phase(
+        'extracting_environment', step='source', milestone='package_downloaded',
+        artifact='ComfyUI_windows_portable_nvidia.7z')
+    with application(tmp_path) as (client, _, _):
+        body = client.get('/api/local-h3/status').json()
+        progress = body['install']['progress']
+        assert body['install']['error'] is None
+        assert progress['phase'] == 'extracting_environment'
+        assert progress['milestone'] == 'package_downloaded'
+        assert progress['artifact'] == 'ComfyUI_windows_portable_nvidia.7z'
+        assert progress['phaseStartedAt'] == snapshot['phaseStartedAt']
+        assert isinstance(progress['lastProgressAt'], int)
+
+
+def test_local_h3_status_clears_failure_while_retry_starts(tmp_path, monkeypatch):
+    root = tmp_path / 'h3'
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(root))
+    installer = Installer(root)
+    installer.record_phase('checking_environment', step='environment', milestone='checking_environment')
+    installer.record_failure('local_model_start', 'checking_environment')
+    entered, release = threading.Event(), threading.Event()
+    with application(tmp_path) as (client, _, _):
+        engine, _ = client.app.state.local_engines.resolve('comfyui-h3-lite')
+
+        def start():
+            installer.record_phase('waiting_service', milestone='process_launched')
+            entered.set()
+            assert release.wait(3)
+            return SimpleNamespace(pid=11, port=18288)
+
+        monkeypatch.setattr(engine.manager, 'start', start)
+        monkeypatch.setattr(engine.manager, 'connection', lambda *args, **kwargs: {
+            'kind': 'video', 'url': 'http://127.0.0.1:18288', 'modelId': catalog.MODEL_ID,
+            'localCapabilities': ['t2v']})
+        assert client.get('/api/local-h3/status').json()['install']['error'] == 'local_model_start'
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(client.post, '/api/local-h3/start')
+            try:
+                assert entered.wait(3)
+                body = client.get('/api/local-h3/status').json()
+                assert body['install']['error'] is None
+                progress = body['install']['progress']
+                assert progress['phase'] == 'waiting_service'
+                assert progress['milestone'] == 'process_launched'
+                assert engine.failure_code() is None
+                assert installer.failure_info() == (None, None)
+            finally:
+                release.set()
+            assert task.result(3).status_code == 200
+        assert installer.failure_info() == (None, None)
+        body = client.get('/api/local-h3/status').json()
+        assert body['install']['error'] is None
 
 
 @pytest.mark.parametrize('cancelled', [False, True])

@@ -597,6 +597,9 @@ def test_explicit_moss_start_exposes_progress_in_deployment(tmp_path, monkeypatc
     monkeypatch.setattr(engine.manager, 'connection', lambda *args, **kwargs: {
         'kind': 'image', 'url': 'http://127.0.0.1:18288', 'modelId': moss.MODEL_ID,
         'localCapabilities': ['t2i']})
+    installer.record_phase('checking_environment', step='environment', milestone='checking_environment')
+    installer.record_failure('local_model_start', 'checking_environment')
+    assert engine.failure_code() == 'local_model_start'
     with ThreadPoolExecutor(max_workers=1) as pool:
         task = pool.submit(asyncio.run, engine.execute(
             recipe, LocalAction(action=action, deployment_id=moss.RECIPE_ID, accelerated=False)))
@@ -608,10 +611,16 @@ def test_explicit_moss_start_exposes_progress_in_deployment(tmp_path, monkeypatc
             assert record['progress']['milestone'] == 'process_launched'
             assert isinstance(record['progress']['phaseStartedAt'], int)
             assert isinstance(record['progress']['lastProgressAt'], int)
+            assert record.get('errorCode') is None
+            assert record.get('failureStage') is None
+            assert engine.failure_code() is None
+            assert installer.failure_info() == (None, None)
         finally:
             release.set()
         task.result(3)
     assert not engine.starting
+    assert engine.failure is None
+    assert installer.failure_info() == (None, None)
 
 
 @pytest.mark.parametrize('action', ['start', 'restart'])
@@ -635,6 +644,9 @@ def test_explicit_comfy_start_exposes_progress_in_deployment(tmp_path, monkeypat
     monkeypatch.setattr(engine.manager, 'connection', lambda *args, **kwargs: {
         'kind': 'video', 'url': 'http://127.0.0.1:18288', 'modelId': catalog.MODEL_ID,
         'localCapabilities': ['t2v']})
+    installer.record_phase('checking_environment', step='environment', milestone='checking_environment')
+    installer.record_failure('local_model_start', 'checking_environment')
+    assert engine.failure_code() == 'local_model_start'
     with ThreadPoolExecutor(max_workers=1) as pool:
         task = pool.submit(asyncio.run, engine.perform(LocalAction(action=action)))
         try:
@@ -645,10 +657,16 @@ def test_explicit_comfy_start_exposes_progress_in_deployment(tmp_path, monkeypat
             assert record['progress']['milestone'] == 'process_launched'
             assert isinstance(record['progress']['phaseStartedAt'], int)
             assert isinstance(record['progress']['lastProgressAt'], int)
+            assert record.get('errorCode') is None
+            assert record.get('failureStage') is None
+            assert engine.failure_code() is None
+            assert installer.failure_info() == (None, None)
         finally:
             release.set()
         task.result(3)
     assert not engine.starting
+    assert engine.failure is None
+    assert installer.failure_info() == (None, None)
 
 
 def test_moss_busy_start_does_not_poison_running_deployment(tmp_path, monkeypatch):
@@ -682,6 +700,33 @@ def test_moss_busy_start_does_not_poison_running_deployment(tmp_path, monkeypatc
     reopened = asyncio.run(fresh.deployment(moss.RECIPE_ID))
     assert reopened['state'] == 'ready'
     assert not reopened.get('errorCode')
+    logs = asyncio.run(LocalEngines(engine).logs(moss.RECIPE_ID, '', (), ''))
+    assert logs['options'][0]['error'] == 'local_model_busy'
+    assert logs['options'][0]['finished'] is not None
+
+
+def test_comfy_busy_start_does_not_poison_or_leave_open_log(tmp_path, monkeypatch):
+    engine = ComfyEngine(LocalH3Manager(tmp_path / 'h3'), engine_host(tmp_path))
+    installer = engine.manager.installer
+    installer.record_phase('finalizing_download', step='installed', milestone='installation_complete')
+
+    def start():
+        raise ProjectError('busy', 409, code='local_model_busy')
+
+    monkeypatch.setattr(engine.manager, 'start', start)
+    monkeypatch.setattr(engine.manager, 'status', lambda *args, **kwargs: {
+        'installed': True, 'running': True, 'env_ready': True, 'weights_bytes': 1,
+        'capabilities': {'t2v': True}})
+    with pytest.raises(ProjectError) as raised:
+        asyncio.run(engine.perform(LocalAction(action='start')))
+    assert raised.value.code == 'local_model_busy'
+    assert engine.failure is None
+    assert installer.failure_info() == (None, None)
+    record = asyncio.run(engine.deployment('comfyui-h3-lite'))
+    assert record['state'] == 'running'
+    logs = asyncio.run(LocalEngines(engine).logs('comfyui-h3-lite', '', (), ''))
+    assert logs['options'][0]['error'] == 'local_model_busy'
+    assert logs['options'][0]['finished'] is not None
 
 
 def test_moss_start_adapter_disk_error_remains_disk(tmp_path, monkeypatch):

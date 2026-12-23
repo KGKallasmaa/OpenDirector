@@ -14,8 +14,10 @@ import {
   type LocalH3Status,
 } from "../../backend/localH3.ts";
 import { useT } from "../../i18n/I18nProvider";
+import type { DeploymentState, LocalDeployment } from "../../backend/localModels.ts";
 import type { MessageKey } from "../../i18n/types.ts";
 import { localModelErrorKeys } from "../providers/localModelErrors";
+import { LocalDeploymentProgress } from "../providers/LocalModelProgress";
 
 const ABILITIES = [
   { id: "t2v", label: "models.localH3.abilityT2v", hint: "models.localH3.abilityDescT2v" },
@@ -41,6 +43,44 @@ const CHECK_KEYS: Record<string, MessageKey> = {  os: "models.localH3.checkOs",
 
 function gigabytes(bytes: number) {
   return `${(bytes / 1000 ** 3).toFixed(1)} GB`;
+}
+
+const H3_START_PHASES = new Set([
+  "launching_process",
+  "waiting_service",
+  "checking_service",
+  "registering_model",
+]);
+const H3_DOWNLOAD_PHASES = new Set([
+  "resolving_files",
+  "downloading_weights",
+  "downloading_dependency",
+  "downloading_package",
+  "merging_adapter",
+  "finalizing_download",
+]);
+
+function h3InstallState(progress: LocalH3Status["install"]["progress"]): DeploymentState {
+  const phase = progress?.phase;
+  if (phase && H3_START_PHASES.has(phase)) return "starting";
+  if (phase && H3_DOWNLOAD_PHASES.has(phase)) return "downloading";
+  if (progress?.step === "weights" || progress?.percent != null || progress?.downloaded != null)
+    return "downloading";
+  return "preparing";
+}
+
+function h3InstallDeployment(status: LocalH3Status): LocalDeployment {
+  return {
+    id: "local-h3-install",
+    recipeId: "comfyui-h3-lite",
+    configId: null,
+    state: h3InstallState(status.install.progress),
+    errorCode: null,
+    installed: status.installed,
+    revision: null,
+    totalBytes: status.totalBytes,
+    progress: status.install.progress,
+  };
 }
 
 export function H3DeploymentDialog({ remove, close, reload }: {
@@ -313,10 +353,9 @@ function LocalModelDialog({
               </div>
               <p className="cw-local-hint">{t("models.localH3.installPathHint")}</p>
             </div>
-            {installing && (
+            {installing && status && (
               <div className="cw-local-progress">
-                <p>{t("models.localH3.progress", { percent })}</p>
-                <span className="cw-local-progress-bar"><i style={{ width: `${percent}%` }} /></span>
+                <LocalDeploymentProgress deployment={h3InstallDeployment(status)} />
               </div>
             )}
             <h4>{t("models.localH3.recommendTable")}</h4>

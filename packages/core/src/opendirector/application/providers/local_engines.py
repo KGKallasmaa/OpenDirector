@@ -401,6 +401,7 @@ class ComfyEngine:
                     if command.action == 'restart':
                         await asyncio.to_thread(self.manager.stop)
                         self.catalog_revision += 1
+                    self._clear_failure()
                     self.logs.mark('start', begin=True)
                     self._phase('launching_process', milestone='launching_process')
                     self.starting = True
@@ -409,8 +410,7 @@ class ComfyEngine:
                             running = await asyncio.to_thread(self.manager.start)
                         except Exception as error:
                             code = self._mark_failure(error, fallback='launching_process')
-                            if code != 'local_model_busy':
-                                self.logs.mark('failed', error=code)
+                            self.logs.mark('failed', error=code)
                             raise local_error(code) from error
                         self._phase('checking_service', milestone='service_ready')
                         self._phase('registering_model', milestone='registering_model')
@@ -418,8 +418,7 @@ class ComfyEngine:
                             await self.connect(None, False)
                         except Exception as error:
                             code = self._mark_failure(error, fallback='registering_model')
-                            if code != 'local_model_busy':
-                                self.logs.mark('failed', error=code)
+                            self.logs.mark('failed', error=code)
                             raise local_error(code) from error
                         self._phase('registering_model', milestone='model_registered')
                         self._clear_failure()
@@ -603,6 +602,7 @@ class MossEngine(ComfyEngine):
                 return
             if command.action == 'restart':
                 await asyncio.to_thread(self.manager.stop)
+            self._clear_failure()
             self.logs.mark('start', begin=True)
             self._phase('launching_process', milestone='launching_process')
             self.starting = True
@@ -611,8 +611,7 @@ class MossEngine(ComfyEngine):
                     await asyncio.to_thread(self.start_and_connect, command.accelerated)
                 except Exception as error:
                     code = self._mark_failure(error, fallback='launching_process')
-                    if code != 'local_model_busy':
-                        self.logs.mark('failed', error=code)
+                    self.logs.mark('failed', error=code)
                     raise local_error(code) from error
             finally:
                 self.starting = False

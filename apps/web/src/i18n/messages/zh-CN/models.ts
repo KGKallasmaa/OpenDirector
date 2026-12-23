@@ -59,7 +59,6 @@ export const models = {
   "models.localH3.stopped": "已安装，未启动",
   "models.localH3.notInstalled": "未安装",
   "models.localH3.installed": "已安装",
-  "models.localH3.progress": "下载进度 {percent}%",
   "models.localH3.tabServices": "接口服务",
   "models.localH3.tabLocal": "本地模型",
   "models.localH3.heading": "本地模型",

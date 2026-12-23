@@ -59,7 +59,6 @@ export const models = {
   "models.localH3.running": "Running on port {port}",
   "models.localH3.stopped": "Installed, stopped",
   "models.localH3.notInstalled": "Not installed",
-  "models.localH3.progress": "Download progress {percent}%",
   "models.localH3.tabServices": "API services",
   "models.localH3.tabLocal": "Local models",
   "models.localH3.heading": "Local models",

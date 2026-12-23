@@ -203,6 +203,21 @@ async function checkH3DeployBlockers(page, locale, zh, evidence) {
     installingButton: "Installing…",
     close: "Close",
   };
+  const progressCopy = zh ? {
+    extractingPhase: "正在解压运行环境",
+    extractingRecent: "最近进展：运行包已下载",
+    weightsPhase: "正在下载模型权重",
+    weightsRecent: "最近进展：已下载 512.0 MiB / 1.00 GiB（50%）",
+    stall: /2:3\d 没有新进展/,
+    registrationError: "模型已启动，但未能加入模型列表，请展开本地模型日志检查原因后重试。",
+  } : {
+    extractingPhase: "Extracting the runtime environment",
+    extractingRecent: "Latest progress: Runtime package downloaded",
+    weightsPhase: "Downloading model weights",
+    weightsRecent: "Latest progress: 512.0 MiB downloaded of 1.00 GiB (50%)",
+    stall: /No new progress for 2:3\d/,
+    registrationError: "The model started but could not be registered in the model list. Expand the local model log and retry.",
+  };
   const blockerId = "cw-local-install-blocker";
   const h3 = page.locator(".cw-local-dialog");
   const license = h3.locator(".cw-local-license input");
@@ -263,13 +278,34 @@ async function checkH3DeployBlockers(page, locale, zh, evidence) {
   await reason.waitFor({ state: "detached" });
   assert.equal(await download.isEnabled(), true);
   let installing = false;
+  let h3State = "extracting";
   let installBody;
   const submitted = Promise.withResolvers();
   const release = Promise.withResolvers();
+  const h3Progress = (state, now) => {
+    if (state === "weights") {
+      return {
+        step: "weights", phase: "downloading_weights", milestone: "downloading_weights",
+        artifact: "MiniMax-H3/model.safetensors",
+        downloaded: 536870912, total: 1073741824, percent: 50,
+        phaseStartedAt: now - 5000, lastProgressAt: now - 1000,
+      };
+    }
+    return {
+      step: "source", phase: "extracting_environment", milestone: "package_downloaded",
+      artifact: "ComfyUI_windows_portable_nvidia.7z",
+      phaseStartedAt: now - (state === "stalled" ? 190000 : 45000),
+      lastProgressAt: now - (state === "stalled" ? 150000 : 3000),
+    };
+  };
   await page.route("**/api/local-h3/status*", async (route) => {
     const response = await route.fetch();
     const value = await response.json();
-    if (installing) value.install = { running: true, error: null, progress: { step: "weights", percent: 42 } };
+    if (installing) {
+      value.install = h3State === "failed"
+        ? { running: false, error: "local_model_register", progress: null }
+        : { running: true, error: null, progress: h3Progress(h3State, Date.now()) };
+    }
     await route.fulfill({ response, json: value });
   });
   await page.route("**/api/local-h3/install", async (route) => {
@@ -290,7 +326,27 @@ async function checkH3DeployBlockers(page, locale, zh, evidence) {
   await page.waitForFunction(({ expected }) =>
     document.querySelector(".cw-local-dialog-actions .cw-settings-button-primary")?.innerText.trim() === expected,
   { expected: copy.installingButton });
+  await h3.getByText(progressCopy.extractingPhase, { exact: true }).waitFor();
+  await h3.getByText(progressCopy.extractingRecent, { exact: true }).waitFor();
+  assert.equal(await h3.locator(".cw-local-stall").count(), 0);
+  await h3.getByText(/Elapsed 0:|已用时 0:/).waitFor();
   await snap("installing");
+  h3State = "stalled";
+  const stall = h3.locator(".cw-local-stall");
+  await stall.waitFor({ timeout: 7000 });
+  assert.match(await stall.innerText(), progressCopy.stall);
+  assert.equal(await h3.locator(".od-log-view").count(), 0);
+  await snap("h3-stalled");
+  h3State = "weights";
+  await h3.getByText(progressCopy.weightsPhase, { exact: true }).waitFor({ timeout: 7000 });
+  await h3.getByText(progressCopy.weightsRecent, { exact: true }).waitFor({ timeout: 7000 });
+  assert.equal(await h3.locator(".cw-local-stall").count(), 0);
+  await h3.locator(".cw-local-operation progress").waitFor();
+  await snap("h3-weights");
+  h3State = "failed";
+  await h3.getByRole("alert").filter({ hasText: progressCopy.registrationError }).waitFor({ timeout: 7000 });
+  assert.equal(await h3.locator(".cw-local-progress").count(), 0);
+  await snap("h3-failed");
   await page.unroute("**/api/local-h3/status*");
   await page.unroute("**/api/local-h3/install");
   await h3.getByRole("button", { name: copy.close, exact: true }).click();
