@@ -6,6 +6,7 @@ import time
 from uuid import UUID, uuid4, uuid5
 
 from .deployment_logs import DeploymentLogs
+from opendirector.local_download_sources import download_session
 from opendirector.domain.projects import ProjectError, identifier
 from opendirector.domain.providers.local_models import BUSY, CachedWeight, ProgressEvent, local_error
 
@@ -205,20 +206,21 @@ class LocalModels:
                           'completed', 'total', 'unit')
                 self._progress(record, {key: value[key] for key in fields if key in value})
 
-            if (not record.get('installed') or recipe.get('setup') == 'cuda'
-                    or not self.backend.weights_available(recipe)):
-                logs.mark('download')
-                self._update(record, state='downloading')
-                self._progress(record, {'phase': 'resolving_files'})
-                snapshot, revision = await self.backend.download(recipe, record.get('revision'), progress)
-                record.update(snapshot=snapshot, revision=revision, installed=True,
-                              totalBytes=record.get('totalBytes') or recipe['downloadBytes'])
-                self._save()
-            if (record.get('accelerated') and 'optionalAdapter' in recipe
-                    and self.backend.acceleration(recipe) == 'missing'):
-                logs.mark('download')
-                self._update(record, state='downloading')
-                await self.backend.download_adapter(recipe, progress)
+            with download_session():
+                if (not record.get('installed') or recipe.get('setup') == 'cuda'
+                        or not self.backend.weights_available(recipe)):
+                    logs.mark('download')
+                    self._update(record, state='downloading')
+                    self._progress(record, {'phase': 'resolving_files'})
+                    snapshot, revision = await self.backend.download(recipe, record.get('revision'), progress)
+                    record.update(snapshot=snapshot, revision=revision, installed=True,
+                                  totalBytes=record.get('totalBytes') or recipe['downloadBytes'])
+                    self._save()
+                if (record.get('accelerated') and 'optionalAdapter' in recipe
+                        and self.backend.acceleration(recipe) == 'missing'):
+                    logs.mark('download')
+                    self._update(record, state='downloading')
+                    await self.backend.download_adapter(recipe, progress)
             logs.mark('start')
             phase_error = 'local_model_start'
             self._update(record, state='starting', progress=None)

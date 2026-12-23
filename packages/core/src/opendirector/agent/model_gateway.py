@@ -14,6 +14,7 @@ from time import monotonic, time
 
 import httpx
 
+from opendirector.agent.attachments import attach_openai_images
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.providers import bailian
 from opendirector.integrations.chat_completions import gateway_chat_payload
@@ -172,8 +173,9 @@ class ModelGateway:
 
     def __init__(self, config: dict, thinking: str, token: str, project_id: str,
                  turn_id: str, transport: httpx.AsyncBaseTransport | None = None,
-                 *, trace_path: Path | None = None):
+                 *, trace_path: Path | None = None, attachments=()):
         self.config, self.thinking, self.token = config, thinking, token
+        self.attachments = tuple(attachments or ())
         self.project_id, self.turn_id, self.transport = project_id, turn_id, transport
         self.trace_path = trace_path
         self.active: set[asyncio.Task] = set()
@@ -312,7 +314,10 @@ class ModelGateway:
                 payload.pop("max_tokens", None)
                 payload.pop("max_completion_tokens", None)
                 thinking = "off" if compaction else self.thinking
-                updated = gateway_chat_payload(self.config, payload["messages"], thinking)
+                messages = payload["messages"]
+                if self.attachments and not compaction:
+                    messages = attach_openai_images(messages, self.attachments)
+                updated = gateway_chat_payload(self.config, messages, thinking)
                 if compaction:
                     requested = (
                         requested_limit

@@ -23,11 +23,15 @@ mirrors = []
 
 [sources.huggingface]
 official = "https://huggingface.co"
-mirrors = []
+mirrors = ["https://hf-mirror.com"]
 
 [sources.modelscope]
 official = "https://modelscope.cn"
 mirrors = []
+
+[sources.comfyui-portable]
+official = "https://github.com"
+mirrors = ["https://gh-proxy.com"]
 
 [sources.comfyui]
 official = "https://github.com/comfyanonymous/ComfyUI.git"
@@ -38,12 +42,18 @@ mirrors = [
 
 [sources.pip]
 official = "https://pypi.org/simple"
-mirrors = []
+mirrors = [
+    "https://pypi.tuna.tsinghua.edu.cn/simple",
+    "https://mirrors.aliyun.com/pypi/simple",
+]
 
 [sources.torch-cu130]
 official = "https://download.pytorch.org/whl/cu130"
-mirrors = []
+mirrors = [
+    "https://mirrors.nju.edu.cn/pytorch/whl/cu130",
+    "https://mirrors.sjtug.sjtu.edu.cn/pytorch-wheels/cu130",
+]
 
 [sources.python]
 official = "https://releases.astral.sh/github/python-build-standalone/releases/download"
-mirrors = []
+mirrors = ["https://cdn.npmmirror.com/binaries/python-build-standalone"]

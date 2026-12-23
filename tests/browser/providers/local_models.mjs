@@ -272,8 +272,23 @@ try {
     const navigation = dialog.locator(".cw-settings-navigation");
     for (const name of zh ? ["通用", "关于", "模型接入"] : ["General", "About", "Model connections"]) {
       await navigation.getByRole("button", { name, exact: true }).click();
+      if (name === (zh ? "通用" : "General")) {
+        const fields = dialog.locator(".cw-workspace-field");
+        await fields.first().waitFor();
+        assert.equal(await fields.locator(".cw-disk-track:visible").count(), 2);
+        for (const text of await fields.locator(".cw-folder-disk").allTextContents()) {
+          assert.match(text, zh ? /磁盘可用 .+共 .+已用 \d+%/ : /free of .+\d+% used/);
+        }
+        assert.deepEqual(await fields.locator("summary strong").allTextContents(),
+          zh ? ["工程数据目录", "本地模型目录"] : ["Project data folder", "Local models folder"]);
+      }
       assert.deepEqual(await dialog.boundingBox(), bounds);
     }
+    const libraryGate = Promise.withResolvers();
+    await page.route("**/api/local-models?library=true", async (route) => {
+      await libraryGate.promise;
+      await route.continue();
+    }, { times: 1 });
     await page
       .getByRole("tab", {
         name: zh ? "本地模型" : "Local models",
@@ -281,6 +296,16 @@ try {
       })
       .first()
       .click();
+    const loading = dialog.getByRole("status").filter({ hasText: zh ? "正在读取本地模型" : "Loading local models" });
+    try {
+      const wave = loading.locator(".cw-local-wave");
+      await wave.waitFor({ state: "visible" });
+      assert.equal(await wave.evaluate(el => getComputedStyle(el, "::after").animationName), "cw-local-scan");
+      if (evidence) await dialog.screenshot({ path: evidence + "/loading-" + locale + ".png" });
+    } finally {
+      libraryGate.resolve();
+    }
+    await loading.waitFor({ state: "detached" });
     assert.equal(await page.locator(".cw-local-runtime").count(), 0);
     await page.locator(".cw-local-card").first().waitFor();
     const unifiedMeter = dialog.getByRole("meter", { name: zh ? /统一内存/ : /unified memory/ });
@@ -425,11 +450,19 @@ try {
     assert.ok(await download.isDisabled());
     if (evidence) await page.screenshot({ path: evidence + "/space-" + locale + ".png" });
     const folderUrl = base + "/api/settings/folders";
-    const settings = async () => (await fetch(folderUrl, { headers })).json();
+    const settings = async () => {
+      const locations = await (await fetch(folderUrl, { headers })).json();
+      for (const location of Object.values(locations)) {
+        if (location.disk) delete location.disk.freeBytes;
+      }
+      return locations;
+    };
     const foldersBefore = await settings();
     await dialog.getByRole("button", { name: zh ? "更改存储位置" : "Change storage locations" }).click();
-    const runtime = dialog.getByRole("group", { name: zh ? "ComfyUI 推理环境" : "ComfyUI runtime" });
-    const choose = () => runtime.getByRole("button", { name: zh ? "选择文件夹" : "Choose folder" }).click();
+    await dialog.locator(".cw-workspace-field").first().waitFor();
+    assert.equal(await dialog.locator(".cw-workspace-field").count(), 2);
+    const projectFolder = dialog.getByRole("group", { name: zh ? "工程数据目录" : "Project data folder" });
+    const choose = () => projectFolder.getByRole("button", { name: zh ? "选择文件夹" : "Choose folder" }).click();
     await choose();
     const picker = dialog.locator(".cw-folder-picker");
     await picker.getByRole("button", { name: zh ? "取消" : "Cancel" }).click();
@@ -437,16 +470,22 @@ try {
     await choose();
     await picker.getByRole("button", { name: "New disk" }).click();
     await picker.getByRole("button", { name: zh ? "选择此文件夹" : "Select this folder" }).click();
-    await runtime.getByRole("status").filter({ hasText: "New disk" }).waitFor();
+    await projectFolder.getByRole("status").filter({ hasText: "New disk" }).waitFor();
+    const modelFolder = dialog.getByRole("group", { name: zh ? "本地模型目录" : "Local models folder" });
+    for (const folder of [projectFolder, modelFolder]) {
+      assert.equal(await folder.locator(".cw-disk-track:visible").count(), 1);
+      assert.match(await folder.innerText(), zh ? /磁盘可用 .+共 .+/ : /free of /);
+    }
+    assert.equal(await dialog.locator(".cw-model-storage details[open]").count(), 0);
     const foldersAfter = await settings();
-    assert.equal(foldersAfter.COMFY_RUNTIME_ROOT.current, foldersBefore.COMFY_RUNTIME_ROOT.current);
-    assert.match(foldersAfter.COMFY_RUNTIME_ROOT.next, /New disk$/);
-    assert.equal(foldersAfter.COMFY_RUNTIME_ROOT.restartRequired, true);
+    assert.equal(foldersAfter.OPENDIRECTOR_ROOT.current, foldersBefore.OPENDIRECTOR_ROOT.current);
+    assert.match(foldersAfter.OPENDIRECTOR_ROOT.next, /New disk$/);
+    assert.equal(foldersAfter.OPENDIRECTOR_ROOT.restartRequired, true);
     assert.deepEqual(foldersAfter.HF_HOME, foldersBefore.HF_HOME);
-    assert.deepEqual(foldersAfter.OPENDIRECTOR_ROOT, foldersBefore.OPENDIRECTOR_ROOT);
+    assert.deepEqual(Object.keys(foldersAfter).sort(), ["HF_HOME", "OPENDIRECTOR_ROOT"]);
     assert.ok(await download.isDisabled());
-    await runtime.getByRole("button", { name: zh ? "清除选择" : "Clear selection" }).click();
-    await runtime.getByRole("status").waitFor({ state: "detached" });
+    await projectFolder.getByRole("button", { name: zh ? "清除选择" : "Clear selection" }).click();
+    await projectFolder.getByRole("status").waitFor({ state: "detached" });
     assert.deepEqual(await settings(), foldersBefore);
     await dialog.getByRole("button", { name: zh ? "返回部署" : "Back to setup" }).click();
     await windowsTurbo.uncheck();
@@ -463,20 +502,52 @@ try {
     const snapshotUrl = "**/api/local-models?library=true";
     const recipeId = "moss-image-sft-comfyui";
     const actionUrl = "**/api/local-models/recipes/" + recipeId + "/actions";
+    let setupPhase = "package";
     await page.route(snapshotUrl, async (route) => {
       const response = await route.fetch();
       const json = await response.json();
-      json.deployments.push({ id: recipeId, recipeId, state: "downloading", installed: false,
-        accelerated: false, progress: { percent: 25, completedBytes: 1, totalBytes: 4 } });
+      const progress = setupPhase === "start" ? { phase: "launching_process" }
+        : setupPhase === "weights" ? { step: "weights", phase: "downloading_weights", completedBytes: 3, totalBytes: 5 }
+        : { phase: "downloading_package", percent: 25, completedBytes: 1048576, totalBytes: 4194304,
+          artifact: "torch-2.13.0.whl", bytesPerSecond: 1048576, sourceHost: "mirror.test", fileHost: "cdn.test" };
+      json.deployments.push({ id: recipeId, recipeId, state: setupPhase === "start" ? "starting" : "downloading",
+        installed: false, accelerated: false, progress });
       await route.fulfill({ response, json });
     });
     await page.route(actionUrl, (route) => route.fulfill({ json: {} }));
     await dialog.getByRole("button", { name: zh ? "下载并启动" : "Download and start", exact: true }).click();
-    await dialog.getByText("25%", { exact: true }).waitFor();
+    await dialog.getByText(zh ? "当前文件 25%" : "Current file 25%", { exact: true }).waitFor();
+    await dialog.getByText(zh ? "整体部署 · 第 1/3 阶段" : "Overall setup · Stage 1 of 3").waitFor();
+    const currentStage = dialog.locator(".cw-setup-stages [aria-current=step]");
+    assert.equal(await currentStage.innerText(), zh ? "环境与依赖" : "Environment and dependencies");
+    const packageWave = dialog.locator(".cw-local-operation .cw-local-wave");
+    await packageWave.waitFor({ state: "visible" });
+    assert.equal(await packageWave.evaluate(el => getComputedStyle(el, "::after").animationName), "cw-local-scan");
+    assert.equal(await dialog.locator(".cw-local-operation").getByRole("progressbar").count(), 1);
+    await dialog.getByText(zh ? "正在下载依赖包" : "Downloading a package", { exact: true }).waitFor();
+    await dialog.getByText(zh ? "下载源：mirror.test" : "Download source: mirror.test").waitFor();
+    await dialog.getByText(zh ? "文件主机：cdn.test" : "File host: cdn.test").waitFor();
+    await dialog.getByText("torch-2.13.0.whl", { exact: true }).waitFor();
+    await dialog.getByText("1.00 MiB / 4.00 MiB", { exact: true }).waitFor();
+    if (evidence) await dialog.screenshot({ path: evidence + "/package-" + locale + ".png" });
+    setupPhase = "weights";
+    await dialog.getByText(zh ? "全部权重 60%" : "All weights 60%").waitFor();
+    assert.equal(await currentStage.innerText(), zh ? "模型权重" : "Model weights");
+    setupPhase = "start";
+    await dialog.getByText(zh ? "整体部署 · 第 3/3 阶段" : "Overall setup · Stage 3 of 3").waitFor();
+    assert.equal(await currentStage.innerText(), zh ? "启动与注册" : "Start and register");
+    assert.equal(await dialog.locator(".cw-local-operation progress").count(), 0);
+    setupPhase = "package";
+    await dialog.getByText(zh ? "当前文件 25%" : "Current file 25%", { exact: true }).waitFor();
     const cancelSetup = { name: zh ? "取消部署" : "Cancel setup", exact: true };
     assert.equal(await dialog.getByRole("button", cancelSetup).count(), 0);
     await dialog.locator(".cw-local-back").click();
-    await windowsMoss.locator("progress").waitFor();
+    await windowsMoss.locator(".cw-local-operation progress").waitFor();
+    await windowsMoss.locator(".cw-local-wave").waitFor();
+    await windowsMoss.getByText(zh ? "当前文件 25%" : "Current file 25%", { exact: true }).waitFor();
+    assert.equal(await windowsMoss.locator(":scope > progress").count(), 0);
+    assert.equal(await windowsMoss.locator(".cw-local-operation-artifact").count(), 0);
+    if (evidence) await windowsMoss.screenshot({ path: evidence + "/card-" + locale + ".png" });
     assert.equal(await windowsMoss.getByRole("button", cancelSetup).count(), 0);
     await page.unroute(snapshotUrl);
     await page.unroute(actionUrl);

@@ -744,6 +744,68 @@ def test_lease_db_read_enforces_query_only(tmp_path):
             )
 
 
+def test_lease_db_read_waits_for_short_exclusive_lock_within_budget(tmp_path):
+    store = LocalProjects(tmp_path)
+    session_id = str(uuid4())
+    with store.lease_db_write() as db:
+        db.execute(
+            "INSERT INTO sessions(id, project_id, expires, path) VALUES (?, ?, ?, ?)",
+            (session_id, str(uuid4()), 9_999_999_999.0, "project"),
+        )
+
+    locked = threading.Event()
+    query_ready = threading.Event()
+    holder_errors: list[Exception] = []
+
+    def hold_exclusive_lock():
+        blocker = sqlite3.connect(store.database, isolation_level=None)
+        try:
+            blocker.execute("BEGIN EXCLUSIVE")
+            locked.set()
+            if not query_ready.wait(timeout=5.0):
+                raise TimeoutError("reader did not start its query")
+            time.sleep(0.35)
+            blocker.execute("ROLLBACK")
+        except Exception as exc:
+            holder_errors.append(exc)
+        finally:
+            blocker.close()
+
+    holder = threading.Thread(target=hold_exclusive_lock)
+    holder.start()
+    assert locked.wait(timeout=5.0)
+    try:
+        with store.lease_db_read() as db:
+            query_ready.set()
+            row = db.execute("SELECT path, kind FROM sessions WHERE id=?", (session_id,)).fetchone()
+    finally:
+        holder.join(timeout=5.0)
+
+    assert not holder.is_alive()
+    assert holder_errors == []
+    assert row is not None
+    assert row["path"] == "project"
+    assert row["kind"] == "browser"
+
+
+def test_lease_db_read_honors_short_timeout_under_persistent_exclusive_lock(tmp_path):
+    store = LocalProjects(tmp_path)
+    blocker = sqlite3.connect(store.database, isolation_level=None)
+    blocker.execute("BEGIN EXCLUSIVE")
+    try:
+        started = time.monotonic()
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            with store.lease_db_read(timeout=0.2) as db:
+                db.execute("SELECT path, kind FROM sessions WHERE id=?", (str(uuid4()),)).fetchone()
+        elapsed = time.monotonic() - started
+    finally:
+        blocker.execute("ROLLBACK")
+        blocker.close()
+
+    assert elapsed >= 0.15
+    assert elapsed < 1.5
+
+
 def test_is_transient_sqlite_error_classification():
     assert is_transient_sqlite_error(sqlite3.OperationalError("database is locked")) is True
     assert is_transient_sqlite_error(sqlite3.OperationalError("database table is busy")) is True

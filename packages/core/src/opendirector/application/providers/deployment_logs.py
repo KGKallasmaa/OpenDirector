@@ -40,7 +40,8 @@ class DeploymentLogs:
         self.directory = Path(directory)
         self.index = self.directory / (recipe + '.runs.json')
         self.model = 'comfyui.log' if comfy else recipe + '.log'
-        self.runtime = self.model if comfy else 'runtime.log'
+        self.comfy = comfy
+        self.runtime = 'runtime.log'
 
     def _file(self, name):
         path = self.directory / name
@@ -50,9 +51,9 @@ class DeploymentLogs:
             raise OSError('Invalid log')
         return path
 
-    def append_model_line(self, line: str) -> None:
+    def append_runtime_line(self, line: str) -> None:
         try:
-            path = self._file(self.model)
+            path = self._file(self.runtime)
             with path.open('a', encoding='utf-8') as log:
                 log.write(sanitize(line) + '\n')
         except OSError:
@@ -80,11 +81,17 @@ class DeploymentLogs:
                     raise ValueError('Invalid offset')
         return runs
 
-    def _name(self, phase):
-        return self.runtime if phase == 'environment' else self.model
+    def _kind(self, phase):
+        if phase == 'environment' or (self.comfy and phase in ('waiting', 'download')):
+            return 'runtime'
+        return 'model'
 
-    def _size(self, phase):
-        path = self._file(self._name(phase))
+    def _name(self, part):
+        kind = part.get('kind', 'model' if self.comfy else self._kind(part['phase']))
+        return {'runtime': self.runtime, 'model': self.model}[kind]
+
+    def _size(self, part):
+        path = self._file(self._name(part))
         return path.stat().st_size if path.exists() else 0
 
     def mark(self, phase, *, begin=False, error=None):
@@ -97,7 +104,7 @@ class DeploymentLogs:
                     old = runs[0]
                     if old['parts']:
                         last = old['parts'][-1]
-                        last['end'] = self._size(last['phase'])
+                        last['end'] = self._size(last)
                     old.update(finished=now(), error='interrupted')
                 runs.insert(0, dict(id=uuid4().hex, started=now(), parts=[]))
             if not runs or runs[0].get('finished'):
@@ -108,13 +115,15 @@ class DeploymentLogs:
                 last = parts[-1]
                 if phase == last['phase']:
                     return
-                last['end'] = self._size(last['phase'])
+                last['end'] = self._size(last)
                 if last['end'] > last['start']:
-                    last['modified'] = int(self._file(self._name(last['phase'])).stat().st_mtime * 1000)
+                    last['modified'] = int(self._file(self._name(last)).stat().st_mtime * 1000)
             if phase in ('failed', 'stopped'):
                 run.update(finished=now(), error=error)
             else:
-                parts.append(dict(phase=phase, start=self._size(phase), time=now()))
+                part = dict(phase=phase, kind=self._kind(phase), time=now())
+                part['start'] = self._size(part)
+                parts.append(part)
             with tempfile.NamedTemporaryFile(dir=self.directory, delete=False, mode='w') as f:
                 json.dump(runs[:30], f)
             try:
@@ -126,7 +135,7 @@ class DeploymentLogs:
 
     def _window(self, part, cursor):
         phase = part['phase']
-        path = self._file(self._name(phase))
+        path = self._file(self._name(part))
         result = dict(phase=phase, file=path.name, time=part.get('time'), rows=[], cursor=0, append=False)
         if not path.exists():
             return result
@@ -178,7 +187,7 @@ class DeploymentLogs:
             for key, phase in [('model', 'service'), ('shared', 'environment')]:
                 if key == 'shared' and self.runtime == self.model:
                     continue
-                if self._size(phase):
+                if self._size(dict(phase=phase, kind=self._kind(phase))):
                     options.append(dict(id=key))
             if not options:
                 return dict(options=[], parts=[])
@@ -189,7 +198,7 @@ class DeploymentLogs:
             if run:
                 parts = run['parts']
             elif selected in ('shared', 'model'):
-                parts = [dict(phase='environment' if selected == 'shared' else 'service', start=0)]
+                parts = [dict(phase='environment' if selected == 'shared' else 'service', kind='runtime' if selected == 'shared' else 'model', start=0)]
             else:
                 return dict(options=options, parts=[], unavailable=True)
             return dict(options=options, selected=selected, parts=[

@@ -14,6 +14,7 @@ from .providers import higgsfield, opendev_magi, runninghub_models
 from .providers.kling_models import KLING_MODELS, KLING_RATIOS, PREVIEW, PREVIEW_RATIOS, kling_capabilities
 from .providers.bigmodel_image import is_bigmodel_image
 from .providers.zhipu_speech import ZHIPU_DEFAULT_VOICE, ZHIPU_SPEECH_CHARACTERS, is_zhipu_speech
+from .creation.harness_sources import HARNESS_PROTOCOL
 
 VideoMode = Literal['first_frame', 'reference', 'continuation', 'edit', 'extend']
 H3_KEYFRAMES = 8
@@ -29,6 +30,10 @@ def _adapter_rules(config):
              'maxAudios': 0, 'imageBytes': 8 * 1024 * 1024, 'requestBytes': 48 * 1024 * 1024,
              'videoModes': ['first_frame'] if kind == 'video' else []}
     rules.update(maxVideos=0, videoBytes=DEFAULT_VIDEO_BYTES)
+    if config.get('protocol') == HARNESS_PROTOCOL:
+        if 'image' not in (config.get('inputModalities') or ()):
+            return {**rules, 'profile': 'harness', 'allowedKinds': ['text'], 'maxImages': 0}
+        return {**rules, 'profile': 'harness'}
     if config.get('protocol') == openrouter.PROTOCOL:
         openrouter.validate_model(config)
         if kind == 'image':
@@ -47,6 +52,15 @@ def _adapter_rules(config):
         return rules
     if config.get('protocol') == 'higgsfield_open':
         validate_model(config)
+        if model == higgsfield.MUSE:
+            rules.update(profile=higgsfield.MUSE_PROFILE, allowedKinds=['text', 'image', 'video', 'audio'],
+                         maxImages=20, maxVideos=6, maxAudios=5, imageBytes=IMAGE_BYTES,
+                         videoBytes=VIDEO_BYTES, audioBytes=AUDIO_BYTES,
+                         requestBytes=20 * IMAGE_BYTES + 6 * VIDEO_BYTES + 5 * AUDIO_BYTES + 2 * 1024 * 1024,
+                         referenceMediaMinSeconds=4, referenceMediaSeconds=30, maxPromptCharacters=32000,
+                         videoModes=['reference', 'edit', 'extend', 'first_frame'], frameRoles=[],
+                         aspectRatios=list(RATIOS), audioReferenceStandalone=True, generateAudioOptions=[True])
+            return rules
         if model == higgsfield.KLING:
             rules.update(profile=higgsfield.KLING_PROFILE, maxImages=2, imageBytes=IMAGE_BYTES,
                          requestBytes=2 * IMAGE_BYTES + 2 * 1024 * 1024, maxPromptCharacters=52000,

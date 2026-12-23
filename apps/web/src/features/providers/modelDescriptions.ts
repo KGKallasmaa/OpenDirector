@@ -15,6 +15,8 @@ const EN_MINIMAX_DESCRIPTIONS: Record<string, string> = {
 };
 
 export function modelDescription(model: { protocol?: string | null; modelId: string }) {
+  if (model.protocol === "higgsfield_open" && model.modelId === "meta/muse-video-2.0")
+    return tNow("models.service.museSummary");
   if (model.protocol === "happywan_video") {
     if (model.modelId === "happywan") return tNow("models.service.happywanDescription");
     if (model.modelId === "happywan-prime") return tNow("models.service.happywanPrimeDescription");

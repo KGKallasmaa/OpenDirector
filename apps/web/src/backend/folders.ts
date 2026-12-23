@@ -1,14 +1,19 @@
-export type FolderKey = "OPENDIRECTOR_ROOT" | "HF_HOME" | "COMFY_RUNTIME_ROOT";
+export type FolderKey = "OPENDIRECTOR_ROOT" | "HF_HOME";
 export const folderTitles = {
   OPENDIRECTOR_ROOT: "settings.workspace",
   HF_HOME: "settings.hfHome",
-  COMFY_RUNTIME_ROOT: "settings.comfyRuntime",
 } as const;
 export type FolderLocations = Partial<Record<FolderKey, WorkspaceLocation>>;
 
-export type FolderSource = "user" | "default" | FolderKey | "LOCALAPPDATA" | "OPENDIRECTOR_LOCAL_MODELS_ROOT" | "HF_HUB_CACHE" | "XDG_CACHE_HOME" | "OPENDIRECTOR_DESKTOP_DATA" | "OPENDIRECTOR_PROJECT_HOME";
+export type FolderSource = "user" | "default" | FolderKey | "HF_HUB_CACHE" | "XDG_CACHE_HOME" | "OPENDIRECTOR_DESKTOP_DATA" | "OPENDIRECTOR_PROJECT_HOME";
+
+export interface DiskSpace {
+  freeBytes: number;
+  totalBytes: number;
+}
 
 interface WorkspaceLocation {
+  disk?: DiskSpace | null;
   source: FolderSource;
   nextSource: FolderSource;
   cacheSource?: FolderSource;
