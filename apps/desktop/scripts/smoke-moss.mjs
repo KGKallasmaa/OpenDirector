@@ -15,6 +15,7 @@ try {
   await click('Get started');
   await click('Set up a language model');
   await welcome.getByLabel('Service URL (Base URL)').fill(process.argv[3]);
+  await welcome.getByLabel('API Key', { exact: true }).fill('fixture-only');
   await click('Fetch models');
   await welcome.getByText('smoke-chat', { exact: true }).first().waitFor();
   await click('Save and continue');
