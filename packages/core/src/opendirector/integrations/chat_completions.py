@@ -289,6 +289,23 @@ def chat_payload(
     return value
 
 
+def _plain_chat_response_code(lines: list[str], overflow: bool) -> str:
+    if overflow:
+        return "chat_stream_unrecognized"
+    raw = "\n".join(lines).strip()
+    if not raw:
+        return "chat_stream_unrecognized"
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError, UnicodeError):
+        return "chat_stream_unrecognized"
+    choices = value.get("choices") if isinstance(value, dict) else None
+    if (isinstance(choices, list) and choices and isinstance(choices[0], dict)
+            and isinstance(choices[0].get("message"), dict)):
+        return "chat_stream_required"
+    return "chat_stream_unrecognized"
+
+
 class ChatCompletions:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
         self.transport = transport
@@ -529,9 +546,22 @@ class ChatCompletions:
                     reported_call_chars: dict[int, int] = {}
                     reasoning_chars = 0
                     content_chars = 0
+                    seen_data = False
+                    plain_lines: list[str] = []
+                    plain_size = 0
+                    plain_overflow = False
                     async for line in response.aiter_lines():
                         if not line.startswith("data:"):
+                            if not seen_data and not plain_overflow:
+                                plain_size += len(line) + 1
+                                if plain_size <= 1024 * 1024:
+                                    plain_lines.append(line)
+                                else:
+                                    plain_overflow = True
+                                    plain_lines.clear()
                             continue
+                        seen_data = True
+                        plain_lines.clear()
                         data = line[5:].strip()
                         if data == "[DONE]":
                             if not finished:
@@ -631,6 +661,18 @@ class ChatCompletions:
                                 )
                             finished = True
                     if not finished:
+                        if not seen_data:
+                            if _plain_chat_response_code(plain_lines, plain_overflow) == "chat_stream_required":
+                                raise ProjectError(
+                                    "对话请求要求流式响应（stream: true），但服务返回了普通 JSON 完成响应。请核对服务是否支持流式响应。",
+                                    502,
+                                    code="chat_stream_required",
+                                )
+                            raise ProjectError(
+                                "未收到可识别的流式响应，无法确认响应类型。请检查服务地址与 Chat Completions 兼容性。",
+                                502,
+                                code="chat_stream_unrecognized",
+                            )
                         raise ProjectError("模型连接意外结束，已生成内容已保留。", 502)
                     if tool_mode:
                         message: dict = {"role": "assistant", "content": answer or None}

@@ -19,10 +19,10 @@ pytestmark = pytest.mark.cpu
 
 
 @contextmanager
-def make_api_case(tmp_path):
+def make_api_case(tmp_path, chat_provider=None):
     store = LocalProjects(tmp_path)
     headers = {"X-OpenDirector-Request": "1", "X-OpenDirector-Session": str(uuid4())}
-    with TestClient(create_app(store), headers=headers) as client:
+    with TestClient(create_app(store, chat_provider=chat_provider), headers=headers) as client:
         yield client, store
 
 
@@ -386,6 +386,161 @@ def check_discover_models_without_model_id_and_preserve_key(api, monkeypatch):
         modelId='', apiKey='', configId=saved['id'], url='https://other.example/v1'))
     assert response.status_code == 400
     assert len(calls) == 1
+
+
+def test_agent_test_route_plain_json_diagnostic_preserves_config_and_recovers(tmp_path, monkeypatch):
+    import asyncio
+    import httpx
+    from opendirector.integrations.chat_completions import ChatCompletions
+    from opendirector.integrations.model_capabilities import read_service_models
+
+    mode = ['plain']
+    requests = []
+
+    def handle(request):
+        requests.append((request.method, request.url.path))
+        assert request.headers['authorization'] == 'Bearer test-secret'
+        if request.method == 'GET' and request.url.path == '/v1/models':
+            return httpx.Response(200, json={'data': [{'id': 'demo-model'}]})
+        assert request.method == 'POST' and request.url.path == '/v1/chat/completions'
+        assert json.loads(request.content)['stream'] is True
+        if mode[0] == 'plain':
+            return httpx.Response(200, json={
+                'choices': [{'message': {'role': 'assistant', 'content': 'OK'}, 'finish_reason': 'stop'}],
+            })
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=(
+            b'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":null}]}\n\n'
+            b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+            b'data: [DONE]\n\n'
+        ))
+
+    transport = httpx.MockTransport(handle)
+
+    async def read_models(config):
+        return await read_service_models(config, transport)
+
+    monkeypatch.setattr('opendirector.application.providers.model_catalog.read_service_models', read_models)
+    with make_api_case(tmp_path, ChatCompletions(transport)) as (client, store):
+        saved = client.post('/api/model-configs', json=payload()).json()
+        before = (store.state_dir / 'models.json').read_bytes()
+        discover = client.post('/api/model-configs/discover', json=payload(
+            modelId='', apiKey='', configId=saved['id']))
+        assert discover.status_code == 200, discover.text
+        assert discover.json() == {'models': ['demo-model']}
+
+        english = client.post('/api/model-configs/test-agent', json=payload(
+            configId=saved['id'], apiKey=''), headers={'Accept-Language': 'en-US'})
+        assert english.status_code == 502, english.text
+        body = english.json()
+        assert body['code'] == 'agent_test_stream_required'
+        assert body['details'] == {'stage': 'chat_test'}
+        assert 'Chat test failed' in body['detail'] and 'stream: true' in body['detail']
+        assert 'model list' not in body['detail'].lower()
+        assert 'test-secret' not in english.text
+
+        chinese = client.post('/api/model-configs/test-agent', json=payload(
+            configId=saved['id'], apiKey=''), headers={'Accept-Language': 'zh-CN'})
+        assert chinese.status_code == 502
+        assert chinese.json()['code'] == 'agent_test_stream_required'
+        assert '对话测试失败' in chinese.json()['detail']
+        assert '普通 JSON' in chinese.json()['detail'] and 'stream: true' in chinese.json()['detail']
+        assert 'test-secret' not in chinese.text
+        assert (store.state_dir / 'models.json').read_bytes() == before
+
+        mode[0] = 'stream'
+        recovered = client.post('/api/model-configs/test-agent', json=payload(
+            configId=saved['id'], apiKey=''), headers={'Accept-Language': 'en-US'})
+        assert recovered.status_code == 200, recovered.text
+        assert recovered.json()['elapsedMs'] >= 0
+        assert (store.state_dir / 'models.json').read_bytes() == before
+    assert requests == [
+        ('GET', '/v1/models'),
+        ('POST', '/v1/chat/completions'),
+        ('POST', '/v1/chat/completions'),
+        ('POST', '/v1/chat/completions'),
+    ]
+
+
+@pytest.mark.parametrize('upstream_status,provider_code,expected_code,expected_category', [
+    (401, 'invalid_api_key', 'agent_test_authentication', 'authentication'),
+    (503, 'service_unavailable', 'agent_test_http_error', 'temporary'),
+])
+def test_agent_test_route_serializes_upstream_http_errors_without_500(
+        tmp_path, upstream_status, provider_code, expected_code, expected_category):
+    import httpx
+    from opendirector.integrations.chat_completions import ChatCompletions
+
+    def handle(request):
+        assert request.headers['authorization'] == 'Bearer test-secret'
+        return httpx.Response(upstream_status, json={
+            'error': {'code': provider_code, 'message': 'raw upstream body test-secret'},
+        }, headers={'X-Request-Id': 'req-123'})
+
+    with make_api_case(tmp_path, ChatCompletions(httpx.MockTransport(handle))) as (client, store):
+        saved = client.post('/api/model-configs', json=payload()).json()
+        before = (store.state_dir / 'models.json').read_bytes()
+        for language, expected_fragment in [
+            ('zh-CN', f'HTTP {upstream_status}'),
+            ('en-US', f'HTTP {upstream_status}'),
+        ]:
+            response = client.post('/api/model-configs/test-agent', json=payload(
+                configId=saved['id'], apiKey=''), headers={'Accept-Language': language})
+            assert response.status_code == 502, response.text
+            body = response.json()
+            assert body['code'] == expected_code
+            assert body['details']['stage'] == 'chat_test'
+            assert body['details']['httpStatus'] == upstream_status
+            assert body['details']['category'] == expected_category
+            assert body['details']['providerCode'] == provider_code
+            assert body['details']['requestId'] == 'req-123'
+            assert expected_fragment in body['detail']
+            assert ('对话测试失败' if language == 'zh-CN' else 'Chat test failed') in body['detail']
+            for forbidden in ('test-secret', 'raw upstream body', '提交结果不明', '不会自动重新提交'):
+                assert forbidden not in response.text
+            assert (store.state_dir / 'models.json').read_bytes() == before
+
+
+def test_project_error_handler_serializes_generation_failure_details(tmp_path, monkeypatch):
+    from opendirector.application.providers.model_catalog import ModelCatalog
+    from opendirector.domain.generation import GenerationError, GenerationFailure
+
+    async def fail(self, *args, **kwargs):
+        raise GenerationError(GenerationFailure(
+            category='authentication', stage='check', message='对话测试鉴权失败。',
+            suggestion='请检查 API Key。', httpStatus=401), 502)
+
+    monkeypatch.setattr(ModelCatalog, 'test_agent', fail)
+    with make_api_case(tmp_path) as (client, _):
+        response = client.post('/api/model-configs/test-agent', json=payload())
+        assert response.status_code == 502, response.text
+        details = response.json()['details']
+        assert details['category'] == 'authentication'
+        assert details['stage'] == 'check'
+        assert details['httpStatus'] == 401
+
+
+def test_agent_test_route_connect_timeout_reports_chat_stage_only(tmp_path):
+    import httpx
+    from opendirector.integrations.chat_completions import ChatCompletions
+
+    def handle(request):
+        raise httpx.ConnectTimeout('private timeout detail test-secret', request=request)
+
+    with make_api_case(tmp_path, ChatCompletions(httpx.MockTransport(handle))) as (client, store):
+        saved = client.post('/api/model-configs', json=payload()).json()
+        before = (store.state_dir / 'models.json').read_bytes()
+        for language, expected in [('zh-CN', '对话测试'), ('en-US', 'chat test')]:
+            response = client.post('/api/model-configs/test-agent', json=payload(
+                configId=saved['id'], apiKey=''), headers={'Accept-Language': language})
+            assert response.status_code == 504, response.text
+            body = response.json()
+            assert body['code'] == 'agent_test_timeout'
+            assert body['details'] == {'stage': 'chat_test'}
+            assert expected in body['detail'].lower()
+            for forbidden in ('提交结果不明', '不会自动重新提交', '已生成内容', 'submission', 'test-secret'):
+                assert forbidden not in body['detail']
+                assert forbidden not in response.text
+            assert (store.state_dir / 'models.json').read_bytes() == before
 
 
 def test_connection_routes_accept_omitted_and_null_protocol(tmp_path_factory):

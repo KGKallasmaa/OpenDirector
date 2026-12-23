@@ -486,6 +486,12 @@ ENGLISH_BY_CODE = {
     "tool_connection_changed": "The saved connection changed during the check. Refresh and try again.",
     "tool_model_probe_failed": "Could not read the model list. Check the service URL, API key and /models endpoint.",
     "model_list_http_error": "Could not load the model list from the service.",
+    "agent_test_stream_required": "Chat test failed: the service returned a regular JSON completion response instead of the requested stream. Check that the service supports stream: true (SSE streaming), then run the test again. Nothing was changed.",
+    "agent_test_stream_unrecognized": "Chat test did not receive a recognizable streaming response. Check the service address and Chat Completions compatibility, then run the test again. Nothing was changed.",
+    "agent_test_timeout": "The chat test timed out or could not connect to the model service. Check the service URL, network and model status. Nothing was changed.",
+    "agent_test_connection": "The chat test could not connect to the model service or the connection was interrupted. Check the service URL, network and proxy settings. Nothing was changed.",
+    "agent_test_empty_reply": "The chat test returned no reply text. Check Chat Completions compatibility. Nothing was changed.",
+    "agent_test_unknown": "Chat test failed: the service returned an unrecognized or incomplete response. Check Chat Completions compatibility. Nothing was changed.",
     "operation_rejected": "The operation was rejected. Reload the item and try again.",
     "storage_busy": "Project storage is busy. Try again shortly.",
     "model_busy": "The model is busy. Try again shortly.",
@@ -534,6 +540,35 @@ MODEL_LIST_HINTS = {
     405: "the address does not accept GET /models; check the Base URL",
     429: "the service is rate limiting or out of quota",
 }
+
+
+def agent_test_message(code: str, chinese: str) -> str | None:
+    if code not in {'agent_test_authentication', 'agent_test_http_error'}:
+        return None
+    status_match = re.search(r'HTTP ([0-9]{3})', chinese)
+    status = int(status_match[1]) if status_match else None
+    where = f' (HTTP {status})' if status else ''
+    if code == 'agent_test_authentication':
+        if status == 403:
+            hint = 'the service denied access; check that the API key is valid and allowed for this address and model'
+        elif status == 401:
+            hint = 'the service rejected authentication; check that the API key is valid, unexpired and allowed for this address'
+        else:
+            hint = 'the service rejected authentication or access; check the API key and service permissions'
+        return f'Chat test failed{where}: {hint}. Nothing was changed.'
+    if status in {402, 429}:
+        hint = 'the account may be out of quota or rate limited'
+    elif status == 404:
+        hint = 'check the service address, /chat/completions endpoint and model ID'
+    elif status and status >= 500:
+        hint = 'the service is temporarily unavailable'
+    elif status in {400, 413, 422}:
+        hint = 'the service rejected the chat test request; check the model ID and request parameters'
+    elif status:
+        hint = 'the service rejected the chat test request; check the service address, model and API key'
+    else:
+        hint = 'the service could not complete the chat test request; check the service address, model and API key'
+    return f'Chat test failed{where}: {hint}. Nothing was changed.'
 
 
 def model_list_message(chinese: str) -> str | None:
@@ -602,6 +637,10 @@ def localized_error_for_language(
         return missing_tool_model_message(required_capability, english=True)
     if code == 'model_list_http_error':
         translated = model_list_message(chinese)
+        if translated:
+            return translated
+    if code.startswith('agent_test_'):
+        translated = agent_test_message(code, chinese)
         if translated:
             return translated
     size_limit = re.fullmatch(r'模型声明超过 (\d+) MB，未修改配置。', chinese)

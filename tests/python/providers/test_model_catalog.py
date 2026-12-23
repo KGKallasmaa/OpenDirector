@@ -197,6 +197,97 @@ def check_agent_test_keeps_provider_payload_rules_and_times_out(tmp_path):
     assert caught.value.status == 504
 
 
+def test_agent_test_plain_json_diagnostic_and_retry_with_streaming(tmp_path):
+    from opendirector.integrations.chat_completions import ChatCompletions
+    from opendirector.integrations.model_capabilities import read_service_models
+    from opendirector_api.localization import localized_error_for_language
+
+    configs = ModelConfigs(tmp_path)
+    saved = configs.save('agent', 'https://models.example/v1', 'Qwen/Qwen3-0.6B', 'test-secret-key')
+    loaded = configs.resolve(saved['id'], 'agent')
+    before = (tmp_path / '.opendirector' / 'models.json').read_bytes()
+    mode = ['plain']
+    requests = []
+
+    def handle(request):
+        requests.append((request.method, request.url.path))
+        assert request.headers['authorization'] == 'Bearer test-secret-key'
+        if request.method == 'GET' and request.url.path == '/v1/models':
+            return httpx.Response(200, json={'data': [{'id': 'Qwen/Qwen3-0.6B'}]})
+        assert request.method == 'POST' and request.url.path == '/v1/chat/completions'
+        assert json.loads(request.content)['stream'] is True
+        if mode[0] == 'plain':
+            return httpx.Response(200, json={
+                'choices': [{'message': {'role': 'assistant', 'content': 'OK'}, 'finish_reason': 'stop'}],
+            })
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=(
+            b'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":null}]}\n\n'
+            b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+            b'data: [DONE]\n\n'
+        ))
+
+    transport = httpx.MockTransport(handle)
+    assert [item['id'] for item in asyncio.run(read_service_models(loaded, transport))] == ['Qwen/Qwen3-0.6B']
+    catalog = ModelCatalog(configs, ChatCompletions(transport))
+    with pytest.raises(ProjectError) as caught:
+        asyncio.run(catalog.test_agent('https://models.example/v1', 'Qwen/Qwen3-0.6B', '', saved['id']))
+    error = caught.value
+    assert (error.status, error.code) == (502, 'agent_test_stream_required')
+    assert '对话测试' in str(error) and 'stream: true' in str(error) and '模型列表' not in str(error)
+    assert 'test-secret-key' not in str(error) and 'test-secret-key' not in json.dumps(error.details)
+    english = localized_error_for_language('en-US', chinese=str(error), status=error.status, code=error.code)
+    assert 'Chat test failed' in english and 'stream: true' in english and 'Nothing was changed' in english
+    assert 'model list' not in english.lower()
+    assert localized_error_for_language('zh-CN', chinese=str(error), status=error.status, code=error.code) == str(error)
+    assert (tmp_path / '.opendirector' / 'models.json').read_bytes() == before
+
+    mode[0] = 'stream'
+    elapsed = asyncio.run(catalog.test_agent('https://models.example/v1', 'Qwen/Qwen3-0.6B', '', saved['id']))
+    assert elapsed >= 0
+    assert requests == [('GET', '/v1/models'), ('POST', '/v1/chat/completions'), ('POST', '/v1/chat/completions')]
+    assert (tmp_path / '.opendirector' / 'models.json').read_bytes() == before
+
+
+def test_agent_test_unrecognized_non_stream_response_is_neutral(tmp_path):
+    from opendirector.integrations.chat_completions import ChatCompletions
+    from opendirector_api.localization import localized_error_for_language
+
+    def handle(request):
+        return httpx.Response(200, headers={'content-type': 'text/plain'}, text='upstream status: ok test-secret-key')
+
+    catalog = ModelCatalog(ModelConfigs(tmp_path), ChatCompletions(httpx.MockTransport(handle)))
+    with pytest.raises(ProjectError) as caught:
+        asyncio.run(catalog.test_agent('https://models.example/v1', 'demo', 'test-secret-key'))
+    error = caught.value
+    assert (error.status, error.code) == (502, 'agent_test_stream_unrecognized')
+    assert '对话测试' in str(error) and '未收到可识别的流式响应' in str(error)
+    assert '不支持' not in str(error) and 'test-secret-key' not in str(error)
+    english = localized_error_for_language('en-US', chinese=str(error), status=error.status, code=error.code)
+    assert 'Chat test' in english and 'does not support' not in english.lower() and 'Nothing was changed' in english
+
+
+def test_agent_test_connect_timeout_uses_chat_stage_diagnostic(tmp_path):
+    from opendirector.integrations.chat_completions import ChatCompletions
+    from opendirector_api.localization import localized_error_for_language
+
+    def handle(request):
+        raise httpx.ConnectTimeout('private timeout detail test-secret-key', request=request)
+
+    catalog = ModelCatalog(ModelConfigs(tmp_path), ChatCompletions(httpx.MockTransport(handle)))
+    with pytest.raises(ProjectError) as caught:
+        asyncio.run(catalog.test_agent('https://models.example/v1', 'demo', 'test-secret-key'))
+    error = caught.value
+    assert (error.status, error.code) == (504, 'agent_test_timeout')
+    message = str(error)
+    assert '对话测试' in message and '超时' in message
+    for forbidden in ('提交结果不明', '不会自动重新提交', '已生成内容', 'test-secret-key'):
+        assert forbidden not in message and forbidden not in json.dumps(error.details)
+    english = localized_error_for_language('en-US', chinese=message, status=error.status, code=error.code)
+    assert 'chat test timed out' in english.lower()
+    assert 'submission' not in english.lower() and 'resubmit' not in english.lower()
+    assert error.details == {'stage': 'chat_test'}
+
+
 def test_agent_connection_test_limits_minimax_thinking(tmp_path_factory):
     for model_id in ['MiniMax-M4', 'MiniMax-M3.1-Flash']:
         for region in ['cn', 'io']:

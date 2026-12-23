@@ -75,6 +75,12 @@ def video_capabilities(value):
 logger = logging.getLogger(__name__)
 
 
+def serializable_error_details(details):
+    if hasattr(details, "model_dump"):
+        return details.model_dump(mode="json", exclude_none=True)
+    return details
+
+
 def model_options(value: ModelBatchInput):
     return {key: item.model_dump(exclude_unset=True) for key, item in value.modelOptions.items()}
 
@@ -671,7 +677,7 @@ def register_folder_actions(app: FastAPI, settings: FolderSettings):
                 ),
                 "code": error.code,
                 **({'requiredCapability': required_capability} if required_capability else {}),
-                **({"details": error.details} if error.details is not None else {}),
+                **({"details": serializable_error_details(error.details)} if error.details is not None else {}),
             },
             status_code=error.status,
         )

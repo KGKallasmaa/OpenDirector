@@ -7,6 +7,9 @@ import asyncio
 import time
 from urllib.parse import urlsplit
 
+import httpx
+
+from opendirector.domain.generation import GenerationError
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.providers.model_connection import connection_fields, connection_key, model_fields
 from opendirector.domain.projects import ProjectError
@@ -19,6 +22,87 @@ from opendirector.application.providers.tool_models import TOOL_MODELS
 AGENT_TEST_TIMEOUT_SECONDS = 30
 MINIMAX_CHAT_TEST_HOSTS = {'api.minimax.cn', 'api.minimax.io'}
 MINIMAX_CHAT_TEST_MODELS = {'MiniMax-M4', 'MiniMax-M3.1-Flash'}
+AGENT_TEST_STAGE = {'stage': 'chat_test'}
+_AGENT_TEST_TIMEOUT_MESSAGE = '对话测试超时或无法连接模型服务，请检查服务地址、网络和模型状态；未修改配置。'
+_AGENT_TEST_CONNECTION_MESSAGE = '对话测试无法连接模型服务或连接中断，请检查服务地址、网络和代理设置；未修改配置。'
+_AGENT_TEST_UNKNOWN_MESSAGE = '对话测试失败：模型服务返回了无法识别或不完整的响应，请检查 Chat Completions 兼容性；未修改配置。'
+
+
+def _agent_test_http_message(status, category):
+    if status == 401 or category == 'authentication':
+        hint = 'API Key 无效、已过期或未被该服务接受'
+    elif status == 403 or category == 'permission':
+        hint = '该 API Key 无权访问该地址或模型'
+    elif status == 402 or category == 'quota':
+        hint = '账户余额或套餐额度不足'
+    elif status == 429 or category == 'rate_limit':
+        hint = '请求过于频繁或额度受限'
+    elif status == 404:
+        hint = '请检查服务地址、/chat/completions 接口和模型 ID'
+    elif status and status >= 500:
+        hint = '服务端暂时不可用'
+    elif status in {400, 413, 422} or category == 'input':
+        hint = '服务拒绝了测试对话请求，请检查模型 ID 与请求参数'
+    else:
+        hint = '请检查服务地址、模型 ID 和 API Key'
+    label = f'（HTTP {status}）' if status else ''
+    return f'对话测试失败{label}：{hint}。未修改配置。'
+
+
+def _agent_test_details(error):
+    details = dict(AGENT_TEST_STAGE)
+    if isinstance(error, GenerationError):
+        failure = error.details
+        if failure.httpStatus is not None:
+            details['httpStatus'] = failure.httpStatus
+        if failure.category:
+            details['category'] = failure.category
+        if failure.providerCode:
+            details['providerCode'] = failure.providerCode
+        if failure.requestId:
+            details['requestId'] = failure.requestId
+    return details
+
+
+def _agent_test_failure(error):
+    if isinstance(error, GenerationError):
+        failure = error.details
+        details = _agent_test_details(error)
+        status, category = failure.httpStatus, failure.category
+        if category in {'authentication', 'permission'} or status in {401, 403}:
+            return ProjectError(_agent_test_http_message(status, category), 502,
+                                code='agent_test_authentication', details=details)
+        if status is not None and status >= 400:
+            return ProjectError(_agent_test_http_message(status, category), 502,
+                                code='agent_test_http_error', details=details)
+        if category == 'submission_unknown':
+            if error.status == 504:
+                return ProjectError(_AGENT_TEST_TIMEOUT_MESSAGE, 504,
+                                    code='agent_test_timeout', details=dict(AGENT_TEST_STAGE))
+            return ProjectError(_AGENT_TEST_CONNECTION_MESSAGE, 502,
+                                code='agent_test_connection', details=dict(AGENT_TEST_STAGE))
+        if category in {'input', 'quota', 'rate_limit', 'provider'}:
+            return ProjectError(_agent_test_http_message(None, category), 502,
+                                code='agent_test_http_error', details=details)
+        if category == 'temporary':
+            return ProjectError(_AGENT_TEST_CONNECTION_MESSAGE, 502,
+                                code='agent_test_connection', details=details)
+        return ProjectError(_AGENT_TEST_UNKNOWN_MESSAGE, 502,
+                            code='agent_test_unknown', details=details)
+    if error.code == 'chat_stream_required':
+        return ProjectError(
+            '对话测试失败：服务返回了普通 JSON 完成响应，但对话请求要求流式响应。'
+            '请核对服务是否支持 stream: true（SSE 流式响应）；未修改配置。',
+            502, code='agent_test_stream_required', details=dict(AGENT_TEST_STAGE))
+    if error.code == 'chat_stream_unrecognized':
+        return ProjectError(
+            '对话测试失败：未收到可识别的流式响应，无法确认响应类型。'
+            '请检查服务地址与 Chat Completions 兼容性；未修改配置。',
+            502, code='agent_test_stream_unrecognized', details=dict(AGENT_TEST_STAGE))
+    if error.code.startswith('agent_test_'):
+        return error
+    return ProjectError(_AGENT_TEST_UNKNOWN_MESSAGE, 502,
+                        code='agent_test_unknown', details=dict(AGENT_TEST_STAGE))
 
 
 def _draft(kind, url, model_id, api_key, connection_type, protocol, auth_mode, proxy_mode, **extra):
@@ -210,9 +294,19 @@ class ModelCatalog:
                     if event['type'] == 'delta' and event['text'].strip():
                         received = True
         except TimeoutError:
-            raise ProjectError('测试超时（30 秒），请检查服务地址及模型状态。', 504) from None
+            raise ProjectError(_AGENT_TEST_TIMEOUT_MESSAGE, 504,
+                               code='agent_test_timeout', details=dict(AGENT_TEST_STAGE)) from None
+        except ProjectError as error:
+            raise _agent_test_failure(error) from None
+        except httpx.TimeoutException:
+            raise ProjectError(_AGENT_TEST_TIMEOUT_MESSAGE, 504,
+                               code='agent_test_timeout', details=dict(AGENT_TEST_STAGE)) from None
+        except httpx.HTTPError:
+            raise ProjectError(_AGENT_TEST_CONNECTION_MESSAGE, 502,
+                               code='agent_test_connection', details=dict(AGENT_TEST_STAGE)) from None
         if not received:
-            raise ProjectError('模型未返回正文，请检查 Chat Completions 兼容性。', 502)
+            raise ProjectError('对话测试未返回正文，请检查 Chat Completions 兼容性；未修改配置。', 502,
+                               code='agent_test_empty_reply', details=dict(AGENT_TEST_STAGE))
         return round((time.monotonic() - started) * 1000)
 
     async def capabilities(self, kind, url, model_id, api_key, *, source='preset', config_id=None,
