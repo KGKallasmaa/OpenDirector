@@ -255,12 +255,16 @@ def test_desktop_workspace_preference_is_shared_and_pinned_until_restart(tmp_pat
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
     monkeypatch.setenv('APPDATA', str(tmp_path))
     monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path))
+    from opendirector.local_download_sources import config_root
+    monkeypatch.delenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', raising=False)
     custom = tmp_path / 'my videos'
     custom.mkdir()
     preference = installation.preference_directory() / 'project-location.json'
     preference.parent.mkdir(parents=True, exist_ok=True)
     preference.write_text(json.dumps({'initialize': str(custom)}), encoding='utf-8')
     assert installation.folders().active.workspace.path == custom.resolve()
+    assert installation.data_root() == tmp_path.resolve() / '.opendirector'
+    assert config_root() == custom.resolve() / '.opendirector' / 'local-inference'
     assert installation.legacy_workspace() is None
     preference.unlink()
     assert installation.folders().active.workspace.path == custom.resolve()

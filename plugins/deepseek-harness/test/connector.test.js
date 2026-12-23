@@ -514,7 +514,7 @@ test('platform and mirror policy select only compatible publisher installers', a
   }
 })
 
-test('mirror transport failures restart with GitHub, invalid digests stop installation', async (t) => {
+test('desktop download stops on transport or digest failure', async (t) => {
   const { fetchInstaller } = await import('../desktop-upgrade.js')
   const dir = await mkdtemp(join(tmpdir(), 'od-download-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -548,12 +548,17 @@ test('mirror transport failures restart with GitHub, invalid digests stop instal
       get,
       async () => 1,
     )
-  await attempt()
-  assert.deepEqual(hosts, ['atomgit.com', 'github.com', 'github.com'])
+  await assert.rejects(attempt(), /offline/)
+  assert.deepEqual(hosts, ['atomgit.com'])
   hosts.length = 0
   bad = true
+  policy.cooldown = 60
   await assert.rejects(attempt(), /desktopVerify/)
   assert.deepEqual(hosts, ['atomgit.com', 'atomgit.com'])
+  hosts.length = 0
+  bad = false
+  await attempt()
+  assert.deepEqual(hosts, ['github.com', 'github.com'])
 })
 
 test('Windows upgrade checks process identity, respects quit cancellation and verifies restart or recovery', async () => {
@@ -905,7 +910,7 @@ test('uv preview stays offline when absent and invalid downloads never reach ext
   )
 })
 
-test('package discovery retries an unreachable index unless restricted to official downloads', async (t) => {
+test('package discovery uses its selected index without switching', async (t) => {
   const { resolveWheel } = await import('../updates.js')
   const { downloadPolicy } = await import('../sources.js')
   const root = await mkdtemp(join(tmpdir(), 'od sources '))
@@ -923,14 +928,18 @@ test('package discovery retries an unreachable index unless restricted to offici
     join(root, 'download-sources.toml'),
     '[policy]\nmode="custom"\nprobe_timeout_ms=100\n[sources.pip]\nmirrors=["https://isolated-index.test/simple"]',
   )
-  const lookup = () => resolveWheel(root, process.env.PATH, process.execPath, downloadPolicy(root))
+  const lookup = () => {
+    const policy = downloadPolicy(root)
+    if (policy.mode === 'custom') policy.selections = new Map([['pip', 'https://isolated-index.test/simple']])
+    return resolveWheel(root, process.env.PATH, process.execPath, policy)
+  }
   assert.equal(await lookup(), '0.1.9')
   await writeFile(join(root, 'download-sources.toml'), '[policy]\nmode="official-only"')
   await assert.rejects(lookup(), /unavailable/)
 })
 
 test('bootstrap honors the repository mirror policy and never probes disabled mirrors', async (t) => {
-  const { downloadPolicy, ranked, failedSource } = await import('../sources.js')
+  const { availableMirrors, downloadPolicy, selectSource, failedSource } = await import('../sources.js')
   const dir = await mkdtemp(join(tmpdir(), 'od-policy-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const origin = 'https://github.com/'
@@ -950,18 +959,25 @@ mirrors=["${custom}"]`,
     assert.equal(timeout, 450)
     return url.startsWith(origin) ? 1 : 5
   }
-  assert.deepEqual(await ranked(await read('auto'), 'github', 'file', measure), [origin, custom])
-  assert.deepEqual(await ranked(await read('prefer-mirrors'), 'github', 'file', measure), [custom, origin])
+  assert.deepEqual(await selectSource(await read('auto'), 'github', 'file', measure), custom)
+  assert.deepEqual(await selectSource(await read('prefer-mirrors'), 'github', 'file', measure), custom)
   const policy = await read('custom')
   assert.deepEqual(policy.sources.pypi.mirrors, [])
-  assert.deepEqual(await ranked(policy, 'github', 'file', measure), [custom, origin])
+  const wheels = await read('auto')
+  const [first, ...rest] = availableMirrors(wheels, 'pypi')
+  assert.ok(first && rest.length)
+  failedSource(wheels, 'pypi', first)
+  assert.deepEqual(availableMirrors(await read('auto'), 'pypi'), rest)
+  assert.deepEqual(await selectSource(policy, 'github', 'file', measure), custom)
+  policy.selections = new Map()
+  assert.equal(await selectSource(policy, 'github', 'file', measure), custom)
   failedSource(policy, 'github', custom)
-  assert.deepEqual(await ranked(policy, 'github', 'file', measure), [origin])
+  assert.equal(await selectSource(policy, 'github', 'other', () => assert.fail()), custom)
+  policy.selections = new Map()
+  assert.deepEqual(await selectSource(policy, 'github', 'file', measure), origin)
   for (const mode of ['official-only', 'invalid']) {
     const restricted = await read(mode)
-    assert.deepEqual(await ranked(restricted, 'pip', '/opendirector/', () => assert.fail()), [
-      'https://pypi.org/simple',
-    ])
+    assert.deepEqual(await selectSource(restricted, 'pip', '/opendirector/', () => assert.fail()), 'https://pypi.org/simple')
     assert.deepEqual(restricted.sources.python.mirrors, [])
   }
 })

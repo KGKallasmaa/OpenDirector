@@ -3586,6 +3586,7 @@ def inspect_web_motion_frames(
                 "clipId": clean_clip_id,
                 "targets": clean_targets,
                 "singleRaf": sample_idx > 0,
+                "waitForPaint": include_image,
                 "measureTypography": should_measure_typo,
             }
             ev = chrome.send(

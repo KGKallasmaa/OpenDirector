@@ -29,7 +29,7 @@ install() {
   doctor
   # AutoDL's optional network accelerator may contain proxy credentials: never echo it.
   if [[ -r /etc/network_turbo ]]; then source /etc/network_turbo >/dev/null 2>&1; fi
-  "$PYTHON_BIN" -m pip install --no-cache-dir uv
+  "$PYTHON_BIN" -m pip install uv
   if [[ ! -f "$BASE/vllm-omni/.source-ref" ]]; then
     if [[ -e "$BASE/vllm-omni" ]]; then
       echo 'Unidentified source directory exists. Set FASTH3_HOME to a new directory.' >&2; exit 1

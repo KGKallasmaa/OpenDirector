@@ -40,7 +40,7 @@ export default function FolderRecovery() {
     <main className="cw-folder-recovery cw-model-editor">
       <h2>{t("settings.folderUnavailable")}</h2>
       <p>{t("settings.folderRecovery")}</p>
-      {(["OPENDIRECTOR_ROOT", "HF_HOME", "COMFY_RUNTIME_ROOT"] as const).map(key => {
+      {(["OPENDIRECTOR_ROOT", "HF_HOME"] as const).map(key => {
         const token = issues[key];
         return token !== undefined && (
           <div className="cw-workspace-field" key={key}>

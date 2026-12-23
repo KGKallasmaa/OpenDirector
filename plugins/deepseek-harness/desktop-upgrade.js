@@ -1,6 +1,6 @@
 import { connect } from 'node:net'
 import { openMacDesktop, launchWindows } from './desktop-launch.js'
-import { failedSource, ranked } from './sources.js'
+import { failedSource, selectSource } from './sources.js'
 import { desktopOffer, desktopInstaller, hostPlatform, installerSources, localChecker } from './updates.js'
 import { homedir, tmpdir } from 'node:os'
 import {
@@ -111,33 +111,18 @@ export async function fetchInstaller(dir, version, platform, policy, progress, g
   const suffix = urls.at(-1).slice(official.length)
   const file = join(dir, basename(suffix))
   const sources = releasePolicy(policy)
-  const ordered = await ranked(sources, 'desktop', suffix + '.sha256', measure)
+  const base = await selectSource(sources, 'desktop', suffix + '.sha256', measure)
+  const publisher = base === atomgit ? atomgit : official
   progress('desktopDownload')
-  const publishers = ordered.filter((base) => base === atomgit || base === official)
-  const failed = new Set()
-  for (const base of publishers) {
-    try {
-      await get(base + suffix + '.sha256', file + '.sha256', 1024)
-      break
-    } catch (error) {
-      failedSource(sources, 'desktop', base)
-      failed.add(base)
-      if (base === publishers.at(-1)) throw error
-    }
-  }
-  const checksum = await readFile(file + '.sha256', 'utf8')
-  const candidates = ordered.filter((base) => !failed.has(base))
-  for (const base of candidates) {
-    try {
-      await get(base + suffix, file, 2 ** 31, (data) => progress('desktopDownload', data))
-    } catch (error) {
-      failedSource(sources, 'desktop', base)
-      if (base === candidates.at(-1)) throw error
-      continue
-    }
+  try {
+    await get(publisher + suffix + '.sha256', file + '.sha256', 1024)
+    await get(base + suffix, file, 2 ** 31, (data) => progress('desktopDownload', data))
     progress('desktopVerifyProgress')
-    await verifyImage(file, checksum)
+    await verifyImage(file, await readFile(file + '.sha256', 'utf8'))
     return file
+  } catch (error) {
+    failedSource(sources, 'desktop', base)
+    throw error
   }
 }
 
@@ -641,36 +626,34 @@ async function installedDesktop() {
 
 export async function latestDesktopVersion(platform, request = exec, policy, measure) {
   const sources = releasePolicy(policy)
-  const ordered = await ranked(sources, 'desktop', 'latest', measure)
-  for (const base of ordered) {
-    try {
-      const { stdout: location } = await request(
-        curl,
-        [
-          '-q',
-          '--fail',
-          '--silent',
-          '--head',
-          '--max-time',
-          '12',
-          '--output',
-          process.platform === 'win32' ? 'NUL' : '/dev/null',
-          '--write-out',
-          '%{redirect_url}',
-          base + 'latest',
-        ],
-        { timeout: 15000 },
-      )
-      const prefix = [base, official]
-        .map((url) => url + 'tag/v')
-        .find((prefix) => location?.startsWith(prefix))
-      const version = prefix && location.slice(prefix.length)
-      if (!installerSources(version, platform).length) throw Error('desktopVerify')
-      return version
-    } catch (error) {
-      if (error.message !== 'desktopVerify' && base !== atomgit) failedSource(sources, 'desktop', base)
-      if (base === ordered.at(-1)) throw error
-    }
+  const base = await selectSource(sources, 'desktop', 'latest', measure)
+  try {
+    const { stdout: location } = await request(
+      curl,
+      [
+        '-q',
+        '--fail',
+        '--silent',
+        '--head',
+        '--max-time',
+        '12',
+        '--output',
+        process.platform === 'win32' ? 'NUL' : '/dev/null',
+        '--write-out',
+        '%{redirect_url}',
+        base + 'latest',
+      ],
+      { timeout: 15000 },
+    )
+    const prefix = [base, official]
+      .map((url) => url + 'tag/v')
+      .find((prefix) => location?.startsWith(prefix))
+    const version = prefix && location.slice(prefix.length)
+    if (!installerSources(version, platform).length) throw Error('desktopVerify')
+    return version
+  } catch (error) {
+    if (error.message !== 'desktopVerify' && base !== atomgit) failedSource(sources, 'desktop', base)
+    throw error
   }
 }
 
@@ -683,6 +666,7 @@ async function installDesktop(policy, progress) {
   })
   try {
     progress('desktopDownload')
+    policy = { ...policy, selections: new Map() }
     const version = await latestDesktopVersion(platform, exec, policy)
     const file = await fetchInstaller(dir, version, platform, policy, progress)
     progress('desktopInstalling')

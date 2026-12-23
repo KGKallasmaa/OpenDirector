@@ -44,96 +44,196 @@ jobs:
   pytest-flake-triage:
     if: github.event_name != 'schedule' || github.repository == 'ThinkFlowLab/OpenDirector'
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     outputs:
       classification: ${{ steps.classify.outputs.classification }}
     steps:
+      - name: Start triage timing
+        run: |
+          mkdir -p "$RUNNER_TEMP/flake-triage"
+          date +%s.%N > "$RUNNER_TEMP/flake-triage/job-start"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - id: setup-python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements.txt
-      - name: Install media tools
+      - id: install-media
+        name: Install media tools
+        timeout-minutes: 8
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes ffmpeg
-      - name: Install locked dependencies
-        run: python -m pip install -r requirements.txt
+          mkdir -p "$RUNNER_TEMP/flake-triage"
+          set +e
+          timeout --signal=TERM --kill-after=20s 450s bash -c 'sudo apt-get update && sudo apt-get install --yes ffmpeg'
+          status=$?
+          set -e
+          printf '%s\n' "$status" > "$RUNNER_TEMP/flake-triage/setup-exit"
+          if [ "$status" -ne 0 ]; then
+            date +%s.%N > "$RUNNER_TEMP/flake-triage/setup-end"
+            exit "$status"
+          fi
+      - id: install-dependencies
+        name: Install locked dependencies
+        timeout-minutes: 15
+        run: |
+          mkdir -p "$RUNNER_TEMP/flake-triage"
+          set +e
+          timeout --signal=TERM --kill-after=20s 870s python -m pip install -r requirements.txt
+          status=$?
+          set -e
+          printf '%s\n' "$status" > "$RUNNER_TEMP/flake-triage/setup-exit"
+          date +%s.%N > "$RUNNER_TEMP/flake-triage/setup-end"
+          exit "$status"
+      - id: budget-suite
+        name: Plan suite budget
+        run: |
+          python scripts/nightly/flake_triage.py --budget-phase suite \
+            --job-start "$RUNNER_TEMP/flake-triage/job-start" \
+            --github-output "$GITHUB_OUTPUT"
       - id: suite
         continue-on-error: true
         name: Full Python suite
-        run: python -m pytest tests -m cpu -q -ra
-      - name: Collect failed test ids
-        if: steps.suite.outcome == 'failure'
-        run: python -m pytest -m cpu --lf --collect-only -q 2>/dev/null | grep '::' > failed-tests.txt || true
-      - id: rerun
-        if: steps.suite.outcome == 'failure'
-        continue-on-error: true
-        name: Rerun failed subset once
-        run: python -m pytest -m cpu --lf -q -ra
-      - id: classify
-        if: always()
-        name: Classify outcome and probe flaky watchlist
+        timeout-minutes: 42
         run: |
-          set -u
+          mkdir -p "$RUNNER_TEMP/flake-triage"
+          date +%s.%N > "$RUNNER_TEMP/flake-triage/suite-start"
+          if [ "${{ steps.budget-suite.outputs.enabled }}" != "true" ]; then
+            printf '124\n' > "$RUNNER_TEMP/flake-triage/suite-exit"
+            echo "timed_out=true" >> "$GITHUB_OUTPUT"
+            date +%s.%N > "$RUNNER_TEMP/flake-triage/suite-end"
+            exit 124
+          fi
+          set +e
+          timeout --signal=TERM --kill-after=30s "${{ steps.budget-suite.outputs.seconds }}s" python -m pytest tests -m cpu -q -ra
+          status=$?
+          set -e
+          printf '%s\n' "$status" > "$RUNNER_TEMP/flake-triage/suite-exit"
+          if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+            echo "timed_out=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "timed_out=false" >> "$GITHUB_OUTPUT"
+          fi
+          date +%s.%N > "$RUNNER_TEMP/flake-triage/suite-end"
+          exit "$status"
+      - id: budget-collect
+        if: always()
+        name: Plan collect budget
+        run: |
+          python scripts/nightly/flake_triage.py --budget-phase collect \
+            --job-start "$RUNNER_TEMP/flake-triage/job-start" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: Collect failed test ids
+        if: always() && steps.suite.outcome == 'failure' && steps.suite.outputs.timed_out != 'true' && steps.budget-collect.outputs.enabled == 'true'
+        timeout-minutes: 3
+        run: |
+          mkdir -p "$RUNNER_TEMP/flake-triage"
+          date +%s.%N > "$RUNNER_TEMP/flake-triage/collect-start"
+          timeout --signal=TERM --kill-after=10s "${{ steps.budget-collect.outputs.seconds }}s" python -m pytest -m cpu --lf --last-failed-no-failures=none --collect-only -q 2>/dev/null | grep '::' > failed-tests.txt || true
+          date +%s.%N > "$RUNNER_TEMP/flake-triage/collect-end"
+      - id: budget-rerun
+        if: always()
+        name: Plan rerun budget
+        run: |
+          python scripts/nightly/flake_triage.py --budget-phase rerun \
+            --job-start "$RUNNER_TEMP/flake-triage/job-start" \
+            --github-output "$GITHUB_OUTPUT"
+      - id: rerun
+        if: always() && steps.suite.outcome == 'failure' && steps.suite.outputs.timed_out != 'true' && steps.budget-rerun.outputs.enabled == 'true'
+        continue-on-error: true
+        timeout-minutes: 9
+        name: Rerun failed subset once
+        run: |
+          mkdir -p "$RUNNER_TEMP/flake-triage"
+          date +%s.%N > "$RUNNER_TEMP/flake-triage/rerun-start"
+          set +e
+          timeout --signal=TERM --kill-after=10s "${{ steps.budget-rerun.outputs.seconds }}s" python -m pytest -m cpu --lf --last-failed-no-failures=none -q -ra
+          status=$?
+          set -e
+          date +%s.%N > "$RUNNER_TEMP/flake-triage/rerun-end"
+          exit "$status"
+      - id: budget-watchlist
+        if: always()
+        name: Plan watchlist budget
+        run: |
+          python scripts/nightly/flake_triage.py --budget-phase watchlist \
+            --job-start "$RUNNER_TEMP/flake-triage/job-start" \
+            --github-output "$GITHUB_OUTPUT"
+      - id: watchlist
+        if: always() && steps.install-media.outcome == 'success' && steps.install-dependencies.outcome == 'success' && steps.budget-watchlist.outputs.enabled == 'true'
+        name: Probe flaky watchlist
+        timeout-minutes: 5
+        run: |
+          mkdir -p "$RUNNER_TEMP/flake-triage"
+          date +%s.%N > "$RUNNER_TEMP/flake-triage/watchlist-start"
+          : > watchlist-results.txt
           IDS=()
           while IFS= read -r line; do IDS+=("$line"); done < <(grep -v '^\s*#' scripts/nightly/flaky-watchlist.txt | grep -v '^\s*$' || true)
-          watchlist="absent"
           if [ "${#IDS[@]}" -gt 0 ]; then
-            watchlist=""
+            deadline=$(( $(date +%s) + ${{ steps.budget-watchlist.outputs.seconds }} ))
             for run in 1 2 3; do
-              if python -m pytest "${IDS[@]}" -m cpu -q -ra >"/tmp/watchlist-run$run.log" 2>&1; then
-                watchlist="$watchlist run$run=pass"
+              remaining=$(( deadline - $(date +%s) ))
+              if [ "$remaining" -le 0 ]; then
+                echo "run$run=timeout" >> watchlist-results.txt
+                continue
+              fi
+              set +e
+              timeout --signal=TERM --kill-after=10s "${remaining}s" python -m pytest "${IDS[@]}" -m cpu -q -ra >"/tmp/watchlist-run$run.log" 2>&1
+              status=$?
+              set -e
+              if [ "$status" -eq 0 ]; then
+                echo "run$run=pass" >> watchlist-results.txt
+              elif [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+                echo "run$run=timeout" >> watchlist-results.txt
               else
-                watchlist="$watchlist run$run=fail"
+                echo "run$run=fail" >> watchlist-results.txt
               fi
             done
-          fi
-          if [ "${{ steps.suite.outcome }}" = "success" ]; then
-            classification=pass
-            failed="[]"
-            rerun="not-needed"
-          elif [ "${{ steps.suite.outcome }}" != "failure" ]; then
-            classification=skipped
-            failed="[]"
-            rerun="not-needed"
-          elif [ "${{ steps.rerun.outcome }}" = "success" ]; then
-            classification=flaky
-            rerun=pass
           else
-            classification=fail
-            rerun="${{ steps.rerun.outcome }}"
+            echo "absent" >> watchlist-results.txt
           fi
-          if [ -f failed-tests.txt ]; then
-            failed="$(jq -Rsc 'split("\n") | map(select(length > 0))' failed-tests.txt)"
-          fi
-          echo "classification=$classification" >> "$GITHUB_OUTPUT"
-          jq -n --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
-            --arg classification "$classification" --arg rerun "$rerun" \
-            --arg watchlist "$watchlist" --argjson failed "$failed" \
-            '{sha: $sha, runId: ($run | tonumber), classification: $classification,
-              rerun: $rerun, watchlist: $watchlist, failedTests: $failed}' > flake-report.json
-          {
-            echo "## Python flake triage"
-            echo ""
-            echo "- Classification: **$classification**"
-            echo "- Rerun of failed subset: $rerun"
-            echo "- Watchlist (3 runs): $watchlist"
-            if [ "$failed" != "[]" ]; then
-              echo "- Failed tests:"
-              echo ''
-              echo '```'
-              jq -r '.failedTests[]' flake-report.json
-              echo '```'
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          date +%s.%N > "$RUNNER_TEMP/flake-triage/watchlist-end"
+      - id: classify
+        if: always()
+        name: Classify outcome and write flake report
+        run: |
+          mkdir -p "$RUNNER_TEMP/flake-triage"
+          date +%s.%N > "$RUNNER_TEMP/flake-triage/report-start"
+          python scripts/nightly/flake_triage.py \
+            --setup-python-outcome "${{ steps.setup-python.outcome }}" \
+            --setup-media-outcome "${{ steps.install-media.outcome }}" \
+            --setup-dependencies-outcome "${{ steps.install-dependencies.outcome }}" \
+            --suite-outcome "${{ steps.suite.outcome }}" \
+            --rerun-outcome "${{ steps.rerun.outcome }}" \
+            --watchlist-outcome "${{ steps.watchlist.outcome }}" \
+            --failed-tests failed-tests.txt \
+            --watchlist-results watchlist-results.txt \
+            --timings-dir "$RUNNER_TEMP/flake-triage" \
+            --sha "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" \
+            --output flake-report.json \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: Mark report end and upload start
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/flake-triage"
+          timestamp="$(date +%s.%N)"
+          printf '%s\n' "$timestamp" > "$RUNNER_TEMP/flake-triage/report-end"
+          printf '%s\n' "$timestamp" > "$RUNNER_TEMP/flake-triage/upload-start"
       - name: Upload flake report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: flake-report
           path: flake-report.json
+      - name: Finalize triage timing
+        if: always()
+        run: |
+          python scripts/nightly/flake_triage.py \
+            --finalize \
+            --timings-dir "$RUNNER_TEMP/flake-triage" \
+            --summary "$GITHUB_STEP_SUMMARY"
 
   # Lane 3: every browser workflow that the PR gate does not run, against the
   # dev server. Failures here are tracked, not release-blocking.

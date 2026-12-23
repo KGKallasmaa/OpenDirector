@@ -89,12 +89,8 @@ try {
   assert.ok(firstReceipt.ok(), await firstReceipt.text());
   const [savedLanguage] = await firstReceipt.json();
   configuredIds.push(savedLanguage.id);
-  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
-  await welcome.getByRole("button", { name: "Continue", exact: true }).click();
   await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
 
-  await welcome.getByRole("button", { name: "Back", exact: true }).click();
-  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
   await welcome.getByRole("button", { name: "Back", exact: true }).click();
   await assistantTitle.waitFor();
   await configureLanguage.click();
@@ -112,13 +108,11 @@ try {
   configuredIds.push(...addedLanguages.map((item) => item.id));
   const chosenAdded = addedLanguages.find((item) => item.modelId === addedLanguageModels[1]);
   assert.ok(chosenAdded);
-  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
+  await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
   assert.equal(await welcome.getByText(/Added \d+ language models/).count(), 0);
   assert.equal(await welcome.getByText("New · pick to continue", { exact: true }).count(), 0);
   const afterAdding = await (await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders })).json();
   assert.equal(afterAdding.modelSelections.agent, chosenAdded.id);
-  await welcome.getByRole("button", { name: "Continue", exact: true }).click();
-  await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
 
   blockedModel = addedLanguages[1].modelId;
   await page.goto(`${url}?setup=welcome&from=onboarding`);
@@ -165,7 +159,7 @@ try {
   configuredIds.push(...freshSaved.map((item) => item.id));
   const chosenFresh = freshSaved.find((item) => item.modelId === freshLanguageModels[0]);
   assert.ok(chosenFresh);
-  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
+  await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
   const afterFreshSave = await (await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders })).json();
   assert.equal(afterFreshSave.modelSelections.agent, chosenFresh.id);
   await welcome.getByRole("button", { name: "Back", exact: true }).click();
