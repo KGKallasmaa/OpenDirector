@@ -20,7 +20,7 @@ from opendirector.local_h3.moss_runtime import MossManager
 from opendirector_api.main import create_app
 
 
-def deploy(root: Path):
+def deploy(root: Path, desktop: Path):
     files = {item.path: item.path.encode() for item in moss.ARTIFACTS}
     artifacts = tuple(catalog.Artifact(name, len(data), hashlib.sha256(data).hexdigest())
                       for name, data in files.items())
@@ -57,6 +57,7 @@ def deploy(root: Path):
     workspace = root / '工程 data'
     with ThreadingHTTPServer(('127.0.0.1', 0), FixtureServer) as server, patch.dict(
         os.environ, OPENDIRECTOR_DESKTOP_DATA=str(root), OPENDIRECTOR_ROOT=str(workspace),
+        OPENDIRECTOR_DESKTOP_EXECUTABLE=str(desktop),
         OPENDIRECTOR_LOCAL_MOSS_ARGS='--cpu', HF_HOME=str(root / 'weights'),
         HF_ENDPOINT=f'http://127.0.0.1:{server.server_port}'
     ), patch.object(MossManager, 'check_cuda'), patch.object(local_hardware, 'nvidia_gpus', return_value=(gpu,)), patch.multiple(moss, ARTIFACTS=artifacts, LORA=artifacts[-1]):
@@ -134,4 +135,4 @@ assert sys.version_info[:2] == (3, 13) and torch.version.cuda == '13.0'
 
 sys.stdout.reconfigure(encoding='utf-8')
 with TemporaryDirectory() as directory:
-    deploy(Path(directory))
+    deploy(Path(directory), Path(sys.argv[1]).resolve(strict=True))
