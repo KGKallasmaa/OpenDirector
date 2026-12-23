@@ -550,10 +550,10 @@ export function providerLabel(model: ModelConfig) {
   );
 }
 
-export function reusableServices(
-  models: readonly ModelConfig[],
+export function reusableServices<T extends ModelConfig>(
+  models: readonly T[],
   allowedSources: readonly { kind: string; protocol: string }[],
-): ModelConfig[] {
+): T[] {
   const seen = new Set<string>();
   return models.filter((model) => {
     if (!allowedSources.some(({ kind, protocol }) =>
@@ -646,11 +646,11 @@ export function protocolServiceUrl(
   )?.url;
 }
 
-export function matchingConnections(
-  models: ModelConfig[],
+export function matchingConnections<T extends ModelConfig>(
+  models: T[],
   kind: ModelKind,
   value: ModelConfigInput,
-): ModelConfig[] {
+): T[] {
   const address = value.url.replace(/\/+$/, "");
   return reusableServices(models, [{ kind, protocol: value.protocol }])
     .filter((model) => model.url.replace(/\/+$/, "") === address);

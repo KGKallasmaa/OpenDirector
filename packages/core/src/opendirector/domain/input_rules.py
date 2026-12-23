@@ -14,6 +14,7 @@ from .providers import higgsfield, opendev_magi, runninghub_models
 from .providers.kling_models import KLING_MODELS, KLING_RATIOS, PREVIEW, PREVIEW_RATIOS, kling_capabilities
 from .providers.bigmodel_image import is_bigmodel_image
 from .providers.zhipu_speech import ZHIPU_DEFAULT_VOICE, ZHIPU_SPEECH_CHARACTERS, is_zhipu_speech
+from .creation.harness_sources import HARNESS_PROTOCOL
 
 VideoMode = Literal['first_frame', 'reference', 'continuation', 'edit', 'extend']
 H3_KEYFRAMES = 8
@@ -29,6 +30,10 @@ def _adapter_rules(config):
              'maxAudios': 0, 'imageBytes': 8 * 1024 * 1024, 'requestBytes': 48 * 1024 * 1024,
              'videoModes': ['first_frame'] if kind == 'video' else []}
     rules.update(maxVideos=0, videoBytes=DEFAULT_VIDEO_BYTES)
+    if config.get('protocol') == HARNESS_PROTOCOL:
+        if 'image' not in (config.get('inputModalities') or ()):
+            return {**rules, 'profile': 'harness', 'allowedKinds': ['text'], 'maxImages': 0}
+        return {**rules, 'profile': 'harness'}
     if config.get('protocol') == openrouter.PROTOCOL:
         openrouter.validate_model(config)
         if kind == 'image':
