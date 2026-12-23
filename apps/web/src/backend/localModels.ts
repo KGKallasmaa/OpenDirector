@@ -158,7 +158,11 @@ export interface LocalSubmission {
   state: LocalSubmissionState;
   baseline?: LocalDeploymentBaseline;
   receipt?: LocalDeployment;
+  reconcileDeadline?: number;
+  reconcileError?: string;
 }
+
+const reconciliationTimeoutMs = 8000;
 
 function receiptDeployment(value: unknown): LocalDeployment | null {
   if (!value || typeof value !== "object") return null;
@@ -199,6 +203,31 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
     },
     [],
   );
+  const expireReconciling = useCallback((): {
+    expired: boolean;
+    message: string;
+  } => {
+    const now = Date.now();
+    const updated = { ...submissions.current };
+    let expired = false;
+    let message = "";
+    for (const [recipe, submission] of Object.entries(updated)) {
+      if (
+        submission.state === "reconciling" &&
+        submission.reconcileDeadline !== undefined &&
+        now >= submission.reconcileDeadline
+      ) {
+        if (!message && submission.reconcileError)
+          message = submission.reconcileError;
+        delete updated[recipe];
+        expired = true;
+      }
+    }
+    if (!expired) return { expired: false, message: "" };
+    submissions.current = updated;
+    if (alive.current) setSubmitting(updated);
+    return { expired: true, message };
+  }, []);
   const load = useCallback(async (): Promise<LocalModelsSnapshot | null> => {
     const serial = ++requestId.current;
     let next: LocalModelsSnapshot;
@@ -207,8 +236,20 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
         libraryOpen.current ? "/local-models?library=true" : "/local-models",
       );
     } catch (failure) {
-      if (alive.current && serial === requestId.current)
-        setError(errorMessage(failure));
+      if (alive.current && serial === requestId.current) {
+        const expired = expireReconciling();
+        if (expired.expired) {
+          setError(expired.message || errorMessage(failure));
+        } else {
+          const reconciling = Object.values(submissions.current).find(
+            (submission) =>
+              submission.state === "reconciling" && submission.reconcileError,
+          );
+          setError(
+            reconciling?.reconcileError || errorMessage(failure),
+          );
+        }
+      }
       return null;
     }
     if (!alive.current || serial !== requestId.current) return null;
@@ -245,13 +286,27 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
         ? next
         : { ...next, deployments };
     const resolved: string[] = [];
+    const expired: string[] = [];
+    const now = Date.now();
     for (const [recipe, submission] of Object.entries(submissions.current)) {
       const deployment = applied.deployments.find(
         (item) => item.recipeId === recipe,
       );
-      if (localSubmissionSettled(deployment, submission))
+      if (localSubmissionSettled(deployment, submission)) {
         resolved.push(recipe);
+        continue;
+      }
+      if (
+        submission.state === "reconciling" &&
+        submission.reconcileDeadline !== undefined &&
+        now >= submission.reconcileDeadline
+      )
+        expired.push(recipe);
     }
+    const expiredMessage =
+      expired
+        .map((recipe) => submissions.current[recipe]?.reconcileError)
+        .find(Boolean) ?? "";
     const updatedReceipts = { ...receipts.current };
     for (const [recipe, receipt] of Object.entries(updatedReceipts)) {
       const snapshotDeployment = next.deployments.find(
@@ -270,13 +325,20 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
     receipts.current = updatedReceipts;
     current.current = applied;
     setSnapshot(applied);
-    setError("");
-    if (resolved.length) {
+    if (resolved.length || expired.length) {
       const updated = { ...submissions.current };
-      for (const recipe of resolved) delete updated[recipe];
+      for (const recipe of [...resolved, ...expired]) delete updated[recipe];
       submissions.current = updated;
       setSubmitting(updated);
     }
+    const reconcilingError =
+      expiredMessage ||
+      Object.values(submissions.current).find(
+        (submission) =>
+          submission.state === "reconciling" && submission.reconcileError,
+      )?.reconcileError ||
+      "";
+    setError(reconcilingError);
     if (previous && applied.catalogRevision !== previous.catalogRevision) {
       try {
         await changed.current();
@@ -396,18 +458,24 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       }
       const pending = submissions.current[recipe];
       if (pending?.operationId !== operationId) return;
+      const status = failure instanceof ApiError ? failure.status : null;
       const rejected =
-        failure instanceof ApiError &&
-        failure.status !== null &&
-        failure.status >= 400 &&
-        failure.status < 500;
-      updateSubmission(recipe, { ...pending, state: "reconciling" });
-      if (alive.current) setError(errorMessage(failure));
+        status !== null && status >= 400 && status < 500 && status !== 408;
+      const serverError = status !== null && status >= 500;
+      const failureMessage = errorMessage(failure);
+      updateSubmission(recipe, {
+        ...pending,
+        state: "reconciling",
+        reconcileDeadline: Date.now() + reconciliationTimeoutMs,
+        reconcileError: failureMessage,
+      });
+      if (alive.current) setError(failureMessage);
       const refreshed = await load();
       const remaining = submissions.current[recipe];
       if (remaining?.operationId === operationId) {
-        if (rejected) {
+        if (rejected || serverError) {
           updateSubmission(recipe, null);
+          if (alive.current) setError(failureMessage);
           throw failure;
         }
         return;
@@ -421,6 +489,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
         localSubmissionSettled(deployment, pending)
       )
         return;
+      if (!submissions.current[recipe]) return;
       throw failure;
     }
     try {

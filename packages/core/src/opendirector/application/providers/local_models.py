@@ -78,6 +78,7 @@ class LocalModels:
         self.revision += 1
         if affects_catalog:
             self.catalog_revision += 1
+        self._save()
 
     def status(self):
         return {'revision': self.revision, 'catalogRevision': self.catalog_revision,

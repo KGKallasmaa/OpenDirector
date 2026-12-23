@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 import json
 import runpy
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -709,6 +710,37 @@ def test_restart_advances_status_revision_on_restored_state(tmp_path):
         assert restored_again['state'] == 'stopped'
         assert restored_again['attempt'] == ready['attempt']
         assert restored_again['statusRevision'] > restored['statusRevision']
+
+
+def test_crash_restart_restores_revision_above_last_observed_progress(tmp_path):
+    backend = FakeBackend(tmp_path)
+    backend.hold_download.clear()
+    crash_workspace = tmp_path / 'crash'
+    relative_state = backend.state_file.relative_to(tmp_path)
+    with application(tmp_path, backend) as (client, _, _):
+        record = client.post('/api/local-models', json={'recipeId': 'moss-image-base'}).json()
+        observed = None
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            values = client.get('/api/local-models').json()['deployments']
+            current = next(item for item in values if item['id'] == record['id'])
+            if current['state'] == 'downloading' and (current.get('progress') or {}).get('phase') == 'downloading_weights':
+                observed = current
+                break
+            time.sleep(0.01)
+        assert observed is not None
+        assert backend.state_file.exists()
+        crash_state = crash_workspace / relative_state
+        crash_state.parent.mkdir(parents=True)
+        shutil.copy2(backend.state_file, crash_state)
+    with application(crash_workspace) as (client, _, _):
+        restored = next(
+            item for item in client.get('/api/local-models').json()['deployments']
+            if item['id'] == record['id']
+        )
+        assert restored['state'] == 'stopped'
+        assert restored['attempt'] == observed['attempt']
+        assert restored['statusRevision'] > observed['statusRevision']
 
 
 def test_failure_does_not_publish_model_and_retry_reuses_download(tmp_path):

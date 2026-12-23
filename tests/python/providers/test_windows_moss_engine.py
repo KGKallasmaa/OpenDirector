@@ -430,6 +430,38 @@ def test_comfy_start_and_restart_expose_in_progress_state_during_slow_start(tmp_
     assert second['statusRevision'] > first['statusRevision']
 
 
+def test_comfy_start_failure_reports_start_error_and_running_has_no_error_code(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'h3'))
+    manager = LocalH3Manager()
+    status = {
+        'installed': True, 'env_ready': True, 'weights_bytes': 12,
+        'capabilities': {'t2v': True}, 'running': False,
+    }
+    monkeypatch.setattr(manager, 'status', lambda: status)
+    host = SimpleNamespace(device={'platform': 'Windows', 'arch': 'AMD64'},
+                           configs=ModelConfigs(tmp_path), busy=lambda _: False)
+    engine = ComfyEngine(manager, host)
+    recipe = engine.recipes()[0]
+
+    def fail_start():
+        raise OSError('boom')
+
+    monkeypatch.setattr(manager, 'start', fail_start)
+    with pytest.raises(OSError):
+        asyncio.run(engine.execute(recipe, LocalAction(action='start', deployment_id=recipe.id)))
+    failed = asyncio.run(engine.deployment(recipe.id))
+    assert failed['state'] == 'failed'
+    assert failed['errorCode'] == 'local_model_start'
+    status['running'] = True
+    running = asyncio.run(engine.deployment(recipe.id))
+    assert running['state'] == 'running'
+    assert running['errorCode'] is None
+    status['running'] = False
+    failed_again = asyncio.run(engine.deployment(recipe.id))
+    assert failed_again['state'] == 'failed'
+    assert failed_again['errorCode'] == 'local_model_start'
+
+
 def test_moss_start_and_restart_expose_in_progress_state_during_slow_start(tmp_path, monkeypatch):
     engine = engine_for(tmp_path)
     recipe, = engine.recipes()

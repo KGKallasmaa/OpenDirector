@@ -887,6 +887,124 @@ try {
     await dialog.locator(".cw-local-back").click();
     await reload.click();
     await windowsMoss.getByRole("button", { name: deployText, exact: true }).waitFor();
+    const errorRecoveryDeployment = { id: recipeId, recipeId, state: "preparing", installed: false,
+      accelerated: false, errorCode: null, progress: { phase: "creating_environment" },
+      attempt: 1, statusRevision: 1 };
+    const openDeployWizard = async () => {
+      await windowsMoss.getByRole("button", { name: deployText, exact: true }).click();
+      const button = dialog.getByRole("button", { name: downloadText, exact: true });
+      await button.waitFor();
+      return button;
+    };
+    const leaveDeployWizard = async () => {
+      await dialog.locator(".cw-local-back").click();
+      await reload.click();
+      await windowsMoss.getByRole("button", { name: deployText, exact: true }).waitFor();
+    };
+    for (const serverStatus of [500, 503]) {
+      let posts = 0;
+      let baselineReads = 0;
+      const unrouteSnapshot = await installSnapshotRoute(page, snapshotUrl, async (json) => {
+        baselineReads++;
+        return json;
+      });
+      const unrouteAction = await installRoute(page, actionUrl, async (route) => {
+        posts++;
+        await route.fulfill({ status: serverStatus, json: { detail: `server error ${serverStatus}` } });
+      });
+      const button = await openDeployWizard();
+      await button.click();
+      await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
+      await button.evaluate((element) => element.click());
+      await page.waitForTimeout(50);
+      assert.equal(posts, 1);
+      await waitEnabled(button, 12000);
+      assert.ok(baselineReads >= 1);
+      await dialog.getByRole("alert").filter({ hasText: `server error ${serverStatus}` }).waitFor();
+      assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
+      await page.waitForTimeout(200);
+      assert.equal(posts, 1);
+      await unrouteSnapshot();
+      await unrouteAction();
+      await leaveDeployWizard();
+    }
+    {
+      let posts = 0;
+      let baselineReads = 0;
+      let snapshotMode = "baseline";
+      const unrouteSnapshot = await installSnapshotRoute(page, snapshotUrl, async (json) => {
+        if (snapshotMode === "receipt") json.deployments.push(errorRecoveryDeployment);
+        else baselineReads++;
+        return json;
+      });
+      const unrouteAction = await installRoute(page, actionUrl, async (route) => {
+        posts++;
+        await route.fulfill({ status: 408, json: { detail: "request timeout" } });
+      });
+      const button = await openDeployWizard();
+      await button.click();
+      await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
+      for (let attempt = 0; attempt < 800 && baselineReads < 1; attempt++)
+        await page.waitForTimeout(10);
+      assert.ok(baselineReads >= 1);
+      await page.waitForTimeout(100);
+      await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
+      assert.ok(await button.isDisabled());
+      await button.evaluate((element) => element.click());
+      await page.waitForTimeout(50);
+      assert.equal(posts, 1);
+      snapshotMode = "receipt";
+      await dialog.getByText(zh ? "正在创建运行环境" : "Creating the runtime environment", { exact: true }).waitFor();
+      assert.equal(posts, 1);
+      assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
+      await unrouteSnapshot();
+      await unrouteAction();
+      await leaveDeployWizard();
+    }
+    {
+      let posts = 0;
+      let baselineReads = 0;
+      let acceptNext = false;
+      let snapshotMode = "baseline";
+      const unrouteSnapshot = await installSnapshotRoute(page, snapshotUrl, async (json) => {
+        if (snapshotMode === "receipt") json.deployments.push(errorRecoveryDeployment);
+        else baselineReads++;
+        return json;
+      });
+      const unrouteAction = await installRoute(page, actionUrl, async (route) => {
+        posts++;
+        if (!acceptNext) {
+          await route.abort("failed");
+          return;
+        }
+        await route.fulfill({ json: { deployment: errorRecoveryDeployment } });
+      });
+      const button = await openDeployWizard();
+      await button.click();
+      await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
+      for (let attempt = 0; attempt < 800 && baselineReads < 1; attempt++)
+        await page.waitForTimeout(10);
+      assert.ok(baselineReads >= 1);
+      await button.evaluate((element) => element.click());
+      await page.waitForTimeout(50);
+      assert.equal(posts, 1);
+      assert.ok(await button.isDisabled());
+      await waitEnabled(button, 12000);
+      assert.ok(baselineReads >= 2);
+      assert.equal(posts, 1);
+      await page.waitForTimeout(200);
+      assert.equal(posts, 1);
+      await dialog.getByRole("alert").first().waitFor();
+      assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
+      acceptNext = true;
+      snapshotMode = "receipt";
+      await button.click();
+      await dialog.getByText(zh ? "正在创建运行环境" : "Creating the runtime environment", { exact: true }).waitFor();
+      assert.equal(posts, 2);
+      await unrouteSnapshot();
+      await unrouteAction();
+      await leaveDeployWizard();
+    }
     const stoppedDeployment = { id: recipeId + "-stopped", recipeId, state: "stopped", installed: true,
       accelerated: false, errorCode: null, progress: null, totalBytes: 1024, revision: null,
       attempt: 1, statusRevision: 1 };

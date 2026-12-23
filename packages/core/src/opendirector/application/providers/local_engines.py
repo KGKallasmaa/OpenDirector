@@ -302,7 +302,7 @@ class ComfyEngine:
         else:
             state = 'stopped'
         return {'id': recipe_id, 'recipeId': recipe_id, 'installed': status['installed'],
-                'state': state, 'errorCode': 'local_model_download' if self.failure else None,
+                'state': state, 'errorCode': self.failure if state == 'failed' else None,
                 'capabilities': capabilities, 'totalBytes': status['weights_bytes']}
 
     @property
@@ -384,7 +384,7 @@ class ComfyEngine:
             except Exception as error:
                 logger.exception('H3 installation or registration failed')
                 self.logs.mark('failed', error='local_model_download')
-                self.failure = str(error)
+                self.failure = 'local_model_download'
 
         self.worker = threading.Thread(target=run, name='local-h3-install', daemon=True)
         try:
