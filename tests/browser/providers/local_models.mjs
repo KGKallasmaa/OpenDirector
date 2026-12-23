@@ -502,22 +502,58 @@ try {
     const snapshotUrl = "**/api/local-models?library=true";
     const recipeId = "moss-image-sft-comfyui";
     const actionUrl = "**/api/local-models/recipes/" + recipeId + "/actions";
+    const submittingText = zh ? "正在提交部署请求…" : "Submitting deployment request…";
+    const downloadText = zh ? "下载并启动" : "Download and start";
+    const deployText = zh ? "部署模型" : "Set up model";
     let setupPhase = "package";
+    const progressFor = () => setupPhase === "start" ? { phase: "launching_process" }
+      : setupPhase === "weights" ? { step: "weights", phase: "downloading_weights", completedBytes: 3, totalBytes: 5 }
+      : { phase: "downloading_package", percent: 25, completedBytes: 1048576, totalBytes: 4194304,
+        artifact: "torch-2.13.0.whl", bytesPerSecond: 1048576, sourceHost: "mirror.test", fileHost: "cdn.test" };
+    const mockedDeployment = () => ({ id: recipeId, recipeId, state: setupPhase === "start" ? "starting" : "downloading",
+      installed: false, accelerated: false, progress: progressFor() });
+    const actionGate = Promise.withResolvers();
+    const snapshotGate = Promise.withResolvers();
+    let actionPosts = 0;
+    let actionAccepted = false;
+    let heldFirstSnapshot = false;
     await page.route(snapshotUrl, async (route) => {
       const response = await route.fetch();
       const json = await response.json();
-      const progress = setupPhase === "start" ? { phase: "launching_process" }
-        : setupPhase === "weights" ? { step: "weights", phase: "downloading_weights", completedBytes: 3, totalBytes: 5 }
-        : { phase: "downloading_package", percent: 25, completedBytes: 1048576, totalBytes: 4194304,
-          artifact: "torch-2.13.0.whl", bytesPerSecond: 1048576, sourceHost: "mirror.test", fileHost: "cdn.test" };
-      json.deployments.push({ id: recipeId, recipeId, state: setupPhase === "start" ? "starting" : "downloading",
-        installed: false, accelerated: false, progress });
+      if (actionAccepted) {
+        json.deployments.push(mockedDeployment());
+        if (!heldFirstSnapshot) {
+          heldFirstSnapshot = true;
+          await snapshotGate.promise;
+        }
+      }
       await route.fulfill({ response, json });
     });
-    await page.route(actionUrl, (route) => route.fulfill({ json: {} }));
-    await dialog.getByRole("button", { name: zh ? "下载并启动" : "Download and start", exact: true }).click();
+    await page.route(actionUrl, async (route) => {
+      actionPosts++;
+      assert.equal(route.request().postDataJSON().action, "deploy");
+      await actionGate.promise;
+      actionAccepted = true;
+      await route.fulfill({ json: { deployment: mockedDeployment() } });
+    });
+    const downloadButton = dialog.getByRole("button", { name: downloadText, exact: true });
+    await downloadButton.click();
+    const submittingStatus = dialog.getByRole("status").filter({ hasText: submittingText });
+    await submittingStatus.waitFor();
+    assert.equal(await submittingStatus.getAttribute("aria-live"), "polite");
+    assert.ok(await downloadButton.isDisabled());
+    assert.equal(await dialog.locator(".cw-setup-stages").count(), 0);
+    assert.equal(await dialog.getByText(zh ? /正在下载|第 1\/3 阶段/ : /Downloading|Stage 1 of 3/).count(), 0);
+    await downloadButton.evaluate((button) => button.click());
+    await page.waitForTimeout(50);
+    assert.equal(actionPosts, 1);
+    actionGate.resolve();
     await dialog.getByText(zh ? "当前文件 25%" : "Current file 25%", { exact: true }).waitFor();
     await dialog.getByText(zh ? "整体部署 · 第 1/3 阶段" : "Overall setup · Stage 1 of 3").waitFor();
+    for (let attempt = 0; attempt < 200 && !heldFirstSnapshot; attempt++)
+      await page.waitForTimeout(10);
+    assert.ok(heldFirstSnapshot);
+    snapshotGate.resolve();
     const currentStage = dialog.locator(".cw-setup-stages [aria-current=step]");
     assert.equal(await currentStage.innerText(), zh ? "环境与依赖" : "Environment and dependencies");
     const packageWave = dialog.locator(".cw-local-operation .cw-local-wave");
@@ -549,6 +585,51 @@ try {
     assert.equal(await windowsMoss.locator(".cw-local-operation-artifact").count(), 0);
     if (evidence) await windowsMoss.screenshot({ path: evidence + "/card-" + locale + ".png" });
     assert.equal(await windowsMoss.getByRole("button", cancelSetup).count(), 0);
+    await page.unroute(snapshotUrl);
+    await page.unroute(actionUrl);
+    await reload.click();
+    await windowsMoss.getByRole("button", { name: deployText, exact: true }).waitFor();
+    await windowsMoss.getByRole("button", { name: deployText, exact: true }).click();
+    let failedActionPosts = 0;
+    let failedActionDone = false;
+    let failSnapshots = true;
+    const acceptedDeployment = { id: recipeId, recipeId, state: "preparing", installed: false,
+      accelerated: false, progress: { phase: "creating_environment" } };
+    await page.route(snapshotUrl, async (route) => {
+      if (failedActionDone && failSnapshots) {
+        await route.fulfill({ status: 503, json: { detail: "temporary snapshot failure" } });
+        return;
+      }
+      const response = await route.fetch();
+      const json = await response.json();
+      if (failedActionDone) json.deployments.push(acceptedDeployment);
+      await route.fulfill({ response, json });
+    });
+    await page.route(actionUrl, async (route) => {
+      failedActionPosts++;
+      failedActionDone = true;
+      await route.fulfill({ json: { deployment: null } });
+    });
+    const acceptedButton = dialog.getByRole("button", { name: downloadText, exact: true });
+    await acceptedButton.click();
+    await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
+    await dialog.getByRole("alert").filter({ hasText: "temporary snapshot failure" }).waitFor();
+    assert.ok(await acceptedButton.isDisabled());
+    assert.equal(await dialog.locator(".cw-setup-stages").count(), 0);
+    await acceptedButton.evaluate((button) => button.click());
+    await page.waitForTimeout(50);
+    assert.equal(failedActionPosts, 1);
+    await dialog.locator(".cw-local-back").click();
+    await windowsMoss.getByRole("status").filter({ hasText: submittingText }).waitFor();
+    assert.ok(await windowsMoss.getByRole("button", { name: deployText, exact: true }).isDisabled());
+    assert.equal(failedActionPosts, 1);
+    failSnapshots = false;
+    await reload.click();
+    await windowsMoss
+      .getByRole("status")
+      .filter({ hasText: zh ? "正在创建运行环境" : "Creating the runtime environment" })
+      .waitFor();
+    assert.equal(failedActionPosts, 1);
     await page.unroute(snapshotUrl);
     await page.unroute(actionUrl);
     const mac = await fetch(base + "/api/local-model-test/mac", { method: "POST", headers });
@@ -689,7 +770,7 @@ try {
       .click();
     {
       await page
-        .getByText(zh ? "正在下载模型" : "Downloading model", { exact: true })
+        .getByText(zh ? "正在下载模型权重" : "Downloading model weights", { exact: true })
         .waitFor();
       await page.getByText("25%", { exact: true }).waitFor();
       await page.getByText(zh ? /^速度 / : /^Speed /).waitFor();

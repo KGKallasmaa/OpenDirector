@@ -111,6 +111,7 @@ export const localModels = {
   "localModels.operation.asr": "Speech recognition",
   "localModels.experimental": "Experimental",
   "localModels.notInstalled": "Not deployed",
+  "localModels.submitting": "Submitting deployment request…",
   "localModels.state.preparing": "Preparing inference environment",
   "localModels.state.preparingWeights": "Preparing model weights",
   "localModels.state.downloading": "Downloading model",

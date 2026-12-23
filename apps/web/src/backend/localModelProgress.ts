@@ -1,4 +1,81 @@
-import type { LocalDeployment } from "./localModels.ts";
+import type { MessageKey } from "../i18n/types.ts";
+import type {
+  LocalDeployment,
+  LocalModelsSnapshot,
+} from "./localModels.ts";
+
+const errorKeys: Record<string, MessageKey> = {
+  local_moss_cuda: "localModels.error.cuda",
+  local_model_platform: "localModels.error.platform",
+  local_runtime_in_use: "localModels.error.runtimeInUse",
+  local_model_busy: "localModels.error.busy",
+  local_model_disk: "localModels.error.disk",
+  local_model_runtime: "localModels.error.runtime",
+  local_model_download: "localModels.error.download",
+  local_cuda_memory: "localModels.cuda.memory",
+  local_cuda_probe: "localModels.cuda.probe",
+  local_cuda_weights: "localModels.cuda.weights",
+  local_model_start: "localModels.error.start",
+};
+
+const phaseKeys: Record<string, MessageKey> = {
+  waiting_runtime: "localModels.phase.waitingRuntime",
+  creating_environment: "localModels.phase.creatingEnvironment",
+  installing_dependencies: "localModels.phase.installingDependencies",
+  checking_environment: "localModels.phase.checkingEnvironment",
+  resolving_files: "localModels.phase.resolvingFiles",
+  downloading_weights: "localModels.phase.downloadingWeights",
+  downloading_dependency: "localModels.phase.downloadingDependency",
+  downloading_package: "localModels.phase.downloadingPackage",
+  merging_adapter: "localModels.phase.mergingAdapter",
+  finalizing_download: "localModels.phase.finalizingDownload",
+  launching_process: "localModels.phase.launchingProcess",
+  waiting_service: "localModels.phase.waitingService",
+  checking_service: "localModels.phase.checkingService",
+  registering_model: "localModels.phase.registeringModel",
+};
+
+function localStateKey(deployment: LocalDeployment): MessageKey {
+  if (deployment.progress?.phase === "merging_adapter")
+    return "localModels.state.preparingWeights";
+  if (
+    deployment.state === "downloading" &&
+    deployment.progress?.phase === "downloading_package"
+  )
+    return "localModels.state.preparing";
+  return `localModels.state.${deployment.state}`;
+}
+
+export function localDeploymentStatusKey(deployment: LocalDeployment): MessageKey {
+  if (deployment.state === "failed") return "localLogs.setupFailed";
+  const phase = deployment.progress?.phase;
+  return (phase && phaseKeys[phase]) || localStateKey(deployment);
+}
+
+export function localDeploymentErrorKey(
+  errorCode: string | null | undefined,
+): MessageKey | null {
+  if (!errorCode) return null;
+  return errorKeys[errorCode] ?? "localModels.error.generic";
+}
+
+export function mergeLocalDeployment(
+  snapshot: LocalModelsSnapshot | null,
+  deployment: LocalDeployment,
+): LocalModelsSnapshot | null {
+  if (!snapshot) return null;
+  const exists = snapshot.deployments.some(
+    (item) => item.recipeId === deployment.recipeId,
+  );
+  return {
+    ...snapshot,
+    deployments: exists
+      ? snapshot.deployments.map((item) =>
+          item.recipeId === deployment.recipeId ? deployment : item,
+        )
+      : [...snapshot.deployments, deployment],
+  };
+}
 
 export function comfySetupStage(deployment: LocalDeployment) {
   if (deployment.installed) return null;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage, json, request } from "./api.ts";
+import { mergeLocalDeployment } from "./localModelProgress.ts";
 
 export type LocalAction = "deploy" | "start" | "stop" | "restart" | "remove";
 export type DeploymentState =
@@ -141,33 +142,88 @@ export function deploymentBusy(state: DeploymentState) {
   return ["preparing", "downloading", "starting", "stopping"].includes(state);
 }
 
+export type LocalSubmissionState = "submitting" | "accepted";
+
+export interface LocalSubmission {
+  action: LocalAction;
+  state: LocalSubmissionState;
+}
+
+function receiptDeployment(value: unknown): LocalDeployment | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate =
+    "deployment" in value
+      ? (value as { deployment?: unknown }).deployment
+      : value;
+  if (!candidate || typeof candidate !== "object") return null;
+  const record = candidate as Partial<LocalDeployment>;
+  return typeof record.id === "string" &&
+    typeof record.recipeId === "string" &&
+    typeof record.state === "string"
+    ? (record as LocalDeployment)
+    : null;
+}
+
 export function useLocalModels(onCatalogChanged: () => Promise<void>) {
   const [snapshot, setSnapshot] = useState<LocalModelsSnapshot | null>(null);
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState<Record<string, LocalSubmission>>({});
   const current = useRef<LocalModelsSnapshot | null>(null);
+  const submissions = useRef<Record<string, LocalSubmission>>({});
   const changed = useRef(onCatalogChanged);
   changed.current = onCatalogChanged;
   const alive = useRef(true);
   const requestId = useRef(0);
   const libraryOpen = useRef(false);
-  const refresh = useCallback(async () => {
+  const updateSubmission = useCallback(
+    (recipe: string | undefined, value: LocalSubmission | null) => {
+      if (!recipe) return;
+      const next = { ...submissions.current };
+      if (value) next[recipe] = value;
+      else delete next[recipe];
+      submissions.current = next;
+      if (alive.current) setSubmitting(next);
+    },
+    [],
+  );
+  const load = useCallback(async (): Promise<LocalModelsSnapshot | null> => {
     const serial = ++requestId.current;
+    let next: LocalModelsSnapshot;
     try {
-      const next = await request<LocalModelsSnapshot>(
+      next = await request<LocalModelsSnapshot>(
         libraryOpen.current ? "/local-models?library=true" : "/local-models",
       );
-      if (!alive.current || serial !== requestId.current) return;
-      const previous = current.current;
-      current.current = next;
-      setSnapshot(next);
-      setError("");
-      if (previous && next.catalogRevision !== previous.catalogRevision)
-        await changed.current();
     } catch (failure) {
       if (alive.current && serial === requestId.current)
         setError(errorMessage(failure));
+      return null;
     }
+    if (!alive.current || serial !== requestId.current) return null;
+    const previous = current.current;
+    current.current = next;
+    setSnapshot(next);
+    setError("");
+    const resolved = Object.keys(submissions.current).filter(
+      (recipe) => submissions.current[recipe].state === "accepted",
+    );
+    if (resolved.length) {
+      const updated = { ...submissions.current };
+      for (const recipe of resolved) delete updated[recipe];
+      submissions.current = updated;
+      setSubmitting(updated);
+    }
+    if (previous && next.catalogRevision !== previous.catalogRevision) {
+      try {
+        await changed.current();
+      } catch (failure) {
+        if (alive.current) setError(errorMessage(failure));
+      }
+    }
+    return next;
   }, []);
+  const refresh = useCallback(async () => {
+    await load();
+  }, [load]);
   useEffect(() => {
     alive.current = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -179,7 +235,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
           poll,
           current.current?.deployments.some((item) =>
             deploymentBusy(item.state),
-          )
+          ) || Object.keys(submissions.current).length
             ? 1000
             : 5000,
         );
@@ -199,13 +255,51 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       libraryOpen.current = false;
     };
   }, [refresh]);
-  const act = async (path: string, options: RequestInit) => {
+  const act = async (
+    path: string,
+    options: RequestInit,
+    action: LocalAction,
+    knownRecipe?: string,
+  ) => {
+    if (knownRecipe && submissions.current[knownRecipe]) return;
+    if (knownRecipe)
+      updateSubmission(knownRecipe, { action, state: "submitting" });
     try {
       setError("");
-      await request(path, options);
-      await refresh();
+      const receipt = await request<unknown>(path, options);
+      const deployment = receiptDeployment(receipt);
+      const recipe = deployment?.recipeId ?? knownRecipe;
+      if (deployment) {
+        requestId.current++;
+        const next = mergeLocalDeployment(current.current, deployment);
+        if (next) {
+          current.current = next;
+          if (alive.current) {
+            setSnapshot(next);
+            setError("");
+          }
+          updateSubmission(recipe, null);
+          if (knownRecipe && knownRecipe !== recipe)
+            updateSubmission(knownRecipe, null);
+        } else if (recipe) {
+          updateSubmission(recipe, { action, state: "accepted" });
+        }
+      } else if (recipe) {
+        updateSubmission(recipe, { action, state: "accepted" });
+      }
+      const refreshed = await load();
+      if (recipe) {
+        if (deployment && current.current) updateSubmission(recipe, null);
+        else if (!deployment && refreshed) updateSubmission(recipe, null);
+        if (knownRecipe && knownRecipe !== recipe)
+          updateSubmission(knownRecipe, null);
+      }
       await changed.current();
     } catch (failure) {
+      if (knownRecipe) {
+        if (submissions.current[knownRecipe]?.state === "submitting")
+          updateSubmission(knownRecipe, null);
+      }
       if (alive.current) setError(errorMessage(failure));
       throw failure;
     }
@@ -222,10 +316,18 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       act(
         "/local-models/recipes/" + encodeURIComponent(recipe) + "/actions",
         json("POST", { action, deploymentId, accelerated }),
+        action,
+        recipe,
       ),
     error,
     refresh,
-    start: (id: string) => act(`/local-models/${id}/start`, { method: "POST" }),
+    submitting,
+    start: (id: string) => {
+      const recipe = current.current?.deployments.find(
+        (item) => item.id === id,
+      )?.recipeId;
+      return act(`/local-models/${id}/start`, { method: "POST" }, "start", recipe);
+    },
   };
 }
 

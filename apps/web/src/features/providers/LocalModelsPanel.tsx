@@ -1,6 +1,6 @@
 import { WorkspaceSettings } from "../canvas/WorkspaceSettings";
 import { DeploymentLogs } from "./DeploymentLogs";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../backend/api.ts";
 import {
   deploymentBusy,
@@ -14,10 +14,13 @@ import {
   type LibraryModel,
   type LocalRecipe,
   type LocalDeployment,
+  type LocalSubmission,
 } from "../../backend/localModels.ts";
 import {
   comfySetupStage,
   formatTransferBytes,
+  localDeploymentErrorKey,
+  localDeploymentStatusKey,
   localProgressMetrics,
 } from "../../backend/localModelProgress.ts";
 import { useT } from "../../i18n/I18nProvider.tsx";
@@ -47,12 +50,6 @@ function LocalModelIcon({ modelId, kind, size = 38 }: Pick<LocalRecipe, "modelId
   );
 }
 
-function localStateKey(deployment: LocalDeployment): MessageKey {
-  if (deployment.progress?.phase === "merging_adapter") return "localModels.state.preparingWeights";
-  if (deployment.state === "downloading" && deployment.progress?.phase === "downloading_package")
-    return "localModels.state.preparing";
-  return `localModels.state.${deployment.state}`;
-}
 const gib = (bytes: number) => (bytes / 1024 ** 3).toFixed(1);
 function MemoryFacts({ device }: { device: LocalModelsSnapshot["device"] }) {
   const t = useT();
@@ -101,37 +98,6 @@ function MemoryFacts({ device }: { device: LocalModelsSnapshot["device"] }) {
   );
 }
 
-const errorKeys: Record<string, MessageKey> = {
-  local_moss_cuda: "localModels.error.cuda",
-  local_model_platform: "localModels.error.platform",
-  local_runtime_in_use: "localModels.error.runtimeInUse",
-  local_model_busy: "localModels.error.busy",
-  local_model_disk: "localModels.error.disk",
-  local_model_runtime: "localModels.error.runtime",
-  local_model_download: "localModels.error.download",
-  local_cuda_memory: "localModels.cuda.memory",
-  local_cuda_probe: "localModels.cuda.probe",
-  local_cuda_weights: "localModels.cuda.weights",
-  local_model_start: "localModels.error.start",
-};
-
-const phaseKeys: Record<string, MessageKey> = {
-  waiting_runtime: "localModels.phase.waitingRuntime",
-  creating_environment: "localModels.phase.creatingEnvironment",
-  installing_dependencies: "localModels.phase.installingDependencies",
-  checking_environment: "localModels.phase.checkingEnvironment",
-  resolving_files: "localModels.phase.resolvingFiles",
-  downloading_weights: "localModels.phase.downloadingWeights",
-  downloading_dependency: "localModels.phase.downloadingDependency",
-  downloading_package: "localModels.phase.downloadingPackage",
-  merging_adapter: "localModels.phase.mergingAdapter",
-  finalizing_download: "localModels.phase.finalizingDownload",
-  launching_process: "localModels.phase.launchingProcess",
-  waiting_service: "localModels.phase.waitingService",
-  checking_service: "localModels.phase.checkingService",
-  registering_model: "localModels.phase.registeringModel",
-};
-
 function LocalModelsLoading() {
   const t = useT();
   return (
@@ -167,9 +133,11 @@ function ComfySetupStages({ stage }: { stage: number }) {
 function LocalDeploymentProgress({
   deployment,
   compact = false,
+  hideStatus = false,
 }: {
   deployment: LocalDeployment;
   compact?: boolean;
+  hideStatus?: boolean;
 }) {
   const t = useT();
   if (!deploymentBusy(deployment.state)) return null;
@@ -191,9 +159,9 @@ function LocalDeploymentProgress({
       aria-label={t("localModels.deploymentProgress")}
     >
       <div className="cw-local-operation-phase">
-        <span role="status">
-          {t((phase && phaseKeys[phase]) || localStateKey(deployment))}
-        </span>
+        {!hideStatus && (
+          <span role="status">{t(localDeploymentStatusKey(deployment))}</span>
+        )}
         {metrics.elapsed !== null && (
           <small>{t("localModels.phaseElapsed", { time: metrics.elapsed })}</small>
         )}
@@ -546,14 +514,25 @@ export function LocalModelsPanel({
   const [dialog, setDialog] = useState<"install" | "remove" | null>(null);
   useEffect(client.watchLibrary, [client.watchLibrary]);
   const [pending, setPending] = useState<string | null>(null);
+  const operating = useRef<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [failure, setFailure] = useState("");
   const snapshot = client.snapshot;
   const target = wizard ? snapshot?.deployments.find(item => item.recipeId === wizard.id) : undefined;
+  const submissionFor = (recipeId: string): LocalSubmission | undefined => {
+    const submission = client.submitting[recipeId];
+    return submission &&
+      (submission.action === "deploy" || submission.action === "start")
+      ? submission
+      : undefined;
+  };
+  const targetSubmission = wizard ? submissionFor(wizard.id) : undefined;
   const checkSpace = wizard?.memoryProfile && !target?.installed && !(target && deploymentBusy(target.state));
   const space = useInstallationSpace(checkSpace ? wizard.id : undefined,
     (wizard && acceleration[wizard.id]) ?? target?.accelerated ?? true);
   const operate = async (id: string, run: () => Promise<void>) => {
+    if (operating.current !== null || client.submitting[id]) return;
+    operating.current = id;
     setPending(id);
     setFailure("");
     try {
@@ -561,6 +540,7 @@ export function LocalModelsPanel({
     } catch (error) {
       setFailure(errorMessage(error));
     } finally {
+      operating.current = null;
       setPending(null);
     }
   };
@@ -684,6 +664,7 @@ export function LocalModelsPanel({
             merged ||
             !recipe.platformSupported ||
             pending !== null ||
+            Boolean(client.submitting[recipe.id]) ||
             deployment?.state === "ready" ||
             !!(deployment && deploymentBusy(deployment.state))
           }
@@ -932,9 +913,9 @@ export function LocalModelsPanel({
           {wizard.referenceAudio && (
             <p className="cw-local-note">{t("localModels.voiceHint")}</p>
           )}
-          {!target && wizard.engine === "comfyui" && wizard.kind === "image" ? (
+          {!target && !targetSubmission && wizard.engine === "comfyui" && wizard.kind === "image" ? (
             <ol className="cw-omni-steps">{setupStages.map(key => <li key={key}>{t(key)}</li>)}</ol>
-          ) : !target && <ol className="cw-omni-steps">
+          ) : !target && !targetSubmission && <ol className="cw-omni-steps">
             {[
               "localModels.step.environment",
               "localModels.step.download",
@@ -944,27 +925,39 @@ export function LocalModelsPanel({
               <li key={key}>{t(key as MessageKey)}</li>
             ))}
           </ol>}
-          {target && (
-            <div className="cw-omni-progress">
-              {setupStage ? <ComfySetupStages stage={setupStage} /> : (!targetBusy || (target.progress?.phase && phaseKeys[target.progress.phase])) && (
-                <strong role="status">{t(target.state === "failed" ? "localLogs.setupFailed" : localStateKey(target))}</strong>
-              )}
-              <LocalDeploymentProgress deployment={target} />
-              {target.errorCode && (
-                <p>
-                  {t(
-                    errorKeys[target.errorCode] ?? "localModels.error.generic",
+          {(targetSubmission || target) && (
+            <div className="cw-omni-progress" aria-busy={targetSubmission ? "true" : undefined}>
+              {targetSubmission ? (
+                <>
+                  <strong role="status" aria-live="polite">{t("localModels.submitting")}</strong>
+                  <div className="cw-local-wave" aria-hidden="true" />
+                </>
+              ) : target && (
+                <>
+                  {setupStage ? (
+                    <ComfySetupStages stage={setupStage} />
+                  ) : !targetBusy ? (
+                    <strong role="status">{t(localDeploymentStatusKey(target))}</strong>
+                  ) : null}
+                  <LocalDeploymentProgress deployment={target} />
+                  {target.errorCode && (
+                    <p>
+                      {t(
+                        localDeploymentErrorKey(target.errorCode) ??
+                          "localModels.error.generic",
+                      )}
+                    </p>
                   )}
-                </p>
-              )}
-              {target.state === "ready" && (
-                <p>
-                  {t(
-                    wizard.operation === "asr"
-                      ? "localModels.asrReady"
-                      : "localModels.readyHint",
+                  {target.state === "ready" && (
+                    <p>
+                      {t(
+                        wizard.operation === "asr"
+                          ? "localModels.asrReady"
+                          : "localModels.readyHint",
+                      )}
+                    </p>
                   )}
-                </p>
+                </>
               )}
             </div>
           )}
@@ -979,6 +972,7 @@ export function LocalModelsPanel({
                 disabled={
                   !wizard.actions.includes("stop") ||
                   pending !== null ||
+                  Boolean(client.submitting[wizard.id]) ||
                   target.state === "stopping"
                 }
                 onClick={() =>
@@ -1003,7 +997,8 @@ export function LocalModelsPanel({
                   space.blocked ||
                   !wizard.platformSupported ||
                   !wizard.actions.includes(setupAction) ||
-                  pending !== null
+                  pending !== null ||
+                  Boolean(client.submitting[wizard.id])
                 }
                 onClick={() =>
                   void operate(wizard.id, () =>
@@ -1130,6 +1125,7 @@ export function LocalModelsPanel({
           >
             {matches.map(({ recipe, options }) => {
               const deployment = deployments.get(recipe.id);
+              const deploying = submissionFor(recipe.id);
               const busy = deployment && deploymentBusy(deployment.state);
               const stage = deployment && recipe.engine === "comfyui" && recipe.kind === "image"
                 ? comfySetupStage(deployment) : null;
@@ -1186,24 +1182,33 @@ export function LocalModelsPanel({
                     )}
                   </div>
                   {!managing && !list && loraSwitch(recipe)}
-                  <div className="cw-local-card-status" role="status">
-                    <span data-ready={deployment?.state === "ready"}>
-                      {stage && `${stage}/${setupStages.length} · `}
-                      {deployment
-                        ? t(localStateKey(deployment))
-                        : t("localModels.notInstalled")}
+                  <div
+                    className="cw-local-card-status"
+                    role="status"
+                    aria-live={deploying ? "polite" : undefined}
+                    aria-busy={deploying ? "true" : undefined}
+                  >
+                    <span data-ready={!deploying && deployment?.state === "ready"}>
+                      {deploying
+                        ? t("localModels.submitting")
+                        : deployment
+                          ? <>
+                              {stage && `${stage}/${setupStages.length} · `}
+                              {t(localDeploymentStatusKey(deployment))}
+                            </>
+                          : t("localModels.notInstalled")}
                     </span>
                     <small>
                       {downloadSize(recipe)}
                     </small>
                   </div>
-                  {deployment && (
-                    <LocalDeploymentProgress deployment={deployment} compact />
+                  {deployment && !deploying && (
+                    <LocalDeploymentProgress deployment={deployment} compact hideStatus />
                   )}
-                  {deployment?.errorCode && (
+                  {deployment?.errorCode && !deploying && (
                     <p className="cw-model-feedback">
                       {t(
-                        errorKeys[deployment.errorCode] ??
+                        localDeploymentErrorKey(deployment.errorCode) ??
                           "localModels.error.generic",
                       )}
                     </p>
@@ -1219,7 +1224,8 @@ export function LocalModelsPanel({
                           !recipe.actions.includes(
                             deployment?.installed ? "start" : "deploy",
                           ) ||
-                          pending !== null
+                          pending !== null ||
+                          Boolean(client.submitting[recipe.id])
                         }
                         onClick={() =>
                           (managing || recipe.setup === "h3") &&
@@ -1248,7 +1254,9 @@ export function LocalModelsPanel({
                       <button
                         className="cw-settings-button"
                         disabled={
-                          pending !== null || deployment.state === "stopping"
+                          pending !== null ||
+                          Boolean(client.submitting[recipe.id]) ||
+                          deployment.state === "stopping"
                         }
                         onClick={() =>
                           void operate(recipe.id, () =>
@@ -1270,7 +1278,10 @@ export function LocalModelsPanel({
                         deployment.state === "running") && (
                         <button
                           className="cw-settings-button"
-                          disabled={pending !== null}
+                          disabled={
+                            pending !== null ||
+                            Boolean(client.submitting[recipe.id])
+                          }
                           onClick={() =>
                             void operate(recipe.id, () =>
                               client.execute(
@@ -1297,7 +1308,10 @@ export function LocalModelsPanel({
                       recipe.actions.includes("remove") && (
                         <button
                           className="cw-settings-button cw-settings-button-quiet"
-                          disabled={pending !== null}
+                          disabled={
+                            pending !== null ||
+                            Boolean(client.submitting[recipe.id])
+                          }
                           onClick={() =>
                             recipe.setup === "h3"
                               ? setDialog("remove")
@@ -1317,7 +1331,10 @@ export function LocalModelsPanel({
                       <p>{t("localModels.removeHint")}</p>
                       <button
                         className="cw-settings-button"
-                        disabled={pending !== null}
+                        disabled={
+                          pending !== null ||
+                          Boolean(client.submitting[recipe.id])
+                        }
                         onClick={() =>
                           void operate(recipe.id, async () => {
                             await client.execute(
