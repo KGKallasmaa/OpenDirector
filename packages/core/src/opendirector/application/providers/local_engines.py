@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .deployment_logs import DeploymentLogs
 from opendirector.application.providers.local_models import LocalModels
 from opendirector.domain.providers.local_catalog import ActionName, Recipe, model_library
-from opendirector.domain.providers.local_models import CachedWeight, local_error
+from opendirector.domain.providers.local_models import CachedWeight, ERRORS, local_error
 from opendirector.domain.projects import ProjectError
 from opendirector.local_h3 import catalog, moss
 from opendirector.local_h3.errors import LocalH3Error
@@ -283,18 +283,28 @@ class ComfyEngine:
     def _failure_code(self, error: Exception, phase: str = 'install') -> str:
         if phase == 'register':
             return 'local_model_register'
+        code = getattr(error, 'code', None)
+        cause = getattr(error, '__cause__', None)
+        if code == 'local_model_start' and isinstance(cause, BaseException):
+            cause_code = getattr(cause, 'code', None)
+            if isinstance(cause_code, str) and cause_code:
+                code = cause_code
+        if isinstance(code, str) and code in ERRORS:
+            return code
+        if isinstance(error, ProjectError) and error.code and error.code != 'local_model_start':
+            return error.code
+        mapped = {'local_h3_space': 'local_model_disk',
+                  'local_h3_python': 'local_model_runtime',
+                  'local_model_python': 'local_model_runtime',
+                  'local_h3_source': 'local_model_runtime',
+                  'local_h3_download': 'local_model_download',
+                  'local_h3_integrity': 'local_model_integrity',
+                  'local_h3_platform': 'local_model_platform'}.get(code)
+        if mapped:
+            return mapped
         if phase == 'start':
             return 'local_model_start'
-        if isinstance(error, ProjectError) and error.code:
-            return error.code
-        return {'local_h3_space': 'local_model_disk',
-                'local_h3_python': 'local_model_runtime',
-                'local_model_python': 'local_model_runtime',
-                'local_h3_source': 'local_model_runtime',
-                'local_h3_download': 'local_model_download',
-                'local_h3_integrity': 'local_model_integrity',
-                'local_h3_platform': 'local_model_platform'}.get(
-                    getattr(error, 'code', None), 'local_model_runtime')
+        return 'local_model_runtime'
 
     def _fail_install(self, error: Exception, phase: str) -> str:
         code = self._failure_code(error, phase)
@@ -464,8 +474,8 @@ class ComfyEngine:
                             self.logs.append_runtime_line(f'ERROR [{self._raw_error_code(error)}]')
                             self.logs.mark('failed', error='local_model_busy')
                             raise local_error('local_model_busy') from error
-                        self._fail_install(error, 'start')
-                        raise local_error('local_model_start') from error
+                        code = self._fail_install(error, 'start')
+                        raise local_error(code) from error
                     self._clear_failure()
                     self.logs.mark('service')
                     return {'pid': running.pid, 'port': running.port}
@@ -658,7 +668,7 @@ class MossEngine(ComfyEngine):
                     self.logs.append_runtime_line(f'ERROR [{self._raw_error_code(error)}]')
                     self.logs.mark('failed', error='local_model_busy')
                     raise local_error('local_model_busy') from error
-                self._fail_install(error, 'start')
-                raise local_error('local_model_start') from error
+                code = self._fail_install(error, 'start')
+                raise local_error(code) from error
             self.logs.mark('service')
             self._clear_failure()

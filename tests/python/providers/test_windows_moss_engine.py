@@ -781,3 +781,33 @@ def test_moss_start_busy_does_not_persist_failure(tmp_path, monkeypatch, error):
     assert engine.failure is None and engine._stored_failure() is None
     logs = asyncio.run(LocalEngines(engine).logs(moss.RECIPE_ID, '', (), ''))
     assert logs['options'][0]['error'] == 'local_model_busy'
+
+
+@pytest.mark.parametrize('action', ['start', 'restart'])
+@pytest.mark.parametrize('code', ['local_model_download', 'local_moss_cuda'])
+def test_moss_start_preserves_actionable_failure(tmp_path, monkeypatch, action, code):
+    engine = engine_for(tmp_path)
+    monkeypatch.setattr(MossManager, 'stop', lambda self: False)
+
+    def fail_start(self, accelerated=None):
+        raise local_error(code)
+
+    monkeypatch.setattr(MossManager, 'start', fail_start)
+    command = LocalAction(action=action, deployment_id=moss.RECIPE_ID)
+    with pytest.raises(ProjectError) as caught:
+        asyncio.run(engine.execute(engine.recipes()[0], command))
+    assert caught.value.code == code
+    assert engine.failure == code
+    logs = asyncio.run(LocalEngines(engine).logs(moss.RECIPE_ID, '', (), ''))
+    assert logs['options'][0]['error'] == code
+    assert f'ERROR [{code}]' in (engine.manager.layout.logs / 'runtime.log').read_text(encoding='utf-8')
+    record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert (record['state'], record['errorCode']) == ('failed', code)
+    inventory = asyncio.run(LocalEngines(engine).inventory())
+    listed = next(item for item in inventory['deployments'] if item['recipeId'] == moss.RECIPE_ID)
+    assert listed['errorCode'] == code
+
+    reopened = engine_for(tmp_path)
+    record = asyncio.run(reopened.deployment(moss.RECIPE_ID))
+    assert (record['state'], record['errorCode']) == ('failed', code)
+    assert reopened._stored_failure() == code
