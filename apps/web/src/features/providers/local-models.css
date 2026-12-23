@@ -364,8 +364,23 @@
   }
   .cw-local-wave::after { background: radial-gradient(ellipse 12% 48%, Highlight 60%, transparent 100%); }
 }
-.cw-local-operation-artifact {
+.cw-local-operation-artifact,
+.cw-local-recent {
   overflow-wrap: anywhere;
+}
+.cw-local-recent {
+  color: var(--settings-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.cw-local-stall {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--settings-warning, #b36b00) 45%, transparent);
+  border-radius: 8px;
+  color: var(--settings-warning, #b36b00);
+  font-size: 12px;
+  line-height: 1.6;
 }
 .cw-omni-progress p,
 .cw-local-remove p {

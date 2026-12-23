@@ -30,6 +30,8 @@ Cards and list rows use the publisher avatar bundled with the app. If no avatar 
 
 On Windows, **Overall setup** tracks three stages for MOSS-Image-SFT. It prepares the environment and dependencies, downloads the model weights, then starts and registers the model. Each stage can take a different amount of time. **Current file** shows the percentage and speed for one package and resets for each new file. When the size is unknown, the panel shows bytes received. **All weights** measures the combined bytes of the required weights, including verified files reused from the cache. The model is available when the status changes to **Running**.
 
+While packages download, the runtime is extracted and checked, weights download and the process launches, waits for service health and registers, the main panel shows the current verifiable phase, elapsed time for that phase and the latest structured milestone without opening logs. Extraction and checks that cannot measure progress do not invent a percentage. After about two minutes without a new milestone, an inline hint suggests expanding **Installation details** and checking network or proxy access, free disk space and the NVIDIA driver/CUDA.
+
 **Download source** identifies the selected mirror or official index. If pip reports a different host for the file link, **File host** shows it separately.
 
 On Windows x64, open **MiniMax H3 Lite** to select video modes, review the hardware check, and accept the license before downloading. The service can run before a workflow loads the weights. See [Local H3](../development/local-h3-runtime.md).
@@ -41,6 +43,8 @@ Open **Installation details** during setup or **Logs** in **Deployments**. After
 Select the search icon to find text or the copy icon to copy the visible log. Select **Expand** to review earlier attempts, filter by stage or severity, or download the log. If setup fails, **Technical details** opens automatically. Review the suggested fix before retrying. A shared runtime file may include errors from other models.
 
 The latest 30 attempts per recipe have stage boundaries. Older unindexed files are available separately. Each stage shows recent output up to 64 KiB, 800 lines and 4096 characters per line. Copy and download use the filtered view. **Copy diagnostics** includes the device, engine, attempt and last 80 unfiltered displayed lines. Review the content before sharing, even after automatic credential masking.
+
+Setup failures keep distinct results for environment preparation (`local_model_runtime`), disk space (`local_model_disk`), downloads (`local_model_download`), startup (`local_model_start`) and registration (`local_model_register`). The failure stage and complete technical logs remain available for diagnosis.
 
 ## Linux GPU setup
 

@@ -334,12 +334,14 @@ class Supervisor:
                                              creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0))
         self._job = _guard_child(self._process)
         self._watch_exit(self._process)
+        self.installer.record_phase('waiting_service', milestone='process_launched')
         started = int(time.time())
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self._process.poll() is not None:
                 raise LocalH3Error('local_h3_start', detail=self.log_tail())
             if self.healthy(port):
+                self.installer.record_phase('checking_service', milestone='service_ready')
                 self.layout.runtime_state.write_text(json.dumps(
                     {'pid': self._process.pid, 'port': port, 'startedAt': started,
                      'token': token, 'models': str(self.layout.models)}), encoding='utf-8')

@@ -113,6 +113,7 @@ const errorKeys: Record<string, MessageKey> = {
   local_cuda_probe: "localModels.cuda.probe",
   local_cuda_weights: "localModels.cuda.weights",
   local_model_start: "localModels.error.start",
+  local_model_register: "localModels.error.register",
 };
 
 const phaseKeys: Record<string, MessageKey> = {
@@ -120,6 +121,7 @@ const phaseKeys: Record<string, MessageKey> = {
   creating_environment: "localModels.phase.creatingEnvironment",
   installing_dependencies: "localModels.phase.installingDependencies",
   checking_environment: "localModels.phase.checkingEnvironment",
+  extracting_environment: "localModels.phase.extractingEnvironment",
   resolving_files: "localModels.phase.resolvingFiles",
   downloading_weights: "localModels.phase.downloadingWeights",
   downloading_dependency: "localModels.phase.downloadingDependency",
@@ -130,6 +132,31 @@ const phaseKeys: Record<string, MessageKey> = {
   waiting_service: "localModels.phase.waitingService",
   checking_service: "localModels.phase.checkingService",
   registering_model: "localModels.phase.registeringModel",
+};
+
+const milestoneKeys: Record<string, MessageKey> = {
+  waiting_runtime: "localModels.milestone.waitingRuntime",
+  creating_environment: "localModels.milestone.checkingEnvironment",
+  checking_environment: "localModels.milestone.checkingEnvironment",
+  downloading_package: "localModels.milestone.downloadingPackage",
+  package_downloaded: "localModels.milestone.packageDownloaded",
+  extracting_environment: "localModels.milestone.extractingEnvironment",
+  environment_extracted: "localModels.milestone.environmentExtracted",
+  installing_dependencies: "localModels.milestone.installingDependencies",
+  dependencies_installed: "localModels.milestone.dependenciesInstalled",
+  environment_ready: "localModels.milestone.environmentReady",
+  resolving_files: "localModels.milestone.resolvingFiles",
+  downloading_weights: "localModels.milestone.downloadingWeights",
+  downloading_dependency: "localModels.milestone.downloadingDependency",
+  weights_ready: "localModels.milestone.weightsReady",
+  merging_adapter: "localModels.milestone.mergingAdapter",
+  finalizing_download: "localModels.milestone.finalizingDownload",
+  installation_complete: "localModels.milestone.installationComplete",
+  launching_process: "localModels.milestone.launchingProcess",
+  process_launched: "localModels.milestone.processLaunched",
+  service_ready: "localModels.milestone.serviceReady",
+  registering_model: "localModels.milestone.registeringModel",
+  model_registered: "localModels.milestone.modelRegistered",
 };
 
 function LocalModelsLoading() {
@@ -175,6 +202,13 @@ function LocalDeploymentProgress({
   if (!deploymentBusy(deployment.state)) return null;
   const metrics = localProgressMetrics(deployment);
   const phase = deployment.progress?.phase;
+  const milestone = deployment.progress?.milestone;
+  const recent: MessageKey =
+    (milestone
+      ? milestoneKeys[milestone] ?? phaseKeys[milestone]
+      : undefined) ??
+    (phase ? phaseKeys[phase] : undefined) ??
+    localStateKey(deployment);
   const { sourceHost, fileHost } = deployment.progress ?? {};
   const merging = phase === "merging_adapter";
   const download = deployment.state === "downloading" && !merging;
@@ -204,6 +238,11 @@ function LocalDeploymentProgress({
           <strong>{scope && `${scope} `}{metrics.percent ?? fallback}%</strong>
         )}
       </div>
+      {recent && (
+        <small className="cw-local-recent">
+          {t("localModels.recentProgress", { progress: t(recent) })}
+        </small>
+      )}
       <div
         className="cw-local-wave"
         aria-hidden={measured || undefined}
@@ -250,6 +289,13 @@ function LocalDeploymentProgress({
         <small className="cw-local-operation-artifact">
           {t("localModels.fileHost", { host: fileHost })}
         </small>
+      )}
+      {metrics.stalled && (
+        <p className="cw-local-stall" role="status">
+          {t("localModels.stallHint", {
+            time: metrics.sinceProgress ?? metrics.elapsed ?? "",
+          })}
+        </p>
       )}
     </div>
   );
@@ -959,6 +1005,7 @@ export function LocalModelsPanel({
               )}
               {target.state === "ready" && (
                 <p>
+                  <strong>{t("localModels.result.completed")}</strong>{" "}
                   {t(
                     wizard.operation === "asr"
                       ? "localModels.asrReady"

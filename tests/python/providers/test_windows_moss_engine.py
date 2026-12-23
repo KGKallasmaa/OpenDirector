@@ -1,6 +1,10 @@
 import asyncio
 import hashlib
+import json
 import sys
+import time
+import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -349,3 +353,237 @@ def test_moss_bad_hash_does_not_publish_weights(tmp_path, monkeypatch):
             installer.ensure_models(capabilities=['accelerated'])
     assert error.value.code == 'local_h3_integrity'
     assert not (installer.layout.models / bad.path).exists()
+
+
+def test_moss_install_phases_persist_timestamps_and_milestones(tmp_path, monkeypatch):
+    from opendirector.local_h3 import installer as module
+    from opendirector.local_h3 import modelscope
+
+    engine = engine_for(tmp_path)
+    installer = engine.manager.installer
+    monkeypatch.setattr(MossInstaller, 'platform_ok', True)
+    monkeypatch.setattr(local_hardware, 'nvidia_gpus', lambda: (gpu(24576),))
+    item = catalog.Artifact('weights/model.bin', 4, hashlib.sha256(b'data').hexdigest())
+    monkeypatch.setattr(installer, 'model_files', lambda *args, **kwargs: [item])
+    monkeypatch.setattr(module, 'installation_space', lambda *args, **kwargs: ())
+    monkeypatch.setattr(module, 'require_space', lambda *args, **kwargs: None)
+    monkeypatch.setattr(installer, 'runtime_ready', lambda: False)
+    monkeypatch.setattr(installer, '_from_source', lambda route, transfer: transfer('https://example.test/'))
+    snapshots = []
+
+    def download(client, url, target, *, size, sha256, progress):
+        progress(0, size)
+        progress(size, size)
+        if target.name == module.MSVC.filename:
+            with zipfile.ZipFile(target, 'w') as archive:
+                for name in module.MSVC_LIBRARIES:
+                    archive.writestr('msvc_runtime-14.51.36231.data/data/' + name, b'library')
+        else:
+            target.write_bytes(b'package')
+        return 'downloaded'
+
+    monkeypatch.setattr(modelscope, 'download', download)
+
+    def run(args, cwd=None):
+        if 'x' in args:
+            stage = next(Path(str(arg)[2:]) for arg in args if str(arg).startswith('-o'))
+            bundle = stage / 'ComfyUI_windows_portable'
+            (bundle / 'ComfyUI').mkdir(parents=True)
+            (bundle / 'ComfyUI' / 'main.py').write_text('', encoding='utf-8')
+            (bundle / 'ComfyUI' / 'comfyui_version.py').write_text(
+                f'__version__ = "{catalog.COMFYUI_VERSION}"', encoding='utf-8')
+            (bundle / 'python_embeded').mkdir()
+            (bundle / 'python_embeded' / 'python.exe').write_text('', encoding='utf-8')
+        return ''
+
+    monkeypatch.setattr(installer, '_run', run)
+
+    def ensure_models(*, capabilities=None, reference=False, progress=None):
+        if progress:
+            progress(item.path, 2, 4)
+            progress(item.path, 4, 4)
+        return {}
+
+    monkeypatch.setattr(installer, 'ensure_models', ensure_models)
+    installer.install(accept_license=True, capabilities=['t2i'],
+                      progress=lambda event: snapshots.append(dict(event)))
+    download_snapshot = next(snapshot for snapshot in snapshots
+                             if snapshot.get('phase') == 'downloading_package'
+                             and snapshot.get('artifact') == module.PORTABLE.filename)
+    assert isinstance(download_snapshot['phaseStartedAt'], int)
+    assert isinstance(download_snapshot['lastProgressAt'], int)
+    assert download_snapshot['milestone'] == 'downloading_package'
+    extracted = next(snapshot for snapshot in snapshots
+                     if snapshot.get('phase') == 'extracting_environment')
+    assert extracted['milestone'] == 'package_downloaded'
+    assert extracted['artifact'] == module.PORTABLE.filename
+    assert 'percent' not in extracted
+    assert isinstance(extracted['phaseStartedAt'], int)
+    assert any(snapshot.get('milestone') == 'environment_extracted' for snapshot in snapshots)
+    assert any(snapshot.get('phase') == 'installing_dependencies' for snapshot in snapshots)
+    assert any(snapshot.get('phase') == 'checking_environment'
+               and snapshot.get('milestone') == 'environment_ready' for snapshot in snapshots)
+    weights = [snapshot for snapshot in snapshots if snapshot.get('phase') == 'downloading_weights']
+    assert any(snapshot.get('downloaded') == 2 and snapshot.get('percent') == 50 for snapshot in weights)
+    assert all(isinstance(snapshot['phaseStartedAt'], int) for snapshot in weights)
+    final = snapshots[-1]
+    assert final['phase'] == 'finalizing_download'
+    assert final['milestone'] == 'installation_complete'
+    assert final['step'] == 'installed'
+    persisted = installer.progress_snapshot()
+    assert persisted['phase'] == 'finalizing_download'
+    assert persisted['lastProgressAt'] >= persisted['phaseStartedAt']
+    assert 'errorCode' not in json.loads(installer.layout.state.read_text(encoding='utf-8'))
+
+
+def test_moss_startup_reports_launch_wait_and_register_phases(tmp_path, monkeypatch):
+    engine = engine_for(tmp_path)
+    installer = engine.manager.installer
+    seen = []
+
+    def install(**kwargs):
+        installer.record_phase('finalizing_download', step='installed', milestone='installation_complete')
+
+    monkeypatch.setattr(installer, 'install', install)
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 100 * 1024 ** 3)
+
+    def start(accelerated=None):
+        seen.append(('launch', engine.progress()))
+        installer.record_phase('waiting_service', milestone='process_launched')
+        seen.append(('wait', engine.progress()))
+        return Running(11, 18288, int(time.time()))
+
+    def connect(capabilities, allow_stopped):
+        seen.append(('register', engine.progress()))
+        return {}
+
+    monkeypatch.setattr(engine.manager, 'start', start)
+    monkeypatch.setattr(engine, 'register_connection', connect)
+    engine.install(False)
+    assert engine.failure is None
+    launch, wait, register = (snapshot for _, snapshot in seen)
+    assert launch['phase'] == 'launching_process'
+    assert wait['phase'] == 'waiting_service'
+    assert wait['milestone'] == 'process_launched'
+    assert register['phase'] == 'registering_model'
+    assert register['milestone'] == 'registering_model'
+    for snapshot in (launch, wait, register):
+        assert isinstance(snapshot['phaseStartedAt'], int)
+        assert isinstance(snapshot['lastProgressAt'], int)
+    assert installer.progress_snapshot()['milestone'] == 'model_registered'
+
+
+@pytest.mark.parametrize(('scenario', 'expected', 'stage'), [
+    ('disk', 'local_model_disk', 'downloading_package'),
+    ('environment', 'local_model_runtime', 'checking_environment'),
+    ('startup', 'local_model_start', 'launching_process'),
+    ('registration', 'local_model_register', 'registering_model'),
+])
+def test_moss_failure_classes_are_distinct_and_persisted(tmp_path, monkeypatch, scenario, expected, stage):
+    engine = engine_for(tmp_path)
+    installer = engine.manager.installer
+
+    def install(**kwargs):
+        if scenario == 'disk':
+            installer.record_phase('downloading_package', step='source', milestone='downloading_package',
+                                   artifact='portable.7z')
+            raise LocalH3Error('local_h3_space', needed=4)
+        if scenario == 'environment':
+            installer.record_phase('checking_environment', step='environment', milestone='checking_environment')
+            raise LocalH3Error('local_h3_python', detail='missing wheel')
+        installer.record_phase('finalizing_download', step='installed', milestone='installation_complete')
+
+    monkeypatch.setattr(installer, 'install', install)
+
+    def start(accelerated=None):
+        if scenario == 'startup':
+            raise LocalH3Error('local_h3_timeout', seconds=1)
+        return Running(11, 18288, int(time.time()))
+
+    monkeypatch.setattr(engine.manager, 'start', start)
+    monkeypatch.setattr(engine.manager, 'connection', lambda *args, **kwargs: (
+        (_ for _ in ()).throw(LookupError('not running')) if scenario == 'registration'
+        else {'kind': 'image', 'url': 'http://127.0.0.1:18288', 'modelId': moss.MODEL_ID,
+              'localCapabilities': ['t2i']}))
+    monkeypatch.setattr(engine.manager, 'stop', lambda: True)
+    engine.install(False)
+    assert engine.failure == expected
+    assert engine.failure_stage == stage
+    record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert record['state'] == 'failed'
+    assert record['errorCode'] == expected
+    assert record['failureStage'] == stage
+    logs = asyncio.run(LocalEngines(engine).logs(moss.RECIPE_ID, '', (), ''))
+    assert logs['options'][0]['error'] == expected
+    assert logs['parts']
+    fresh = MossEngine(MossManager(installer.layout.root), engine_host(tmp_path))
+    reopened = asyncio.run(fresh.deployment(moss.RECIPE_ID))
+    assert reopened['state'] == 'failed'
+    assert reopened['errorCode'] == expected
+    assert reopened['failureStage'] == stage
+    state = json.loads(installer.layout.state.read_text(encoding='utf-8'))
+    assert state['errorCode'] == expected and state['failureStage'] == stage
+
+
+def engine_host(tmp_path):
+    return SimpleNamespace(device={'platform': 'Windows', 'arch': 'AMD64'},
+                           configs=ModelConfigs(tmp_path), busy=lambda _: False)
+
+
+@pytest.mark.parametrize(('scenario', 'expected', 'stage'), [
+    ('disk', 'local_model_disk', 'checking_environment'),
+    ('registration', 'local_model_register', 'registering_model'),
+])
+def test_comfy_failure_classes_match_moss(tmp_path, monkeypatch, scenario, expected, stage):
+    host = engine_host(tmp_path)
+    engine = ComfyEngine(LocalH3Manager(tmp_path / 'h3'), host)
+    installer = engine.manager.installer
+    monkeypatch.setattr(engine.manager, 'status', lambda *args, **kwargs: {
+        'installed': False, 'env_ready': False, 'weights_bytes': 0,
+        'capabilities': {}, 'running': False})
+
+    def install(**kwargs):
+        if scenario == 'disk':
+            installer.record_phase('checking_environment', step='source', milestone='checking_environment')
+            raise LocalH3Error('local_h3_space', needed=4)
+        installer.record_phase('finalizing_download', step='installed', milestone='installation_complete')
+
+    monkeypatch.setattr(installer, 'install', install)
+    if scenario == 'registration':
+        monkeypatch.setattr(engine.manager, 'connection', lambda *args, **kwargs: (
+            _ for _ in ()).throw(LookupError('not running')))
+    engine.begin_install(True, ['t2v'])
+    engine.worker.join(5)
+    assert engine.failure == expected
+    assert engine.failure_stage == stage
+    record = asyncio.run(engine.deployment('comfyui-h3-lite'))
+    assert record['state'] == 'failed'
+    assert record['errorCode'] == expected
+    assert record['failureStage'] == stage
+    logs = asyncio.run(LocalEngines(engine).logs('comfyui-h3-lite', '', (), ''))
+    assert logs['options'][0]['error'] == expected
+    assert logs['parts']
+    fresh = ComfyEngine(LocalH3Manager(installer.layout.root), host)
+    reopened = asyncio.run(fresh.deployment('comfyui-h3-lite'))
+    assert reopened['state'] == 'failed'
+    assert reopened['errorCode'] == expected
+    assert reopened['failureStage'] == stage
+
+
+def test_moss_start_adapter_disk_error_remains_disk(tmp_path, monkeypatch):
+    manager = MossManager(tmp_path / 'moss')
+    installer = manager.installer
+    monkeypatch.setattr(MossInstaller, 'platform_ok', True)
+    monkeypatch.setattr(installer, 'check_device', lambda: gpu(24576))
+    monkeypatch.setattr(installer, 'profile', moss.MemoryProfile.BF16)
+    monkeypatch.setattr(installer, 'status', lambda *args, **kwargs: SimpleNamespace(installed=True))
+    monkeypatch.setattr(manager.supervisor, 'running', lambda: None)
+    monkeypatch.setattr(manager, 'check_cuda', lambda: None)
+
+    def ensure_models(**kwargs):
+        raise LocalH3Error('local_h3_space', needed=1)
+
+    monkeypatch.setattr(installer, 'ensure_models', ensure_models)
+    with pytest.raises(ProjectError) as error:
+        manager.start(True)
+    assert error.value.code == 'local_model_disk'

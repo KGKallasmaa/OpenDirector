@@ -232,6 +232,7 @@ class LocalModels:
             logs.mark('check')
             await self.backend.ready(process, recipe, on_progress=lambda value: self._progress(record, value))
             logs.mark('register')
+            phase_error = 'local_model_register'
             self._progress(record, {'phase': 'registering_model'})
             await self.backend.start_gateway(self.acquire)
             self._register(record)

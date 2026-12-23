@@ -51,6 +51,7 @@ export interface LocalDeployment {
   configId: string | null;
   state: DeploymentState;
   errorCode: string | null;
+  failureStage?: string;
   installed: boolean;
   revision: string | null;
   totalBytes: number | null;
@@ -59,9 +60,13 @@ export interface LocalDeployment {
     percent?: number;
     phase?: string;
     phaseStartedAt?: number;
+    lastProgressAt?: number;
+    milestone?: string;
+    milestoneAt?: number;
     artifact?: string;
     sourceHost?: string;
     fileHost?: string;
+    downloaded?: number;
     completedBytes?: number;
     totalBytes?: number;
     bytesPerSecond?: number | null;

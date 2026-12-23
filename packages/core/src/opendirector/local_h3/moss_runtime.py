@@ -6,7 +6,7 @@ from pathlib import Path
 import httpx
 
 from opendirector import local_hardware
-from opendirector.domain.providers.local_models import local_error
+from opendirector.domain.providers.local_models import classify_local_failure, local_error
 from opendirector.local_h3 import catalog, hardware, moss
 from opendirector.local_h3.client import ComfyUIClient
 from opendirector.local_h3.errors import LocalH3Error
@@ -130,7 +130,7 @@ class MossManager(LocalH3Manager):
             try:
                 self.installer.ensure_models(capabilities=['accelerated'])
             except (LocalH3Error, OSError, httpx.HTTPError) as error:
-                raise local_error('local_model_download') from error
+                raise local_error(classify_local_failure(error, 'downloading_weights')) from error
         running = self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=profile.vram_args)
         try:
             state = _read_json(self.layout.state)

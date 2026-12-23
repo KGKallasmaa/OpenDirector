@@ -652,12 +652,29 @@ try {
     await page.route(snapshotUrl, async (route) => {
       const response = await route.fetch();
       const json = await response.json();
-      const progress = setupPhase === "start" ? { phase: "launching_process" }
-        : setupPhase === "weights" ? { step: "weights", phase: "downloading_weights", completedBytes: 3, totalBytes: 5 }
-        : { phase: "downloading_package", percent: 25, completedBytes: 1048576, totalBytes: 4194304,
-          artifact: "torch-2.13.0.whl", bytesPerSecond: 1048576, sourceHost: "mirror.test", fileHost: "cdn.test" };
-      json.deployments.push({ id: recipeId, recipeId, state: setupPhase === "start" ? "starting" : "downloading",
-        installed: false, accelerated: false, progress });
+      const now = Date.now();
+      const failures = {
+        "fail-runtime": ["local_model_runtime", zh ? "推理环境准备失败，请展开本地模型日志检查后重试。" : "The inference environment could not be prepared. Expand the local model log and retry."],
+        "fail-start": ["local_model_start", zh ? "模型启动失败，请展开本地模型日志检查环境、端口和 CUDA 输出后重试。" : "The model failed to start. Expand the local model log to check the environment, port and CUDA output, then retry."],
+        "fail-register": ["local_model_register", zh ? "模型已启动，但未能加入模型列表，请展开本地模型日志检查原因后重试。" : "The model started but could not be registered in the model list. Expand the local model log and retry."],
+      };
+      if (setupPhase in failures) {
+        const [errorCode] = failures[setupPhase];
+        json.deployments.push({ id: recipeId, recipeId, state: "failed", installed: false, accelerated: false, errorCode, failureStage: errorCode });
+      } else {
+        const progress = setupPhase === "start"
+          ? { phase: "launching_process", milestone: "launching_process", phaseStartedAt: now - 3000, lastProgressAt: now - 1000 }
+          : setupPhase === "extract"
+            ? { phase: "extracting_environment", milestone: "package_downloaded", phaseStartedAt: now - 190000, lastProgressAt: now - 150000 }
+            : setupPhase === "weights"
+              ? { step: "weights", phase: "downloading_weights", milestone: "downloading_weights", completedBytes: 3, totalBytes: 5, phaseStartedAt: now - 5000, lastProgressAt: now - 1000 }
+              : { phase: "downloading_package", milestone: "downloading_package", percent: 25, completedBytes: 1048576, totalBytes: 4194304,
+                artifact: "torch-2.13.0.whl", bytesPerSecond: 1048576, sourceHost: "mirror.test", fileHost: "cdn.test",
+                phaseStartedAt: now - 4000, lastProgressAt: now - 1000 };
+        const state = setupPhase === "start" ? "starting" : setupPhase === "extract" ? "preparing" : "downloading";
+        json.deployments.push({ id: recipeId, recipeId, state,
+          installed: false, accelerated: false, progress });
+      }
       await route.fulfill({ response, json });
     });
     await page.route(actionUrl, (route) => route.fulfill({ json: {} }));
@@ -671,11 +688,23 @@ try {
     assert.equal(await packageWave.evaluate(el => getComputedStyle(el, "::after").animationName), "cw-local-scan");
     assert.equal(await dialog.locator(".cw-local-operation").getByRole("progressbar").count(), 1);
     await dialog.getByText(zh ? "正在下载依赖包" : "Downloading a package", { exact: true }).waitFor();
+    await dialog.getByText(zh ? "最近进展：正在下载运行包" : "Latest progress: Downloading the runtime package", { exact: true }).waitFor();
+    await dialog.getByText(zh ? /已用时 0:0/ : /Elapsed 0:0/).waitFor();
+    assert.equal(await dialog.locator(".cw-local-stall").count(), 0);
     await dialog.getByText(zh ? "下载源：mirror.test" : "Download source: mirror.test").waitFor();
     await dialog.getByText(zh ? "文件主机：cdn.test" : "File host: cdn.test").waitFor();
     await dialog.getByText("torch-2.13.0.whl", { exact: true }).waitFor();
     await dialog.getByText("1.00 MiB / 4.00 MiB", { exact: true }).waitFor();
     if (evidence) await dialog.screenshot({ path: evidence + "/package-" + locale + ".png" });
+    setupPhase = "extract";
+    await dialog.getByText(zh ? "正在解压运行环境" : "Extracting the runtime environment", { exact: true }).waitFor();
+    await dialog.getByText(zh ? "最近进展：运行包已下载" : "Latest progress: Runtime package downloaded", { exact: true }).waitFor();
+    const stall = dialog.locator(".cw-local-stall");
+    await stall.waitFor();
+    assert.match(await stall.innerText(), zh ? /没有新进展.*日志.*网络.*磁盘空间.*CUDA/ : /No new progress.*log.*network.*disk.*CUDA/i);
+    assert.equal(await dialog.locator(".od-log-view").count(), 0);
+    assert.equal(await dialog.getByRole("button", { name: zh ? "安装详情" : "Installation details", exact: true }).count(), 1);
+    assert.equal(await currentStage.innerText(), zh ? "环境与依赖" : "Environment and dependencies");
     setupPhase = "weights";
     await dialog.getByText(zh ? "全部权重 60%" : "All weights 60%").waitFor();
     assert.equal(await currentStage.innerText(), zh ? "模型权重" : "Model weights");
@@ -691,10 +720,32 @@ try {
     await windowsMoss.locator(".cw-local-operation progress").waitFor();
     await windowsMoss.locator(".cw-local-wave").waitFor();
     await windowsMoss.getByText(zh ? "当前文件 25%" : "Current file 25%", { exact: true }).waitFor();
+    await windowsMoss.getByText(zh ? "最近进展：正在下载运行包" : "Latest progress: Downloading the runtime package", { exact: true }).waitFor();
+    assert.match(await windowsMoss.innerText(), zh ? /已用时 0:0/ : /Elapsed 0:0/);
     assert.equal(await windowsMoss.locator(":scope > progress").count(), 0);
     assert.equal(await windowsMoss.locator(".cw-local-operation-artifact").count(), 0);
     if (evidence) await windowsMoss.screenshot({ path: evidence + "/card-" + locale + ".png" });
     assert.equal(await windowsMoss.getByRole("button", cancelSetup).count(), 0);
+    const failureCopy = {
+      "fail-runtime": zh ? "推理环境准备失败，请展开本地模型日志检查后重试。" : "The inference environment could not be prepared. Expand the local model log and retry.",
+      "fail-start": zh ? "模型启动失败，请展开本地模型日志检查环境、端口和 CUDA 输出后重试。" : "The model failed to start. Expand the local model log to check the environment, port and CUDA output, then retry.",
+      "fail-register": zh ? "模型已启动，但未能加入模型列表，请展开本地模型日志检查原因后重试。" : "The model started but could not be registered in the model list. Expand the local model log and retry.",
+    };
+    for (const phase of ["fail-runtime", "fail-start", "fail-register"]) {
+      setupPhase = phase;
+      await page.locator(".cw-library-reload").click();
+      await windowsMoss.getByText(failureCopy[phase], { exact: true }).waitFor();
+      for (const other of Object.values(failureCopy)) {
+        if (other !== failureCopy[phase])
+          assert.equal(await windowsMoss.getByText(other, { exact: true }).count(), 0);
+      }
+    }
+    assert.equal(new Set(Object.values(failureCopy)).size, 3);
+    await windowsMoss.getByRole("button", { name: zh ? "查看详情" : "Details", exact: true }).click();
+    await dialog.locator(".od-log-view").waitFor();
+    await dialog.getByText(zh ? "技术详情" : "Technical details", { exact: true }).waitFor();
+    await dialog.locator(".cw-local-back").click();
+    await windowsMoss.waitFor();
     await page.unroute(snapshotUrl);
     await page.unroute(actionUrl);
     const mac = await fetch(base + "/api/local-model-test/mac", { method: "POST", headers });

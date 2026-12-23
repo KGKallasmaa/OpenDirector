@@ -20,7 +20,7 @@ import {
 } from "../../../apps/web/src/backend/availability.ts";
 import type { ModelAvailability, OperationAvailability } from "../../../apps/web/src/contracts/generated.ts";
 import { type ModelConfig, backendBlocker } from "../../../apps/web/src/backend/rules.ts";
-import { setActiveLocale } from "../../../apps/web/src/i18n/messages.ts";
+import { setActiveLocale, translate } from "../../../apps/web/src/i18n/messages.ts";
 import { generationDefaults } from "../../../apps/web/src/features/canvas/generationCatalog.ts";
 import { pinnedPrecheckNodes } from "../../../apps/web/src/features/canvas/workspaceInteraction.ts";
 import { createNode, type CanvasNode } from "../../../apps/web/src/features/providers/model.ts";
@@ -684,10 +684,15 @@ test("ComfyUI setup stages follow the operation, independent of file percentages
   const stage = (state: LocalDeployment["state"], phase: string, percent: number) =>
     comfySetupStage({ state, progress: { phase, percent }, installed: false } as LocalDeployment);
   assert.equal(stage("preparing", "creating_environment", 0), 1);
+  assert.equal(stage("preparing", "extracting_environment", 0), 1);
+  assert.equal(stage("preparing", "checking_environment", 0), 1);
+  assert.equal(stage("preparing", "installing_dependencies", 0), 1);
   assert.equal(stage("downloading", "downloading_package", 100), 1);
   assert.equal(stage("downloading", "downloading_package", 0), 1);
   assert.equal(stage("downloading", "downloading_weights", 100), 2);
   assert.equal(stage("starting", "launching_process", 0), 3);
+  assert.equal(stage("starting", "waiting_service", 0), 3);
+  assert.equal(stage("starting", "registering_model", 0), 3);
   assert.equal(stage("failed", "downloading_package", 50), null);
   assert.equal(stage("ready", "launching_process", 100), null);
 });
@@ -702,6 +707,7 @@ test("Local Model Progress — localProgressMetrics", () => {
         bytesPerSecond: 2048,
         sampledAt: 10000,
         phaseStartedAt: 0,
+        lastProgressAt: 5000,
       },
     } as LocalDeployment;
     assert.deepEqual(localProgressMetrics(deployment, 11000), {
@@ -710,6 +716,9 @@ test("Local Model Progress — localProgressMetrics", () => {
       speed: 2048,
       elapsed: "0:11",
       percent: 25,
+      lastProgressAt: 5000,
+      sinceProgress: "0:06",
+      stalled: false,
     });
     assert.equal(localProgressMetrics(deployment, 17000).speed, 0);
     assert.equal(formatTransferBytes(2048), "2.00 KiB");
@@ -729,5 +738,68 @@ test("Local Model Progress — localProgressMetrics", () => {
     assert.equal(localProgressMetrics(deployment).speed, null);
     deployment.progress = { completedBytes: 110, totalBytes: 100 };
     assert.equal(localProgressMetrics(deployment).percent, 100);
+  }
+  // environment phases use verified timestamps and show a stall hint after two minutes without progress
+  {
+    const deployment = {
+      state: "preparing",
+      installed: false,
+      progress: {
+        phase: "extracting_environment",
+        milestone: "package_downloaded",
+        phaseStartedAt: 0,
+        lastProgressAt: 100000,
+      },
+    } as LocalDeployment;
+    const waiting = localProgressMetrics(deployment, 100000 + 119999);
+    assert.equal(waiting.elapsed, "3:39");
+    assert.equal(waiting.sinceProgress, "1:59");
+    assert.equal(waiting.stalled, false);
+    const stalled = localProgressMetrics(deployment, 100000 + 120000);
+    assert.equal(stalled.elapsed, "3:40");
+    assert.equal(stalled.sinceProgress, "2:00");
+    assert.equal(stalled.stalled, true);
+    const legacy = localProgressMetrics({
+      progress: {
+        phase: "launching_process",
+        phaseStartedAt: 1000,
+      },
+    } as LocalDeployment, 1000 + 120000);
+    assert.equal(legacy.elapsed, "2:00");
+    assert.equal(legacy.stalled, true);
+    const packageFields = localProgressMetrics({
+      progress: {
+        phase: "downloading_package",
+        phaseStartedAt: 0,
+        lastProgressAt: 0,
+        downloaded: 12,
+        total: 24,
+      },
+    } as LocalDeployment, 1000);
+    assert.equal(packageFields.completed, 12);
+    assert.equal(packageFields.total, 24);
+    assert.equal(packageFields.percent, 50);
+  }
+});
+
+test("Local Model Progress — failure results and stall guidance stay distinct in both languages", () => {
+  for (const locale of ["zh-CN", "en-US"] as const) {
+    const environment = translate(locale, "localModels.error.runtime");
+    const startup = translate(locale, "localModels.error.start");
+    const registration = translate(locale, "localModels.error.register");
+    const completed = translate(locale, "localModels.result.completed");
+    assert.equal(new Set([environment, startup, registration, completed]).size, 4);
+    assert.match(environment, locale === "zh-CN" ? /环境/ : /environment/i);
+    assert.match(startup, locale === "zh-CN" ? /启动/ : /start/i);
+    assert.match(registration, locale === "zh-CN" ? /模型列表/ : /registered/i);
+    assert.match(completed, locale === "zh-CN" ? /完成/ : /complete/i);
+    const hint = translate(locale, "localModels.stallHint", { time: "2:00" });
+    assert.match(hint, /2:00/);
+    assert.match(hint, locale === "zh-CN" ? /日志/ : /log/i);
+    assert.match(hint, locale === "zh-CN" ? /网络/ : /network/i);
+    const recent = translate(locale, "localModels.recentProgress", {
+      progress: translate(locale, "localModels.milestone.extractingEnvironment"),
+    });
+    assert.match(recent, locale === "zh-CN" ? /解压/ : /Extracting/i);
   }
 });

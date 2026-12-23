@@ -172,21 +172,24 @@ class PackageTransfer:
         self.artifact = urlsplit(url).path.rsplit('/', 1)[-1]
         self.snapshot = None
         self.previous = None
+        self.started = int(time.time() * 1000)
+        self.last_progress = self.started
 
     def update(self, done, total):
         now = time.monotonic()
         stamp = int(time.time() * 1000)
         previous = self.previous
         speed = None
-        started = stamp
         if previous and done > previous[0] and previous[1] == total and now > previous[2]:
             speed = round((done - previous[0]) / (now - previous[2]))
-            started = previous[3]
-        self.previous = (done, total, now, started)
+        if previous is None or done != previous[0] or total != previous[1]:
+            self.last_progress = stamp
+        self.previous = (done, total, now)
         self.snapshot = dict(step='package', phase='downloading_package', artifact=self.artifact, sourceHost=self.index,
                              fileHost=self.index,
                              completedBytes=done, totalBytes=total, bytesPerSecond=speed,
-                             phaseStartedAt=started, sampledAt=stamp,
+                             phaseStartedAt=self.started, lastProgressAt=self.last_progress, sampledAt=stamp,
+                             milestone='package_downloaded' if total and done >= total else 'downloading_package',
                              percent=min(100, done * 100 // total) if total else 0)
 
 
@@ -202,16 +205,101 @@ class Installer:
     def artifact_url(self, artifact: catalog.Artifact) -> str:
         return modelscope.resolve_url(catalog.MODELSCOPE_REPO, catalog.MODELSCOPE_REVISION, artifact.path)
 
+    progress_keys = ('step', 'phase', 'phaseStartedAt', 'lastProgressAt', 'milestone', 'milestoneAt',
+                     'artifact', 'sourceHost', 'fileHost', 'downloaded', 'total', 'percent',
+                     'completedBytes', 'totalBytes', 'bytesPerSecond', 'sampledAt', 'completed', 'unit')
+    phase_scoped = ('artifact', 'sourceHost', 'fileHost', 'downloaded', 'total', 'percent',
+                    'completedBytes', 'totalBytes', 'bytesPerSecond', 'sampledAt', 'completed', 'unit')
+
     def __init__(self, root: Path | None = None, *, client: httpx.Client | None = None):
         self.layout = Layout(Path(root) if root else default_root())
         self._client = client
         self.on_output: Callable[[str], None] | None = None
         self.transfer: PackageTransfer | None = None
         self.source_host = ''
+        self._active_state: dict | None = None
+        self._active_progress: Callable[[dict], None] | None = None
 
     @property
     def platform_ok(self) -> bool:
         return catalog.supported_host(platform.system(), platform.machine())
+
+    def _write_state(self, state: dict) -> None:
+        path = self.layout.state
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + '.tmp')
+        temporary.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+        os.replace(temporary, path)
+
+    def _phase_update(self, state: dict, phase: str, *, step: str | None = None,
+                      milestone: str | None = None, extra: dict | None = None) -> None:
+        now = int(time.time() * 1000)
+        changed = state.get('phase') != phase
+        if changed or not isinstance(state.get('phaseStartedAt'), int):
+            state['phaseStartedAt'] = now
+        state['phase'] = phase
+        if changed:
+            for key in self.phase_scoped:
+                state.pop(key, None)
+        if step is not None:
+            state['step'] = step
+        if milestone is not None:
+            if state.get('milestone') != milestone:
+                state['milestoneAt'] = now
+            state['milestone'] = milestone
+        if extra:
+            state.update({key: value for key, value in extra.items() if value is not None})
+        state['lastProgressAt'] = now
+
+    def progress_snapshot(self, state: dict | None = None) -> dict:
+        value = state if state is not None else _read_json(self.layout.state)
+        return {key: value[key] for key in self.progress_keys if key in value and value[key] is not None}
+
+    def record_phase(self, phase: str, *, step: str | None = None, milestone: str | None = None,
+                     progress: Callable[[dict], None] | None = None, **extra) -> dict:
+        state = self._active_state if self._active_state is not None else _read_json(self.layout.state)
+        self._phase_update(state, phase, step=step, milestone=milestone, extra=extra)
+        self._write_state(state)
+        snapshot = self.progress_snapshot(state)
+        callback = progress or (self._active_progress if self._active_state is not None else None)
+        if callback:
+            callback(snapshot)
+        return snapshot
+
+    def current_phase(self) -> str | None:
+        phase = _read_json(self.layout.state).get('phase')
+        return phase if isinstance(phase, str) and phase else None
+
+    def failure_info(self) -> tuple[str | None, str | None]:
+        state = _read_json(self.layout.state)
+        code = state.get('errorCode')
+        stage = state.get('failureStage')
+        return (code if isinstance(code, str) and code else None,
+                stage if isinstance(stage, str) and stage else None)
+
+    def record_failure(self, code: str, stage: str | None = None) -> None:
+        state = self._active_state if self._active_state is not None else _read_json(self.layout.state)
+        now = int(time.time() * 1000)
+        if not isinstance(state.get('phase'), str):
+            state['phase'] = stage or 'checking_environment'
+        state['errorCode'] = code
+        state['failureStage'] = stage or state['phase']
+        state['failedAt'] = now
+        state['lastProgressAt'] = now
+        self._write_state(state)
+
+    def clear_failure(self) -> None:
+        path = self.layout.state
+        if not path.exists() and self._active_state is None:
+            return
+        state = self._active_state if self._active_state is not None else _read_json(path)
+        changed = False
+        for key in ('errorCode', 'failureStage', 'failedAt'):
+            if key in state:
+                state.pop(key, None)
+                changed = True
+        if changed:
+            self._write_state(state)
 
     def _run(self, args, cwd: Path | None = None) -> str:
         env = {**os.environ, **self.layout.temporary_env(),
@@ -245,12 +333,19 @@ class Installer:
     def _package(self, client, prefix, artifact, directory):
         url = prefix + artifact.path
         target = directory / artifact.filename
+        self.record_phase('downloading_package', step='source', milestone='downloading_package',
+                          artifact=artifact.filename)
         self.transfer = PackageTransfer(url)
+        completed = False
         try:
             modelscope.download(client, url, target, size=artifact.size, sha256=artifact.sha256,
                                 progress=self.transfer.update)
+            completed = True
         finally:
             self.transfer = None
+        if completed:
+            self.record_phase('downloading_package', step='source', milestone='package_downloaded',
+                              artifact=artifact.filename)
         return target
 
     def ensure_source(self) -> str:
@@ -278,11 +373,15 @@ class Installer:
             finally:
                 if owned:
                     client.close()
+            self.record_phase('extracting_environment', step='source', milestone='package_downloaded',
+                              artifact=package.name)
             with tempfile.TemporaryDirectory(dir=directory) as stage:
                 self._run([extractor, 'x', '-y', '-bsp0', '-o' + stage, package])
                 bundle = Path(stage) / 'ComfyUI_windows_portable'
                 if not (bundle / 'ComfyUI/main.py').is_file() or not (bundle / 'python_embeded/python.exe').is_file():
                     raise LocalH3Error('local_h3_source', detail=package.name)
+                self.record_phase('installing_dependencies', step='source', milestone='installing_dependencies',
+                                  artifact=wheel.name)
                 with ZipFile(wheel) as archive:
                     for name in MSVC_LIBRARIES:
                         data = archive.read('msvc_runtime-14.51.36231.data/data/' + name)
@@ -298,6 +397,7 @@ class Installer:
                     raise
             package.unlink(missing_ok=True)
             wheel.unlink(missing_ok=True)
+            self.record_phase('checking_environment', step='source', milestone='environment_extracted')
             return self._version()
         except (OSError, httpx.HTTPError) as error:
             raise LocalH3Error('local_h3_source', detail=type(error).__name__) from error
@@ -321,11 +421,13 @@ class Installer:
                 and all(self.layout.python.with_name(name).is_file() for name in MSVC_LIBRARIES))
 
     def ensure_env(self) -> None:
+        self.record_phase('checking_environment', step='environment', milestone='checking_environment')
         marker = self.layout.portable / 'ready'
         marker.unlink(missing_ok=True)
         self._run([self.layout.python, '-s', '-X', 'utf8', '-c',
                    'import torch, torchvision, torchaudio; print(torch.__version__, torch.version.cuda)'])
         marker.touch()
+        self.record_phase('checking_environment', step='environment', milestone='environment_ready')
 
     def _client_or_new(self) -> tuple[httpx.Client, bool]:
         if self._client is not None:
@@ -472,40 +574,49 @@ class Installer:
         if not accept_license:
             raise LocalH3Error('local_h3_license')
         files = self.model_files(capabilities, reference)
-        require_space(*installation_space(self.layout.root, self.layout.models, files, self.runtime_ready(),
-                                          verify=self.verify_space_cache))
         total = catalog.artifact_bytes(files)
-        self.layout.ensure()
         state = _read_json(self.layout.state)
         started = int(time.time())
         selected = list(capabilities) if capabilities else ['t2v', 'i2v', 'flf2v']
         if reference and 'r2v' not in selected:
             selected.append('r2v')
+        for key in (*self.phase_scoped, 'phase', 'phaseStartedAt', 'lastProgressAt',
+                    'milestone', 'milestoneAt', 'errorCode', 'failureStage', 'failedAt'):
+            state.pop(key, None)
         state.update({'startedAt': started, 'comfyuiVersion': catalog.COMFYUI_VERSION,
                       'capabilities': selected})
 
-        def emit(step: str, **extra) -> None:
-            state['step'] = step
-            state.update(extra)
-            self.layout.state.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+        def emit(phase: str, *, step: str, milestone: str, **extra) -> None:
+            self._phase_update(state, phase, step=step, milestone=milestone, extra=extra)
+            self._write_state(state)
             if progress:
-                progress({'step': step, **extra})
+                progress(self.progress_snapshot(state))
 
-        emit('source')
-        version = self.ensure_source()
-        if version != catalog.COMFYUI_VERSION:
-            raise LocalH3Error('local_h3_source', detail=f'ComfyUI {version} != {catalog.COMFYUI_VERSION}')
-        emit('environment')
-        self.ensure_env()
-        emit('weights', total=total, artifact='', downloaded=0, percent=0)
-        self.ensure_models(capabilities=capabilities, reference=reference,
-                           progress=lambda name, done, total: emit(
-                               'weights', artifact=name, downloaded=done, total=total,
-                               percent=round(done * 100 / total) if total else 0))
-        state.update({'installedAt': int(time.time()), 'step': 'installed',
-                      'downloaded': total, 'percent': 100,
-                      'enabledCapabilities': sorted(self._enabled_capabilities() | set(selected))})
-        self.layout.state.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
-        if progress:
-            progress({'step': 'installed'})
-        return self.status(capabilities=capabilities, reference=reference)
+        self._active_state = state
+        self._active_progress = progress
+        try:
+            emit('checking_environment', step='source', milestone='checking_environment')
+            require_space(*installation_space(self.layout.root, self.layout.models, files, self.runtime_ready(),
+                                              verify=self.verify_space_cache))
+            self.layout.ensure()
+            version = self.ensure_source()
+            if version != catalog.COMFYUI_VERSION:
+                raise LocalH3Error('local_h3_source', detail=f'ComfyUI {version} != {catalog.COMFYUI_VERSION}')
+            emit('checking_environment', step='environment', milestone='checking_environment')
+            self.ensure_env()
+            emit('checking_environment', step='environment', milestone='environment_ready')
+            emit('downloading_weights', step='weights', milestone='downloading_weights',
+                 total=total, artifact='', downloaded=0, percent=0)
+            self.ensure_models(capabilities=capabilities, reference=reference,
+                               progress=lambda name, done, total: emit(
+                                   'downloading_weights', step='weights', milestone='downloading_weights',
+                                   artifact=name, downloaded=done, total=total,
+                                   percent=round(done * 100 / total) if total else 0))
+            state.update({'installedAt': int(time.time()),
+                          'enabledCapabilities': sorted(self._enabled_capabilities() | set(selected))})
+            emit('finalizing_download', step='installed', milestone='installation_complete',
+                 downloaded=total, percent=100)
+            return self.status(capabilities=capabilities, reference=reference)
+        finally:
+            self._active_state = None
+            self._active_progress = None

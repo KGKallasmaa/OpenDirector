@@ -1,12 +1,38 @@
 import type { LocalDeployment } from "./localModels.ts";
 
+export const LOCAL_STALL_THRESHOLD_MS = 120_000;
+
+const environmentPhases = new Set([
+  "waiting_runtime",
+  "creating_environment",
+  "checking_environment",
+  "installing_dependencies",
+  "extracting_environment",
+  "extracting_package",
+  "downloading_package",
+]);
+
 export function comfySetupStage(deployment: LocalDeployment) {
   if (deployment.installed) return null;
   const phase = deployment.progress?.phase;
-  if (deployment.state === "preparing" || (deployment.state === "downloading" && phase === "downloading_package"))
-    return 1;
-  if (deployment.state === "downloading" && phase === "downloading_weights") return 2;
-  if (deployment.state === "starting" && phase === "launching_process") return 3;
+  if (deployment.state === "preparing") return 1;
+  if (deployment.state === "downloading") {
+    return phase === "downloading_weights" ||
+      phase === "downloading_dependency" ||
+      phase === "merging_adapter"
+      ? 2
+      : phase === "downloading_package" || (phase && environmentPhases.has(phase))
+        ? 1
+        : null;
+  }
+  if (deployment.state === "starting") {
+    return phase === "launching_process" ||
+      phase === "waiting_service" ||
+      phase === "checking_service" ||
+      phase === "registering_model"
+      ? 3
+      : null;
+  }
   return null;
 }
 
@@ -34,25 +60,39 @@ export function localProgressMetrics(
   const progress = deployment.progress;
   const valid = (value: unknown): value is number =>
     typeof value === "number" && Number.isFinite(value) && value >= 0;
+  const legacyTransfer = progress?.downloaded !== undefined;
   const total =
     valid(progress?.totalBytes) && progress.totalBytes > 0
       ? progress.totalBytes
-      : null;
+      : legacyTransfer && valid(progress?.total) && progress.total > 0
+        ? progress.total
+        : null;
   const completed = valid(progress?.completedBytes)
     ? Math.min(progress.completedBytes, total ?? Infinity)
-    : null;
+    : valid(progress?.downloaded)
+      ? Math.min(progress.downloaded, total ?? Infinity)
+      : null;
   const speed = valid(progress?.bytesPerSecond)
     ? valid(progress?.sampledAt) && now - progress.sampledAt > 6000
       ? 0
       : progress.bytesPerSecond
     : null;
-  const seconds = valid(progress?.phaseStartedAt)
-    ? Math.max(0, Math.floor((now - progress.phaseStartedAt) / 1000))
+  const phaseStartedAt = valid(progress?.phaseStartedAt)
+    ? progress.phaseStartedAt
     : null;
-  const elapsed =
-    seconds === null
+  const lastProgressAt = valid(progress?.lastProgressAt)
+    ? progress.lastProgressAt
+    : phaseStartedAt;
+  const time = (start: number | null) => {
+    const value = start === null ? null : Math.max(0, Math.floor((now - start) / 1000));
+    return value === null
       ? null
-      : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+      : `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
+  };
+  const elapsed = time(phaseStartedAt);
+  const sinceProgress = time(lastProgressAt);
+  const stalled =
+    lastProgressAt !== null && now - lastProgressAt >= LOCAL_STALL_THRESHOLD_MS;
   return {
     total,
     completed,
@@ -62,5 +102,8 @@ export function localProgressMetrics(
       total !== null && completed !== null
         ? Math.floor((completed / total) * 100)
         : null,
+    lastProgressAt,
+    sinceProgress,
+    stalled,
   };
 }

@@ -91,13 +91,67 @@ ERRORS = {
     'local_model_disk': ('磁盘空间不足，请释放空间后重试。', 'There is not enough disk space. Free space and retry.'),
     'local_model_runtime': ('推理环境准备失败，请查看本地模型日志后重试。', 'The inference environment could not be prepared. Check the local model log and retry.'),
     'local_model_download': ('模型下载未完成，可以重试并继续已有下载。', 'The model download did not finish. Retry to resume the existing download.'),
-    'local_model_start': ('模型服务未能就绪，请查看本地模型日志。', 'The model service did not become ready. Check the local model log.'),
+    'local_model_start': ('模型启动失败，请展开本地模型日志检查环境、端口和 CUDA 输出后重试。', 'The model failed to start. Expand the local model log to check the environment, port and CUDA output, then retry.'),
+    'local_model_register': ('模型已启动，但未能加入模型列表，请展开本地模型日志检查原因后重试。', 'The model started but could not be registered in the model list. Expand the local model log and retry.'),
     'local_model_stopped': ('本地模型尚未运行，请先在设置中启动。', 'The local model is not running. Start it in Settings first.'),
     'local_model_auth': ('本地模型连接凭证无效，请重新读取模型配置。', 'Local model credentials are invalid. Reload the model configuration.'),
     'local_model_managed': ('请在“本地模型”页面管理这个服务。', 'Manage this service on the Local models page.'),
     'local_model_locked': ('另一个 OpenDirector 实例正在管理本地模型。', 'Another OpenDirector instance is managing local models.'),
     'local_model_state': ('本地模型安装记录无法读取，原文件未覆盖。', 'Local model installation records could not be read. The original file was kept.'),
 }
+
+ENVIRONMENT_PHASES = frozenset({
+    'waiting_runtime', 'creating_environment', 'checking_environment', 'installing_dependencies',
+    'extracting_environment', 'extracting_package',
+})
+DOWNLOAD_PHASES = frozenset({
+    'resolving_files', 'downloading_weights', 'downloading_dependency', 'downloading_package',
+    'merging_adapter', 'finalizing_download',
+})
+STARTUP_PHASES = frozenset({'launching_process', 'waiting_service', 'checking_service'})
+REGISTRATION_PHASES = frozenset({'registering_model'})
+FAILURE_BY_CODE = {
+    'local_model_disk': 'local_model_disk',
+    'local_h3_space': 'local_model_disk',
+    'local_model_runtime': 'local_model_runtime',
+    'local_h3_source': 'local_model_runtime',
+    'local_h3_python': 'local_model_runtime',
+    'local_runtime_in_use': 'local_runtime_in_use',
+    'local_model_download': 'local_model_download',
+    'local_h3_download': 'local_model_download',
+    'local_h3_integrity': 'local_model_download',
+    'local_model_start': 'local_model_start',
+    'local_h3_start': 'local_model_start',
+    'local_h3_timeout': 'local_model_start',
+    'local_model_register': 'local_model_register',
+    'local_h3_not_running': 'local_model_register',
+    'local_model_platform': 'local_model_platform',
+    'local_h3_platform': 'local_model_platform',
+    'local_moss_cuda': 'local_moss_cuda',
+    'local_model_busy': 'local_model_busy',
+    'local_model_state': 'local_model_state',
+    'local_model_auth': 'local_model_auth',
+    'local_model_managed': 'local_model_managed',
+    'local_model_locked': 'local_model_locked',
+    'local_model_recipe': 'local_model_recipe',
+}
+
+
+def classify_local_failure(error, phase: str | None = None, *, default: str = 'local_model_runtime') -> str:
+    code = error if isinstance(error, str) else getattr(error, 'code', None)
+    if isinstance(code, str) and code in FAILURE_BY_CODE:
+        return FAILURE_BY_CODE[code]
+    if isinstance(error, OSError) and getattr(error, 'errno', None) == 28:
+        return 'local_model_disk'
+    if phase in REGISTRATION_PHASES:
+        return 'local_model_register'
+    if phase in STARTUP_PHASES:
+        return 'local_model_start'
+    if phase in DOWNLOAD_PHASES:
+        return 'local_model_download'
+    if phase in ENVIRONMENT_PHASES:
+        return 'local_model_runtime'
+    return default
 
 
 def local_error(code, status=409):
