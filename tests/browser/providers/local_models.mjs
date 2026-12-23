@@ -68,6 +68,15 @@ async function installSnapshotRoute(page, snapshotUrl, transform) {
   });
 }
 
+async function waitEnabled(locator, timeout = 5000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (await locator.isEnabled()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(await locator.isEnabled());
+}
+
 async function checkTranscription(page, projectId, zh) {
   const models = base + "/api/local-models";
   const deploy = async (recipeId) => {
@@ -737,7 +746,7 @@ try {
     await dialog.getByRole("status").filter({ hasText: failedLabel }).waitFor();
     await dialog.getByText(downloadError, { exact: true }).waitFor();
     await retry().waitFor();
-    assert.ok(await retry().isEnabled());
+    await waitEnabled(retry());
     assert.equal(
       await dialog.getByText(
         zh ? "正在创建运行环境" : "Creating the runtime environment",
@@ -756,9 +765,7 @@ try {
       await route.fulfill({ json: { deployment: failedDeployment } });
     });
     await retry().click();
-    for (let attempt = 0; attempt < 100 && !(await retry().isEnabled()); attempt++)
-      await page.waitForTimeout(10);
-    assert.ok(await retry().isEnabled());
+    await waitEnabled(retry());
     await dialog.getByRole("status").filter({ hasText: failedLabel }).waitFor();
     await dialog.getByText(downloadError, { exact: true }).waitFor();
     assert.equal(failedReceiptPosts, 1);
@@ -829,12 +836,17 @@ try {
     await unrouteSnapshot4();
     await unrouteAction4();
     await page.locator(".cw-library-tabs").getByRole("button").first().click();
-    await reload.click();
     const mac = await fetch(base + "/api/local-model-test/mac", { method: "POST", headers });
     assert.ok(mac.ok);
     await reload.click();
     await includeOther.waitFor();
     await windowsMoss.getByText("vLLM-Omni · Metal", { exact: true }).waitFor();
+    await page.waitForFunction(() => {
+      const cards = [...document.querySelectorAll(".cw-local-card")];
+      return cards.length === 7 && cards.some((card) =>
+        card.textContent?.includes("MOSS-Image-SFT") &&
+        card.textContent?.includes("vLLM-Omni · Metal"));
+    });
     assert.equal(await page.locator(".cw-local-card").count(), 7);
     const search = page.getByRole("searchbox");
     const originalWidth = (await cards.first().boundingBox()).width;
