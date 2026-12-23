@@ -71,7 +71,7 @@ function MemoryFacts({ device }: { device: LocalModelsSnapshot["device"] }) {
       {!unified && (
         <div>
           <dt>{t("models.localH3.checkRam")}</dt>
-          <dd>{device.memoryBytes ? gib(device.memoryBytes) + " GiB" : t("localModels.submissionUnknown")}</dd>
+          <dd>{device.memoryBytes ? gib(device.memoryBytes) + " GiB" : t("localModels.unknown")}</dd>
         </div>
       )}
       {(unified || gpu) && (
@@ -83,7 +83,7 @@ function MemoryFacts({ device }: { device: LocalModelsSnapshot["device"] }) {
           <dd>
             {!unified && <span>{label} · </span>}
             {ratio !== null && used != null && (unified ? "≈ " : "") + gib(used) + " / "}
-            {total ? gib(total) + " GiB" : t("localModels.submissionUnknown")}
+            {total ? gib(total) + " GiB" : t("localModels.unknown")}
             {ratio !== null && percent !== null ? (
               <span className="cw-memory-track" role="meter" aria-label={hint}
                 aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={value}>
