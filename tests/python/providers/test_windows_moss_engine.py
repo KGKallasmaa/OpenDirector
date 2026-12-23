@@ -584,3 +584,73 @@ def test_local_model_failure_copy_is_specific_and_does_not_suggest_resume():
     assert '校验失败' in zh_integrity and 'verification' in en_integrity.lower()
     zh_register, en_register = ERRORS['local_model_register']
     assert '配置' in zh_register and 'configuration' in en_register.lower()
+
+
+@pytest.mark.parametrize('action', ['start', 'restart'])
+def test_h3_start_register_failure_persists_and_success_clears(tmp_path, monkeypatch, action):
+    engine = h3_engine_for(tmp_path)
+    stops = []
+    monkeypatch.setattr(engine.manager, 'start', lambda: Running(1, 18188, 0))
+    monkeypatch.setattr(engine.manager, 'stop', lambda: stops.append(True) or True)
+
+    def fail(*args, **kwargs):
+        raise OSError('cannot save model config')
+
+    monkeypatch.setattr(engine, 'register_connection', fail)
+    with pytest.raises(ProjectError) as caught:
+        asyncio.run(engine.perform(LocalAction(action=action)))
+    assert caught.value.code == 'local_model_register'
+    assert stops
+    assert engine.failure == 'local_model_register'
+    logs = asyncio.run(LocalEngines(engine).logs('comfyui-h3-lite', '', (), ''))
+    assert [part['phase'] for part in logs['parts']][-1] == 'register'
+    assert ['error', 'ERROR [OSError]'] in logs['parts'][-1]['rows']
+    assert logs['options'][0]['error'] == 'local_model_register'
+    record = asyncio.run(engine.deployment('comfyui-h3-lite'))
+    assert (record['state'], record['errorCode']) == ('failed', 'local_model_register')
+
+    reopened = h3_engine_for(tmp_path)
+    record = asyncio.run(reopened.deployment('comfyui-h3-lite'))
+    assert (record['state'], record['errorCode']) == ('failed', 'local_model_register')
+    assert reopened._stored_failure() == 'local_model_register'
+    monkeypatch.setattr(reopened.manager, 'start', lambda: Running(1, 18188, 0))
+    monkeypatch.setattr(reopened.manager, 'stop', lambda: True)
+    monkeypatch.setattr(reopened, 'register_connection', lambda *args: {})
+    asyncio.run(reopened.perform(LocalAction(action=action)))
+    assert reopened.failure is None and reopened._stored_failure() is None
+
+
+@pytest.mark.parametrize('action', ['start', 'restart'])
+def test_moss_start_register_failure_persists_and_success_clears(tmp_path, monkeypatch, action):
+    engine = engine_for(tmp_path)
+    stops = []
+    monkeypatch.setattr(MossManager, 'start', lambda self, accelerated=None: Running(1, 18288, 0))
+    monkeypatch.setattr(MossManager, 'stop', lambda self: stops.append(True) or False)
+
+    def fail(*args, **kwargs):
+        raise OSError('cannot save model config')
+
+    monkeypatch.setattr(engine, 'register_connection', fail)
+    command = LocalAction(action=action, deployment_id=moss.RECIPE_ID)
+    with pytest.raises(ProjectError) as caught:
+        asyncio.run(engine.execute(engine.recipes()[0], command))
+    assert caught.value.code == 'local_model_register'
+    assert stops
+    assert engine.failure == 'local_model_register'
+    logs = asyncio.run(LocalEngines(engine).logs(moss.RECIPE_ID, '', (), ''))
+    assert [part['phase'] for part in logs['parts']][-1] == 'register'
+    assert ['error', 'ERROR [OSError]'] in logs['parts'][-1]['rows']
+    assert logs['options'][0]['error'] == 'local_model_register'
+    record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert (record['state'], record['errorCode']) == ('failed', 'local_model_register')
+
+    reopened = engine_for(tmp_path)
+    record = asyncio.run(reopened.deployment(moss.RECIPE_ID))
+    assert (record['state'], record['errorCode']) == ('failed', 'local_model_register')
+    assert reopened._stored_failure() == 'local_model_register'
+    monkeypatch.setattr(MossManager, 'start', lambda self, accelerated=None: Running(1, 18288, 0))
+    monkeypatch.setattr(MossManager, 'stop', lambda self: False)
+    monkeypatch.setattr(reopened, 'register_connection', lambda *args: {})
+    asyncio.run(reopened.execute(reopened.recipes()[0],
+                                LocalAction(action=action, deployment_id=moss.RECIPE_ID)))
+    assert reopened.failure is None and reopened._stored_failure() is None

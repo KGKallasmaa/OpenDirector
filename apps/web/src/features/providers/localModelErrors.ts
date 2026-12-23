@@ -1,3 +1,4 @@
+import type { LocalDeployment } from "../../backend/localModels.ts";
 import type { MessageKey } from "../../i18n/types.ts";
 
 export const localModelErrorKeys: Record<string, MessageKey> = {
@@ -15,3 +16,11 @@ export const localModelErrorKeys: Record<string, MessageKey> = {
   local_cuda_weights: "localModels.cuda.weights",
   local_model_start: "localModels.error.start",
 };
+
+export function localModelActionLabelKey(
+  deployment: Pick<LocalDeployment, "state" | "installed"> | null | undefined,
+): MessageKey {
+  if (deployment?.state === "failed") return "localLogs.retry";
+  if (deployment?.installed) return "localModels.start";
+  return deployment ? "localModels.resume" : "localModels.setUp";
+}

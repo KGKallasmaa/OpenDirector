@@ -428,10 +428,21 @@ class ComfyEngine:
                         await asyncio.to_thread(self.manager.stop)
                         self.catalog_revision += 1
                     self.logs.mark('start', begin=True)
+                    phase = 'start'
                     try:
                         running = await asyncio.to_thread(self.manager.start)
+                        phase = 'register'
                         await self.connect(None, False)
-                    except Exception:
+                    except Exception as error:
+                        if phase == 'register':
+                            try:
+                                await asyncio.to_thread(self.manager.stop)
+                            except Exception:
+                                logger.warning('Unable to stop H3 runtime after registration failure',
+                                               exc_info=True)
+                            self.logs.mark('register')
+                            code = self._fail_install(error, phase)
+                            raise local_error(code) from error
                         self.logs.mark('failed', error='local_model_start')
                         raise
                     self._clear_failure()
@@ -612,8 +623,17 @@ class MossEngine(ComfyEngine):
             if command.action == 'restart':
                 await asyncio.to_thread(self.manager.stop)
             self.logs.mark('start', begin=True)
+            phase = 'start'
             try:
-                await asyncio.to_thread(self.start_and_connect, command.accelerated)
-            except Exception:
+                await asyncio.to_thread(self.start_service, command.accelerated)
+                phase = 'register'
+                await asyncio.to_thread(self.register_after_start)
+            except Exception as error:
+                if phase == 'register':
+                    self.logs.mark('register')
+                    code = self._fail_install(error, phase)
+                    raise local_error(code) from error
                 self.logs.mark('failed', error='local_model_start')
                 raise
+            self.logs.mark('service')
+            self._clear_failure()

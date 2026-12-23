@@ -23,7 +23,7 @@ import {
 import { useT } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/types.ts";
 import { H3DeploymentDialog } from "../canvas/LocalModelSettings";
-import { localModelErrorKeys } from "./localModelErrors";
+import { localModelActionLabelKey, localModelErrorKeys } from "./localModelErrors";
 import { CanvasIcon } from "../canvas/CanvasIcon.tsx";
 import { HuggingFaceLink, huggingFaceOwner, modelRepository } from "./HuggingFaceLink";
 import { publisherLogo } from "./ModelLogo";
@@ -1222,15 +1222,7 @@ export function LocalModelsPanel({
                             : open(recipe)
                         }
                       >
-                        {t(
-                          deployment?.installed
-                            ? "localModels.start"
-                            : deployment?.state === "failed"
-                              ? "localLogs.retry"
-                              : deployment
-                                ? "localModels.resume"
-                                : "localModels.setUp",
-                        )}
+                        {t(localModelActionLabelKey(deployment))}
                       </button>
                     ) : !recipe.actions.includes("stop") ||
                       (recipe.engine === "comfyui" && busy) ? null : (

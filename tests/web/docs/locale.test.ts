@@ -4,7 +4,7 @@ import { detectLocale, LOCALE_KEY, isLocale } from "../../../apps/web/src/i18n/l
 import { translate } from "../../../apps/web/src/i18n/messages.ts";
 import { zhCN } from "../../../apps/web/src/i18n/messages/zh-CN/index.ts";
 import { enUS } from "../../../apps/web/src/i18n/messages/en-US/index.ts";
-import { localModelErrorKeys } from "../../../apps/web/src/features/providers/localModelErrors.ts";
+import { localModelActionLabelKey, localModelErrorKeys } from "../../../apps/web/src/features/providers/localModelErrors.ts";
 
 // Locale
 function withBrowser(languages: string[], saved?: string) {
@@ -136,4 +136,28 @@ test("I18n — local model failure copy distinguishes phases", () => {
   assert.match(zhRegister, /配置/);
   assert.match(enRegister, /register/i);
   assert.match(enRegister, /configuration/i);
+});
+
+test("Local model action labels treat failed before installed", () => {
+  assert.equal(
+    localModelActionLabelKey({ state: "failed", installed: true }),
+    "localLogs.retry",
+  );
+  assert.equal(
+    localModelActionLabelKey({ state: "failed", installed: false }),
+    "localLogs.retry",
+  );
+  assert.equal(
+    localModelActionLabelKey({ state: "ready", installed: true }),
+    "localModels.start",
+  );
+  assert.equal(
+    localModelActionLabelKey({ state: "stopped", installed: true }),
+    "localModels.start",
+  );
+  assert.equal(
+    localModelActionLabelKey({ state: "stopped", installed: false }),
+    "localModels.resume",
+  );
+  assert.equal(localModelActionLabelKey(null), "localModels.setUp");
 });
