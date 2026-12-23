@@ -1594,6 +1594,34 @@ test("Seedance 2.6 uses standard Ark and checks the edit source before submissio
   assert.equal(serviceGenerationSettings(settings, other, [], true).seedance, undefined);
 });
 
+test("new video nodes skip stopped local ComfyUI configs when choosing a default or preferred model", () => {
+  const localStopped: ModelConfig = {
+    id: "comfy-a-local", kind: "video", modelId: "minimax-h3-lite", protocol: "comfyui",
+    connectionType: "self_hosted", authMode: "bearer", url: "http://127.0.0.1:18188",
+    localRuntimeRunning: false,
+    inputRules: { profile: "comfyui-h3", allowedKinds: ["text", "image"], maxImages: 2, maxVideos: 0, maxAudios: 0, videoModes: ["first_frame"] },
+  };
+  const remote: ModelConfig = {
+    ...localStopped, id: "comfy-b-remote", url: "https://comfy.remote.example:8188",
+  };
+  assert.equal(localComfyuiStopped(localStopped), true);
+  assert.equal(localComfyuiStopped(remote), false);
+  const models = [localStopped, remote];
+  assert.equal(newNodeGenerationSettings("video", models).modelConfigId, remote.id);
+  const preferred = resolveGenerationModel({}, "video", models, { video: localStopped.id });
+  assert.equal(preferred.status, "default");
+  assert.equal(preferred.status === "default" && preferred.modelConfigId, remote.id);
+  const chosenRemote = resolveGenerationModel({}, "video", models, { video: remote.id });
+  assert.equal(chosenRemote.status, "default");
+  assert.equal(chosenRemote.status === "default" && chosenRemote.modelConfigId, remote.id);
+  const current = resolveGenerationModel({ modelConfigId: localStopped.id }, "video", models);
+  assert.equal(current.status, "current");
+  assert.equal(current.status === "current" && current.modelConfigId, localStopped.id);
+  const allStopped = resolveGenerationModel({}, "video", [localStopped]);
+  assert.equal(allStopped.status, "default");
+  assert.equal(allStopped.status === "default" && allStopped.modelConfigId, localStopped.id);
+});
+
 test("ComfyUI labels follow managed loopback versus remote connections", () => {
   const base: ModelConfig = {
     id: "saved-comfy", kind: "video", modelId: "minimax-h3-lite", protocol: "comfyui",

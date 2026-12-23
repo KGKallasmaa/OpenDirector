@@ -1,6 +1,7 @@
 import {
   backendModel,
   isGenerationModel,
+  localComfyuiStopped,
   modelLabel,
   serviceGenerationSettings,
   type ModelConfig,
@@ -67,8 +68,9 @@ export function resolveGenerationModel(
         }
       : { status: "orphaned", modelConfigId: id };
   }
-  const chosen = available.find((model) => model.id === preferred?.[mode]);
-  const fallback = chosen ?? available[0];
+  const preferredModel = available.find((model) => model.id === preferred?.[mode]);
+  const chosen = preferredModel && !localComfyuiStopped(preferredModel) ? preferredModel : undefined;
+  const fallback = chosen ?? available.find((model) => !localComfyuiStopped(model)) ?? available[0];
   return fallback
     ? {
         status: "default",
