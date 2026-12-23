@@ -134,6 +134,8 @@ function targetSubtitle(
 export class CreationProjection {
   baseline!: CanvasDocument;
   basis!: ProjectSnapshot;
+  private activeDocument?: CanvasDocument;
+  private supersededDocuments = new WeakSet<CanvasDocument>();
   private hydrated?: { snapshot: ProjectSnapshot; document: CanvasDocument };
   private imported = new Map<string, Promise<AssetRef>>();
   private importHandles = new Map<string, string>();
@@ -2474,8 +2476,26 @@ export class CreationProjection {
     );
   }
 
+  /** Publish the document the workspace currently owns so stale queued saves
+   * cannot interpret a superseded snapshot as a local edit. */
+  markActiveDocument(document: CanvasDocument) {
+    this.activeDocument = document;
+    this.supersededDocuments.delete(document);
+  }
+
+  /** A refreshed server projection replaced this document. A persisted copy
+   * captured before the refresh must not overwrite the newer binding. */
+  supersedeDocument(document: CanvasDocument) {
+    this.supersededDocuments.add(document);
+  }
+
   viewError = "";
   async save(document: CanvasDocument, options: { saveView?: boolean } = {}) {
+    if (
+      this.supersededDocuments.has(document) &&
+      document !== this.activeDocument
+    )
+      return false;
     // Run inside the caller's save queue, after any pending acknowledgement.
     // A no-op must not advance the editing basis to unseen server changes.
     const unchanged =

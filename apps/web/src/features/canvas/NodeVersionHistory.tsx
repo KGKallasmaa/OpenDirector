@@ -838,6 +838,7 @@ export function NodeVersionHistory({
                 data-artifact-role={version.role ?? "primary"}
                 data-version-asset-id={version.asset.id}
                 data-current-version={isCurrent}
+                data-version-available={version.available}
                 title={readOnly ? undefined : t("canvasNodes.versionComposer.doubleClickApply")}
                 onDoubleClick={applyNow}
                 {...(!video && {

@@ -605,6 +605,10 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
               setSaveStatus({ state: "failed", error: saveError.current });
               return;
             }
+            projection.supersedeDocument(current);
+            if (projection.baseline && projection.baseline !== current)
+              projection.supersedeDocument(projection.baseline);
+            projection.markActiveDocument(rebased.merged);
             projection.baseline = next;
             projection.basis = snapshot;
             if (rebased.conflicts.length) {
@@ -614,7 +618,9 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
             } else if (!sameCanvasContent(current, rebased.merged)) {
               notify(t("canvas.workspace.conflict.autoMerged"));
             }
-            setHistory((history) => ({ ...history, present: rebased.merged }));
+            flushSync(() =>
+              setHistory((history) => ({ ...history, present: rebased.merged })),
+            );
           } catch (error) {
             if (active) notify(errorMessage(error));
           }
@@ -643,6 +649,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
           )
             return;
           if (next.title === current.title && sameCanvasContent(next, current)) {
+            projection.markActiveDocument(current);
             projection.baseline = current;
             projection.basis = snapshot;
             return;
@@ -657,9 +664,17 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
           const known = new Set(
             (projection.basis?.canvasItems ?? []).map((item) => item.id),
           );
+          // Publish the refreshed document synchronously before any history
+          // flush can persist the previous document against this new baseline.
+          projection.supersedeDocument(current);
+          if (projection.baseline && projection.baseline !== current)
+            projection.supersedeDocument(projection.baseline);
+          projection.markActiveDocument(merged);
           projection.baseline = merged;
           projection.basis = snapshot;
-          setHistory((history) => ({ ...history, present: merged }));
+          flushSync(() =>
+            setHistory((history) => ({ ...history, present: merged })),
+          );
           const created = next.nodes.filter((node) => !known.has(node.id));
           if (created.length) requestAnimationFrame(() => {
             // Installing the refresh restarts this listener. Its viewport work
@@ -676,6 +691,9 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
       unsubscribe();
     };
   }, [doc.id, ready, notify, historyRenderVersion, readOnly, rt.history.transaction, workshopOpen]);
+  useEffect(() => {
+    if (ready) workspaceProjection(doc.id).markActiveDocument(doc);
+  }, [doc, ready]);
   useEffect(() => {
     if (!ready) return;
     const projection = workspaceProjection(doc.id);

@@ -1687,13 +1687,13 @@ test("node_versions", async () => {
               "pipe:1",
             ];
       const bytes = [...execFileSync("ffmpeg", args)];
-      const itemId = await page.evaluate(
+      const created = await page.evaluate(
         async ({ projectId, kind, bytes }) => {
           const client = (
             await import("/src/backend/creationClient.ts")
           ).creationClient(projectId);
           const suffix = kind === "video" ? "mp4" : "wav";
-          const asset = await client.importBlob(
+          const historyAsset = await client.importBlob(
             new Blob([Uint8Array.from(bytes)], { type: `${kind}/${suffix}` }),
             `history.${suffix}`,
             kind,
@@ -1708,52 +1708,291 @@ test("node_versions", async () => {
               position: { x: kind === "video" ? 100 : 550, y: 600 },
               width: 352,
               height: 198,
-              binding: { role: "material", objectRef: asset },
+              binding: { role: "material", objectRef: historyAsset },
             },
           });
-          return id;
+          const historyName = client.snapshot.assets.find(
+            (asset) => asset.id === historyAsset.assetId,
+          )?.name;
+          return { id, historyAsset, historyName };
         },
         { projectId: fixture.id, kind, bytes },
       );
+      const itemId = created.id;
+      const historyAssetId = created.historyAsset.assetId;
       const mediaNode = page.locator(`.react-flow__node[data-id="${itemId}"]`);
       await mediaNode.waitFor();
       await page.waitForTimeout(400);
       assert.equal(await mediaNode.locator(".cw-node-version-button").count(), 0);
-      await page.evaluate(
-        async ({ projectId, itemId, kind, bytes }) => {
-          const { creationClient, objectVersion } =
-            await import("/src/backend/creationClient.ts");
+      const replacement = await page.evaluate(
+        async ({ projectId, kind, bytes }) => {
+          const { creationClient } = await import(
+            "/src/backend/creationClient.ts"
+          );
           const client = creationClient(projectId);
           const suffix = kind === "video" ? "mp4" : "wav";
-          const asset = await client.importBlob(
+          const imported = await client.importBlob(
             new Blob([Uint8Array.from(bytes)], { type: `${kind}/${suffix}` }),
             `replacement.${suffix}`,
             kind,
           );
+          const name = client.snapshot.assets.find(
+            (asset) => asset.id === imported.assetId,
+          )?.name;
+          return { asset: imported, name };
+        },
+        { projectId: fixture.id, kind, bytes },
+      );
+      const replacementAssetId = replacement.asset.assetId;
+      assert.notEqual(historyAssetId, replacementAssetId);
+      if (kind === "video") {
+        // Reproduce the history-open flush racing an external materialize refresh.
+        await page.evaluate(
+          async ({ projectId, itemId, replacementAssetId }) => {
+            const { workspaceProjection } = await import(
+              "/src/backend/workspace.ts"
+            );
+            const projection = workspaceProjection(projectId);
+            const originalSave = projection.save.bind(projection);
+            const descriptor = Object.getOwnPropertyDescriptor(
+              projection,
+              "baseline",
+            );
+            const staleDocument = projection.baseline;
+            let baseline = staleDocument;
+            const race = { triggered: false, staleSave: null };
+            window.__nodeVersionStaleSave = race;
+            Object.defineProperty(projection, "baseline", {
+              configurable: true,
+              enumerable: true,
+              get: () => baseline,
+              set: (value) => {
+                baseline = value;
+                if (
+                  !race.triggered &&
+                  value?.nodes?.some(
+                    (node) =>
+                      node.id === itemId &&
+                      (node.data?.backendAssetId === replacementAssetId ||
+                        (node.data?.src ?? "").includes(
+                          `/assets/${replacementAssetId}/`,
+                        )),
+                  )
+                ) {
+                  race.triggered = true;
+                  queueMicrotask(() => {
+                    race.staleSave = originalSave(staleDocument, {
+                      saveView: false,
+                    }).then(
+                      (result) => ({ result }),
+                      (error) => ({
+                        error: error instanceof Error ? error.message : String(error),
+                      }),
+                    );
+                  });
+                }
+              },
+            });
+            window.__restoreNodeVersionStaleSave = () => {
+              if (descriptor)
+                Object.defineProperty(projection, "baseline", {
+                  ...descriptor,
+                  value: baseline,
+                });
+              delete window.__restoreNodeVersionStaleSave;
+            };
+          },
+          { projectId: fixture.id, itemId, replacementAssetId },
+        );
+      }
+      const materialized = await page.evaluate(
+        async ({ projectId, itemId, asset }) => {
+          const { creationClient, objectVersion, currentAsset } = await import(
+            "/src/backend/creationClient.ts"
+          );
+          const client = creationClient(projectId);
           const item = client.snapshot.canvasItems.find(
             (item) => item.id === itemId,
           );
-          await client.command("canvas.materialize", { itemId, asset }, [
-            objectVersion("canvas_item", item),
-          ]);
+          const receipt = await client.command(
+            "canvas.materialize",
+            { itemId, asset },
+            [objectVersion("canvas_item", item)],
+          );
+          await client.refresh();
+          const updated = client.snapshot.canvasItems.find(
+            (item) => item.id === itemId,
+          );
+          return {
+            receipt,
+            previousBinding: item.binding,
+            materializedBinding: updated?.binding ?? null,
+            currentAssetId: currentAsset(client.snapshot, updated)?.id ?? null,
+          };
         },
-        { projectId: fixture.id, itemId, kind, bytes },
+        { projectId: fixture.id, itemId, asset: replacement.asset },
       );
-      const versionTimes = {
-        "history.mp4": "2026-01-05T08:30:10Z",
-        "replacement.mp4": "2026-01-05T08:30:20Z",
-      };
+      assert.equal(materialized.receipt?.status, "applied");
+      assert.equal(
+        materialized.materializedBinding?.objectRef?.assetId,
+        replacementAssetId,
+      );
+      assert.equal(materialized.currentAssetId, replacementAssetId);
       if (kind === "video") {
+        const race = await page.evaluate(async () => {
+          const state = window.__nodeVersionStaleSave;
+          const deadline = Date.now() + 10000;
+          while (!state.triggered && Date.now() < deadline)
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          if (!state.triggered)
+            throw new Error("materialize refresh did not update the workspace baseline");
+          const outcome = await state.staleSave;
+          window.__restoreNodeVersionStaleSave?.();
+          return { triggered: state.triggered, outcome };
+        });
+        assert.equal(race.triggered, true);
+        assert.equal(
+          race.outcome?.result,
+          false,
+          `a stale history-open save overwrote the materialized binding: ${JSON.stringify(race)}`,
+        );
+        const saved = await (
+          await page.request.get(`${base}/api/creation/projects/${fixture.id}`, {
+            headers: { "X-OpenDirector-Request": "1" },
+          })
+        ).json();
+        assert.equal(
+          saved.canvasItems.find((item) => item.id === itemId)?.binding?.objectRef
+            ?.assetId,
+          replacementAssetId,
+        );
+      }
+      const versionTimesByAssetId = {
+        [historyAssetId]: "2026-01-05T08:30:10Z",
+        [replacementAssetId]: "2026-01-05T08:30:20Z",
+      };
+      const assetsDiagnostic = {
+        history: {
+          id: historyAssetId,
+          name: created.historyName,
+          createdAt: versionTimesByAssetId[historyAssetId],
+        },
+        replacement: {
+          id: replacementAssetId,
+          name: replacement.name,
+          createdAt: versionTimesByAssetId[replacementAssetId],
+        },
+      };
+      const versionsRoute = {
+        raw: null,
+        fulfilled: null,
+        error: null,
+        missing: null,
+      };
+      let versionsRouteSettled;
+      if (kind === "video") {
+        let settleVersionsRoute;
+        const routeSettled = new Promise((resolve) => {
+          settleVersionsRoute = resolve;
+        });
+        versionsRouteSettled = routeSettled;
         await page.route(`**/items/${itemId}/versions`, async (route) => {
           const response = await route.fetch();
           const listing = await response.json();
+          const rows = [
+            ...(listing.versions ?? []),
+            ...(listing.artifacts ?? []),
+          ];
+          const describe = (version) => ({
+            assetId: version.asset?.id,
+            name: version.asset?.name,
+            kind: version.asset?.kind,
+            createdAt: version.createdAt,
+            available: version.available,
+            source: version.source,
+          });
+          versionsRoute.raw = {
+            status: response.status(),
+            currentAssetId: listing.currentAssetId,
+            order: (listing.versions ?? []).map((version) => version.asset?.id),
+            versions: (listing.versions ?? []).map(describe),
+            artifacts: (listing.artifacts ?? []).map(describe),
+          };
+          const missing = rows
+            .filter((version) => !versionTimesByAssetId[version.asset?.id])
+            .map(describe);
+          if (missing.length) {
+            versionsRoute.missing = missing;
+            versionsRoute.error =
+              "node_versions versions route has no fixed createdAt mapping for " +
+              JSON.stringify(missing);
+            settleVersionsRoute();
+            await route.fulfill({
+              status: 500,
+              contentType: "application/json",
+              body: JSON.stringify({
+                detail: versionsRoute.error,
+                diagnostic: { assets: assetsDiagnostic, raw: versionsRoute.raw },
+              }),
+            });
+            return;
+          }
+          for (const version of rows)
+            version.createdAt = versionTimesByAssetId[version.asset.id];
           listing.versions.reverse();
-          for (const version of listing.versions)
-            version.createdAt = versionTimes[version.asset.name];
+          versionsRoute.fulfilled = {
+            currentAssetId: listing.currentAssetId,
+            order: listing.versions.map((version) => version.asset.id),
+            versions: listing.versions.map(describe),
+          };
+          settleVersionsRoute();
           await route.fulfill({ response, json: listing });
         });
       }
       await mediaNode.getByRole("button", { name: "历史版本，共 2 个" }).click();
+      if (kind === "video") {
+        await Promise.race([
+          versionsRouteSettled,
+          new Promise((_, reject) =>
+            setTimeout(
+              () => reject(new Error("versions request was not issued")),
+              10000,
+            ),
+          ),
+        ]);
+      }
+      const collectHistoryDiagnostics = async () => {
+        const cards = await dialog.locator(".cw-version-entry").evaluateAll(
+          (items) =>
+            items.map((item) => {
+              const radio = item.matches('[role="radio"]')
+                ? item
+                : item.querySelector('[role="radio"]');
+              return {
+                assetId: item.getAttribute("data-version-asset-id"),
+                current: item.getAttribute("data-current-version"),
+                ariaChecked: radio?.getAttribute("aria-checked") ?? null,
+                available: item.getAttribute("data-version-available"),
+                selected: item.classList.contains("is-selected"),
+                text: item.textContent?.replace(/\s+/g, " ").trim().slice(0, 200),
+              };
+            }),
+        );
+        return {
+          assets: assetsDiagnostic,
+          materialization: materialized,
+          versionsResponse: versionsRoute,
+          cards,
+          pageErrors: [...errors],
+        };
+      };
+      const historyError = async (message) =>
+        new Error(
+          `${message}\n${JSON.stringify(await collectHistoryDiagnostics(), null, 2)}`,
+        );
+      if (kind === "video" && versionsRoute.error) {
+        throw await historyError(versionsRoute.error);
+      }
       const footerBox = await dialog.locator("footer").boundingBox();
       const applyBox = await dialog.locator(".cw-version-apply").boundingBox();
       assert.ok(footerBox && applyBox, `${kind} history footer and Apply are visible`);
@@ -1764,8 +2003,76 @@ test("node_versions", async () => {
       );
       if (kind === "video") {
         const cards = dialog.getByRole("radio");
+        const versionCards = dialog.locator(".cw-version-entry");
         await dialog.locator(".cw-video-version-preview img").first().waitFor();
-        assert.equal(await cards.count(), 2);
+        if ((await cards.count()) !== 2)
+          throw await historyError(
+            `expected 2 video version radios, found ${await cards.count()}`,
+          );
+        const renderedIds = await versionCards.evaluateAll((items) =>
+          items.map((item) => item.getAttribute("data-version-asset-id")),
+        );
+        if (
+          renderedIds.length !== 2 ||
+          renderedIds[0] !== replacementAssetId ||
+          renderedIds[1] !== historyAssetId
+        )
+          throw await historyError(
+            `expected rendered video versions [replacement, history], got ${JSON.stringify(renderedIds)}`,
+          );
+        const fulfilled = versionsRoute.fulfilled;
+        if (fulfilled?.currentAssetId !== replacementAssetId)
+          throw await historyError(
+            `expected versions currentAssetId to be replacement ${replacementAssetId}, got ${fulfilled?.currentAssetId}`,
+          );
+        const historyRow = fulfilled.versions.find(
+          (version) => version.assetId === historyAssetId,
+        );
+        const replacementRow = fulfilled.versions.find(
+          (version) => version.assetId === replacementAssetId,
+        );
+        if (
+          !historyRow ||
+          !replacementRow ||
+          historyRow.createdAt !== versionTimesByAssetId[historyAssetId] ||
+          replacementRow.createdAt !== versionTimesByAssetId[replacementAssetId] ||
+          !(
+            Date.parse(versionTimesByAssetId[historyAssetId]) <
+            Date.parse(versionTimesByAssetId[replacementAssetId])
+          )
+        )
+          throw await historyError(
+            "expected distinct history/replacement rows with history timestamp earlier than replacement",
+          );
+        const cardStates = await versionCards.evaluateAll((items) =>
+          items.map((item) => ({
+            assetId: item.getAttribute("data-version-asset-id"),
+            current: item.getAttribute("data-current-version"),
+          })),
+        );
+        if (
+          cardStates[0]?.assetId !== replacementAssetId ||
+          cardStates[0]?.current !== "true" ||
+          cardStates[1]?.current !== "false"
+        )
+          throw await historyError(
+            "expected only the replacement card to carry data-current-version=true",
+          );
+        const replacementCard = dialog.locator(
+          `.cw-version-entry[data-version-asset-id="${replacementAssetId}"]`,
+        );
+        const replacementRadio = replacementCard.getByRole("radio");
+        let selectedState = null;
+        const selectionDeadline = Date.now() + 3000;
+        while (Date.now() < selectionDeadline) {
+          selectedState = await replacementRadio.getAttribute("aria-checked");
+          if (selectedState === "true") break;
+          await page.waitForTimeout(25);
+        }
+        if (selectedState !== "true")
+          throw await historyError(
+            `expected the specific replacement card ${replacementAssetId} to be selected (aria-checked=true), got ${selectedState}`,
+          );
         const [first, second] = await Promise.all([
           cards.first().boundingBox(), cards.last().boundingBox(),
         ]);
@@ -1789,7 +2096,10 @@ test("node_versions", async () => {
           const video = document.querySelector(".cw-video-version-preview video");
           return video && !video.paused && video.currentTime > 0;
         });
-        assert.equal(await dialog.locator("time").getAttribute("datetime"), versionTimes["history.mp4"]);
+        assert.equal(
+          await dialog.locator("time").getAttribute("datetime"),
+          versionTimesByAssetId[historyAssetId],
+        );
         const controls = dialog.getByRole("group", { name: "视频播放控制" });
         await controls.getByRole("button", { name: "暂停" }).click();
         await controls.getByRole("button", { name: "播放" }).waitFor();
