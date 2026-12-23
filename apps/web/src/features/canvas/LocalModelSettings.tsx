@@ -6,6 +6,7 @@ import {
   localH3Catalog,
   localH3Hardware,
   localH3Status,
+  cancelLocalH3,
   pickLocalH3Folder,
   uninstallLocalH3,
   setLocalH3Root,
@@ -108,8 +109,11 @@ function LocalModelDialog({
   const [localHardware, setLocalHardware] = useState<LocalH3Hardware | null>(null);
   const [rootPath, setRootPath] = useState(status?.root ?? "");
   const [picking, setPicking] = useState(false);
+  const [cancelPending, setCancelPending] = useState(false);
   const [probe, retry] = useState(0);
   const installing = Boolean(status?.install.running);
+  const cancelling = installing && (cancelPending || status?.install.state === "cancelling");
+  const cancelled = !installing && status?.install.state === "cancelled";
   const progress = status?.install.progress;
   const percent = progress?.percent ?? 0;
   const currentArtifact = progress?.artifact ?? "";
@@ -212,6 +216,22 @@ function LocalModelDialog({
     }
   };
 
+  const cancel = async () => {
+    if (cancelPending) return;
+    setCancelPending(true);
+    setError("");
+    try {
+      await cancelLocalH3();
+      await refresh();
+      onRefreshCatalog();
+    } catch (failure) {
+      setError(errorMessage(failure));
+      await refresh();
+    } finally {
+      setCancelPending(false);
+    }
+  };
+
   const checks = localHardware?.checks ?? [];
   const requirements: Record<string, string> = localHardware ? {
     driver: "≥ " + localHardware.required.driverMajor,
@@ -254,6 +274,9 @@ function LocalModelDialog({
           </button>
         </header>
         {error && <p className="cw-model-feedback" role="alert">{error}</p>}
+        {cancelled && (
+          <p className="cw-local-note" role="status">{t("models.localH3.cancelled")}</p>
+        )}
         <ol className="cw-local-steps">
           <li className="is-active">{t("models.localH3.stepAbility")}</li>
           <li>{t("models.localH3.stepConfirm")}</li>
@@ -309,7 +332,8 @@ function LocalModelDialog({
             </div>
             {installing && (
               <div className="cw-local-progress">
-                <p>{t("models.localH3.progress", { percent })}</p>
+                <p>{cancelling ? t("localModels.cancelling")
+                  : t("models.localH3.progress", { percent })}</p>
                 <span className="cw-local-progress-bar"><i style={{ width: `${percent}%` }} /></span>
               </div>
             )}
@@ -350,9 +374,17 @@ function LocalModelDialog({
                       aria-describedby={blocker ? "cw-local-install-blocker" : undefined}
                       onClick={() => void install()}>
                 {installing ? t("models.localH3.installing")
-                  : nextUninstalled.length && installed.size ? t("models.localH3.installRest")
+                  : cancelled ? t("localModels.resume")
+                    : nextUninstalled.length && installed.size ? t("models.localH3.installRest")
                     : t("models.localH3.installSelected")}
               </button>
+              {installing && (
+                <button className="cw-settings-button"
+                        disabled={cancelling || busy}
+                        onClick={() => void cancel()}>
+                  {cancelling ? t("localModels.cancelling") : t("localModels.cancelDeployment")}
+                </button>
+              )}
               {selectedInstalled.length > 0 && (
                 <button className="cw-settings-button cw-local-remove-action"
                         disabled={busy || installing}

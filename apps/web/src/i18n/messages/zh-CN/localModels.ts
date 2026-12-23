@@ -114,6 +114,8 @@ export const localModels = {
   "localModels.state.ready": "运行中",
   "localModels.state.stopping": "正在停止",
   "localModels.state.stopped": "未启动",
+  "localModels.state.cancelling": "正在取消",
+  "localModels.state.cancelled": "已取消",
   "localModels.state.failed": "需要处理",
   "localModels.sizeUnknown": "下载时确认大小",
   "localModels.setUp": "部署模型",
@@ -122,6 +124,9 @@ export const localModels = {
   "localModels.stop": "停止模型",
   "localModels.resume": "继续部署",
   "localModels.cancelDeployment": "取消部署",
+  "localModels.cancelling": "正在取消…",
+  "localModels.cancelledHint": "已取消部署。已下载内容已保留，继续部署时会从已有进度恢复。",
+  "localModels.resumePercent": "已保留约 {percent}% 的下载进度。",
   "localModels.details": "查看详情",
   "localModels.remove": "移除",
   "localModels.removeHint":
@@ -173,6 +178,7 @@ export const localModels = {
   "localModels.error.disk": "磁盘空间不足，请释放空间后继续。",
   "localModels.error.runtime": "未能准备好推理环境。",
   "localModels.error.download": "下载未完成，重试会继续已有下载。",
+  "localModels.error.cancel": "无法取消部署，请稍后重试。",
   "localModels.error.start":
     "服务未能就绪，请检查模型日志并确认此设备的兼容性。",
   "localModels.error.generic": "部署未完成，请查看日志后重试。",

@@ -12,6 +12,7 @@ LOCAL_H3_MESSAGES_ZH = {
     'local_h3_space': '磁盘剩余空间不足，需要约 {needed} GB。',
     'local_h3_license': '安装会下载并运行 ComfyUI（GPL-3.0）与 MiniMax H3 权重，请先确认许可。',
     'local_h3_download': '模型文件下载失败：{path}',
+    'local_h3_cancelled': '本地模型部署已取消。',
     'local_h3_integrity': '模型文件校验失败：{path}',
     'local_h3_source': 'ComfyUI 源码获取失败：{detail}',
     'local_h3_python': 'Python 运行环境安装失败：{detail}',
@@ -32,6 +33,7 @@ LOCAL_H3_MESSAGES_EN = {
     'local_h3_space': 'Not enough free disk space; about {needed} GB is required.',
     'local_h3_license': 'Installing downloads and runs ComfyUI (GPL-3.0) and the MiniMax H3 weights. Confirm the license first.',
     'local_h3_download': 'Model download failed: {path}',
+    'local_h3_cancelled': 'The local model setup was cancelled.',
     'local_h3_integrity': 'Model file verification failed: {path}',
     'local_h3_source': 'Could not obtain the ComfyUI source: {detail}',
     'local_h3_python': 'Could not install the Python environment: {detail}',
@@ -57,6 +59,13 @@ class LocalH3Error(RuntimeError):
         self.params = params
         template = LOCAL_H3_MESSAGES_ZH.get(code, code)
         super().__init__(template.format(**params) if params else template)
+
+
+class LocalH3Cancelled(LocalH3Error):
+    """Raised when the user cancels an in-progress local model setup."""
+
+    def __init__(self, **params):
+        super().__init__('local_h3_cancelled', **params)
 
 
 def english_message(code: str, params=None) -> str:

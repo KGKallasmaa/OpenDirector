@@ -110,8 +110,13 @@ response, health/model-identity checks and registration, with elapsed time for
 the current phase.
 
 Setup runs in the Host and continues after closing Settings or hiding the desktop
-window. Canceling setup preserves the download cache; **Resume setup** continues
-the same pinned revision. Quitting the application stops setup and owned model
+window. Each deployment has its own cancel control in setup dialogs and the
+Deployments list; cancelling one download leaves parallel deployments running,
+stops its child processes and temporary writes, and preserves its `.part` files
+and sidecar progress. The UI distinguishes cancelling, cancelled and failed
+states. **Resume setup** continues the same pinned revision, and after an
+application restart interrupted partial downloads are reported as cancelled with
+the retained progress. Quitting the application stops setup and owned model
 processes. Restarted deployments are shown as stopped until started again.
 The CLI keeps a parent-control pipe to its API process. Exiting the launcher
 also shuts down the API; exiting the API closes each model supervisor's control
@@ -121,9 +126,10 @@ again. Model files and download caches are retained.
 
 Multiple local models can download and run concurrently. Only preparation of the
 shared runtime is serialized; after it is ready, each model owns its download,
-process and port. Starting or stopping one model leaves the others running. Active
-generation, transcription and voice requests prevent stopping that particular
-model. Stop idle models when their memory is needed. A crashed service is marked
+process, cancellation channel and port. Starting, stopping or cancelling setup of
+one model leaves the others running. Active generation, transcription and voice
+requests prevent stopping that particular model even while its setup is being
+cancelled. Stop idle models when their memory is needed. A crashed service is marked
 unavailable rather than being treated as a running model.
 
 After the service reports health and the expected model identity, the application

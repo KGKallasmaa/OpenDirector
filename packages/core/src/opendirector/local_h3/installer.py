@@ -9,7 +9,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -21,7 +23,7 @@ import httpx
 from opendirector import local_hardware
 from opendirector.local_download_sources import ORIGINS, SourceRoute, config_root, hub_offline
 from opendirector.local_h3 import catalog, modelscope
-from opendirector.local_h3.errors import LocalH3Error
+from opendirector.local_h3.errors import LocalH3Cancelled, LocalH3Error
 from opendirector.local_model_paths import huggingface_paths
 from opendirector.local_h3.hardware import installation_space, require_space, weight_path
 
@@ -208,53 +210,147 @@ class Installer:
         self.on_output: Callable[[str], None] | None = None
         self.transfer: PackageTransfer | None = None
         self.source_host = ''
+        self.cancel_event: threading.Event | None = None
+        self._process_lock = threading.Lock()
+        self._active_process: subprocess.Popen | None = None
 
     @property
     def platform_ok(self) -> bool:
         return catalog.supported_host(platform.system(), platform.machine())
 
-    def _run(self, args, cwd: Path | None = None) -> str:
+    def _cancel(self, cancel: threading.Event | None = None) -> threading.Event | None:
+        return cancel if cancel is not None else self.cancel_event
+
+    def _check_cancel(self, cancel: threading.Event | None = None, path: str = '') -> None:
+        event = self._cancel(cancel)
+        if event is not None and event.is_set():
+            raise LocalH3Cancelled(**({'path': path} if path else {}))
+
+    @contextmanager
+    def _using_cancel(self, cancel: threading.Event | None):
+        if cancel is None or cancel is self.cancel_event:
+            yield self.cancel_event
+            return
+        previous = self.cancel_event
+        self.cancel_event = cancel
+        try:
+            yield cancel
+        finally:
+            self.cancel_event = previous
+
+    @staticmethod
+    def _terminate_process(process: subprocess.Popen) -> None:
+        if process.poll() is not None:
+            return
+        try:
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
+                               capture_output=True, text=True, timeout=10)
+            else:
+                import signal
+                try:
+                    os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                except (OSError, ProcessLookupError):
+                    process.kill()
+        except (OSError, subprocess.SubprocessError):
+            try:
+                process.kill()
+            except OSError:
+                pass
+
+    def terminate_active(self) -> None:
+        with self._process_lock:
+            process = self._active_process
+        if process is not None:
+            self._terminate_process(process)
+
+    def _run(self, args, cwd: Path | None = None, cancel: threading.Event | None = None) -> str:
+        cancel = self._cancel(cancel)
+        self._check_cancel(cancel)
         env = {**os.environ, **self.layout.temporary_env(),
                'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1'}
         detail = ''
         with subprocess.Popen([str(item) for item in args], cwd=str(cwd) if cwd else None,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                              encoding='utf-8', errors='replace', env=env) as process:
-            for line in process.stdout:
-                if line.strip():
-                    detail = line.strip()
-                    if self.on_output:
-                        self.on_output(line.rstrip())
+                              encoding='utf-8', errors='replace', env=env,
+                              start_new_session=os.name != 'nt') as process:
+            with self._process_lock:
+                self._active_process = process
+            stop_watch = threading.Event()
+            def watch() -> None:
+                if cancel is None:
+                    return
+                while not stop_watch.wait(0.05):
+                    if cancel.is_set():
+                        self._terminate_process(process)
+                        return
+            watcher = threading.Thread(target=watch, name='local-h3-run-cancel', daemon=True) if cancel else None
+            if watcher is not None:
+                watcher.start()
+            try:
+                for line in process.stdout:
+                    if line.strip():
+                        detail = line.strip()
+                        if self.on_output:
+                            self.on_output(line.rstrip())
+                process.wait()
+            except BaseException:
+                self._terminate_process(process)
+                process.wait()
+                raise
+            finally:
+                stop_watch.set()
+                if watcher is not None:
+                    watcher.join(timeout=1)
+                with self._process_lock:
+                    if self._active_process is process:
+                        self._active_process = None
+        self._check_cancel(cancel)
         if process.returncode:
             raise LocalH3Error('local_h3_python', detail=detail or f'exit {process.returncode}')
         return detail
 
-    def _from_source(self, route, transfer):
+    def _from_source(self, route, transfer, cancel: threading.Event | None = None):
+        cancel = self._cancel(cancel)
+        self._check_cancel(cancel)
         endpoint = asyncio.run(route.select())
+        self._check_cancel(cancel)
         self.source_host = source_host(endpoint)
         try:
             if self.on_output and self.source_host:
                 self.on_output(f'{route.name} · {self.source_host}')
             return transfer(endpoint)
-        except (LocalH3Error, httpx.HTTPError):
+        except LocalH3Cancelled:
+            raise
+        except (LocalH3Error, httpx.HTTPError) as error:
+            if cancel is not None and cancel.is_set():
+                raise LocalH3Cancelled() from error
             route.failed()
             raise
         finally:
             self.source_host = ''
 
-    def _package(self, client, prefix, artifact, directory):
+    def _package(self, client, prefix, artifact, directory, cancel: threading.Event | None = None):
+        cancel = self._cancel(cancel)
+        self._check_cancel(cancel)
         url = prefix + artifact.path
         target = directory / artifact.filename
         self.transfer = PackageTransfer(url)
+        options = {'cancel': cancel} if cancel is not None else {}
         try:
             modelscope.download(client, url, target, size=artifact.size, sha256=artifact.sha256,
-                                progress=self.transfer.update)
+                                progress=self.transfer.update, **options)
         finally:
             self.transfer = None
         return target
 
-    def ensure_source(self) -> str:
+    def ensure_source(self, cancel: threading.Event | None = None) -> str:
+        with self._using_cancel(cancel) as active:
+            return self._ensure_source(active)
+
+    def _ensure_source(self, cancel: threading.Event | None) -> str:
         layout = self.layout
+        self._check_cancel(cancel)
         if self.runtime_ready():
             return self._version()
         directory = layout.portable.parent
@@ -265,21 +361,24 @@ class Installer:
             prefix = ORIGINS['github']
             if endpoint != ORIGINS['comfyui-portable']:
                 prefix = endpoint + '/' + prefix
-            return (self._package(client, prefix, EXTRACTOR, directory),
-                    self._package(client, prefix, PORTABLE, directory))
+            return (self._package(client, prefix, EXTRACTOR, directory, cancel),
+                    self._package(client, prefix, PORTABLE, directory, cancel))
 
         try:
             client, owned = self._client_or_new()
             try:
-                extractor, package = self._from_source(route, portable)
+                extractor, package = self._from_source(route, portable, cancel)
+                self._check_cancel(cancel)
                 wheel = self._from_source(
                     SourceRoute(config_root(), 'pypi', ORIGINS['pypi'] + MSVC.path),
-                    lambda prefix: self._package(client, prefix, MSVC, directory))
+                    lambda prefix: self._package(client, prefix, MSVC, directory, cancel), cancel)
             finally:
                 if owned:
                     client.close()
+            self._check_cancel(cancel)
             with tempfile.TemporaryDirectory(dir=directory) as stage:
                 self._run([extractor, 'x', '-y', '-bsp0', '-o' + stage, package])
+                self._check_cancel(cancel)
                 bundle = Path(stage) / 'ComfyUI_windows_portable'
                 if not (bundle / 'ComfyUI/main.py').is_file() or not (bundle / 'python_embeded/python.exe').is_file():
                     raise LocalH3Error('local_h3_source', detail=package.name)
@@ -287,6 +386,7 @@ class Installer:
                     for name in MSVC_LIBRARIES:
                         data = archive.read('msvc_runtime-14.51.36231.data/data/' + name)
                         (bundle / 'python_embeded' / name).write_bytes(data)
+                self._check_cancel(cancel)
                 previous = Path(stage) / 'incomplete'
                 if layout.portable.exists():
                     layout.portable.rename(previous)
@@ -296,10 +396,15 @@ class Installer:
                     if previous.exists():
                         previous.rename(layout.portable)
                     raise
+            self._check_cancel(cancel)
             package.unlink(missing_ok=True)
             wheel.unlink(missing_ok=True)
             return self._version()
+        except LocalH3Cancelled:
+            raise
         except (OSError, httpx.HTTPError) as error:
+            if cancel is not None and cancel.is_set():
+                raise LocalH3Cancelled() from error
             raise LocalH3Error('local_h3_source', detail=type(error).__name__) from error
 
     def _version(self) -> str:
@@ -325,6 +430,7 @@ class Installer:
         marker.unlink(missing_ok=True)
         self._run([self.layout.python, '-s', '-X', 'utf8', '-c',
                    'import torch, torchvision, torchaudio; print(torch.__version__, torch.version.cuda)'])
+        self._check_cancel()
         marker.touch()
 
     def _client_or_new(self) -> tuple[httpx.Client, bool]:
@@ -346,8 +452,17 @@ class Installer:
         return all(self.layout.has_weight(artifact) for artifact in self.model_files(capabilities, reference))
 
     def ensure_models(self, *, capabilities=None, reference: bool = False,
-                      progress: Callable[[str, int, int], None] | None = None) -> dict[str, str]:
+                      progress: Callable[[str, int, int], None] | None = None,
+                      cancel: threading.Event | None = None) -> dict[str, str]:
+        with self._using_cancel(cancel) as active:
+            return self._ensure_models(capabilities=capabilities, reference=reference,
+                                       progress=progress, cancel=active)
+
+    def _ensure_models(self, *, capabilities=None, reference: bool = False,
+                       progress: Callable[[str, int, int], None] | None = None,
+                       cancel: threading.Event | None = None) -> dict[str, str]:
         layout = self.layout
+        self._check_cancel(cancel)
         layout.models.mkdir(parents=True, exist_ok=True)
         client, owned = self._client_or_new()
         try:
@@ -357,6 +472,7 @@ class Installer:
             results = {}
             routes = {}
             for artifact in files:
+                self._check_cancel(cancel)
                 url = self.artifact_url(artifact)
                 offset = finished
 
@@ -378,12 +494,18 @@ class Installer:
                     if name not in routes:
                         routes[name] = SourceRoute(config_root(), name, suffix)
 
-                    def transfer(endpoint):
+                    def transfer(endpoint, *, suffix=suffix, destination=destination,
+                                 artifact=artifact, report=report, active=cancel):
+                        self._check_cancel(active)
+                        options = {'cancel': active} if active is not None else {}
                         return modelscope.download(client, endpoint + suffix, destination,
-                                                   size=artifact.size, sha256=artifact.sha256, progress=report)
+                                                   size=artifact.size, sha256=artifact.sha256,
+                                                   progress=report, **options)
 
-                    results[artifact.path] = self._from_source(routes[name], transfer)
+                    results[artifact.path] = self._from_source(routes[name], transfer, cancel)
+                    self._check_cancel(cancel)
                 finished += artifact.size
+            self._check_cancel(cancel)
             if progress:
                 progress('', total, total)
             return results
@@ -466,7 +588,16 @@ class Installer:
         return self.status()
 
     def install(self, *, accept_license: bool, capabilities=None, reference: bool = False,
-                progress: Callable[[dict], None] | None = None) -> InstallStatus:
+                progress: Callable[[dict], None] | None = None,
+                cancel: threading.Event | None = None) -> InstallStatus:
+        with self._using_cancel(cancel) as active:
+            return self._install(accept_license=accept_license, capabilities=capabilities,
+                                 reference=reference, progress=progress, cancel=active)
+
+    def _install(self, *, accept_license: bool, capabilities=None, reference: bool = False,
+                 progress: Callable[[dict], None] | None = None,
+                 cancel: threading.Event | None = None) -> InstallStatus:
+        self._check_cancel(cancel)
         if not self.platform_ok:
             raise LocalH3Error('local_h3_platform')
         if not accept_license:
@@ -477,6 +608,8 @@ class Installer:
         total = catalog.artifact_bytes(files)
         self.layout.ensure()
         state = _read_json(self.layout.state)
+        state.pop('interrupted', None)
+        state.pop('interruptedProgress', None)
         started = int(time.time())
         selected = list(capabilities) if capabilities else ['t2v', 'i2v', 'flf2v']
         if reference and 'r2v' not in selected:
@@ -495,13 +628,16 @@ class Installer:
         version = self.ensure_source()
         if version != catalog.COMFYUI_VERSION:
             raise LocalH3Error('local_h3_source', detail=f'ComfyUI {version} != {catalog.COMFYUI_VERSION}')
+        self._check_cancel(cancel)
         emit('environment')
         self.ensure_env()
+        self._check_cancel(cancel)
         emit('weights', total=total, artifact='', downloaded=0, percent=0)
         self.ensure_models(capabilities=capabilities, reference=reference,
                            progress=lambda name, done, total: emit(
                                'weights', artifact=name, downloaded=done, total=total,
                                percent=round(done * 100 / total) if total else 0))
+        self._check_cancel(cancel)
         state.update({'installedAt': int(time.time()), 'step': 'installed',
                       'downloaded': total, 'percent': 100,
                       'enabledCapabilities': sorted(self._enabled_capabilities() | set(selected))})
@@ -509,3 +645,63 @@ class Installer:
         if progress:
             progress({'step': 'installed'})
         return self.status(capabilities=capabilities, reference=reference)
+
+    def clear_interrupted(self) -> None:
+        state = _read_json(self.layout.state)
+        if 'interrupted' in state or 'interruptedProgress' in state:
+            state.pop('interrupted', None)
+            state.pop('interruptedProgress', None)
+            try:
+                self.layout.state.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+            except OSError:
+                pass
+
+    def mark_interrupted(self, progress: dict | None = None) -> None:
+        try:
+            self.layout.state.parent.mkdir(parents=True, exist_ok=True)
+            state = _read_json(self.layout.state)
+            state['interrupted'] = True
+            if progress:
+                state['interruptedProgress'] = dict(progress)
+            self.layout.state.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+        except OSError:
+            pass
+
+    def _partial_progress(self, destination: Path, artifact: catalog.Artifact, *, step: str,
+                          phase: str, label: str | None = None) -> dict | None:
+        part = destination.with_name(destination.name + '.part')
+        if not part.is_file():
+            return None
+        try:
+            remaining = modelscope.remaining_bytes(destination, artifact.size, artifact.sha256)
+        except OSError:
+            return None
+        done = max(0, artifact.size - remaining)
+        total = artifact.size
+        percent = min(100, done * 100 // total) if total else 0
+        return {'step': step, 'phase': phase, 'artifact': label or artifact.path,
+                'downloaded': done, 'total': total, 'percent': percent,
+                'completedBytes': done, 'totalBytes': total}
+
+    def interrupted_progress(self) -> dict | None:
+        layout = self.layout
+        artifacts = {}
+        for artifact in (*self.model_files(), *self.all_files):
+            artifacts.setdefault(artifact.path, artifact)
+        for artifact in artifacts.values():
+            progress = self._partial_progress(layout.models / artifact.path, artifact,
+                                              step='weights', phase='downloading_weights')
+            if progress:
+                return progress
+        directory = layout.portable.parent
+        for artifact in (EXTRACTOR, PORTABLE, MSVC):
+            progress = self._partial_progress(directory / artifact.filename, artifact,
+                                              step='package', phase='downloading_package',
+                                              label=artifact.filename)
+            if progress:
+                return progress
+        state = _read_json(layout.state)
+        if state.get('interrupted') is True:
+            progress = state.get('interruptedProgress')
+            return dict(progress) if isinstance(progress, dict) else {'phase': 'waiting_runtime'}
+        return None

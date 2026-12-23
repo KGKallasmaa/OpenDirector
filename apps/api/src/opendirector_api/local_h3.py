@@ -124,7 +124,8 @@ def local_h3_routes(engine: ComfyEngine) -> APIRouter:
         except Exception as error:
             _record_failure(manager, error)
             raise
-        value['install'] = {'running': engine.installing, 'error': engine.failure, 'progress': engine.progress()}
+        value['install'] = {'running': engine.installing, 'error': engine.failure,
+                            'progress': engine.progress(), 'state': engine.install_state()}
         return value
 
     @router.post('/install', status_code=202)

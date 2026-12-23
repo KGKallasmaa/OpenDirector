@@ -984,7 +984,8 @@ def test_comfy_install_is_shared_by_both_routes_and_requires_consent(tmp_path: P
     monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'h3'))
     entered = threading.Event()
 
-    def install(self: Installer, *, accept_license: bool, capabilities: list[str], progress) -> None:
+    def install(self: Installer, *, accept_license: bool, capabilities: list[str], progress,
+                cancel: threading.Event | None = None) -> None:
         assert accept_license and capabilities == ['t2v']
         progress({'step': 'environment'})
         entered.set()
@@ -1011,27 +1012,36 @@ for _ in range(500):
         assert client.post('/api/local-h3/uninstall', json={'models': 'true'}).status_code == 422
         assert client.post('/api/local-h3/uninstall', json={'framework': 1}).status_code == 422
         assert not entered.is_set()
-        try:
-            result = client.post(url, json={**request, 'acceptLicense': True})
-            assert result.json()['deployment']['state'] == 'downloading'
-            assert entered.wait(1)
-            logs = url.removesuffix('/actions') + '/logs'
-            for _ in range(200):
-                part, = client.get(logs).json()['parts']
-                if len(part['rows']) >= 4:
-                    break
-                time.sleep(.01)
-            assert part['phase'] == 'environment'
-            assert part['rows'][1:] == [
-                ['info', 'Collecting torch'], ['warn', 'WARNING: [URL]'], ['info', '[REDACTED]']]
-            assert client.get('/api/local-h3/status').json()['install']['running']
-            assert client.post('/api/local-h3/stop').status_code == 409
-            assert client.post('/api/local-h3/uninstall', json={'models': True}).status_code == 409
-            assert client.post('/api/local-h3/install', json={'acceptLicense': True}).status_code == 409
-        finally:
-            (tmp_path / 'release').touch()
-            engine, _ = client.app.state.local_engines.resolve('comfyui-h3-lite')
-            engine.worker.join(5)
+        result = client.post(url, json={**request, 'acceptLicense': True})
+        assert result.json()['deployment']['state'] == 'downloading'
+        assert entered.wait(1)
+        logs = url.removesuffix('/actions') + '/logs'
+        for _ in range(200):
+            part, = client.get(logs).json()['parts']
+            if len(part['rows']) >= 4:
+                break
+            time.sleep(.01)
+        assert part['phase'] == 'environment'
+        assert part['rows'][1:] == [
+            ['info', 'Collecting torch'], ['warn', 'WARNING: [URL]'], ['info', '[REDACTED]']]
+        status = client.get('/api/local-h3/status').json()['install']
+        assert status['running'] and status['state'] == 'running'
+        assert client.post('/api/local-h3/uninstall', json={'models': True}).status_code == 409
+        assert client.post('/api/local-h3/install', json={'acceptLicense': True}).status_code == 409
+        stopped = client.post('/api/local-h3/stop')
+        assert stopped.status_code == 200 and stopped.json()['cancelled'] is True
+        engine, _ = client.app.state.local_engines.resolve('comfyui-h3-lite')
+        engine.worker.join(5)
+        assert not engine.installing and engine.cancelled
+        status = client.get('/api/local-h3/status').json()['install']
+        assert not status['running'] and status['state'] == 'cancelled' and status['error'] is None
+        assert client.get(url.removesuffix('/actions')).json()['deployment']['state'] == 'cancelled'
+        assert not engine.connections()
+        # A fresh attempt after cancellation runs normally and reports a real installation failure.
+        (tmp_path / 'release').touch()
+        result = client.post(url, json={**request, 'acceptLicense': True})
+        assert result.json()['deployment']['state'] == 'downloading'
+        engine.worker.join(5)
         assert client.get(url.removesuffix('/actions')).json()['deployment']['state'] == 'failed'
 
 

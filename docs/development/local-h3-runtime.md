@@ -50,10 +50,16 @@ python -m opendirector.local_h3.cli generate --prompt "a fox in snow" --seconds 
 
 HTTP endpoints used by the UI:
 
-- `GET /api/local-h3/status`
+- `GET /api/local-h3/status` (`install.state`: `running`, `cancelling`, `cancelled`, `failed`)
 - `POST /api/local-h3/install` `{acceptLicense, reference}`
 - `POST /api/local-h3/start`, `POST /api/local-h3/stop`
 - `POST /api/local-h3/connection`
+
+`POST /api/local-h3/stop` also cancels an in-progress installation: it signals the
+shared download cancel event, terminates the active installer subprocess, and
+waits for the worker to exit. Downloaded chunks, `.part` files and their sidecars
+stay on disk for resume; verified files and other deployments are untouched.
+Stopping during active generation requests still returns `local_model_busy`.
 
 The server listens on `127.0.0.1:18188` (`OPENDIRECTOR_LOCAL_H3_PORT`). It is
 started on demand and stopped when the API shuts down.
@@ -76,8 +82,10 @@ deploy, stop, details and remove. Deploying opens a capability dialog:
 
 The dialog shows a recommended-configuration table (OS, GPU, VRAM, RAM, disk,
 driver), checked against the detected machine with ✓/✕, and per-capability
-progress bars driven by `/api/local-h3/status`. The dialog only installs
-capabilities; starting and stopping the service happens on the model card
+progress bars driven by `/api/local-h3/status`. During installation it also shows
+a cancel action and the cancelling, cancelled and failed states; cancelling keeps
+resumable files. The dialog only installs capabilities; starting and stopping the
+service happens on the model card
 (**Start environment** / **Stop model**). The connection is created
 automatically once a capability set is installed, even while the service is
 stopped. In that state the picker entry is disabled and explains that the local

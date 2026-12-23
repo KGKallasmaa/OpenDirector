@@ -47,10 +47,15 @@ python -m opendirector.local_h3.cli generate --prompt "雪地里的狐狸" --sec
 
 界面使用的接口：
 
-- `GET /api/local-h3/status`
+- `GET /api/local-h3/status`（`install.state`：`running`、`cancelling`、`cancelled`、`failed`）
 - `POST /api/local-h3/install` `{acceptLicense, reference}`
 - `POST /api/local-h3/start`、`POST /api/local-h3/stop`
 - `POST /api/local-h3/connection`
+
+`POST /api/local-h3/stop` 也会取消正在进行的安装：设置共享下载取消事件、终止当前
+安装子进程并等待 worker 退出。已下载分块、`.part` 文件及其元数据保留在磁盘上供
+继续下载，不删除已校验文件或其他部署的文件。存在活跃生成请求时仍然返回
+`local_model_busy`。
 
 服务只监听 `127.0.0.1:18188`（可用 `OPENDIRECTOR_LOCAL_H3_PORT` 修改），按需启动，
 API 关闭时一并停止。
@@ -67,7 +72,8 @@ ComfyUI API 只绑定回环地址，并要求每次启动生成的令牌头（`X
 - **全能参考**（`r2v`）额外下载 `ref2va` 扩散模型与 4 步 LoRA，解锁视频节点的参考模式。
 
 弹窗内是推荐配置表（系统、显卡、显存、内存、磁盘、驱动），按本机实测结果打 ✓/✕，
-并按能力显示下载进度（数据来自 `/api/local-h3/status`）。弹窗只负责安装能力；
+并按能力显示下载进度（数据来自 `/api/local-h3/status`）。安装过程中还提供取消操作，
+并区分正在取消、已取消和失败状态；取消会保留可续传文件。弹窗只负责安装能力；
 服务的启动与停止在模型卡片上完成（**一键拉起环境 / 停止模型**）。能力安装完成后
 连接会自动创建，即使服务尚未启动也会出现在列表里；此时条目置灰并提示本地服务未
 启动，在本地模型卡片点启动后即可选中。只提供首尾帧能力的模型会把单张参考图当作

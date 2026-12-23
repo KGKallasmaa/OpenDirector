@@ -46,6 +46,7 @@ export const models = {
   "models.localH3.size": "About {size} of weights",
   "models.localH3.license": "I understand and accept the ComfyUI (GPL-3.0) and MiniMax H3 community licenses",
   "models.localH3.blockerInstalling": "Installation is in progress. Download is available again when it finishes.",
+  "models.localH3.cancelled": "Installation was cancelled. Downloaded content was kept; you can resume installation.",
   "models.localH3.blockerBusy": "Wait for the current local model operation to finish before downloading.",
   "models.localH3.blockerNoCapability": "Select at least one capability before downloading.",
   "models.localH3.blockerLicense": "Accept the license above to enable downloading.",

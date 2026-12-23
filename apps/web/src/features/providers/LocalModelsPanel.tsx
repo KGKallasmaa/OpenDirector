@@ -106,6 +106,7 @@ const errorKeys: Record<string, MessageKey> = {
   local_model_platform: "localModels.error.platform",
   local_runtime_in_use: "localModels.error.runtimeInUse",
   local_model_busy: "localModels.error.busy",
+  local_model_cancel: "localModels.error.cancel",
   local_model_disk: "localModels.error.disk",
   local_model_runtime: "localModels.error.runtime",
   local_model_download: "localModels.error.download",
@@ -173,6 +174,7 @@ function LocalDeploymentProgress({
 }) {
   const t = useT();
   if (!deploymentBusy(deployment.state)) return null;
+  const cancelling = deployment.state === "cancelling";
   const metrics = localProgressMetrics(deployment);
   const phase = deployment.progress?.phase;
   const { sourceHost, fileHost } = deployment.progress ?? {};
@@ -192,9 +194,9 @@ function LocalDeploymentProgress({
     >
       <div className="cw-local-operation-phase">
         <span role="status">
-          {t((phase && phaseKeys[phase]) || localStateKey(deployment))}
+          {t(cancelling ? "localModels.state.cancelling" : (phase && phaseKeys[phase]) || localStateKey(deployment))}
         </span>
-        {metrics.elapsed !== null && (
+        {!cancelling && metrics.elapsed !== null && (
           <small>{t("localModels.phaseElapsed", { time: metrics.elapsed })}</small>
         )}
         {merging && completed != null && total != null && (
@@ -250,6 +252,27 @@ function LocalDeploymentProgress({
         <small className="cw-local-operation-artifact">
           {t("localModels.fileHost", { host: fileHost })}
         </small>
+      )}
+    </div>
+  );
+}
+
+function CancelledSetupNotice({ deployment }: { deployment: LocalDeployment }) {
+  const t = useT();
+  if (deployment.state !== "cancelled") return null;
+  const metrics = localProgressMetrics(deployment, 0);
+  const progress = deployment.progress;
+  const percent =
+    progress?.percent ??
+    metrics.percent ??
+    (typeof progress?.completed === "number" && typeof progress?.total === "number" && progress.total > 0
+      ? Math.floor((progress.completed / progress.total) * 100)
+      : null);
+  return (
+    <div className="cw-local-cancelled" role="status">
+      <span>{t("localModels.cancelledHint")}</span>
+      {percent !== null && (
+        <small>{t("localModels.resumePercent", { percent })}</small>
       )}
     </div>
   );
@@ -950,6 +973,7 @@ export function LocalModelsPanel({
                 <strong role="status">{t(target.state === "failed" ? "localLogs.setupFailed" : localStateKey(target))}</strong>
               )}
               <LocalDeploymentProgress deployment={target} />
+              <CancelledSetupNotice deployment={target} />
               {target.errorCode && (
                 <p>
                   {t(
@@ -973,13 +997,14 @@ export function LocalModelsPanel({
               device={snapshot.device} deployment={target} />
           )}
           <div className="cw-local-actions cw-local-wizard-actions">
-            {targetBusy && wizard.engine === "comfyui" ? null : targetBusy ? (
+            {targetBusy ? (
               <button
                 className="cw-settings-button"
                 disabled={
                   !wizard.actions.includes("stop") ||
                   pending !== null ||
-                  target.state === "stopping"
+                  target.state === "stopping" ||
+                  target.state === "cancelling"
                 }
                 onClick={() =>
                   void operate(wizard.id, () =>
@@ -987,7 +1012,9 @@ export function LocalModelsPanel({
                   )
                 }
               >
-                {t("localModels.cancelDeployment")}
+                {t(pending === wizard.id || target.state === "cancelling"
+                  ? "localModels.cancelling"
+                  : "localModels.cancelDeployment")}
               </button>
             ) : target?.state === "ready" ? (
               <button
@@ -1017,8 +1044,9 @@ export function LocalModelsPanel({
                 }
               >
                 {t(
-                  target?.state === "failed" ? "localLogs.retry" : target?.installed
-                    ? "localModels.start"
+                  target?.state === "failed" ? "localLogs.retry"
+                    : target?.state === "cancelled" && !target.installed ? "localModels.resume"
+                    : target?.installed ? "localModels.start"
                     : "localModels.deploy",
                 )}
               </button>
@@ -1200,6 +1228,7 @@ export function LocalModelsPanel({
                   {deployment && (
                     <LocalDeploymentProgress deployment={deployment} compact />
                   )}
+                  {deployment && <CancelledSetupNotice deployment={deployment} />}
                   {deployment?.errorCode && (
                     <p className="cw-model-feedback">
                       {t(
@@ -1211,7 +1240,8 @@ export function LocalModelsPanel({
                   <div className="cw-local-actions">
                     {!deployment ||
                     deployment.state === "failed" ||
-                    deployment.state === "stopped" ? (
+                    deployment.state === "stopped" ||
+                    deployment.state === "cancelled" ? (
                       <button
                         className="cw-settings-button cw-settings-button-primary"
                         disabled={
@@ -1243,12 +1273,13 @@ export function LocalModelsPanel({
                               : "localModels.setUp",
                         )}
                       </button>
-                    ) : !recipe.actions.includes("stop") ||
-                      (recipe.engine === "comfyui" && busy) ? null : (
+                    ) : !recipe.actions.includes("stop") ? null : (
                       <button
                         className="cw-settings-button"
                         disabled={
-                          pending !== null || deployment.state === "stopping"
+                          pending !== null ||
+                          deployment.state === "stopping" ||
+                          deployment.state === "cancelling"
                         }
                         onClick={() =>
                           void operate(recipe.id, () =>
@@ -1257,9 +1288,11 @@ export function LocalModelsPanel({
                         }
                       >
                         {t(
-                          busy
-                            ? "localModels.cancelDeployment"
-                            : "localModels.stop",
+                          pending === recipe.id || deployment.state === "cancelling"
+                            ? "localModels.cancelling"
+                            : busy
+                              ? "localModels.cancelDeployment"
+                              : "localModels.stop",
                         )}
                       </button>
                     )}

@@ -18,7 +18,7 @@ import httpx
 from opendirector import local_hardware
 from opendirector.local_model_paths import huggingface_paths
 from opendirector.local_h3 import hardware
-from opendirector.local_h3.errors import LocalH3Error
+from opendirector.local_h3.errors import LocalH3Cancelled, LocalH3Error
 from opendirector.local_h3.installer import Installer, Layout
 
 logger = logging.getLogger(__name__)
@@ -336,7 +336,11 @@ class Supervisor:
         self._watch_exit(self._process)
         started = int(time.time())
         deadline = time.monotonic() + timeout
+        cancel = getattr(self.installer, 'cancel_event', None)
         while time.monotonic() < deadline:
+            if cancel is not None and cancel.is_set():
+                self.stop()
+                raise LocalH3Cancelled()
             if self._process.poll() is not None:
                 raise LocalH3Error('local_h3_start', detail=self.log_tail())
             if self.healthy(port):

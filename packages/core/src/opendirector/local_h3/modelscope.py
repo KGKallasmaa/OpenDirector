@@ -22,7 +22,7 @@ from typing import Callable, Iterable
 import httpx
 
 from opendirector.local_download_sources import ORIGINS
-from opendirector.local_h3.errors import LocalH3Error
+from opendirector.local_h3.errors import LocalH3Cancelled, LocalH3Error
 
 CHUNK_BYTES = 32 * 1024 ** 2
 WORKERS = 6
@@ -122,10 +122,13 @@ def _range_target(client: httpx.Client, url: str, size: int) -> str:
         return str(response.url)
 
 
-def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Path) -> int:
+def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Path,
+                 cancel: threading.Event | None = None) -> int:
     last_error: Exception | None = None
     expected = end - start + 1
     for attempt in range(RETRIES):
+        if cancel is not None and cancel.is_set():
+            raise LocalH3Cancelled(path=part.name)
         try:
             with client.stream('GET', url, headers={'Range': f'bytes={start}-{end}'}) as response:
                 if response.status_code != 206:
@@ -135,29 +138,48 @@ def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Pat
                 with part.open('r+b') as handle:
                     handle.seek(start)
                     for block in response.iter_bytes(1024 * 1024):
+                        if cancel is not None and cancel.is_set():
+                            raise LocalH3Cancelled(path=part.name)
                         handle.write(block)
                         written += len(block)
                 if written != expected:
                     raise OSError(f'short range body: {written} != {expected}')
                 return written
+        except LocalH3Cancelled:
+            raise
         except (httpx.HTTPError, OSError) as error:
+            if cancel is not None and cancel.is_set():
+                raise LocalH3Cancelled(path=part.name) from error
             last_error = error
-            time.sleep(min(2 ** attempt, 10))
+            delay = min(2 ** attempt, 10)
+            if cancel is not None:
+                if cancel.wait(delay):
+                    raise LocalH3Cancelled(path=part.name)
+            else:
+                time.sleep(delay)
     raise LocalH3Error('local_h3_download', path=part.name) from last_error
 
 
 def download(client: httpx.Client, url: str, destination: Path, *, size: int, sha256: str,
-             workers: int = WORKERS, chunk_bytes: int = CHUNK_BYTES,
+             workers: int | None = None, chunk_bytes: int | None = None,
              progress: Callable[[int, int], None] | None = None,
              cancel: threading.Event | None = None) -> str:
     """Download one immutable artifact; returns 'reused' or 'downloaded'."""
+    if workers is None:
+        workers = WORKERS
+    if chunk_bytes is None:
+        chunk_bytes = CHUNK_BYTES
     if verify(destination, size, sha256):
         if progress:
             progress(size, size)
         return 'reused'
+    if cancel is not None and cancel.is_set():
+        raise LocalH3Cancelled(path=destination.name)
     destination.parent.mkdir(parents=True, exist_ok=True)
     part = destination.with_name(destination.name + '.part')
     final_url = url if url.startswith(ORIGINS['huggingface'] + '/') else _range_target(client, url, size)
+    if cancel is not None and cancel.is_set():
+        raise LocalH3Cancelled(path=destination.name)
     done = _load_meta(part, size, sha256)
     if not part.is_file() or part.stat().st_size != size:
         done = []
@@ -175,8 +197,10 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
     def work(chunk: tuple[int, int, int]) -> None:
         nonlocal transferred
         index, start, end = chunk
-        written = _fetch_range(client, final_url, start, end, part)
+        written = _fetch_range(client, final_url, start, end, part, cancel)
         with lock:
+            if cancel is not None and cancel.is_set():
+                raise LocalH3Cancelled(path=destination.name)
             done.append([index, start, end])
             done.sort()
             _write_meta(part, size, sha256, done)
@@ -209,15 +233,21 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
             if failure is None and not (cancel is not None and cancel.is_set()):
                 fill()
         if cancel is not None and cancel.is_set():
-            raise LocalH3Error('local_h3_download', path=destination.name)
+            raise LocalH3Cancelled(path=destination.name)
         if failure is not None:
+            if cancel is not None and cancel.is_set():
+                raise LocalH3Cancelled(path=destination.name) from failure
             raise failure
+    if cancel is not None and cancel.is_set():
+        raise LocalH3Cancelled(path=destination.name)
     if progress:
         progress(size, size)
     if sha256_file(part) != sha256:
         part.unlink(missing_ok=True)
         part.with_name(part.name + '.json').unlink(missing_ok=True)
         raise LocalH3Error('local_h3_integrity', path=destination.name)
+    if cancel is not None and cancel.is_set():
+        raise LocalH3Cancelled(path=destination.name)
     os.replace(part, destination)
     part.with_name(part.name + '.json').unlink(missing_ok=True)
     return 'downloaded'

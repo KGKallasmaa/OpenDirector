@@ -14,12 +14,13 @@ from opendirector.domain.providers.local_catalog import ActionName, Recipe, mode
 from opendirector.domain.providers.local_models import CachedWeight, local_error
 from opendirector.domain.projects import ProjectError
 from opendirector.local_h3 import catalog, moss
-from opendirector.local_h3.errors import LocalH3Error
+from opendirector.local_h3.errors import LocalH3Cancelled, LocalH3Error
 from opendirector.local_h3.manager import LocalH3Manager
 from opendirector.local_h3.moss_runtime import MossManager
 
 
 logger = logging.getLogger(__name__)
+CANCEL_TIMEOUT = 30.0
 
 
 class DeploymentControl(BaseModel):
@@ -222,6 +223,10 @@ class ComfyEngine:
         self.busy = host.busy
         self.worker: threading.Thread | None = None
         self.failure: str | None = None
+        self.cancel_event: threading.Event | None = None
+        self._cancelling = False
+        self._cancelled = False
+        self._cancel_progress: dict[str, object] | None = None
         self.lock = asyncio.Lock()
 
     def directories(self) -> dict[str, str]:
@@ -235,25 +240,62 @@ class ComfyEngine:
         if self.installing:
             progress = await asyncio.to_thread(self.progress)
             return {'id': recipe_id, 'recipeId': recipe_id, 'installed': False,
-                    'state': 'downloading',
+                    'state': 'cancelling' if self._cancelling else 'downloading',
                     'progress': progress}
         status = await asyncio.to_thread(self.manager.status)
         capabilities = [key for key, enabled in status['capabilities'].items() if enabled]
-        if not self.failure and not capabilities and not status['env_ready'] and not status['weights_bytes']:
-            return None
-        if status['running']:
-            state = 'running'
-        elif self.failure:
+        progress = None
+        interrupted = None
+        if not self.failure:
+            if self._cancelled:
+                progress = self._cancel_progress or await asyncio.to_thread(
+                    self.manager.installer.interrupted_progress)
+            else:
+                interrupted = await asyncio.to_thread(self.manager.installer.interrupted_progress)
+        if self.failure:
             state = 'failed'
+        elif status['running']:
+            state = 'running'
+        elif self._cancelled or interrupted:
+            state = 'cancelled'
+            if not self._cancelled:
+                progress = interrupted
+        elif not capabilities and not status['env_ready'] and not status['weights_bytes']:
+            return None
         else:
             state = 'stopped'
-        return {'id': recipe_id, 'recipeId': recipe_id, 'installed': status['installed'],
-                'state': state, 'errorCode': 'local_model_download' if self.failure else None,
-                'capabilities': capabilities, 'totalBytes': status['weights_bytes']}
+        record = {'id': recipe_id, 'recipeId': recipe_id, 'installed': status['installed'],
+                  'state': state, 'errorCode': 'local_model_download' if self.failure else None,
+                  'capabilities': capabilities, 'totalBytes': status['weights_bytes']}
+        if progress:
+            record['progress'] = progress
+        return record
 
     @property
     def installing(self) -> bool:
         return self.worker is not None and self.worker.is_alive()
+
+    @property
+    def cancelling(self) -> bool:
+        return self.installing and self._cancelling
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancelled and not self.installing
+
+    def install_state(self) -> str | None:
+        if self.installing:
+            return 'cancelling' if self._cancelling else 'running'
+        if self.failure:
+            return 'failed'
+        if self._cancelled:
+            return 'cancelled'
+        try:
+            if self.manager.installer.interrupted_progress():
+                return 'cancelled'
+        except OSError:
+            pass
+        return None
 
     def progress(self) -> dict[str, object] | None:
         transfer = self.manager.installer.transfer
@@ -269,6 +311,48 @@ class ComfyEngine:
             progress['sourceHost'] = host
         return progress
 
+    def _capture_progress(self) -> dict[str, object] | None:
+        try:
+            value = self.progress()
+            return dict(value) if isinstance(value, dict) else None
+        except Exception:
+            return None
+
+    def _clear_cancelled(self) -> None:
+        self._cancelled = False
+        self._cancelling = False
+        self._cancel_progress = None
+        try:
+            self.manager.installer.clear_interrupted()
+        except OSError:
+            pass
+
+    def _mark_success(self) -> None:
+        self.failure = None
+        self._clear_cancelled()
+
+    def _mark_cancelled(self, progress: dict[str, object] | None = None) -> None:
+        self.failure = None
+        self._cancelled = True
+        self._cancelling = False
+        if progress is not None:
+            self._cancel_progress = progress
+        if self._cancel_progress is None:
+            self._cancel_progress = self._capture_progress()
+        try:
+            self.manager.installer.mark_interrupted(self._cancel_progress)
+        except OSError:
+            pass
+        self.logs.mark('stopped')
+        self.catalog_revision += 1
+
+    def _mark_failure(self, failure: str, log_error: str) -> None:
+        self.failure = failure
+        self._cancelled = False
+        self._cancelling = False
+        self._cancel_progress = None
+        self.logs.mark('failed', error=log_error)
+
     def recipe_for_config(self, config: dict[str, object]) -> str | None:
         if (config.get('protocol') == 'comfyui' and config.get('kind') == 'video'
                 and config.get('modelId') == catalog.MODEL_ID and config.get('localCapabilities')
@@ -279,14 +363,22 @@ class ComfyEngine:
     def connections(self) -> list[dict[str, object]]:
         return [item for item in self.configs.list() if self.recipe_for_config(item)]
 
-    def check_idle(self) -> None:
-        if self.installing or any(
+    def active_busy(self) -> bool:
+        return any(
             self.busy(item['id']) for item in self.configs.list()
             if item['protocol'] == 'comfyui' and item['kind'] == self.kind
-        ):
+        )
+
+    def check_idle(self) -> None:
+        if self.installing or self.active_busy():
             raise local_error('local_model_busy')
 
-    def install_runtime(self, capabilities: list[str] | None) -> None:
+    def check_active(self) -> None:
+        if self.active_busy():
+            raise local_error('local_model_busy')
+
+    def install_runtime(self, capabilities: list[str] | None,
+                        cancel: threading.Event | None = None) -> None:
         self.logs.mark('environment', begin=True)
         last = None
 
@@ -306,11 +398,27 @@ class ComfyEngine:
             last = key
 
         try:
-            self.manager.installer.install(accept_license=True, capabilities=capabilities, progress=progress)
+            self.manager.installer.install(accept_license=True, capabilities=capabilities,
+                                           progress=progress, cancel=cancel)
+        except LocalH3Cancelled:
+            raise
         except Exception as error:
             code = error.code if isinstance(error, LocalH3Error) else type(error).__name__
             self.logs.append_runtime_line(f'ERROR [{code}]')
             raise
+
+    def _new_cancel_event(self) -> threading.Event:
+        event = threading.Event()
+        self.cancel_event = event
+        self.manager.installer.cancel_event = event
+        self._cancelling = False
+        self._cancelled = False
+        self._cancel_progress = None
+        try:
+            self.manager.installer.clear_interrupted()
+        except OSError:
+            pass
+        return event
 
     def begin_install(self, accept_license: bool, capabilities: list[str]) -> dict[str, bool]:
         if not accept_license:
@@ -319,16 +427,25 @@ class ComfyEngine:
         if not set(capabilities).issubset(catalog.CAPABILITY_IDS):
             raise local_error('local_model_recipe', 422)
         self.failure = None
+        event = self._new_cancel_event()
 
         def run() -> None:
             try:
-                self.install_runtime(capabilities or None)
+                self.install_runtime(capabilities or None, cancel=event)
+                if event.is_set():
+                    raise LocalH3Cancelled()
                 self.register_connection(None, True)
+                self._mark_success()
                 self.logs.mark('stopped')
+            except LocalH3Cancelled:
+                self._mark_cancelled()
             except Exception as error:
                 logger.exception('H3 installation or registration failed')
-                self.logs.mark('failed', error='local_model_download')
-                self.failure = str(error)
+                self._mark_failure(str(error), 'local_model_download')
+            finally:
+                self._cancelling = False
+                if self.manager.installer.cancel_event is event:
+                    self.manager.installer.cancel_event = None
 
         self.worker = threading.Thread(target=run, name='local-h3-install', daemon=True)
         self.worker.start()
@@ -346,7 +463,7 @@ class ComfyEngine:
             raise ProjectError(str(error), 409, code=error.code) from None
         if not value['localCapabilities']:
             error = LocalH3Error('local_h3_not_installed')
-            raise ProjectError(str(error), 409, code=error.code)
+            raise ProjectError(str(error), 409, code=error.code) from None
         existing = next(iter(self.connections()), None)
         saved = self.configs.save(value['kind'], value['url'], value['modelId'], '',
                                  existing['id'] if existing else None, connection_type='self_hosted',
@@ -354,11 +471,49 @@ class ComfyEngine:
         self.catalog_revision += 1
         return saved
 
+    async def _cancel_install(self) -> dict[str, object]:
+        worker = self.worker
+        event = self.cancel_event
+        self._cancelling = True
+        if self._cancel_progress is None:
+            self._cancel_progress = await asyncio.to_thread(self._capture_progress)
+        if event is not None:
+            event.set()
+        try:
+            await asyncio.to_thread(self.manager.installer.terminate_active)
+        except Exception:
+            logger.warning('Unable to terminate the active local model installer process', exc_info=True)
+        if worker is not None:
+            await asyncio.to_thread(worker.join, CANCEL_TIMEOUT)
+            if worker.is_alive():
+                self._cancelling = False
+                raise local_error('local_model_cancel', 409)
+        self._cancelling = False
+        if self._cancelled:
+            self.catalog_revision += 1
+            return {'stopped': True, 'cancelled': True}
+        if self.failure:
+            return {'stopped': False, 'failed': True}
+        # The installation finished before cancellation took effect. Stop any service it started.
+        stopped = await asyncio.to_thread(self.manager.stop)
+        self.logs.mark('stopped')
+        self.catalog_revision += 1
+        self._clear_cancelled()
+        return {'stopped': stopped}
+
     async def perform(self, command: LocalAction) -> dict[str, object]:
         async with self.lock:
-            self.check_idle()
             capabilities = list(command.capabilities)
             try:
+                if command.action == 'stop':
+                    self.check_active()
+                    if self.installing:
+                        return await self._cancel_install()
+                    stopped = await asyncio.to_thread(self.manager.stop)
+                    self.logs.mark('stopped')
+                    self.catalog_revision += 1
+                    return {'stopped': stopped}
+                self.check_idle()
                 if command.action == 'deploy':
                     return self.begin_install(command.accept_license, capabilities)
                 if command.action in ('start', 'restart'):
@@ -372,13 +527,10 @@ class ComfyEngine:
                     except Exception:
                         self.logs.mark('failed', error='local_model_start')
                         raise
+                    self.failure = None
+                    self._clear_cancelled()
                     self.logs.mark('service')
                     return {'pid': running.pid, 'port': running.port}
-                if command.action == 'stop':
-                    stopped = await asyncio.to_thread(self.manager.stop)
-                    self.logs.mark('stopped')
-                    self.catalog_revision += 1
-                    return {'stopped': stopped}
                 if command.action != 'remove' or not (capabilities or command.models or command.framework):
                     raise local_error('local_model_recipe', 422)
                 if not set(capabilities).issubset(catalog.CAPABILITY_IDS):
@@ -386,6 +538,7 @@ class ComfyEngine:
                 value = await asyncio.to_thread(self.manager.uninstall, capabilities or None,
                                                 models=command.models, framework=command.framework)
                 self.failure = None
+                self._clear_cancelled()
                 if not any(value.capabilities.values()) or command.framework:
                     for item in self.connections():
                         self.configs.delete(item['id'])
@@ -452,9 +605,21 @@ class MossEngine(ComfyEngine):
             return moss.RECIPE_ID
         return None
 
+    def _normalize_progress(self, progress: dict[str, object]) -> dict[str, object]:
+        step = progress.get('step')
+        if step == 'weights':
+            progress.update(phase='downloading_weights', completedBytes=progress.get('downloaded'),
+                            totalBytes=progress.get('total'))
+        elif step == 'package':
+            progress.setdefault('phase', 'downloading_package')
+            progress.setdefault('completedBytes', progress.get('downloaded'))
+            progress.setdefault('totalBytes', progress.get('total'))
+        return progress
+
     async def deployment(self, recipe_id: str) -> dict[str, object] | None:
-        if not self.installing and not self.failure and self.manager.removed:
-            return None
+        if not self.installing and not self.failure and not self._cancelled and self.manager.removed:
+            if not await asyncio.to_thread(self.manager.installer.interrupted_progress):
+                return None
         record = await super().deployment(recipe_id)
         if record:
             if record['state'] == 'running':
@@ -464,40 +629,59 @@ class MossEngine(ComfyEngine):
             if self.failure:
                 record.update(state='failed', errorCode=self.failure)
             if progress := record.get('progress'):
-                step = progress.get('step')
-                if step == 'weights':
-                    progress.update(phase='downloading_weights', completedBytes=progress.get('downloaded'),
-                                    totalBytes=progress.get('total'))
-                elif step == 'package':
-                    record['state'] = 'downloading'
-                elif step == 'dependencies':
-                    record['state'] = 'preparing'
-                elif step == 'installed':
-                    record.update(state='starting', progress={'phase': 'launching_process'})
+                progress = dict(progress)
+                if record['state'] in ('cancelling', 'cancelled'):
+                    record['progress'] = self._normalize_progress(progress)
                 else:
-                    record.update(state='preparing', progress={'phase': 'creating_environment',
-                                                              'sourceHost': progress.get('sourceHost', '')})
+                    step = progress.get('step')
+                    if step == 'weights':
+                        progress.update(phase='downloading_weights', completedBytes=progress.get('downloaded'),
+                                        totalBytes=progress.get('total'))
+                    elif step == 'package':
+                        record['state'] = 'downloading'
+                    elif step == 'dependencies':
+                        record['state'] = 'preparing'
+                    elif step == 'installed':
+                        record.update(state='starting', progress={'phase': 'launching_process'})
+                    else:
+                        record.update(state='preparing', progress={'phase': 'creating_environment',
+                                                                  'sourceHost': progress.get('sourceHost', '')})
+                    record['progress'] = progress
         return record
 
-    def install(self, accelerated: bool) -> None:
+    def install(self, accelerated: bool, cancel: threading.Event | None = None) -> None:
+        cancel = cancel if cancel is not None else self.cancel_event
         try:
             capabilities = ['t2i', 'accelerated'] if accelerated else ['t2i']
-            self.install_runtime(capabilities)
+            self.install_runtime(capabilities, cancel=cancel)
+            if cancel is not None and cancel.is_set():
+                raise LocalH3Cancelled()
             self.logs.mark('start')
-            self.start_and_connect(accelerated)
+            self.start_and_connect(accelerated, cancel)
+        except LocalH3Cancelled:
+            self._mark_cancelled()
         except Exception as error:
             logger.exception('MOSS installation or startup failed')
             if isinstance(error, ProjectError):
-                self.failure = error.code
+                failure = error.code
             else:
-                self.failure = {'local_h3_space': 'local_model_disk', 'local_h3_source': 'local_model_runtime',
-                                'local_h3_python': 'local_model_runtime'}.get(getattr(error, 'code', None), 'local_model_download')
+                failure = {'local_h3_space': 'local_model_disk', 'local_h3_source': 'local_model_runtime',
+                           'local_h3_python': 'local_model_runtime'}.get(getattr(error, 'code', None), 'local_model_download')
+            self._mark_failure(failure, failure)
+        finally:
+            self._cancelling = False
+            if cancel is not None and self.manager.installer.cancel_event is cancel:
+                self.manager.installer.cancel_event = None
 
-            self.logs.mark('failed', error=self.failure)
-
-    def start_and_connect(self, accelerated: bool | None) -> None:
+    def start_and_connect(self, accelerated: bool | None,
+                          cancel: threading.Event | None = None) -> None:
+        if cancel is not None and cancel.is_set():
+            raise LocalH3Cancelled()
         try:
             self.manager.start(accelerated)
+            if cancel is not None and cancel.is_set():
+                self.manager.stop()
+                raise LocalH3Cancelled()
             self.logs.mark('service')
             try:
                 self.register_connection(None, False)
@@ -505,6 +689,9 @@ class MossEngine(ComfyEngine):
                 self.manager.stop()
                 raise
             self.failure = None
+            self._clear_cancelled()
+        except LocalH3Cancelled:
+            raise
         except (LocalH3Error, OSError) as error:
             raise local_error('local_model_start') from error
 
@@ -525,14 +712,16 @@ class MossEngine(ComfyEngine):
                     self.configs.delete(item['id'])
                     self.catalog_revision += 1
                 self.failure = None
+                self._clear_cancelled()
                 return
             if command.action == 'deploy':
                 if await asyncio.to_thread(self.manager.supervisor.running):
                     raise local_error('local_model_busy')
                 await asyncio.to_thread(self.manager.installer.select_profile)
                 self.failure = None
+                event = self._new_cancel_event()
                 self.install_accelerated = command.accelerated is not False
-                self.worker = threading.Thread(target=self.install, args=(self.install_accelerated,),
+                self.worker = threading.Thread(target=self.install, args=(self.install_accelerated, event),
                                                name='local-moss-install', daemon=True)
                 self.worker.start()
                 return

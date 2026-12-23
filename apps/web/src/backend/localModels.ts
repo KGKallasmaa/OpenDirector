@@ -9,7 +9,9 @@ export type DeploymentState =
   | "running"
   | "ready"
   | "stopping"
+  | "cancelling"
   | "stopped"
+  | "cancelled"
   | "failed";
 export interface LocalRecipe {
   id: string;
@@ -138,7 +140,7 @@ export interface LocalModelsSnapshot {
   deployments: LocalDeployment[];
 }
 export function deploymentBusy(state: DeploymentState) {
-  return ["preparing", "downloading", "starting", "stopping"].includes(state);
+  return ["preparing", "downloading", "starting", "stopping", "cancelling"].includes(state);
 }
 
 export function useLocalModels(onCatalogChanged: () => Promise<void>) {

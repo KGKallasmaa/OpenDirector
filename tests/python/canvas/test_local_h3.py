@@ -11,7 +11,7 @@ import pytest
 from opendirector import local_hardware
 from opendirector.local_h3 import hardware, modelscope, supervisor
 from opendirector.local_h3.client import ComfyUIClient, video_outputs
-from opendirector.local_h3.errors import LocalH3Error
+from opendirector.local_h3.errors import LocalH3Cancelled, LocalH3Error
 from opendirector.local_h3.workflow import align_frames, build_h3_workflow
 
 pytestmark = pytest.mark.cpu
@@ -87,6 +87,209 @@ def test_download_is_resumable(tmp_path, range_server, monkeypatch):
         modelscope.download(client, f'{range_server}/model', destination, size=len(PAYLOAD),
                             sha256=hashlib.sha256(PAYLOAD).hexdigest(), workers=2, chunk_bytes=256 * 1024)
     assert destination.read_bytes() == PAYLOAD
+
+
+def test_download_cancel_preserves_part_and_resumes_only_missing_ranges(tmp_path, range_server):
+    data = PAYLOAD[:1024 * 1024]
+    digest = hashlib.sha256(data).hexdigest()
+    destination = tmp_path / 'cancelled.safetensors'
+    cancel = threading.Event()
+    calls = []
+
+    def handler(request):
+        rng = request.headers.get('range')
+        calls.append(rng)
+        if rng == 'bytes=0-0':
+            return httpx.Response(206, content=data[:1], headers={'content-range': f'bytes 0-0/{len(data)}'})
+        start, end = (int(value) for value in rng.removeprefix('bytes=').split('-'))
+        return httpx.Response(206, content=data[start:end + 1])
+
+    with httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+        def progress(done, total):
+            if done >= 256 * 1024:
+                cancel.set()
+        with pytest.raises(LocalH3Cancelled):
+            modelscope.download(client, 'https://example.test/model', destination,
+                                size=len(data), sha256=digest, workers=1,
+                                chunk_bytes=256 * 1024, progress=progress, cancel=cancel)
+        part = destination.with_name(destination.name + '.part')
+        meta = json.loads(part.with_name(part.name + '.json').read_text())
+        assert not destination.exists() and part.exists()
+        assert meta['done'] == [[0, 0, 256 * 1024 - 1]]
+        assert calls == ['bytes=0-0', 'bytes=0-262143']
+        before = list(calls)
+        result = modelscope.download(client, 'https://example.test/model', destination,
+                                     size=len(data), sha256=digest, workers=2,
+                                     chunk_bytes=256 * 1024, cancel=threading.Event())
+    assert result == 'downloaded' and destination.read_bytes() == data
+    resumed = calls[len(before):]
+    assert 'bytes=0-262143' not in resumed
+    assert set(resumed) - {'bytes=0-0'} == {f'bytes={start}-{start + 256 * 1024 - 1}'
+                                            for start in range(256 * 1024, len(data), 256 * 1024)}
+
+
+def test_download_cancel_at_completion_keeps_verified_destination(tmp_path):
+    data = b'complete-model-bytes'
+    digest = hashlib.sha256(data).hexdigest()
+    destination = tmp_path / 'model.bin'
+    destination.write_bytes(data)
+    cancel = threading.Event()
+    cancel.set()
+    with httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail('unexpected request'))) as client:
+        assert modelscope.download(client, 'https://example.test/model', destination,
+                                   size=len(data), sha256=digest, cancel=cancel) == 'reused'
+    assert destination.read_bytes() == data
+
+
+def test_download_cancel_races_completion_without_publishing_partial(tmp_path):
+    data = b'race-model-bytes'
+    digest = hashlib.sha256(data).hexdigest()
+    destination = tmp_path / 'model.bin'
+    cancel = threading.Event()
+    calls = []
+
+    def handler(request):
+        rng = request.headers.get('range')
+        calls.append(rng)
+        if rng == 'bytes=0-0':
+            return httpx.Response(206, content=data[:1], headers={'content-range': f'bytes 0-0/{len(data)}'})
+        return httpx.Response(206, content=data)
+
+    def progress(done, total):
+        if done == total:
+            cancel.set()
+
+    with httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+        with pytest.raises(LocalH3Cancelled):
+            modelscope.download(client, 'https://example.test/model', destination,
+                                size=len(data), sha256=digest, workers=1, chunk_bytes=len(data),
+                                progress=progress, cancel=cancel)
+        part = destination.with_name(destination.name + '.part')
+        meta = json.loads(part.with_name(part.name + '.json').read_text())
+        assert not destination.exists() and meta['done'] == [[0, 0, len(data) - 1]]
+        calls.clear()
+        assert modelscope.download(client, 'https://example.test/model', destination,
+                                   size=len(data), sha256=digest, cancel=threading.Event()) == 'downloaded'
+    assert destination.read_bytes() == data
+    assert calls == ['bytes=0-0'] or calls == []
+
+
+def test_download_cancel_stops_an_active_network_write(tmp_path):
+    data = b'x' * (2 * 1024 * 1024)
+
+    class SlowHandler(BaseHTTPRequestHandler):
+        written = threading.Event()
+        release = threading.Event()
+
+        def do_GET(self):
+            header = self.headers.get('Range')
+            if header != f'bytes=0-{len(data) - 1}':
+                body = data[:1]
+                self.send_response(206)
+                self.send_header('Content-Range', f'bytes 0-0/{len(data)}')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(206)
+            self.send_header('Content-Range', f'bytes 0-{len(data) - 1}/{len(data)}')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data[:1024 * 1024])
+            self.wfile.flush()
+            self.written.set()
+            self.release.wait(5)
+            try:
+                self.wfile.write(data[1024 * 1024:])
+                self.wfile.flush()
+            except OSError:
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), SlowHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    destination = tmp_path / 'slow.bin'
+    cancel = threading.Event()
+    outcome = {}
+
+    def run():
+        try:
+            with httpx.Client() as client:
+                modelscope.download(client, f'http://127.0.0.1:{server.server_address[1]}/slow',
+                                    destination, size=len(data), sha256=hashlib.sha256(data).hexdigest(),
+                                    workers=1, chunk_bytes=len(data), cancel=cancel)
+        except BaseException as error:
+            outcome['error'] = error
+
+    try:
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        assert SlowHandler.written.wait(5)
+        cancel.set()
+        SlowHandler.release.set()
+        worker.join(5)
+        assert not worker.is_alive()
+    finally:
+        server.shutdown()
+    assert isinstance(outcome['error'], LocalH3Cancelled)
+    assert not destination.exists()
+    part = destination.with_name(destination.name + '.part')
+    meta = json.loads(part.with_name(part.name + '.json').read_text())
+    assert meta['done'] == []
+
+
+def test_parallel_downloads_cancel_only_target_and_keep_peer_finished(tmp_path):
+    payloads = {'a': b'a' * 1024, 'b': b'b' * 1024}
+    digests = {name: hashlib.sha256(data).hexdigest() for name, data in payloads.items()}
+    started = {name: threading.Event() for name in payloads}
+    release = {name: threading.Event() for name in payloads}
+    cancelled = threading.Event()
+
+    def handler(request):
+        name = request.url.path.strip('/').split('/')[-1]
+        data = payloads[name]
+        rng = request.headers.get('range')
+        if rng == 'bytes=0-0':
+            return httpx.Response(206, content=data[:1],
+                                  headers={'content-range': f'bytes 0-0/{len(data)}'})
+        started[name].set()
+        release[name].wait(5)
+        if name == 'a' and cancelled.is_set():
+            return httpx.Response(206, content=data)
+        return httpx.Response(206, content=data)
+
+    outcomes = {}
+    def run(name, cancel):
+        try:
+            destination = tmp_path / f'{name}.bin'
+            with httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+                outcomes[name] = modelscope.download(
+                    client, f'https://example.test/{name}', destination,
+                    size=len(payloads[name]), sha256=digests[name], workers=1,
+                    chunk_bytes=len(payloads[name]), cancel=cancel)
+        except BaseException as error:
+            outcomes[name] = error
+
+    threads = {
+        'a': threading.Thread(target=run, args=('a', cancelled)),
+        'b': threading.Thread(target=run, args=('b', threading.Event())),
+    }
+    for thread in threads.values():
+        thread.start()
+    assert started['a'].wait(5) and started['b'].wait(5)
+    cancelled.set()
+    release['a'].set()
+    release['b'].set()
+    for thread in threads.values():
+        thread.join(5)
+        assert not thread.is_alive()
+    assert isinstance(outcomes['a'], LocalH3Cancelled)
+    assert not (tmp_path / 'a.bin').exists()
+    assert (tmp_path / 'a.bin.part').exists()
+    assert outcomes['b'] == 'downloaded'
+    assert (tmp_path / 'b.bin').read_bytes() == payloads['b']
 
 
 def test_download_rejects_bad_digest(tmp_path, range_server):

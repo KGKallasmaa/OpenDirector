@@ -88,6 +88,7 @@ export interface LocalH3Status {
     running: boolean;
     error: string | null;
     progress: LocalH3InstallProgress | null;
+    state?: "running" | "cancelling" | "cancelled" | "failed" | null;
   };
 }
 
@@ -109,6 +110,13 @@ export function installLocalH3(acceptLicense: boolean, capabilities: string[]) {
   return request<{ started: boolean }>(
     "/local-h3/install",
     json("POST", { acceptLicense, capabilities }),
+  );
+}
+
+export function cancelLocalH3() {
+  return request<{ stopped?: boolean; cancelled?: boolean }>(
+    "/local-h3/stop",
+    json("POST", {}),
   );
 }
 

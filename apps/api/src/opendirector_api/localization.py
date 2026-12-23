@@ -82,6 +82,7 @@ ENGLISH_BY_CODE = {
     'local_h3_kind': 'The local H3 runtime only generates videos.',
     'local_h3_resume': 'Local results stay on this machine and cannot be resumed from a remote URL.',
     'local_h3_download': 'A model file could not be downloaded. Check the connection and retry.',
+    'local_h3_cancelled': 'The local model setup was cancelled.',
     'local_h3_integrity': 'A downloaded model file failed verification and was removed.',
     'local_h3_source': 'The ComfyUI source could not be obtained. Check the connection and retry.',
     'local_h3_python': 'The local Python environment could not be prepared.',

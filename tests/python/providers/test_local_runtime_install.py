@@ -4,6 +4,7 @@ import importlib.metadata
 import json
 from pathlib import Path
 import sys
+import threading
 import tomllib
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -748,3 +749,64 @@ def test_shared_worker_missing_httpx_requires_targeted_repair(tmp_path, monkeypa
     monkeypatch.setattr(backend, '_run', run)
     asyncio.run(backend.prepare(backend.spec))
     assert 'verify' in calls[-1] and backend.runtime_intact()
+
+
+def test_installer_cancel_preserves_resumable_part_and_verified_files_across_restart(tmp_path, monkeypatch):
+    import httpx
+    from opendirector import local_hardware
+    from opendirector.local_h3 import catalog, modelscope
+    from opendirector.local_h3.errors import LocalH3Cancelled
+    from opendirector.local_h3.installer import Installer
+
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'weights'))
+    (tmp_path / 'download-sources.toml').write_text('[policy]\nmode="official-only"', encoding='utf-8')
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 100 << 30)
+    monkeypatch.setattr(modelscope, 'CHUNK_BYTES', 2)
+    monkeypatch.setattr(modelscope, 'WORKERS', 1)
+    data = b'abcd'
+    item = catalog.Artifact('weights/model.bin', len(data), hashlib.sha256(data).hexdigest())
+    installer = Installer(tmp_path / 'windows')
+    monkeypatch.setattr(installer, 'model_files', lambda *args, **kwargs: [item])
+    installer.layout.models.mkdir(parents=True, exist_ok=True)
+    keep = installer.layout.models / 'keep-verified.bin'
+    keep.write_bytes(b'keep')
+    requests = []
+
+    def handler(request):
+        rng = request.headers.get('range')
+        requests.append(rng)
+        if rng == 'bytes=0-0':
+            return httpx.Response(206, content=data[:1],
+                                  headers={'content-range': f'bytes 0-0/{len(data)}'})
+        start, end = (int(value) for value in rng.removeprefix('bytes=').split('-'))
+        return httpx.Response(206, content=data[start:end + 1])
+
+    cancel = threading.Event()
+    with httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
+        installer._client = client
+
+        def progress(name, done, total):
+            if done >= 2:
+                cancel.set()
+
+        with pytest.raises(LocalH3Cancelled):
+            installer.ensure_models(progress=progress, cancel=cancel)
+        destination = installer.layout.models / item.path
+        part = destination.with_name(destination.name + '.part')
+        assert not destination.exists() and part.exists()
+        assert keep.read_bytes() == b'keep'
+
+        restarted = Installer(tmp_path / 'windows')
+        monkeypatch.setattr(restarted, 'model_files', lambda *args, **kwargs: [item])
+        restarted._client = client
+        partial = restarted.interrupted_progress()
+        assert partial and partial['completedBytes'] == 2 and partial['totalBytes'] == len(data)
+        assert partial['artifact'] == item.path
+        requests.clear()
+        assert restarted.ensure_models(cancel=threading.Event()) == {item.path: 'downloaded'}
+        assert destination.read_bytes() == data
+        assert 'bytes=0-1' not in requests
+        assert 'bytes=2-3' in requests
+        assert keep.read_bytes() == b'keep'
+        assert restarted.interrupted_progress() is None

@@ -791,3 +791,17 @@
     forced-color-adjust: none;
   }
 }
+
+.cw-local-cancelled {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--settings-border, #8883);
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  opacity: 0.85;
+}
+.cw-local-cancelled small {
+  opacity: 0.75;
+}

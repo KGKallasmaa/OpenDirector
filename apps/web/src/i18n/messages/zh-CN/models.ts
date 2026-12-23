@@ -46,6 +46,7 @@ export const models = {
   "models.localH3.size": "权重约 {size}",
   "models.localH3.license": "我已了解并接受 ComfyUI（GPL-3.0）与 MiniMax H3 社区许可",
   "models.localH3.blockerInstalling": "正在安装，安装完成后可继续下载。",
+  "models.localH3.cancelled": "已取消安装。已下载内容已保留，可继续安装。",
   "models.localH3.blockerBusy": "当前有本地模型操作正在处理，请等待完成后再下载。",
   "models.localH3.blockerNoCapability": "请先选择至少一项要下载的能力。",
   "models.localH3.blockerLicense": "请先勾选上方许可声明以启用下载。",
