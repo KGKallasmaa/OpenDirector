@@ -693,7 +693,6 @@ test("ComfyUI setup stages follow the operation, independent of file percentages
 });
 
 test("Local Model Progress — localProgressMetrics", () => {
-  // download metrics use bytes, keep a trusted rate past six seconds and estimate ETA
   {
     const deployment = {
       progress: {
@@ -729,7 +728,6 @@ test("Local Model Progress — localProgressMetrics", () => {
     assert.equal(slow.heartbeatSeconds, 7);
     assert.equal(formatTransferBytes(2048), "2.00 KiB");
   }
-  // explicit transfer states explain zero rate, retries, verification and stalls
   {
     const deployment = {
       progress: {
