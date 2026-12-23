@@ -16,6 +16,9 @@ INDEXES = {
     "pypi": ("https://pypi.org", "https://upload.pypi.org/legacy/"),
 }
 PLATFORMS = ("macosx_15_0_arm64", "manylinux_2_35_x86_64", "win_amd64")
+VERIFY_TIMEOUT_SECONDS = 480
+VERIFY_INITIAL_DELAY_SECONDS = 2
+VERIFY_MAX_DELAY_SECONDS = 20
 
 
 def checked_wheels(directory, version):
@@ -47,6 +50,20 @@ def missing_wheels(index, version, checksums):
     return [name for name in checksums if name not in published]
 
 
+def wait_for_published_wheels(index, version, checksums):
+    deadline = time.monotonic() + VERIFY_TIMEOUT_SECONDS
+    delay = VERIFY_INITIAL_DELAY_SECONDS
+    while True:
+        missing = missing_wheels(index, version, checksums)
+        if not missing:
+            return []
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return missing
+        time.sleep(min(delay, remaining))
+        delay = min(delay * 2, VERIFY_MAX_DELAY_SECONDS)
+
+
 def publish(index_name, version, directory, *, verified_hashes=None):
     checksums = checked_wheels(directory, version)
     if index_name == "pypi" and checksums != verified_hashes:
@@ -59,12 +76,13 @@ def publish(index_name, version, directory, *, verified_hashes=None):
              "--repository-url", upload_url, *(str(directory / name) for name in missing)],
             check=True,
         )
-    for _ in range(12):
-        if not missing_wheels(index, version, checksums):
-            print(f"Verified all {len(checksums)} wheel hashes at {index}/project/opendirector/{version}/")
-            return checksums
-        time.sleep(5)
-    raise ValueError(f"Timed out verifying the release wheels on {index}")
+    missing = wait_for_published_wheels(index, version, checksums)
+    if missing:
+        raise ValueError(
+            f"Timed out verifying the release wheels on {index}; missing: {', '.join(missing)}"
+        )
+    print(f"Verified all {len(checksums)} wheel hashes at {index}/project/opendirector/{version}/")
+    return checksums
 
 
 if __name__ == "__main__":
@@ -78,7 +96,7 @@ if __name__ == "__main__":
     if args.verify_only:
         index, _ = INDEXES[args.index]
         checksums = checked_wheels(args.directory, args.version)
-        missing = missing_wheels(index, args.version, checksums)
+        missing = wait_for_published_wheels(index, args.version, checksums)
         if missing:
             parser.error(f"Missing wheels on {index}: {', '.join(missing)}")
         print(f"Verified all {len(checksums)} wheel hashes at {index}/project/opendirector/{args.version}/")
