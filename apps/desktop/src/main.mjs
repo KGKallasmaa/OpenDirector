@@ -10,7 +10,7 @@ import { createUpdates } from './updates.mjs';
 import { Host, ownedURL, proxyRequest, trustedSenderEvent, videoPlayback } from './host.mjs';
 import { resolveHostEnv } from './environment.mjs';
 import { messages, localeFor } from './locale.mjs';
-import { createStartupController, presentWindow, startupActionFromURL, startupView } from './startup.mjs';
+import { createStartupController, presentWindow, startupActionFromURL, startupView, startupWindowCloseAction } from './startup.mjs';
 import { commandPath } from './command.mjs';
 import { showCommandGuide } from './command-guide.mjs';
 import { permissionGranted } from './permissions.mjs';
@@ -261,8 +261,11 @@ function createStartupWindow(view) {
     log.write(`Startup page exited: reason=${reason} exitCode=${exitCode}\n`);
   });
   current.on('close', event => {
-    if (!quitting) {
-      event.preventDefault();
+    if (quitting) return;
+    event.preventDefault();
+    if (startupWindowCloseAction(startupController?.state) === 'quit') {
+      void startupController?.perform('quit');
+    } else {
       current.hide();
     }
   });
@@ -327,86 +330,87 @@ async function openApplication({ host: activeHost, ready, startupWindow: startWi
       contextIsolation: true, sandbox: true, webSecurity: true },
   });
   window = mainWindow;
-  mainWindow.on('closed', () => {
-    projectSubscription?.abort();
-    projectSubscription = undefined;
-    if (window === mainWindow) window = undefined;
-  });
-  if (process.platform === 'win32') mainWindow.setMenuBarVisibility(false);
-  if (desktopChrome) {
-    const fullscreen = value => liveWindow()?.webContents.send('desktop:fullscreen', value);
-    mainWindow.on('enter-full-screen', () => fullscreen(true));
-    mainWindow.on('leave-full-screen', () => fullscreen(false));
-    mainWindow.webContents.on('did-finish-load', () => { if (liveWindow()) fullscreen(mainWindow.isFullScreen()); });
-    if (process.platform === 'darwin') {
-      for (const event of ['minimize', 'hide', 'restore', 'show']) mainWindow.on(event, applyBackdrop);
-    }
-  }
-  const traceURL = url => {
-    const target = new URL(url);
-    return ownedURL(url) && target.pathname === '/' && target.searchParams.has('traceProject');
-  };
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (traceURL(url)) {
-      const trace = new BrowserWindow({
-        parent: mainWindow, width: 1100, height: 760,
-        webPreferences: { session: owned, nodeIntegration: false,
-          contextIsolation: true, sandbox: true, webSecurity: true },
-      });
-      if (process.platform !== 'darwin') trace.removeMenu();
-      trace.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      trace.webContents.on('will-navigate', (event, target) => {
-        if (!traceURL(target)) event.preventDefault();
-      });
-      void trace.loadURL(url).catch(error => {
-        log.write(`Trace window failed: ${error.message}\n`);
-        if (!trace.isDestroyed()) trace.destroy();
-      });
-    } else if (new URL(url).protocol === 'https:') {
-      void shell.openExternal(url);
-    }
-    return { action: 'deny' };
-  });
-  mainWindow.webContents.on('will-navigate', (event, url) => { if (!ownedURL(url)) event.preventDefault(); });
-  mainWindow.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
-    exporting = false;
-    log.write(`Renderer exited: reason=${reason} exitCode=${exitCode}\n`);
-  });
-  mainWindow.on('close', event => { if (!quitting) { event.preventDefault(); mainWindow.hide(); } });
-  migration = migrationWizard({
-    parent: mainWindow, host: activeHost, getLocale: () => locale, log,
-    preferredProject: () => preferredLegacyProject,
-    deferred: () => migrationDeferred,
-    setDeferred: value => {
-      if (value === migrationDeferred) return;
-      migrationDeferred = value;
-      try { writeFileSync(deferredMigration, String(value), { mode: 0o600 }); }
-      catch { log.write('Legacy migration preference could not be saved\n'); }
-    },
-    onPublished: () => setImmediate(() => {
-      liveWindow()?.webContents.send('desktop:migration-done');
-    }),
-    onClose: () => { if (!quitting) liveWindow()?.focus(); },
-  });
-  menu();
   try {
+    mainWindow.on('closed', () => {
+      projectSubscription?.abort();
+      projectSubscription = undefined;
+      if (window === mainWindow) window = undefined;
+    });
+    if (process.platform === 'win32') mainWindow.setMenuBarVisibility(false);
+    if (desktopChrome) {
+      const fullscreen = value => liveWindow()?.webContents.send('desktop:fullscreen', value);
+      mainWindow.on('enter-full-screen', () => fullscreen(true));
+      mainWindow.on('leave-full-screen', () => fullscreen(false));
+      mainWindow.webContents.on('did-finish-load', () => { if (liveWindow()) fullscreen(mainWindow.isFullScreen()); });
+      if (process.platform === 'darwin') {
+        for (const event of ['minimize', 'hide', 'restore', 'show']) mainWindow.on(event, applyBackdrop);
+      }
+    }
+    const traceURL = url => {
+      const target = new URL(url);
+      return ownedURL(url) && target.pathname === '/' && target.searchParams.has('traceProject');
+    };
+    mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+      if (traceURL(url)) {
+        const trace = new BrowserWindow({
+          parent: mainWindow, width: 1100, height: 760,
+          webPreferences: { session: owned, nodeIntegration: false,
+            contextIsolation: true, sandbox: true, webSecurity: true },
+        });
+        if (process.platform !== 'darwin') trace.removeMenu();
+        trace.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        trace.webContents.on('will-navigate', (event, target) => {
+          if (!traceURL(target)) event.preventDefault();
+        });
+        void trace.loadURL(url).catch(error => {
+          log.write(`Trace window failed: ${error.message}\n`);
+          if (!trace.isDestroyed()) trace.destroy();
+        });
+      } else if (new URL(url).protocol === 'https:') {
+        void shell.openExternal(url);
+      }
+      return { action: 'deny' };
+    });
+    mainWindow.webContents.on('will-navigate', (event, url) => { if (!ownedURL(url)) event.preventDefault(); });
+    mainWindow.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
+      exporting = false;
+      log.write(`Renderer exited: reason=${reason} exitCode=${exitCode}\n`);
+    });
+    mainWindow.on('close', event => { if (!quitting) { event.preventDefault(); mainWindow.hide(); } });
+    migration = migrationWizard({
+      parent: mainWindow, host: activeHost, getLocale: () => locale, log,
+      preferredProject: () => preferredLegacyProject,
+      deferred: () => migrationDeferred,
+      setDeferred: value => {
+        if (value === migrationDeferred) return;
+        migrationDeferred = value;
+        try { writeFileSync(deferredMigration, String(value), { mode: 0o600 }); }
+        catch { log.write('Legacy migration preference could not be saved\n'); }
+      },
+      onPublished: () => setImmediate(() => {
+        liveWindow()?.webContents.send('desktop:migration-done');
+      }),
+      onClose: () => { if (!quitting) liveWindow()?.focus(); },
+    });
+    menu();
     await mainWindow.loadURL('opendirector://app/');
+    if (quitting || mainWindow.isDestroyed()) {
+      if (!mainWindow.isDestroyed()) mainWindow.destroy();
+      return;
+    }
+    if (startWindow && !startWindow.isDestroyed()) startWindow.destroy();
+    showMainWindow();
+    if (migrationAvailable && !process.argv.includes('--smoke')) {
+      void migration.open({ automatic: true });
+    }
+    return mainWindow;
   } catch (error) {
     migration?.destroy();
     migration = undefined;
     if (!mainWindow.isDestroyed()) mainWindow.destroy();
+    if (window === mainWindow) window = undefined;
     throw error;
   }
-  if (quitting || mainWindow.isDestroyed()) {
-    if (!mainWindow.isDestroyed()) mainWindow.destroy();
-    return;
-  }
-  if (startWindow && !startWindow.isDestroyed()) startWindow.destroy();
-  showMainWindow();
-  if (migrationAvailable && !process.argv.includes('--smoke')) {
-    void migration.open({ automatic: true });
-  }
-  return mainWindow;
 }
 
 async function quitFromStartup() {
@@ -437,6 +441,7 @@ async function start() {
       if (typeof manifest.python !== 'string' || manifest.python.startsWith('/') || manifest.python.split(/[\\/]/).includes('..')) throw new Error('Invalid runtime Python path');
       if (manifest.version !== 1 || manifest.platform !== process.platform || manifest.arch !== process.arch) throw new Error('Runtime platform does not match this application');
       const hostEnv = await resolveHostEnv({ runtimeBin: join(runtime, 'bin'), log });
+      if (quitting) return { host: undefined, ready: Promise.resolve() };
       hostEnv.OPENDIRECTOR_DESKTOP_USER_DATA = userData;
       const candidate = new Host({ python: join(runtime, manifest.python), log,
         env: { ...hostEnv, OPENDIRECTOR_DESKTOP_EXECUTABLE: process.execPath }, updates,

@@ -1,11 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import {
   createStartupController,
   presentWindow,
   startupActionFromURL,
   startupView,
+  startupWindowCloseAction,
 } from '../src/startup.mjs';
+import { createMigrationIpc } from '../src/migration-ipc.mjs';
 import { ownedURL, trustedSenderEvent } from '../src/host.mjs';
 
 function deferred() {
@@ -193,8 +198,8 @@ test('startup timeout and failure show localized recovery actions and invoke the
     assert.equal(view.strings.logs, locale === 'zh-CN' ? '打开诊断目录' : 'Open diagnostics folder');
     assert.equal(view.strings.quit, locale === 'zh-CN' ? '退出' : 'Quit');
     assert.match(view.detail, locale === 'zh-CN' ? /本地服务未能在规定时间内启动/ : /did not start in time/);
-    assert.match(view.detail, /Host startup timed out/);
-    assert.match(view.detail, /\/tmp\/desktop\.log/);
+    assert.doesNotMatch(view.detail, /Host startup timed out/);
+    assert.match(view.detail, locale === 'zh-CN' ? /诊断日志：\/tmp\/desktop\.log/ : /diagnostics log: \/tmp\/desktop\.log/);
     assert.equal(diagnostics, 0);
     assert.equal(quit, 0);
     await controller.perform('logs');
@@ -205,6 +210,187 @@ test('startup timeout and failure show localized recovery actions and invoke the
     assert.equal(diagnostics, 1);
     assert.equal(quit, 1);
   }
+});
+
+test('known startup failures are localized without leaking raw English details', () => {
+  const cases = [
+    ['Host startup timed out', /did not start in time/, /未能在规定时间内启动/],
+    ['Host exited (1)', /stopped before it was ready \(exit code 1\)/, /在就绪前停止（退出码 1）/],
+    ['Invalid runtime Python path', /bundled runtime is incomplete/, /内置运行时不完整/],
+    ['Runtime platform does not match this application', /does not match this platform/, /与当前系统平台不匹配/],
+    ['Host message exceeds the control limit', /invalid startup message/, /无效的启动消息/],
+    ['unexpected internal detail', /could not start/, /未能启动/],
+  ];
+  for (const [detail, en, zh] of cases) {
+    const english = startupView({ locale: 'en-US', state: 'error', detail, logFile: '/logs/desktop.log' });
+    const chinese = startupView({ locale: 'zh-CN', state: 'error', detail, logFile: '/logs/desktop.log' });
+    assert.match(english.detail, en);
+    assert.match(chinese.detail, zh);
+    assert.doesNotMatch(english.detail, /\.log.*internal detail/);
+    assert.doesNotMatch(chinese.detail, /Host |Invalid runtime|Runtime platform|control limit|internal detail/);
+    assert.match(english.detail, /diagnostics log: \/logs\/desktop\.log/);
+    assert.match(chinese.detail, /诊断日志：\/logs\/desktop\.log/);
+  }
+});
+
+test('startup failure restores and focuses a hidden or minimized startup window', async () => {
+  const ready = deferred();
+  const windows = [];
+  const controller = createStartupController({
+    createStartupWindow: view => {
+      const current = fakeWindow();
+      current.view = view;
+      current.visible = true;
+      windows.push(current);
+      return current;
+    },
+    updateStartupWindow: (current, view) => { current.view = view; },
+    startHost: async () => ({ host: { id: 1 }, ready: ready.promise }),
+    openMain: async () => {},
+    stopHost: async () => {},
+    openDiagnostics: async () => {},
+    quit: async () => {},
+    viewFor: (state, detail) => startupView({ locale: 'zh-CN', state, detail }),
+  });
+  const running = controller.start();
+  const current = windows[0];
+  current.hide();
+  current.minimize();
+  const before = { show: current.showCount, focus: current.focusCount, restore: current.restoreCount };
+  ready.reject(new Error('Host startup timed out'));
+  await running;
+  assert.equal(controller.state, 'error');
+  assert.equal(current.visible, true);
+  assert.equal(current.minimized, false);
+  assert.ok(current.showCount > before.show);
+  assert.ok(current.focusCount > before.focus);
+  assert.ok(current.restoreCount > before.restore);
+  assert.equal(startupWindowCloseAction('error'), 'quit');
+  assert.equal(startupWindowCloseAction('starting'), 'hide');
+  assert.equal(startupWindowCloseAction('ready'), 'hide');
+});
+
+test('quit during a pending startHost stops the Host returned after quit', async () => {
+  const spawnGate = deferred();
+  let quitting = false;
+  const stopped = [];
+  const windows = [];
+  const controller = createStartupController({
+    createStartupWindow: view => {
+      const current = fakeWindow();
+      current.view = view;
+      current.visible = true;
+      windows.push(current);
+      return current;
+    },
+    updateStartupWindow: (current, view) => { current.view = view; },
+    startHost: async () => spawnGate.promise,
+    openMain: async () => { throw new Error('openMain must not run after quit'); },
+    stopHost: async host => { stopped.push(host); },
+    openDiagnostics: async () => {},
+    quit: async () => { quitting = true; },
+    viewFor: state => startupView({ locale: 'en-US', state }),
+    isQuitting: () => quitting,
+  });
+  const running = controller.start();
+  await controller.perform('quit');
+  spawnGate.resolve({ host: { id: 7 }, ready: new Promise(() => {}) });
+  await running;
+  assert.deepEqual(stopped, [{ id: 7 }]);
+  assert.equal(controller.state, 'starting');
+  assert.equal(controller.host, undefined);
+});
+
+test('openMain failure shows the error state and retry can succeed later', async () => {
+  const firstReady = deferred();
+  const secondReady = deferred();
+  const windows = [];
+  let opens = 0;
+  const controller = createStartupController({
+    createStartupWindow: view => {
+      const current = fakeWindow();
+      current.view = view;
+      current.visible = true;
+      windows.push(current);
+      return current;
+    },
+    updateStartupWindow: (current, view) => { current.view = view; },
+    startHost: async () => ({ host: { id: opens + 1 }, ready: opens === 0 ? firstReady.promise : secondReady.promise }),
+    openMain: async () => {
+      opens += 1;
+      if (opens === 1) throw new Error('main load failed');
+    },
+    stopHost: async () => {},
+    openDiagnostics: async () => {},
+    quit: async () => {},
+    viewFor: (state, detail) => startupView({ locale: 'en-US', state, detail }),
+  });
+  const running = controller.start();
+  firstReady.resolve({});
+  await running;
+  assert.equal(controller.state, 'error');
+  assert.equal(windows[0].view.state, 'error');
+  const retrying = controller.retry();
+  secondReady.resolve({});
+  await retrying;
+  assert.equal(controller.state, 'ready');
+  assert.equal(opens, 2);
+});
+
+test('migration IPC handler is registered once and dispatches to the latest handler', async () => {
+  const handlers = new Map();
+  let registrations = 0;
+  const ipcMain = {
+    handle(channel, handler) {
+      registrations += 1;
+      if (handlers.has(channel)) throw new Error('duplicate handler');
+      handlers.set(channel, handler);
+    },
+  };
+  const ipc = createMigrationIpc(ipcMain);
+  const first = async () => 'first';
+  const second = async () => 'second';
+  ipc.set(first);
+  ipc.set(second);
+  assert.equal(registrations, 1);
+  assert.equal(await handlers.get('migration:action')({}, 'detect'), 'second');
+  ipc.clear(second);
+  assert.equal(await handlers.get('migration:action')({}, 'detect'), undefined);
+  ipc.set(first);
+  assert.equal(registrations, 1);
+  assert.equal(await handlers.get('migration:action')({}, 'detect'), 'first');
+});
+
+test('startup page script applies localized query views, updates, and action URLs', () => {
+  const elements = Object.fromEntries(['title', 'detail', 'progress', 'actions', 'retry', 'logs', 'quit']
+    .map(id => [id, { textContent: '', hidden: false, listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; } }]));
+  const buttons = ['retry', 'logs', 'quit'].map(action => ({
+    dataset: { action }, listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; },
+  }));
+  const document = {
+    documentElement: { lang: '', dataset: {} },
+    title: '',
+    getElementById: id => elements[id],
+    querySelectorAll: selector => selector === '[data-action]' ? buttons : [],
+  };
+  const location = { search: '?locale=zh-CN&theme=dark&state=error&title=%E6%97%A0%E6%B3%95%E5%90%AF%E5%8A%A8&detail=%E8%AF%A6%E6%83%85&retry=%E9%87%8D%E8%AF%95&logs=%E6%97%A5%E5%BF%97&quit=%E9%80%80%E5%87%BA', href: 'file:///startup.html' };
+  const window = {};
+  const source = readFileSync(fileURLToPath(new URL('../src/startup.js', import.meta.url)), 'utf8');
+  vm.runInNewContext(source, { window, document, location, URLSearchParams });
+  assert.equal(document.documentElement.lang, 'zh-CN');
+  assert.equal(document.documentElement.dataset.theme, 'dark');
+  assert.equal(elements.title.textContent, '无法启动');
+  assert.equal(elements.detail.textContent, '详情');
+  assert.equal(elements.progress.hidden, true);
+  assert.equal(elements.actions.hidden, false);
+  assert.equal(elements.retry.textContent, '重试');
+  window.startupUpdate({ locale: 'en-US', theme: 'light', state: 'starting', title: 'Starting', detail: 'Waiting', strings: { retry: 'Retry', logs: 'Logs', quit: 'Quit' } });
+  assert.equal(document.documentElement.lang, 'en-US');
+  assert.equal(document.documentElement.dataset.theme, 'light');
+  assert.equal(elements.progress.hidden, false);
+  assert.equal(elements.actions.hidden, true);
+  buttons[0].listeners.click();
+  assert.equal(location.href, 'opendirector://startup/action/retry');
 });
 
 test('retry stops the failed Host before spawning its replacement', async () => {

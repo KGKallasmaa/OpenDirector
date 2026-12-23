@@ -1,6 +1,9 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron';
 import { fileURLToPath } from 'node:url';
 import { migrationMessages } from './migration-locale.mjs';
+import { createMigrationIpc } from './migration-ipc.mjs';
+
+const migrationIpc = createMigrationIpc(ipcMain);
 
 export function migrationWizard({ parent, host, getLocale, preferredProject, deferred, setDeferred, onPublished, onClose, log }) {
   let wizard;
@@ -30,7 +33,7 @@ export function migrationWizard({ parent, host, getLocale, preferredProject, def
     wizard?.destroy();
   };
 
-  ipcMain.handle('migration:action', async (event, action, value) => {
+  const handle = async (event, action, value) => {
     if (!wizard || event.sender !== wizard.webContents || event.senderFrame !== wizard.webContents.mainFrame) return;
     try {
       return await request(action, value);
@@ -38,7 +41,8 @@ export function migrationWizard({ parent, host, getLocale, preferredProject, def
       log.write('Legacy migration request failed\n');
       return { error: 'unexpected' };
     }
-  });
+  };
+  migrationIpc.set(handle);
 
   async function open({ automatic = false } = {}) {
     if (wizard) {
@@ -90,5 +94,5 @@ export function migrationWizard({ parent, host, getLocale, preferredProject, def
     }
   }
 
-  return { open, localize, destroy: () => wizard?.destroy() };
+  return { open, localize, destroy: () => { migrationIpc.clear(handle); wizard?.destroy(); } };
 }

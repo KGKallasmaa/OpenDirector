@@ -50,11 +50,18 @@ const app = { evaluate, async close() {
   await evaluate(({ app }) => { app.quit(); });
   socket.close();
 } };
-while (!await evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some(w => w.isVisible()))) {
+while (!await evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some(w =>
+  !w.isDestroyed() && w.isVisible() && String(w.webContents.getURL()).startsWith('opendirector://app/')))) {
   await delay(200);
 }
 const browser = await chromium.connectOverCDP(endpoint);
-const page = browser.contexts()[0].pages()[0];
+let page;
+for (let attempt = 0; attempt < 100 && !page; attempt++) {
+  page = browser.contexts().flatMap(context => context.pages())
+    .find(candidate => candidate.url().startsWith('opendirector://app/'));
+  if (!page) await delay(100);
+}
+if (!page) throw new Error('Main application page was not found');
 page.setDefaultTimeout(15000);
 const shot = name => page.screenshot({ path: join(evidence, name + '.png') });
 const button = name => page.getByRole('button', { name, exact: true });
@@ -138,7 +145,10 @@ try {
   assert.equal(await app.evaluate(() => globalThis.requestCount), 1);
   const output = join(evidence, 'export.mp4');
   await app.evaluate(({ BrowserWindow }, path) => {
-    BrowserWindow.getAllWindows()[0].webContents.session.once('will-download', (_, item) => {
+    const main = BrowserWindow.getAllWindows().find(w =>
+      String(w.webContents.getURL()).startsWith('opendirector://app/'));
+    if (!main) throw new Error('Main window was not found');
+    main.webContents.session.once('will-download', (_, item) => {
       item.setSavePath(path);
       item.once('done', (_, state) => { globalThis.saved = state; });
     });

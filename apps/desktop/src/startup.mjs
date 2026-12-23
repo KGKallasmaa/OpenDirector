@@ -9,26 +9,38 @@ export function startupActionFromURL(value) {
   return match ? match[1] : null;
 }
 
+function localizedStartupFailure(copy, detail) {
+  if (detail === 'Host startup timed out') return copy.startupTimeout;
+  const exited = /^Host exited \((.*)\)$/.exec(detail);
+  if (exited) return copy.startupExited.replace('{code}', exited[1]);
+  if (detail === 'Invalid runtime Python path') return copy.startupInvalidRuntime;
+  if (detail === 'Runtime platform does not match this application') return copy.startupPlatformMismatch;
+  if (detail === 'Host message exceeds the control limit') return copy.startupControlMessage;
+  return copy.startupErrorSummary;
+}
+
 export function startupView({ locale, state, detail = '', theme = 'light', logFile = '', messages = defaultMessages }) {
   const resolvedLocale = locale && messages[locale] ? locale : 'en-US';
   const copy = messages[resolvedLocale];
   const error = state === 'error';
-  const summary = error
-    ? (detail === 'Host startup timed out' ? copy.startupTimeout : copy.startupErrorSummary)
-    : copy.startupWaiting;
-  const technical = error ? [detail, logFile].filter(Boolean).join('\n') : '';
+  const reason = error ? localizedStartupFailure(copy, detail) : copy.startupWaiting;
+  const hint = error && logFile ? copy.startupDiagnosticsHint.replace('{path}', logFile) : '';
   return {
     locale: resolvedLocale,
     theme: theme === 'dark' ? 'dark' : 'light',
     state: error ? 'error' : 'starting',
     title: error ? copy.startup : copy.startupStarting,
-    detail: technical ? `${summary}\n${technical}` : summary,
+    detail: hint ? `${reason}\n${hint}` : reason,
     strings: {
       retry: copy.retry,
       logs: copy.logs,
       quit: copy.quit,
     },
   };
+}
+
+export function startupWindowCloseAction(state) {
+  return state === 'error' ? 'quit' : 'hide';
 }
 
 export function presentWindow(current) {
@@ -92,6 +104,13 @@ export function createStartupController({
       }
       if (isQuitting()) return;
       const attempt = await startHost();
+      if (isQuitting()) {
+        if (attempt?.host) {
+          log('Startup: stopping local service spawned during quit');
+          await stopHost(attempt.host);
+        }
+        return;
+      }
       host = attempt.host;
       log('Startup: local service spawned');
       const ready = await attempt.ready;
@@ -112,6 +131,7 @@ export function createStartupController({
       } else {
         updateStartupWindow(startupWindow, viewFor('error', detail));
       }
+      presentWindow(startupWindow);
     } finally {
       busy = false;
     }
