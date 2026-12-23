@@ -6,9 +6,10 @@ import { test } from 'node:test';
 import {
   chooseProjectsDirectory, clearProjectsDirectoryPreference, defaultProjectsRoot, isProjectsDirectoryError,
   ProjectsDirectoryPreferenceError, projectsDirectoryErrorMessage, projectsDirectoryPreferenceFile, projectsDirectorySnapshot,
+  projectsDirectoryRootsFromFolders,
   readProjectsDirectoryPreference, recoverProjectsDirectory, resolveProjectsDirectoryDefaults,
-  restoreDefaultProjectsDirectory, sharedWorkspaceProjectsRoot, validateProjectsDirectory,
-  writeProjectsDirectoryPreference,
+  resolveProjectsDirectoryState, restoreDefaultProjectsDirectory, sharedWorkspaceProjectsRoot,
+  validateProjectsDirectory, writeProjectsDirectoryPreference,
 } from '../src/projects-directory.mjs';
 import { eventSchema, hostFatalError } from '../src/host.mjs';
 import { messages } from '../src/locale.mjs';
@@ -65,6 +66,72 @@ test('shared workspace preference supplies effective default and avoids phantom 
   assert.equal(sharedWorkspaceProjectsRoot(userData, log), null);
   const fallback = resolveProjectsDirectoryDefaults({ envDefaultRoot: envDefault, saved: null, userData, log });
   assert.equal(fallback.defaultRoot, envDefault);
+});
+
+test('host folder snapshot refreshes roots after a shared-folder live switch', async t => {
+  const style = await workspace(t);
+  const { root, userData, log } = style;
+  const envDefault = join(root, '.opendirector', 'projects');
+  const live = join(root, 'live shared');
+  const liveProjects = join(live, 'projects');
+  const custom = join(root, 'custom projects');
+  const options = { envDefaultRoot: envDefault, userData, log };
+
+  const overrideActive = resolveProjectsDirectoryState({
+    ...options, saved: custom,
+    folders: { OPENDIRECTOR_ROOT: { current: live, next: live, projectsRoot: custom } },
+  });
+  assert.deepEqual(overrideActive, { defaultRoot: liveProjects, saved: custom, active: custom });
+  assert.deepEqual(projectsDirectoryRootsFromFolders({
+    OPENDIRECTOR_ROOT: { current: live, projectsRoot: custom },
+  }), { defaultRoot: liveProjects, active: custom });
+
+  const overrideInactive = resolveProjectsDirectoryState({
+    ...options, saved: null,
+    folders: { OPENDIRECTOR_ROOT: { current: live, next: live } },
+  });
+  assert.deepEqual(overrideInactive, { defaultRoot: liveProjects, saved: null, active: liveProjects });
+  assert.deepEqual(projectsDirectoryRootsFromFolders({
+    OPENDIRECTOR_ROOT: { current: live },
+  }), { defaultRoot: liveProjects, active: liveProjects });
+  const snapshot = projectsDirectorySnapshot({
+    active: overrideInactive.active, saved: overrideInactive.saved, defaultRoot: overrideInactive.defaultRoot,
+  });
+  assert.equal(snapshot.current, liveProjects);
+  assert.equal(snapshot.pending, liveProjects);
+  assert.equal(snapshot.defaultPath, liveProjects);
+  assert.equal(snapshot.configured, false);
+  assert.equal(snapshot.restartRequired, false);
+
+  const pendingOverride = resolveProjectsDirectoryState({
+    ...options, saved: custom,
+    folders: { OPENDIRECTOR_ROOT: { current: live, next: live } },
+  });
+  assert.deepEqual(pendingOverride, { defaultRoot: liveProjects, saved: custom, active: liveProjects });
+  const pendingSnapshot = projectsDirectorySnapshot({
+    active: pendingOverride.active, saved: pendingOverride.saved, defaultRoot: pendingOverride.defaultRoot,
+  });
+  assert.equal(pendingSnapshot.current, liveProjects);
+  assert.equal(pendingSnapshot.pending, custom);
+  assert.equal(pendingSnapshot.configured, true);
+  assert.equal(pendingSnapshot.restartRequired, true);
+
+  const savedEqualsDefault = resolveProjectsDirectoryState({
+    ...options, saved: liveProjects,
+    folders: { OPENDIRECTOR_ROOT: { current: live, next: live, projectsRoot: liveProjects } },
+  });
+  assert.deepEqual(savedEqualsDefault, { defaultRoot: liveProjects, saved: null, active: liveProjects });
+  const defaultSnapshot = projectsDirectorySnapshot({
+    active: savedEqualsDefault.active, saved: savedEqualsDefault.saved, defaultRoot: savedEqualsDefault.defaultRoot,
+  });
+  assert.equal(defaultSnapshot.configured, false);
+  assert.equal(defaultSnapshot.restartRequired, false);
+  assert.equal(defaultSnapshot.pending, liveProjects);
+
+  assert.equal(resolveProjectsDirectoryState({ ...options, saved: null, folders: {} }), null);
+  assert.equal(projectsDirectoryRootsFromFolders({
+    OPENDIRECTOR_ROOT: { current: 'relative/folder' },
+  }), null);
 });
 
 test('project directory preference round-trips with private permissions and atomic cleanup', async t => {

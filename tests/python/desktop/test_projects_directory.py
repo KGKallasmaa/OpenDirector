@@ -106,6 +106,26 @@ def test_custom_projects_root_keeps_state_and_old_projects_in_place(tmp_path):
     assert (data / '.opendirector/settings.json').is_file()
 
 
+def _restart_installation_folders():
+    import opendirector.installation as installation
+    from opendirector.installation import startup_choice
+
+    installation._host_folders = None
+    startup_choice.cache_clear()
+
+
+def _assert_no_project_state(folder):
+    for name in ('catalog.sqlite3', 'catalog.lock', 'models.json', 'settings.json'):
+        assert not (folder / '.opendirector' / name).exists()
+
+
+def _stable_folder(snapshot):
+    stable = {key: value for key, value in snapshot.items() if key != 'disk'}
+    if isinstance(snapshot.get('disk'), dict):
+        stable['disk'] = {key: value for key, value in snapshot['disk'].items() if key != 'freeBytes'}
+    return stable
+
+
 def test_live_shared_folder_switch_preserves_desktop_projects_override(tmp_path, monkeypatch):
     import opendirector.installation as installation
 
@@ -117,11 +137,16 @@ def test_live_shared_folder_switch_preserves_desktop_projects_override(tmp_path,
     custom.mkdir()
     new = tmp_path / 'new'
     new.mkdir()
-    (pref / 'project-location.json').write_text(json.dumps({'initialize': str(shared)}), encoding='utf-8')
+    preference = pref / 'project-location.json'
+    preference.write_text(json.dumps({'initialize': str(shared)}), encoding='utf-8')
+    preference_before = preference.read_bytes()
     monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(pref))
     monkeypatch.delenv('OPENDIRECTOR_ROOT', raising=False)
     monkeypatch.setattr(installation, '_host_folders', None)
     local = LocalProjects(installation.data_root(), projects_root=custom)
+    model = ModelConfigs(local.repository).save(
+        'image', 'https://example.test/v1', 'fixture-model', 'fixture-key')
+    AppSettings(local.repository).update({'removeWatermark': True})
     app = create_app(local)
     headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4()),
                'Content-Type': 'application/json'}
@@ -132,6 +157,41 @@ def test_live_shared_folder_switch_preserves_desktop_projects_override(tmp_path,
             json={'commandId': str(uuid4()), 'projectId': str(project_id), 'type': 'project.create',
                   'expectedVersions': [], 'payload': {'name': 'Override survives live switch'}})
         assert response.status_code == 200, response.text
+        initial = client.get('/api/settings/folders').json()['OPENDIRECTOR_ROOT']
+        assert initial['current'] == str(shared.resolve())
+        assert initial['projectsRoot'] == str(custom.resolve())
+        assert initial['stateRoot'] == str(local.repository)
+        initial_state = _stable_folder(initial)
+
+        other_session = str(uuid4())
+        with local.lease_db_write() as db:
+            local.acquire_edit_lease(db, {'id': str(project_id), 'path': 'work'},
+                                     other_session, page_id=str(uuid4()))
+        blocked = client.put('/api/settings/folders',
+                             json={'key': 'OPENDIRECTOR_ROOT', 'path': str(new)}, headers=headers)
+        assert blocked.status_code == 409, blocked.text
+        assert blocked.json()['code'] == 'folder_busy'
+        with local.lease_db_read() as db:
+            assert local.editor(db, str(project_id))['id'] == other_session
+        assert preference.read_bytes() == preference_before
+        unchanged = client.get('/api/settings/folders').json()['OPENDIRECTOR_ROOT']
+        assert _stable_folder(unchanged) == initial_state
+        assert app.state.project_store is local
+        _assert_no_project_state(new)
+        assert local.release(other_session) == str(project_id)
+
+        with monkeypatch.context() as patch:
+            patch.setitem(app.state.local_models.tasks, 'busy', object())
+            for key in ('OPENDIRECTOR_ROOT', 'HF_HOME'):
+                busy = client.put('/api/settings/folders',
+                                  json={'key': key, 'path': str(new)}, headers=headers)
+                assert busy.status_code == 409, busy.text
+                assert busy.json()['code'] == 'folder_busy'
+        assert preference.read_bytes() == preference_before
+        assert _stable_folder(client.get('/api/settings/folders').json()['OPENDIRECTOR_ROOT']) == initial_state
+        assert app.state.project_store is local
+        _assert_no_project_state(new)
+
         switched = client.put('/api/settings/folders', json={'key': 'OPENDIRECTOR_ROOT', 'path': str(new)},
                               headers=headers)
         assert switched.status_code == 200, switched.text
@@ -139,13 +199,137 @@ def test_live_shared_folder_switch_preserves_desktop_projects_override(tmp_path,
         assert snapshot['current'] == str(new.resolve())
         assert snapshot['projectsRoot'] == str(custom.resolve())
         assert snapshot['stateRoot'] == str(local.repository)
-        assert app.state.project_store.root == custom.resolve()
-        assert app.state.project_store.default_root == new.resolve() / 'projects'
+        store = app.state.project_store
+        assert store is not local
+        assert store.root == custom.resolve()
+        assert store.default_root == new.resolve() / 'projects'
+        assert store.state_dir == local.repository / '.opendirector'
         assert (custom / str(project_id) / 'project.json').is_file()
         assert not (new / 'projects' / str(project_id)).exists()
-        assert not (new / '.opendirector' / 'catalog.sqlite3').exists()
+        _assert_no_project_state(new)
+        assert (local.repository / '.opendirector' / 'models.json').is_file()
+        assert (local.repository / '.opendirector' / 'settings.json').is_file()
+        assert ModelConfigs(local.repository).resolve(model['id'], 'image')['apiKey'] == 'fixture-key'
+        assert AppSettings(local.repository).get()['removeWatermark'] is True
+        saved = json.loads(preference.read_text(encoding='utf-8'))
+        saved_root = saved['initialize'] if isinstance(saved, dict) else saved
+        assert Path(saved_root).resolve() == new.resolve()
+        assert client.get('/api/settings/folders').json()['OPENDIRECTOR_ROOT']['current'] == str(new.resolve())
+
+    _restart_installation_folders()
+    restarted_local = LocalProjects(installation.data_root(), projects_root=custom)
+    assert restarted_local.repository == local.repository
+    assert restarted_local.root == custom.resolve()
+    assert restarted_local.default_root == new.resolve() / 'projects'
+    assert restarted_local.state_dir == local.repository / '.opendirector'
+    with TestClient(create_app(restarted_local), headers={'X-OpenDirector-Request': '1'}) as client:
+        restarted = client.get('/api/settings/folders').json()['OPENDIRECTOR_ROOT']
+        assert restarted['current'] == str(new.resolve())
+        assert restarted['projectsRoot'] == str(custom.resolve())
+        assert restarted['stateRoot'] == str(local.repository)
+        listed = client.get('/api/creation/projects').json()['projects']
+        assert [item['id'] for item in listed] == [str(project_id)]
+        models = client.get('/api/model-configs').json()
+        assert [(item['id'], item['url'], item['modelId']) for item in models] == [
+            (model['id'], 'https://example.test/v1', 'fixture-model')]
+        assert client.get('/api/settings').json()['removeWatermark'] is True
+    assert (custom / str(project_id) / 'project.json').is_file()
+    assert not (new / 'projects' / str(project_id)).exists()
+    _assert_no_project_state(new)
+
+    _restart_installation_folders()
+    restored_local = LocalProjects(installation.data_root())
+    assert restored_local.repository == local.repository
+    assert restored_local.projects_root_override is None
+    assert restored_local.default_root == new.resolve() / 'projects'
+    assert restored_local.root == new.resolve() / 'projects'
+    assert restored_local.state_dir == new.resolve() / '.opendirector'
+    with TestClient(create_app(restored_local), headers={'X-OpenDirector-Request': '1'}) as client:
+        restored = client.get('/api/settings/folders').json()['OPENDIRECTOR_ROOT']
+        assert restored['current'] == str(new.resolve())
+        assert restored['next'] == str(new.resolve())
+        assert restored['restartRequired'] is False
+        assert 'projectsRoot' not in restored
+        assert 'stateRoot' not in restored
+        assert client.get('/api/creation/projects').json()['projects'] == []
+        models = client.get('/api/model-configs').json()
+        assert [(item['id'], item['url'], item['modelId']) for item in models] == [
+            (model['id'], 'https://example.test/v1', 'fixture-model')]
+        assert client.get('/api/settings').json()['removeWatermark'] is True
+    assert (new / '.opendirector' / 'catalog.sqlite3').is_file()
+    assert not (new / '.opendirector' / 'models.json').exists()
+    assert not (new / '.opendirector' / 'settings.json').exists()
+    assert (local.repository / '.opendirector' / 'models.json').is_file()
+    assert (local.repository / '.opendirector' / 'settings.json').is_file()
+    assert ModelConfigs(local.repository).resolve(model['id'], 'image')['apiKey'] == 'fixture-key'
+    assert AppSettings(local.repository).get()['removeWatermark'] is True
+    assert (custom / str(project_id) / 'project.json').is_file()
+    assert not (new / 'projects' / str(project_id)).exists()
+
+
+def test_live_shared_folder_switch_without_desktop_override_keeps_model_settings(tmp_path, monkeypatch):
+    import opendirector.installation as installation
+
+    pref = tmp_path / 'pref'
+    pref.mkdir()
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    new = tmp_path / 'new'
+    new.mkdir()
+    preference = pref / 'project-location.json'
+    preference.write_text(json.dumps({'initialize': str(shared)}), encoding='utf-8')
+    monkeypatch.setenv('OPENDIRECTOR_DESKTOP_DATA', str(pref))
+    monkeypatch.delenv('OPENDIRECTOR_ROOT', raising=False)
+    monkeypatch.setattr(installation, '_host_folders', None)
+    local = LocalProjects(installation.data_root())
+    assert local.repository == (pref / 'workspace').resolve()
+    assert local.root == shared.resolve() / 'projects'
+    assert local.state_dir == shared.resolve() / '.opendirector'
+    model = ModelConfigs(local.repository).save(
+        'image', 'https://example.test/v1', 'fixture-model', 'fixture-key')
+    AppSettings(local.repository).update({'removeWatermark': True})
+    app = create_app(local)
+    headers = {'X-OpenDirector-Request': '1', 'X-OpenDirector-Session': str(uuid4()),
+               'Content-Type': 'application/json'}
+    with TestClient(app, headers={'X-OpenDirector-Request': '1'}) as client:
+        project_id = uuid4()
+        response = client.post(
+            f'/api/creation/projects/{project_id}/commands', headers=headers,
+            json={'commandId': str(uuid4()), 'projectId': str(project_id), 'type': 'project.create',
+                  'expectedVersions': [], 'payload': {'name': 'Shared project'}})
+        assert response.status_code == 200, response.text
+        switched = client.put('/api/settings/folders', json={'key': 'OPENDIRECTOR_ROOT', 'path': str(new)},
+                              headers=headers)
+        assert switched.status_code == 200, switched.text
+        snapshot = switched.json()['OPENDIRECTOR_ROOT']
+        assert snapshot['current'] == str(new.resolve())
+        assert snapshot['next'] == str(new.resolve())
+        assert snapshot['restartRequired'] is False
+        assert 'projectsRoot' not in snapshot
+        assert 'stateRoot' not in snapshot
+        store = app.state.project_store
+        assert store.root == new.resolve() / 'projects'
+        assert store.state_dir == new.resolve() / '.opendirector'
+        assert (new / '.opendirector' / 'catalog.sqlite3').is_file()
         assert not (new / '.opendirector' / 'models.json').exists()
         assert not (new / '.opendirector' / 'settings.json').exists()
+        assert (shared / 'projects' / str(project_id) / 'project.json').is_file()
+        assert not (new / 'projects' / str(project_id)).exists()
+        assert ModelConfigs(local.repository).resolve(model['id'], 'image')['apiKey'] == 'fixture-key'
+        assert AppSettings(local.repository).get()['removeWatermark'] is True
+        saved = json.loads(preference.read_text(encoding='utf-8'))
+        saved_root = saved['initialize'] if isinstance(saved, dict) else saved
+        assert Path(saved_root).resolve() == new.resolve()
+
+    _restart_installation_folders()
+    restarted_local = LocalProjects(installation.data_root())
+    assert restarted_local.repository == local.repository
+    assert restarted_local.root == new.resolve() / 'projects'
+    assert restarted_local.state_dir == new.resolve() / '.opendirector'
+    assert ModelConfigs(restarted_local.repository).resolve(model['id'], 'image')['apiKey'] == 'fixture-key'
+    assert AppSettings(restarted_local.repository).get()['removeWatermark'] is True
+    assert (shared / 'projects' / str(project_id) / 'project.json').is_file()
+    assert not (new / 'projects' / str(project_id)).exists()
 
 
 def test_invalid_custom_projects_root_fails_without_falling_back(tmp_path, monkeypatch):

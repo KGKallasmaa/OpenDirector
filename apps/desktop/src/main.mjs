@@ -16,7 +16,7 @@ import { permissionGranted } from './permissions.mjs';
 import {
   chooseProjectsDirectory, defaultProjectsRoot, isProjectsDirectoryError,
   projectsDirectorySnapshot, readProjectsDirectoryPreference, recoverProjectsDirectory,
-  resolveProjectsDirectoryDefaults, restoreDefaultProjectsDirectory,
+  resolveProjectsDirectoryDefaults, resolveProjectsDirectoryState, restoreDefaultProjectsDirectory,
 } from './projects-directory.mjs';
 
 app.setName('OpenDirector');
@@ -104,9 +104,41 @@ function projectsDirectoryState() {
   return projectsDirectorySnapshot({ active, saved: projectsDirectory, defaultRoot: effectiveDefaultProjectsRoot });
 }
 
-ipcMain.handle('desktop:projects-directory', event => trusted(event) ? projectsDirectoryState() : null);
+async function hostFolderSnapshot() {
+  if (!host?.url) return null;
+  try {
+    const response = await fetch(new URL('/api/settings/folders', host.url), {
+      headers: { 'X-OpenDirector-Request': '1' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return null;
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+async function refreshProjectsDirectory() {
+  const folders = await hostFolderSnapshot();
+  if (!folders) return;
+  const resolved = resolveProjectsDirectoryState({
+    folders, envDefaultRoot: envDefaultProjectsRootPath, saved: projectsDirectory, userData, log,
+  });
+  if (!resolved) return;
+  effectiveDefaultProjectsRoot = resolved.defaultRoot;
+  projectsDirectory = resolved.saved;
+  activeProjectsRoot = resolved.active;
+}
+
+ipcMain.handle('desktop:projects-directory', async event => {
+  if (!trusted(event)) return null;
+  await refreshProjectsDirectory();
+  return projectsDirectoryState();
+});
 ipcMain.handle('desktop:projects-directory-choose', async event => {
   if (!trusted(event)) return null;
+  await refreshProjectsDirectory();
   const result = await chooseProjectsDirectory({
     dialog, window: liveWindow(), userData, defaultRoot: effectiveDefaultProjectsRoot,
     active: activeProjectsRoot ?? projectsDirectory ?? effectiveDefaultProjectsRoot,
@@ -115,8 +147,9 @@ ipcMain.handle('desktop:projects-directory-choose', async event => {
   projectsDirectory = result.saved;
   return { status: result.status, snapshot: result.snapshot };
 });
-ipcMain.handle('desktop:projects-directory-restore', event => {
+ipcMain.handle('desktop:projects-directory-restore', async event => {
   if (!trusted(event)) return null;
+  await refreshProjectsDirectory();
   const result = restoreDefaultProjectsDirectory({
     userData, defaultRoot: effectiveDefaultProjectsRoot,
     active: activeProjectsRoot ?? projectsDirectory ?? effectiveDefaultProjectsRoot,

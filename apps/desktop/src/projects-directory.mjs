@@ -172,6 +172,25 @@ export function resolveProjectsDirectoryDefaults({ envDefaultRoot, saved, hostDe
   };
 }
 
+export function projectsDirectoryRootsFromFolders(folders) {
+  const workspace = folders?.OPENDIRECTOR_ROOT;
+  if (!workspace || typeof workspace.current !== 'string' || !workspace.current ||
+      !isAbsolute(workspace.current)) return null;
+  const defaultRoot = join(workspace.current, 'projects');
+  const override = typeof workspace.projectsRoot === 'string' && workspace.projectsRoot &&
+    isAbsolute(workspace.projectsRoot) ? workspace.projectsRoot : null;
+  return { defaultRoot, active: override ?? defaultRoot };
+}
+
+export function resolveProjectsDirectoryState({ folders, envDefaultRoot, saved, userData, log }) {
+  const roots = projectsDirectoryRootsFromFolders(folders);
+  if (!roots) return null;
+  const defaults = resolveProjectsDirectoryDefaults({
+    envDefaultRoot, saved, hostDefaultRoot: roots.defaultRoot, userData, log,
+  });
+  return { defaultRoot: defaults.defaultRoot, saved: defaults.saved, active: roots.active };
+}
+
 export function projectsDirectorySnapshot({ active, saved, defaultRoot }) {
   const configured = typeof saved === 'string' && saved ? saved : null;
   const pending = configured ?? defaultRoot;
