@@ -302,8 +302,8 @@ window.__ModuleLoader__.load({
         'Save your work and wait for jobs to finish. Restart quits the original Desktop process first and reconnects if DSH was previously connected. Saved projects are kept.',
       ],
       adoptRestartNotice: [
-        '当前仅有连接权限。继续会先接管此桌面应用，允许 DSH 关闭、重启和升级该实例，然后重启：先退出原进程，并在原已连接时尝试重新连接。已保存的工程会保留。',
-        'You currently have connection access only. Continuing first manages the desktop app, allowing DSH to quit, restart and update this instance, then restarts it: the original process quits first and DSH reconnects if previously connected. Saved projects are kept.',
+        '先保存工作并等待任务完成。当前仅有连接权限；继续会先接管此桌面应用，允许 DSH 关闭、重启和升级该实例，然后重启：先退出原进程，并在原已连接时尝试重新连接。已保存的工程会保留。',
+        'Save your work and wait for jobs to finish. You currently have connection access only. Continuing first manages the desktop app, allowing DSH to quit, restart and update this instance, then restarts it: the original process quits first and DSH reconnects if previously connected. Saved projects are kept.',
       ],
       adoptAndRestart: ['接管并重启', 'Manage and restart'],
       restartNow: ['确认重启', 'Restart now'],
