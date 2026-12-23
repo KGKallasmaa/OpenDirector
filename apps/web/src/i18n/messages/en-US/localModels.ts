@@ -184,6 +184,10 @@ export const localModels = {
     "The inference environment could not be prepared.",
   "localModels.error.download":
     "The download did not finish. Retry to resume it.",
+  "localModels.error.integrity":
+    "The model file failed verification and was removed. Redeploy the model.",
+  "localModels.error.register":
+    "The model is ready but could not be registered to model settings. Check the local model configuration and retry.",
   "localModels.error.start":
     "The service did not become ready. Check the model log and this device's compatibility.",
   "localModels.error.generic": "Setup did not finish. Check the log and retry.",

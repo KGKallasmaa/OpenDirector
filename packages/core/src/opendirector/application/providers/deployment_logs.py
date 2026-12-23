@@ -82,7 +82,7 @@ class DeploymentLogs:
         return runs
 
     def _kind(self, phase):
-        if phase == 'environment' or (self.comfy and phase in ('waiting', 'download')):
+        if phase == 'environment' or (self.comfy and phase in ('waiting', 'download', 'register')):
             return 'runtime'
         return 'model'
 

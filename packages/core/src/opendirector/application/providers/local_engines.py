@@ -221,8 +221,71 @@ class ComfyEngine:
         self.configs = host.configs
         self.busy = host.busy
         self.worker: threading.Thread | None = None
-        self.failure: str | None = None
+        self.failure: str | None = self._stored_failure()
         self.lock = asyncio.Lock()
+
+    FAILURE_KEY = 'failureCode'
+
+    def _state(self) -> dict[str, object]:
+        try:
+            value = json.loads(self.manager.layout.state.read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def _stored_failure(self) -> str | None:
+        value = self._state().get(self.FAILURE_KEY)
+        return value if isinstance(value, str) and value else None
+
+    def _write_failure(self, code: str | None) -> None:
+        layout = self.manager.layout
+        state = self._state()
+        if code is None:
+            if self.FAILURE_KEY not in state:
+                return
+            state.pop(self.FAILURE_KEY, None)
+        else:
+            state[self.FAILURE_KEY] = code
+        try:
+            layout.root.mkdir(parents=True, exist_ok=True)
+            temporary = layout.state.with_suffix('.tmp')
+            temporary.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+            temporary.replace(layout.state)
+        except OSError:
+            logger.warning('Unable to update local model failure state', exc_info=True)
+
+    def _clear_failure(self) -> None:
+        self.failure = None
+        self._write_failure(None)
+
+    def _set_failure(self, code: str) -> None:
+        self.failure = code
+        self._write_failure(code)
+
+    @staticmethod
+    def _raw_error_code(error: Exception) -> str:
+        code = getattr(error, 'code', None)
+        return code if isinstance(code, str) and code else type(error).__name__
+
+    def _failure_code(self, error: Exception, phase: str = 'install') -> str:
+        if phase == 'register':
+            return 'local_model_register'
+        if isinstance(error, ProjectError) and error.code:
+            return error.code
+        return {'local_h3_space': 'local_model_disk',
+                'local_h3_python': 'local_model_runtime',
+                'local_h3_source': 'local_model_runtime',
+                'local_h3_download': 'local_model_download',
+                'local_h3_integrity': 'local_model_integrity',
+                'local_h3_platform': 'local_model_platform'}.get(
+                    getattr(error, 'code', None), 'local_model_runtime')
+
+    def _fail_install(self, error: Exception, phase: str) -> str:
+        code = self._failure_code(error, phase)
+        self.logs.append_runtime_line(f'ERROR [{self._raw_error_code(error)}]')
+        self._set_failure(code)
+        self.logs.mark('failed', error=code)
+        return code
 
     def directories(self) -> dict[str, str]:
         return {'runtime': str(self.manager.root / 'runtime'), 'weights': str(self.manager.layout.models),
@@ -239,16 +302,17 @@ class ComfyEngine:
                     'progress': progress}
         status = await asyncio.to_thread(self.manager.status)
         capabilities = [key for key, enabled in status['capabilities'].items() if enabled]
-        if not self.failure and not capabilities and not status['env_ready'] and not status['weights_bytes']:
+        failure = self.failure or self._stored_failure()
+        if not failure and not capabilities and not status['env_ready'] and not status['weights_bytes']:
             return None
         if status['running']:
             state = 'running'
-        elif self.failure:
+        elif failure:
             state = 'failed'
         else:
             state = 'stopped'
         return {'id': recipe_id, 'recipeId': recipe_id, 'installed': status['installed'],
-                'state': state, 'errorCode': 'local_model_download' if self.failure else None,
+                'state': state, 'errorCode': failure,
                 'capabilities': capabilities, 'totalBytes': status['weights_bytes']}
 
     @property
@@ -305,12 +369,7 @@ class ComfyEngine:
                 self.logs.append_runtime_line(f'ComfyUI {catalog.COMFYUI_VERSION} [{step}]')
             last = key
 
-        try:
-            self.manager.installer.install(accept_license=True, capabilities=capabilities, progress=progress)
-        except Exception as error:
-            code = error.code if isinstance(error, LocalH3Error) else type(error).__name__
-            self.logs.append_runtime_line(f'ERROR [{code}]')
-            raise
+        self.manager.installer.install(accept_license=True, capabilities=capabilities, progress=progress)
 
     def begin_install(self, accept_license: bool, capabilities: list[str]) -> dict[str, bool]:
         if not accept_license:
@@ -318,17 +377,20 @@ class ComfyEngine:
             raise ProjectError(str(error), 409, code=error.code)
         if not set(capabilities).issubset(catalog.CAPABILITY_IDS):
             raise local_error('local_model_recipe', 422)
-        self.failure = None
+        self._clear_failure()
 
         def run() -> None:
+            phase = 'install'
             try:
                 self.install_runtime(capabilities or None)
+                phase = 'register'
+                self.logs.mark('register')
                 self.register_connection(None, True)
+                self._clear_failure()
                 self.logs.mark('stopped')
             except Exception as error:
                 logger.exception('H3 installation or registration failed')
-                self.logs.mark('failed', error='local_model_download')
-                self.failure = str(error)
+                self._fail_install(error, phase)
 
         self.worker = threading.Thread(target=run, name='local-h3-install', daemon=True)
         self.worker.start()
@@ -372,6 +434,7 @@ class ComfyEngine:
                     except Exception:
                         self.logs.mark('failed', error='local_model_start')
                         raise
+                    self._clear_failure()
                     self.logs.mark('service')
                     return {'pid': running.pid, 'port': running.port}
                 if command.action == 'stop':
@@ -385,7 +448,7 @@ class ComfyEngine:
                     raise local_error('local_model_recipe', 422)
                 value = await asyncio.to_thread(self.manager.uninstall, capabilities or None,
                                                 models=command.models, framework=command.framework)
-                self.failure = None
+                self._clear_failure()
                 if not any(value.capabilities.values()) or command.framework:
                     for item in self.connections():
                         self.configs.delete(item['id'])
@@ -453,7 +516,8 @@ class MossEngine(ComfyEngine):
         return None
 
     async def deployment(self, recipe_id: str) -> dict[str, object] | None:
-        if not self.installing and not self.failure and self.manager.removed:
+        failure = self.failure or self._stored_failure()
+        if not self.installing and not failure and self.manager.removed:
             return None
         record = await super().deployment(recipe_id)
         if record:
@@ -461,8 +525,8 @@ class MossEngine(ComfyEngine):
                 record['state'] = 'ready'
             record['accelerated'] = self.install_accelerated if self.installing else self.manager.accelerated
             record['configId'] = next((item['id'] for item in self.connections()), None)
-            if self.failure:
-                record.update(state='failed', errorCode=self.failure)
+            if failure:
+                record.update(state='failed', errorCode=failure)
             if progress := record.get('progress'):
                 step = progress.get('step')
                 if step == 'weights':
@@ -480,33 +544,42 @@ class MossEngine(ComfyEngine):
         return record
 
     def install(self, accelerated: bool) -> None:
+        self._clear_failure()
+        phase = 'install'
         try:
             capabilities = ['t2i', 'accelerated'] if accelerated else ['t2i']
             self.install_runtime(capabilities)
             self.logs.mark('start')
-            self.start_and_connect(accelerated)
+            phase = 'start'
+            self.start_service(accelerated)
+            self.logs.mark('service')
+            phase = 'register'
+            self.register_after_start()
+            self._clear_failure()
         except Exception as error:
             logger.exception('MOSS installation or startup failed')
-            if isinstance(error, ProjectError):
-                self.failure = error.code
-            else:
-                self.failure = {'local_h3_space': 'local_model_disk', 'local_h3_source': 'local_model_runtime',
-                                'local_h3_python': 'local_model_runtime'}.get(getattr(error, 'code', None), 'local_model_download')
+            if phase == 'register':
+                self.logs.mark('register')
+            self._fail_install(error, phase)
 
-            self.logs.mark('failed', error=self.failure)
-
-    def start_and_connect(self, accelerated: bool | None) -> None:
+    def start_service(self, accelerated: bool | None) -> None:
         try:
             self.manager.start(accelerated)
-            self.logs.mark('service')
-            try:
-                self.register_connection(None, False)
-            except Exception:
-                self.manager.stop()
-                raise
-            self.failure = None
         except (LocalH3Error, OSError) as error:
             raise local_error('local_model_start') from error
+
+    def register_after_start(self) -> None:
+        try:
+            self.register_connection(None, False)
+        except Exception:
+            self.manager.stop()
+            raise
+
+    def start_and_connect(self, accelerated: bool | None) -> None:
+        self.start_service(accelerated)
+        self.logs.mark('service')
+        self.register_after_start()
+        self._clear_failure()
 
     async def execute(self, recipe: Recipe, command: LocalAction) -> None:
         if command.deployment_id != (None if command.action == 'deploy' else recipe.id):
@@ -524,13 +597,13 @@ class MossEngine(ComfyEngine):
                 for item in self.connections():
                     self.configs.delete(item['id'])
                     self.catalog_revision += 1
-                self.failure = None
+                self._clear_failure()
                 return
             if command.action == 'deploy':
                 if await asyncio.to_thread(self.manager.supervisor.running):
                     raise local_error('local_model_busy')
                 await asyncio.to_thread(self.manager.installer.select_profile)
-                self.failure = None
+                self._clear_failure()
                 self.install_accelerated = command.accelerated is not False
                 self.worker = threading.Thread(target=self.install, args=(self.install_accelerated,),
                                                name='local-moss-install', daemon=True)

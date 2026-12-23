@@ -91,6 +91,8 @@ ERRORS = {
     'local_model_disk': ('磁盘空间不足，请释放空间后重试。', 'There is not enough disk space. Free space and retry.'),
     'local_model_runtime': ('推理环境准备失败，请查看本地模型日志后重试。', 'The inference environment could not be prepared. Check the local model log and retry.'),
     'local_model_download': ('模型下载未完成，可以重试并继续已有下载。', 'The model download did not finish. Retry to resume the existing download.'),
+    'local_model_integrity': ('模型文件校验失败，已移除损坏的文件，请重新部署。', 'The model file failed verification and was removed. Redeploy the model.'),
+    'local_model_register': ('模型已准备好，但未能登记到模型配置。请检查本地模型配置后重试。', 'The model is ready but could not be registered to model settings. Check the local model configuration and retry.'),
     'local_model_start': ('模型服务未能就绪，请查看本地模型日志。', 'The model service did not become ready. Check the local model log.'),
     'local_model_stopped': ('本地模型尚未运行，请先在设置中启动。', 'The local model is not running. Start it in Settings first.'),
     'local_model_auth': ('本地模型连接凭证无效，请重新读取模型配置。', 'Local model credentials are invalid. Reload the model configuration.'),
