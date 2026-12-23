@@ -818,7 +818,7 @@ test("Local Model Progress — localProgressMetrics", () => {
   }
 });
 
-test("Local Model Progress — stale evidence degrades explicit transferring to stalled", () => {
+test("Local Model Progress — stale evidence degrades explicit transfer states to stalled", () => {
   const deployment = (progress: Record<string, unknown>) =>
     ({
       state: "downloading",
@@ -874,6 +874,119 @@ test("Local Model Progress — stale evidence degrades explicit transferring to 
     const freshLabels = localTransferLabels(fresh, true, t);
     assert.equal(freshLabels.speedLabel, "Speed 1.00 KiB/s");
     assert.equal(freshLabels.etaLabel, "Remaining 0:01");
+
+    const staleRetry = localProgressMetrics(
+      deployment({
+        status: "waiting_retry",
+        retryAttempt: 2,
+        nextRetryAt: 22000,
+        etaSeconds: null,
+        etaReason: "waiting_retry",
+      }),
+      61000,
+    );
+    assert.equal(staleRetry.status, "stalled");
+    assert.equal(staleRetry.etaSeconds, null);
+    assert.equal(staleRetry.etaReason, "stalled");
+    assert.equal(staleRetry.retryAttempt, null);
+    assert.equal(staleRetry.nextRetryAt, null);
+    assert.equal(staleRetry.retrySeconds, null);
+    assert.equal(staleRetry.heartbeatSeconds, 51);
+    const staleRetryLabels = localTransferLabels(staleRetry, true, t);
+    assert.equal(
+      staleRetryLabels.speedLabel,
+      "No new data for 51s · heartbeat 51s ago · Last speed 1.00 KiB/s",
+    );
+    assert.doesNotMatch(staleRetryLabels.speedLabel, /Retrying/);
+    assert.equal(
+      staleRetryLabels.etaLabel,
+      "Remaining time paused while waiting for new data",
+    );
+
+    const staleVerifying = localProgressMetrics(
+      deployment({
+        status: "verifying",
+        etaSeconds: null,
+        etaReason: "verifying",
+      }),
+      61000,
+    );
+    assert.equal(staleVerifying.status, "stalled");
+    assert.equal(staleVerifying.etaSeconds, null);
+    assert.equal(staleVerifying.etaReason, "stalled");
+    const staleVerifyingLabels = localTransferLabels(staleVerifying, true, t);
+    assert.equal(
+      staleVerifyingLabels.speedLabel,
+      "No new data for 51s · heartbeat 51s ago · Last speed 1.00 KiB/s",
+    );
+    assert.doesNotMatch(staleVerifyingLabels.speedLabel, /Checking/);
+    assert.equal(
+      staleVerifyingLabels.etaLabel,
+      "Remaining time paused while waiting for new data",
+    );
+
+    const staleRetryHeartbeat = localProgressMetrics(
+      deployment({
+        status: "waiting_retry",
+        retryAttempt: 1,
+        nextRetryAt: 60000,
+        sampledAt: 60000,
+        heartbeatAt: 10000,
+        lastProgressAt: 59000,
+      }),
+      61000,
+    );
+    assert.equal(staleRetryHeartbeat.status, "stalled");
+    assert.equal(staleRetryHeartbeat.heartbeatSeconds, 51);
+
+    const freshRetry = localProgressMetrics(
+      deployment({
+        status: "waiting_retry",
+        retryAttempt: 2,
+        nextRetryAt: 65000,
+        sampledAt: 60000,
+        heartbeatAt: 60000,
+        lastProgressAt: 59000,
+      }),
+      61000,
+    );
+    assert.equal(freshRetry.status, "waiting_retry");
+    assert.equal(freshRetry.retryAttempt, 2);
+    assert.equal(freshRetry.retrySeconds, 4);
+    assert.equal(freshRetry.etaReason, "waiting_retry");
+    const freshRetryLabels = localTransferLabels(freshRetry, true, t);
+    assert.equal(
+      freshRetryLabels.speedLabel,
+      "Retrying in 4s (attempt 2)… · Last speed 1.00 KiB/s",
+    );
+    assert.equal(
+      freshRetryLabels.etaLabel,
+      "Remaining time paused while waiting to retry",
+    );
+
+    const freshVerifying = localProgressMetrics(
+      deployment({
+        status: "verifying",
+        sampledAt: 60000,
+        heartbeatAt: 60000,
+        lastProgressAt: 59000,
+        etaSeconds: null,
+        etaReason: "verifying",
+      }),
+      61000,
+    );
+    assert.equal(freshVerifying.status, "verifying");
+    assert.equal(freshVerifying.etaSeconds, null);
+    assert.equal(freshVerifying.etaReason, "verifying");
+    const freshVerifyingLabels = localTransferLabels(freshVerifying, true, t);
+    assert.equal(
+      freshVerifyingLabels.speedLabel,
+      "Checking downloaded files… · Last speed 1.00 KiB/s",
+    );
+    assert.equal(
+      freshVerifyingLabels.etaLabel,
+      "Remaining time paused while checking files",
+    );
   } finally {
     setActiveLocale("en-US");
   }

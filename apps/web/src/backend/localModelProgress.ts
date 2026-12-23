@@ -81,7 +81,7 @@ export function localProgressMetrics(
     phase === "downloading_weights" ||
     phase === "downloading_dependency";
   const status: ProgressStatus | null = declaredStatus
-    ? declaredStatus === "transferring" && (speed === 0 || stale)
+    ? stale || (declaredStatus === "transferring" && speed === 0)
       ? "stalled"
       : declaredStatus
     : phase === "finalizing_download"
@@ -116,12 +116,15 @@ export function localProgressMetrics(
           ? "sampling"
           : null;
   const retryAttempt =
-    valid(progress?.retryAttempt) && progress.retryAttempt >= 1
+    status === "waiting_retry" &&
+    valid(progress?.retryAttempt) &&
+    progress.retryAttempt >= 1
       ? Math.floor(progress.retryAttempt)
       : null;
-  const nextRetryAt = valid(progress?.nextRetryAt)
-    ? progress.nextRetryAt
-    : null;
+  const nextRetryAt =
+    status === "waiting_retry" && valid(progress?.nextRetryAt)
+      ? progress.nextRetryAt
+      : null;
   const retrySeconds =
     nextRetryAt !== null
       ? Math.max(0, Math.ceil((nextRetryAt - now) / 1000))

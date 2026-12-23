@@ -67,7 +67,6 @@ class DownloadSampler:
         self._last_activity_mono = now
         self._last_activity_at = wall
         self._heartbeat_at = wall
-        self._slow_cadence = False
         self._stall_window = stall_after
         self._retry_attempt: int | None = None
         self._next_retry_at: int | None = None
@@ -81,7 +80,6 @@ class DownloadSampler:
         self._last_activity_mono = now
         self._last_activity_at = wall
         self._heartbeat_at = wall
-        self._slow_cadence = False
         self._stall_window = self.stall_after
 
     def select(self, artifact: str, phase: str, *, completed: int | None = None,
@@ -150,14 +148,16 @@ class DownloadSampler:
             rate_progressed = rate_value > self._rate_completed
             active = progressed or rate_progressed
             gap = now - self._last_activity_mono
-            if (active and self.status == 'transferring' and gap >= self.stall_after
-                    and not self._slow_cadence and self._rate is not None):
+            # A gap at or beyond the active stall window is a genuine stall,
+            # even after an earlier slow cadence widened that window. Reset the
+            # sampling baseline so the idle gap cannot dilute the new rate/ETA.
+            if (active and self.status == 'transferring' and gap >= self._stall_window
+                    and self._rate is not None):
                 self._rate_completed = rate_value
                 self._samples = deque([(now, rate_value)])
                 self._rate = None
                 self._last_activity_mono = now
                 self._last_activity_at = wall
-                self._slow_cadence = False
                 self._stall_window = self.stall_after
                 return
             if rate_progressed:
@@ -167,10 +167,8 @@ class DownloadSampler:
                 self._recompute_rate()
             if active:
                 if gap >= self.stall_after:
-                    self._slow_cadence = True
                     self._stall_window = max(self.stall_after, gap * 1.25)
                 else:
-                    self._slow_cadence = False
                     self._stall_window = self.stall_after
                 self._last_activity_mono = now
                 self._last_activity_at = wall

@@ -112,6 +112,55 @@ def test_progress_at_twenty_second_intervals_keeps_rate_eta_and_stall_between_up
     assert stalled['etaReason'] == 'stalled'
     assert stalled['heartbeatAt'] == 1040000
     assert stalled['sampledAt'] == 1066000
+    now[0] = 67.0
+    wall[0] = 1067.0
+    sampler.update(500, 1000)
+    resumed = sampler.snapshot()
+    assert resumed['status'] == 'transferring'
+    assert resumed['completedBytes'] == 500
+    assert resumed['bytesPerSecond'] is None
+    assert resumed['etaSeconds'] is None
+    assert resumed['etaReason'] == 'sampling'
+    assert resumed['heartbeatAt'] == 1067000
+    now[0] = 68.0
+    wall[0] = 1068.0
+    sampler.update(600, 1000)
+    recovered = sampler.snapshot()
+    assert recovered['status'] == 'transferring'
+    assert recovered['completedBytes'] == 600
+    assert recovered['bytesPerSecond'] == 100.0
+    assert recovered['etaSeconds'] == 4
+    assert recovered['etaReason'] is None
+
+
+def test_slow_cadence_progress_within_adaptive_stall_window_does_not_reset_sampling():
+    now, wall = [0.0], [1000.0]
+    sampler = DownloadSampler(clock=lambda: now[0], wall_clock=lambda: wall[0])
+    sampler.select('slow.bin', 'downloading_weights', completed=0, total=1000, rate_completed=0)
+    now[0] = 20.0
+    wall[0] = 1020.0
+    sampler.update(200, 1000)
+    assert sampler.snapshot()['bytesPerSecond'] == 10.0
+    now[0] = 40.0
+    wall[0] = 1040.0
+    sampler.update(400, 1000)
+    now[0] = 53.0
+    wall[0] = 1053.0
+    sampler.update(500, 1000)
+    within_window = sampler.snapshot()
+    assert within_window['status'] == 'transferring'
+    assert within_window['completedBytes'] == 500
+    assert within_window['bytesPerSecond'] == pytest.approx(7.7)
+    assert within_window['etaReason'] is None
+    assert within_window['etaSeconds'] == 65
+    now[0] = 70.0
+    wall[0] = 1070.0
+    assert sampler.snapshot()['status'] == 'stalled'
+    now[0] = 71.0
+    wall[0] = 1071.0
+    sampler.update(600, 1000)
+    assert sampler.snapshot()['bytesPerSecond'] is None
+    assert sampler.snapshot()['etaReason'] == 'sampling'
 
 
 def test_waiting_retry_and_verifying_states_and_sampling_reset_on_resume():
