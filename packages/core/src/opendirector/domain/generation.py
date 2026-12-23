@@ -66,7 +66,6 @@ _AGENT_TEST_STATUS_CATEGORIES = {
 
 
 def agent_test_category(category: str | None, http_status: int | None) -> str | None:
-    """Prefer a provider-confirmed failure category over a generic HTTP status."""
     if isinstance(category, str) and category in _AGENT_TEST_CATEGORIES:
         return category
     if isinstance(http_status, int) and not isinstance(http_status, bool):
