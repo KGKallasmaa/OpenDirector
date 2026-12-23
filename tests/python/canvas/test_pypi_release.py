@@ -1,11 +1,12 @@
 import hashlib
+import http.client
 import io
 import json
 import runpy
 import subprocess
 import sys
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import pytest
 import yaml
@@ -63,6 +64,35 @@ def install_fake_time(monkeypatch):
     monkeypatch.setattr(pypi_release.time, "monotonic", fake.monotonic)
     monkeypatch.setattr(pypi_release.time, "sleep", fake.sleep)
     return fake
+
+
+class SlowResponse(io.BytesIO):
+    def __init__(self, body, fake_time, delay):
+        super().__init__(body)
+        self.fake_time = fake_time
+        self.delay = delay
+
+    def read(self, *args):
+        self.fake_time.now += self.delay
+        return super().read(*args)
+
+
+class FailingReadResponse:
+    def __init__(self, error, fake_time=None, delay=0):
+        self.error = error
+        self.fake_time = fake_time
+        self.delay = delay
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, *args):
+        if self.fake_time is not None:
+            self.fake_time.now += self.delay
+        raise self.error
 
 
 def entry(name, digest, **fields):
@@ -159,31 +189,68 @@ def test_publish_timeout_lists_missing_wheels_after_final_check(wheels, monkeypa
     assert "Timed out verifying the release wheels on https://test.pypi.org" in message
     for filename in checksums:
         assert filename in message
-    assert fake_time.now == pypi_release.VERIFY_TIMEOUT_SECONDS - 15
+    assert fake_time.now == pypi_release.VERIFY_TIMEOUT_SECONDS
 
 
-def test_publish_deadline_includes_slow_metadata_request(wheels, monkeypatch):
+def test_publish_succeeds_when_slow_complete_body_crosses_poll_deadline(wheels, monkeypatch):
     directory, checksums = wheels
     fake_time = install_fake_time(monkeypatch)
-    verification_started = None
+    state = {"uploaded": False, "upload_time": None}
 
     def open_request(request, timeout):
         assert timeout == 15
-        fake_time.now += timeout
-        raise HTTPError(request.full_url, 404, "Not Found", {}, None)
+        if not state["uploaded"]:
+            raise HTTPError(request.full_url, 404, "Not Found", {}, None)
+        body = json.dumps({
+            "urls": [entry(name, checksums[name]) for name in checksums],
+        }).encode()
+        return SlowResponse(body, fake_time, pypi_release.VERIFY_TIMEOUT_SECONDS + 30)
 
     def upload(args, check):
-        nonlocal verification_started
-        verification_started = fake_time.now
+        state["uploaded"] = True
+        state["upload_time"] = fake_time.now
 
     monkeypatch.setattr(pypi_release.urllib.request, "urlopen", open_request)
     monkeypatch.setattr(pypi_release.subprocess, "run", upload)
-    with pytest.raises(ValueError) as caught:
-        pypi_release.publish("testpypi", "0.1.8", directory)
-    assert verification_started is not None
-    assert fake_time.now - verification_started == pypi_release.VERIFY_TIMEOUT_SECONDS
-    for filename in checksums:
-        assert filename in str(caught.value)
+    pypi_release.publish("testpypi", "0.1.8", directory)
+    assert fake_time.now - state["upload_time"] > pypi_release.VERIFY_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize("failure", [
+    "url-timeout", "read-timeout", "incomplete-read", "truncated-json", "invalid-json",
+])
+def test_publish_retries_transient_metadata_read_errors(wheels, monkeypatch, failure):
+    directory, checksums = wheels
+    fake_time = install_fake_time(monkeypatch)
+    state = {"uploaded": False, "failures": 0}
+
+    def open_request(request, timeout):
+        assert timeout == 15
+        if not state["uploaded"]:
+            raise HTTPError(request.full_url, 404, "Not Found", {}, None)
+        if state["failures"] < 2:
+            state["failures"] += 1
+            if failure == "url-timeout":
+                raise URLError(TimeoutError("metadata request timed out"))
+            if failure == "read-timeout":
+                return FailingReadResponse(TimeoutError("metadata body read timed out"))
+            if failure == "incomplete-read":
+                return FailingReadResponse(http.client.IncompleteRead(b'{"urls": ['))
+            if failure == "truncated-json":
+                return io.BytesIO(b'{"urls": [')
+            return io.BytesIO(b"not json")
+        return io.BytesIO(json.dumps({
+            "urls": [entry(name, checksums[name]) for name in checksums],
+        }).encode())
+
+    def upload(args, check):
+        state["uploaded"] = True
+
+    monkeypatch.setattr(pypi_release.urllib.request, "urlopen", open_request)
+    monkeypatch.setattr(pypi_release.subprocess, "run", upload)
+    pypi_release.publish("testpypi", "0.1.8", directory)
+    assert state["failures"] == 2
+    assert fake_time.now > 0
 
 
 def test_publish_retry_waits_for_delayed_json_after_partial_preflight(wheels, monkeypatch):
@@ -220,6 +287,80 @@ def test_publish_retry_waits_for_delayed_json_after_partial_preflight(wheels, mo
     pypi_release.publish("testpypi", "0.1.8", directory)
     assert uploads == [sorted(filenames[1:])]
     assert fake_time.now >= state["upload_time"] + 120
+
+
+def test_publish_partial_then_slow_body_timeout_lists_remaining_wheels(wheels, monkeypatch):
+    directory, checksums = wheels
+    fake_time = install_fake_time(monkeypatch)
+    filenames = list(checksums)
+    state = {"uploaded": False, "polls": 0}
+
+    def open_request(request, timeout):
+        assert timeout == 15
+        if not state["uploaded"]:
+            raise HTTPError(request.full_url, 404, "Not Found", {}, None)
+        state["polls"] += 1
+        if state["polls"] == 1:
+            return io.BytesIO(json.dumps({
+                "urls": [entry(filenames[0], checksums[filenames[0]])],
+            }).encode())
+        return FailingReadResponse(
+            TimeoutError("slow metadata body never completed"),
+            fake_time,
+            pypi_release.VERIFY_TIMEOUT_SECONDS + 30,
+        )
+
+    def upload(args, check):
+        state["uploaded"] = True
+
+    monkeypatch.setattr(pypi_release.urllib.request, "urlopen", open_request)
+    monkeypatch.setattr(pypi_release.subprocess, "run", upload)
+    with pytest.raises(ValueError) as caught:
+        pypi_release.publish("testpypi", "0.1.8", directory)
+    message = str(caught.value)
+    assert "Timed out verifying the release wheels on https://test.pypi.org" in message
+    assert filenames[0] not in message
+    for filename in filenames[1:]:
+        assert filename in message
+    assert fake_time.now > pypi_release.VERIFY_TIMEOUT_SECONDS
+
+
+def test_publish_preflight_metadata_error_is_not_retried(wheels, monkeypatch):
+    directory, checksums = wheels
+    install_fake_time(monkeypatch)
+
+    def open_request(request, timeout):
+        assert timeout == 15
+        raise TimeoutError("metadata preflight timed out")
+
+    monkeypatch.setattr(pypi_release.urllib.request, "urlopen", open_request)
+    monkeypatch.setattr(
+        pypi_release.subprocess, "run", lambda *args, **kwargs: pytest.fail("upload must not run after preflight error"),
+    )
+    with pytest.raises(TimeoutError):
+        pypi_release.publish("testpypi", "0.1.8", directory)
+
+
+def test_publish_does_not_retry_non_404_http_error_during_verification(wheels, monkeypatch):
+    directory, checksums = wheels
+    fake_time = install_fake_time(monkeypatch)
+    state = {"uploaded": False}
+
+    def open_request(request, timeout):
+        assert timeout == 15
+        if not state["uploaded"]:
+            raise HTTPError(request.full_url, 404, "Not Found", {}, None)
+        raise HTTPError(request.full_url, 503, "Service Unavailable", {}, None)
+
+    def upload(args, check):
+        state["uploaded"] = True
+
+    monkeypatch.setattr(pypi_release.urllib.request, "urlopen", open_request)
+    monkeypatch.setattr(pypi_release.subprocess, "run", upload)
+    with pytest.raises(HTTPError) as caught:
+        pypi_release.publish("testpypi", "0.1.8", directory)
+    assert caught.value.code == 503
+    assert fake_time.sleeps == []
 
 
 def test_verify_only_waits_for_delayed_json_propagation(wheels, tmp_path, monkeypatch):

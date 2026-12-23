@@ -1,4 +1,5 @@
 import argparse
+import http.client
 import json
 import os
 import subprocess
@@ -52,12 +53,23 @@ def missing_wheels(index, version, checksums):
 
 
 def wait_for_published_wheels(index, version, checksums):
-    deadline = time.monotonic() + VERIFY_TIMEOUT_SECONDS - METADATA_REQUEST_TIMEOUT_SECONDS
+    deadline = time.monotonic() + VERIFY_TIMEOUT_SECONDS
     delay = VERIFY_INITIAL_DELAY_SECONDS
+    missing = list(checksums)
     while True:
-        missing = missing_wheels(index, version, checksums)
-        if not missing:
-            return []
+        try:
+            published_missing = missing_wheels(index, version, checksums)
+        except urllib.error.HTTPError:
+            raise
+        except urllib.error.URLError as error:
+            if not isinstance(error.reason, TimeoutError):
+                raise
+        except (TimeoutError, http.client.IncompleteRead, json.JSONDecodeError, UnicodeDecodeError):
+            pass
+        else:
+            missing = published_missing
+            if not missing:
+                return []
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return missing
