@@ -352,9 +352,10 @@ class Installer:
     def weights_ready(self, capabilities=None, reference: bool = False) -> bool:
         return all(self.layout.has_weight(artifact) for artifact in self.model_files(capabilities, reference))
 
-    def weight_snapshot(self, sampler: DownloadSampler | None = None) -> dict:
+    def weight_snapshot(self, sampler: DownloadSampler | None = None) -> dict | None:
         active = sampler or self.weight_progress
-        assert active is not None
+        if active is None:
+            return None
         value = active.snapshot()
         value.update(step='weights', sourceHost=self.source_host,
                      downloaded=value['completedBytes'], total=value['totalBytes'])
@@ -373,7 +374,9 @@ class Installer:
 
         def publish() -> None:
             if on_snapshot:
-                on_snapshot(self.weight_snapshot(active))
+                value = self.weight_snapshot(active)
+                if value is not None:
+                    on_snapshot(value)
 
         try:
             files = self.model_files(capabilities, reference)
@@ -570,8 +573,9 @@ class Installer:
                 emit('weights', **{key: value for key, value in snapshot.items() if key != 'step'})
 
         try:
-            emit('weights', **{key: value for key, value in self.weight_snapshot(weight_sampler).items()
-                               if key != 'step'})
+            initial = self.weight_snapshot(weight_sampler)
+            if initial is not None:
+                emit('weights', **{key: value for key, value in initial.items() if key != 'step'})
             self.ensure_models(capabilities=capabilities, reference=reference,
                                on_snapshot=publish_weight, sampler=weight_sampler)
         finally:

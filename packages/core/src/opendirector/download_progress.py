@@ -35,6 +35,7 @@ class DownloadSampler:
         self._rate: float | None = None
         self._last_activity_mono = now
         self._last_activity_at = wall
+        self._heartbeat_at = wall
         self._retry_attempt: int | None = None
         self._next_retry_at: int | None = None
 
@@ -46,6 +47,7 @@ class DownloadSampler:
         self._rate = None
         self._last_activity_mono = now
         self._last_activity_at = wall
+        self._heartbeat_at = wall
 
     def select(self, artifact: str, phase: str, *, completed: int | None = None,
                total: int | None = None, rate_completed: int | None = None) -> None:
@@ -102,22 +104,15 @@ class DownloadSampler:
         with self._lock:
             now = self.clock()
             wall = self._wall_ms()
+            self._heartbeat_at = wall
             completed = max(0, int(completed))
             if total is not None:
                 self._total = max(0, int(total))
-            was_stalled = self.status == 'transferring' and now - self._last_activity_mono >= self.stall_after
             progressed = completed > self._completed
             if progressed:
                 self._completed = completed
             rate_value = completed if rate_completed is None else max(0, int(rate_completed))
             rate_progressed = rate_value > self._rate_completed
-            if was_stalled and (progressed or rate_progressed):
-                self._rate_completed = rate_value
-                self._samples = deque([(now, rate_value)])
-                self._rate = None
-                self._last_activity_mono = now
-                self._last_activity_at = wall
-                return
             if rate_progressed:
                 self._rate_completed = rate_value
                 self._samples.append((now, rate_value))
@@ -134,6 +129,7 @@ class DownloadSampler:
         with self._lock:
             now = self.clock()
             wall = self._wall_ms()
+            self._heartbeat_at = wall
             if status == 'waiting_retry':
                 self.status = status
                 if retry_attempt is not None:
@@ -158,7 +154,9 @@ class DownloadSampler:
             self._next_retry_at = None
 
     def heartbeat(self) -> dict[str, int | float | str | bool | None]:
-        return self.snapshot()
+        with self._lock:
+            self._heartbeat_at = self._wall_ms()
+            return self.snapshot()
 
     def snapshot(self) -> dict[str, int | float | str | bool | None]:
         with self._lock:
@@ -198,7 +196,7 @@ class DownloadSampler:
                 'totalBytes': total,
                 'bytesPerSecond': rate,
                 'sampledAt': wall,
-                'heartbeatAt': wall,
+                'heartbeatAt': self._heartbeat_at,
                 'phaseStartedAt': self._phase_started_at,
                 'lastProgressAt': self._last_activity_at,
                 'percent': min(100, completed * 100 // total) if total else 0,

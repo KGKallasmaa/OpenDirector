@@ -85,7 +85,8 @@ class DownloadProgress:
         return sum(total for total, _ in self.sizes.values())
 
     def _completed(self):
-        return sum(min(total, cached + self.reconstructed.get(artifact, 0))
+        return sum(min(total, cached + max(self.reconstructed.get(artifact, 0),
+                                           self.transferred.get(artifact, 0)))
                    for artifact, (total, cached) in self.sizes.items())
 
     def _refresh(self):

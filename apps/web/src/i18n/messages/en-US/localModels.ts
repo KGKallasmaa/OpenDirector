@@ -19,6 +19,7 @@ export const localModels = {
   "localModels.deploymentProgress": "Deployment progress",
   "localModels.downloadProgress": "Download progress",
   "localModels.downloadSpeed": "Speed {speed}",
+  "localModels.lastMeasuredSpeed": "Last speed {speed}",
   "localModels.measuringSpeed": "Measuring…",
   "localModels.waitingTransfer": "Waiting for download information…",
   "localModels.downloadEta": "Remaining {time}",

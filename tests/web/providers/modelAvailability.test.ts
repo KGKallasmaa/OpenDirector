@@ -20,7 +20,7 @@ import {
 } from "../../../apps/web/src/backend/availability.ts";
 import type { ModelAvailability, OperationAvailability } from "../../../apps/web/src/contracts/generated.ts";
 import { type ModelConfig, backendBlocker } from "../../../apps/web/src/backend/rules.ts";
-import { setActiveLocale } from "../../../apps/web/src/i18n/messages.ts";
+import { setActiveLocale, translate } from "../../../apps/web/src/i18n/messages.ts";
 import { generationDefaults } from "../../../apps/web/src/features/canvas/generationCatalog.ts";
 import { pinnedPrecheckNodes } from "../../../apps/web/src/features/canvas/workspaceInteraction.ts";
 import { createNode, type CanvasNode } from "../../../apps/web/src/features/providers/model.ts";
@@ -28,7 +28,7 @@ import {
   availabilitySummary,
   presentedAvailability,
 } from "../../../apps/web/src/features/providers/availabilityPresentation.ts";
-import { comfySetupStage, formatTransferBytes, localProgressMetrics } from "../../../apps/web/src/backend/localModelProgress.ts";
+import { comfySetupStage, formatTransferBytes, localProgressMetrics, localTransferLabels } from "../../../apps/web/src/backend/localModelProgress.ts";
 import type { LocalDeployment } from "../../../apps/web/src/backend/localModels.ts";
 
 // Model Availability
@@ -815,5 +815,95 @@ test("Local Model Progress — localProgressMetrics", () => {
     assert.equal(localProgressMetrics(deployment).speed, null);
     deployment.progress = { completedBytes: 110, totalBytes: 100 };
     assert.equal(localProgressMetrics(deployment).percent, 100);
+  }
+});
+
+test("Local Model Progress — transfer labels distinguish status, last speed, ETA and heartbeat in both locales", () => {
+  try {
+    for (const [locale, expected] of [
+      [
+        "en-US",
+        {
+          retry: "Retrying in 4s (attempt 2)… · Last speed 1.00 KiB/s",
+          retryEta: "Remaining time paused while waiting to retry",
+          verify: "Checking downloaded files… · Last speed 1.00 KiB/s",
+          verifyEta: "Remaining time paused while checking files",
+          stalled: "No new data for 12s · heartbeat 6s ago · Last speed 1.00 KiB/s",
+          stalledEta: "Remaining time paused while waiting for new data",
+          active: "Speed 1.00 KiB/s",
+          activeEta: "Remaining 0:01",
+        },
+      ],
+      [
+        "zh-CN",
+        {
+          retry: "4 秒后重试（第 2 次）… · 上次速度 1.00 KiB/s",
+          retryEta: "等待重试期间暂停估算剩余时间",
+          verify: "正在校验下载文件… · 上次速度 1.00 KiB/s",
+          verifyEta: "校验文件期间暂停估算剩余时间",
+          stalled: "已 12 秒无新数据 · 心跳 6 秒前 · 上次速度 1.00 KiB/s",
+          stalledEta: "等待新数据期间暂停估算剩余时间",
+          active: "速度 1.00 KiB/s",
+          activeEta: "剩余 0:01",
+        },
+      ],
+    ] as const) {
+      setActiveLocale(locale);
+      const labels = (progress: LocalDeployment["progress"]) => {
+        const deployment = {
+          state: "downloading",
+          progress: {
+            phase: "downloading_package",
+            completedBytes: 500,
+            totalBytes: 1000,
+            bytesPerSecond: 1024,
+            sampledAt: 20000,
+            heartbeatAt: 20000,
+            lastProgressAt: 18000,
+            phaseStartedAt: 0,
+            ...progress,
+          },
+        } as LocalDeployment;
+        const metrics = localProgressMetrics(deployment, 20000);
+        return localTransferLabels(metrics, true, (key, params) =>
+          translate(locale, key, params),
+        );
+      };
+      const retry = labels({
+        status: "waiting_retry",
+        retryAttempt: 2,
+        nextRetryAt: 24000,
+        etaSeconds: null,
+        etaReason: "waiting_retry",
+      });
+      assert.equal(retry.speedLabel, expected.retry);
+      assert.equal(retry.etaLabel, expected.retryEta);
+      const verifying = labels({
+        status: "verifying",
+        etaSeconds: null,
+        etaReason: "verifying",
+      });
+      assert.equal(verifying.speedLabel, expected.verify);
+      assert.equal(verifying.etaLabel, expected.verifyEta);
+      const stalled = labels({
+        status: "stalled",
+        heartbeatAt: 14000,
+        lastProgressAt: 8000,
+        etaSeconds: null,
+        etaReason: "stalled",
+      });
+      assert.equal(stalled.speedLabel, expected.stalled);
+      assert.equal(stalled.etaLabel, expected.stalledEta);
+      const active = labels({
+        status: "transferring",
+        sampledAt: 20000,
+        heartbeatAt: 20000,
+        lastProgressAt: 19000,
+      });
+      assert.equal(active.speedLabel, expected.active);
+      assert.equal(active.etaLabel, expected.activeEta);
+    }
+  } finally {
+    setActiveLocale("en-US");
   }
 });

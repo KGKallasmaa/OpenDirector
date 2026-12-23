@@ -261,8 +261,11 @@ class ComfyEngine:
         if transfer is not None:
             return transfer.snapshot or {'step': 'dependencies', 'phase': 'installing_dependencies',
                                          'sourceHost': transfer.index}
-        if installer.weight_progress is not None:
-            return installer.weight_snapshot()
+        sampler = installer.weight_progress
+        if sampler is not None:
+            progress = installer.weight_snapshot(sampler)
+            if progress is not None:
+                return progress
         try:
             value = json.loads(installer.layout.state.read_text(encoding='utf-8'))
         except (OSError, ValueError):

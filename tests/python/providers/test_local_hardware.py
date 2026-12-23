@@ -443,6 +443,22 @@ def test_parallel_reconstruction_cannot_exceed_the_artifact_size():
     assert progress.snapshot()['completedBytes'] == 1000
 
 
+def test_inflight_transfer_counts_toward_completed_and_reduces_eta():
+    now, wall = [0.0], [100.0]
+    progress = DownloadProgress({'main': (1000, 400), 'codec': (500, 0)},
+                                clock=lambda: now[0], wall_clock=lambda: wall[0])
+    progress.update('main', 'reconstruct', 100)
+    now[0] = 2.0
+    wall[0] = 102.0
+    progress.update('main', 'transfer', 500)
+    value = progress.snapshot()
+    assert value['completedBytes'] == 900
+    assert value['totalBytes'] == 1500
+    assert value['bytesPerSecond'] == 250.0
+    assert value['etaSeconds'] == 3
+    assert value['status'] == 'transferring'
+
+
 # Local model space
 
 GIB = local_inference.GIB

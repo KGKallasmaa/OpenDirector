@@ -137,6 +137,48 @@ def test_download_reports_retry_waits_resume_and_verification(tmp_path, monkeypa
     assert progress[-1] == (len(data), len(data))
 
 
+def test_download_resumes_partial_range_after_retry_without_rewinding_progress(tmp_path, monkeypatch):
+    monkeypatch.setattr(modelscope, 'RETRIES', 2)
+    monkeypatch.setattr(modelscope.time, 'sleep', lambda _: None)
+    megabyte = 1024 * 1024
+    data = bytes([7]) * (3 * megabyte)
+    digest = hashlib.sha256(data).hexdigest()
+    data_ranges = []
+
+    class FailingStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield data[:megabyte]
+            raise httpx.ReadError('connection dropped')
+
+    def handler(request):
+        rng = request.headers.get('range')
+        if rng == 'bytes=0-0':
+            return httpx.Response(206, content=data[:1],
+                                  headers={'content-range': f'bytes 0-0/{len(data)}'})
+        data_ranges.append(rng)
+        if rng == f'bytes=0-{len(data) - 1}':
+            return httpx.Response(206, stream=FailingStream())
+        start, end = (int(value) for value in rng.removeprefix('bytes=').split('-'))
+        return httpx.Response(206, content=data[start:end + 1])
+
+    events = []
+    progress = []
+    destination = tmp_path / 'model.bin'
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        status = modelscope.download(
+            client, 'https://mirror.example/model.bin', destination, size=len(data), sha256=digest,
+            workers=1, progress=lambda done, total: progress.append((done, total)), events=events.append)
+    assert status == 'downloaded' and destination.read_bytes() == data
+    assert data_ranges == [f'bytes=0-{len(data) - 1}', f'bytes={megabyte}-{len(data) - 1}']
+    values = [done for done, _ in progress]
+    assert 1048576 in values and values == sorted(values)
+    assert values[-1] == len(data)
+    retry = next(event for event in events if event['status'] == 'waiting_retry')
+    assert retry['completed'] == megabyte
+    waiting = next(index for index, event in enumerate(events) if event['status'] == 'waiting_retry')
+    assert events[waiting + 1]['status'] == 'transferring'
+
+
 def test_reused_download_reports_verification_stage(tmp_path):
     data = b'cached-weight'
     destination = tmp_path / 'model.bin'

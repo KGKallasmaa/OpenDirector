@@ -43,27 +43,59 @@ def test_zero_byte_heartbeat_keeps_rate_and_started_then_marks_stalled():
     assert active['etaSeconds'] == 2
     now[0] = 16.0
     wall[0] = 1016.0
-    stalled = sampler.heartbeat()
+    stalled = sampler.snapshot()
     assert stalled['status'] == 'stalled'
     assert stalled['bytesPerSecond'] == 250.0
     assert stalled['etaSeconds'] is None
     assert stalled['etaReason'] == 'stalled'
     assert stalled['phaseStartedAt'] == 1000000
     assert stalled['sampledAt'] == 1016000
+    assert stalled['heartbeatAt'] == 1004000
+    now[0] = 16.5
+    wall[0] = 1016.5
+    polled = sampler.snapshot()
+    assert polled['sampledAt'] == 1016500
+    assert polled['heartbeatAt'] == 1004000
+    assert polled['status'] == 'stalled'
     now[0] = 17.0
     wall[0] = 1017.0
     sampler.update(600, 1000)
     resumed = sampler.snapshot()
     assert resumed['status'] == 'transferring'
-    assert resumed['bytesPerSecond'] is None
+    assert resumed['bytesPerSecond'] == 6.7
     assert resumed['completedBytes'] == 600
-    assert resumed['etaReason'] == 'sampling'
-    now[0] = 18.0
-    wall[0] = 1018.0
-    sampler.update(700, 1000)
-    measured = sampler.snapshot()
-    assert measured['bytesPerSecond'] == 100.0
-    assert measured['etaSeconds'] == 3
+    assert resumed['etaSeconds'] == 60
+    assert resumed['heartbeatAt'] == 1017000
+
+
+def test_progress_at_twenty_second_intervals_keeps_rate_eta_and_stall_between_updates():
+    now, wall = [0.0], [1000.0]
+    sampler = DownloadSampler(clock=lambda: now[0], wall_clock=lambda: wall[0])
+    sampler.select('slow.bin', 'downloading_weights', completed=0, total=1000, rate_completed=0)
+    now[0] = 20.0
+    wall[0] = 1020.0
+    sampler.update(200, 1000)
+    first = sampler.snapshot()
+    assert first['status'] == 'transferring'
+    assert first['bytesPerSecond'] == 10.0
+    assert first['etaSeconds'] == 80
+    assert first['heartbeatAt'] == 1020000
+    now[0] = 35.0
+    wall[0] = 1035.0
+    stalled = sampler.snapshot()
+    assert stalled['status'] == 'stalled'
+    assert stalled['bytesPerSecond'] == 10.0
+    assert stalled['etaReason'] == 'stalled'
+    assert stalled['heartbeatAt'] == 1020000
+    assert stalled['sampledAt'] == 1035000
+    now[0] = 40.0
+    wall[0] = 1040.0
+    sampler.update(400, 1000)
+    second = sampler.snapshot()
+    assert second['status'] == 'transferring'
+    assert second['bytesPerSecond'] == 10.0
+    assert second['etaSeconds'] == 60
+    assert second['heartbeatAt'] == 1040000
 
 
 def test_waiting_retry_and_verifying_states_and_sampling_reset_on_resume():
@@ -176,3 +208,37 @@ def test_package_transfer_keeps_host_phase_started_and_explicit_states():
     verifying = transfer.snapshot
     assert verifying['status'] == 'verifying'
     assert verifying['etaSeconds'] is None and verifying['etaReason'] == 'verifying'
+
+
+def test_retry_resume_keeps_rate_and_eta_without_counting_replayed_prefix():
+    now, wall = [0.0], [1000.0]
+    total = 3 * 1024 * 1024
+    transfer = PackageTransfer('https://mirror.test/download/package.7z', total,
+                               clock=lambda: now[0], wall_clock=lambda: wall[0])
+    transfer.event({'status': 'transferring', 'completed': 0, 'total': total, 'resetSampling': True})
+    transfer.update(0, total)
+    now[0] = 2.0
+    wall[0] = 1002.0
+    transfer.update(1024 * 1024, total)
+    first = transfer.snapshot
+    assert first['bytesPerSecond'] == 524288.0
+    assert first['etaSeconds'] == 4
+    transfer.event({'status': 'waiting_retry', 'retryAttempt': 1, 'retryDelaySeconds': 1})
+    waiting = transfer.snapshot
+    assert waiting['status'] == 'waiting_retry'
+    assert waiting['completedBytes'] == 1024 * 1024
+    assert waiting['bytesPerSecond'] == 524288.0
+    assert waiting['etaReason'] == 'waiting_retry'
+    now[0] = 3.0
+    wall[0] = 1003.0
+    transfer.event({'status': 'transferring'})
+    resumed = transfer.snapshot
+    assert resumed['completedBytes'] == 1024 * 1024
+    assert resumed['bytesPerSecond'] is None
+    assert resumed['etaReason'] == 'sampling'
+    now[0] = 5.0
+    wall[0] = 1005.0
+    transfer.update(2 * 1024 * 1024, total)
+    next_value = transfer.snapshot
+    assert next_value['bytesPerSecond'] == 524288.0
+    assert next_value['etaSeconds'] == 2

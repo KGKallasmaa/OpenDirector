@@ -25,6 +25,7 @@ export const localModels = {
   "localModels.stage.allWeights": "全部权重",
   "localModels.downloadProgress": "下载进度",
   "localModels.downloadSpeed": "速度 {speed}",
+  "localModels.lastMeasuredSpeed": "上次速度 {speed}",
   "localModels.measuringSpeed": "计算中…",
   "localModels.waitingTransfer": "等待下载信息…",
   "localModels.downloadEta": "剩余 {time}",

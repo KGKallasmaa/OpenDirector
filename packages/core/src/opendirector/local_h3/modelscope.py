@@ -128,17 +128,18 @@ def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Pat
                  on_start: Callable[[int], None] | None = None) -> int:
     last_error: Exception | None = None
     expected = end - start + 1
+    written = 0
     for attempt in range(RETRIES):
         if attempt and on_start:
             on_start(attempt)
+        request_start = start + written
         try:
-            with client.stream('GET', url, headers={'Range': f'bytes={start}-{end}'}) as response:
+            with client.stream('GET', url, headers={'Range': f'bytes={request_start}-{end}'}) as response:
                 if response.status_code != 206:
                     raise httpx.HTTPStatusError('range not satisfied',
                                                 request=response.request, response=response)
-                written = 0
                 with part.open('r+b') as handle:
-                    handle.seek(start)
+                    handle.seek(request_start)
                     for block in response.iter_bytes(1024 * 1024):
                         handle.write(block)
                         written += len(block)
@@ -208,7 +209,6 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
 
     def chunk_retry(index: int, attempt: int, delay: float) -> None:
         with lock:
-            partial[index] = 0
             retrying[index] = (attempt, delay)
             notify('waiting_retry', completed=min(size, transferred + sum(partial.values())),
                    total=size, retryAttempt=attempt, retryDelaySeconds=delay)

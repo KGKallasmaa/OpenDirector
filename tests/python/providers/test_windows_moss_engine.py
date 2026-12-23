@@ -272,6 +272,30 @@ def test_live_weight_sampler_keeps_progress_heartbeat_available(tmp_path):
     assert progress['sampledAt'] > 0 and progress['phaseStartedAt'] > 0
 
 
+def test_progress_uses_captured_weight_sampler_during_clear_race(tmp_path, monkeypatch):
+    from opendirector.download_progress import DownloadSampler
+
+    engine = engine_for(tmp_path)
+    engine.worker = SimpleNamespace(is_alive=lambda: True)
+    installer = engine.manager.installer
+    sampler = DownloadSampler()
+    sampler.select(moss.VAE.path, 'downloading_weights', completed=12, total=24, rate_completed=12)
+    installer.weight_progress = sampler
+    original = installer.weight_snapshot
+
+    def racing(sampler_arg=None):
+        installer.weight_progress = None
+        return original(sampler_arg)
+
+    monkeypatch.setattr(installer, 'weight_snapshot', racing)
+    progress = engine.progress()
+    assert progress is not None
+    assert progress['step'] == 'weights'
+    assert progress['completedBytes'] == 12 and progress['totalBytes'] == 24
+    assert installer.weight_progress is None
+    assert original() is None
+
+
 def test_ensure_models_publishes_retry_verify_and_cross_file_reset_with_cumulative_bytes(tmp_path, monkeypatch):
     from opendirector.local_h3 import installer as module
 
