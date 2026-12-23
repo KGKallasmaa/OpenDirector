@@ -36,6 +36,9 @@ try {
     available: true, modelOverride: true, status,
   });
   await page.route(/\/assistant\/runtimes(?:\?.*)?$/, route => route.fulfill({ json: [runtime()] }));
+  await page.route("**/assistant/runtimes/deepseek/status*", route => route.fulfill({
+    json: { ...runtime(), id: "deepseek", label: "DeepSeek Harness", available: false, status: "not_installed" },
+  }));
   await page.route("**/assistant/runtimes/codex/status*", route => route.fulfill({ json: runtime() }));
   await page.route("**/assistant/runtimes/codex/models*", route => route.fulfill({ json: [
     { id: "test-alt", label: "Alternate fixture", efforts: [] },

@@ -1,5 +1,7 @@
 /** Composer, generation state, model choice and generation rules. */
 export const generation = {
+  "generation.magiLinks.frames": "Choose a first frame before adding a last frame. Remove reference links in frame mode.",
+  "generation.magiLinks.combinedLimit": "Use up to 10 images, 5 videos and 5 audio clips across local files and links.",
   "generation.seedance.videoRequired": "Editing requires a 4–30 second video. Extension requires a 2–30 second video.",
   "generation.seedance.referenceRequired": "Add reference media or choose Automatic.",
   "generation.seedance.priority": "Queue priority",

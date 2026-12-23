@@ -338,9 +338,17 @@ class CreationGeneration(GenerationRuntime):
                 return openrouter.image_parameters(config, intent)
             if spec.kind == 'video':
                 return openrouter.video_parameters(config, intent)
-        if spec.kind == 'video' and config['protocol'] == 'opendev_magi':
-            from opendirector.domain.providers.opendev_magi import parameters as opendev_magi_parameters
-            return opendev_magi_parameters(config, intent)
+        if spec.kind == 'video' and config['protocol'] in {'opendev_magi', 'sandai_magi'}:
+            from opendirector.domain.providers import opendev_magi
+            params = opendev_magi.parameters(config, intent)
+            if config['protocol'] == opendev_magi.SAND_PROTOCOL:
+                frames = opendev_magi.sand_frames(node['videoMode'], [
+                    (r['assetId'], records[r['assetId']]['kind'], r['role']) for r in node['referenceRoles']
+                ], params['referenceMediaUrls'])
+                params['sandApi'] = 'ark'
+                if frames:
+                    params['arkFrames'] = frames
+            return params
         if spec.kind == 'video' and config['protocol'] == 'higgsfield_open':
             has_images = any(records[key]['kind'] == 'image' for key in node['referenceIds'])
             params = higgsfield.parameters(config, intent, node['videoMode'], has_images)
@@ -804,6 +812,9 @@ class CreationGeneration(GenerationRuntime):
         task = self.task(stub)
         try:
             if config['protocol'] != HARNESS_PROTOCOL and hasattr(self.provider, 'prepare_inputs'):
+                if config['protocol'] == 'sandai_magi':
+                    task['parameters'] = {'referenceMediaUrls': [
+                        link.model_dump() for link in effective_spec.parameters.referenceMediaUrls]}
                 self.provider.prepare_inputs(str(snapshot.project.id), task, config)
             parameters = self._parameters(effective_spec, config, task, records)
             request_with_params = generation_request(config, effective_spec, resolved, parameters=parameters)

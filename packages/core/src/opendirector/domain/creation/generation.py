@@ -94,7 +94,7 @@ class VideoParameters(Contract):
     resolution: str = Field(default='auto', pattern=r'^(?:auto|[A-Z0-9][A-Z0-9_.-]{0,23})$', description='Requested output resolution.')
     referenceMediaUrls: tuple[VideoReferenceUrl, ...] = Field(
         default=(), max_length=sum(opendev_magi.REFERENCE_LIMITS.values()), exclude_if=lambda value: not value,
-        description='OpenDev MAGI-2 remote references, in the order supplied.')
+        description='Sand AI and OpenDev MAGI-2 remote references, in the order supplied.')
 
 
 # Music models count audio frames at 25 per second, between 200 and 9000 frames.
@@ -574,6 +574,24 @@ def is_kling_draft(job: Job) -> bool:
                      and job.adapterParameters.get('draft') is True)))
 
 
+ResultFeedbackCode = Literal[
+    'ignored_instruction', 'poor_quality', 'duplicate_content', 'text_error', 'blurry',
+    'unable_to_generate', 'too_slow', 'ignored_reference', 'other',
+]
+
+
+class ResultFeedbackReason(Contract):
+    code: ResultFeedbackCode = Field(description='Stable adoption or rejection reason code; presentation labels are localized separately.')
+    detail: str | None = Field(default=None, min_length=1, max_length=2000, exclude_if=lambda value: value is None,
+        description='Optional free-form explanation for the decision, including the other code fallback.')
+
+
+class ResultFeedback(Contract):
+    decision: Literal['adopted', 'rejected'] = Field(description='Latest explicit adoption or rejection decision recorded for the result.')
+    reason: ResultFeedbackReason | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Optional structured reason for the decision.')
+
+
 class ResultVersion(ProjectEntity):
     specId: UUID = Field(description='Generation configuration ID.')
     jobId: UUID = Field(description='Generation job ID.')
@@ -585,6 +603,8 @@ class ResultVersion(ProjectEntity):
         description='Same-role distinction, such as a target and a source subtitle.')
     track: str | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Separated stem identity, such as speaker:0.')
+    feedback: ResultFeedback | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Latest explicit adoption or rejection feedback recorded on this result; omitted until recorded. Current adoption in GenerationSpec remains authoritative.')
 
 
 def execution_spec(spec, references, rules):
@@ -672,7 +692,9 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
     optional_prompt = prompt_optional_with_media({
         'profile': model.inputRules.profile,
         'mode': spec.parameters.videoMode if spec.kind == 'video' else None,
-        'hasMedia': any(ref.transmission != 'context_only' and ref.asset.kind in {'image', 'video', 'audio'} for ref in references),
+        'hasMedia': (spec.kind == 'video' and model.inputRules.profile == opendev_magi.SAND_PROFILE
+                     and bool(spec.parameters.referenceMediaUrls)) or any(
+            ref.transmission != 'context_only' and ref.asset.kind in {'image', 'video', 'audio'} for ref in references),
     })
     has_preset = spec.kind == 'image' and spec.parameters.preset in PRESETS
     dubbing = spec.kind == 'audio' and spec.parameters.taskType == 'dubbing'
@@ -682,7 +704,15 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
     rules = model.inputRules
     if spec.kind == 'video':
         links = spec.parameters.referenceMediaUrls
-        if rules.profile == opendev_magi.PROFILE:
+        if rules.profile == opendev_magi.SAND_PROFILE:
+            urls = [link.model_dump() for link in links]
+            kinds = [ref.asset.kind for ref in references if ref.transmission != 'context_only']
+            opendev_magi.validate_sand_counts(kinds, urls)
+            opendev_magi.validate_reference_urls(urls)
+            opendev_magi.sand_frames(spec.parameters.videoMode, [
+                (str(ref.asset.assetId), ref.asset.kind, ref.role) for ref in references
+                if submitting or ref.transmission != 'context_only'], urls)
+        elif rules.profile == opendev_magi.PROFILE:
             if any(ref.asset.kind in {'video', 'audio'} or ref.asset.kind == 'image' and not rules.maxImages for ref in references):
                 raise ProjectError('本地图片需在模型服务中配置 NextLabs 上传令牌；视频和音频参考请使用公网链接。', 422,
                                    code='opendev_magi_local_reference')
