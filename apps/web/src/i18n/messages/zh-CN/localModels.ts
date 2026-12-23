@@ -175,6 +175,7 @@ export const localModels = {
   "localModels.error.download": "下载未完成，重试会继续已有下载。",
   "localModels.error.integrity": "模型文件校验失败，已移除损坏的文件，请重新部署。",
   "localModels.error.register": "模型已准备好，但未能登记到模型配置。请检查本地模型配置后重试。",
+  "localModels.error.state": "本地模型安装记录无法读取或保存，原文件未覆盖。请检查安装目录与权限后重试。",
   "localModels.error.start":
     "服务未能就绪，请检查模型日志并确认此设备的兼容性。",
   "localModels.error.generic": "部署未完成，请查看日志后重试。",

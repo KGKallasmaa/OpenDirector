@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import sys
 import threading
 from types import SimpleNamespace
@@ -811,3 +812,68 @@ def test_moss_start_preserves_actionable_failure(tmp_path, monkeypatch, action, 
     record = asyncio.run(reopened.deployment(moss.RECIPE_ID))
     assert (record['state'], record['errorCode']) == ('failed', code)
     assert reopened._stored_failure() == code
+
+
+@pytest.mark.parametrize('action', ['start', 'restart'])
+def test_moss_start_state_failure_persists_and_success_clears(tmp_path, monkeypatch, action):
+    engine = engine_for(tmp_path)
+    monkeypatch.setattr(MossManager, 'stop', lambda self: False)
+
+    def fail_start(self, accelerated=None):
+        raise local_error('local_model_state')
+
+    monkeypatch.setattr(MossManager, 'start', fail_start)
+    command = LocalAction(action=action, deployment_id=moss.RECIPE_ID)
+    with pytest.raises(ProjectError) as caught:
+        asyncio.run(engine.execute(engine.recipes()[0], command))
+    assert caught.value.code == 'local_model_state'
+    assert engine.failure == 'local_model_state'
+    logs = asyncio.run(LocalEngines(engine).logs(moss.RECIPE_ID, '', (), ''))
+    assert logs['options'][0]['error'] == 'local_model_state'
+    assert 'ERROR [local_model_state]' in (engine.manager.layout.logs / 'runtime.log').read_text(encoding='utf-8')
+    record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert (record['state'], record['errorCode']) == ('failed', 'local_model_state')
+    inventory = asyncio.run(LocalEngines(engine).inventory())
+    listed = next(item for item in inventory['deployments'] if item['recipeId'] == moss.RECIPE_ID)
+    assert listed['errorCode'] == 'local_model_state'
+
+    reopened = engine_for(tmp_path)
+    record = asyncio.run(reopened.deployment(moss.RECIPE_ID))
+    assert (record['state'], record['errorCode']) == ('failed', 'local_model_state')
+    assert reopened._stored_failure() == 'local_model_state'
+    monkeypatch.setattr(MossManager, 'start', lambda self, accelerated=None: Running(1, 18288, 0))
+    monkeypatch.setattr(MossManager, 'stop', lambda self: False)
+    monkeypatch.setattr(reopened, 'register_connection', lambda *args: {})
+    asyncio.run(reopened.execute(reopened.recipes()[0],
+                                LocalAction(action=action, deployment_id=moss.RECIPE_ID)))
+    assert reopened.failure is None and reopened._stored_failure() is None
+
+
+def test_moss_start_state_failure_keeps_logs_when_failure_state_cannot_persist(tmp_path, monkeypatch, caplog):
+    engine = engine_for(tmp_path)
+    engine.manager.layout.ensure()
+    engine.manager.layout.state.mkdir()
+    monkeypatch.setattr(MossManager, 'stop', lambda self: False)
+
+    def fail_start(self, accelerated=None):
+        raise local_error('local_model_state')
+
+    monkeypatch.setattr(MossManager, 'start', fail_start)
+    with caplog.at_level(logging.WARNING, logger='opendirector.application.providers.local_engines'):
+        with pytest.raises(ProjectError) as caught:
+            asyncio.run(engine.execute(engine.recipes()[0],
+                                       LocalAction(action='start', deployment_id=moss.RECIPE_ID)))
+    assert caught.value.code == 'local_model_state'
+    assert engine.failure == 'local_model_state'
+    assert 'Unable to update local model failure state' in caplog.text
+    logs = asyncio.run(LocalEngines(engine).logs(moss.RECIPE_ID, '', (), ''))
+    assert logs['options'][0]['error'] == 'local_model_state'
+    assert 'ERROR [local_model_state]' in (engine.manager.layout.logs / 'runtime.log').read_text(encoding='utf-8')
+    record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert (record['state'], record['errorCode']) == ('failed', 'local_model_state')
+
+    reopened = engine_for(tmp_path)
+    assert reopened.failure is None and reopened._stored_failure() is None
+    assert asyncio.run(reopened.deployment(moss.RECIPE_ID)) is None
+    logs = asyncio.run(LocalEngines(reopened).logs(moss.RECIPE_ID, '', (), ''))
+    assert logs['options'][0]['error'] == 'local_model_state'

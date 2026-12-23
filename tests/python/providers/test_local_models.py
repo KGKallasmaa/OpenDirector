@@ -1035,6 +1035,54 @@ for _ in range(500):
         assert client.get(url.removesuffix('/actions')).json()['deployment']['state'] == 'failed'
 
 
+@pytest.mark.parametrize(('raw', 'expected', 'params'), [
+    ('local_h3_download', 'local_model_download', {'path': 'weights.bin'}),
+    ('local_h3_python', 'local_model_runtime', {'detail': 'exit 1'}),
+    ('local_h3_space', 'local_model_disk', {'needed': '12'}),
+    ('register', 'local_model_register', None),
+])
+def test_comfy_api_fixture_exposes_failure_phase_and_reopen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: str, expected: str,
+    params: dict[str, str] | None,
+) -> None:
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'h3'))
+    if params is None:
+        monkeypatch.setattr(Installer, 'install', lambda self, **kwargs: None)
+    else:
+        def fail(self: Installer, **kwargs: object) -> None:
+            raise LocalH3Error(raw, **params)
+        monkeypatch.setattr(Installer, 'install', fail)
+    with application(tmp_path) as (client, service, _):
+        service.device.update(platform='Windows', arch='AMD64', supported=False)
+        if params is None:
+            engine, _ = client.app.state.local_engines.resolve('comfyui-h3-lite')
+
+            def fail_register(*args: object, **kwargs: object) -> None:
+                raise OSError('cannot save model config')
+
+            monkeypatch.setattr(engine, 'register_connection', fail_register)
+        response = client.post('/api/local-models/recipes/comfyui-h3-lite/actions',
+                               json={'action': 'deploy', 'acceptLicense': True, 'capabilities': ['t2v']})
+        assert response.status_code == 200, response.text
+        engine, _ = client.app.state.local_engines.resolve('comfyui-h3-lite')
+        engine.worker.join(5)
+        detail = client.get('/api/local-models/recipes/comfyui-h3-lite').json()['deployment']
+        assert (detail['state'], detail['errorCode']) == ('failed', expected)
+        inventory = client.get('/api/local-models/inventory').json()
+        listed = next(item for item in inventory['deployments'] if item['recipeId'] == 'comfyui-h3-lite')
+        assert (listed['state'], listed['errorCode']) == ('failed', expected)
+        logs = client.get('/api/local-models/recipes/comfyui-h3-lite/logs').json()
+        assert logs['options'][0]['error'] == expected
+        raw_code = 'OSError' if params is None else raw
+        assert any(row == ['error', f'ERROR [{raw_code}]']
+                   for part in logs['parts'] for row in part['rows'])
+        assert any(part['phase'] == 'register' for part in logs['parts']) is (params is None)
+    with application(tmp_path) as (client, service, _):
+        service.device.update(platform='Windows', arch='AMD64', supported=False)
+        detail = client.get('/api/local-models/recipes/comfyui-h3-lite').json()['deployment']
+        assert (detail['state'], detail['errorCode']) == ('failed', expected)
+
+
 @pytest.mark.parametrize('managed', [True, False])
 def test_legacy_and_shared_comfy_actions_protect_active_jobs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, managed: bool,

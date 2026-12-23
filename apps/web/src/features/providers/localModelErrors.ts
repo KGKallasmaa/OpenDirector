@@ -14,6 +14,7 @@ export const localModelErrorKeys: Record<string, MessageKey> = {
   local_cuda_memory: "localModels.cuda.memory",
   local_cuda_probe: "localModels.cuda.probe",
   local_cuda_weights: "localModels.cuda.weights",
+  local_model_state: "localModels.error.state",
   local_model_start: "localModels.error.start",
 };
 

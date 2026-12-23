@@ -98,7 +98,7 @@ ERRORS = {
     'local_model_auth': ('本地模型连接凭证无效，请重新读取模型配置。', 'Local model credentials are invalid. Reload the model configuration.'),
     'local_model_managed': ('请在“本地模型”页面管理这个服务。', 'Manage this service on the Local models page.'),
     'local_model_locked': ('另一个 OpenDirector 实例正在管理本地模型。', 'Another OpenDirector instance is managing local models.'),
-    'local_model_state': ('本地模型安装记录无法读取，原文件未覆盖。', 'Local model installation records could not be read. The original file was kept.'),
+    'local_model_state': ('本地模型安装记录无法读取或保存，原文件未覆盖。请检查安装目录与权限后重试。', 'Local model installation records could not be read or saved. The original file was kept. Check the install folder and permissions, then retry.'),
 }
 
 

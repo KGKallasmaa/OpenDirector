@@ -136,6 +136,16 @@ test("I18n — local model failure copy distinguishes phases", () => {
   assert.match(zhRegister, /配置/);
   assert.match(enRegister, /register/i);
   assert.match(enRegister, /configuration/i);
+  assert.equal(localModelErrorKeys.local_model_state, "localModels.error.state");
+  assert.notEqual(localModelErrorKeys.local_model_state, "localModels.error.generic");
+  const zhState = translate("zh-CN", "localModels.error.state");
+  const enState = translate("en-US", "localModels.error.state");
+  assert.match(zhState, /安装记录/);
+  assert.match(zhState, /权限/);
+  assert.doesNotMatch(zhState, /续传|继续已有下载/);
+  assert.match(enState, /installation records/i);
+  assert.match(enState, /permissions/i);
+  assert.doesNotMatch(enState, /resume/i);
 });
 
 test("Local model action labels treat failed before installed", () => {
