@@ -431,8 +431,9 @@ class ComfyEngine:
                     phase = 'start'
                     try:
                         running = await asyncio.to_thread(self.manager.start)
+                        self.check_idle()
                         phase = 'register'
-                        await self.connect(None, False)
+                        await asyncio.to_thread(self.register_connection, None, False)
                     except Exception as error:
                         if phase == 'register':
                             try:

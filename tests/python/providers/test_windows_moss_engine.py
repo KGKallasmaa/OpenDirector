@@ -12,7 +12,7 @@ from opendirector import local_download_sources, local_hardware
 from opendirector.application.providers.local_engines import ComfyEngine, LocalAction, LocalEngines, MossEngine
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.providers.local_catalog import model_library
-from opendirector.domain.providers.local_models import ERRORS
+from opendirector.domain.providers.local_models import ERRORS, local_error
 from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector.local_h3 import catalog, moss
 from opendirector.local_h3.errors import LocalH3Error
@@ -654,3 +654,25 @@ def test_moss_start_register_failure_persists_and_success_clears(tmp_path, monke
     asyncio.run(reopened.execute(reopened.recipes()[0],
                                 LocalAction(action=action, deployment_id=moss.RECIPE_ID)))
     assert reopened.failure is None and reopened._stored_failure() is None
+
+
+def test_h3_busy_after_start_is_not_misclassified_as_register_failure(tmp_path, monkeypatch):
+    engine = h3_engine_for(tmp_path)
+    checks = []
+
+    def check_idle():
+        checks.append(True)
+        if len(checks) >= 2:
+            raise local_error('local_model_busy')
+
+    monkeypatch.setattr(engine, 'check_idle', check_idle)
+    monkeypatch.setattr(engine.manager, 'start', lambda: Running(1, 18188, 0))
+    monkeypatch.setattr(engine.manager, 'stop', lambda: True)
+    with pytest.raises(ProjectError) as caught:
+        asyncio.run(engine.perform(LocalAction(action='start')))
+    assert caught.value.code == 'local_model_busy'
+    assert len(checks) == 2
+    assert engine.failure is None and engine._stored_failure() is None
+    logs = asyncio.run(LocalEngines(engine).logs('comfyui-h3-lite', '', (), ''))
+    assert 'register' not in [part['phase'] for part in logs['parts']]
+    assert logs['options'][0]['error'] == 'local_model_start'
