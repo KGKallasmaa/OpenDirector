@@ -23,6 +23,11 @@ const browser = await launchBrowser();
 try {
   const page = await browser.newPage({ locale: "en-US", viewport: { width: 1280, height: 850 } });
   page.setDefaultTimeout(15000);
+  let turnPosts = 0;
+  page.on("request", request => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api" + path + "/assistant/turns")
+      turnPosts++;
+  });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   let status = "needs_configuration";
@@ -59,6 +64,10 @@ try {
   status = "ready";
   await reload.click();
   await row.click();
+  await welcome.getByRole("heading", { name: "Choose how to create", exact: true }).waitFor();
+  assert.equal(await welcome.getByRole("searchbox", { name: "Search language models" }).count(), 0);
+  headers["X-OpenDirector-Client-Partition"] = await page.evaluate(() =>
+    localStorage.getItem("opendirector.clientPartition.v1") ?? "");
   await welcome.getByRole("button", { name: "Create with chat", exact: true }).click();
   const panel = page.locator("#canvas-assistant");
   const editor = panel.getByRole("textbox", { name: "Message content" });
@@ -85,22 +94,58 @@ try {
   if (process.env.CREATION_SCREENSHOTS) await page.screenshot({
     path: join(process.env.CREATION_SCREENSHOTS, "codex-configuration-en-US.png"),
   });
-  await editor.fill("Keep this draft");
-  const probe = page.waitForRequest("**/assistant/runtimes/codex/status*");
-  await recovery.getByRole("button", { name: "Check Codex again" }).click();
-  await probe;
-  await recovery.getByRole("status").filter({ hasText: /sign-in check passed/ }).waitFor();
-  assert.match(await editor.innerText(), /Keep this draft/);
-  assert.equal((await saved()).messages.length, first.length);
+  assert.equal(turnPosts, 1);
+  await editor.click();
+  await page.waitForFunction(element => element.isContentEditable && document.activeElement === element,
+    await editor.elementHandle());
+  await page.keyboard.insertText("Keep this draft");
+  const choose = recovery.getByRole("button", { name: "Choose Codex model" });
+  async function recheck(next, hint) {
+    status = next;
+    const probe = page.waitForRequest("**/assistant/runtimes/codex/status*");
+    await recovery.getByRole("button", { name: "Check Codex again" }).click();
+    await probe;
+    await recovery.getByRole("status").filter({ hasText: hint }).waitFor();
+    assert.match(await editor.innerText(), /Keep this draft/);
+    assert.equal(turnPosts, 1);
+  }
+  await recheck("needs_login", /Run codex login in a terminal/);
+  assert.equal(await choose.count(), 0);
+  await recheck("ready", /sign-in check passed/);
+  async function chooseModel(name, model) {
+    await choose.click();
+    const persisted = page.waitForResponse(response => response.request().method() === "PUT"
+      && new URL(response.url()).pathname === "/api" + path + "/assistant/draft"
+      && (response.request().postDataJSON().runtimeModel ?? null) === model && response.ok());
+    await page.getByRole("menuitemradio", { name, exact: true }).click();
+    await persisted;
+  }
+  await chooseModel("Alternate fixture", "test-alt");
+  const selected = panel.locator(".cw-agent-picker .chat-picker-trigger").filter({ hasText: "Alternate fixture" });
+  async function checkRecovery() {
+    await selected.waitFor();
+    await failure.filter({ hasText: /config\.toml/ }).waitFor();
+    assert.match(await last.innerText(), /Partial response/);
+    assert.match(await editor.innerText(), /Keep this draft/);
+    const chat = await saved();
+    assert.equal(chat.draft, "Keep this draft");
+    assert.equal(chat.runtimeModel, "test-alt");
+    assert.deepEqual(chat.messages, first);
+    assert.equal(turnPosts, 1);
+  }
+  await checkRecovery();
+  await page.goto(url);
+  await checkRecovery();
   await send("invalid_api_key", "agent_cli_login", /Run codex login in a terminal/);
   await send("unclassified", "agent_cli_turn_failed", /could not finish/);
   assert.doesNotMatch(await failure.innerText(), /sign.in|log.in|credentials/i);
   const before = await send("model_not_found", "agent_cli_model", /selected model/);
-  await recovery.getByRole("button", { name: "Choose Codex model" }).click();
-  await page.getByRole("menuitemradio", { name: "Alternate fixture" }).click();
-  await panel.locator(".cw-agent-picker .chat-picker-trigger").filter({ hasText: "Alternate fixture" }).waitFor();
-  assert.equal((await saved()).messages.length, before.length);
+  await chooseModel("Follow the CLI default model", null);
+  await panel.locator(".cw-agent-picker .chat-picker-trigger").filter({ hasText: "CLI default model" }).waitFor();
+  assert.deepEqual((await saved()).messages, before);
+  assert.equal(turnPosts, 4);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator("#settings-dialog").getByRole("button", { name: "General", exact: true }).click();
   await page.locator("#settings-language").selectOption("zh-CN");
   await page.locator(".cw-settings-close").click();
   await failure.filter({ hasText: "所选模型" }).waitFor();
@@ -115,6 +160,7 @@ try {
     path: join(process.env.CREATION_SCREENSHOTS, "codex-reopened-zh-CN.png"),
   });
   assert.equal((await saved()).messages.length, before.length);
+  assert.equal(turnPosts, 4);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

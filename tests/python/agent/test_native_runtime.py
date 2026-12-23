@@ -442,7 +442,11 @@ def test_failed_turn_does_not_save_native_session(tmp_path, monkeypatch, runtime
             assert error.value.code == 'pi_context_limit'
         else:
             assert deltas == ['partial']
-            assert '运行失败' in str(error.value)
+            if runtime == 'codex':
+                assert error.value.code == 'agent_cli_turn_failed'
+                assert '未能完成本轮对话' in str(error.value)
+            else:
+                assert '运行失败' in str(error.value)
 
     asyncio.run(consume())
     assert not (run.native_session_path() / 'session.json').exists()
@@ -1300,7 +1304,11 @@ sys.exit(1)
     reply = end['conversation']['messages'][-1]
     assert (reply['runtime'], reply['status'], reply['errorCode']) == ('codex', 'interrupted', expected)
     assert text in reply['error'] == end['error']
-    assert client.get(path + '/assistant').json()['messages'][-1] == reply
+    assert client.get(path + '/assistant', headers={'Accept-Language': language}).json()['messages'][-1] == reply
+    other = 'zh-CN' if language == 'en-US' else 'en-US'
+    translated = client.get(path + '/assistant', headers={'Accept-Language': other}).json()['messages'][-1]
+    assert translated['error'] and translated['error'] != reply['error']
+    assert translated == {**reply, 'error': translated['error']}
     trace = client.get(path + '/assistant/traces/' + end['turnId'] + '/codex').text
     assert 'turn.failed' in trace
     assert json.loads(trace.splitlines()[0])['native']['item']['id'] == 'item_0'
