@@ -667,7 +667,7 @@ try {
           : setupPhase === "extract"
             ? { phase: "extracting_environment", milestone: "package_downloaded", phaseStartedAt: now - 190000, lastProgressAt: now - 150000 }
             : setupPhase === "weights"
-              ? { step: "weights", phase: "downloading_weights", milestone: "downloading_weights", completedBytes: 3, totalBytes: 5, phaseStartedAt: now - 5000, lastProgressAt: now - 1000 }
+              ? { step: "weights", phase: "downloading_weights", milestone: "downloading_weights", completedBytes: 3, totalBytes: 5, phaseStartedAt: now - 190000, lastProgressAt: now - 1000 }
               : { phase: "downloading_package", milestone: "downloading_package", percent: 25, completedBytes: 1048576, totalBytes: 4194304,
                 artifact: "torch-2.13.0.whl", bytesPerSecond: 1048576, sourceHost: "mirror.test", fileHost: "cdn.test",
                 phaseStartedAt: now - 4000, lastProgressAt: now - 1000 };
@@ -688,7 +688,10 @@ try {
     assert.equal(await packageWave.evaluate(el => getComputedStyle(el, "::after").animationName), "cw-local-scan");
     assert.equal(await dialog.locator(".cw-local-operation").getByRole("progressbar").count(), 1);
     await dialog.getByText(zh ? "正在下载依赖包" : "Downloading a package", { exact: true }).waitFor();
+    const recentLine = dialog.locator(".cw-local-recent");
     await dialog.getByText(zh ? "最近进展：正在下载运行包" : "Latest progress: Downloading the runtime package", { exact: true }).waitFor();
+    assert.equal(await recentLine.getAttribute("role"), "status");
+    assert.equal(await recentLine.getAttribute("aria-live"), "polite");
     await dialog.getByText(zh ? /已用时 0:0/ : /Elapsed 0:0/).waitFor();
     assert.equal(await dialog.locator(".cw-local-stall").count(), 0);
     await dialog.getByText(zh ? "下载源：mirror.test" : "Download source: mirror.test").waitFor();
@@ -707,6 +710,9 @@ try {
     assert.equal(await currentStage.innerText(), zh ? "环境与依赖" : "Environment and dependencies");
     setupPhase = "weights";
     await dialog.getByText(zh ? "全部权重 60%" : "All weights 60%").waitFor();
+    assert.match(await dialog.locator(".cw-local-recent").innerText(),
+      zh ? /已下载 3 B \/ 5 B（60%）/ : /3 B downloaded of 5 B \(60%\)/);
+    assert.equal(await dialog.locator(".cw-local-stall").count(), 0);
     assert.equal(await currentStage.innerText(), zh ? "模型权重" : "Model weights");
     setupPhase = "start";
     await dialog.getByText(zh ? "整体部署 · 第 3/3 阶段" : "Overall setup · Stage 3 of 3").waitFor();

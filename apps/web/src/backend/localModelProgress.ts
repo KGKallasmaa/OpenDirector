@@ -82,7 +82,9 @@ export function localProgressMetrics(
     : null;
   const lastProgressAt = valid(progress?.lastProgressAt)
     ? progress.lastProgressAt
-    : phaseStartedAt;
+    : valid(progress?.sampledAt)
+      ? progress.sampledAt
+      : phaseStartedAt;
   const time = (start: number | null) => {
     const value = start === null ? null : Math.max(0, Math.floor((now - start) / 1000));
     return value === null

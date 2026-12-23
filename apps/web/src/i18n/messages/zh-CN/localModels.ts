@@ -46,6 +46,8 @@ export const localModels = {
   "localModels.phase.checkingService": "正在检查服务健康和模型信息",
   "localModels.phase.registeringModel": "正在将模型加入选择列表",
   "localModels.recentProgress": "最近进展：{progress}",
+  "localModels.recentDownloaded": "已下载 {completed} / {total}（{percent}%）",
+  "localModels.recentDownloadedBytes": "已下载 {completed}",
   "localModels.stallHint":
     "{time} 没有新进展。可展开安装详情查看日志，并检查网络或代理、磁盘空间以及 NVIDIA 驱动/CUDA 后重试。",
   "localModels.milestone.waitingRuntime": "等待共享环境准备完成",
@@ -67,6 +69,8 @@ export const localModels = {
   "localModels.milestone.launchingProcess": "正在启动模型进程",
   "localModels.milestone.processLaunched": "模型进程已启动",
   "localModels.milestone.serviceReady": "模型服务已响应",
+  "localModels.milestone.waitingService": "等待模型服务启动",
+  "localModels.milestone.checkingService": "检查服务健康状态",
   "localModels.milestone.registeringModel": "正在登记模型",
   "localModels.milestone.modelRegistered": "模型已登记完成",
   "localModels.transcribeTitle": "语音转录",
@@ -198,6 +202,8 @@ export const localModels = {
   "localModels.error.disk": "磁盘空间不足，请释放空间后继续。",
   "localModels.error.runtime": "推理环境准备失败，请展开本地模型日志检查后重试。",
   "localModels.error.download": "下载未完成，重试会继续已有下载。",
+  "localModels.error.integrity": "模型文件校验失败，已移除损坏的文件，请重新部署。",
+  "localModels.error.state": "本地模型安装记录无法读取或保存，原文件未覆盖。请检查安装目录与权限后重试。",
   "localModels.error.start":
     "模型启动失败，请展开本地模型日志检查环境、端口和 CUDA 输出后重试。",
   "localModels.error.register":

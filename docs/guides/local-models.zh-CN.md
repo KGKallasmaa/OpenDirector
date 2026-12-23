@@ -56,7 +56,7 @@ Windows 上部署 MOSS-Image-SFT 时，**整体部署**依次显示环境与依�
 
 每个部署方案保留最近 30 次执行的阶段记录。没有阶段记录的旧日志可单独按文件查看。每阶段显示最近 64 KiB 内最多 800 行，每行最多 4096 个字符。复制和下载使用当前筛选结果。**复制诊断信息**包含设备、引擎、执行记录和当前日志窗口中未筛选的最后 80 行。系统会遮盖常见凭据，分享前仍请检查内容。
 
-部署失败时会区分环境准备（`local_model_runtime`）、磁盘空间（`local_model_disk`）、下载（`local_model_download`）、启动（`local_model_start`）和登记（`local_model_register`）结果，并保留失败阶段和完整技术日志供排查。
+部署失败时会区分环境准备（`local_model_runtime`）、磁盘空间（`local_model_disk`）、下载（`local_model_download`）、文件校验（`local_model_integrity`）、启动（`local_model_start`）和登记（`local_model_register`）结果，并保留失败阶段和完整技术日志供排查。
 
 ## Linux 单用户局域网验证
 

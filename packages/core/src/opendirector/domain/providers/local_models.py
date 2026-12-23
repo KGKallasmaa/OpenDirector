@@ -91,13 +91,14 @@ ERRORS = {
     'local_model_disk': ('磁盘空间不足，请释放空间后重试。', 'There is not enough disk space. Free space and retry.'),
     'local_model_runtime': ('推理环境准备失败，请查看本地模型日志后重试。', 'The inference environment could not be prepared. Check the local model log and retry.'),
     'local_model_download': ('模型下载未完成，可以重试并继续已有下载。', 'The model download did not finish. Retry to resume the existing download.'),
+    'local_model_integrity': ('模型文件校验失败，已移除损坏的文件，请重新部署。', 'The model file failed verification and was removed. Redeploy the model.'),
     'local_model_start': ('模型启动失败，请展开本地模型日志检查环境、端口和 CUDA 输出后重试。', 'The model failed to start. Expand the local model log to check the environment, port and CUDA output, then retry.'),
     'local_model_register': ('模型已启动，但未能加入模型列表，请展开本地模型日志检查原因后重试。', 'The model started but could not be registered in the model list. Expand the local model log and retry.'),
     'local_model_stopped': ('本地模型尚未运行，请先在设置中启动。', 'The local model is not running. Start it in Settings first.'),
     'local_model_auth': ('本地模型连接凭证无效，请重新读取模型配置。', 'Local model credentials are invalid. Reload the model configuration.'),
     'local_model_managed': ('请在“本地模型”页面管理这个服务。', 'Manage this service on the Local models page.'),
     'local_model_locked': ('另一个 OpenDirector 实例正在管理本地模型。', 'Another OpenDirector instance is managing local models.'),
-    'local_model_state': ('本地模型安装记录无法读取，原文件未覆盖。', 'Local model installation records could not be read. The original file was kept.'),
+    'local_model_state': ('本地模型安装记录无法读取或保存，原文件未覆盖。请检查安装目录与权限后重试。', 'Local model installation records could not be read or saved. The original file was kept. Check the install folder and permissions, then retry.'),
 }
 
 ENVIRONMENT_PHASES = frozenset({
@@ -119,7 +120,7 @@ FAILURE_BY_CODE = {
     'local_runtime_in_use': 'local_runtime_in_use',
     'local_model_download': 'local_model_download',
     'local_h3_download': 'local_model_download',
-    'local_h3_integrity': 'local_model_download',
+    'local_h3_integrity': 'local_model_integrity',
     'local_model_start': 'local_model_start',
     'local_h3_start': 'local_model_start',
     'local_h3_timeout': 'local_model_start',

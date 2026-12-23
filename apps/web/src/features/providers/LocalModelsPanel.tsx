@@ -23,6 +23,7 @@ import {
 import { useT } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/types.ts";
 import { H3DeploymentDialog } from "../canvas/LocalModelSettings";
+import { localModelActionLabelKey, localModelErrorKeys } from "./localModelErrors";
 import { CanvasIcon } from "../canvas/CanvasIcon.tsx";
 import { HuggingFaceLink, huggingFaceOwner, modelRepository } from "./HuggingFaceLink";
 import { publisherLogo } from "./ModelLogo";
@@ -101,21 +102,6 @@ function MemoryFacts({ device }: { device: LocalModelsSnapshot["device"] }) {
   );
 }
 
-const errorKeys: Record<string, MessageKey> = {
-  local_moss_cuda: "localModels.error.cuda",
-  local_model_platform: "localModels.error.platform",
-  local_runtime_in_use: "localModels.error.runtimeInUse",
-  local_model_busy: "localModels.error.busy",
-  local_model_disk: "localModels.error.disk",
-  local_model_runtime: "localModels.error.runtime",
-  local_model_download: "localModels.error.download",
-  local_cuda_memory: "localModels.cuda.memory",
-  local_cuda_probe: "localModels.cuda.probe",
-  local_cuda_weights: "localModels.cuda.weights",
-  local_model_start: "localModels.error.start",
-  local_model_register: "localModels.error.register",
-};
-
 const phaseKeys: Record<string, MessageKey> = {
   waiting_runtime: "localModels.phase.waitingRuntime",
   creating_environment: "localModels.phase.creatingEnvironment",
@@ -155,6 +141,8 @@ const milestoneKeys: Record<string, MessageKey> = {
   launching_process: "localModels.milestone.launchingProcess",
   process_launched: "localModels.milestone.processLaunched",
   service_ready: "localModels.milestone.serviceReady",
+  waiting_service: "localModels.milestone.waitingService",
+  checking_service: "localModels.milestone.checkingService",
   registering_model: "localModels.milestone.registeringModel",
   model_registered: "localModels.milestone.modelRegistered",
 };
@@ -203,7 +191,7 @@ function LocalDeploymentProgress({
   const metrics = localProgressMetrics(deployment);
   const phase = deployment.progress?.phase;
   const milestone = deployment.progress?.milestone;
-  const recent: MessageKey =
+  const recent: MessageKey | undefined =
     (milestone
       ? milestoneKeys[milestone] ?? phaseKeys[milestone]
       : undefined) ??
@@ -216,6 +204,16 @@ function LocalDeploymentProgress({
   const completed = merging ? deployment.progress?.completed : fallback ?? metrics.completed;
   const total = merging ? deployment.progress?.total : fallback != null ? 100 : metrics.total;
   const measured = (download || merging) && completed != null && total != null && total > 0;
+  const transferMilestone = milestone === "downloading_weights" || milestone === "downloading_dependency";
+  const recentProgress = transferMilestone && metrics.completed !== null
+    ? t(metrics.total !== null && metrics.percent !== null
+        ? "localModels.recentDownloaded"
+        : "localModels.recentDownloadedBytes", {
+        completed: formatTransferBytes(metrics.completed),
+        total: metrics.total !== null ? formatTransferBytes(metrics.total) : "",
+        percent: metrics.percent ?? 0,
+      })
+    : recent ? t(recent) : null;
   const scope = phase === "downloading_package" ? t("localModels.stage.file")
     : phase === "downloading_weights" && deployment.progress?.step === "weights"
       ? t("localModels.stage.allWeights") : null;
@@ -238,9 +236,9 @@ function LocalDeploymentProgress({
           <strong>{scope && `${scope} `}{metrics.percent ?? fallback}%</strong>
         )}
       </div>
-      {recent && (
-        <small className="cw-local-recent">
-          {t("localModels.recentProgress", { progress: t(recent) })}
+      {recentProgress && (
+        <small className="cw-local-recent" role="status" aria-live="polite" aria-atomic="true">
+          {t("localModels.recentProgress", { progress: recentProgress })}
         </small>
       )}
       <div
@@ -999,7 +997,7 @@ export function LocalModelsPanel({
               {target.errorCode && (
                 <p>
                   {t(
-                    errorKeys[target.errorCode] ?? "localModels.error.generic",
+                    localModelErrorKeys[target.errorCode] ?? "localModels.error.generic",
                   )}
                 </p>
               )}
@@ -1250,7 +1248,7 @@ export function LocalModelsPanel({
                   {deployment?.errorCode && (
                     <p className="cw-model-feedback">
                       {t(
-                        errorKeys[deployment.errorCode] ??
+                        localModelErrorKeys[deployment.errorCode] ??
                           "localModels.error.generic",
                       )}
                     </p>
@@ -1282,13 +1280,7 @@ export function LocalModelsPanel({
                             : open(recipe)
                         }
                       >
-                        {t(
-                          deployment?.installed
-                            ? "localModels.start"
-                            : deployment
-                              ? "localModels.resume"
-                              : "localModels.setUp",
-                        )}
+                        {t(localModelActionLabelKey(deployment))}
                       </button>
                     ) : !recipe.actions.includes("stop") ||
                       (recipe.engine === "comfyui" && busy) ? null : (

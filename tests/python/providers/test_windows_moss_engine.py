@@ -1,7 +1,9 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import sys
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -476,6 +478,7 @@ def test_moss_startup_reports_launch_wait_and_register_phases(tmp_path, monkeypa
 @pytest.mark.parametrize(('scenario', 'expected', 'stage'), [
     ('disk', 'local_model_disk', 'downloading_package'),
     ('environment', 'local_model_runtime', 'checking_environment'),
+    ('integrity', 'local_model_integrity', 'downloading_weights'),
     ('startup', 'local_model_start', 'launching_process'),
     ('registration', 'local_model_register', 'registering_model'),
 ])
@@ -491,6 +494,9 @@ def test_moss_failure_classes_are_distinct_and_persisted(tmp_path, monkeypatch, 
         if scenario == 'environment':
             installer.record_phase('checking_environment', step='environment', milestone='checking_environment')
             raise LocalH3Error('local_h3_python', detail='missing wheel')
+        if scenario == 'integrity':
+            installer.record_phase('downloading_weights', step='weights', milestone='downloading_weights')
+            raise LocalH3Error('local_h3_integrity', path='weights.bin')
         installer.record_phase('finalizing_download', step='installed', milestone='installation_complete')
 
     monkeypatch.setattr(installer, 'install', install)
@@ -568,6 +574,114 @@ def test_comfy_failure_classes_match_moss(tmp_path, monkeypatch, scenario, expec
     assert reopened['state'] == 'failed'
     assert reopened['errorCode'] == expected
     assert reopened['failureStage'] == stage
+
+
+@pytest.mark.parametrize('action', ['start', 'restart'])
+def test_explicit_moss_start_exposes_progress_in_deployment(tmp_path, monkeypatch, action):
+    engine = engine_for(tmp_path)
+    installer = engine.manager.installer
+    recipe = engine.recipes()[0]
+    entered, release = threading.Event(), threading.Event()
+
+    def start(accelerated=None):
+        installer.record_phase('waiting_service', milestone='process_launched')
+        entered.set()
+        assert release.wait(3)
+        return Running(11, 18288, 0)
+
+    monkeypatch.setattr(engine.manager, 'start', start)
+    monkeypatch.setattr(engine.manager, 'stop', lambda: True)
+    monkeypatch.setattr(engine.manager, 'status', lambda *args, **kwargs: {
+        'installed': True, 'running': False, 'env_ready': True, 'weights_bytes': 1,
+        'capabilities': {'t2i': True}})
+    monkeypatch.setattr(engine.manager, 'connection', lambda *args, **kwargs: {
+        'kind': 'image', 'url': 'http://127.0.0.1:18288', 'modelId': moss.MODEL_ID,
+        'localCapabilities': ['t2i']})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(asyncio.run, engine.execute(
+            recipe, LocalAction(action=action, deployment_id=moss.RECIPE_ID, accelerated=False)))
+        try:
+            assert entered.wait(3)
+            record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+            assert record['state'] == 'starting'
+            assert record['progress']['phase'] == 'waiting_service'
+            assert record['progress']['milestone'] == 'process_launched'
+            assert isinstance(record['progress']['phaseStartedAt'], int)
+            assert isinstance(record['progress']['lastProgressAt'], int)
+        finally:
+            release.set()
+        task.result(3)
+    assert not engine.starting
+
+
+@pytest.mark.parametrize('action', ['start', 'restart'])
+def test_explicit_comfy_start_exposes_progress_in_deployment(tmp_path, monkeypatch, action):
+    engine = ComfyEngine(LocalH3Manager(tmp_path / 'h3'), engine_host(tmp_path))
+    installer = engine.manager.installer
+    recipe = engine.recipes()[0]
+    entered, release = threading.Event(), threading.Event()
+
+    def start():
+        installer.record_phase('waiting_service', milestone='process_launched')
+        entered.set()
+        assert release.wait(3)
+        return Running(11, 18288, 0)
+
+    monkeypatch.setattr(engine.manager, 'start', start)
+    monkeypatch.setattr(engine.manager, 'stop', lambda: True)
+    monkeypatch.setattr(engine.manager, 'status', lambda *args, **kwargs: {
+        'installed': True, 'running': False, 'env_ready': True, 'weights_bytes': 1,
+        'capabilities': {'t2v': True}})
+    monkeypatch.setattr(engine.manager, 'connection', lambda *args, **kwargs: {
+        'kind': 'video', 'url': 'http://127.0.0.1:18288', 'modelId': catalog.MODEL_ID,
+        'localCapabilities': ['t2v']})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(asyncio.run, engine.perform(LocalAction(action=action)))
+        try:
+            assert entered.wait(3)
+            record = asyncio.run(engine.deployment(recipe.id))
+            assert record['state'] == 'starting'
+            assert record['progress']['phase'] == 'waiting_service'
+            assert record['progress']['milestone'] == 'process_launched'
+            assert isinstance(record['progress']['phaseStartedAt'], int)
+            assert isinstance(record['progress']['lastProgressAt'], int)
+        finally:
+            release.set()
+        task.result(3)
+    assert not engine.starting
+
+
+def test_moss_busy_start_does_not_poison_running_deployment(tmp_path, monkeypatch):
+    engine = engine_for(tmp_path)
+    installer = engine.manager.installer
+    recipe = engine.recipes()[0]
+    installer.record_phase('finalizing_download', step='installed', milestone='installation_complete')
+    installer.clear_failure()
+
+    def start(accelerated=None):
+        raise ProjectError('busy', 409, code='local_model_busy')
+
+    status = {'installed': True, 'running': True, 'env_ready': True, 'weights_bytes': 1,
+              'capabilities': {'t2i': True}}
+    monkeypatch.setattr(engine.manager, 'start', start)
+    monkeypatch.setattr(engine.manager, 'status', lambda *args, **kwargs: status)
+    monkeypatch.setattr(engine.manager, 'connection', lambda *args, **kwargs: {
+        'kind': 'image', 'url': 'http://127.0.0.1:18288', 'modelId': moss.MODEL_ID,
+        'localCapabilities': ['t2i']})
+    with pytest.raises(ProjectError) as raised:
+        asyncio.run(engine.execute(
+            recipe, LocalAction(action='start', deployment_id=moss.RECIPE_ID, accelerated=True)))
+    assert raised.value.code == 'local_model_busy'
+    assert engine.failure is None
+    assert installer.failure_info() == (None, None)
+    record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert record['state'] == 'ready'
+    assert not record.get('errorCode')
+    fresh = MossEngine(MossManager(installer.layout.root), engine_host(tmp_path))
+    monkeypatch.setattr(fresh.manager, 'status', lambda *args, **kwargs: status)
+    reopened = asyncio.run(fresh.deployment(moss.RECIPE_ID))
+    assert reopened['state'] == 'ready'
+    assert not reopened.get('errorCode')
 
 
 def test_moss_start_adapter_disk_error_remains_disk(tmp_path, monkeypatch):

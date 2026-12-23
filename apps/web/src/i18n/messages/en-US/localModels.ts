@@ -50,6 +50,8 @@ export const localModels = {
   "localModels.phase.registeringModel":
     "Adding the model to the selection list",
   "localModels.recentProgress": "Latest progress: {progress}",
+  "localModels.recentDownloaded": "{completed} downloaded of {total} ({percent}%)",
+  "localModels.recentDownloadedBytes": "{completed} downloaded",
   "localModels.stallHint":
     "No new progress for {time}. Expand Installation details to check the log, then verify network or proxy access, free disk space and the NVIDIA driver/CUDA before retrying.",
   "localModels.milestone.waitingRuntime": "Waiting for the shared environment",
@@ -71,6 +73,8 @@ export const localModels = {
   "localModels.milestone.launchingProcess": "Starting the model process",
   "localModels.milestone.processLaunched": "Model process started",
   "localModels.milestone.serviceReady": "Model service is responding",
+  "localModels.milestone.waitingService": "Waiting for the model service",
+  "localModels.milestone.checkingService": "Checking service health",
   "localModels.milestone.registeringModel": "Registering the model",
   "localModels.milestone.modelRegistered": "Model registered",
   "localModels.transcribeTitle": "Transcribe speech",
@@ -209,6 +213,10 @@ export const localModels = {
     "The inference environment could not be prepared. Expand the local model log and retry.",
   "localModels.error.download":
     "The download did not finish. Retry to resume it.",
+  "localModels.error.integrity":
+    "The model file failed verification and was removed. Redeploy the model.",
+  "localModels.error.state":
+    "Local model installation records could not be read or saved. The original file was kept. Check the install folder and permissions, then retry.",
   "localModels.error.start":
     "The model failed to start. Expand the local model log to check the environment, port and CUDA output, then retry.",
   "localModels.error.register":

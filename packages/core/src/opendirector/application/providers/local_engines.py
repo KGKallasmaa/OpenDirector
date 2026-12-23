@@ -222,6 +222,7 @@ class ComfyEngine:
         self.worker: threading.Thread | None = None
         self.failure: str | None = None
         self.failure_stage: str | None = None
+        self.starting = False
         self.lock = asyncio.Lock()
 
     def _phase(self, phase: str, *, milestone: str | None = None, step: str | None = None, **extra) -> None:
@@ -232,11 +233,16 @@ class ComfyEngine:
             return self.failure, self.failure_stage
         return self.manager.installer.failure_info()
 
+    def failure_code(self) -> str | None:
+        return self._failure_values()[0]
+
     def _mark_failure(self, error: Exception, *, fallback: str = 'checking_environment') -> str:
         current = self.manager.installer.current_phase()
         if not current:
             current = fallback
         code = classify_local_failure(error, current)
+        if code == 'local_model_busy':
+            return code
         self.failure = code
         self.failure_stage = current
         self.manager.installer.record_failure(code, current)
@@ -255,10 +261,10 @@ class ComfyEngine:
         return [catalog.library_recipe(system=self.device['platform'], arch=self.device['arch'])]
 
     async def deployment(self, recipe_id: str) -> dict[str, object] | None:
-        if self.installing:
+        if self.installing or self.starting:
             progress = await asyncio.to_thread(self.progress)
-            return {'id': recipe_id, 'recipeId': recipe_id, 'installed': False,
-                    'state': 'downloading',
+            return {'id': recipe_id, 'recipeId': recipe_id, 'installed': not self.installing,
+                    'state': 'starting' if self.starting else 'downloading',
                     'progress': progress}
         status = await asyncio.to_thread(self.manager.status)
         capabilities = [key for key, enabled in status['capabilities'].items() if enabled]
@@ -397,24 +403,30 @@ class ComfyEngine:
                         self.catalog_revision += 1
                     self.logs.mark('start', begin=True)
                     self._phase('launching_process', milestone='launching_process')
+                    self.starting = True
                     try:
-                        running = await asyncio.to_thread(self.manager.start)
-                    except Exception as error:
-                        code = self._mark_failure(error, fallback='launching_process')
-                        self.logs.mark('failed', error=code)
-                        raise local_error(code) from error
-                    self._phase('checking_service', milestone='service_ready')
-                    self._phase('registering_model', milestone='registering_model')
-                    try:
-                        await self.connect(None, False)
-                    except Exception as error:
-                        code = self._mark_failure(error, fallback='registering_model')
-                        self.logs.mark('failed', error=code)
-                        raise local_error(code) from error
-                    self._phase('registering_model', milestone='model_registered')
-                    self._clear_failure()
-                    self.logs.mark('service')
-                    return {'pid': running.pid, 'port': running.port}
+                        try:
+                            running = await asyncio.to_thread(self.manager.start)
+                        except Exception as error:
+                            code = self._mark_failure(error, fallback='launching_process')
+                            if code != 'local_model_busy':
+                                self.logs.mark('failed', error=code)
+                            raise local_error(code) from error
+                        self._phase('checking_service', milestone='service_ready')
+                        self._phase('registering_model', milestone='registering_model')
+                        try:
+                            await self.connect(None, False)
+                        except Exception as error:
+                            code = self._mark_failure(error, fallback='registering_model')
+                            if code != 'local_model_busy':
+                                self.logs.mark('failed', error=code)
+                            raise local_error(code) from error
+                        self._phase('registering_model', milestone='model_registered')
+                        self._clear_failure()
+                        self.logs.mark('service')
+                        return {'pid': running.pid, 'port': running.port}
+                    finally:
+                        self.starting = False
                 if command.action == 'stop':
                     stopped = await asyncio.to_thread(self.manager.stop)
                     self.logs.mark('stopped')
@@ -592,9 +604,15 @@ class MossEngine(ComfyEngine):
             if command.action == 'restart':
                 await asyncio.to_thread(self.manager.stop)
             self.logs.mark('start', begin=True)
+            self._phase('launching_process', milestone='launching_process')
+            self.starting = True
             try:
-                await asyncio.to_thread(self.start_and_connect, command.accelerated)
-            except Exception as error:
-                code = self._mark_failure(error, fallback='launching_process')
-                self.logs.mark('failed', error=code)
-                raise local_error(code) from error
+                try:
+                    await asyncio.to_thread(self.start_and_connect, command.accelerated)
+                except Exception as error:
+                    code = self._mark_failure(error, fallback='launching_process')
+                    if code != 'local_model_busy':
+                        self.logs.mark('failed', error=code)
+                    raise local_error(code) from error
+            finally:
+                self.starting = False

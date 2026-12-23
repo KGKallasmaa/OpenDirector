@@ -15,6 +15,22 @@ logger = logging.getLogger(__name__)
 
 
 class LocalModels:
+    progress_fields = ('phase', 'artifact', 'completedBytes', 'totalBytes', 'bytesPerSecond', 'sampledAt',
+                       'completed', 'total', 'unit', 'lastProgressAt', 'milestone', 'milestoneAt')
+    phase_milestones = {
+        'waiting_runtime': 'waiting_runtime',
+        'installing_dependencies': 'installing_dependencies',
+        'checking_environment': 'checking_environment',
+        'resolving_files': 'resolving_files',
+        'downloading_weights': 'downloading_weights',
+        'downloading_dependency': 'downloading_dependency',
+        'finalizing_download': 'finalizing_download',
+        'launching_process': 'launching_process',
+        'waiting_service': 'process_launched',
+        'checking_service': 'service_ready',
+        'registering_model': 'registering_model',
+    }
+
     def __init__(self, configs, backend, *, catalog=None, busy=None):
         self.configs, self.backend = configs, backend
         self.catalog = catalog or backend.catalog
@@ -160,12 +176,34 @@ class LocalModels:
     def _progress(self, record, value):
         previous = record.get('progress') or {}
         phase = value.get('phase', previous.get('phase', 'resolving_files'))
+        now = round(time.time() * 1000)
+        sampled = value.get('sampledAt')
+        stamp = int(sampled) if isinstance(sampled, (int, float)) and sampled > 0 else now
+        changed = previous.get('phase') != phase
+        for key in ('completedBytes', 'totalBytes', 'completed', 'total', 'unit', 'artifact'):
+            if key in value and value.get(key) != previous.get(key):
+                changed = True
+        milestone = value.get('milestone')
+        if not milestone:
+            milestone = previous.get('milestone') if previous.get('phase') == phase else None
+            milestone = milestone or self.phase_milestones.get(phase, phase)
+        if previous.get('milestone') != milestone:
+            changed = True
         started = previous.get('phaseStartedAt') if previous.get('phase') == phase else None
+        last_progress = previous.get('lastProgressAt')
+        if changed or not isinstance(last_progress, (int, float)):
+            last_progress = stamp
+        milestone_at = previous.get('milestoneAt') if previous.get('milestone') == milestone else None
+        if not isinstance(milestone_at, (int, float)):
+            milestone_at = stamp
         self._update(record, progress={**value, 'phase': phase,
-                     'phaseStartedAt': started or round(time.time() * 1000)})
+                     'phaseStartedAt': started or now,
+                     'lastProgressAt': int(last_progress),
+                     'milestone': milestone,
+                     'milestoneAt': int(milestone_at)})
 
     async def _ensure_runtime(self, record, logs):
-        self._progress(record, {'phase': 'waiting_runtime'})
+        self._progress(record, {'phase': 'waiting_runtime', 'milestone': 'waiting_runtime'})
         async with self.runtime_lock:
             if self.runtime_state == 'ready' and self.backend.runtime_intact():
                 return
@@ -184,6 +222,7 @@ class LocalModels:
                 self.runtime_state = 'failed'
                 raise
             self.runtime_state = 'ready'
+            self._progress(record, {'phase': 'checking_environment', 'milestone': 'environment_ready'})
 
     async def _deploy(self, record):
         recipe = self.recipes[record['recipeId']]
@@ -193,6 +232,7 @@ class LocalModels:
         try:
             await self._ensure_runtime(record, logs)
             phase_error = 'local_model_download'
+            self._progress(record, {'phase': 'resolving_files', 'milestone': 'environment_ready'})
 
             def progress(value: ProgressEvent) -> None:
                 if value.get('errorCode'):
@@ -202,9 +242,7 @@ class LocalModels:
                     record['revision'] = value['revision']
                 if primary and value.get('totalBytes') is not None:
                     record['totalBytes'] = value['totalBytes']
-                fields = ('phase', 'artifact', 'completedBytes', 'totalBytes', 'bytesPerSecond', 'sampledAt',
-                          'completed', 'total', 'unit')
-                self._progress(record, {key: value[key] for key in fields if key in value})
+                self._progress(record, {key: value[key] for key in self.progress_fields if key in value})
 
             with download_session():
                 if (not record.get('installed') or recipe.get('setup') == 'cuda'
@@ -215,25 +253,28 @@ class LocalModels:
                     snapshot, revision = await self.backend.download(recipe, record.get('revision'), progress)
                     record.update(snapshot=snapshot, revision=revision, installed=True,
                                   totalBytes=record.get('totalBytes') or recipe['downloadBytes'])
+                    self._progress(record, {'phase': 'finalizing_download', 'milestone': 'weights_ready'})
                     self._save()
                 if (record.get('accelerated') and 'optionalAdapter' in recipe
                         and self.backend.acceleration(recipe) == 'missing'):
                     logs.mark('download')
                     self._update(record, state='downloading')
                     await self.backend.download_adapter(recipe, progress)
+                    self._progress(record, {'phase': 'finalizing_download', 'milestone': 'weights_ready'})
             logs.mark('start')
             phase_error = 'local_model_start'
             self._update(record, state='starting', progress=None)
-            self._progress(record, {'phase': 'launching_process'})
+            self._progress(record, {'phase': 'launching_process', 'milestone': 'weights_ready'})
             if record.get('accelerated') is not None:
                 recipe = {**recipe, 'accelerated': record['accelerated']}
             process = await self.backend.launch(recipe, record['snapshot'])
             self.processes[record['id']] = process
+            self._progress(record, {'phase': 'waiting_service', 'milestone': 'process_launched'})
             logs.mark('check')
             await self.backend.ready(process, recipe, on_progress=lambda value: self._progress(record, value))
             logs.mark('register')
             phase_error = 'local_model_register'
-            self._progress(record, {'phase': 'registering_model'})
+            self._progress(record, {'phase': 'registering_model', 'milestone': 'service_ready'})
             await self.backend.start_gateway(self.acquire)
             self._register(record)
             self._save()

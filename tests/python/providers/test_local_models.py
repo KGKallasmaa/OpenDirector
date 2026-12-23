@@ -680,6 +680,72 @@ def test_failure_does_not_publish_model_and_retry_reuses_download(tmp_path):
         assert 'private-inference-key' not in client.get('/api/local-models').text
 
 
+def test_managed_progress_persists_last_progress_and_milestones(tmp_path):
+    backend = FakeBackend(tmp_path)
+    backend.hold_download.clear()
+    with application(tmp_path, backend) as (client, service, _):
+        response = client.post('/api/local-models', json={'recipeId': 'moss-image-base'})
+        value = wait_state(client, response.json()['id'], 'downloading')
+        progress = value['progress']
+        assert progress['phase'] == 'downloading_weights'
+        assert progress['milestone'] == 'downloading_weights'
+        first_started = progress['phaseStartedAt']
+        first_progress = progress['lastProgressAt']
+        assert isinstance(first_started, int) and isinstance(first_progress, int)
+        record = service.record(value['id'])
+        previous = dict(record['progress'])
+        service._progress(record, {**previous, 'sampledAt': previous['sampledAt'] + 1000})
+        assert record['progress']['phaseStartedAt'] == first_started
+        assert record['progress']['lastProgressAt'] == first_progress
+        service._progress(record, {
+            **previous,
+            'completedBytes': previous['completedBytes'] + 1,
+            'sampledAt': previous['sampledAt'] + 2000,
+        })
+        assert record['progress']['phaseStartedAt'] == first_started
+        assert record['progress']['lastProgressAt'] == previous['sampledAt'] + 2000
+        assert record['progress']['milestone'] == 'downloading_weights'
+        backend.hold_download.set()
+        wait_state(client, value['id'], 'ready')
+
+
+@pytest.mark.parametrize('failure', ['gateway', 'register'])
+def test_local_model_registration_failure_is_distinct(tmp_path, monkeypatch, failure):
+    backend = FakeBackend(tmp_path)
+    with application(tmp_path, backend) as (client, service, _):
+        if failure == 'gateway':
+            async def fail_gateway(acquire):
+                raise RuntimeError('gateway unavailable')
+
+            monkeypatch.setattr(backend, 'start_gateway', fail_gateway)
+        else:
+            def fail_register(record):
+                raise RuntimeError('model config write failed')
+
+            monkeypatch.setattr(service, '_register', fail_register)
+        response = client.post('/api/local-models', json={'recipeId': 'moss-image-base'})
+        assert response.status_code == 202
+        value = wait_state(client, response.json()['id'], 'failed')
+        assert value['errorCode'] == 'local_model_register'
+        assert value['progress'] is None
+        assert client.get('/api/model-configs').json() == []
+        logs = client.get('/api/local-models/recipes/moss-image-base/logs').json()
+        assert logs['options'][0]['error'] == 'local_model_register'
+        assert logs['parts']
+
+
+def test_local_h3_status_reads_persisted_failure(tmp_path, monkeypatch):
+    root = tmp_path / 'h3'
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(root))
+    installer = Installer(root)
+    installer.record_phase('registering_model', milestone='registering_model')
+    installer.record_failure('local_model_register', 'registering_model')
+    with application(tmp_path) as (client, _, _):
+        body = client.get('/api/local-h3/status').json()
+        assert body['install']['error'] == 'local_model_register'
+        assert body['install']['progress']['phase'] == 'registering_model'
+
+
 @pytest.mark.parametrize('cancelled', [False, True])
 def test_restart_does_not_register_an_unready_deployment(tmp_path, cancelled):
     backend = FakeBackend(tmp_path)

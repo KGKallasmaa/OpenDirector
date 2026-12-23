@@ -30,6 +30,7 @@ import {
 } from "../../../apps/web/src/features/providers/availabilityPresentation.ts";
 import { comfySetupStage, formatTransferBytes, localProgressMetrics } from "../../../apps/web/src/backend/localModelProgress.ts";
 import type { LocalDeployment } from "../../../apps/web/src/backend/localModels.ts";
+import { localModelErrorKeys } from "../../../apps/web/src/features/providers/localModelErrors.ts";
 
 // Model Availability
 const clockAt = (now: number): AvailabilityClock => ({
@@ -739,7 +740,6 @@ test("Local Model Progress — localProgressMetrics", () => {
     deployment.progress = { completedBytes: 110, totalBytes: 100 };
     assert.equal(localProgressMetrics(deployment).percent, 100);
   }
-  // environment phases use verified timestamps and show a stall hint after two minutes without progress
   {
     const deployment = {
       state: "preparing",
@@ -779,6 +779,44 @@ test("Local Model Progress — localProgressMetrics", () => {
     assert.equal(packageFields.completed, 12);
     assert.equal(packageFields.total, 24);
     assert.equal(packageFields.percent, 50);
+    const activeDownload = localProgressMetrics({
+      progress: {
+        phase: "downloading_weights",
+        phaseStartedAt: 0,
+        sampledAt: 121000,
+        completedBytes: 800,
+        totalBytes: 1000,
+        bytesPerSecond: 1024,
+      },
+    } as LocalDeployment, 121000);
+    assert.equal(activeDownload.elapsed, "2:01");
+    assert.equal(activeDownload.lastProgressAt, 121000);
+    assert.equal(activeDownload.sinceProgress, "0:00");
+    assert.equal(activeDownload.percent, 80);
+    assert.equal(activeDownload.stalled, false);
+    const activeWithPersistedProgress = localProgressMetrics({
+      progress: {
+        phase: "downloading_weights",
+        phaseStartedAt: 0,
+        lastProgressAt: 121000,
+        sampledAt: 121000,
+        completedBytes: 800,
+        totalBytes: 1000,
+      },
+    } as LocalDeployment, 121000);
+    assert.equal(activeWithPersistedProgress.stalled, false);
+    const heartbeatWithoutNewBytes = localProgressMetrics({
+      progress: {
+        phase: "downloading_weights",
+        phaseStartedAt: 0,
+        lastProgressAt: 1000,
+        sampledAt: 121000,
+        completedBytes: 800,
+        totalBytes: 1000,
+      },
+    } as LocalDeployment, 121000);
+    assert.equal(heartbeatWithoutNewBytes.sinceProgress, "2:00");
+    assert.equal(heartbeatWithoutNewBytes.stalled, true);
   }
 });
 
@@ -787,12 +825,26 @@ test("Local Model Progress — failure results and stall guidance stay distinct 
     const environment = translate(locale, "localModels.error.runtime");
     const startup = translate(locale, "localModels.error.start");
     const registration = translate(locale, "localModels.error.register");
+    const integrity = translate(locale, "localModels.error.integrity");
     const completed = translate(locale, "localModels.result.completed");
-    assert.equal(new Set([environment, startup, registration, completed]).size, 4);
+    assert.equal(new Set([environment, startup, registration, integrity, completed]).size, 5);
     assert.match(environment, locale === "zh-CN" ? /环境/ : /environment/i);
     assert.match(startup, locale === "zh-CN" ? /启动/ : /start/i);
     assert.match(registration, locale === "zh-CN" ? /模型列表/ : /registered/i);
+    assert.match(integrity, locale === "zh-CN" ? /校验失败/ : /verification/i);
+    assert.doesNotMatch(integrity, locale === "zh-CN" ? /续传|继续已有下载/ : /resume/i);
     assert.match(completed, locale === "zh-CN" ? /完成/ : /complete/i);
+    assert.equal(localModelErrorKeys.local_h3_integrity, undefined);
+    assert.equal(localModelErrorKeys.local_model_integrity, "localModels.error.integrity");
+    assert.equal(localModelErrorKeys.local_model_register, "localModels.error.register");
+    assert.equal(localModelErrorKeys.local_model_state, "localModels.error.state");
+    const downloaded = translate(locale, "localModels.recentDownloaded", {
+      completed: "25 MiB",
+      total: "100 MiB",
+      percent: 25,
+    });
+    assert.match(downloaded, /25 MiB/);
+    assert.match(downloaded, /25/);
     const hint = translate(locale, "localModels.stallHint", { time: "2:00" });
     assert.match(hint, /2:00/);
     assert.match(hint, locale === "zh-CN" ? /日志/ : /log/i);
