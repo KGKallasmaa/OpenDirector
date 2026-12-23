@@ -28,7 +28,7 @@ import {
   availabilitySummary,
   presentedAvailability,
 } from "../../../apps/web/src/features/providers/availabilityPresentation.ts";
-import { comfySetupStage, formatTransferBytes, localProgressMetrics } from "../../../apps/web/src/backend/localModelProgress.ts";
+import { comfySetupStage, formatTransferBytes, localProgressMetrics, localStateKey } from "../../../apps/web/src/backend/localModelProgress.ts";
 import type { LocalDeployment } from "../../../apps/web/src/backend/localModels.ts";
 import { localModelErrorKeys } from "../../../apps/web/src/features/providers/localModelErrors.ts";
 
@@ -818,6 +818,31 @@ test("Local Model Progress — localProgressMetrics", () => {
     assert.equal(heartbeatWithoutNewBytes.sinceProgress, "2:00");
     assert.equal(heartbeatWithoutNewBytes.stalled, true);
   }
+});
+
+test("Local Model Progress — failed merging_adapter progress keeps the failed status", () => {
+  const failed = {
+    id: "merge",
+    recipeId: "moss-image-sft",
+    configId: null,
+    state: "failed",
+    errorCode: "local_model_download",
+    failureStage: "merging_adapter",
+    installed: false,
+    revision: null,
+    totalBytes: null,
+    progress: {
+      phase: "merging_adapter",
+      milestone: "merging_adapter",
+      completed: 1,
+      total: 2,
+      phaseStartedAt: 1000,
+      lastProgressAt: 1000,
+    },
+  } as LocalDeployment;
+  assert.equal(localStateKey(failed), "localModels.state.failed");
+  const preparing = { ...failed, state: "preparing", errorCode: null, failureStage: undefined } as LocalDeployment;
+  assert.equal(localStateKey(preparing), "localModels.state.preparingWeights");
 });
 
 test("Local Model Progress — failure results and stall guidance stay distinct in both languages", () => {

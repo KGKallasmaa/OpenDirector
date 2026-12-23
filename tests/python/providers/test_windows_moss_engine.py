@@ -797,6 +797,7 @@ def test_comfy_busy_start_does_not_poison_or_leave_open_log(tmp_path, monkeypatc
 @pytest.mark.parametrize(('scenario', 'expected', 'stage'), [
     ('download', 'local_model_download', 'downloading_package'),
     ('extraction-disk', 'local_model_disk', 'extracting_environment'),
+    ('extraction-child-disk', 'local_model_disk', 'extracting_environment'),
 ])
 def test_runtime_package_download_and_extraction_failures_keep_their_cause(
     tmp_path, monkeypatch, engine_kind, scenario, expected, stage,
@@ -820,17 +821,25 @@ def test_runtime_package_download_and_extraction_failures_keep_their_cause(
         if scenario == 'download':
             raise httpx.ConnectError('offline', request=httpx.Request('GET', url))
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b'x')
+        if scenario == 'extraction-child-disk' and target.name == installer_module.EXTRACTOR.filename:
+            if sys.platform == 'win32':
+                pytest.skip('POSIX executable fixture script')
+            target.write_text('#!/bin/sh\necho "ERROR: No space left on device" >&2\nexit 1\n',
+                              encoding='utf-8')
+            target.chmod(0o755)
+        else:
+            target.write_bytes(b'x')
         progress(size, size)
         return 'downloaded'
 
-    def extract(args, cwd=None):
-        if 'x' in args:
-            raise OSError(errno.ENOSPC, 'No space left on device')
-        return ''
-
     monkeypatch.setattr(modelscope, 'download', download)
-    monkeypatch.setattr(installer, '_run', extract)
+    if scenario == 'extraction-disk':
+        def extract(args, cwd=None):
+            if 'x' in args:
+                raise OSError(errno.ENOSPC, 'No space left on device')
+            return ''
+
+        monkeypatch.setattr(installer, '_run', extract)
     if engine_kind == 'moss':
         engine.install(False)
     else:
@@ -883,9 +892,12 @@ def test_moss_explicit_start_downloads_missing_adapter_with_measured_progress(tm
     engine, installer, launches = moss_start_engine(tmp_path, monkeypatch)
     recipe = engine.recipes()[0]
     order = []
+    downloads = []
     started, release = threading.Event(), threading.Event()
+    entered, launch_release = [threading.Event(), threading.Event()], [threading.Event(), threading.Event()]
 
     def download(client, url, target, *, size, sha256, progress):
+        downloads.append(target.name)
         order.append('download-start')
         progress(0, size)
         progress(4, size)
@@ -899,9 +911,16 @@ def test_moss_explicit_start_downloads_missing_adapter_with_measured_progress(tm
 
     monkeypatch.setattr(modelscope, 'download', download)
     original_start = engine.manager.supervisor.start
+    start_count = 0
 
     def start(**kwargs):
-        order.append('supervisor-start')
+        nonlocal start_count
+        index = start_count
+        start_count += 1
+        order.append(f'supervisor-start-{index + 1}')
+        installer.record_phase('waiting_service', milestone='process_launched')
+        entered[index].set()
+        assert launch_release[index].wait(3)
         return original_start(**kwargs)
 
     monkeypatch.setattr(engine.manager.supervisor, 'start', start)
@@ -924,14 +943,92 @@ def test_moss_explicit_start_downloads_missing_adapter_with_measured_progress(tm
             assert order == ['download-start'] and not launches
         finally:
             release.set()
+        assert entered[0].wait(3)
+        record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+        assert record['state'] == 'starting'
+        assert record['progress']['phase'] == 'waiting_service'
+        assert record['progress']['milestone'] == 'process_launched'
+        assert record['progress'].get('step') != 'weights'
+        assert 'step' not in installer.progress_snapshot()
+        launch_release[0].set()
         task.result(5)
     record = asyncio.run(engine.deployment(moss.RECIPE_ID))
     assert record['state'] == 'ready'
     assert record['errorCode'] is None
     assert record.get('progress') is None
-    assert order == ['download-start', 'download-end', 'supervisor-start']
+    assert order == ['download-start', 'download-end', 'supervisor-start-1']
     assert len(launches) == 1 and engine.failure is None
-    assert installer.progress_snapshot()['phase'] == 'registering_model'
+    snapshot = installer.progress_snapshot()
+    assert snapshot['phase'] == 'registering_model'
+    assert 'step' not in snapshot
+
+    launches.clear()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(asyncio.run, engine.execute(
+            recipe, LocalAction(action='start', deployment_id=moss.RECIPE_ID, accelerated=True)))
+        try:
+            assert entered[1].wait(3)
+            record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+            assert record['state'] == 'starting'
+            assert record['progress']['phase'] == 'waiting_service'
+            assert record['progress'].get('step') != 'weights'
+            assert downloads == [adapter.filename]
+        finally:
+            launch_release[1].set()
+        task.result(5)
+    record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert record['state'] == 'ready'
+    assert order == ['download-start', 'download-end', 'supervisor-start-1', 'supervisor-start-2']
+    assert len(launches) == 1 and engine.failure is None
+
+
+@pytest.mark.parametrize('action', ['start', 'restart'])
+@pytest.mark.parametrize(('failure', 'expected'), [
+    ('network', 'local_model_download'),
+    ('disk', 'local_model_disk'),
+])
+def test_moss_corrupt_same_size_adapter_failure_before_progress_reports_download_stage(
+    tmp_path, monkeypatch, action, failure, expected,
+):
+    from opendirector.local_h3 import modelscope
+
+    adapter_bytes = b'0123456789'
+    adapter = catalog.Artifact('loras/test-adapter.safetensors', len(adapter_bytes),
+                               hashlib.sha256(adapter_bytes).hexdigest())
+    monkeypatch.setattr(moss, 'LORA', adapter)
+    engine, installer, launches = moss_start_engine(tmp_path, monkeypatch)
+    recipe = engine.recipes()[0]
+    destination = installer.layout.models / adapter.path
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(b'012345678X')
+    if failure == 'disk':
+        monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 0)
+    attempts = []
+
+    def download(client, url, target, *, size, sha256, progress):
+        attempts.append(target.name)
+        raise httpx.ConnectError('offline', request=httpx.Request('GET', url))
+
+    monkeypatch.setattr(modelscope, 'download', download)
+    with pytest.raises(ProjectError) as raised:
+        asyncio.run(engine.execute(
+            recipe, LocalAction(action=action, deployment_id=moss.RECIPE_ID, accelerated=True)))
+    assert raised.value.code == expected
+    assert engine.failure == expected
+    assert engine.failure_stage == 'downloading_weights'
+    assert not launches
+    record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert record['state'] == 'failed'
+    assert record['errorCode'] == expected
+    assert record['failureStage'] == 'downloading_weights'
+    state = json.loads(installer.layout.state.read_text(encoding='utf-8'))
+    assert state['phase'] == 'downloading_weights'
+    assert state['errorCode'] == expected
+    assert state['failureStage'] == 'downloading_weights'
+    assert attempts == ([] if failure == 'disk' else [adapter.filename])
+    logs = asyncio.run(LocalEngines(engine).logs(moss.RECIPE_ID, '', (), ''))
+    assert logs['options'][0]['error'] == expected
+    assert logs['parts']
 
 
 @pytest.mark.parametrize('action', ['start', 'restart'])

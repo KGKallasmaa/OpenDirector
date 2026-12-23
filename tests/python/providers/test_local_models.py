@@ -788,6 +788,32 @@ def test_local_model_failure_receipt_survives_reopen_and_retry_clears(tmp_path, 
         assert reopened['progress'] is None
 
 
+def test_local_model_failed_merging_adapter_receipt_survives_reopen(tmp_path, monkeypatch):
+    backend = FakeBackend(tmp_path)
+    with application(tmp_path, backend) as (client, service, _):
+        async def fail_merge(recipe, revision, progress):
+            progress({'phase': 'merging_adapter', 'completed': 1, 'total': 2})
+            raise RuntimeError('adapter merge failed')
+
+        monkeypatch.setattr(backend, 'download', fail_merge)
+        response = client.post('/api/local-models', json={'recipeId': 'moss-image-base'})
+        assert response.status_code == 202
+        failed = wait_state(client, response.json()['id'], 'failed')
+        assert failed['errorCode'] == 'local_model_download'
+        assert failed['failureStage'] == 'merging_adapter'
+        assert failed['progress']['phase'] == 'merging_adapter'
+
+    with application(tmp_path) as (client, _, _):
+        reopened = client.get('/api/local-models').json()['deployments'][0]
+        assert reopened['id'] == failed['id']
+        assert reopened['state'] == 'failed'
+        assert reopened['errorCode'] == 'local_model_download'
+        assert reopened['failureStage'] == 'merging_adapter'
+        assert reopened['progress']['phase'] == 'merging_adapter'
+        assert reopened['progress']['completed'] == 1
+        assert reopened['progress']['total'] == 2
+
+
 def test_local_h3_status_reads_persisted_failure(tmp_path, monkeypatch):
     root = tmp_path / 'h3'
     monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(root))

@@ -1,14 +1,13 @@
 import { deploymentBusy, type LocalDeployment } from "../../backend/localModels.ts";
-import { formatTransferBytes, localProgressMetrics } from "../../backend/localModelProgress.ts";
+import {
+  formatTransferBytes,
+  localProgressMetrics,
+  localStateKey,
+} from "../../backend/localModelProgress.ts";
 import { useT } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/types.ts";
 
-export function localStateKey(deployment: LocalDeployment): MessageKey {
-  if (deployment.progress?.phase === "merging_adapter") return "localModels.state.preparingWeights";
-  if (deployment.state === "downloading" && deployment.progress?.phase === "downloading_package")
-    return "localModels.state.preparing";
-  return `localModels.state.${deployment.state}`;
-}
+export { localStateKey };
 
 export const phaseKeys: Record<string, MessageKey> = {
   waiting_runtime: "localModels.phase.waitingRuntime",

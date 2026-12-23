@@ -522,7 +522,20 @@ class MossEngine(ComfyEngine):
             if progress := record.get('progress'):
                 step = progress.get('step')
                 phase = progress.get('phase')
-                if step == 'weights' or phase == 'downloading_weights':
+                if phase:
+                    if phase == 'downloading_weights':
+                        if 'downloaded' in progress:
+                            progress['completedBytes'] = progress.get('downloaded')
+                        if 'total' in progress:
+                            progress['totalBytes'] = progress.get('total')
+                    if phase in ('downloading_weights', 'downloading_package', 'downloading_dependency',
+                                 'resolving_files', 'merging_adapter', 'finalizing_download'):
+                        record['state'] = 'downloading'
+                    elif phase in ('launching_process', 'waiting_service', 'checking_service', 'registering_model'):
+                        record['state'] = 'starting'
+                    else:
+                        record['state'] = 'preparing'
+                elif step == 'weights':
                     progress['phase'] = 'downloading_weights'
                     if 'downloaded' in progress:
                         progress['completedBytes'] = progress.get('downloaded')
@@ -533,16 +546,8 @@ class MossEngine(ComfyEngine):
                     record['state'] = 'downloading'
                 elif step == 'dependencies':
                     record['state'] = 'preparing'
-                elif step == 'installed' and not phase:
+                elif step == 'installed':
                     record.update(state='starting', progress={'phase': 'launching_process'})
-                elif phase:
-                    if phase in ('downloading_package', 'downloading_dependency', 'resolving_files',
-                                 'merging_adapter', 'finalizing_download'):
-                        record['state'] = 'downloading'
-                    elif phase in ('launching_process', 'waiting_service', 'checking_service', 'registering_model'):
-                        record['state'] = 'starting'
-                    else:
-                        record['state'] = 'preparing'
                 else:
                     record.update(state='preparing', progress={**progress, 'phase': 'creating_environment',
                                                               'sourceHost': progress.get('sourceHost', '')})

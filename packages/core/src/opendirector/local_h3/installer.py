@@ -209,8 +209,12 @@ class Installer:
     progress_keys = ('step', 'phase', 'phaseStartedAt', 'lastProgressAt', 'milestone', 'milestoneAt',
                      'artifact', 'sourceHost', 'fileHost', 'downloaded', 'total', 'percent',
                      'completedBytes', 'totalBytes', 'bytesPerSecond', 'sampledAt', 'completed', 'unit')
-    phase_scoped = ('artifact', 'sourceHost', 'fileHost', 'downloaded', 'total', 'percent',
+    phase_scoped = ('step', 'artifact', 'sourceHost', 'fileHost', 'downloaded', 'total', 'percent',
                     'completedBytes', 'totalBytes', 'bytesPerSecond', 'sampledAt', 'completed', 'unit')
+    disk_full_output = re.compile(
+        r'no space left on device|not enough (?:free )?space|disk (?:is )?full|insufficient disk space|\benospc\b',
+        re.IGNORECASE,
+    )
 
     def __init__(self, root: Path | None = None, *, client: httpx.Client | None = None):
         self.layout = Layout(Path(root) if root else default_root())
@@ -308,15 +312,20 @@ class Installer:
         env = {**os.environ, **self.layout.temporary_env(),
                'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1'}
         detail = ''
+        disk_full = False
         with subprocess.Popen([str(item) for item in args], cwd=str(cwd) if cwd else None,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                               encoding='utf-8', errors='replace', env=env) as process:
             for line in process.stdout:
                 if line.strip():
                     detail = line.strip()
+                    if self.disk_full_output.search(detail):
+                        disk_full = True
                     if self.on_output:
                         self.on_output(line.rstrip())
         if process.returncode:
+            if disk_full:
+                raise OSError(errno.ENOSPC, detail or 'No space left on device')
             raise LocalH3Error('local_h3_python', detail=detail or f'exit {process.returncode}')
         return detail
 
@@ -484,6 +493,7 @@ class Installer:
                     report(artifact.size, artifact.size)
                     results[artifact.path] = 'reused'
                 else:
+                    report(0, artifact.size)
                     remaining = modelscope.remaining_bytes(destination, artifact.size, artifact.sha256)
                     require_space(layout.models, local_hardware.disk_free_bytes(layout.models), remaining)
                     name = 'huggingface' if url.startswith(ORIGINS['huggingface'] + '/') else 'modelscope'

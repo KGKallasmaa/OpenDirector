@@ -1,4 +1,5 @@
 import type { LocalDeployment } from "./localModels.ts";
+import type { MessageKey } from "../i18n/types.ts";
 
 export const LOCAL_STALL_THRESHOLD_MS = 120_000;
 
@@ -11,6 +12,14 @@ const environmentPhases = new Set([
   "extracting_package",
   "downloading_package",
 ]);
+
+export function localStateKey(deployment: LocalDeployment): MessageKey {
+  if (deployment.state === "failed") return "localModels.state.failed";
+  if (deployment.progress?.phase === "merging_adapter") return "localModels.state.preparingWeights";
+  if (deployment.state === "downloading" && deployment.progress?.phase === "downloading_package")
+    return "localModels.state.preparing";
+  return `localModels.state.${deployment.state}`;
+}
 
 export function comfySetupStage(deployment: LocalDeployment) {
   if (deployment.installed) return null;
