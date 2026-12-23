@@ -166,10 +166,16 @@ export function sharedWorkspaceProjectsRoot(userData, log) {
 
 export function resolveProjectsDirectoryDefaults({ envDefaultRoot, saved, hostDefaultRoot, userData, log }) {
   const defaultRoot = hostDefaultRoot || sharedWorkspaceProjectsRoot(userData, log) || envDefaultRoot;
-  return {
-    defaultRoot,
-    saved: typeof saved === 'string' && saved && saved === defaultRoot ? null : saved,
-  };
+  if (typeof saved !== 'string' || !saved || saved !== defaultRoot) {
+    return { defaultRoot, saved };
+  }
+  if (!userData) return { defaultRoot, saved };
+  try {
+    clearProjectsDirectoryPreference(userData, log);
+  } catch {
+    return { defaultRoot, saved };
+  }
+  return { defaultRoot, saved: null };
 }
 
 export function projectsDirectoryRootsFromFolders(folders) {

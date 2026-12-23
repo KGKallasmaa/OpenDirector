@@ -134,6 +134,53 @@ test('host folder snapshot refreshes roots after a shared-folder live switch', a
   }), null);
 });
 
+test('saved directory equal to a new shared default is cleared and stays cleared after another live switch', async t => {
+  const style = await workspace(t);
+  const { root, userData, log } = style;
+  const envDefault = join(root, '.opendirector', 'projects');
+  const live = join(root, 'live shared');
+  await mkdir(live);
+  const liveProjects = join(await realpath(live), 'projects');
+  writeProjectsDirectoryPreference(userData, liveProjects, log);
+  assert.equal(readProjectsDirectoryPreference(userData, log), liveProjects);
+  const normalized = resolveProjectsDirectoryState({
+    envDefaultRoot: envDefault, userData, log, saved: liveProjects,
+    folders: { OPENDIRECTOR_ROOT: { current: live, next: live, projectsRoot: liveProjects } },
+  });
+  assert.deepEqual(normalized, { defaultRoot: liveProjects, saved: null, active: liveProjects });
+  assert.equal(readProjectsDirectoryPreference(userData, log), null);
+  await assert.rejects(readFile(projectsDirectoryPreferenceFile(userData), 'utf8'), { code: 'ENOENT' });
+
+  const nextShared = join(root, 'next shared');
+  await mkdir(nextShared);
+  const nextProjects = join(await realpath(nextShared), 'projects');
+  const next = resolveProjectsDirectoryState({
+    envDefaultRoot: envDefault, userData, log, saved: readProjectsDirectoryPreference(userData, log),
+    folders: { OPENDIRECTOR_ROOT: { current: nextShared, next: nextShared } },
+  });
+  assert.deepEqual(next, { defaultRoot: nextProjects, saved: null, active: nextProjects });
+  const snapshot = projectsDirectorySnapshot({
+    active: next.active, saved: next.saved, defaultRoot: next.defaultRoot,
+  });
+  assert.equal(snapshot.configured, false);
+  assert.equal(snapshot.pending, nextProjects);
+  assert.equal(snapshot.restartRequired, false);
+});
+
+test('failed preference cleanup keeps the saved directory in memory', async t => {
+  const style = await workspace(t);
+  const { root, userData } = style;
+  const defaultRoot = join(root, '.opendirector', 'projects');
+  await mkdir(projectsDirectoryPreferenceFile(userData), { recursive: true });
+  const messages = [];
+  const log = { write(value) { messages.push(value); } };
+  const resolved = resolveProjectsDirectoryDefaults({
+    envDefaultRoot: defaultRoot, saved: defaultRoot, userData, log,
+  });
+  assert.deepEqual(resolved, { defaultRoot, saved: defaultRoot });
+  assert.ok(messages.some(line => line.includes('could not be cleared')));
+});
+
 test('project directory preference round-trips with private permissions and atomic cleanup', async t => {
   const style = await workspace(t);
   const { root, userData, projects, log } = style;
