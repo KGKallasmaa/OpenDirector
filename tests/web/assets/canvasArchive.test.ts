@@ -5,11 +5,13 @@ import { buildCanvasArchive, readCanvasArchive } from "../../../apps/web/src/fea
 import { createDocument, createNode, type CanvasDocument } from "../../../apps/web/src/features/providers/model.ts";
 import { crc32, createZip, readZip } from "../../../apps/web/src/features/library/zipArchive.ts";
 import { readFileSync } from "node:fs";
-import { CreationClient, type CreationOperation } from "../../../apps/web/src/backend/creationClient.ts";
+import { assetReference, CreationClient, type CreationOperation } from "../../../apps/web/src/backend/creationClient.ts";
 import { CreationProjection } from "../../../apps/web/src/backend/creationProjection.ts";
 import { assembleNode } from "../../../apps/web/src/features/media-tools/editorAssembly.ts";
+import { createCanvasToolTask } from "../../../apps/web/src/features/media-tools/toolCatalog.ts";
 import type { ObjectVersion, ProjectSnapshot } from "../../../apps/web/src/contracts/generated.ts";
 import { parseDocument, serializeDocument } from "../../../apps/web/src/features/canvas/storage.ts";
+import { addTimelineClip } from "../../../apps/web/src/features/timeline/timeline.ts";
 
 // Canvas Archive
 interface Entry {
@@ -862,7 +864,6 @@ function emptyProject() {
   const client = new CreationClient(snapshot.project.id);
   client.install(snapshot);
   client.mediaUrl = async (id) => `blob:${id}`;
-  client.assetForSource = () => undefined;
   client.view = async () => ({
     projectId: client.id,
     clientId: crypto.randomUUID(),
@@ -977,6 +978,256 @@ for (const withProvenance of [true, false]) {
   });
 }
 
+async function importArchive(document: CanvasDocument) {
+  const { client, batches, snapshot } = emptyProject();
+  const uploaded: { name: string; kind: string; importedFrom?: string }[] = [];
+  client.importBlob = async (_blob, name, kind, _handle, importedFrom) => {
+    uploaded.push({ name, kind, importedFrom });
+    const template = snapshot.assets.find((entry) => entry.kind === kind)!;
+    const asset: ProjectSnapshot["assets"][number] = {
+      ...template,
+      id: crypto.randomUUID(),
+      name,
+      provenance: {
+        ...template.provenance,
+        source: importedFrom ? "imported" : "upload",
+        importedFrom: importedFrom ?? null,
+      },
+    };
+    client.install({ ...client.snapshot, assets: [...client.snapshot.assets, asset] });
+    return assetReference(asset);
+  };
+  const projection = new CreationProjection(client);
+  projection.baseline = await projection.read();
+  projection.basis = snapshot;
+  document.id = client.id;
+  const archive = await buildCanvasArchive(document);
+  await projection.save((await readCanvasArchive(archive.blob)).document);
+  return { uploaded, operations: batches[0]!.operations, assets: client.snapshot.assets };
+}
+
+for (const hidden of ["generation", "asset"] as const) {
+  test(`identical archived images retain their own sources (hidden: ${hidden})`, async () => {
+    const document = archiveDocument("generation", crypto.randomUUID());
+    const generated = document.nodes[0]!;
+    const plain = archiveDocument("asset", document.id).nodes[0]!;
+    const subject = assembleNode(generated, createNode("subject", { x: 500, y: 0 }));
+    document.nodes = [hidden === "generation" ? plain : generated, subject.node];
+    document.hiddenNodes = [hidden === "generation" ? generated : plain];
+    document.edges = [{
+      id: crypto.randomUUID(), source: generated.id, target: subject.node.id,
+      intent: "assembly_input", assemblySlotId: subject.slotId,
+    }];
+
+    const { uploaded, operations, assets } = await importArchive(document);
+    assert.equal(uploaded.length, 2);
+    const items = operations.filter((op) => op.type === "canvas.show").map((op) => op.payload.item);
+    const output = items.find((item) => item.id === generated.id)?.binding;
+    const input = items.find((item) => item.id === plain.id)?.binding;
+    assert.ok(output?.role === "generation" && output.materialOverride);
+    assert.ok(input?.role === "material");
+    assert.equal(assets.find((asset) => asset.id === output.materialOverride?.assetId)?.provenance.importedFrom, "generated");
+    assert.equal(assets.find((asset) => asset.id === input.objectRef.assetId)?.provenance.source, "upload");
+    const editor = operations.find((op) => op.type === "editor.create")?.payload.document;
+    assert.ok(editor?.kind === "subject");
+    assert.deepEqual(editor.data.main, output.materialOverride);
+    assert.deepEqual(editor.inputConnections?.[0]?.asset, output.materialOverride);
+  });
+}
+
+for (const copy of ["none", "before", "after"] as const) {
+  test(`an archived dubbing draft and unlinked timeline share the dubbed video (plain copy: ${copy})`, async () => {
+    const document = createDocument("Dubbing");
+    const video = { src: "data:video/mp4;base64,aGVsbG8=", mimeType: "video/mp4" };
+    const assetId = crypto.randomUUID();
+    const dubbed = createNode("audio", { x: 0, y: 0 }, {
+      ...video,
+      backendAssetId: assetId,
+      title: "Dubbing.wav",
+      mediaRole: "generation",
+      generationProvenance: { source: "generated" },
+      settings: { ...document.settings, mode: "audio", audioTask: "dubbing", targetLanguage: "en" },
+    });
+    const tool = copy === "none" ? "audio-transcribe" : "audio-separation";
+    dubbed.data.taskDraft = createCanvasToolTask(
+      tool, [dubbed.id], tool === "audio-separation" ? { mode: "voice" } : {},
+    );
+    document.nodes = [dubbed];
+    if (copy !== "none") {
+      const clip = createNode("video", { x: 450, y: 0 }, {
+        ...video, backendAssetId: crypto.randomUUID(), title: "Clip.mp4", mediaRole: "asset",
+      });
+      document.nodes = copy === "before" ? [clip, dubbed] : [dubbed, clip];
+    }
+    const timeline = createNode("timeline", { x: 900, y: 0 });
+    timeline.data.timeline = addTimelineClip(timeline.data.timeline!, {
+      ...video, id: crypto.randomUUID(), assetId, title: "Dubbing.mp4", kind: "video", durationSeconds: 5,
+    });
+    document.nodes.unshift(timeline);
+    const { uploaded, operations } = await importArchive(document);
+    assert.equal(uploaded.length, copy === "none" ? 1 : 2);
+    assert.deepEqual(uploaded.find((entry) => entry.importedFrom), {
+      name: "Dubbing.mp4", kind: "video", importedFrom: "generated",
+    });
+    const show = operations.find(
+      (op) => op.type === "canvas.show" && op.payload.item.kind === "audio",
+    );
+    assert.ok(show && show.type === "canvas.show");
+    const item = show.payload.item;
+    assert.equal(item.kind, "audio");
+    assert.equal(item.binding.role, "generation");
+    assert.equal(item.binding.materialOverride?.kind, "video");
+    const editors = operations.filter((op) => op.type === "editor.create").map((op) => op.payload.document);
+    const sequence = editors.find((doc) => doc.kind === "timeline");
+    assert.ok(sequence);
+    assert.deepEqual(sequence.inputConnections, []);
+    assert.deepEqual(sequence.data.importedAssets?.[0]?.asset, item.binding.materialOverride);
+    const clip = sequence.data.tracks.flatMap((track) => track.clips)[0]!;
+    assert.deepEqual(clip.resource.asset, item.binding.materialOverride);
+    const editor = editors.find((doc) => doc.kind === "media_edit");
+    assert.ok(editor?.kind === "media_edit");
+    assert.equal(editor.data.tool, tool);
+    assert.deepEqual(editor.data.parameters, dubbed.data.taskDraft.parameters);
+    assert.deepEqual(editor.data.sourceItems, [item.id]);
+    assert.deepEqual(editor.data.sources, [item.binding.materialOverride]);
+    if (copy === "none") return;
+    assert.deepEqual(uploaded.find((entry) => !entry.importedFrom), {
+      name: "Clip.mp4", kind: "video", importedFrom: undefined,
+    });
+    const plain = operations.find((op) => op.type === "canvas.show" && op.payload.item.kind === "video");
+    assert.ok(plain?.type === "canvas.show" && plain.payload.item.binding?.role === "material");
+    assert.notEqual(plain.payload.item.binding.objectRef.assetId, item.binding.materialOverride?.assetId);
+  });
+}
+
+for (const shared of [true, false]) {
+  test(`an archived timeline preserves dubbed video identities (shared: ${shared})`, async () => {
+    const document = createDocument("Dubbing");
+    const video = {
+      src: "data:video/mp4;base64,aGVsbG8=", mimeType: "video/mp4",
+      generationProvenance: { source: "generated" as const },
+    };
+    const dub = (title: string) => createNode("audio", { x: 0, y: 0 }, {
+      ...video, title, backendAssetId: crypto.randomUUID(), mediaRole: "generation",
+      settings: { ...document.settings, mode: "audio", audioTask: "dubbing", targetLanguage: "en" },
+    });
+    const first = dub("A");
+    const second = shared
+      ? createNode("video", { x: 450, y: 0 }, {
+          ...video, title: "Copy", backendAssetId: first.data.backendAssetId, mediaRole: "asset",
+        })
+      : dub("B");
+    if (!shared) second.data.src = "data:video/mp4,hello";
+    const timeline = createNode("timeline", { x: 900, y: 0 });
+    for (const { data } of [first, second]) {
+      timeline.data.timeline = addTimelineClip(timeline.data.timeline!, {
+        id: data.backendAssetId!, assetId: data.backendAssetId, title: data.title,
+        src: data.src, mimeType: video.mimeType, kind: "video", durationSeconds: 5,
+      });
+    }
+    for (const order of [[first, second], [second, first]]) {
+      document.nodes = [timeline, ...order];
+      const { uploaded, operations } = await importArchive(document);
+      assert.equal(uploaded.length, shared ? 1 : 2);
+      const items = operations.filter((op) => op.type === "canvas.show").map((op) => op.payload.item);
+      const assets = [first, second].map((node) => {
+        const binding = items.find((item) => item.id === node.id)?.binding;
+        assert.ok(binding?.role === "generation" || binding?.role === "material");
+        return binding.role === "material" ? binding.objectRef : binding.materialOverride!;
+      });
+      assert.equal(assets[0]!.assetId === assets[1]!.assetId, shared);
+      const editor = operations.find((op) => op.type === "editor.create")?.payload.document;
+      assert.ok(editor?.kind === "timeline");
+      assert.deepEqual(editor.data.importedAssets?.map((entry) => entry.asset), shared ? assets.slice(0, 1) : assets);
+      const clips = editor.data.tracks.flatMap((track) => track.clips ?? []);
+      assert.deepEqual(clips.map((clip) => clip.resource.asset), assets);
+    }
+  });
+}
+
+for (const kind of ["timeline", "motion", "subject"] as const) {
+  for (const state of ["unlinked", "replaced", "detached"] as const) {
+    test(`an archived ${kind} preserves its original video when ${state}`, async () => {
+      const document = createDocument("Dubbing");
+      const video = {
+        backendAssetId: crypto.randomUUID(), src: "data:video/mp4;base64,AAAA",
+        mimeType: "video/mp4", media: { durationSeconds: 5 },
+      };
+      const original = createNode("video", { x: 0, y: 0 }, {
+        ...video, mediaRole: "asset", generationProvenance: { source: "generated" },
+      });
+      const source = createNode("video", { x: 400, y: 0 }, { ...video, mediaRole: "asset" });
+      const { node, slotId } = assembleNode(source, createNode(kind, { x: 800, y: 0 }));
+      if (state !== "unlinked") {
+        document.edges = [{
+          id: crypto.randomUUID(), source: source.id, target: node.id,
+          intent: "assembly_input", assemblySlotId: slotId,
+        }];
+      }
+      source.data.backendAssetId = crypto.randomUUID();
+      document.nodes = state === "detached" ? [node, source] : [node, source, original];
+      const { uploaded, operations } = await importArchive(document);
+      const editor = operations.find((op) => op.type === "editor.create")?.payload.document;
+      assert.ok(editor && editor.kind === kind);
+      assert.deepEqual(editor.inputConnections, []);
+      assert.equal(uploaded.length, 2);
+      const asset = editor.kind === "timeline"
+        ? editor.data.tracks.flatMap((track) => track.clips ?? [])[0]?.resource.asset
+        : editor.kind === "motion" ? editor.data.inputs?.[0]?.asset : editor.data.main;
+      assert.ok(asset);
+      for (const op of operations) {
+        if (op.type !== "canvas.show" || op.payload.item.binding?.role !== "material") continue;
+        assert.equal(op.payload.item.binding.objectRef.assetId === asset.assetId, op.payload.item.id === original.id);
+      }
+    });
+  }
+}
+
+test("an unlinked timeline keeps its own asset when the same ID carries different bytes", async () => {
+  const { document, source } = assembledTimeline(crypto.randomUUID(), crypto.randomUUID());
+  document.edges = [];
+  source.data.src = "data:video/mp4;base64,AQID";
+  const { uploaded, operations } = await importArchive(document);
+  assert.equal(uploaded.length, 2);
+  const editor = operations.find((op) => op.type === "editor.create")?.payload.document;
+  const show = operations.find((op) => op.type === "canvas.show" && op.payload.item.kind === "video");
+  assert.ok(editor?.kind === "timeline");
+  assert.ok(show?.type === "canvas.show" && show.payload.item.binding?.role === "material");
+  const clip = editor.data.tracks.flatMap((track) => track.clips)[0]!;
+  assert.notEqual(clip.resource.asset.assetId, show.payload.item.binding.objectRef.assetId);
+  assert.deepEqual(editor.data.importedAssets?.[0]?.asset, clip.resource.asset);
+});
+
+test("an archived timeline shares the generated clip with its source", async () => {
+  const { document, source } = assembledTimeline(crypto.randomUUID());
+  source.data.mediaRole = "generation";
+  source.data.generationProvenance = { source: "generated" };
+  const { uploaded, operations } = await importArchive(document);
+  assert.equal(uploaded.length, 1);
+  const editor = operations.find((op) => op.type === "editor.create")?.payload.document;
+  assert.ok(editor?.kind === "timeline");
+  const clip = editor.data.tracks.flatMap((track) => track.clips)[0]!;
+  assert.deepEqual(clip.resource.asset, editor.inputConnections?.[0]?.asset);
+  assert.deepEqual(editor.data.importedAssets?.[0]?.asset, clip.resource.asset);
+});
+
+test("an archived smart edit keeps its generated image as the source", async () => {
+  const document = archiveDocument("generation", crypto.randomUUID());
+  const image = document.nodes[0]!;
+  image.data.taskDraft = {
+    version: 1,
+    tool: "smart-edit",
+    sourceNodeIds: [image.id],
+    parameters: { prompt: "edit next" },
+  };
+  const { uploaded, operations } = await importArchive(document);
+  assert.equal(uploaded.length, 1);
+  const show = operations.find((op) => op.type === "canvas.show");
+  const editor = operations.find((op) => op.type === "editor.create")?.payload.document;
+  assert.ok(show?.payload.item.binding?.role === "generation" && editor?.kind === "media_edit");
+  assert.deepEqual(editor.data.sources, [show.payload.item.binding.materialOverride]);
+});
+
 test("an imported group is created before the members that name it", async () => {
   // Documents list nodes in visual order, so a group can come after its own
   // members. A batch applies in sequence: the member would then name a parent
@@ -1030,10 +1281,11 @@ test("an imported group is created before the members that name it", async () =>
 });
 
 /** A timeline whose single clip was assembled from `source`. */
-function assembledTimeline(projectId: string) {
+function assembledTimeline(projectId: string, backendAssetId?: string) {
   const document: CanvasDocument = createDocument("装配");
   document.id = projectId;
   const source = createNode("video", { x: 0, y: 0 }, {
+    backendAssetId,
     src: "data:video/mp4;base64,AAAA",
     mimeType: "video/mp4",
     media: { durationSeconds: 5 },

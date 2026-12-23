@@ -276,7 +276,7 @@ class LocalProjects:
         self.reap_streams()
 
     def _connect_db(self, *, readonly: bool = False, timeout: float = SQLITE_WAIT_TIMEOUT_SECONDS) -> sqlite3.Connection:
-        step_timeout = max(0.01, min(timeout, 0.25))
+        step_timeout = max(0.01, timeout if readonly else min(timeout, 0.25))
         step_ms = max(1, int(step_timeout * 1000))
 
         def open_connection():

@@ -39,7 +39,7 @@ import {
 } from "../providers/modelResolution.ts";
 import type { CanvasToolTask, ToolField } from "../media-tools/toolCatalog.ts";
 import { referenceSnapshot } from "./referenceEvidence.ts";
-import { agentGenerationBlocker, agentNodeSettings } from "./textGeneration.ts";
+import { agentGenerationBlocker, agentNodeSettings, resolveTextSource } from "./textGeneration.ts";
 
 type FlowChange = {
   type: string;
@@ -675,10 +675,7 @@ export function textGenerationPlan(input: {
   assets: readonly SubmissionAsset[];
 }): TextGenerationPlan {
   const settings = agentNodeSettings(input.node);
-  const agents = input.models.filter((model) => model.kind === "agent");
-  const config = agents.find(
-    (model) => model.id === (settings.modelConfigId ?? agents[0]?.id),
-  );
+  const config = resolveTextSource(input.models, settings.modelConfigId);
   const blocker = agentGenerationBlocker(input.node, input.incoming, config);
   if (blocker || !config) return { status: "blocked", message: blocker };
   return {

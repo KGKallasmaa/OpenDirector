@@ -1068,6 +1068,162 @@ def check_media_reads_replay_a_chain_once_and_keep_rejecting_a_damaged_ancestor(
     assert damaged.value.code == 'storage_unavailable'
 
 
+def _sample_mp4(tmp_path, name='sample.mp4'):
+    source = tmp_path / name
+    subprocess.run([
+        'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x96:r=12',
+        '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+        '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', str(source),
+    ], check=True)
+    return source.read_bytes()
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='requires local FFmpeg')
+@pytest.mark.parametrize('blocked_encoders', [
+    frozenset({'libwebp'}),
+    frozenset({'libwebp', 'png'}),
+])
+def test_video_thumbnail_falls_back_when_ffmpeg_lacks_libwebp(api, tmp_path, monkeypatch, blocked_encoders):
+    client, base, _, _ = api
+    mp4_bytes = _sample_mp4(tmp_path)
+    client.headers['X-Asset-Kind'] = 'video'
+    info, _, asset_id = api_upload(client, base, name='sample.mp4', data=mp4_bytes)
+    real_run = subprocess.run
+    seen_encoders = []
+
+    def simulated_run(cmd, *args, **kwargs):
+        if '-c:v' in cmd:
+            encoder = cmd[cmd.index('-c:v') + 1]
+            seen_encoders.append(encoder)
+            if encoder in blocked_encoders:
+                raise subprocess.CalledProcessError(
+                    1, cmd, output=b'', stderr=f"Unknown encoder '{encoder}'\n".encode(),
+                )
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr('opendirector.application.library.creation_assets.subprocess.run', simulated_run)
+    response = client.get(f'{base}/assets/{asset_id}/canvas-thumbnail')
+    assert response.status_code == 200, response.text
+    assert response.headers['content-type'] == 'image/webp'
+    with Image.open(BytesIO(response.content)) as image:
+        image.load()
+        assert image.format == 'WEBP' and image.size == (160, 96)
+    assert seen_encoders[0] == 'libwebp'
+    assert seen_encoders[-1] not in blocked_encoders
+    assert client.get(f'{base}/assets/{asset_id}/thumbnail').content == response.content
+    assert client.get(f'{base}/assets/{asset_id}/content').content == mp4_bytes
+    assert client.get(f'{base}/assets/{asset_id}').json()['fingerprint'] == info['fingerprint']
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='requires local FFmpeg')
+def test_video_thumbnail_fallback_preserves_timeout_and_resource_limits(storage, tmp_path, monkeypatch):
+    projects, pid, _ = storage
+    asset, _, _ = import_asset(storage, 'sample.mp4', _sample_mp4(tmp_path))
+    real_run = subprocess.run
+    recorded = []
+
+    def simulated_run(cmd, *args, **kwargs):
+        recorded.append((list(cmd), kwargs.get('timeout')))
+        if '-c:v' in cmd and cmd[cmd.index('-c:v') + 1] == 'libwebp':
+            raise subprocess.CalledProcessError(1, cmd, output=b'', stderr=b"Unknown encoder 'libwebp'\n")
+        return real_run(cmd, *args, **kwargs)
+
+    def no_temporary_copy(*args, **kwargs):
+        pytest.fail('POSIX video thumbnail fallback must not create a temporary copy')
+
+    monkeypatch.setattr('opendirector.application.library.creation_assets.subprocess.run', simulated_run)
+    if os.name != 'nt':
+        monkeypatch.setattr('opendirector.application.library.creation_assets.TemporaryDirectory', no_temporary_copy)
+    preview, _ = CreationAssets(projects).canvas_thumbnail(pid, asset.id)
+    with Image.open(BytesIO(preview)) as image:
+        image.load()
+        assert image.format == 'WEBP' and image.size == (160, 96)
+    assert len(recorded) == 2
+    for cmd, timeout in recorded:
+        assert '-nostdin' in cmd
+        assert '-threads' in cmd and cmd[cmd.index('-threads') + 1] == '1'
+        assert '-filter_threads' in cmd and cmd[cmd.index('-filter_threads') + 1] == '1'
+        assert '-protocol_whitelist' in cmd
+        assert '-frames:v' in cmd and cmd[cmd.index('-frames:v') + 1] == '1'
+        assert timeout is not None and 0 < timeout <= 30
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='requires local FFmpeg')
+def test_video_thumbnail_distinguishes_undecodable_media_from_missing_runtime(api, tmp_path, monkeypatch):
+    real_run = subprocess.run
+    client, base, _, _ = api
+    client.headers['X-Asset-Kind'] = 'video'
+    _, _, valid_id = api_upload(client, base, name='valid.mp4', data=_sample_mp4(tmp_path))
+
+    def missing_ffmpeg(cmd, *args, **kwargs):
+        raise FileNotFoundError('ffmpeg')
+
+    monkeypatch.setattr('opendirector.application.library.creation_assets.subprocess.run', missing_ffmpeg)
+    zh = client.get(f'{base}/assets/{valid_id}/canvas-thumbnail', headers={'Accept-Language': 'zh-CN'})
+    en = client.get(f'{base}/assets/{valid_id}/canvas-thumbnail', headers={'Accept-Language': 'en-US'})
+    assert zh.status_code == 503 and zh.json()['code'] == 'video_thumbnail_runtime_unavailable'
+    assert 'FFmpeg' in zh.json()['detail']
+    assert en.status_code == 503 and en.json()['code'] == 'video_thumbnail_runtime_unavailable'
+    assert 'ffmpeg' in en.json()['detail'].lower()
+
+    def missing_all_encoders(cmd, *args, **kwargs):
+        encoder = cmd[cmd.index('-c:v') + 1]
+        raise subprocess.CalledProcessError(1, cmd, output=b'', stderr=f"Unknown encoder '{encoder}'\n".encode())
+
+    monkeypatch.setattr('opendirector.application.library.creation_assets.subprocess.run', missing_all_encoders)
+    no_enc = client.get(f'{base}/assets/{valid_id}/canvas-thumbnail', headers={'Accept-Language': 'en-US'})
+    assert no_enc.status_code == 503 and no_enc.json()['code'] == 'video_thumbnail_runtime_unavailable'
+
+    def no_libwebp(cmd, *args, **kwargs):
+        if '-c:v' in cmd and cmd[cmd.index('-c:v') + 1] == 'libwebp':
+            raise subprocess.CalledProcessError(1, cmd, output=b'', stderr=b"Unknown encoder 'libwebp'\n")
+        return real_run(cmd, *args, **kwargs)
+
+    from PIL import features as pil_features
+    monkeypatch.setattr('opendirector.application.library.creation_assets.subprocess.run', no_libwebp)
+    monkeypatch.setattr(pil_features, 'check', lambda feature: False if feature == 'webp' else True)
+    no_pil_webp = client.get(f'{base}/assets/{valid_id}/canvas-thumbnail', headers={'Accept-Language': 'en-US'})
+    assert no_pil_webp.status_code == 503 and no_pil_webp.json()['code'] == 'video_thumbnail_runtime_unavailable'
+
+    def timed_out(cmd, *args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, timeout=30)
+
+    monkeypatch.setattr('opendirector.application.library.creation_assets.subprocess.run', timed_out)
+    zh_to = client.get(f'{base}/assets/{valid_id}/canvas-thumbnail', headers={'Accept-Language': 'zh-CN'})
+    en_to = client.get(f'{base}/assets/{valid_id}/canvas-thumbnail', headers={'Accept-Language': 'en-US'})
+    assert zh_to.status_code == 504 and zh_to.json()['code'] == 'video_thumbnail_timeout'
+    assert '超时' in zh_to.json()['detail']
+    assert en_to.status_code == 504 and en_to.json()['code'] == 'video_thumbnail_timeout'
+    assert 'timed out' in en_to.json()['detail'].lower()
+
+    monkeypatch.undo()
+    corrupt_path = tmp_path / 'corrupt.mp4'
+    corrupt_path.write_bytes(b'\x00\x00\x00\x18ftypmp42not-a-valid-video-stream')
+    # Bypass upload-time ffprobe by importing a valid video and corrupting its decode in ffmpeg.
+    # Also verify a genuine undecodable file directly through _video_thumbnail.
+    def corrupt_decode(cmd, *args, **kwargs):
+        raise subprocess.CalledProcessError(1, cmd, output=b'', stderr=b'Invalid data found when processing input\n')
+
+    monkeypatch.setattr('opendirector.application.library.creation_assets.subprocess.run', corrupt_decode)
+    zh_bad = client.get(f'{base}/assets/{valid_id}/canvas-thumbnail', headers={'Accept-Language': 'zh-CN'})
+    en_bad = client.get(f'{base}/assets/{valid_id}/canvas-thumbnail', headers={'Accept-Language': 'en-US'})
+    assert zh_bad.status_code == 422 and zh_bad.json()['code'] == 'video_decode'
+    assert '无法读取视频素材' in zh_bad.json()['detail']
+    assert en_bad.status_code == 422 and en_bad.json()['code'] == 'video_decode'
+    assert 'could not be decoded' in en_bad.json()['detail'].lower()
+
+    def no_libwebp_real_corrupt(cmd, *args, **kwargs):
+        if '-c:v' in cmd and cmd[cmd.index('-c:v') + 1] == 'libwebp':
+            raise subprocess.CalledProcessError(1, cmd, output=b'', stderr=b"Unknown encoder 'libwebp'\n")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr('opendirector.application.library.creation_assets.subprocess.run', no_libwebp_real_corrupt)
+    with corrupt_path.open('rb') as bad_stream:
+        with pytest.raises(ProjectError) as caught:
+            CreationAssets._video_thumbnail(bad_stream)
+    assert caught.value.status == 422 and caught.value.code == 'video_decode'
+
+
 # Asset names
 
 def test_output_name_does_not_append_an_existing_extension():

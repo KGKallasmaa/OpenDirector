@@ -69,6 +69,23 @@ Protocol references: [create task](https://platform.minimax.cn/docs/api-referenc
 
 ## Providers and per-model settings
 
+### Muse Video 2.0 on Higgsfield Open
+
+In **Settings → Model connections → Video**, select Higgsfield Open, enter `KEY_ID:KEY_SECRET` and enable `meta/muse-video-2.0`. The canvas and Agent share these inputs.
+
+| Operation | Inputs |
+| --- | --- |
+| [Text to video](https://open.higgsfield.ai/models/meta/muse-video-2.0/text-to-video/playground) | Enter a prompt without media. |
+| [Reference to video](https://open.higgsfield.ai/models/meta/muse-video-2.0/reference-to-video/playground) | Connect at least one file. Mix up to 20 images, 5 videos and 5 audio clips. Use `@Image1`, `@Video1` and `@Audio1` for the first file of each type. |
+| [Edit](https://open.higgsfield.ai/models/meta/muse-video-2.0/edit/playground) | Connect one source video and up to 20 images. Describe what to change and what to keep. |
+| [Extend](https://open.higgsfield.ai/models/meta/muse-video-2.0/extend/playground) | The first video in reference order is the source. Add up to 20 images, 5 more videos and 5 audio clips. Describe what happens next. The result contains only the new footage and follows the source aspect ratio. |
+
+Each request needs a prompt of up to 32,000 characters. Output is 720p and lasts 4 to 30 whole seconds, with a default of 10 seconds. Except for extensions, choose 16:9 (default), 9:16, 4:3, 3:4, 1:1 or 21:9. There is no audio switch.
+
+Use MP4 video and WAV audio. Each clip must last at least 4 seconds. OpenDirector limits all input videos together, including the source, to 30 seconds. It also limits the total audio to 30 seconds. Arrange the source and the extension on the timeline to play them in sequence.
+
+### Other video connections
+
 Higgsfield Open supports `sand/magi-2` through one video connection: text, first/last frames and mixed image/video/audio references. Output is 1080p at 4–30 seconds with optional generated audio. See the [MAGI-2 guide](higgsfield-magi-2.md) for setup, input limits and recovery.
 
 In **Settings → Model connections → Video**, add or edit **Higgsfield Open**. Use `https://api.higgsfield.ai` and `KEY_ID:KEY_SECRET`, enable `kling-video/v4.5-preview` and save. The canvas and Agent can generate a 1080p video directly (3–45 whole seconds, default 10). For [text-to-video](https://open.higgsfield.ai/models/kling-video/v4.5-preview/text-to-video/api-reference), enter a prompt and choose an aspect ratio (default 16:9). For [image-to-video](https://open.higgsfield.ai/models/kling-video/v4.5-preview/image-to-video/api-reference), supply a first frame and optionally a last frame and prompt. The first frame sets the aspect ratio. The combined prompt limit is 52,000 characters. Mixed references and audio controls are unavailable.

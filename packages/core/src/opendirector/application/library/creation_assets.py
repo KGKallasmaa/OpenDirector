@@ -30,6 +30,26 @@ from opendirector.ports.gateway import gateway
 
 VIDEO_THUMBNAIL_TIMEOUT = 30
 VIDEO_THUMBNAIL_COPY_LIMIT = 16 * 1024 * 1024
+VIDEO_THUMBNAIL_RUNTIME_ERROR = (
+    '当前运行环境缺少生成视频缩略图所需的 FFmpeg 或图像编码能力，请安装完整版 FFmpeg 后重试。'
+)
+VIDEO_THUMBNAIL_ENCODERS = (
+    ('libwebp', ('-c:v', 'libwebp', '-quality', '80', '-f', 'image2pipe', 'pipe:1'), True),
+    ('png', ('-c:v', 'png', '-f', 'image2pipe', 'pipe:1'), False),
+    ('ppm', ('-c:v', 'ppm', '-f', 'image2pipe', 'pipe:1'), False),
+)
+
+
+def _is_missing_ffmpeg_encoder(stderr: bytes | str | None, encoder: str) -> bool:
+    if not stderr:
+        return False
+    text = (stderr.decode('utf-8', errors='replace') if isinstance(stderr, bytes) else stderr).lower()
+    name = encoder.lower()
+    return (
+        f"unknown encoder '{name}'" in text
+        or f"invalid encoder type '{name}'" in text
+        or ('encoder' in text and 'not found' in text and (name in text or (name == 'libwebp' and 'webp' in text)))
+    )
 
 
 class CreationAssets:
@@ -482,46 +502,88 @@ class CreationAssets:
             return value, asset
 
     @staticmethod
-    def _video_thumbnail(stream):
+    def _encode_thumbnail_webp(frame: bytes) -> bytes:
+        from PIL import Image, features
+        if not features.check('webp'):
+            raise ProjectError(VIDEO_THUMBNAIL_RUNTIME_ERROR, 503, code='video_thumbnail_runtime_unavailable')
+        try:
+            with Image.open(BytesIO(frame)) as image:
+                converted = image.convert('RGBA' if 'A' in image.getbands() else 'RGB')
+                output = BytesIO()
+                converted.save(output, format='WEBP', quality=80)
+                return output.getvalue()
+        except KeyError:
+            raise ProjectError(VIDEO_THUMBNAIL_RUNTIME_ERROR, 503, code='video_thumbnail_runtime_unavailable') from None
+        except (OSError, ValueError, EOFError, Image.DecompressionBombError):
+            raise ProjectError('无法读取视频素材，请检查实际格式及完整性。', 422, code='video_decode') from None
+
+    @classmethod
+    def _video_thumbnail(cls, stream):
         deadline = monotonic() + VIDEO_THUMBNAIL_TIMEOUT
         input_options = ['ffmpeg', '-nostdin', '-v', 'error']
-        output_options = [
+        scale_options = [
             '-map', '0:v:0', '-an', '-filter_threads', '1',
             '-vf', "scale='min(640,iw)':'min(640,ih)':force_original_aspect_ratio=decrease",
-            '-frames:v', '1', '-c:v', 'libwebp', '-quality', '80', '-f', 'image2pipe', 'pipe:1',
+            '-frames:v', '1',
         ]
 
-        def render(protocol, source, stdin=None):
+        def render(protocol, source, encoder_options, stdin=None):
             remaining = deadline - monotonic()
             if remaining <= 0:
                 raise TimeoutError
             return subprocess.run(
-                [*input_options, '-protocol_whitelist', protocol, '-threads', '1', '-i', source, *output_options],
+                [*input_options, '-protocol_whitelist', protocol, '-threads', '1',
+                 '-i', source, *scale_options, *encoder_options],
                 stdin=stdin, capture_output=True, check=True, timeout=remaining,
             ).stdout
 
-        try:
+        def extract(encoder_name, encoder_options):
+            stream.seek(0)
             if os.name != 'nt':
-                content = render('file', '/dev/fd/0', stream)
-            else:
+                return render('file', '/dev/fd/0', encoder_options, stream)
+            try:
+                return render('fd', 'fd:', encoder_options, stream)
+            except subprocess.CalledProcessError as error:
+                if _is_missing_ffmpeg_encoder(error.stderr, encoder_name):
+                    raise
+                if monotonic() >= deadline:
+                    raise TimeoutError from None
+                if os.fstat(stream.fileno()).st_size > VIDEO_THUMBNAIL_COPY_LIMIT:
+                    raise
+                stream.seek(0)
+                remaining = VIDEO_THUMBNAIL_COPY_LIMIT
+                with TemporaryDirectory(prefix='opendirector-video-thumb-') as temporary:
+                    source = Path(temporary) / 'media'
+                    with source.open('wb') as destination:
+                        while chunk := stream.read(min(CHUNK_BYTES, remaining + 1)):
+                            if monotonic() >= deadline:
+                                raise TimeoutError
+                            if len(chunk) > remaining:
+                                raise OSError
+                            destination.write(chunk)
+                            remaining -= len(chunk)
+                    return render('file', str(source), encoder_options)
+
+        missing_encoder = False
+        try:
+            for encoder_name, encoder_options, direct_webp in VIDEO_THUMBNAIL_ENCODERS:
                 try:
-                    content = render('fd', 'fd:', stream)
-                except subprocess.CalledProcessError:
-                    if os.fstat(stream.fileno()).st_size > VIDEO_THUMBNAIL_COPY_LIMIT or monotonic() >= deadline:
-                        raise
-                    stream.seek(0)
-                    remaining = VIDEO_THUMBNAIL_COPY_LIMIT
-                    with TemporaryDirectory(prefix='opendirector-video-thumb-') as temporary:
-                        source = Path(temporary) / 'media'
-                        with source.open('wb') as destination:
-                            while chunk := stream.read(min(CHUNK_BYTES, remaining + 1)):
-                                if len(chunk) > remaining or monotonic() >= deadline:
-                                    raise OSError
-                                destination.write(chunk)
-                                remaining -= len(chunk)
-                        content = render('file', str(source))
-            if content:
-                return content
+                    content = extract(encoder_name, encoder_options)
+                except subprocess.CalledProcessError as error:
+                    if _is_missing_ffmpeg_encoder(error.stderr, encoder_name):
+                        missing_encoder = True
+                        continue
+                    raise ProjectError('无法读取视频素材，请检查实际格式及完整性。', 422, code='video_decode') from None
+                if content:
+                    return content if direct_webp else cls._encode_thumbnail_webp(content)
+                raise ProjectError('无法读取视频素材，请检查实际格式及完整性。', 422, code='video_decode')
+        except (TimeoutError, subprocess.TimeoutExpired):
+            raise ProjectError('生成视频缩略图超时，请稍后重试。', 504, code='video_thumbnail_timeout') from None
+        except (FileNotFoundError, PermissionError):
+            raise ProjectError(VIDEO_THUMBNAIL_RUNTIME_ERROR, 503, code='video_thumbnail_runtime_unavailable') from None
         except (OSError, subprocess.SubprocessError):
-            pass
-        raise ProjectError('无法生成素材预览。', 422, code='operation_rejected')
+            raise ProjectError('无法读取视频素材，请检查实际格式及完整性。', 422, code='video_decode') from None
+
+        if missing_encoder:
+            raise ProjectError(VIDEO_THUMBNAIL_RUNTIME_ERROR, 503, code='video_thumbnail_runtime_unavailable')
+        raise ProjectError('无法读取视频素材，请检查实际格式及完整性。', 422, code='video_decode')

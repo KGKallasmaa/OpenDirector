@@ -85,6 +85,7 @@ export interface MotionWebDoc {
   css: string;
   script?: string;
   overrides?: Record<string, MotionWebClipOverride>;
+  transparentBackground?: boolean;
 }
 
 export interface MotionWebClipComputedStyle {

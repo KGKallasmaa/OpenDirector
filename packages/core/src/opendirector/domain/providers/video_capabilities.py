@@ -81,6 +81,8 @@ def seedance_25_variant(model):
 
 
 def preset_capabilities(profile, model=''):
+    if profile == higgsfield.MUSE_PROFILE:
+        return higgsfield.muse_capabilities()
     if profile == higgsfield.KLING_PROFILE:
         return higgsfield.kling_capabilities()
     if profile == openrouter.VIDEO_PROFILE:
@@ -158,7 +160,7 @@ def capability_fields(config, rules):
         validate_cogvideo_outputs(capabilities)
     if rules['profile'] == 'kling-official':
         validate_kling_outputs(capabilities, config['modelId'])
-    if rules['profile'] == higgsfield.KLING_PROFILE:
+    if rules['profile'] in (higgsfield.KLING_PROFILE, higgsfield.MUSE_PROFILE):
         higgsfield.validate_outputs(capabilities, config['modelId'])
     if rules['profile'] in {'higgsfield-magi-2', opendev_magi.PROFILE}:
         validate_magi2_outputs(capabilities)

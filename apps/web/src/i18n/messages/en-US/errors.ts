@@ -1088,5 +1088,6 @@ export const errors = {
   "errors.capability.label.audioMask": "an audio editing mask",
   "errors.capability.label.videoTask": "Video task mode",
   "errors.capability.label.aspectRatio": "Aspect ratio",
+  "errors.rules.museEditAudio": "Remove audio references before editing a video with Muse.",
   "errors.rules.happywanSource": "Video editing and extension require one source video.",
 } as const;

@@ -112,7 +112,8 @@ async def read_service_models(config, transport=None):
         return [{'id': opendev_magi.MODEL, 'videoCapabilities': higgsfield.magi2_capabilities()}]
     if config.get('protocol') == 'higgsfield_open':
         return [{'id': higgsfield.MODEL, 'videoCapabilities': higgsfield.magi2_capabilities()},
-                {'id': higgsfield.KLING, 'videoCapabilities': higgsfield.kling_capabilities()}]
+                {'id': higgsfield.KLING, 'videoCapabilities': higgsfield.kling_capabilities()},
+                {'id': higgsfield.MUSE, 'videoCapabilities': higgsfield.muse_capabilities()}]
     if config.get('protocol') == 'bigmodel_video':
         return [{'id': COGVIDEO_MODEL, 'videoCapabilities': cogvideo_capabilities()}]
     if config.get('protocol') == 'happywan_video':

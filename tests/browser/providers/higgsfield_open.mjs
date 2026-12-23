@@ -91,6 +91,7 @@ try {
     await page.screenshot({ path: join(output, `provider-${locale}.png`), fullPage: true });
     await page.getByText(text.summary, { exact: true }).scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(output, `capabilities-${locale}.png`), fullPage: true });
+    await page.getByRole("checkbox", { name: "meta/muse-video-2.0", exact: true }).check();
     const preview = page.getByRole("checkbox", { name: "kling-video/v4.5-preview", exact: true });
     await preview.check();
     const toggle = preview.locator("xpath=../..").locator(".cw-model-row-toggle");
@@ -102,6 +103,7 @@ try {
     await page.getByRole("button", { name: text.close, exact: true }).click();
     const models = await call("/api/model-configs");
     const model = models.find((item) => item.modelId === "sand/magi-2");
+    const muse = models.find((item) => item.modelId === "meta/muse-video-2.0");
     const kling = models.find((item) => item.modelId === "kling-video/v4.5-preview");
     assert.equal(kling.inputRules.videoCapabilities.defaultDuration, 10);
     assert.equal(model.modelId, "sand/magi-2");
@@ -114,6 +116,16 @@ try {
     assert.equal(custom.inputRules.videoCapabilities.defaultResolution, "480P");
 
     for (const scenario of [
+      { name: "muse-text", mode: "first_frame", files: [], prompt: "A blue sphere moves slowly",
+        route: "text-to-video", inputs: {} },
+      { name: "muse-reference", mode: "reference", files: ["image.png", "video.mp4", "audio.wav"],
+        prompt: "Match the palette, motion and rhythm", route: "reference-to-video",
+        inputs: { image_urls: ["image.png"], video_urls: ["video.mp4"], audio_urls: ["audio.wav"] } },
+      { name: "muse-edit", mode: "edit", files: ["video.mp4", "image.png"],
+        prompt: "Recolor the scene", route: "edit", inputs: { video_url: "video.mp4", image_urls: ["image.png"] } },
+      { name: "muse-extend", mode: "extend", files: ["video.mp4", "image.png", "guide.mp4", "audio.wav"],
+        prompt: "Continue at the same pace", route: "extend",
+        inputs: { video_url: "video.mp4", image_urls: ["image.png"], video_urls: ["guide.mp4"], audio_urls: ["audio.wav"] } },
       { name: "preview-text", mode: "first_frame", files: [], roles: [], prompt: "A blue sphere moves slowly" },
       { name: "preview-frames", mode: "first_frame", files: ["image.png", "image.png"], roles: ["first_frame", "last_frame"], prompt: "" },
       { name: "text", mode: "reference", files: [], roles: [], prompt: "A blue sphere moves slowly" },
@@ -122,7 +134,8 @@ try {
       { name: "unsupported", mode: "reference", files: ["unsupported.mp3"], roles: ["reference"], prompt: "Animate" },
     ]) {
       const isPreview = scenario.name.startsWith("preview-");
-      const selected = isPreview ? kling : model;
+      const isMuse = scenario.name.startsWith("muse-");
+      const selected = isMuse ? muse : isPreview ? kling : model;
       const projectId = await newProject(`Higgsfield ${scenario.name} ${locale}`);
       const snapshot = () => call(`/api/creation/projects/${projectId}`);
       await page.goto(`${base}/ai-tool/ai-canvas/${projectId}?creation=unified`);
@@ -144,11 +157,16 @@ try {
         const receipt = await client.command("canvas.createGeneration", {
           spec: {
             id: specId, projectId, kind: "video", purpose: "generation", modelConfigId: modelId,
-            prompt: scenario.prompt, parameters: { videoMode: scenario.mode, resolution: scenario.name === "preview-frames" ? "auto" : "1080P", durationSeconds: 4, aspectRatio: scenario.name.endsWith("frames") ? "9:16" : "16:9", generateAudio: true },
+            prompt: scenario.prompt, parameters: {
+              videoMode: scenario.mode, generateAudio: true,
+              resolution: scenario.name.startsWith("muse-") ? "720P" : scenario.name === "preview-frames" ? "auto" : "1080P",
+              durationSeconds: scenario.mode === "edit" ? 6 : 4,
+              aspectRatio: scenario.mode === "extend" ? null : scenario.name.endsWith("frames") ? "9:16" : "16:9",
+            },
           },
           item: { id: itemId, projectId, kind: "video", position: { x: 450, y: 80 }, binding: { role: "generation", objectRef: { id: specId } } },
-          references: scenario.roles.map((role, index) => ({ id: crypto.randomUUID(), projectId, targetSpecId: specId,
-            binding: "follow_current", source: { id: sources[index].id }, role, order: index })),
+          references: scenario.files.map((_, index) => ({ id: crypto.randomUUID(), projectId, targetSpecId: specId,
+            binding: "follow_current", source: { id: sources[index].id }, role: scenario.roles?.[index] ?? "reference", order: index })),
         });
         assertReceipt(receipt);
         function assertReceipt(value) { if (value.status !== "applied") throw Error(JSON.stringify(value)); }
@@ -156,13 +174,27 @@ try {
       }, { projectId, modelId: selected.id, sources, scenario });
       await page.reload();
       await page.locator(`.react-flow__node[data-id="${created.itemId}"]`).click();
+      if (scenario.mode === "edit") {
+        const duration = page.locator(".cw-duration-trigger");
+        await duration.click();
+        const seconds = page.locator(".cw-duration-popover .cw-duration-number input");
+        assert.equal(await seconds.inputValue(), "6");
+        await seconds.fill("4");
+        await until(snapshot, (value) => value.generationSpecs.find((spec) => spec.id === created.specId)?.parameters.durationSeconds === 4, "Muse edit duration");
+        await duration.click();
+      }
       await page.getByRole("button", { name: text.settingsButton, exact: true }).click();
       const draft = scenario.name === "preview-frames";
-      if (isPreview) {
+      if (isPreview || isMuse) {
         assert.equal(await page.getByLabel(text.audio, { exact: true }).count(), 0);
       } else {
         await page.getByLabel(text.audio, { exact: true }).uncheck();
         await until(snapshot, (value) => value.generationSpecs.find((spec) => spec.id === created.specId)?.parameters.generateAudio === false, "audio disabled");
+      }
+      if (isMuse) {
+        if (scenario.mode !== "first_frame")
+          assert.equal(await page.getByLabel(text.mode, { exact: true }).inputValue(), scenario.mode);
+        await page.screenshot({ path: join(output, `${scenario.name}-settings-${locale}.png`), fullPage: true });
       }
       if (scenario.name.endsWith("frames"))
         await page.screenshot({ path: join(output, `parameters-${locale}.png`), fullPage: true });
@@ -183,14 +215,28 @@ try {
       const result = await until(snapshot, (value) => value.jobs.some((job) => job.status === "succeeded"), scenario.name);
       const job = result.jobs[0];
       assert.equal(job.adopted, true);
-      if (!isPreview) assert.equal(job.execution.generateAudio, false);
-      const expected = scenario.name.endsWith("text") ? "text-to-video" : scenario.name.endsWith("frames") ? "image-to-video" : "reference-to-video";
-      const sent = (await call("/api/magi2-test-health")).calls.find((request) => request.key === job.id);
+      if (!isPreview && !isMuse) assert.equal(job.execution.generateAudio, false);
+      const expected = scenario.route ?? (scenario.name.endsWith("text") ? "text-to-video"
+        : scenario.name.endsWith("frames") ? "image-to-video" : "reference-to-video");
+      const { calls } = await call("/api/magi2-test-health");
+      const sent = calls.find((request) => request.key === job.id);
       assert.equal(sent.path, `/${selected.modelId}/${expected}`);
-      assert.equal(sent.payload.generate_audio, isPreview ? undefined : false);
+      if (isMuse) {
+        const { prompt, duration, resolution, aspect_ratio, ...inputs } = sent.payload;
+        assert.deepEqual({ prompt, duration, resolution, aspect_ratio },
+          { prompt: scenario.prompt, duration: 4, resolution: "720p", aspect_ratio: scenario.mode === "extend" ? undefined : "16:9" });
+        const uploadedFile = (url) => {
+          const path = new URL(url).pathname.replace("/input/", "/upload/");
+          return calls.find((request) => request.method === "PUT" && request.path === path)?.name;
+        };
+        const media = Object.fromEntries(Object.entries(inputs).map(([key, value]) =>
+          [key, Array.isArray(value) ? value.map(uploadedFile) : uploadedFile(value)]));
+        assert.deepEqual(media, scenario.inputs);
+      }
+      assert.equal(sent.payload.generate_audio, isPreview || isMuse ? undefined : false);
       if (isPreview) assert.equal(sent.payload.draft, draft);
-      assert.equal(sent.payload.aspect_ratio, scenario.name.endsWith("frames") ? (isPreview ? undefined : "9:16") : "16:9");
-      assert.equal("prompt" in sent.payload, scenario.name.endsWith("text"));
+      if (!isMuse) assert.equal(sent.payload.aspect_ratio, scenario.name.endsWith("frames") ? (isPreview ? undefined : "9:16") : "16:9");
+      assert.equal("prompt" in sent.payload, Boolean(scenario.prompt));
       if (scenario.name === "mixed") {
         for (const kind of ["image", "video", "audio"]) assert.equal(sent.payload[`${kind}_urls`].length, 1);
       }
@@ -201,6 +247,10 @@ try {
       await resultNode.locator(".cw-video-frame").hover();
       await page.waitForFunction((id) => [...document.querySelectorAll(`.react-flow__node[data-id="${id}"] video`)]
         .some((video) => video.readyState >= 2), created.itemId);
+      if (isMuse) {
+        const dimensions = await resultNode.locator("video").first().evaluate((v) => [v.videoWidth, v.videoHeight, v.duration]);
+        assert.deepEqual(dimensions, [1280, 720, 4]);
+      }
       if (draft) {
         await resultNode.locator(".cw-node-type").click();
         await page.mouse.move(12, 12);

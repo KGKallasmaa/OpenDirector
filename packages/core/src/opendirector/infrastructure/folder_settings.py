@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import sys
 
@@ -38,12 +39,31 @@ def folder_navigation(folder: Path, home: Path) -> dict:
     return {'places': list(places.values()), 'trail': trail[::-1]}
 
 
+def disk_space(location: Location) -> dict | None:
+    path = location.path
+    try:
+        if location.source == 'default':
+            while path != path.parent:
+                try:
+                    path.stat()
+                    break
+                except FileNotFoundError:
+                    path = path.parent
+        usage = shutil.disk_usage(path)
+        if usage.total > 0:
+            return dict(freeBytes=usage.free, totalBytes=usage.total)
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
 def describe(current: Location, desired: Location, cache: Location | None = None,
              next_cache: Location | None = None) -> dict:
     result = dict(current=str(current.path), source=current.source, custom=desired.source == 'user',
                   next=str(desired.path), nextSource=desired.source,
                   restartRequired=current != desired or cache != next_cache,
                   change='folder' if current != desired else 'cache' if cache != next_cache else None)
+    result['disk'] = disk_space(desired)
     if cache and next_cache:
         result.update(cache=str(cache.path), cacheSource=cache.source,
                       nextCache=str(next_cache.path), nextCacheSource=next_cache.source)
@@ -67,8 +87,7 @@ class FolderSettings:
     def snapshot(self) -> dict:
         active, pending = self.startup.active, self.startup.pending()
         return {'OPENDIRECTOR_ROOT': describe(active.workspace, pending.workspace),
-                'HF_HOME': describe(active.home, pending.home, active.hub, pending.hub),
-                'COMFY_RUNTIME_ROOT': describe(active.runtime, pending.runtime)}
+                'HF_HOME': describe(active.home, pending.home, active.hub, pending.hub)}
 
     def browse(self, query: FolderBrowse) -> dict:
         home = Path.home()

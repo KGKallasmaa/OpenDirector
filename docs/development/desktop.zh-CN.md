@@ -54,4 +54,6 @@ PLAYWRIGHT_MODULE="$TMPDIR/od-browser/node_modules/playwright-core/index.mjs" \
 
 [桌面安装检查](../../.github/workflows/desktop-installers.yml)构建并安装两个平台的产物。Apple Silicon DMG 内的 App 使用 ad-hoc 签名，macOS 任务在冒烟测试前后均验证已安装 App 的签名。Windows x64 NSIS 安装包为未签名版本，Windows 任务也测试静默卸载。
 
+Windows 的 MOSS 冒烟测试使用 Edge 打开安装包中的网页，从空工作区开始。测试从模拟服务的模型列表选择语言模型，直接进入画布创作，从图片设置部署 MOSS，再检查保存的画布是否使用选中的模型。测试模拟显卡探测，使用微型权重，在 CPU 上运行真实的 ComfyUI。完整出图需另行在 NVIDIA 显卡上验证。
+
 PR、合并组合或 push 改动打包输入、共用应用代码或冒烟测试素材时，[Release checks](../../.github/workflows/release-checks.yml)会运行两端安装检查，任一失败都会导致汇总检查失败。CI 将安装包和校验文件保存为工作流产物。[桌面发布](../../.github/workflows/desktop-release.yml)在发布 tag 上复用相同检查，将两端验证通过的安装包及 SHA-256 校验文件上传到草稿 Release。工作流成功后再公开草稿。

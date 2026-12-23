@@ -59,6 +59,7 @@ import {
   serviceGenerationSettings,
   backendAspectRatios,
   happywan4K,
+  isMuseVideo,
   backendReferenceIssue,
   backendReferences,
   modelLabel,
@@ -571,7 +572,8 @@ export function NodeComposer({
   const resolutions = backend
     ? backendResolutions(settings, config, incomingNodes)
     : (model?.resolutions ?? []);
-  const firstLast = mode === "video" && settings.videoMode === "first-last";
+  const muse = isMuseVideo(config);
+  const firstLast = !muse && mode === "video" && settings.videoMode === "first-last";
   const klingPreview = config?.inputRules.profile === "higgsfield-kling-4.5-preview";
   const officialPreview = config?.protocol === "kling_video" && config.modelId === "kling-4.5-preview";
   const supportsDraft = klingPreview || officialPreview || config?.protocol === "runninghub";
@@ -688,8 +690,8 @@ export function NodeComposer({
         : [];
   const hasDurationPicker = supportsControl || happywan || durationValues.length > 0;
   const videoModes = [
-    ["reference", t("generation.mode.reference")],
-    ["first-last", t("generation.mode.firstLast")],
+    ["reference", t(muse ? "generation.mode.museReference" : "generation.mode.reference")],
+    ...(!muse ? [["first-last", t("generation.mode.firstLast")] as const] : []),
     ...(serviceModes.includes("edit") ? [["edit", t("generation.mode.edit")] as const] : []),
     ...(serviceModes.includes("extend") ? [["extend", t("generation.mode.extend")] as const] : []),
     ...(serviceModes.includes("continuation")
@@ -1388,6 +1390,11 @@ export function NodeComposer({
             {t("generation.bigmodel.watermarkWaiver")}
           </p>
         )}
+      {muse && adaptiveVideo && (
+        <p className="cw-composer-provider-note" role="note">
+          {t(videoEdit ? "generation.muse.edit" : "generation.muse.extend")}
+        </p>
+      )}
       {dubbingAudioConflict && (
         <p
           className="cw-composer-provider-note cw-dubbing-conflict"
@@ -1488,7 +1495,7 @@ export function NodeComposer({
                     ]
                       .filter(Boolean)
                       .join(" · ") || undefined,
-                  group: providerLabel(item),
+                  group: item.connectionType === "harness" ? t("models.harness.tab") : providerLabel(item),
                 })),
               ]}
             />
@@ -1995,7 +2002,7 @@ export function NodeComposer({
                       key={ratio}
                       disabled={
                         (backend && !availableRatios?.includes(ratio)) ||
-                        ((adaptiveVideo || frameRatio) && ratio !== "auto") ||
+                        ((happywan && adaptiveVideo || frameRatio) && ratio !== "auto") ||
                         (settings.imagePreset === "product-views" &&
                           ratio !== "16:9")
                       }
