@@ -149,10 +149,13 @@ export function localSubmissionAtBaseline(
   deployment: LocalDeployment | undefined,
   submission: LocalSubmission,
 ): boolean {
-  if (submission.action === "remove") return deployment === undefined;
-  if (!submission.baseline) return deployment === undefined;
-  if (!deployment) return false;
-  return !isNewDeploymentAttempt(deployment, submission.baseline);
+  const baseline = submission.baseline;
+  if (!deployment) return baseline === undefined;
+  if (!baseline) return false;
+  if (baseline.id !== undefined && deployment.id !== baseline.id) return false;
+  const [attempt, revision] = deploymentOrder(deployment);
+  const [baselineAttempt, baselineRevision] = deploymentOrder(baseline);
+  return attempt <= baselineAttempt && revision <= baselineRevision;
 }
 
 const newAttemptConsistentStates = new Set<LocalDeployment["state"]>([

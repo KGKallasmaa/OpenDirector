@@ -1049,10 +1049,19 @@ try {
       attempt: 2, statusRevision: 3 };
     const startGate = Promise.withResolvers();
     let startPosts = 0;
+    let stopPosts = 0;
+    let removePosts = 0;
+    let stopAdvancedReads = 0;
     let startSnapshotState = "stopped";
+    let stopSnapshotState = "initial";
     const startSnapshotReads = { stopped: 0, newStopped: 0, starting: 0, ready: 0 };
     const unrouteSnapshot4 = await installSnapshotRoute(page, snapshotUrl, async (json) => {
-      if (startSnapshotState === "new-stopped") {
+      if (stopSnapshotState === "accepted") {
+        stopAdvancedReads++;
+        json.deployments.push({ ...readyDeployment, statusRevision: 4 });
+      } else if (stopSnapshotState === "stopped") {
+        json.deployments.push({ ...readyDeployment, state: "stopped", statusRevision: 5 });
+      } else if (startSnapshotState === "new-stopped") {
         startSnapshotReads.newStopped++;
         json.deployments.push({
           ...stoppedDeployment,
@@ -1083,6 +1092,17 @@ try {
         startPosts++;
         await startGate.promise;
         await route.fulfill({ json: { deployment: preparingDeployment } });
+        return;
+      }
+      if (body.action === "stop") {
+        stopPosts++;
+        stopSnapshotState = "accepted";
+        await route.fulfill({ status: 503, json: { detail: "server error stop" } });
+        return;
+      }
+      if (body.action === "remove") {
+        removePosts++;
+        await route.fulfill({ status: 503, json: { detail: "server error remove" } });
         return;
       }
       await route.continue().catch(() => {});
@@ -1133,6 +1153,29 @@ try {
     assert.equal(await managedStartCard.getByText(submittingText, { exact: true }).count(), 0);
     assert.equal(await managedStartCard.getByText(zh ? "正在创建运行环境" : "Creating the runtime environment", { exact: true }).count(), 0);
     assert.equal(startPosts, 1);
+    const stopLabel = zh ? "停止模型" : "Stop model";
+    const stopButton = managedStartCard.getByRole("button", { name: stopLabel, exact: true });
+    await stopButton.click();
+    for (let attempt = 0; attempt < 800 && stopAdvancedReads < 1; attempt++)
+      await page.waitForTimeout(10);
+    assert.ok(stopAdvancedReads >= 1);
+    await stopButton.waitFor();
+    assert.ok(await stopButton.isDisabled());
+    await stopButton.evaluate((element) => element.click());
+    await page.waitForTimeout(50);
+    assert.equal(stopPosts, 1);
+    stopSnapshotState = "stopped";
+    await managedStartCard.getByRole("button", { name: zh ? "启动模型" : "Start model", exact: true }).waitFor();
+    assert.equal(stopPosts, 1);
+    const removeButton = managedStartCard.getByRole("button", { name: zh ? "移除" : "Remove", exact: true });
+    await removeButton.click();
+    const confirmRemove = managedStartCard.getByRole("button", { name: zh ? "确认移除" : "Confirm removal", exact: true });
+    await confirmRemove.click();
+    await dialog.getByRole("alert").filter({ hasText: "server error remove" }).waitFor();
+    await waitEnabled(removeButton, 2500);
+    assert.equal(removePosts, 1);
+    await page.waitForTimeout(100);
+    assert.equal(removePosts, 1);
     await unrouteSnapshot4();
     await unrouteAction4();
     await page.locator(".cw-library-tabs").getByRole("button").first().click();

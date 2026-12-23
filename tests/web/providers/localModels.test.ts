@@ -484,6 +484,148 @@ test("Reconciling failure release requires a confirmed baseline snapshot", () =>
     ),
     false,
   );
+
+  const stop = submission({
+    action: "stop",
+    state: "reconciling",
+    baseline: localDeploymentBaseline(readyBaseline),
+    releaseOnBaseline: true,
+  });
+  assert.equal(localSubmissionAtBaseline(readyBaseline, stop), true);
+  assert.equal(
+    localSubmissionAtBaseline(
+      deployment({ ...readyBaseline, state: "stopping", statusRevision: 9 }),
+      stop,
+    ),
+    false,
+  );
+  assert.equal(
+    localSubmissionAtBaseline(
+      deployment({ ...readyBaseline, state: "stopped", statusRevision: 10 }),
+      stop,
+    ),
+    false,
+  );
+  assert.equal(
+    localSubmissionAtBaseline(
+      deployment({ ...readyBaseline, state: "stopped", attempt: 5 }),
+      stop,
+    ),
+    false,
+  );
+  assert.equal(localSubmissionAtBaseline(undefined, stop), false);
+
+  const stoppedBaseline = deployment({
+    id: "deployment-remove",
+    state: "stopped",
+    installed: true,
+    attempt: 3,
+    statusRevision: 7,
+  });
+  const remove = submission({
+    action: "remove",
+    state: "reconciling",
+    baseline: localDeploymentBaseline(stoppedBaseline),
+    releaseOnBaseline: true,
+  });
+  assert.equal(localSubmissionAtBaseline(stoppedBaseline, remove), true);
+  assert.equal(
+    localSubmissionAtBaseline(
+      deployment({ ...stoppedBaseline, id: "other-deployment" }),
+      remove,
+    ),
+    false,
+  );
+  assert.equal(
+    localSubmissionAtBaseline(
+      deployment({ ...stoppedBaseline, statusRevision: 8, state: "stopping" }),
+      remove,
+    ),
+    false,
+  );
+  assert.equal(
+    localSubmissionAtBaseline(
+      deployment({ ...stoppedBaseline, attempt: 4 }),
+      remove,
+    ),
+    false,
+  );
+  assert.equal(localSubmissionAtBaseline(undefined, remove), false);
+  assert.equal(
+    localSubmissionAtBaseline(
+      undefined,
+      submission({ action: "remove", state: "reconciling" }),
+    ),
+    true,
+  );
+});
+
+test("Baseline confirmation rejects same-attempt progress and respects remove identity", () => {
+  const ready = deployment({
+    id: "deployment-stop",
+    state: "ready",
+    installed: true,
+    attempt: 4,
+    statusRevision: 8,
+  });
+  const stop = submission({
+    action: "stop",
+    state: "reconciling",
+    baseline: localDeploymentBaseline(ready),
+    releaseOnBaseline: true,
+  });
+  assert.equal(localSubmissionAtBaseline(ready, stop), true);
+  assert.equal(
+    localSubmissionAtBaseline(
+      deployment({ ...ready, state: "stopping", statusRevision: 9 }),
+      stop,
+    ),
+    false,
+  );
+  assert.equal(
+    localSubmissionAtBaseline(
+      deployment({ ...ready, state: "ready", statusRevision: 9 }),
+      stop,
+    ),
+    false,
+  );
+  assert.equal(
+    localSubmissionAtBaseline(
+      deployment({ ...ready, state: "stopped", attempt: 5 }),
+      stop,
+    ),
+    false,
+  );
+
+  const stopped = deployment({
+    id: "deployment-remove",
+    state: "stopped",
+    installed: true,
+    attempt: 2,
+    statusRevision: 5,
+  });
+  const remove = submission({
+    action: "remove",
+    state: "reconciling",
+    baseline: localDeploymentBaseline(stopped),
+    releaseOnBaseline: true,
+  });
+  assert.equal(localSubmissionAtBaseline(stopped, remove), true);
+  assert.equal(
+    localSubmissionAtBaseline(
+      deployment({ ...stopped, id: "other", statusRevision: 5 }),
+      remove,
+    ),
+    false,
+  );
+  assert.equal(
+    localSubmissionAtBaseline(
+      deployment({ ...stopped, statusRevision: 6 }),
+      remove,
+    ),
+    false,
+  );
+  assert.equal(localSubmissionAtBaseline(undefined, remove), false);
 });
 
 test("Local deployment waiting hides the submitting state once progress is authoritative", () => {
