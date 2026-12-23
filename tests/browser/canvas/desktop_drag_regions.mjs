@@ -69,25 +69,82 @@ async function realClick(page, locator) {
   await page.mouse.up();
 }
 
-assert.equal((await call("/api/creation-test-health")).isolated, true);
-const projectId = crypto.randomUUID();
-await call(`/api/creation/projects/${projectId}/commands`, {
-  projectId,
-  commandId: crypto.randomUUID(),
-  type: "project.create",
-  payload: { name: `Desktop drag regions ${projectId.slice(0, 8)}` },
-});
+async function waitForWorkspaceReady(page, platform, pageErrors) {
+  try {
+    await page.waitForFunction(() => {
+      const workspace = document.querySelector('.cw-workspace[data-desktop-sidebar="open"][aria-busy="false"]');
+      const saved = document.querySelector(".cw-save-status i.saved");
+      return Boolean(workspace && saved);
+    }, null, { timeout: 15000 });
+  } catch (error) {
+    const state = await page.evaluate(() => {
+      const workspace = document.querySelector(".cw-workspace");
+      const status = document.querySelector(".cw-save-status");
+      return {
+        url: location.href,
+        workspace: workspace
+          ? {
+              sidebar: workspace.getAttribute("data-desktop-sidebar"),
+              busy: workspace.getAttribute("aria-busy"),
+              editMode: workspace.getAttribute("data-edit-mode"),
+              mode: workspace.getAttribute("data-workspace-mode"),
+            }
+          : null,
+        statusText: status?.textContent?.trim() ?? null,
+        statusHtml: status?.outerHTML ?? null,
+        bodySnippet: document.body?.innerText?.slice(0, 800) ?? "",
+      };
+    }).catch((evalError) => ({ evalError: String(evalError) }));
+    throw new Error(
+      `${platform}: workspace did not become ready with saved status: ${JSON.stringify({ ...state, pageErrors })}`,
+      { cause: error },
+    );
+  }
+  const statusText = (await page.locator(".cw-save-status").textContent())?.trim();
+  const workspaceState = await page.locator(".cw-workspace").evaluate((workspace) => ({
+    sidebar: workspace.getAttribute("data-desktop-sidebar"),
+    busy: workspace.getAttribute("aria-busy"),
+    editMode: workspace.getAttribute("data-edit-mode"),
+  }));
+  assert.equal(
+    workspaceState.sidebar,
+    "open",
+    `${platform}: desktop sidebar must be open (${JSON.stringify(workspaceState)})`,
+  );
+  assert.equal(
+    workspaceState.busy,
+    "false",
+    `${platform}: workspace must finish loading (${JSON.stringify(workspaceState)})`,
+  );
+  assert.equal(
+    workspaceState.editMode,
+    "edit",
+    `${platform}: project must open in edit mode, not preview (${JSON.stringify(workspaceState)})`,
+  );
+  assert.equal(statusText, "已保存到本机", `${platform}: expected saved status in zh-CN (${statusText})`);
+}
 
+assert.equal((await call("/api/creation-test-health")).isolated, true);
 const browser = await launchBrowser();
 try {
   for (const platform of ["win32", "darwin"]) {
+    const projectId = crypto.randomUUID();
+    await call(`/api/creation/projects/${projectId}/commands`, {
+      projectId,
+      commandId: crypto.randomUUID(),
+      type: "project.create",
+      payload: { name: `Desktop drag regions ${platform} ${projectId.slice(0, 8)}` },
+    });
     const page = await browser.newPage({
       locale: "zh-CN",
       viewport: { width: 1440, height: 960 },
     });
+    const pageErrors = [];
+    page.on("pageerror", (error) => pageErrors.push(String(error)));
     try {
       page.setDefaultTimeout(15000);
       await page.addInitScript((platform) => {
+        localStorage.setItem("opendirector.locale.v1", "zh-CN");
         localStorage.setItem("opendirector.modelSetup.v1", "dismissed");
         localStorage.setItem("opendirector.desktop.sidebar.v1", "open");
         window.opendirectorDesktop = { registerSession() {}, setLocale() {}, setExporting() {} };
@@ -99,8 +156,7 @@ try {
         else window.addEventListener("DOMContentLoaded", mark, { once: true });
       }, platform);
       await page.goto(`${base}/ai-tool/ai-canvas/${projectId}?creation=unified`);
-      await page.getByText("已保存到本机", { exact: true }).waitFor();
-      await page.locator('.cw-workspace[data-desktop-sidebar="open"][aria-busy="false"]').waitFor();
+      await waitForWorkspaceReady(page, platform, pageErrors);
 
       const closed = await dragSnapshot(page, [".od-project-sidebar", ".cw-topbar"]);
       assert.equal(closed.elements[".od-project-sidebar"].appRegion, "drag");

@@ -189,9 +189,6 @@ html[data-desktop-chrome] :is(
 ) * {
   -webkit-app-region: no-drag;
 }
-/* Modal dialogs also sit over the underlying topbar/sidebar drag rectangles.
-   Disable those regions while a native modal dialog is open and restore them
-   when it closes, preserving normal sidebar dragging otherwise. */
 html[data-desktop-chrome]:has(dialog[open]) :is(
   .cw-topbar,
   .cw-topbar .cw-project-heading,
