@@ -184,8 +184,6 @@ try {
   assert.ok(languageReceipt.ok(), await languageReceipt.text());
   const [savedLanguage] = await languageReceipt.json();
   configuredIds.push(savedLanguage.id);
-  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
-  await welcome.getByRole("button", { name: "Continue", exact: true }).click();
   await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
   const firstAssistant = await (await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders })).json();
   assert.equal(firstAssistant.runtime, "default");
@@ -230,11 +228,7 @@ try {
   assert.equal(await modelSearch.inputValue(), "");
   assert.equal(await modelOptions.count(), 3);
   await welcome.getByRole("button", { name: new RegExp(`^${languageModel}`) }).click();
-  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
-  await welcome.getByRole("button", { name: "Continue", exact: true }).click();
   await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
-  await welcome.getByRole("button", { name: "Back", exact: true }).click();
-  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
   await welcome.getByRole("button", { name: "Back", exact: true }).click();
   await modelSearch.waitFor();
   await welcome.getByRole("button", { name: "Back", exact: true }).click();

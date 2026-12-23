@@ -54,4 +54,6 @@ Before release, run the complete clean-machine acceptance in #363 on each declar
 
 [Desktop installer checks](../../.github/workflows/desktop-installers.yml) build and install an Apple Silicon DMG with an ad-hoc signed App and an unsigned Windows x64 NSIS installer. macOS verifies the installed App signature before and after the smoke test. Windows also tests silent uninstall.
 
+The Windows MOSS smoke test opens the installed web app in Edge with an empty workspace. It selects a language model from a fixture catalog, continues directly to canvas mode and deploys MOSS from image setup. It checks that the saved canvas uses the selected model. ComfyUI runs on CPU with simulated GPU discovery and miniature weights. Test full image generation separately on NVIDIA hardware.
+
 [Release checks](../../.github/workflows/release-checks.yml) include both installer jobs when a PR, merge group or push changes packaging inputs, shared app code or the smoke fixtures. A failed installer job fails the aggregate check. CI stores the installers and checksums as workflow artifacts. [OpenDirector release](../../.github/workflows/desktop-release.yml) runs the same installer jobs at the release tag. Publish the draft after the [release workflow](release.md) succeeds.
