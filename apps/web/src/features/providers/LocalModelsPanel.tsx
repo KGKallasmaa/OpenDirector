@@ -22,6 +22,7 @@ import {
   localDeploymentErrorKey,
   localDeploymentStatusKey,
   localProgressMetrics,
+  localSubmissionWaiting,
 } from "../../backend/localModelProgress.ts";
 import { useT } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/types.ts";
@@ -526,7 +527,9 @@ export function LocalModelsPanel({
       ? submission
       : undefined;
   };
-  const targetSubmission = wizard ? submissionFor(wizard.id) : undefined;
+  const targetSubmission = wizard
+    ? localSubmissionWaiting(submissionFor(wizard.id), target)
+    : undefined;
   const checkSpace = wizard?.memoryProfile && !target?.installed && !(target && deploymentBusy(target.state));
   const space = useInstallationSpace(checkSpace ? wizard.id : undefined,
     (wizard && acceleration[wizard.id]) ?? target?.accelerated ?? true);
@@ -1125,7 +1128,7 @@ export function LocalModelsPanel({
           >
             {matches.map(({ recipe, options }) => {
               const deployment = deployments.get(recipe.id);
-              const deploying = submissionFor(recipe.id);
+              const deploying = localSubmissionWaiting(submissionFor(recipe.id), deployment);
               const busy = deployment && deploymentBusy(deployment.state);
               const stage = deployment && recipe.engine === "comfyui" && recipe.kind === "image"
                 ? comfySetupStage(deployment) : null;

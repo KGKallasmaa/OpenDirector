@@ -25,6 +25,49 @@ async function waitState(id, state) {
   throw new Error(`Deployment did not reach ${state}`);
 }
 
+async function installRoute(page, url, handler) {
+  const active = new Set();
+  let closed = false;
+  const wrapped = async (route) => {
+    if (closed) {
+      await route.continue().catch(() => {});
+      return;
+    }
+    const task = Promise.resolve().then(() => handler(route));
+    active.add(task);
+    try {
+      await task;
+    } catch (error) {
+      if (!closed) throw error;
+    } finally {
+      active.delete(task);
+    }
+  };
+  await page.route(url, wrapped);
+  return async () => {
+    closed = true;
+    await page.unroute(url, wrapped);
+    await Promise.allSettled([...active]);
+  };
+}
+
+async function installSnapshotRoute(page, snapshotUrl, transform) {
+  return installRoute(page, snapshotUrl, async (route) => {
+    const response = await fetch(base + "/api/local-models?library=true", {
+      headers,
+      cache: "no-store",
+    });
+    if (!response.ok)
+      throw new Error(`Snapshot fixture request failed: ${response.status}`);
+    const result = await transform(await response.json());
+    if (result && typeof result === "object" && "fixtureStatus" in result)
+      await route
+        .fulfill({ status: result.fixtureStatus, json: result.fixtureBody })
+        .catch(() => {});
+    else await route.fulfill({ json: result }).catch(() => {});
+  });
+}
+
 async function checkTranscription(page, projectId, zh) {
   const models = base + "/api/local-models";
   const deploy = async (recipeId) => {
@@ -505,6 +548,10 @@ try {
     const submittingText = zh ? "正在提交部署请求…" : "Submitting deployment request…";
     const downloadText = zh ? "下载并启动" : "Download and start";
     const deployText = zh ? "部署模型" : "Set up model";
+    const failedLabel = zh ? "部署失败" : "Setup failed";
+    const downloadError = zh
+      ? "下载未完成，重试会继续已有下载。"
+      : "The download did not finish. Retry to resume it.";
     let setupPhase = "package";
     const progressFor = () => setupPhase === "start" ? { phase: "launching_process" }
       : setupPhase === "weights" ? { step: "weights", phase: "downloading_weights", completedBytes: 3, totalBytes: 5 }
@@ -517,19 +564,20 @@ try {
     let actionPosts = 0;
     let actionAccepted = false;
     let heldFirstSnapshot = false;
-    await page.route(snapshotUrl, async (route) => {
-      const response = await route.fetch();
-      const json = await response.json();
+    let staleSnapshotServed = false;
+    let allowSnapshotDeployment = false;
+    const unrouteSnapshot1 = await installSnapshotRoute(page, snapshotUrl, async (json) => {
       if (actionAccepted) {
-        json.deployments.push(mockedDeployment());
+        if (allowSnapshotDeployment) json.deployments.push(mockedDeployment());
         if (!heldFirstSnapshot) {
           heldFirstSnapshot = true;
           await snapshotGate.promise;
+          staleSnapshotServed = true;
         }
       }
-      await route.fulfill({ response, json });
+      return json;
     });
-    await page.route(actionUrl, async (route) => {
+    const unrouteAction1 = await installRoute(page, actionUrl, async (route) => {
       actionPosts++;
       assert.equal(route.request().postDataJSON().action, "deploy");
       await actionGate.promise;
@@ -554,6 +602,13 @@ try {
       await page.waitForTimeout(10);
     assert.ok(heldFirstSnapshot);
     snapshotGate.resolve();
+    for (let attempt = 0; attempt < 200 && !staleSnapshotServed; attempt++)
+      await page.waitForTimeout(10);
+    await page.waitForTimeout(100);
+    assert.equal(await dialog.locator(".cw-setup-stages").count(), 1);
+    await dialog.getByText(zh ? "当前文件 25%" : "Current file 25%", { exact: true }).waitFor();
+    assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
+    allowSnapshotDeployment = true;
     const currentStage = dialog.locator(".cw-setup-stages [aria-current=step]");
     assert.equal(await currentStage.innerText(), zh ? "环境与依赖" : "Environment and dependencies");
     const packageWave = dialog.locator(".cw-local-operation .cw-local-wave");
@@ -585,53 +640,146 @@ try {
     assert.equal(await windowsMoss.locator(".cw-local-operation-artifact").count(), 0);
     if (evidence) await windowsMoss.screenshot({ path: evidence + "/card-" + locale + ".png" });
     assert.equal(await windowsMoss.getByRole("button", cancelSetup).count(), 0);
-    await page.unroute(snapshotUrl);
-    await page.unroute(actionUrl);
+    await unrouteSnapshot1();
+    await unrouteAction1();
     await reload.click();
     await windowsMoss.getByRole("button", { name: deployText, exact: true }).waitFor();
     await windowsMoss.getByRole("button", { name: deployText, exact: true }).click();
     let failedActionPosts = 0;
     let failedActionDone = false;
-    let failSnapshots = true;
-    const acceptedDeployment = { id: recipeId, recipeId, state: "preparing", installed: false,
-      accelerated: false, progress: { phase: "creating_environment" } };
-    await page.route(snapshotUrl, async (route) => {
-      if (failedActionDone && failSnapshots) {
-        await route.fulfill({ status: 503, json: { detail: "temporary snapshot failure" } });
-        return;
-      }
-      const response = await route.fetch();
-      const json = await response.json();
-      if (failedActionDone) json.deployments.push(acceptedDeployment);
-      await route.fulfill({ response, json });
+    let snapshotMode = "stale";
+    let staleSnapshotCalls = 0;
+    const acceptedDeployment = { id: recipeId, recipeId, state: "downloading", installed: false,
+      accelerated: false, progress: { phase: "downloading_weights", completedBytes: 3, totalBytes: 5 } };
+    const unrouteSnapshot2 = await installSnapshotRoute(page, snapshotUrl, async (json) => {
+      if (!failedActionDone) return json;
+      staleSnapshotCalls++;
+      if (snapshotMode === "stale") return json;
+      if (snapshotMode === "error")
+        return { fixtureStatus: 503, fixtureBody: { detail: "temporary snapshot failure" } };
+      json.deployments.push(acceptedDeployment);
+      return json;
     });
-    await page.route(actionUrl, async (route) => {
+    const unrouteAction2 = await installRoute(page, actionUrl, async (route) => {
       failedActionPosts++;
       failedActionDone = true;
       await route.fulfill({ json: { deployment: null } });
     });
     const acceptedButton = dialog.getByRole("button", { name: downloadText, exact: true });
     await acceptedButton.click();
-    await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
-    await dialog.getByRole("alert").filter({ hasText: "temporary snapshot failure" }).waitFor();
+    const acceptedStatus = dialog.getByRole("status").filter({ hasText: submittingText });
+    await acceptedStatus.waitFor();
+    for (let attempt = 0; attempt < 200 && staleSnapshotCalls < 1; attempt++)
+      await page.waitForTimeout(10);
+    assert.ok(staleSnapshotCalls >= 1);
+    assert.ok(await acceptedStatus.isVisible());
     assert.ok(await acceptedButton.isDisabled());
     assert.equal(await dialog.locator(".cw-setup-stages").count(), 0);
+    assert.equal(await dialog.getByRole("alert").count(), 0);
     await acceptedButton.evaluate((button) => button.click());
     await page.waitForTimeout(50);
     assert.equal(failedActionPosts, 1);
     await dialog.locator(".cw-local-back").click();
     await windowsMoss.getByRole("status").filter({ hasText: submittingText }).waitFor();
     assert.ok(await windowsMoss.getByRole("button", { name: deployText, exact: true }).isDisabled());
+    snapshotMode = "error";
+    await reload.click();
+    await page.getByRole("alert").filter({ hasText: "temporary snapshot failure" }).waitFor();
+    await windowsMoss.getByRole("status").filter({ hasText: submittingText }).waitFor();
+    assert.ok(await windowsMoss.getByRole("button", { name: deployText, exact: true }).isDisabled());
+    await windowsMoss.getByRole("button", { name: deployText, exact: true }).evaluate((button) => button.click());
+    await page.waitForTimeout(50);
     assert.equal(failedActionPosts, 1);
-    failSnapshots = false;
+    snapshotMode = "ready";
     await reload.click();
     await windowsMoss
       .getByRole("status")
-      .filter({ hasText: zh ? "正在创建运行环境" : "Creating the runtime environment" })
+      .filter({ hasText: zh ? "2/3 · 正在下载模型权重" : "2/3 · Downloading model weights" })
       .waitFor();
     assert.equal(failedActionPosts, 1);
-    await page.unroute(snapshotUrl);
-    await page.unroute(actionUrl);
+    assert.equal(await windowsMoss.getByText(submittingText, { exact: true }).count(), 0);
+    await unrouteSnapshot2();
+    await unrouteAction2();
+    await reload.click();
+    await windowsMoss.getByRole("button", { name: deployText, exact: true }).waitFor();
+    const failedDeployment = { id: recipeId + "-failed", recipeId, state: "failed", installed: false,
+      accelerated: false, errorCode: "local_model_download", progress: null };
+    const unrouteSnapshot3 = await installSnapshotRoute(page, snapshotUrl, async (json) => {
+      json.deployments.push(failedDeployment);
+      return json;
+    });
+    await reload.click();
+    await windowsMoss.getByRole("status").filter({ hasText: failedLabel }).waitFor();
+    await windowsMoss.getByText(downloadError, { exact: true }).waitFor();
+    await windowsMoss.getByRole("button", { name: zh ? "查看详情" : "Details", exact: true }).click();
+    await dialog.getByRole("status").filter({ hasText: failedLabel }).waitFor();
+    await dialog.getByText(downloadError, { exact: true }).waitFor();
+    assert.equal(await dialog.getByRole("button", { name: zh ? "重新尝试" : "Retry", exact: true }).count(), 1);
+    await dialog.locator(".cw-local-back").click();
+    await unrouteSnapshot3();
+    await reload.click();
+    await windowsMoss.getByRole("button", { name: deployText, exact: true }).waitFor();
+    const stoppedDeployment = { id: recipeId + "-stopped", recipeId, state: "stopped", installed: true,
+      accelerated: false, errorCode: null, progress: null, totalBytes: 1024, revision: null };
+    const preparingDeployment = { ...stoppedDeployment, state: "preparing",
+      progress: { phase: "creating_environment" } };
+    const readyDeployment = { ...stoppedDeployment, id: recipeId + "-ready", state: "ready", revision: 2 };
+    const startGate = Promise.withResolvers();
+    let startPosts = 0;
+    let startActionDone = false;
+    let startSnapshotState = "preparing";
+    const unrouteSnapshot4 = await installSnapshotRoute(page, snapshotUrl, async (json) => {
+      json.deployments.push(
+        startSnapshotState === "ready"
+          ? readyDeployment
+          : startActionDone
+            ? preparingDeployment
+            : stoppedDeployment,
+      );
+      return json;
+    });
+    const unrouteAction4 = await installRoute(page, actionUrl, async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.action === "start") {
+        startPosts++;
+        await startGate.promise;
+        startActionDone = true;
+        await route.fulfill({ json: { deployment: preparingDeployment } });
+        return;
+      }
+      await route.continue().catch(() => {});
+    });
+    await reload.click();
+    await page.locator(".cw-library-tabs").getByRole("button").nth(1).click();
+    const managedStartCard = cards.filter({ hasText: "MOSS-Image-SFT" });
+    const startButton = managedStartCard.getByRole("button", { name: zh ? "启动模型" : "Start model", exact: true });
+    await startButton.waitFor();
+    await startButton.click();
+    const startPending = managedStartCard.getByRole("status").filter({ hasText: submittingText });
+    await startPending.waitFor();
+    assert.equal(await startPending.getAttribute("aria-live"), "polite");
+    assert.ok(await startButton.isDisabled());
+    await startButton.evaluate((button) => button.click());
+    await page.waitForTimeout(50);
+    assert.equal(startPosts, 1);
+    startGate.resolve();
+    await managedStartCard
+      .getByRole("status")
+      .filter({ hasText: zh ? "正在创建运行环境" : "Creating the runtime environment" })
+      .waitFor();
+    assert.equal(startPosts, 1);
+    assert.equal(await managedStartCard.getByText(submittingText, { exact: true }).count(), 0);
+    startSnapshotState = "ready";
+    await page.locator(".cw-library-tabs").getByRole("button").first().click();
+    await reload.click();
+    await page.locator(".cw-library-tabs").getByRole("button").nth(1).click();
+    await managedStartCard
+      .getByRole("button", { name: zh ? "停止模型" : "Stop model", exact: true })
+      .waitFor();
+    await unrouteSnapshot4();
+    await unrouteAction4();
+    await page.locator(".cw-library-tabs").getByRole("button").first().click();
+    await reload.click();
     const mac = await fetch(base + "/api/local-model-test/mac", { method: "POST", headers });
     assert.ok(mac.ok);
     await reload.click();

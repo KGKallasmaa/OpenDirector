@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage, json, request } from "./api.ts";
-import { mergeLocalDeployment } from "./localModelProgress.ts";
+import {
+  localSubmissionSettled,
+  mergeLocalDeployment,
+} from "./localModelProgress.ts";
 
 export type LocalAction = "deploy" | "start" | "stop" | "restart" | "remove";
 export type DeploymentState =
@@ -147,6 +150,10 @@ export type LocalSubmissionState = "submitting" | "accepted";
 export interface LocalSubmission {
   action: LocalAction;
   state: LocalSubmissionState;
+  previousState?: DeploymentState;
+  previousErrorCode?: string | null;
+  previousRevision?: number;
+  receipt?: LocalDeployment;
 }
 
 function receiptDeployment(value: unknown): LocalDeployment | null {
@@ -200,26 +207,35 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
     }
     if (!alive.current || serial !== requestId.current) return null;
     const previous = current.current;
-    current.current = next;
-    setSnapshot(next);
+    const resolved: string[] = [];
+    let applied = next;
+    for (const [recipe, submission] of Object.entries(submissions.current)) {
+      const deployment = next.deployments.find(
+        (item) => item.recipeId === recipe,
+      );
+      if (localSubmissionSettled(deployment, submission, next.revision)) {
+        resolved.push(recipe);
+      } else if (submission.receipt) {
+        applied = mergeLocalDeployment(applied, submission.receipt) ?? applied;
+      }
+    }
+    current.current = applied;
+    setSnapshot(applied);
     setError("");
-    const resolved = Object.keys(submissions.current).filter(
-      (recipe) => submissions.current[recipe].state === "accepted",
-    );
     if (resolved.length) {
       const updated = { ...submissions.current };
       for (const recipe of resolved) delete updated[recipe];
       submissions.current = updated;
       setSubmitting(updated);
     }
-    if (previous && next.catalogRevision !== previous.catalogRevision) {
+    if (previous && applied.catalogRevision !== previous.catalogRevision) {
       try {
         await changed.current();
       } catch (failure) {
         if (alive.current) setError(errorMessage(failure));
       }
     }
-    return next;
+    return applied;
   }, []);
   const refresh = useCallback(async () => {
     await load();
@@ -262,43 +278,57 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
     knownRecipe?: string,
   ) => {
     if (knownRecipe && submissions.current[knownRecipe]) return;
+    let trackedRecipe = knownRecipe;
+    const previousSnapshot = current.current;
+    const previous = knownRecipe
+      ? previousSnapshot?.deployments.find(
+          (item) => item.recipeId === knownRecipe,
+        )
+      : undefined;
     if (knownRecipe)
-      updateSubmission(knownRecipe, { action, state: "submitting" });
+      updateSubmission(knownRecipe, {
+        action,
+        state: "submitting",
+        previousState: previous?.state,
+        previousErrorCode: previous?.errorCode ?? null,
+        previousRevision: previousSnapshot?.revision,
+      });
     try {
       setError("");
       const receipt = await request<unknown>(path, options);
       const deployment = receiptDeployment(receipt);
       const recipe = deployment?.recipeId ?? knownRecipe;
+      trackedRecipe = recipe;
       if (deployment) {
         requestId.current++;
-        const next = mergeLocalDeployment(current.current, deployment);
-        if (next) {
-          current.current = next;
+        const merged = mergeLocalDeployment(current.current, deployment);
+        if (merged) {
+          current.current = merged;
           if (alive.current) {
-            setSnapshot(next);
+            setSnapshot(merged);
             setError("");
           }
-          updateSubmission(recipe, null);
-          if (knownRecipe && knownRecipe !== recipe)
-            updateSubmission(knownRecipe, null);
-        } else if (recipe) {
-          updateSubmission(recipe, { action, state: "accepted" });
         }
-      } else if (recipe) {
-        updateSubmission(recipe, { action, state: "accepted" });
       }
-      const refreshed = await load();
       if (recipe) {
-        if (deployment && current.current) updateSubmission(recipe, null);
-        else if (!deployment && refreshed) updateSubmission(recipe, null);
-        if (knownRecipe && knownRecipe !== recipe)
-          updateSubmission(knownRecipe, null);
+        const pending = submissions.current[recipe];
+        updateSubmission(recipe, {
+          action,
+          state: "accepted",
+          previousState: pending?.previousState,
+          previousErrorCode: pending?.previousErrorCode,
+          previousRevision: pending?.previousRevision,
+          ...(deployment ? { receipt: deployment } : {}),
+        });
       }
+      if (knownRecipe && knownRecipe !== recipe)
+        updateSubmission(knownRecipe, null);
+      await load();
       await changed.current();
     } catch (failure) {
-      if (knownRecipe) {
-        if (submissions.current[knownRecipe]?.state === "submitting")
-          updateSubmission(knownRecipe, null);
+      if (trackedRecipe) {
+        if (submissions.current[trackedRecipe]?.state === "submitting")
+          updateSubmission(trackedRecipe, null);
       }
       if (alive.current) setError(errorMessage(failure));
       throw failure;

@@ -2,6 +2,7 @@ import type { MessageKey } from "../i18n/types.ts";
 import type {
   LocalDeployment,
   LocalModelsSnapshot,
+  LocalSubmission,
 } from "./localModels.ts";
 
 const errorKeys: Record<string, MessageKey> = {
@@ -75,6 +76,82 @@ export function mergeLocalDeployment(
         )
       : [...snapshot.deployments, deployment],
   };
+}
+
+const activeDeploymentStates = new Set<LocalDeployment["state"]>([
+  "preparing",
+  "downloading",
+  "starting",
+  "running",
+  "ready",
+]);
+
+const deploymentStateRank: Partial<Record<LocalDeployment["state"], number>> = {
+  preparing: 1,
+  downloading: 2,
+  starting: 3,
+  running: 4,
+  ready: 4,
+};
+
+function deploymentRank(deployment: LocalDeployment) {
+  return deploymentStateRank[deployment.state] ?? 0;
+}
+
+export function localSubmissionSettled(
+  deployment: LocalDeployment | undefined,
+  submission: LocalSubmission,
+  snapshotRevision?: number,
+): boolean {
+  if (submission.action === "remove") return deployment === undefined;
+  if (!deployment) return false;
+  if (submission.action === "stop") return deployment.state === "stopped";
+  if (submission.receipt?.state === "failed")
+    return deployment.state === "failed" && deployment.id === submission.receipt.id;
+  if (submission.action === "restart") {
+    if (!activeDeploymentStates.has(deployment.state)) return false;
+    if (
+      (submission.previousState === "ready" ||
+        submission.previousState === "running") &&
+      deployment.state === submission.previousState &&
+      submission.receipt?.state !== deployment.state
+    )
+      return (
+        snapshotRevision !== undefined &&
+        submission.previousRevision !== undefined &&
+        snapshotRevision > submission.previousRevision
+      );
+    return (
+      !submission.receipt ||
+      deploymentRank(deployment) >= deploymentRank(submission.receipt)
+    );
+  }
+  if (deployment.state === "failed") {
+    if (submission.previousState !== "failed") return true;
+    return (
+      submission.previousErrorCode !== undefined &&
+      deployment.errorCode !== submission.previousErrorCode
+    );
+  }
+  if (!activeDeploymentStates.has(deployment.state)) return false;
+  return (
+    !submission.receipt ||
+    deploymentRank(deployment) >= deploymentRank(submission.receipt)
+  );
+}
+
+export function localSubmissionWaiting(
+  submission: LocalSubmission | undefined,
+  deployment: LocalDeployment | undefined,
+): LocalSubmission | undefined {
+  if (!submission) return undefined;
+  if (
+    deployment &&
+    (deployment === submission.receipt ||
+      localSubmissionSettled(deployment, submission))
+  )
+    return undefined;
+  return submission;
 }
 
 export function comfySetupStage(deployment: LocalDeployment) {
