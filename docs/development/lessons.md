@@ -83,6 +83,12 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 
 - **Bundled Pi / 内置 Pi** — After [#1079](https://github.com/ThinkFlowLab/OpenDirector/pull/1079) enabled the compaction extension, Pi could report its version but exit on the first message because the desktop wheel omitted `jiti`. Run a default assistant turn from each installed package away from the source tree and read back the reply. / 加载上下文压缩扩展时才需要 `jiti`，桌面包漏带该依赖时版本探测仍会通过。应在源码目录外用各平台的安装包发送一条消息并回读回复。
 
+## Native drag regions do not follow top-layer stacking
+
+- **Trigger / 触发：** Adding a modal dialog or fixed full-window overlay to a Windows or macOS desktop shell whose titlebar or sidebar uses `-webkit-app-region: drag`.
+- **Evidence / 证据：** [Issue #1270](https://github.com/ThinkFlowLab/OpenDirector/issues/1270): the settings dialog's left navigation sat over the open project sidebar; the native drag hit region intercepted pointer input on「模型接入」even though the top-layer dialog painted above it.
+- **Check / 检查：** Declare `-webkit-app-region: no-drag` for dialogs and overlays and disable the underlying sidebar/topbar drag regions while a modal dialog is open. Verify the effective drag rectangle does not cover dialog controls with real pointer input in the browser regression and packaged desktop smoke, and that the sidebar drag region returns after closing. Native Windows hit testing still needs a Windows desktop smoke run.
+
 ## Model capabilities and requests can diverge
 
 - **Storage prerequisite follow-up:** [PR #726's core check](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47777328294/job/146487943651) reproduced an Ark TOS requirement blocking a self-hosted FastH3 video reference. The preparation method was inherited by other adapters. Scope transport prerequisites to the active protocol and test both self-hosted admission without TOS and Ark rejection before admission without its storage. / **存储前置检查补充：** 公共素材准备方法可能被其他适配器继承；传输配置要求应限定实际协议，同时验证自托管视频无需 TOS、方舟缺少配置时不接受任务。

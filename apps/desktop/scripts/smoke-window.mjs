@@ -147,8 +147,41 @@ export async function smokeWindow({ window, host, getLocale }) {
     if (!settingsStyle) throw new Error('Sidebar settings did not reuse the canvas icon button');
     await window.webContents.executeJavaScript("document.querySelector('.od-sidebar-settings .cw-icon-button').click()");
     await waitFor(() => window.webContents.executeJavaScript("!!document.querySelector('.cw-settings-dialog[open]')"), 'Sidebar settings did not open');
+    const settingsNavigation = await window.webContents.executeJavaScript(`(() => {
+      const dialog = document.querySelector('.cw-settings-dialog[open]');
+      const buttons = [...dialog.querySelectorAll('.cw-settings-navigation button')];
+      return {
+        dialogDrag: getComputedStyle(dialog).getPropertyValue('-webkit-app-region'),
+        buttons: buttons.map(button => {
+          const rect = button.getBoundingClientRect();
+          return {
+            x: Math.round(rect.x + rect.width / 2),
+            y: Math.round(rect.y + rect.height / 2),
+            drag: getComputedStyle(button).getPropertyValue('-webkit-app-region'),
+          };
+        }),
+      };
+    })()`);
+    if (settingsNavigation.buttons.length !== 3 ||
+        settingsNavigation.dialogDrag !== 'no-drag' ||
+        settingsNavigation.buttons.some(button => button.drag !== 'no-drag')) {
+      throw new Error('Settings dialog overlaps native drag regions: ' + JSON.stringify(settingsNavigation));
+    }
+    const clickSettingsCategory = async (index) => {
+      const button = settingsNavigation.buttons[index];
+      window.webContents.sendInputEvent({ type: 'mouseMove', x: button.x, y: button.y });
+      window.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: button.x, y: button.y });
+      window.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: button.x, y: button.y });
+      await waitFor(() => window.webContents.executeJavaScript(
+        `document.querySelectorAll('.cw-settings-navigation button')[${index}]?.getAttribute('aria-current') === 'page'`),
+      'Settings category did not switch from native pointer input');
+    };
+    await clickSettingsCategory(1);
+    await clickSettingsCategory(0);
     await window.webContents.executeJavaScript("document.querySelector('.cw-settings-close').click()");
     await waitFor(() => window.webContents.executeJavaScript("!document.querySelector('.cw-settings-dialog[open]')"), 'Settings did not close');
+    const sidebarDrag = await window.webContents.executeJavaScript("getComputedStyle(document.querySelector('.od-project-sidebar')).getPropertyValue('-webkit-app-region')");
+    if (sidebarDrag !== 'drag') throw new Error('Sidebar drag region was not restored after closing settings');
     await window.webContents.executeJavaScript("document.querySelector('.od-sidebar-project-more').click()");
     await waitFor(() => window.webContents.executeJavaScript("!!document.querySelector('.od-sidebar-project-menu [role=menuitem]')"), 'Project menu did not open');
     const deleteLabel = await window.webContents.executeJavaScript("document.querySelector('.od-sidebar-project-menu').textContent");

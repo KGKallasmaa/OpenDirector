@@ -32,6 +32,7 @@ const workflows = [
   { name: "Zhipu model settings feedback", script: "tests/browser/providers/zhipu_provider.mjs" },
   { name: "capability discovery", script: "tests/browser/providers/capability_discovery.mjs" },
   { name: "canvas composer placement", script: "tests/browser/canvas/canvas_composer_placement.mjs" },
+  { name: "desktop drag regions", script: "tests/browser/canvas/desktop_drag_regions.mjs" },
   { name: "created node focus", script: "tests/browser/canvas/created_node_focus.mjs" },
   {
     name: "assistant reference dedupe",

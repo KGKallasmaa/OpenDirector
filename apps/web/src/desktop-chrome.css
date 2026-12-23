@@ -152,6 +152,53 @@ html[data-desktop-chrome][data-theme="light"] .cw-workspace .cw-topbar { backgro
 }
 [data-desktop-sidebar="open"] .od-project-sidebar { transform: translateX(0); visibility: visible; }
 .od-project-sidebar button, .od-project-sidebar input, .od-project-sidebar nav { -webkit-app-region: no-drag; }
+
+html[data-desktop-chrome] :is(
+  dialog,
+  [role="dialog"],
+  .cw-domain-overlay,
+  .cw-lib-overlay,
+  .cw-motion-overlay,
+  .cw-motion-confirm-backdrop,
+  .cw-image-editor-overlay,
+  .cw-video-action-overlay,
+  .iae-media-overlay,
+  .lb-overlay,
+  .cw-local-dialog-backdrop,
+  .cw-composer-backdrop,
+  .cw-modal-backdrop,
+  .cw-creation-assets,
+  .cw-stage-dialog
+),
+html[data-desktop-chrome] :is(
+  dialog,
+  [role="dialog"],
+  .cw-domain-overlay,
+  .cw-lib-overlay,
+  .cw-motion-overlay,
+  .cw-motion-confirm-backdrop,
+  .cw-image-editor-overlay,
+  .cw-video-action-overlay,
+  .iae-media-overlay,
+  .lb-overlay,
+  .cw-local-dialog-backdrop,
+  .cw-composer-backdrop,
+  .cw-modal-backdrop,
+  .cw-creation-assets,
+  .cw-stage-dialog
+) * {
+  -webkit-app-region: no-drag;
+}
+/* Modal dialogs also sit over the underlying topbar/sidebar drag rectangles.
+   Disable those regions while a native modal dialog is open and restore them
+   when it closes, preserving normal sidebar dragging otherwise. */
+html[data-desktop-chrome]:has(dialog[open]) :is(
+  .cw-topbar,
+  .cw-topbar .cw-project-heading,
+  .od-project-sidebar
+) {
+  -webkit-app-region: no-drag;
+}
 .od-sidebar-brand { display: flex; align-items: center; gap: 9px; padding: 8px 10px 26px; font-size: 19px; font-weight: 650; letter-spacing: -.5px; }
 .od-sidebar-brand img { width: 29px; height: 29px; border-radius: 7px; }
 .od-project-sidebar .od-sidebar-create {

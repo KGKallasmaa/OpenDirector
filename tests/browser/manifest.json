@@ -524,6 +524,13 @@
       ]
     },
     {
+      "file": "canvas/desktop_drag_regions.mjs",
+      "lanes": [
+        "gate"
+      ],
+      "note": "Windows/macOS desktop chrome: the project sidebar drag region stays intact while settings dialogs, project dialogs and full-window overlays opt out of drag; real pointer input switches all settings categories including general to model connections."
+    },
+    {
       "file": "canvas/created_node_focus.mjs",
       "lanes": [
         "gate"
