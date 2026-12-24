@@ -382,13 +382,11 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
         workers = WORKERS
     if chunk_bytes is None:
         chunk_bytes = CHUNK_BYTES
-    if cancel is not None:
-        active = None if cancel.is_set() else cancel
-        reused = (verify(destination, size, sha256, cancel=active)
-                  if active is not None else verify(destination, size, sha256))
-    else:
-        reused = verify(destination, size, sha256)
+    reused = (verify(destination, size, sha256, cancel=cancel)
+              if cancel is not None else verify(destination, size, sha256))
     if reused:
+        if cancel is not None and cancel.is_set():
+            raise LocalH3Cancelled(path=destination.name)
         if progress:
             progress(size, size)
         return 'reused'

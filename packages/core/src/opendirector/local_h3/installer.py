@@ -456,7 +456,7 @@ class Installer:
     def _from_source(self, route, transfer, cancel: threading.Event | None = None):
         cancel = self._cancel(cancel)
         self._check_cancel(cancel)
-        endpoint = asyncio.run(route.select())
+        endpoint = asyncio.run(route.select(cancel))
         self._check_cancel(cancel)
         self.source_host = source_host(endpoint)
         try:
@@ -753,10 +753,11 @@ class Installer:
                     if artifact.path not in needed:
                         self._remove_artifact(layout.models / artifact.path)
             enabled = remaining
-        elif not models and not capabilities:
+        broad = not models and not capabilities and not framework
+        if broad:
             for artifact in self.all_files:
                 self._remove_partial(layout.models / artifact.path)
-        if not framework:
+        if broad or framework:
             for artifact in catalog.RUNTIME_ARTIFACTS:
                 self._remove_partial(layout.portable.parent / artifact.filename)
         self._write_enabled(enabled)

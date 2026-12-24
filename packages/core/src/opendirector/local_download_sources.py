@@ -164,8 +164,33 @@ async def endpoint_probe(client, name, endpoint, sample, timeout):
     return None
 
 
-async def select_source(name, target, policy, health):
+_CANCELLED = object()
+
+
+async def _wait_cancelled(awaitable, cancel):
+    if cancel is None:
+        return await awaitable
+    task = asyncio.ensure_future(awaitable)
+    try:
+        while not task.done():
+            if cancel.is_set():
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+                return _CANCELLED
+            await asyncio.wait({task}, timeout=0.05)
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+
+
+async def select_source(name, target, policy, health, cancel=None):
     origin = ORIGINS[name]
+    if cancel is not None and cancel.is_set():
+        return origin
     candidates = [p for p in policy.mirrors[name] if p != origin and health.get(p, 0) <= time.time()]
     if not candidates:
         return origin
@@ -178,8 +203,14 @@ async def select_source(name, target, policy, health):
 
         for delay in (0, .5, 1, 2):
             if delay:
-                await asyncio.sleep(delay)
-            timings = await asyncio.gather(*(measure(prefix) for prefix in candidates))
+                if await _wait_cancelled(asyncio.sleep(delay), cancel) is _CANCELLED:
+                    return origin
+            if cancel is not None and cancel.is_set():
+                return origin
+            timings = await _wait_cancelled(
+                asyncio.gather(*(measure(prefix) for prefix in candidates)), cancel)
+            if timings is _CANCELLED:
+                return origin
             available = [(elapsed, prefix) for prefix, elapsed in zip(candidates, timings) if elapsed is not None]
             if available:
                 return min(available)[1]
@@ -207,7 +238,7 @@ class SourceRoute:
         self.override = hf_override() if name == 'huggingface' else None
         self.current = None
 
-    async def select(self):
+    async def select(self, cancel=None):
         session = _selected_sources.get()
         key = (self.root, self.name)
         if session is not None and key in session:
@@ -218,7 +249,10 @@ class SourceRoute:
                 self.current = self.override or ORIGINS[self.name]
             else:
                 health, _ = read_health(self.root / 'source-health.json')
-                self.current = await select_source(self.name, self.sample, self.policy, health)
+                selected = await select_source(self.name, self.sample, self.policy, health, cancel)
+                if cancel is not None and cancel.is_set():
+                    return ORIGINS[self.name]
+                self.current = selected
         if session is not None:
             session[key] = self.current
         return self.current

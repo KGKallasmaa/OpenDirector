@@ -1144,7 +1144,7 @@ def test_moss_remove_after_cancel_clears_partials_and_keeps_complete_weights(tmp
     assert asyncio.run(engine.deployment(recipe.id)) is None
 
 
-def test_h3_framework_remove_after_cancel_clears_partials_and_keeps_complete_weights(tmp_path, monkeypatch):
+def test_h3_framework_remove_after_cancel_keeps_model_partial_and_clears_runtime(tmp_path, monkeypatch):
     engine, _, _ = _runtime_engine(tmp_path, monkeypatch, 'h3')
     recipe = engine.recipes()[0]
     installer = engine.manager.installer
@@ -1183,9 +1183,12 @@ def test_h3_framework_remove_after_cancel_clears_partials_and_keeps_complete_wei
     assert asyncio.run(engine.deployment(recipe.id))['state'] == 'cancelled'
 
     result = asyncio.run(engine.perform(LocalAction(action='remove', framework=True)))
-    assert result['partial_bytes'] == 0
-    assert not part.exists() and not part.with_name(part.name + '.json').exists()
+    assert result['partial_bytes'] == len(b'partial')
+    assert result['runtime_partial_bytes'] == 0
+    assert part.exists() and part.with_name(part.name + '.json').exists()
     assert not runtime_part.exists()
     assert complete.read_bytes() == b'complete'
-    assert installer.interrupted_progress() is None
-    assert asyncio.run(engine.deployment(recipe.id))['state'] != 'cancelled'
+    assert installer.interrupted_progress()['artifact'] == catalog.FRAME_MODEL.path
+    record = asyncio.run(engine.deployment(recipe.id))
+    assert record['state'] == 'cancelled'
+    assert record['progress']['artifact'] == catalog.FRAME_MODEL.path

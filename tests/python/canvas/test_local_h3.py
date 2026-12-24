@@ -129,17 +129,25 @@ def test_download_cancel_preserves_part_and_resumes_only_missing_ranges(tmp_path
                                             for start in range(256 * 1024, len(data), 256 * 1024)}
 
 
-def test_download_cancel_at_completion_keeps_verified_destination(tmp_path):
+def test_download_preset_cancel_skips_hashing_and_keeps_destination(tmp_path, monkeypatch):
     data = b'complete-model-bytes'
     digest = hashlib.sha256(data).hexdigest()
     destination = tmp_path / 'model.bin'
     destination.write_bytes(data)
+    before = destination.stat()
+    hashed = []
+    monkeypatch.setattr(modelscope, 'sha256_file',
+                        lambda *args, **kwargs: hashed.append(args) or digest)
     cancel = threading.Event()
     cancel.set()
     with httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail('unexpected request'))) as client:
-        assert modelscope.download(client, 'https://example.test/model', destination,
-                                   size=len(data), sha256=digest, cancel=cancel) == 'reused'
+        with pytest.raises(LocalH3Cancelled):
+            modelscope.download(client, 'https://example.test/model', destination,
+                                size=len(data), sha256=digest, cancel=cancel)
+    assert hashed == []
     assert destination.read_bytes() == data
+    assert destination.stat().st_mtime_ns == before.st_mtime_ns
+    assert not destination.with_name(destination.name + '.part').exists()
 
 
 def test_download_cancel_races_completion_without_publishing_partial(tmp_path):
@@ -1805,6 +1813,65 @@ def test_uninstall_cleans_scoped_partials_and_subset_completion_ignores_unselect
     assert not runtime.exists()
 
 
+def test_uninstall_keeps_partials_outside_selected_scope(tmp_path):
+    from opendirector.local_h3 import catalog
+    from opendirector.local_h3.installer import Installer
+
+    installer = Installer(tmp_path)
+    layout = installer.layout
+    layout.ensure()
+    frame = layout.models / catalog.FRAME_MODEL.path
+    reference = layout.models / catalog.REFERENCE_MODEL.path
+    runtime_package = layout.portable.parent / catalog.RUNTIME_ARTIFACTS[0].filename
+
+    def write_partial(destination):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        part = destination.with_name(destination.name + '.part')
+        part.write_bytes(b'partial')
+        meta = part.with_name(part.name + '.json')
+        meta.write_text('{}')
+        return part, meta
+
+    def clear_all():
+        for destination in (frame, reference, runtime_package):
+            installer._remove_partial(destination)
+
+    layout.state.write_text(json.dumps({
+        'capabilities': ['t2v', 'r2v'], 'enabledCapabilities': ['t2v', 'r2v']}))
+    frame_part, frame_meta = write_partial(frame)
+    reference_part, reference_meta = write_partial(reference)
+    runtime_part, runtime_meta = write_partial(runtime_package)
+    installer.uninstall(capabilities=['t2v'])
+    assert not frame_part.exists() and not frame_meta.exists()
+    assert reference_part.exists() and reference_meta.exists()
+    assert runtime_part.exists() and runtime_meta.exists()
+    clear_all()
+
+    frame_part, frame_meta = write_partial(frame)
+    reference_part, reference_meta = write_partial(reference)
+    runtime_part, runtime_meta = write_partial(runtime_package)
+    installer.uninstall(models=True)
+    assert not frame_part.exists() and not frame_meta.exists()
+    assert not reference_part.exists() and not reference_meta.exists()
+    assert runtime_part.exists() and runtime_meta.exists()
+    clear_all()
+
+    frame_part, frame_meta = write_partial(frame)
+    reference_part, reference_meta = write_partial(reference)
+    runtime_part, runtime_meta = write_partial(runtime_package)
+    installer.uninstall(framework=True)
+    assert frame_part.exists() and frame_meta.exists()
+    assert reference_part.exists() and reference_meta.exists()
+    assert not runtime_part.exists() and not runtime_meta.exists()
+    clear_all()
+
+    frame_part, frame_meta = write_partial(frame)
+    runtime_part, runtime_meta = write_partial(runtime_package)
+    installer.uninstall()
+    assert not frame_part.exists() and not frame_meta.exists()
+    assert not runtime_part.exists() and not runtime_meta.exists()
+
+
 def test_download_cancel_interrupts_stalled_response_without_server_release(tmp_path):
     data = b'x' * (2 * 1024 * 1024)
     digest = hashlib.sha256(data).hexdigest()
@@ -1921,7 +1988,7 @@ def test_verification_and_part_hash_are_cancel_aware(tmp_path, monkeypatch):
     class Route:
         name = 'test'
 
-        async def select(self):
+        async def select(self, cancel=None):
             return 'https://example.test'
 
         def failed(self):
@@ -2237,6 +2304,52 @@ def test_install_preflight_verification_honors_cancel_on_resume(tmp_path, monkey
     assert not worker.is_alive(), 'preflight verification blocked cancellation'
     assert isinstance(outcome.get('error'), LocalH3Cancelled)
     assert not (installer.layout.root / 'state.json').exists()
+
+
+def test_source_selection_cancel_aborts_stalled_mirror_probe(tmp_path, monkeypatch):
+    import asyncio
+
+    from opendirector import local_download_sources as sources
+    from opendirector.local_h3.installer import Installer
+
+    (tmp_path / 'download-sources.toml').write_text(
+        '[policy]\nmode="custom"\nprobe_timeout_ms=15000\n'
+        '[sources.modelscope]\nmirrors=["https://stalled.test"]', encoding='utf-8')
+    started = threading.Event()
+    interrupted = threading.Event()
+
+    async def probe(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            interrupted.set()
+            raise
+        return 0.1
+
+    monkeypatch.setattr(sources, 'endpoint_probe', probe)
+    cancel = threading.Event()
+
+    def trigger():
+        assert started.wait(5)
+        time.sleep(0.1)
+        cancel.set()
+
+    trigger_thread = threading.Thread(target=trigger, daemon=True)
+    trigger_thread.start()
+    route = sources.SourceRoute(tmp_path, 'modelscope', '/weight.bin')
+    installer = Installer(tmp_path / 'h3')
+
+    def transfer(endpoint):
+        raise AssertionError('transfer must not start after cancellation')
+
+    began = time.monotonic()
+    with pytest.raises(LocalH3Cancelled):
+        installer._from_source(route, transfer, cancel)
+    elapsed = time.monotonic() - began
+    trigger_thread.join(2)
+    assert elapsed < 2
+    assert interrupted.wait(1)
 
 
 def test_windows_no_job_cleanup_requires_descendant_verification(tmp_path, monkeypatch):
