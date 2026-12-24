@@ -440,7 +440,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
     let timer: ReturnType<typeof setTimeout>;
     let disposed = false;
     const poll = async () => {
-      await load();
+      if (!loadController.current) await load();
       if (!disposed)
         timer = setTimeout(
           poll,
