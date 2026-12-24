@@ -258,6 +258,9 @@ def test_wave3_proxied_deepseek_thinking_off_and_sse_keepalive():
     assert asyncio.run(_run()) == "ok"
 
 
+SERIAL_DEADLOCK_GUARD_SECONDS = 5.0
+
+
 def test_wave3_parallel_io_tools_and_context_digest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     configs = ModelConfigs(tmp_path)
     agent = configs.save("agent", "https://api.example.com/v1", "gpt-5", "sk-test")
@@ -296,10 +299,10 @@ def test_wave3_parallel_io_tools_and_context_digest(tmp_path: Path, monkeypatch:
         if search_active == 2:
             both_searches_in_flight.set()
         try:
-            # The timeout only guards against deadlock in a serial implementation;
-            # parallel calls pass the barrier as soon as both are in flight.
             try:
-                await asyncio.wait_for(both_searches_in_flight.wait(), timeout=5.0)
+                await asyncio.wait_for(
+                    both_searches_in_flight.wait(), timeout=SERIAL_DEADLOCK_GUARD_SECONDS
+                )
             except asyncio.TimeoutError as exc:
                 raise AssertionError(
                     f"web_search calls did not overlap (peak in flight: {search_peak_active})"
