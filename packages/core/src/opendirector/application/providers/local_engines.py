@@ -308,7 +308,7 @@ class ComfyEngine:
 
     def _fail_install(self, error: Exception, phase: str) -> str:
         code = self._failure_code(error, phase)
-        self.logs.append_runtime_line(f'ERROR [{self._raw_error_code(error)}]')
+        self.logs.append_diagnostic_line(f'ERROR [{self._raw_error_code(error)}]')
         self._set_failure(code)
         self.logs.mark('failed', error=code)
         return code
@@ -471,7 +471,7 @@ class ComfyEngine:
                             code = self._fail_install(error, phase)
                             raise local_error(code) from error
                         if self._is_busy(error):
-                            self.logs.append_runtime_line(f'ERROR [{self._raw_error_code(error)}]')
+                            self.logs.append_diagnostic_line(f'ERROR [{self._raw_error_code(error)}]')
                             self.logs.mark('failed', error='local_model_busy')
                             raise local_error('local_model_busy') from error
                         code = self._fail_install(error, 'start')
@@ -665,7 +665,7 @@ class MossEngine(ComfyEngine):
                     code = self._fail_install(error, phase)
                     raise local_error(code) from error
                 if self._is_busy(error):
-                    self.logs.append_runtime_line(f'ERROR [{self._raw_error_code(error)}]')
+                    self.logs.append_diagnostic_line(f'ERROR [{self._raw_error_code(error)}]')
                     self.logs.mark('failed', error='local_model_busy')
                     raise local_error('local_model_busy') from error
                 code = self._fail_install(error, 'start')

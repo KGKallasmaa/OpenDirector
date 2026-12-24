@@ -51,13 +51,36 @@ class DeploymentLogs:
             raise OSError('Invalid log')
         return path
 
+    def _append(self, name: str, text: str) -> None:
+        path = self._file(name)
+        with path.open('a', encoding='utf-8') as log:
+            log.write(text)
+
     def append_runtime_line(self, line: str) -> None:
         try:
-            path = self._file(self.runtime)
-            with path.open('a', encoding='utf-8') as log:
-                log.write(sanitize(line) + '\n')
+            self._append(self.runtime, sanitize(line) + '\n')
         except OSError:
             logging.getLogger(__name__).warning('Unable to append deployment output', exc_info=True)
+
+    def _active_file(self) -> str:
+        runs = self._history()
+        if runs and not runs[0].get('finished') and runs[0]['parts']:
+            return self._name(runs[0]['parts'][-1])
+        return self.runtime
+
+    def append_diagnostic_line(self, line: str) -> None:
+        """Append a failure diagnostic to the active attempt log and runtime log."""
+        text = sanitize(line) + '\n'
+        try:
+            self._append(self.runtime, text)
+        except OSError:
+            logging.getLogger(__name__).warning('Unable to append deployment output', exc_info=True)
+        try:
+            name = self._active_file()
+            if name != self.runtime:
+                self._append(name, text)
+        except (OSError, ValueError, TypeError, KeyError, IndexError):
+            logging.getLogger(__name__).warning('Unable to append deployment diagnostic', exc_info=True)
 
     def _history(self):
         index = self._file(self.index.name)
