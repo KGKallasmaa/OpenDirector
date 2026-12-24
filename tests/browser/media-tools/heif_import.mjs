@@ -328,7 +328,7 @@ test("heif_upload_recovery", async () => {
     for (const locale of ["en-US", "zh-CN"]) {
       const en = locale === "en-US";
       const saved = en ? "Saved on this device" : "已保存到本机";
-      for (const mode of ["upload", "drop", "node", "reference", "video-reference", "failure"]) {
+      for (const mode of ["staging-response-loss", "staging-incomplete-response", "registration-failure", "oversized-jpeg", "oversized-file", "interrupted", "upload", "drop", "node", "reference", "video-reference", "failure"]) {
         const reference = mode === "reference" || mode === "video-reference";
         const id = crypto.randomUUID(), project = `/api/creation/projects/${id}`;
         await call(project + "/commands", { commandId: crypto.randomUUID(), projectId: id,
@@ -337,6 +337,110 @@ test("heif_upload_recovery", async () => {
         await page.goto(`${base}/ai-tool/ai-canvas/${id}?creation=unified`);
         await page.locator(".cw-language-toggle").getByRole("button", { name: en ? "EN" : "中文", exact: true }).click();
         await page.getByText(saved, { exact: true }).waitFor();
+        const picker = page.getByLabel(en ? "Choose local asset files" : "选择本地素材文件", { exact: true });
+        if (mode === "staging-response-loss" || mode === "staging-incomplete-response") {
+          const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+          const file = { name: "board.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") };
+          const uploads = `**${project}/uploads/*`;
+          const attempts = [];
+          await page.route(uploads, async route => {
+            const request = route.request();
+            if (request.method() !== "PUT") return route.continue();
+            attempts.push(request.url());
+            if (attempts.length !== 1) return route.continue();
+            const staged = await route.fetch();
+            assert.equal(staged.status(), 200);
+            assert.equal((await staged.json()).status, "ready");
+            if (mode === "staging-incomplete-response")
+              await route.fulfill({ status: staged.status(), contentType: "application/json", body: "{" });
+            else await route.abort("failed");
+          });
+          try {
+            await picker.setInputFiles(file);
+            await page.getByText(en ? /Imported 0 assets/ : /已导入 0 个素材/).waitFor();
+            const failed = await snapshot();
+            assert.equal(failed.assets.length, 0);
+            assert.equal(failed.canvasItems.length, 0);
+            await page.reload();
+            await page.getByText(saved, { exact: true }).waitFor();
+            await picker.setInputFiles(file);
+            const savedUpload = await until(snapshot, value => value.canvasItems.length === 1, `${mode}: retry after reload`);
+            assert.equal(savedUpload.assets.length, 1);
+            assert.equal(savedUpload.canvasItems[0].binding.objectRef.assetId, savedUpload.assets[0].id);
+            assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+          } finally {
+            await page.unroute(uploads);
+          }
+          continue;
+        }
+        if (mode === "registration-failure") {
+          const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+          const commands = `**${project}/commands`;
+          await page.route(commands, route => route.request().postDataJSON().type === "asset.import"
+            ? route.abort("failed") : route.continue());
+          try {
+            await picker.setInputFiles({ name: "board.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+            const imported = en ? "Imported 1 asset" : "已导入 1 个素材";
+            assert.equal(await page.locator(".cw-toast > span", { hasText: imported }).textContent(), imported);
+            await page.locator(".cw-save-status", { hasText: en ? "Save failed" : "保存失败" }).waitFor();
+            const stored = await snapshot();
+            assert.equal(stored.assets.length, 0);
+            assert.equal(stored.canvasItems.length, 0);
+          } finally {
+            await page.unroute(commands);
+          }
+          continue;
+        }
+        if (mode === "interrupted") {
+          const png = await page.evaluate(() => {
+            const read = FileReader.prototype.readAsDataURL;
+            FileReader.prototype.readAsDataURL = function (blob) {
+              if (blob.name !== "second.png") return read.call(this, blob);
+              FileReader.prototype.readAsDataURL = read;
+              window.secondReadPending = true;
+            };
+            return document.createElement("canvas").toDataURL().split(",")[1];
+          });
+          const first = { name: "first.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") };
+          await picker.setInputFiles([first, { ...first, name: "second.png" }]);
+          await page.waitForFunction(() => window.secondReadPending);
+          assert.equal((await snapshot()).assets.length, 0);
+          const discarded = page.waitForResponse(r => r.request().method() === "DELETE" && r.url().includes(project + "/uploads/"));
+          await picker.setInputFiles(first);
+          assert.ok((await discarded).ok());
+          const stored = await until(snapshot, value => value.canvasItems.length === 1, "retry interrupted batch");
+          assert.equal(stored.assets.length, 1);
+          assert.equal(stored.canvasItems[0].binding.objectRef.assetId, stored.assets[0].id);
+          continue;
+        }
+        if (mode === "oversized-jpeg" || mode === "oversized-file") {
+          const jpeg = await page.evaluate(() => {
+            const canvas = document.createElement("canvas");
+            canvas.width = 6240; canvas.height = 4160;
+            return canvas.toDataURL("image/jpeg").split(",")[1];
+          });
+          const file = mode === "oversized-jpeg"
+            ? { name: "oversized.jpg", mimeType: "image/jpeg" }
+            : { name: "oversized", mimeType: "application/octet-stream" };
+          let uploads = 0;
+          const countUploads = request => {
+            if (request.method() === "PUT" && request.url().includes(project + "/uploads/")) uploads++;
+          };
+          page.on("request", countUploads);
+          await picker.setInputFiles({ ...file, buffer: Buffer.from(jpeg, "base64") });
+          const rejection = page.getByText(en ? /25 million pixels/ : /2500 万/);
+          assert.doesNotMatch(await rejection.innerText(), /saved on this device|保存在本机/i);
+          assert.equal(await page.locator(".react-flow__node").count(), 0);
+          await addCanvasNode(page, en ? "Video" : "视频");
+          const stored = await until(snapshot, value => value.canvasItems.length === 1, "save after image rejection");
+          assert.equal(stored.assets.length, 0);
+          assert.equal(stored.canvasItems[0].kind, "video");
+          await page.reload();
+          await page.locator(`.react-flow__node[data-id="${stored.canvasItems[0].id}"]`).waitFor();
+          page.off("request", countUploads);
+          assert.equal(uploads, 1);
+          continue;
+        }
         let targetNodeId;
         let uploadStarted;
         const uploading = new Promise(resolve => { uploadStarted = resolve; });

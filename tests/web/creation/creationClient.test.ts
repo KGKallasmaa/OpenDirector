@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import projectFixture from "../../fixtures/creation-project.json" with { type: "json" };
 import { assetSource } from "../../../apps/web/src/backend/assetSource.ts";
+import { takeEditingOwnership } from "../../../apps/web/src/backend/editSession.ts";
 import type {
   ProjectSnapshot,
   ObjectVersion,
@@ -44,6 +45,118 @@ function empty(): ProjectSnapshot {
     eventCursor: 1,
     undoClearedThrough: 0,
   };
+}
+
+test("canvas upload survives retaking editing ownership and reuses the new handle on retry", async (t) => {
+  const { client, snapshot } = mediaFixture();
+  t.after(() => client.close());
+  const projection = new CreationProjection(client);
+  const file = new File(["image"], "board.png", { type: "image/png" });
+  const media = { id: crypto.randomUUID(), kind: "image" as const, title: file.name, src: "data:image/png;base64,aW1hZ2U=" };
+  const uploads: string[] = [], attempts: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    if (url.endsWith("/edit-session")) return Response.json({ mode: "edit" });
+    assert.equal(options.method, "PUT");
+    assert.equal(await (options.body as Blob).text(), "image");
+    uploads.push(url.split("/").at(-1)!);
+    return Response.json({});
+  });
+  t.mock.method(client, "command", async (type: string, payload: { uploadHandle: string }) => {
+    assert.equal(type, "asset.import");
+    attempts.push(payload.uploadHandle);
+    if (attempts.length === 1) throw new Error("retry registration");
+    const asset = snapshot.assets.find((item) => item.kind === "image")!;
+    return { changed: [{ objectType: "asset", id: asset.id }] };
+  });
+  await projection.stageCanvasFile(file, media, new AbortController().signal);
+  await takeEditingOwnership(client.id);
+  await assert.rejects(projection.importResource(media), /retry registration/);
+  const saved = await projection.importResource(media);
+  await takeEditingOwnership(client.id);
+  assert.equal((await projection.importResource(media)).assetId, saved.assetId);
+  assert.equal(uploads.length, 2);
+  assert.notEqual(uploads[0], uploads[1]);
+  assert.deepEqual(attempts, [uploads[1], uploads[1]]);
+});
+
+for (const [outcome, losesRetryResponse] of [
+  ["committed", false], ["missing", false], ["rejected", false], ["rejected", true],
+] as const) {
+  const afterRetry = losesRetryResponse ? " and recovers the committed retry after another takeover" : "";
+  test(`canvas takeover resolves a ${outcome} upload before restaging${afterRetry}`, async (t) => {
+    const { client, snapshot } = mediaFixture();
+    t.after(() => client.close());
+    const projection = new CreationProjection(client);
+    const file = new File(["image"], "board.png", { type: "image/png" });
+    const media = { kind: "image" as const, title: file.name, src: "data:image/png;base64,aW1hZ2U=" };
+    const asset = snapshot.assets.find((item) => item.kind === "image")!;
+    client.install({ ...empty(), project: snapshot.project, eventCursor: 1 });
+    const receipt = { status: "applied", eventCursor: 2, changed: [{ objectType: "asset", id: asset.id }] };
+    const rejection = { status: "rejected", eventCursor: 1, changed: [],
+      issues: [{ code: "invalid_input", message: "Registration was rejected" }] };
+    const uploads: string[] = [], commands: string[] = [];
+    const uploadOwners = new Map<string, string>();
+    const receiptReads: string[] = [];
+    let online = false;
+    t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+      if (url.endsWith("/edit-session")) return Response.json({ mode: "edit" });
+      if (options.method === "PUT") {
+        uploads.push(url);
+        const owner = new Headers(options.headers).get("X-OpenDirector-Session");
+        assert.ok(owner);
+        if (uploadOwners.has(url) && uploadOwners.get(url) !== owner)
+          return Response.json({ detail: "Upload belongs to the previous editor" }, { status: 409 });
+        uploadOwners.set(url, owner);
+        return Response.json({});
+      }
+      if (url.endsWith("/commands")) {
+        commands.push(JSON.parse(String(options.body)).commandId);
+        if (outcome !== "committed" && commands.length === 1) throw new TypeError("request lost");
+        if (losesRetryResponse && commands.length === 2) throw new TypeError("retry response lost");
+        return Response.json(receipt);
+      }
+      if (!online) throw new TypeError("offline");
+      if (url.includes("/receipts/")) receiptReads.push(url.split("/").at(-1)!);
+      if (url.endsWith(`/receipts/${commands[0]}`)) {
+        if (outcome === "committed") return Response.json(receipt);
+        if (outcome === "rejected") return Response.json(rejection);
+        return Response.json({ code: "missing_receipt" }, { status: 404 });
+      }
+      if (losesRetryResponse && url.endsWith(`/receipts/${commands[1]}`)) return Response.json(receipt);
+      assert.ok(url.endsWith("/canvas"));
+      return Response.json({ snapshot: { ...snapshot, eventCursor: 2 }, edges: [] });
+    });
+    await projection.stageCanvasFile(file, { ...media, id: crypto.randomUUID() }, new AbortController().signal);
+    await assert.rejects(projection.importResource(media));
+    await takeEditingOwnership(client.id);
+    await assert.rejects(projection.importResource(media));
+    assert.equal(uploads.length, 1);
+    assert.equal(commands.length, 1);
+    online = true;
+    if (outcome === "rejected") {
+      await assert.rejects(projection.importResource(media), (error) =>
+        error instanceof CreationCommandError && error.receipt.status === "rejected" &&
+        error.message === "Registration was rejected");
+      assert.equal(uploads.length, 1);
+      assert.equal(commands.length, 1);
+      assert.equal(client.snapshot.assets.length, 0);
+    }
+    if (losesRetryResponse) {
+      online = false;
+      await assert.rejects(projection.importResource(media));
+      assert.equal(uploads.length, 2);
+      assert.equal(commands.length, 2);
+      await takeEditingOwnership(client.id);
+      online = true;
+    }
+    assert.equal((await projection.importResource(media)).assetId, asset.id);
+    const attempts = outcome === "committed" ? 1 : 2;
+    assert.equal(uploads.length, attempts);
+    assert.equal(commands.length, attempts);
+    assert.equal(new Set(uploads).size, attempts);
+    assert.equal(new Set(commands).size, attempts);
+    if (losesRetryResponse) assert.deepEqual(receiptReads, commands);
+  });
 }
 
 test("creationClient — empty", async () => {

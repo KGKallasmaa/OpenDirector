@@ -388,6 +388,7 @@ export function copyMotionWebDoc(web: MotionWebDoc): MotionWebDoc {
       ? { script: web.script.slice(0, 65536) }
       : {}),
     ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
+    ...(web.transparentBackground ? { transparentBackground: true } : {}),
   };
 }
 

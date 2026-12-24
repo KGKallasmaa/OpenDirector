@@ -13,6 +13,7 @@ import {
   creationClient,
   creationPath,
   objectVersion,
+  visibleItems,
 } from "../../backend/creationClient.ts";
 import { errorMessage, json, request } from "../../backend/api.ts";
 import { classifyImportFile } from "../media-tools/editorMedia.ts";
@@ -44,6 +45,23 @@ interface Row {
   createdOrder: number;
   categories: string[];
 }
+
+type Owner = Row["owners"][number];
+
+function matchingOwner(row: Row, needle: string) {
+  let visiblePartial, hiddenExact, hiddenPartial;
+  for (const owner of row.owners) {
+    const title = owner.title.toLowerCase();
+    if (!title.includes(needle)) continue;
+    if (owner.visible) {
+      if (title === needle) return owner;
+      visiblePartial ??= owner;
+    } else if (title === needle) hiddenExact ??= owner;
+    else hiddenPartial ??= owner;
+  }
+  return visiblePartial ?? hiddenExact ?? hiddenPartial;
+}
+
 type Category =
   | "all"
   | "image"
@@ -369,16 +387,18 @@ export function CreationAssetList({
     // case. toLowerCase is close to Python's casefold but not identical
     // (casefold also folds "ß" to "ss").
     const needle = query.toLowerCase();
-    const items = loaded.items.filter(
-      (row) =>
-        (visibility === "all" ||
-          row.owners.some((owner) => owner.visible) ===
-            (visibility === "visible")) &&
-        (row.asset.name.toLowerCase().includes(needle) ||
-          row.owners.some((owner) =>
-            owner.title.toLowerCase().includes(needle),
-          )),
-    );
+    const matches = new Map<Row, Owner>();
+    const items = loaded.items.filter((row) => {
+      if (
+        visibility !== "all" &&
+        row.owners.some((owner) => owner.visible) !== (visibility === "visible")
+      )
+        return false;
+      if (!needle) return true;
+      const match = matchingOwner(row, needle);
+      if (match) matches.set(row, match);
+      return !!match || row.asset.name.toLowerCase().includes(needle);
+    });
     const nodes = loaded.nodes.filter(
       (row) =>
         (visibility === "all" || row.visible === (visibility === "visible")) &&
@@ -393,6 +413,7 @@ export function CreationAssetList({
         if (kind !== "all" && kind in counts) counts[kind as Category] += 1;
     for (const row of nodes) counts[row.kind] += 1;
     return {
+      matches,
       items:
         category === "all"
           ? items
@@ -501,7 +522,7 @@ export function CreationAssetList({
       }
     }
   };
-  const open = async (row: Row) => {
+  const open = async (row: Row, match?: Owner) => {
     if (actions.kind === "preview") {
       onClose();
       actions.onPreview(row.asset);
@@ -514,7 +535,16 @@ export function CreationAssetList({
     }
     const client = creationClient(projectId);
     await client.refresh();
-    const item = findAssetItem(client.snapshot, row.asset.id);
+    const item = findAssetItem(client.snapshot, row.asset.id, match?.itemId);
+    if (
+      match &&
+      (item?.id !== match.itemId ||
+        item.title !== match.title ||
+        visibleItems(client.snapshot).has(match.itemId) !== match.visible)
+    ) {
+      setAttempt((n) => n + 1);
+      throw new Error(t("canvasNodes.assets.nodeChanged"));
+    }
     if (row.owners.length && !item) {
       setAttempt((n) => n + 1);
       throw new Error(t("canvasNodes.assets.versionChanged"));
@@ -815,8 +845,9 @@ export function CreationAssetList({
                 </div>
               ))}
               {listing?.items.map((row) => {
+                const match = listing.matches.get(row);
                 const owner =
-                  row.owners.find((owner) => owner.visible) ?? row.owners[0];
+                  match ?? row.owners.find((owner) => owner.visible) ?? row.owners[0];
                 const name = owner?.title.trim() || row.asset.name;
                 return (
                   <div key={row.asset.id} className="cw-creation-asset-row">
@@ -847,7 +878,7 @@ export function CreationAssetList({
                       title={row.asset.name}
                       data-reference-asset={actions.kind === "chat" ? row.asset.id : undefined}
                       disabled={busy || (actions.kind === "chat" && (actions.referenceDisabled || row.asset.kind === "file"))}
-                      onClick={() => void perform(() => open(row))}
+                      onClick={() => void perform(() => open(row, match))}
                       onMouseEnter={(event) =>
                         showPreview(event.currentTarget, {
                           id: row.asset.id,
