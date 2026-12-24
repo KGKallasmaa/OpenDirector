@@ -453,10 +453,11 @@ try {
       assert.deepEqual(await dialog.boundingBox(), bounds);
     }
     const libraryGate = Promise.withResolvers();
-    await page.route("**/api/local-models?library=true", async (route) => {
+    const libraryRoute = "**/api/local-models?library=true";
+    await page.route(libraryRoute, async (route) => {
       await libraryGate.promise;
       await route.continue();
-    }, { times: 1 });
+    });
     await page
       .getByRole("tab", {
         name: zh ? "本地模型" : "Local models",
@@ -474,6 +475,7 @@ try {
       libraryGate.resolve();
     }
     await loading.waitFor({ state: "detached" });
+    await page.unroute(libraryRoute);
     assert.equal(await page.locator(".cw-local-runtime").count(), 0);
     await page.locator(".cw-local-card").first().waitFor();
     const unifiedMeter = dialog.getByRole("meter", { name: zh ? /统一内存/ : /unified memory/ });
@@ -703,12 +705,14 @@ try {
     const recipeId = "moss-image-sft-comfyui";
     const actionUrl = "**/api/local-models/recipes/" + recipeId + "/actions";
     let setupPhase = "package";
+    let stopAttempts = 0;
     const setupActions = [];
     const peerRecipeId = "comfyui-h3-lite";
     const peerActions = [];
     const peerUrl = "**/api/local-models/recipes/" + peerRecipeId + "/actions";
     const cancelSetup = { name: zh ? "取消部署" : "Cancel setup", exact: true };
     const cancelling = { name: zh ? "正在取消…" : "Cancelling…", exact: true };
+    const cancelFailure = zh ? "无法取消部署，请稍后重试。" : "Could not cancel the setup. Try again shortly.";
     await page.route(snapshotUrl, async (route) => {
       const response = await route.fetch();
       const json = await response.json();
@@ -728,8 +732,18 @@ try {
     await page.route(actionUrl, async (route) => {
       const body = route.request().postDataJSON();
       setupActions.push(body);
-      if (body.action === "stop") setupPhase = "cancelling";
-      else if (body.action === "deploy") setupPhase = "package";
+      if (body.action === "stop") {
+        stopAttempts += 1;
+        if (stopAttempts === 1) {
+          await route.fulfill({
+            status: 409,
+            contentType: "application/json",
+            body: JSON.stringify({ detail: cancelFailure, code: "local_model_cancel" }),
+          });
+          return;
+        }
+        setupPhase = "cancelling";
+      } else if (body.action === "deploy") setupPhase = "package";
       await route.fulfill({ json: {} });
     });
     await page.route(peerUrl, (route) => {
@@ -764,6 +778,16 @@ try {
     const wizardCancel = dialog.getByRole("button", cancelSetup);
     assert.equal(await wizardCancel.count(), 1);
     await wizardCancel.click();
+    const wizardFailure = dialog.getByRole("alert").filter({ hasText: cancelFailure });
+    await wizardFailure.waitFor();
+    assert.equal(await wizardFailure.evaluate((element) => {
+      const panel = element.closest(".cw-omni-models");
+      const rect = element.getBoundingClientRect();
+      const bounds = panel.getBoundingClientRect();
+      return rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+    }), true);
+    assert.equal(await wizardCancel.isEnabled(), true);
+    await wizardCancel.click();
     await dialog.getByRole("button", cancelling).waitFor();
     assert.equal(await dialog.getByRole("button", cancelling).isDisabled(), true);
     assert.deepEqual(setupActions.at(-1), { action: "stop", deploymentId: recipeId });
@@ -794,6 +818,7 @@ try {
     await cardCancel.click();
     await windowsMoss.getByRole("button", cancelling).waitFor();
     assert.equal(await windowsMoss.getByRole("button", cancelling).isDisabled(), true);
+    assert.equal(await peerCard.getByRole("button", cancelSetup).isEnabled(), true);
     assert.deepEqual(setupActions.at(-1), { action: "stop", deploymentId: recipeId });
     setupPhase = "cancelled";
     await windowsMoss.getByText(zh ? "已取消" : "Cancelled", { exact: true }).first().waitFor();
@@ -864,8 +889,22 @@ try {
     await managed.getByRole("button", { name: zh ? "缩小" : "Collapse", exact: true }).click();
     assert.equal(await logs.getByRole("combobox").count(), 0);
     if (evidence) await page.screenshot({path:evidence+"/deployments-"+locale+".png"});
+    const nanoActionUrl = "**/api/local-models/recipes/moss-tts-nano/actions";
+    const stopGate = Promise.withResolvers();
+    let stopHeld = false;
+    await page.route(nanoActionUrl, async (route) => {
+      if (!stopHeld && route.request().postDataJSON().action === "stop") {
+        stopHeld = true;
+        await stopGate.promise;
+      }
+      await route.continue();
+    });
     await managed.getByRole("button",{name:zh?"停止模型":"Stop model",exact:true}).click();
+    await managed.getByRole("button",{name:zh?"正在停止":"Stopping",exact:true}).waitFor();
+    assert.equal(await managed.getByRole("button",{name:zh?"正在取消…":"Cancelling…",exact:true}).count(), 0);
+    stopGate.resolve();
     await waitState(nano.id,"stopped");
+    await page.unroute(nanoActionUrl);
     await tabs.getByRole("button").nth(2).click();
     await page.getByText("ComfyUI · CUDA", {exact:true}).waitFor();
     const cuda = page.locator(".cw-engine-list article").filter({ hasText: "vLLM-Omni · CUDA" });

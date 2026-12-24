@@ -265,7 +265,9 @@ class ComfyEngine:
         else:
             state = 'stopped'
         record = {'id': recipe_id, 'recipeId': recipe_id, 'installed': status['installed'],
-                  'state': state, 'errorCode': 'local_model_download' if self.failure else None,
+                  'state': state,
+                  'errorCode': (self.failure if self.failure == 'local_model_cancel'
+                                else 'local_model_download') if self.failure else None,
                   'capabilities': capabilities, 'totalBytes': status['weights_bytes']}
         if progress:
             record['progress'] = progress
@@ -335,10 +337,12 @@ class ComfyEngine:
         self.failure = None
         self._cancelled = True
         self._cancelling = False
-        if progress is not None:
-            self._cancel_progress = progress
-        if self._cancel_progress is None:
-            self._cancel_progress = self._capture_progress()
+        actual = None
+        try:
+            actual = self.manager.installer.interrupted_progress()
+        except OSError:
+            pass
+        self._cancel_progress = actual or progress or self._cancel_progress or self._capture_progress()
         try:
             self.manager.installer.mark_interrupted(self._cancel_progress)
         except OSError:
@@ -441,7 +445,10 @@ class ComfyEngine:
                 self._mark_cancelled()
             except Exception as error:
                 logger.exception('H3 installation or registration failed')
-                self._mark_failure(str(error), 'local_model_download')
+                if isinstance(error, LocalH3Error) and error.code == 'local_model_cancel':
+                    self._mark_failure('local_model_cancel', 'local_model_cancel')
+                else:
+                    self._mark_failure(str(error), 'local_model_download')
             finally:
                 self._cancelling = False
                 if self.manager.installer.cancel_event is event:
@@ -489,12 +496,13 @@ class ComfyEngine:
                 self._cancelling = False
                 raise local_error('local_model_cancel', 409)
         self._cancelling = False
+        if self.failure == 'local_model_cancel':
+            raise local_error('local_model_cancel', 409)
         if self._cancelled:
             self.catalog_revision += 1
             return {'stopped': True, 'cancelled': True}
         if self.failure:
             return {'stopped': False, 'failed': True}
-        # The installation finished before cancellation took effect. Stop any service it started.
         stopped = await asyncio.to_thread(self.manager.stop)
         self.logs.mark('stopped')
         self.catalog_revision += 1
@@ -652,6 +660,7 @@ class MossEngine(ComfyEngine):
     def install(self, accelerated: bool, cancel: threading.Event | None = None) -> None:
         cancel = cancel if cancel is not None else self.cancel_event
         try:
+            self.manager.set_accelerated(accelerated)
             capabilities = ['t2i', 'accelerated'] if accelerated else ['t2i']
             self.install_runtime(capabilities, cancel=cancel)
             if cancel is not None and cancel.is_set():
@@ -664,6 +673,8 @@ class MossEngine(ComfyEngine):
             logger.exception('MOSS installation or startup failed')
             if isinstance(error, ProjectError):
                 failure = error.code
+            elif getattr(error, 'code', None) == 'local_model_cancel':
+                failure = 'local_model_cancel'
             else:
                 failure = {'local_h3_space': 'local_model_disk', 'local_h3_source': 'local_model_runtime',
                            'local_h3_python': 'local_model_runtime'}.get(getattr(error, 'code', None), 'local_model_download')
@@ -692,7 +703,11 @@ class MossEngine(ComfyEngine):
             self._clear_cancelled()
         except LocalH3Cancelled:
             raise
-        except (LocalH3Error, OSError) as error:
+        except LocalH3Error as error:
+            if error.code == 'local_model_cancel':
+                raise
+            raise local_error('local_model_start') from error
+        except OSError as error:
             raise local_error('local_model_start') from error
 
     async def execute(self, recipe: Recipe, command: LocalAction) -> None:
@@ -721,6 +736,10 @@ class MossEngine(ComfyEngine):
                 self.failure = None
                 event = self._new_cancel_event()
                 self.install_accelerated = command.accelerated is not False
+                try:
+                    await asyncio.to_thread(self.manager.set_accelerated, self.install_accelerated)
+                except OSError as error:
+                    raise local_error('local_model_state') from error
                 self.worker = threading.Thread(target=self.install, args=(self.install_accelerated, event),
                                                name='local-moss-install', daemon=True)
                 self.worker.start()

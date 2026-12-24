@@ -581,7 +581,7 @@
     grid-area: 1/4;
     justify-content: flex-end;
   }
-  .cw-local-grid[data-list="true"] :is(progress,.cw-local-operation,.cw-model-feedback,.cw-local-remove) {
+  .cw-local-grid[data-list="true"] :is(progress,.cw-local-operation,.cw-model-feedback,.cw-local-remove,.cw-local-cancelled) {
     grid-column: 1 / -1;
   }
 }
@@ -599,7 +599,7 @@
     grid-area: 2/2;
     justify-content: flex-end;
   }
-  .cw-local-grid[data-list="true"] :is(progress,.cw-local-operation,.cw-model-feedback,.cw-local-remove) {
+  .cw-local-grid[data-list="true"] :is(progress,.cw-local-operation,.cw-model-feedback,.cw-local-remove,.cw-local-cancelled) {
     grid-column: 1 / -1;
   }
 }

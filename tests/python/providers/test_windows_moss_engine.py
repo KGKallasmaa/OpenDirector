@@ -574,3 +574,128 @@ def test_moss_deployment_recognizes_partial_download_after_restart(tmp_path, mon
     assert record['progress']['completedBytes'] == 2 and record['progress']['totalBytes'] == 4
     assert record['progress']['artifact'] == item.path
     assert not destination.exists()
+
+
+def test_moss_cancel_during_cuda_check_and_late_adapter_keeps_cancellation(tmp_path, monkeypatch):
+    manager = MossManager(tmp_path / 'moss')
+    installer = manager.installer
+    monkeypatch.setattr(MossInstaller, 'platform_ok', True)
+
+    def cancelled_run(*args, **kwargs):
+        raise LocalH3Cancelled()
+
+    monkeypatch.setattr(installer, '_run', cancelled_run)
+    with pytest.raises(LocalH3Cancelled):
+        manager.check_cuda()
+
+    monkeypatch.setattr(installer, '_check_cancel', lambda *args, **kwargs: None)
+    monkeypatch.setattr(installer, 'check_device', lambda: gpu(24576))
+    installer.__dict__['profile'] = moss.MemoryProfile.BF16
+    monkeypatch.setattr(installer, 'status', lambda *args, **kwargs: SimpleNamespace(installed=True))
+    monkeypatch.setattr(manager.supervisor, 'running', lambda: None)
+    monkeypatch.setattr(manager, 'check_cuda', lambda: None)
+
+    def late_adapter(*args, **kwargs):
+        raise LocalH3Cancelled()
+
+    monkeypatch.setattr(installer, 'ensure_models', late_adapter)
+    with pytest.raises(LocalH3Cancelled):
+        manager.start(True)
+
+
+def test_moss_accelerated_choice_survives_cancel_and_stale_lora_partial_is_scoped(tmp_path, monkeypatch):
+    from opendirector.local_h3 import modelscope
+    engine, runtime, _ = _runtime_engine(tmp_path, monkeypatch, 'moss')
+    recipe = engine.recipes()[0]
+    state = _state('moss-cancel-accelerated')
+    _wire_install(engine, monkeypatch, state)
+    _deploy(engine, recipe, accelerated=False)
+    assert state['started'].wait(2)
+    assert engine.manager.accelerated is False
+    assert asyncio.run(engine.deployment(recipe.id))['accelerated'] is False
+    stopped = _stop(engine, recipe)
+    assert stopped['cancelled'] is True
+    assert engine.manager.accelerated is False
+
+    restarted = MossEngine(MossManager(tmp_path / 'moss'), SimpleNamespace(
+        device={'platform': 'Windows', 'arch': 'AMD64'},
+        configs=ModelConfigs(tmp_path / 'restarted-configs'), busy=lambda _: False))
+    record = asyncio.run(restarted.deployment(moss.RECIPE_ID))
+    assert record['state'] == 'cancelled'
+    assert record['accelerated'] is False
+
+    installer = MossInstaller(tmp_path / 'scoped')
+    installer.layout.ensure()
+    lora = installer.layout.models / moss.LORA.path
+    lora.parent.mkdir(parents=True, exist_ok=True)
+    part = lora.with_name(lora.name + '.part')
+    part.write_bytes(b'x')
+    part.with_name(part.name + '.json').write_text(
+        __import__('json').dumps({'size': moss.LORA.size, 'sha256': moss.LORA.sha256, 'done': []}))
+    installer.layout.state.write_text(__import__('json').dumps({
+        'memoryProfile': 'bf16', 'accelerated': False, 'capabilities': ['t2i'],
+        'enabledCapabilities': ['t2i']}))
+    assert installer.interrupted_progress() is None
+    installer.uninstall(models=True)
+    assert not part.exists() and not part.with_name(part.name + '.json').exists()
+    assert installer.interrupted_progress() is None
+    monkeypatch.setattr(modelscope, 'CHUNK_BYTES', 2)
+
+
+def test_cancel_progress_records_settled_partial_instead_of_pre_cancel_snapshot(tmp_path, monkeypatch):
+    from opendirector.local_h3 import catalog as h3_catalog, modelscope
+    engine, _, _ = _runtime_engine(tmp_path, monkeypatch, 'h3')
+    installer = engine.manager.installer
+    item = h3_catalog.Artifact('weights/settled.bin', 4, hashlib.sha256(b'abcd').hexdigest())
+    monkeypatch.setattr(modelscope, 'CHUNK_BYTES', 2)
+    monkeypatch.setattr(installer, 'scoped_model_files', lambda: [item])
+    destination = installer.layout.models / item.path
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    part = destination.with_name(destination.name + '.part')
+    part.write_bytes(b'ab\0\0')
+    part.with_name(part.name + '.json').write_text(
+        __import__('json').dumps({'size': 4, 'sha256': item.sha256, 'done': [[0, 0, 1]]}))
+    started = threading.Event()
+
+    def install(self, *, accept_license=False, capabilities=None, reference=False, progress=None, cancel=None):
+        started.set()
+        while not (cancel is not None and cancel.is_set()):
+            time.sleep(0.01)
+        raise LocalH3Cancelled()
+
+    monkeypatch.setattr(installer, 'install', types.MethodType(install, installer))
+    recipe = engine.recipes()[0]
+    _deploy(engine, recipe, accept_license=True)
+    assert started.wait(2)
+    engine._cancel_progress = {'percent': 5, 'completedBytes': 1, 'totalBytes': 4,
+                               'artifact': 'stale.bin'}
+    result = _stop(engine, recipe)
+    assert result['cancelled'] is True
+    record = asyncio.run(engine.deployment(recipe.id))
+    assert record['progress']['artifact'] == item.path
+    assert record['progress']['completedBytes'] == 2
+    assert record['progress']['totalBytes'] == 4
+    assert record['progress']['percent'] == 50
+
+
+def test_cancel_cleanup_failure_returns_cancel_error_instead_of_cancelled(tmp_path, monkeypatch):
+    engine, _, _ = _runtime_engine(tmp_path, monkeypatch, 'moss')
+    installer = engine.manager.installer
+    started = threading.Event()
+
+    def install(self, *, accept_license=False, capabilities=None, reference=False, progress=None, cancel=None):
+        started.set()
+        while not (cancel is not None and cancel.is_set()):
+            time.sleep(0.01)
+        raise LocalH3Error('local_model_cancel')
+
+    monkeypatch.setattr(installer, 'install', types.MethodType(install, installer))
+    recipe = engine.recipes()[0]
+    _deploy(engine, recipe)
+    assert started.wait(2)
+    with pytest.raises(ProjectError) as failure:
+        _stop(engine, recipe)
+    assert failure.value.code == 'local_model_cancel'
+    record = asyncio.run(engine.deployment(recipe.id))
+    assert record['state'] == 'failed' and record['errorCode'] == 'local_model_cancel'
+    assert not engine.cancelled

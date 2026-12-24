@@ -15,6 +15,7 @@ import os
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
@@ -55,16 +56,28 @@ def resolve_url(repo: str, revision: str, path: str, endpoint: str = ORIGINS['mo
     return f'{endpoint}/models/{repo}/resolve/{revision}/{path}'
 
 
-def sha256_file(path: Path, block: int = 8 * 1024 ** 2) -> str:
+def sha256_file(path: Path, block: int = 8 * 1024 ** 2,
+                cancel: threading.Event | None = None) -> str:
     digest = hashlib.sha256()
     with path.open('rb') as handle:
-        while chunk := handle.read(block):
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise LocalH3Cancelled(path=path.name)
+            chunk = handle.read(block)
+            if not chunk:
+                break
             digest.update(chunk)
+            if cancel is not None and cancel.is_set():
+                raise LocalH3Cancelled(path=path.name)
     return digest.hexdigest()
 
 
-def verify(path: Path, size: int, sha256: str) -> bool:
-    return path.is_file() and path.stat().st_size == size and sha256_file(path) == sha256
+def verify(path: Path, size: int, sha256: str,
+           cancel: threading.Event | None = None) -> bool:
+    if not path.is_file() or path.stat().st_size != size:
+        return False
+    active = None if cancel is not None and cancel.is_set() else cancel
+    return sha256_file(path, cancel=active) == sha256
 
 
 def _chunks(size: int, chunk_bytes: int) -> list[tuple[int, int, int]]:
@@ -109,17 +122,59 @@ def _write_meta(part: Path, size: int, sha256: str, done: list[list[int]]) -> No
     os.replace(temporary, meta)
 
 
-def _range_target(client: httpx.Client, url: str, size: int) -> str:
+@contextmanager
+def _stream(client: httpx.Client, url: str, headers: dict[str, str],
+            cancel: threading.Event | None):
+    with client.stream('GET', url, headers=headers) as response:
+        stop = threading.Event()
+
+        def watch() -> None:
+            if cancel is None:
+                return
+            while not stop.wait(0.05):
+                if cancel.is_set():
+                    try:
+                        response.close()
+                    except Exception:
+                        pass
+                    return
+
+        watcher = threading.Thread(target=watch, name='modelscope-cancel', daemon=True) if cancel else None
+        if watcher is not None:
+            watcher.start()
+        try:
+            yield response
+        finally:
+            stop.set()
+            if watcher is not None:
+                watcher.join(timeout=0.5)
+
+
+def _range_target(client: httpx.Client, url: str, size: int,
+                  cancel: threading.Event | None = None) -> str:
     """Follow the ModelScope redirect once; the signed CDN URL serves ranges."""
-    with client.stream('GET', url, headers={'Range': 'bytes=0-0'}) as response:
-        if response.status_code != 206:
-            raise LocalH3Error('local_h3_download', path=Path(url).name)
-        content_range = response.headers.get('content-range', '')
-        _, separator, total = content_range.rpartition('/')
-        total = total.strip()
-        if not separator or not total.isascii() or not total.isdigit() or int(total) != size:
-            raise LocalH3Error('local_h3_download', path=Path(url).name)
-        return str(response.url)
+    if cancel is not None and cancel.is_set():
+        raise LocalH3Cancelled(path=Path(url).name)
+    try:
+        with _stream(client, url, {'Range': 'bytes=0-0'}, cancel) as response:
+            if response.status_code != 206:
+                raise LocalH3Error('local_h3_download', path=Path(url).name)
+            content_range = response.headers.get('content-range', '')
+            _, separator, total = content_range.rpartition('/')
+            total = total.strip()
+            if not separator or not total.isascii() or not total.isdigit() or int(total) != size:
+                raise LocalH3Error('local_h3_download', path=Path(url).name)
+            if cancel is not None and cancel.is_set():
+                raise LocalH3Cancelled(path=Path(url).name)
+            return str(response.url)
+    except LocalH3Cancelled:
+        raise
+    except LocalH3Error:
+        raise
+    except httpx.HTTPError as error:
+        if cancel is not None and cancel.is_set():
+            raise LocalH3Cancelled(path=Path(url).name) from error
+        raise LocalH3Error('local_h3_download', path=Path(url).name) from error
 
 
 def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Path,
@@ -130,7 +185,7 @@ def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Pat
         if cancel is not None and cancel.is_set():
             raise LocalH3Cancelled(path=part.name)
         try:
-            with client.stream('GET', url, headers={'Range': f'bytes={start}-{end}'}) as response:
+            with _stream(client, url, {'Range': f'bytes={start}-{end}'}, cancel) as response:
                 if response.status_code != 206:
                     raise httpx.HTTPStatusError('range not satisfied',
                                                 request=response.request, response=response)
@@ -142,6 +197,8 @@ def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Pat
                             raise LocalH3Cancelled(path=part.name)
                         handle.write(block)
                         written += len(block)
+                if cancel is not None and cancel.is_set():
+                    raise LocalH3Cancelled(path=part.name)
                 if written != expected:
                     raise OSError(f'short range body: {written} != {expected}')
                 return written
@@ -169,7 +226,7 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
         workers = WORKERS
     if chunk_bytes is None:
         chunk_bytes = CHUNK_BYTES
-    if verify(destination, size, sha256):
+    if verify(destination, size, sha256, cancel=cancel):
         if progress:
             progress(size, size)
         return 'reused'
@@ -177,7 +234,7 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
         raise LocalH3Cancelled(path=destination.name)
     destination.parent.mkdir(parents=True, exist_ok=True)
     part = destination.with_name(destination.name + '.part')
-    final_url = url if url.startswith(ORIGINS['huggingface'] + '/') else _range_target(client, url, size)
+    final_url = url if url.startswith(ORIGINS['huggingface'] + '/') else _range_target(client, url, size, cancel)
     if cancel is not None and cancel.is_set():
         raise LocalH3Cancelled(path=destination.name)
     done = _load_meta(part, size, sha256)
@@ -225,11 +282,16 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
 
         fill()
         while active:
-            finished, active = wait(active, return_when=FIRST_COMPLETED)
+            finished, active = wait(active, timeout=0.1, return_when=FIRST_COMPLETED)
             for future in finished:
+                if future.cancelled():
+                    continue
                 error = future.exception()
                 if error is not None and failure is None:
                     failure = error
+            if cancel is not None and cancel.is_set():
+                for future in active:
+                    future.cancel()
             if failure is None and not (cancel is not None and cancel.is_set()):
                 fill()
         if cancel is not None and cancel.is_set():
@@ -242,7 +304,10 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
         raise LocalH3Cancelled(path=destination.name)
     if progress:
         progress(size, size)
-    if sha256_file(part) != sha256:
+    if cancel is not None and cancel.is_set():
+        raise LocalH3Cancelled(path=destination.name)
+    digest = sha256_file(part, cancel=cancel)
+    if digest != sha256:
         part.unlink(missing_ok=True)
         part.with_name(part.name + '.json').unlink(missing_ok=True)
         raise LocalH3Error('local_h3_integrity', path=destination.name)

@@ -96,6 +96,11 @@ class Layout:
             directory.mkdir(parents=True, exist_ok=True)
 
 
+def _guard_child(process: subprocess.Popen):
+    from opendirector.local_h3.supervisor import _guard_child as guard
+    return guard(process)
+
+
 @dataclass
 class InstallStatus:
     installed: bool
@@ -212,7 +217,11 @@ class Installer:
         self.source_host = ''
         self.cancel_event: threading.Event | None = None
         self._process_lock = threading.Lock()
+        self._termination_lock = threading.Lock()
         self._active_process: subprocess.Popen | None = None
+        self._active_job = None
+        self._active_pgid: int | None = None
+        self._cancel_cleanup_failed = False
 
     @property
     def platform_ok(self) -> bool:
@@ -239,34 +248,97 @@ class Installer:
             self.cancel_event = previous
 
     @staticmethod
-    def _terminate_process(process: subprocess.Popen) -> None:
-        if process.poll() is not None:
-            return
-        try:
-            if os.name == 'nt':
-                subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
-                               capture_output=True, text=True, timeout=10)
-            else:
-                import signal
-                try:
-                    os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-                except (OSError, ProcessLookupError):
-                    process.kill()
-        except (OSError, subprocess.SubprocessError):
+    def _terminate_process(process: subprocess.Popen, job=None, pgid: int | None = None) -> bool:
+        if os.name == 'nt':
+            from opendirector.local_h3 import process_tree
+            if job:
+                return process_tree.terminate_job(job)
             try:
-                process.kill()
-            except OSError:
+                result = subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
+                                        capture_output=True, text=True, timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                return False
+            if result.returncode != 0:
+                return False
+            try:
+                process.wait(timeout=2)
+            except (OSError, subprocess.SubprocessError):
                 pass
+            return process.poll() is not None
+        import signal
+        group = pgid or process.pid
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            try:
+                process.wait(timeout=1)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            return process.poll() is not None
+        except PermissionError:
+            return False
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            return False
+        try:
+            process.wait(timeout=5)
+        except (OSError, subprocess.SubprocessError, subprocess.TimeoutExpired):
+            return False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                return True
+            except PermissionError:
+                return False
+            time.sleep(0.05)
+        return False
 
-    def terminate_active(self) -> None:
+    @staticmethod
+    def _cleanup_confirmed(process: subprocess.Popen, job=None, pgid: int | None = None) -> bool:
+        if process.poll() is None:
+            return False
+        if os.name == 'nt':
+            if job:
+                from opendirector.local_h3 import process_tree
+                return process_tree.job_active_processes(job) == 0
+            return True
+        try:
+            os.killpg(pgid or process.pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        return False
+
+    def _terminate_record(self, process: subprocess.Popen, job=None, pgid: int | None = None) -> bool:
+        with self._termination_lock:
+            if self._cleanup_confirmed(process, job, pgid):
+                return True
+            confirmed = self._terminate_process(process, job, pgid)
+            if not confirmed and self._cleanup_confirmed(process, job, pgid):
+                confirmed = True
+            if not confirmed:
+                self._cancel_cleanup_failed = True
+            return confirmed
+
+    def terminate_active(self) -> bool:
         with self._process_lock:
             process = self._active_process
-        if process is not None:
-            self._terminate_process(process)
+            job = self._active_job
+            pgid = self._active_pgid
+        if process is None:
+            return True
+        return self._terminate_record(process, job, pgid)
 
     def _run(self, args, cwd: Path | None = None, cancel: threading.Event | None = None) -> str:
         cancel = self._cancel(cancel)
         self._check_cancel(cancel)
+        self._cancel_cleanup_failed = False
         env = {**os.environ, **self.layout.temporary_env(),
                'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1'}
         detail = ''
@@ -274,37 +346,90 @@ class Installer:
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                               encoding='utf-8', errors='replace', env=env,
                               start_new_session=os.name != 'nt') as process:
+            job = _guard_child(process) if os.name == 'nt' else None
+            pgid = process.pid if os.name != 'nt' else None
             with self._process_lock:
                 self._active_process = process
+                self._active_job = job
+                self._active_pgid = pgid
             stop_watch = threading.Event()
+
             def watch() -> None:
                 if cancel is None:
                     return
                 while not stop_watch.wait(0.05):
                     if cancel.is_set():
-                        self._terminate_process(process)
+                        self._terminate_record(process, job, pgid)
                         return
+
+            def read_output() -> None:
+                nonlocal detail
+                try:
+                    for line in process.stdout:
+                        if line.strip():
+                            detail = line.strip()
+                            if self.on_output:
+                                self.on_output(line.rstrip())
+                except (OSError, ValueError):
+                    pass
+
             watcher = threading.Thread(target=watch, name='local-h3-run-cancel', daemon=True) if cancel else None
+            reader = threading.Thread(target=read_output, name='local-h3-run-output', daemon=True)
             if watcher is not None:
                 watcher.start()
+            reader.start()
             try:
-                for line in process.stdout:
-                    if line.strip():
-                        detail = line.strip()
-                        if self.on_output:
-                            self.on_output(line.rstrip())
-                process.wait()
+                while process.poll() is None:
+                    if cancel is not None and cancel.is_set():
+                        self._terminate_record(process, job, pgid)
+                        if self._cancel_cleanup_failed:
+                            break
+                    try:
+                        process.wait(timeout=0.05)
+                    except subprocess.TimeoutExpired:
+                        continue
             except BaseException:
-                self._terminate_process(process)
-                process.wait()
+                self._terminate_record(process, job, pgid)
+                if process.poll() is None:
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                try:
+                    process.wait(timeout=5)
+                except (OSError, subprocess.SubprocessError):
+                    pass
                 raise
             finally:
                 stop_watch.set()
                 if watcher is not None:
-                    watcher.join(timeout=1)
+                    watcher.join(timeout=10)
+                if not self._cleanup_confirmed(process, job, pgid):
+                    self._terminate_record(process, job, pgid)
+                if process.poll() is None:
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                    try:
+                        process.wait(timeout=2)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
                 with self._process_lock:
                     if self._active_process is process:
                         self._active_process = None
+                        self._active_job = None
+                        self._active_pgid = None
+                if job:
+                    from opendirector.local_h3 import process_tree
+                    process_tree.close_job(job)
+                reader.join(timeout=1)
+                if reader.is_alive():
+                    process.stdout = None
+        if self._cancel_cleanup_failed:
+            if cancel is not None and cancel.is_set():
+                raise LocalH3Error('local_model_cancel')
+            raise LocalH3Error('local_model_cancel')
         self._check_cancel(cancel)
         if process.returncode:
             raise LocalH3Error('local_h3_python', detail=detail or f'exit {process.returncode}')
@@ -322,9 +447,7 @@ class Installer:
             return transfer(endpoint)
         except LocalH3Cancelled:
             raise
-        except (LocalH3Error, httpx.HTTPError) as error:
-            if cancel is not None and cancel.is_set():
-                raise LocalH3Cancelled() from error
+        except (LocalH3Error, httpx.HTTPError):
             route.failed()
             raise
         finally:
@@ -403,8 +526,6 @@ class Installer:
         except LocalH3Cancelled:
             raise
         except (OSError, httpx.HTTPError) as error:
-            if cancel is not None and cancel.is_set():
-                raise LocalH3Cancelled() from error
             raise LocalH3Error('local_h3_source', detail=type(error).__name__) from error
 
     def _version(self) -> str:
@@ -555,6 +676,12 @@ class Installer:
         state['capabilities'] = sorted(enabled)
         self.layout.state.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
 
+    @staticmethod
+    def _remove_artifact(destination: Path) -> None:
+        destination.unlink(missing_ok=True)
+        destination.with_name(destination.name + '.part').unlink(missing_ok=True)
+        destination.with_name(destination.name + '.part.json').unlink(missing_ok=True)
+
     def uninstall(self, *, capabilities=None, models: bool = False,
                   framework: bool = False) -> InstallStatus:
         """Remove selected capabilities, all weights, or the inference runtime."""
@@ -567,7 +694,7 @@ class Installer:
             layout.runtime_state.unlink(missing_ok=True)
         if models:
             for artifact in self.all_files:
-                (layout.models / artifact.path).unlink(missing_ok=True)
+                self._remove_artifact(layout.models / artifact.path)
             enabled = set()
         elif capabilities:
             selected = set(capabilities)
@@ -582,9 +709,10 @@ class Installer:
                 for artifact in next(item for item in self.capabilities
                                      if item.id == capability).artifacts:
                     if artifact.path not in needed:
-                        (layout.models / artifact.path).unlink(missing_ok=True)
+                        self._remove_artifact(layout.models / artifact.path)
             enabled = remaining
         self._write_enabled(enabled)
+        self.clear_interrupted()
         return self.status()
 
     def install(self, *, accept_license: bool, capabilities=None, reference: bool = False,
@@ -683,23 +811,35 @@ class Installer:
                 'downloaded': done, 'total': total, 'percent': percent,
                 'completedBytes': done, 'totalBytes': total}
 
+    def scoped_model_files(self) -> list[catalog.Artifact]:
+        state = _read_json(self.layout.state)
+        selected: list[str] = []
+        for key in ('capabilities', 'enabledCapabilities'):
+            value = state.get(key)
+            if isinstance(value, list):
+                selected.extend(item for item in value if isinstance(item, str))
+        if selected:
+            try:
+                return list(catalog.artifacts_for(selected))
+            except ValueError:
+                pass
+        return list(self.model_files())
+
     def interrupted_progress(self) -> dict | None:
         layout = self.layout
-        artifacts = {}
-        for artifact in (*self.model_files(), *self.all_files):
-            artifacts.setdefault(artifact.path, artifact)
-        for artifact in artifacts.values():
+        for artifact in self.scoped_model_files():
             progress = self._partial_progress(layout.models / artifact.path, artifact,
                                               step='weights', phase='downloading_weights')
             if progress:
                 return progress
-        directory = layout.portable.parent
-        for artifact in (EXTRACTOR, PORTABLE, MSVC):
-            progress = self._partial_progress(directory / artifact.filename, artifact,
-                                              step='package', phase='downloading_package',
-                                              label=artifact.filename)
-            if progress:
-                return progress
+        if not self.runtime_ready():
+            directory = layout.portable.parent
+            for artifact in (EXTRACTOR, PORTABLE, MSVC):
+                progress = self._partial_progress(directory / artifact.filename, artifact,
+                                                  step='package', phase='downloading_package',
+                                                  label=artifact.filename)
+                if progress:
+                    return progress
         state = _read_json(layout.state)
         if state.get('interrupted') is True:
             progress = state.get('interruptedProgress')

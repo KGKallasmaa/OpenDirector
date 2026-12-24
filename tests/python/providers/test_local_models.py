@@ -1037,7 +1037,6 @@ for _ in range(500):
         assert not status['running'] and status['state'] == 'cancelled' and status['error'] is None
         assert client.get(url.removesuffix('/actions')).json()['deployment']['state'] == 'cancelled'
         assert not engine.connections()
-        # A fresh attempt after cancellation runs normally and reports a real installation failure.
         (tmp_path / 'release').touch()
         result = client.post(url, json={**request, 'acceptLicense': True})
         assert result.json()['deployment']['state'] == 'downloading'

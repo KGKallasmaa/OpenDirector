@@ -963,3 +963,391 @@ def test_installer_child_processes_detach_stdin(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def isolated_h3_cache(tmp_path, monkeypatch):
     monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'hub'))
+
+
+def test_uninstall_cleans_scoped_partials_and_subset_completion_ignores_unselected_partials(tmp_path):
+    from opendirector.local_h3 import catalog
+    from opendirector.local_h3.installer import Installer
+
+    installer = Installer(tmp_path)
+    layout = installer.layout
+    layout.ensure()
+    layout.state.write_text(json.dumps({
+        'capabilities': ['t2v', 'r2v'], 'enabledCapabilities': ['t2v', 'r2v']}))
+    frame = layout.models / catalog.FRAME_MODEL.path
+    reference = layout.models / catalog.REFERENCE_MODEL.path
+    common = layout.models / catalog.TEXT_ENCODER.path
+    for destination in (frame, reference, common):
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        part = destination.with_name(destination.name + '.part')
+        part.write_bytes(b'x')
+        part.with_name(part.name + '.json').write_text('{}')
+
+    installer.uninstall(capabilities=['t2v'])
+    assert not frame.exists()
+    assert not frame.with_name(frame.name + '.part').exists()
+    assert not frame.with_name(frame.name + '.part.json').exists()
+    assert reference.with_name(reference.name + '.part').exists()
+    assert common.with_name(common.name + '.part').exists()
+    for destination in (common, reference):
+        destination.with_name(destination.name + '.part').unlink(missing_ok=True)
+        destination.with_name(destination.name + '.part.json').unlink(missing_ok=True)
+
+    layout.state.write_text(json.dumps({
+        'capabilities': ['t2v'], 'enabledCapabilities': ['t2v']}))
+    assert installer.interrupted_progress() is None
+    reference_part = reference.with_name(reference.name + '.part')
+    reference_part.write_bytes(b'x')
+    assert installer.interrupted_progress() is None
+    layout.state.write_text(json.dumps({
+        'capabilities': ['t2v', 'r2v'], 'enabledCapabilities': ['t2v']}))
+    partial = installer.interrupted_progress()
+    assert partial and partial['artifact'] == catalog.REFERENCE_MODEL.path
+    layout.state.write_text(json.dumps({
+        'capabilities': ['t2v'], 'enabledCapabilities': ['t2v']}))
+    frame_part = frame.with_name(frame.name + '.part')
+    frame_part.write_bytes(b'y')
+    assert installer.interrupted_progress()['artifact'] == catalog.FRAME_MODEL.path
+
+    installer.uninstall(models=True)
+    for destination in (frame, reference, common):
+        assert not destination.exists()
+        assert not destination.with_name(destination.name + '.part').exists()
+        assert not destination.with_name(destination.name + '.part.json').exists()
+    assert installer.interrupted_progress() is None
+
+    runtime = layout.root / 'runtime'
+    package_part = runtime / 'ComfyUI_windows_portable_nvidia.7z.part'
+    package_part.parent.mkdir(parents=True, exist_ok=True)
+    package_part.write_bytes(b'partial')
+    installer.uninstall(framework=True)
+    assert not runtime.exists()
+
+
+def test_download_cancel_interrupts_stalled_response_without_server_release(tmp_path):
+    data = b'x' * (2 * 1024 * 1024)
+    digest = hashlib.sha256(data).hexdigest()
+    sent = threading.Event()
+    disconnected = threading.Event()
+
+    class StalledHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            start_header = self.headers.get('Range')
+            if start_header == 'bytes=0-0':
+                self.send_response(206)
+                self.send_header('Content-Range', f'bytes 0-0/{len(data)}')
+                self.send_header('Content-Length', '1')
+                self.end_headers()
+                self.wfile.write(data[:1])
+                return
+            self.send_response(206)
+            self.send_header('Content-Range', f'bytes 0-{len(data) - 1}/{len(data)}')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data[:1024 * 1024])
+            self.wfile.flush()
+            sent.set()
+            self.connection.settimeout(5)
+            try:
+                self.rfile.read(1)
+            except OSError:
+                pass
+            disconnected.set()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), StalledHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    destination = tmp_path / 'stalled.bin'
+    cancel = threading.Event()
+    outcome = {}
+
+    def run_target():
+        try:
+            with httpx.Client() as client:
+                modelscope.download(client, f'http://127.0.0.1:{server.server_address[1]}/stalled',
+                                    destination, size=len(data), sha256=digest, workers=1,
+                                    chunk_bytes=len(data), cancel=cancel)
+        except BaseException as error:
+            outcome['error'] = error
+
+    try:
+        worker = threading.Thread(target=run_target, daemon=True)
+        worker.start()
+        assert sent.wait(5)
+        cancel.set()
+        worker.join(3)
+        assert not worker.is_alive(), 'stalled response did not wake on cancellation'
+        assert disconnected.wait(3), 'cancelled client did not close the stalled response'
+    finally:
+        server.shutdown()
+    assert isinstance(outcome['error'], LocalH3Cancelled)
+    assert not destination.exists()
+    assert destination.with_name(destination.name + '.part').exists()
+
+
+def test_verification_and_part_hash_are_cancel_aware(tmp_path, monkeypatch):
+    from opendirector.local_h3 import modelscope
+    from opendirector.local_h3.installer import Installer
+
+    data = b'a' * (2 * 1024 * 1024)
+    digest = hashlib.sha256(data).hexdigest()
+    complete = tmp_path / 'verified.bin'
+    complete.write_bytes(data)
+    cancel = threading.Event()
+    real_sha256 = hashlib.sha256
+
+    class CancelAfterFirstBlock:
+        def __init__(self):
+            self.inner = real_sha256()
+
+        def update(self, chunk):
+            self.inner.update(chunk)
+            cancel.set()
+
+        def hexdigest(self):
+            return self.inner.hexdigest()
+
+    monkeypatch.setattr(modelscope.hashlib, 'sha256', CancelAfterFirstBlock)
+    with pytest.raises(LocalH3Cancelled):
+        modelscope.verify(complete, len(data), digest, cancel=cancel)
+    cancel.clear()
+    part_destination = tmp_path / 'partial.bin'
+
+    def transport_handler(request):
+        header = request.headers.get('range')
+        if header == 'bytes=0-0':
+            return httpx.Response(206, content=data[:1],
+                                  headers={'content-range': f'bytes 0-0/{len(data)}'})
+        return httpx.Response(206, content=data,
+                              headers={'content-range': f'bytes 0-{len(data) - 1}/{len(data)}'})
+
+    transport = httpx.MockTransport(transport_handler)
+    with httpx.Client(transport=transport, follow_redirects=True) as client:
+        with pytest.raises(LocalH3Cancelled):
+            modelscope.download(client, 'https://example.test/partial', part_destination,
+                                size=len(data), sha256=digest, workers=1, chunk_bytes=len(data),
+                                cancel=cancel)
+    assert not part_destination.exists()
+    assert part_destination.with_name(part_destination.name + '.part').exists()
+
+    installer = Installer(tmp_path / 'source')
+    route = object()
+    original_select = installer._from_source
+    monkeypatch.setattr(modelscope.hashlib, 'sha256', real_sha256)
+
+    class Route:
+        name = 'test'
+
+        async def select(self):
+            return 'https://example.test'
+
+        def failed(self):
+            pass
+
+    cancel.clear()
+
+    def integrity(endpoint):
+        cancel.set()
+        raise LocalH3Error('local_h3_integrity', path='weights/model.bin')
+
+    monkeypatch.setattr('opendirector.local_h3.installer.asyncio.run', lambda value: 'https://example.test')
+    with pytest.raises(LocalH3Error) as error:
+        original_select(Route(), integrity, cancel)
+    assert error.value.code == 'local_h3_integrity'
+
+
+def test_installer_run_cancel_stops_descendant_writer_while_peer_continues(tmp_path, monkeypatch):
+    import signal
+    import subprocess
+    import sys
+    import time
+    from opendirector.local_h3.installer import Installer
+
+    target = Installer(tmp_path / 'target')
+    peer = Installer(tmp_path / 'peer')
+    target.layout.ensure()
+    peer.layout.ensure()
+    child_pid_file = tmp_path / 'child.pid'
+    target_tick = tmp_path / 'target.tick'
+    target_ready = tmp_path / 'target.ready'
+    peer_tick = tmp_path / 'peer.tick'
+    peer_release = tmp_path / 'peer.release'
+    child_code = (
+        'import os, pathlib, time\n'
+        f'p = pathlib.Path({str(target_tick)!r})\n'
+        f'pathlib.Path({str(child_pid_file)!r}).write_text(str(os.getpid()))\n'
+        'while True:\n'
+        "    with p.open('a') as f:\n"
+        "        f.write('x')\n"
+        '        f.flush()\n'
+        '    time.sleep(0.02)\n'
+    )
+    parent_code = (
+        'import pathlib, subprocess, sys, time\n'
+        f'subprocess.Popen([sys.executable, "-c", {child_code!r}])\n'
+        f'pathlib.Path({str(target_ready)!r}).write_text("ready")\n'
+        "print('ready', flush=True)\n"
+        'time.sleep(60)\n'
+    )
+    peer_code = (
+        'import pathlib, time\n'
+        f'p = pathlib.Path({str(peer_tick)!r})\n'
+        f'release = pathlib.Path({str(peer_release)!r})\n'
+        'while not release.exists():\n'
+        "    with p.open('a') as f:\n"
+        "        f.write('y')\n"
+        '        f.flush()\n'
+        '    time.sleep(0.02)\n'
+        "print('peer-done', flush=True)\n"
+    )
+    cancel = threading.Event()
+    target_outcome = {}
+    peer_outcome = {}
+
+    def run_target():
+        try:
+            target._run([sys.executable, '-c', parent_code], cancel=cancel)
+        except BaseException as error:
+            target_outcome['error'] = error
+
+    def run_peer():
+        try:
+            peer._run([sys.executable, '-c', peer_code])
+        except BaseException as error:
+            peer_outcome['error'] = error
+
+    target_thread = threading.Thread(target=run_target, daemon=True)
+    peer_thread = threading.Thread(target=run_peer, daemon=True)
+    child_pid = None
+    try:
+        peer_thread.start()
+        target_thread.start()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not (target_ready.exists() and child_pid_file.exists()
+                                                   and target_tick.exists() and peer_tick.exists()):
+            time.sleep(0.05)
+        assert child_pid_file.exists() and target_tick.exists() and peer_tick.exists()
+        child_pid = int(child_pid_file.read_text())
+        cancel.set()
+        target_thread.join(5)
+        assert not target_thread.is_alive()
+        assert isinstance(target_outcome.get('error'), LocalH3Cancelled)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail('descendant writer survived cancellation')
+        before = target_tick.stat().st_size
+        time.sleep(0.15)
+        assert target_tick.stat().st_size == before
+        peer_before = peer_tick.stat().st_size
+        time.sleep(0.15)
+        assert peer_tick.stat().st_size > peer_before
+        assert peer_thread.is_alive()
+        peer_release.write_text('go')
+        peer_thread.join(5)
+        assert not peer_thread.is_alive()
+        assert 'error' not in peer_outcome
+    finally:
+        peer_release.write_text('go')
+        if child_pid:
+            try:
+                os.kill(child_pid, signal.SIGKILL)
+            except OSError:
+                pass
+        for thread in (target_thread, peer_thread):
+            if thread.is_alive():
+                thread.join(1)
+
+
+def test_installer_run_natural_parent_exit_cleans_descendant(tmp_path):
+    import signal
+    import subprocess
+    import sys
+    import time
+    from opendirector.local_h3.installer import Installer
+
+    installer = Installer(tmp_path / 'natural')
+    installer.layout.ensure()
+    pid_file = tmp_path / 'natural-child.pid'
+    tick = tmp_path / 'natural.tick'
+    child_code = (
+        'import os, pathlib, time\n'
+        f'p = pathlib.Path({str(tick)!r})\n'
+        f'pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n'
+        'while True:\n'
+        "    with p.open('a') as f:\n"
+        "        f.write('z')\n"
+        '        f.flush()\n'
+        '    time.sleep(0.02)\n'
+    )
+    parent_code = (
+        'import subprocess, sys, time\n'
+        f'subprocess.Popen([sys.executable, "-c", {child_code!r}])\n'
+        "print('parent-ready', flush=True)\n"
+        'time.sleep(0.3)\n'
+    )
+    child_pid = None
+    try:
+        detail = installer._run([sys.executable, '-c', parent_code])
+        assert detail == 'parent-ready'
+        child_pid = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail('descendant survived natural parent completion')
+        before = tick.stat().st_size
+        time.sleep(0.15)
+        assert tick.stat().st_size == before
+    finally:
+        if child_pid:
+            try:
+                os.kill(child_pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def test_installer_run_reports_unconfirmed_cleanup_after_natural_exit(tmp_path, monkeypatch):
+    import signal
+    import sys
+    import time
+    from opendirector.local_h3.installer import Installer
+
+    installer = Installer(tmp_path / 'unconfirmed')
+    installer.layout.ensure()
+    pid_file = tmp_path / 'unconfirmed-child.pid'
+    child_code = (
+        'import os, pathlib, time\n'
+        f'pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n'
+        'time.sleep(30)\n'
+    )
+    parent_code = (
+        'import subprocess, sys, time\n'
+        f'subprocess.Popen([sys.executable, "-c", {child_code!r}])\n'
+        "print('parent-ready', flush=True)\n"
+        'time.sleep(0.2)\n'
+    )
+    monkeypatch.setattr(Installer, '_terminate_process', staticmethod(lambda *args, **kwargs: False))
+    child_pid = None
+    try:
+        with pytest.raises(LocalH3Error) as error:
+            installer._run([sys.executable, '-c', parent_code])
+        assert error.value.code == 'local_model_cancel'
+        child_pid = int(pid_file.read_text())
+    finally:
+        if child_pid:
+            try:
+                os.kill(child_pid, signal.SIGKILL)
+            except OSError:
+                pass

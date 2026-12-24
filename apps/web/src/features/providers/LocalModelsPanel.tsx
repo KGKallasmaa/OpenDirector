@@ -568,25 +568,43 @@ export function LocalModelsPanel({
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [dialog, setDialog] = useState<"install" | "remove" | null>(null);
   useEffect(client.watchLibrary, [client.watchLibrary]);
-  const [pending, setPending] = useState<string | null>(null);
+  const [pending, setPending] = useState<Record<string, string>>({});
   const [removing, setRemoving] = useState<string | null>(null);
-  const [failure, setFailure] = useState("");
+  const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
   const snapshot = client.snapshot;
   const target = wizard ? snapshot?.deployments.find(item => item.recipeId === wizard.id) : undefined;
   const checkSpace = wizard?.memoryProfile && !target?.installed && !(target && deploymentBusy(target.state));
   const space = useInstallationSpace(checkSpace ? wizard.id : undefined,
     (wizard && acceleration[wizard.id]) ?? target?.accelerated ?? true);
-  const operate = async (id: string, run: () => Promise<void>) => {
-    setPending(id);
-    setFailure("");
+  useEffect(() => {
+    if (!failure) return;
+    const element = document.querySelector(`[data-local-failure="${failure.id}"]`) as HTMLElement | null;
+    if (element) {
+      element.scrollIntoView({ block: "nearest" });
+      element.focus({ preventScroll: true });
+    }
+  }, [failure]);
+  const operate = async (id: string, run: () => Promise<void>, action = "action") => {
+    setPending((current) => ({ ...current, [id]: action }));
+    setFailure(null);
     try {
       await run();
     } catch (error) {
-      setFailure(errorMessage(error));
+      setFailure({ id, message: errorMessage(error) });
     } finally {
-      setPending(null);
+      setPending((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
     }
   };
+  const failureAlert = (id: string) =>
+    failure?.id === id ? (
+      <p className="cw-model-feedback" role="alert" tabIndex={-1} data-local-failure={id}>
+        {failure.message}
+      </p>
+    ) : null;
   if (!snapshot?.library)
     return (
       <section className="cw-omni-models" aria-busy={!client.error}>
@@ -706,7 +724,7 @@ export function LocalModelsPanel({
           disabled={
             merged ||
             !recipe.platformSupported ||
-            pending !== null ||
+            pending[recipe.id] !== undefined ||
             deployment?.state === "ready" ||
             !!(deployment && deploymentBusy(deployment.state))
           }
@@ -784,9 +802,9 @@ export function LocalModelsPanel({
           {t("localModels.unsupported")}
         </p>
       )}
-      {(failure || client.error) && (
+      {client.error && !failure && (
         <p className="cw-model-feedback" role="alert">
-          {failure || client.error}
+          {client.error}
         </p>
       )}
       {dialog && (
@@ -996,25 +1014,35 @@ export function LocalModelsPanel({
             <DeploymentLogs wizard key={wizard.id} recipe={wizard.id} engine={engineName(wizard)}
               device={snapshot.device} deployment={target} />
           )}
+          {failureAlert(wizard.id)}
           <div className="cw-local-actions cw-local-wizard-actions">
             {targetBusy ? (
               <button
                 className="cw-settings-button"
                 disabled={
                   !wizard.actions.includes("stop") ||
-                  pending !== null ||
+                  pending[wizard.id] !== undefined ||
                   target.state === "stopping" ||
                   target.state === "cancelling"
                 }
                 onClick={() =>
-                  void operate(wizard.id, () =>
-                    client.execute(wizard.id, "stop", target!.id),
+                  void operate(
+                    wizard.id,
+                    () => client.execute(wizard.id, "stop", target!.id),
+                    "stop",
                   )
                 }
               >
-                {t(pending === wizard.id || target.state === "cancelling"
-                  ? "localModels.cancelling"
-                  : "localModels.cancelDeployment")}
+                {t(
+                  target.state === "cancelling" ||
+                    (pending[wizard.id] === "stop" &&
+                      target.state !== "stopping")
+                    ? "localModels.cancelling"
+                    : target.state === "stopping" ||
+                        pending[wizard.id] === "stop"
+                      ? "localModels.state.stopping"
+                      : "localModels.cancelDeployment",
+                )}
               </button>
             ) : target?.state === "ready" ? (
               <button
@@ -1030,16 +1058,19 @@ export function LocalModelsPanel({
                   space.blocked ||
                   !wizard.platformSupported ||
                   !wizard.actions.includes(setupAction) ||
-                  pending !== null
+                  pending[wizard.id] !== undefined
                 }
                 onClick={() =>
-                  void operate(wizard.id, () =>
-                    client.execute(
-                      wizard.id,
-                      setupAction,
-                      target?.installed ? target.id : undefined,
-                      accelerated(wizard),
-                    ),
+                  void operate(
+                    wizard.id,
+                    () =>
+                      client.execute(
+                        wizard.id,
+                        setupAction,
+                        target?.installed ? target.id : undefined,
+                        accelerated(wizard),
+                      ),
+                    setupAction,
                   )
                 }
               >
@@ -1237,6 +1268,7 @@ export function LocalModelsPanel({
                       )}
                     </p>
                   )}
+                  {failureAlert(recipe.id)}
                   <div className="cw-local-actions">
                     {!deployment ||
                     deployment.state === "failed" ||
@@ -1249,18 +1281,21 @@ export function LocalModelsPanel({
                           !recipe.actions.includes(
                             deployment?.installed ? "start" : "deploy",
                           ) ||
-                          pending !== null
+                          pending[recipe.id] !== undefined
                         }
                         onClick={() =>
                           (managing || recipe.setup === "h3") &&
                           deployment?.installed
-                            ? void operate(recipe.id, () =>
-                                client.execute(
-                                  recipe.id,
-                                  "start",
-                                  deployment.id,
-                                  accelerated(recipe),
-                                ),
+                            ? void operate(
+                                recipe.id,
+                                () =>
+                                  client.execute(
+                                    recipe.id,
+                                    "start",
+                                    deployment.id,
+                                    accelerated(recipe),
+                                  ),
+                                "start",
                               )
                             : open(recipe)
                         }
@@ -1277,22 +1312,31 @@ export function LocalModelsPanel({
                       <button
                         className="cw-settings-button"
                         disabled={
-                          pending !== null ||
+                          pending[recipe.id] !== undefined ||
                           deployment.state === "stopping" ||
                           deployment.state === "cancelling"
                         }
                         onClick={() =>
-                          void operate(recipe.id, () =>
-                            client.execute(recipe.id, "stop", deployment.id),
+                          void operate(
+                            recipe.id,
+                            () =>
+                              client.execute(recipe.id, "stop", deployment.id),
+                            "stop",
                           )
                         }
                       >
                         {t(
-                          pending === recipe.id || deployment.state === "cancelling"
+                          deployment.state === "cancelling" ||
+                            (pending[recipe.id] === "stop" &&
+                              busy &&
+                              deployment.state !== "stopping")
                             ? "localModels.cancelling"
-                            : busy
-                              ? "localModels.cancelDeployment"
-                              : "localModels.stop",
+                            : deployment.state === "stopping" ||
+                                (pending[recipe.id] === "stop" && !busy)
+                              ? "localModels.state.stopping"
+                              : busy
+                                ? "localModels.cancelDeployment"
+                                : "localModels.stop",
                         )}
                       </button>
                     )}
@@ -1303,14 +1347,17 @@ export function LocalModelsPanel({
                         deployment.state === "running") && (
                         <button
                           className="cw-settings-button"
-                          disabled={pending !== null}
+                          disabled={pending[recipe.id] !== undefined}
                           onClick={() =>
-                            void operate(recipe.id, () =>
-                              client.execute(
-                                recipe.id,
-                                "restart",
-                                deployment.id,
-                              ),
+                            void operate(
+                              recipe.id,
+                              () =>
+                                client.execute(
+                                  recipe.id,
+                                  "restart",
+                                  deployment.id,
+                                ),
+                              "restart",
                             )
                           }
                         >
@@ -1330,7 +1377,7 @@ export function LocalModelsPanel({
                       recipe.actions.includes("remove") && (
                         <button
                           className="cw-settings-button cw-settings-button-quiet"
-                          disabled={pending !== null}
+                          disabled={pending[recipe.id] !== undefined}
                           onClick={() =>
                             recipe.setup === "h3"
                               ? setDialog("remove")
@@ -1350,16 +1397,20 @@ export function LocalModelsPanel({
                       <p>{t("localModels.removeHint")}</p>
                       <button
                         className="cw-settings-button"
-                        disabled={pending !== null}
+                        disabled={pending[recipe.id] !== undefined}
                         onClick={() =>
-                          void operate(recipe.id, async () => {
-                            await client.execute(
-                              recipe.id,
-                              "remove",
-                              deployment.id,
-                            );
-                            setRemoving(null);
-                          })
+                          void operate(
+                            recipe.id,
+                            async () => {
+                              await client.execute(
+                                recipe.id,
+                                "remove",
+                                deployment.id,
+                              );
+                              setRemoving(null);
+                            },
+                            "remove",
+                          )
                         }
                       >
                         {t("localModels.confirmRemove")}

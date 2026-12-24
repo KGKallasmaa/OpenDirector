@@ -9,7 +9,7 @@ from opendirector import local_hardware
 from opendirector.domain.providers.local_models import local_error
 from opendirector.local_h3 import catalog, hardware, moss
 from opendirector.local_h3.client import ComfyUIClient
-from opendirector.local_h3.errors import LocalH3Error
+from opendirector.local_h3.errors import LocalH3Cancelled, LocalH3Error
 from opendirector.local_h3.installer import Installer, _read_json, managed_runtime_root
 from opendirector.local_h3.manager import LocalH3Manager
 from opendirector.local_h3.supervisor import Running, Supervisor
@@ -50,6 +50,19 @@ class MossInstaller(Installer):
         files = self.profile.artifacts
         return list(files if capabilities and 'accelerated' in capabilities else files[:-1])
 
+    def scoped_model_files(self):
+        state = _read_json(self.layout.state)
+        if not any(key in state for key in ('memoryProfile', 'accelerated', 'capabilities')):
+            return list(self.all_files)
+        saved = state.get('memoryProfile')
+        profile = moss.MemoryProfile(saved) if saved in moss.PROFILES else self.profile
+        files = list(profile.artifacts)
+        accelerated = state.get('accelerated')
+        if accelerated is None:
+            capabilities = state.get('capabilities')
+            accelerated = 'accelerated' in capabilities if isinstance(capabilities, list) else True
+        return files if accelerated is True else files[:-1]
+
     def space_plan(self, files: list[catalog.Artifact]) -> list[dict[str, str | int]]:
         volumes = hardware.space_requirements(self.layout.root, self.layout.models, files,
                                               self.runtime_ready(), verify=self.verify_space_cache)
@@ -88,6 +101,14 @@ class MossManager(LocalH3Manager):
     def removed(self) -> bool:
         return _read_json(self.layout.state).get('enabledCapabilities') == []
 
+    def set_accelerated(self, accelerated: bool) -> None:
+        state = _read_json(self.layout.state)
+        state['accelerated'] = accelerated is True
+        self.layout.state.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.layout.state.with_suffix('.tmp')
+        temporary.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+        temporary.replace(self.layout.state)
+
     def remove(self, *, models: bool, framework: bool) -> None:
         self.uninstall(models=models, framework=framework)
         self.installer._write_enabled(set())
@@ -107,30 +128,48 @@ class MossManager(LocalH3Manager):
         return super().client()
 
     def check_cuda(self) -> None:
+        self.installer._check_cancel()
         try:
             self.installer._run([self.layout.python, '-s', '-c',
                                  'import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)'])
-        except (LocalH3Error, OSError):
+        except LocalH3Cancelled:
+            raise
+        except LocalH3Error as error:
+            if error.code == 'local_model_cancel':
+                raise
+            raise local_error('local_moss_cuda') from None
+        except OSError:
             raise local_error('local_moss_cuda') from None
 
     def start(self, accelerated: bool | None = None) -> Running:
+        self.installer._check_cancel()
         mode = self.accelerated if accelerated is None else accelerated
         gpu = self.installer.check_device()
+        self.installer._check_cancel()
         profile = self.installer.profile
         if moss.MemoryProfile.for_device(gpu.vram_mb) != profile:
             raise local_error('local_model_runtime')
         if not self.installer.status().installed:
             raise local_error('local_model_runtime')
+        self.installer._check_cancel()
         if self.supervisor.running():
             if mode != self.accelerated:
                 raise local_error('local_model_busy')
             return self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=profile.vram_args)
         self.check_cuda()
+        self.installer._check_cancel()
         if mode:
             try:
                 self.installer.ensure_models(capabilities=['accelerated'])
-            except (LocalH3Error, OSError, httpx.HTTPError) as error:
+            except LocalH3Cancelled:
+                raise
+            except LocalH3Error as error:
+                if error.code == 'local_model_cancel':
+                    raise
                 raise local_error('local_model_download') from error
+            except (OSError, httpx.HTTPError) as error:
+                raise local_error('local_model_download') from error
+        self.installer._check_cancel()
         running = self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=profile.vram_args)
         try:
             state = _read_json(self.layout.state)
