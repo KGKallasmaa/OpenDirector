@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from opendirector.application.library.library import Library
 from opendirector.application.library.subject_library import SubjectLibrary
 from opendirector.application.creation.canvas_sources import CanvasSources
+from opendirector.domain.projects import ProjectError
 from opendirector.media import thumbnails
 from opendirector_api.creation import media_response
 from opendirector_api.localization import localized_error
@@ -21,6 +22,14 @@ from opendirector_api.localization import localized_error
 # Node revisions cover the asset fingerprint, so a revision-addressed URL never
 # changes content and browsers may keep it instead of refetching megabytes.
 MEDIA_CACHE = 'private, max-age=31536000, immutable'
+
+# Thumbnail rendering happens after source resolution; these codes describe a
+# preview that cannot be produced, not a missing/stale canvas source.
+THUMBNAIL_FAILURE_CODES = frozenset({
+    'video_decode',
+    'video_thumbnail_runtime_unavailable',
+    'video_thumbnail_timeout',
+})
 
 
 class LibrarySelection(BaseModel):
@@ -105,10 +114,15 @@ def library_routes(projects):
             known = thumbnails.lookup(preview_key)
             if known is not None:
                 return Response(known, media_type='image/jpeg', headers={'Cache-Control': MEDIA_CACHE})
-            data, value = sources.media(project_id, node_id, revision, slot, thumbnail=True)
-            rendered = thumbnails.preview(preview_key, data, value.get('kind') or '')
-            if rendered:
-                return Response(rendered, media_type='image/jpeg', headers={'Cache-Control': MEDIA_CACHE})
+            try:
+                data, value = sources.media(project_id, node_id, revision, slot, thumbnail=True)
+            except ProjectError as error:
+                if error.code not in THUMBNAIL_FAILURE_CODES:
+                    raise
+            else:
+                rendered = thumbnails.preview(preview_key, data, value.get('kind') or '')
+                if rendered:
+                    return Response(rendered, media_type='image/jpeg', headers={'Cache-Control': MEDIA_CACHE})
             return JSONResponse(
                 {
                     'code': 'thumbnail_unavailable',

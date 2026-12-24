@@ -476,7 +476,8 @@ def test_storyboard_revision_requires_fresh_clarification_and_respects_batch_loc
 def canvas_source(store, kind='image', payload=None):
     projects, owner, session = new_project(store.repository, 'Canvas source')
     assets = CreationToolAssets(projects)
-    record = assets.import_file(owner, uuid4(), 'Source.png' if kind == 'image' else 'Source.wav', payload or png('red'), session)
+    name = 'Source.png' if kind == 'image' else 'Source.mp4' if kind == 'video' else 'Source.wav'
+    record = assets.import_file(owner, uuid4(), name, payload or png('red'), session)
     asset = assets.assets.get(owner, record['id'])
     node_id = uuid4()
     assert send(projects, owner, 'canvas.show', session=session, item=dict(id=node_id, projectId=owner,
@@ -676,6 +677,68 @@ def test_canvas_source_thumb_failure_never_falls_back_to_original(client, store,
     assert ranged.content == original_bytes[:8]
     assert ranged.headers['accept-ranges'] == 'bytes'
     assert 'immutable' in ranged.headers['cache-control']
+    projects.heartbeat(session, owner)
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg'), reason='requires local FFmpeg')
+@pytest.mark.parametrize('code,status', [
+    ('video_decode', 422),
+    ('video_thumbnail_runtime_unavailable', 503),
+    ('video_thumbnail_timeout', 504),
+])
+def test_canvas_source_video_thumb_generation_failure_is_a_thumbnail_error(client, store, monkeypatch, tmp_path, code, status):
+    from opendirector.application.library.creation_assets import CreationAssets
+
+    target = tmp_path / 'source.mp4'
+    subprocess.run([
+        'ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=blue:s=32x32:r=25',
+        '-t', '1', '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p', str(target),
+    ], check=True)
+    video = target.read_bytes()
+    owner, session, node_id, projects, _ = canvas_source(store, kind='video', payload=video)
+    revision = CanvasSources(projects).list(owner)[0]['revision']
+    url = f'/api/library/canvases/{owner}/nodes/{node_id}/media/main'
+
+    def fail_thumbnail(self, project_id, asset_id):
+        raise ProjectError('无法读取视频素材，请检查实际格式及完整性。', status, code=code)
+
+    monkeypatch.setattr(CreationAssets, 'thumbnail', fail_thumbnail)
+    failed = client.get(
+        url,
+        params=dict(revision=revision, size='thumb'),
+        headers={'Accept-Language': 'en-US'},
+    )
+    assert failed.status_code == 404, failed.text
+    assert failed.headers['content-type'].startswith('application/json')
+    assert failed.json()['code'] == 'thumbnail_unavailable'
+    assert failed.json()['detail'] == 'A preview of this media could not be generated.'
+    assert 'immutable' not in failed.headers['cache-control']
+    assert 'no-store' in failed.headers['cache-control']
+    assert not failed.headers['content-type'].startswith('video/')
+    assert failed.content != video
+
+    original = client.get(url, params=dict(revision=revision))
+    assert original.status_code == 200
+    assert original.content == video
+    assert 'immutable' in original.headers['cache-control']
+    projects.heartbeat(session, owner)
+
+
+def test_canvas_source_thumb_propagates_source_resolution_errors(client, store, monkeypatch):
+    from opendirector.application.library.creation_assets import CreationAssets
+
+    owner, session, node_id, projects, _ = canvas_source(store, payload=png('red', (64, 48)))
+    revision = CanvasSources(projects).list(owner)[0]['revision']
+    url = f'/api/library/canvases/{owner}/nodes/{node_id}/media/main'
+    monkeypatch.setattr(CreationAssets, 'thumbnail', lambda *args, **kwargs: pytest.fail('thumbnail must not run'))
+
+    stale = client.get(url, params=dict(revision='0' * 64, size='thumb'))
+    assert stale.status_code == 409, stale.text
+    gone = client.get(
+        f'/api/library/canvases/{owner}/nodes/{uuid4()}/media/main',
+        params=dict(revision=revision, size='thumb'),
+    )
+    assert gone.status_code == 410, gone.text
     projects.heartbeat(session, owner)
 
 
