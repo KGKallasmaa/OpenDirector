@@ -1932,9 +1932,14 @@ test("reference_picker", async () => {
         2,
       );
       assert.equal(
-        await picker.getByRole("option").count(),
+        await picker.locator('[role="option"][aria-disabled="false"]').count(),
         2,
-        "Only the two independent visible sources belong in this picker",
+        "Only the two independent visible sources are selectable in this picker",
+      );
+      assert.equal(
+        await picker.getByRole("option").count(),
+        kind === "图片" ? 2 : 3,
+        "An earlier empty generated node remains visible with its disabled no-asset reason",
       );
       assert.equal(
         await picker.getByText("女王.jpg.jpg", { exact: true }).count(),
@@ -2111,7 +2116,11 @@ test("reference_picker", async () => {
     });
     await editor.fill("新素材 @");
     await picker.getByRole("option").first().waitFor({ timeout: 1500 });
-    assert.equal(await picker.getByRole("option").count(), 1);
+    assert.equal(await picker.getByRole("option").count(), 2);
+    assert.equal(
+      await picker.locator('[role="option"][aria-disabled="false"]').count(),
+      1,
+    );
     const addedId = crypto.randomUUID();
     const asset = snapshot.assets[0];
     await mutate("canvas.show", {
@@ -2138,7 +2147,11 @@ test("reference_picker", async () => {
     await picker
       .getByRole("option", { name: "新加入.png 图片 · 画布素材", exact: true })
       .waitFor();
-    assert.equal(await picker.getByRole("option").count(), 2);
+    assert.equal(await picker.getByRole("option").count(), 3);
+    assert.equal(
+      await picker.locator('[role="option"][aria-disabled="false"]').count(),
+      2,
+    );
     assert.equal(
       catalogReads,
       1,
@@ -2199,7 +2212,11 @@ test("reference_picker", async () => {
         exact: true,
       })
       .waitFor();
-    assert.equal(await picker.getByRole("option").count(), 2);
+    assert.equal(await picker.getByRole("option").count(), 3);
+    assert.equal(
+      await picker.locator('[role="option"][aria-disabled="false"]').count(),
+      2,
+    );
     const connectedOptions = await picker.getByRole("option").allTextContents();
     assert.ok(
       connectedOptions[0]?.includes("新加入.png") &&

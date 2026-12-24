@@ -1,5 +1,5 @@
 """Authoritative project endpoints for the canvas creation workflow."""
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 from pathlib import Path
 from base64 import b64encode
@@ -40,10 +40,15 @@ from opendirector.ports.execution import live_snapshot
 from opendirector.media.fonts import MAX_FONT_BYTES, inspect_font
 from opendirector.media.system_fonts import list_local_system_fonts
 from opendirector_api.event_hub import ProjectEventHub, _UNSET, probe_db_data_version, probe_manifest_stat
-from opendirector_api.models import AssetSource, Session, UrlSource
+from opendirector_api.models import AssetSource, HarnessRuntime, Session, UrlSource
 from opendirector_api.localization import localized_receipt
 
-from opendirector_api.localization import localized_error_for_language
+from opendirector_api.localization import localized_error_for_language, localized_pipeline_issue
+
+
+CanvasHarness = Annotated[HarnessRuntime | Literal['default'] | None, Header(alias='X-OpenDirector-Harness')]
+CommandHarness = Annotated[HarnessRuntime | Literal['default', 'pending'], Header(alias='X-OpenDirector-Harness')]
+CanvasHarnessModel = Annotated[str | None, Header(alias='X-OpenDirector-Harness-Model', max_length=200)]
 
 
 class FontCoverageResponse(BaseModel):
@@ -90,7 +95,7 @@ async def preview_until_disconnect(request: Request, operation):
 
 
 def creation_routes(projects: CreationProjects, generation=None, prompt_optimization=None,
-                    event_hub: ProjectEventHub | None = None, workshop=None):
+                    event_hub: ProjectEventHub | None = None, workshop=None, linked_imports=None):
     router = APIRouter(prefix='/api/creation', tags=['Unified creation projects'])
     hub = event_hub or ProjectEventHub()
     reference_checks = asyncio.Semaphore(2)
@@ -290,6 +295,8 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
     def release(session_id: UUID, x_opendirector_page: str = Header(default='', max_length=64)):
         project_id = projects.local.release(str(session_id), page_id=x_opendirector_page)
         if project_id:
+            if linked_imports:
+                linked_imports.release(str(session_id))
             hub.publish_edit_session(project_id)
         return {'ok': True}
 
@@ -307,7 +314,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
 
     @router.post('/projects/{project_id}/commands', response_model=CommandReceipt)
     async def execute(project_id: UUID, value: Command, request: Request, x_opendirector_session: UUID | None = Header(default=None),
-                      x_canvas_import: str | None = Header(default=None)):
+                      x_canvas_import: str | None = Header(default=None), active_harness: CommandHarness = 'default'):
         # Source is selected by the trusted entrypoint, never by a payload flag.
         if value.projectId != project_id:
             raise ProjectError('命令不属于当前工程。')
@@ -326,7 +333,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                           'pipeline.cancel', 'pipeline.retry', 'pipeline.adopt'}:
             if generation is None:
                 raise ProjectError('任务服务不可用。', 503)
-            receipt = await generation.execute(value, session=session)
+            receipt = await generation.execute(value, session=session, active_harness=active_harness)
         elif value.type in {'canvas.applyVersion', 'canvas.exportVersion'} and x_canvas_import is None:
             receipt = await run_in_threadpool(history.execute, value, session=session)
         else:
@@ -366,11 +373,13 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         return await canvas.wait_item_status(project_id, item_id, wait_seconds)
 
     @router.get('/projects/{project_id}/canvas')
-    def projection(project_id: UUID):
-        return canvas.projection(project_id)
+    def projection(project_id: UUID, active_harness: CanvasHarness = None,
+                   harness_model: CanvasHarnessModel = None):
+        return canvas.projection(project_id, active_harness=active_harness, harness_model=harness_model)
 
     @router.post('/projects/{project_id}/queries')
-    async def query(project_id: UUID, value: CreationQuery, request: Request):
+    async def query(project_id: UUID, value: CreationQuery, request: Request, active_harness: CanvasHarness = 'default',
+                    harness_model: CanvasHarnessModel = None):
         if value.projectId != project_id:
             raise ProjectError('查询不属于当前工程。')
         if value.type in {'pipeline.plan', 'pipeline.execution.get', 'pipeline.executions.list'}:
@@ -380,11 +389,17 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
             if value.type == 'pipeline.plan':
                 return await executor.plan(
                     project_id, value.scope, cache_policy=value.cachePolicy, force_from_item_id=value.forceFromItemId,
+                    active_harness=active_harness, harness_model_id=harness_model,
                 )
-            if value.type == 'pipeline.executions.list':
-                return {'executions': await executor.history(project_id, value.groupId)}
-            return await executor.status(project_id, value.objectId)
-        result = await canvas.query(value, generation=generation)
+            listing = value.type == 'pipeline.executions.list'
+            executions = (await executor.history(project_id, value.groupId) if listing
+                          else [await executor.status(project_id, value.objectId)])
+            language = request.headers.get('accept-language')
+            for execution in executions:
+                for entry in (execution, *execution['steps']):
+                    entry['issue'] = localized_pipeline_issue(language, entry.get('issue'))
+            return {'executions': executions} if listing else executions[0]
+        result = await canvas.query(value, generation=generation, active_harness=active_harness, harness_model=harness_model)
         if value.type == 'receipt.get':
             return localized_receipt(request, CommandReceipt.model_validate(result))
         if value.type == 'asset.preview' and 'preview' in result:
@@ -688,9 +703,11 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
     @router.get('/projects/{project_id}/assets/{asset_id}/content')
     def content(project_id: UUID, asset_id: UUID, revision: int | None = Query(default=None, ge=1),
                 range_header: str | None = Header(default=None, alias='Range'),
-                if_none_match: str | None = Header(default=None, alias='If-None-Match')):
-        stream, asset = assets.open_media(project_id, asset_id, revision=revision)
-        size, etag = asset.metadata.size, '"' + asset.fingerprint + '"'
+                if_none_match: str | None = Header(default=None, alias='If-None-Match'),
+                retry_verification: bool = Query(default=False, alias='retryVerification')):
+        stream, asset = assets.open_media(project_id, asset_id, revision=revision,
+                                         purpose='retry' if retry_verification else 'display')
+        etag = '"' + asset.fingerprint + '"'
         headers = {'Accept-Ranges': 'bytes', 'ETag': etag, 'Cache-Control': 'private, no-cache',
                    'X-Content-Type-Options': 'nosniff', ASSET_REVISION_HEADER: str(asset.revision),
                    'Content-Disposition': ('attachment' if asset.kind == 'file' else 'inline')
@@ -698,40 +715,60 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         if range_header is None and if_none_match == etag:
             stream.close()
             return Response(status_code=304, headers=headers)
-        start, end = 0, size - 1
-        if range_header is not None:
-            try:
-                match = re.fullmatch(r'bytes=(\d*)-(\d*)', range_header) if len(range_header) <= 128 else None
-                if match is None or not any(match.groups()) or not size:
-                    raise ValueError()
-                first, last = match.groups()
-                if first:
-                    start, end = int(first), min(int(last), size - 1) if last else size - 1
-                else:
-                    suffix = int(last)
-                    if suffix <= 0:
-                        raise ValueError()
-                    start = max(0, size - suffix)
-                if start > end or start >= size:
-                    raise ValueError()
-            except ValueError:
-                stream.close()
-                return Response(status_code=416, headers={**headers, 'Content-Range': f'bytes */{size}'})
-            headers['Content-Range'] = f'bytes {start}-{end}/{size}'
-        headers['Content-Length'] = str(end - start + 1)
-        async def chunks():
-            try:
-                stream.seek(start)
-                remaining = end - start + 1
-                while remaining > 0:
-                    data = await run_in_threadpool(stream.read, min(1024 * 1024, remaining))
-                    if not data:
-                        break
-                    remaining -= len(data)
-                    yield data
-            finally:
-                stream.close()
-        return StreamingResponse(chunks(), status_code=206 if range_header else 200,
-            media_type=asset.metadata.mimeType, headers=headers, background=BackgroundTask(stream.close))
+        return media_response(stream, asset.metadata, headers, range_header, close=stream.close)
 
     return router
+
+
+def media_response(stream, metadata, headers, range_header, *, close, check=None):
+    """Stream a range-aware media response, allowing temporary previews to close mid-stream."""
+    size = metadata.size
+    start, end = 0, size - 1
+    if range_header is not None:
+        try:
+            match = re.fullmatch(r'bytes=(\d*)-(\d*)', range_header) if len(range_header) <= 128 else None
+            if match is None or not any(match.groups()) or not size:
+                raise ValueError()
+            first, last = match.groups()
+            if first:
+                start, end = int(first), min(int(last), size - 1) if last else size - 1
+            else:
+                suffix = int(last)
+                if suffix <= 0:
+                    raise ValueError()
+                start = max(0, size - suffix)
+            if start > end or start >= size:
+                raise ValueError()
+        except ValueError:
+            close()
+            return Response(status_code=416, headers={**headers, 'Content-Range': f'bytes */{size}'})
+        headers['Content-Range'] = f'bytes {start}-{end}/{size}'
+    if check is None:
+        headers['Content-Length'] = str(end - start + 1)
+    else:
+        headers['X-OpenDirector-Preview-Length'] = str(end - start + 1)
+    def read(amount):
+        if check:
+            check()
+        chunk = stream.read(amount)
+        if check:
+            check()
+        return chunk
+
+    async def chunks():
+        try:
+            stream.seek(start)
+            remaining = end - start + 1
+            while remaining > 0:
+                data = await run_in_threadpool(read, min(1024 * 1024, remaining))
+                if not data:
+                    break
+                remaining -= len(data)
+                yield data
+        except ProjectError as error:
+            if check is None or error.code != 'import_closed':
+                raise
+        finally:
+            close()
+    return StreamingResponse(chunks(), status_code=206 if range_header else 200,
+        media_type=metadata.mimeType, headers=headers, background=BackgroundTask(close))
