@@ -1,6 +1,11 @@
 
 import { pinnedReferenceAssets } from "../../library/pinnedReferenceAssets.ts";
 import { SaveQueue } from "../saveQueue.ts";
+import {
+  automaticSaveEntry,
+  canRunScheduledAutosave,
+  installRefreshedProjection,
+} from "./autosave.ts";
 import { useCallback, useEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 import { errorMessage } from "../../../backend/api.ts";
@@ -93,6 +98,10 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
   const invalidateScheduledAutosave = useCallback(() => {
     autosaveEpoch.current++;
   }, []);
+  const autosaveState = {
+    epoch: () => autosaveEpoch.current,
+    current: () => historyRef.current.present,
+  };
 
   const generationReferenceControls = (
     target: CanvasNode,
@@ -256,11 +265,15 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
       snapshot: CanvasDocument,
       saveView = true,
       automatic = false,
-    ): Promise<boolean> =>
-      saveQueue.current!.enqueue(
+    ): Promise<boolean> => {
+      if (!automatic)
+        return saveQueue.current!.enqueue({ snapshot, saveView });
+      return saveQueue.current!.enqueue(
         { snapshot, saveView },
-        automatic ? snapshot.id : undefined,
-      ),
+        snapshot.id,
+        automaticSaveEntry(snapshot, autosaveEpoch.current, autosaveState),
+      );
+    },
     [],
   );
   const commitCanvasCommand = async (value: CanvasCommand, failureMessage: string) => {
@@ -553,7 +566,14 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
     const timeout = setTimeout(() => {
       // An editor transaction explicitly flushes the current canvas draft.
       // Its preceding timer must not save that old document after the receipt.
-      if (epoch === autosaveEpoch.current && !switchPending.current && !editorSaving.current)
+      if (
+        canRunScheduledAutosave(
+          epoch,
+          doc,
+          autosaveState,
+          switchPending.current || editorSaving.current,
+        )
+      )
         void persist(doc, true, true);
     }, contentChanged ? 450 : 900);
     return () => clearTimeout(timeout);
@@ -657,8 +677,14 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
           const known = new Set(
             (projection.basis?.canvasItems ?? []).map((item) => item.id),
           );
-          projection.baseline = merged;
-          projection.basis = snapshot;
+          // A timer scheduled for the old document must not write it back
+          // against the refreshed projection and revert this external edit.
+          installRefreshedProjection(
+            projection,
+            snapshot,
+            merged,
+            invalidateScheduledAutosave,
+          );
           setHistory((history) => ({ ...history, present: merged }));
           const created = next.nodes.filter((node) => !known.has(node.id));
           if (created.length) requestAnimationFrame(() => {
@@ -675,7 +701,7 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
       active = false;
       unsubscribe();
     };
-  }, [doc.id, ready, notify, historyRenderVersion, readOnly, rt.history.transaction, workshopOpen]);
+  }, [doc.id, ready, notify, historyRenderVersion, readOnly, rt.history.transaction, workshopOpen, invalidateScheduledAutosave]);
   useEffect(() => {
     if (!ready) return;
     const projection = workspaceProjection(doc.id);

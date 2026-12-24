@@ -1,5 +1,12 @@
 /** Serialize saves, replacing only an unstarted automatic save at the tail.
  * Explicit saves are barriers: work before them cannot absorb later edits. */
+export interface SaveQueueEntryOptions {
+  /** Automatic background saves may be dropped before execution when stale. */
+  automatic?: boolean;
+  /** Execution-time guard for automatic saves. Explicit saves ignore it. */
+  isCurrent?: () => boolean;
+}
+
 export class SaveQueue<T> {
   private tail = Promise.resolve(true);
   private queued = 0;
@@ -8,6 +15,8 @@ export class SaveQueue<T> {
   private pending?: {
     value: T;
     key?: string;
+    automatic: boolean;
+    isCurrent?: () => boolean;
     promise: Promise<boolean>;
   };
 
@@ -37,18 +46,36 @@ export class SaveQueue<T> {
     return true;
   }
 
-  enqueue(value: T, key?: string): Promise<boolean> {
+  enqueue(
+    value: T,
+    key?: string,
+    options: SaveQueueEntryOptions = {},
+  ): Promise<boolean> {
     if (key !== undefined && this.pending?.key === key) {
       this.pending.value = value;
+      this.pending.automatic = options.automatic ?? false;
+      this.pending.isCurrent = options.isCurrent;
       return this.pending.promise;
     }
+    const automatic = options.automatic ?? false;
+    const isCurrent = options.isCurrent;
     this.queued += 1;
-    const task: { value: T; key?: string; promise: Promise<boolean> } = {
+    const task: {
+      value: T;
+      key?: string;
+      automatic: boolean;
+      isCurrent?: () => boolean;
+      promise: Promise<boolean>;
+    } = {
       value,
       key,
+      automatic,
+      isCurrent,
       promise: this.tail
         .then(async () => {
           if (this.pending === task) this.pending = undefined;
+          // A stale automatic save must not overwrite a refreshed document.
+          if (automatic && isCurrent && !isCurrent()) return true;
           this.saving = true;
           try {
             return await this.save(task.value);
