@@ -1,5 +1,7 @@
+import { finishReturn, returnToSetup } from "../canvas/folderSwitch";
 import { WorkspaceSettings } from "../canvas/WorkspaceSettings";
 import { DeploymentLogs } from "./DeploymentLogs";
+import { DeploymentSpacePlan } from "./DeploymentSpacePlan";
 import { useEffect, useState } from "react";
 import { errorMessage } from "../../backend/api.ts";
 import {
@@ -27,10 +29,6 @@ import { CanvasIcon } from "../canvas/CanvasIcon.tsx";
 import { HuggingFaceLink, huggingFaceOwner, modelRepository } from "./HuggingFaceLink";
 import { publisherLogo } from "./ModelLogo";
 import "./local-models.css";
-
-function diskSize(bytes: number) {
-  return bytes > 0 && bytes < 0.01 * 1024 ** 3 ? formatTransferBytes(bytes) : (bytes / 1024 ** 3).toFixed(2) + " GiB";
-}
 
 function LocalModelIcon({ modelId, kind, size = 38 }: Pick<LocalRecipe, "modelId" | "kind"> & { size?: number }) {
   const owner = huggingFaceOwner(modelRepository(modelId));
@@ -520,7 +518,9 @@ function WeightInventory({
 export function LocalModelsPanel({
   client,
   initialKind,
+  assistant,
 }: {
+  assistant?: string;
   client: LocalModelsClient;
   initialKind: string | null;
 }) {
@@ -532,6 +532,7 @@ export function LocalModelsPanel({
       ? initialKind
       : "all",
   );
+  const [resume, setResume] = useState(returnToSetup);
   const [storageOpen, setStorageOpen] = useState(false);
   const [wizard, setWizard] = useState<Selection | null>(null);
   const [view, setView] = useState<
@@ -549,6 +550,19 @@ export function LocalModelsPanel({
   const [removing, setRemoving] = useState<string | null>(null);
   const [failure, setFailure] = useState("");
   const snapshot = client.snapshot;
+  useEffect(() => {
+    if (!resume || !snapshot?.library) return;
+    for (const model of snapshot.library) {
+      const recipe = model.recipes.find(item => item.id === resume.recipe && item.memoryProfile);
+      if (recipe) {
+        setWizard(selection(model, recipe));
+        if (resume.accelerated !== undefined) setAcceleration({ [recipe.id]: resume.accelerated });
+        break;
+      }
+    }
+    finishReturn();
+    setResume(undefined);
+  }, [snapshot?.library, resume]);
   const target = wizard ? snapshot?.deployments.find(item => item.recipeId === wizard.id) : undefined;
   const checkSpace = wizard?.memoryProfile && !target?.installed && !(target && deploymentBusy(target.state));
   const space = useInstallationSpace(checkSpace ? wizard.id : undefined,
@@ -889,25 +903,14 @@ export function LocalModelsPanel({
             </div>
           </dl>
           {checkSpace && (
-            <div className="cw-local-space" aria-live="polite">
-              {space.rows?.map((row, index) => (
-                <p key={index} role={row.deficitBytes ? "alert" : "status"}>
-                  {t("localModels.disk.plan", {
-                    volume: row.volume,
-                    weights: diskSize(row.weightsBytes),
-                    runtime: diskSize(row.runtimeBytes),
-                    required: diskSize(row.requiredBytes),
-                    free: diskSize(row.freeBytes),
-                  })}{" "}
-                  {row.deficitBytes > 0 && t("localModels.disk.short", { amount: diskSize(row.deficitBytes) })}
-                </p>
-              )) ?? t(space.rows === null ? "localModels.disk.failed" : "localModels.disk.checking")}
-              {space.rows !== undefined && (
-                <button className="cw-settings-button" onClick={space.recheck}>
-                  {t("localModels.disk.recheck")}
-                </button>
-              )}
-            </div>
+            <DeploymentSpacePlan
+              plan={space.plan ?? undefined}
+              pending={space.plan === undefined}
+              error={space.plan === null}
+              onRecheck={space.recheck}
+              disabled={pending !== null}
+              showRecheck={space.plan !== undefined}
+            />
           )}
           {checkSpace && (
             <section className="cw-model-storage">
@@ -917,7 +920,11 @@ export function LocalModelsPanel({
               </button>
               {storageOpen && <>
                 <p>{t("settings.storageExplain")}</p>
-                <WorkspaceSettings />
+                <WorkspaceSettings setup={{ recipe: wizard.id, accelerated: accelerated(wizard), assistant }}
+                  onChanged={() => {
+                    space.recheck();
+                    void client.refresh();
+                  }} />
               </>}
             </section>
           )}

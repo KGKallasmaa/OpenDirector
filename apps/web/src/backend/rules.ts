@@ -102,6 +102,7 @@ export interface ModelConfig {
     | "volcengine"
     | "openrouter"
     | "higgsfield_open"
+    | "sandai_magi"
     | "opendev_magi"
     | "minimax_video_v2"
     | "happywan_video"
@@ -522,7 +523,7 @@ export function backendVideoMode(
   return effectiveVideoMode({
     mode: settings.videoMode,
     allowedModes: config?.inputRules.videoModes ?? [],
-    hasNonTextMedia: !!settings.seedance?.arkMedia.length || (config?.protocol === "opendev_magi" && Boolean(settings.referenceMediaUrls?.length)) ||
+    hasNonTextMedia: !!settings.seedance?.arkMedia.length || ((config?.protocol === "opendev_magi" || config?.protocol === "sandai_magi") && Boolean(settings.referenceMediaUrls?.length)) ||
       references.some((item) => item.node.data.kind !== "text"),
     configured: config != null,
   });
@@ -689,7 +690,7 @@ export function serviceVideoSettings(
 ): GenerationSettings {
   let next = normalizeVideoFrameMode({ ...settings }, config.inputRules);
   if (config.protocol === "opendev_magi") next.videoMode = "reference";
-  else if (modelChanged) next.referenceMediaUrls = undefined;
+  else if (modelChanged && config.protocol !== "sandai_magi") next.referenceMediaUrls = undefined;
   const caps = config.inputRules.videoCapabilities;
   const durations = backendDurations(config);
   if (durations.length && !durationMatches(next.durationSeconds, durations, config.inputRules.fractionalDuration))
@@ -811,6 +812,17 @@ export function backendBlocker(
     !connectedVideo
   )
     return tNow("errors.rules.outputVideoSource");
+  if (config.protocol === "sandai_magi") {
+    if (settings.videoMode === "first-last" && (settings.referenceMediaUrls?.length ||
+        (settings.lastFrameNodeId && !settings.firstFrameNodeId))) return tNow("generation.magiLinks.frames");
+    const { maxImages, maxVideos, maxAudios } = config.inputRules;
+    for (const [kind, limit] of [["image", maxImages], ["video", maxVideos], ["audio", maxAudios]] as const) {
+      const local = new Set(references.filter((ref) => ref.node.data.kind === kind)
+        .map((ref) => ref.node.data.assetId ?? ref.node.id));
+      const linked = settings.referenceMediaUrls?.filter((link) => link.kind === kind).length ?? 0;
+      if (local.size + linked > limit) return tNow("generation.magiLinks.combinedLimit");
+    }
+  }
   if (config.protocol === "opendev_magi" && [...incoming, ...pinned].some(
     (node) => ["video", "audio"].includes(node.data.kind) || node.data.kind === "image" && !config.inputRules.maxImages,
   )) return tNow("generation.magiLinks.localReference");
@@ -832,7 +844,8 @@ export function backendBlocker(
     !promptOptionalWithMedia({
       profile: config.inputRules.profile,
       mode: settings.videoMode,
-      hasMedia: references.some((ref) => ["image", "video", "audio"].includes(ref.node.data.kind)),
+      hasMedia: (config.protocol === "sandai_magi" && Boolean(settings.referenceMediaUrls?.length)) ||
+        references.some((ref) => ["image", "video", "audio"].includes(ref.node.data.kind)),
     })
   )
     return settings.mode !== "audio"

@@ -8,11 +8,12 @@ import {
   type ChatAsset,
   type ChatCanvasLink,
   type ChatMessage,
+  type RuntimeInfo,
   type ModelSelections,
 } from "../../backend/chat";
 import { assistantModelSelection } from "./agentPreferences";
 import type { CanvasNodeState } from "./assistantCanvasLink";
-import { assistantFailureText } from "./assistantFailure";
+import { assistantFailureText, codexFailure, codexSetupHint } from "./assistantFailure";
 import { creationClient } from "../../backend/creationClient.ts";
 import { fingerprint } from "../../backend/generation.ts";
 import type { BackendModels } from "../../backend/models";
@@ -31,7 +32,7 @@ import { AssistantResultCard, AssistantTimelineResultCard } from "./AssistantRes
 import { useAssistantResults } from "./useAssistantResults.ts";
 import { CreationAssetList } from "../library/CreationAssetList.tsx";
 import { AssistantConversations } from "./AssistantConversations";
-import { AgentPicker } from "./AgentPicker";
+import { AgentPicker, type AgentPickerHandle } from "./AgentPicker";
 import { ModelPicker } from "./AssistantPickers";
 import { editingText } from "./chatReferenceDOM.ts";
 import { SkillPicker, useSkillCatalog } from "./SkillPicker";
@@ -99,9 +100,12 @@ export function AssistantPanel({
   visibleNodes,
   selectedNodes,
   open,
+  openRequest = 0,
   collapsible = true,
   layout,
   selectionRequest,
+  selectionSuppressed = null,
+  promptFocusPending = false,
   lockedIds,
   onClose,
   onTurnEnd,
@@ -130,9 +134,15 @@ export function AssistantPanel({
   visibleNodes: CanvasNode[];
   selectedNodes: CanvasNode[];
   open: boolean;
+  openRequest?: number;
   collapsible?: boolean;
   layout: AssistantLayout;
   selectionRequest: number;
+  selectionSuppressed?: {
+    projectId: string;
+    nodeIds: readonly string[];
+  } | null;
+  promptFocusPending?: boolean;
   lockedIds: ReadonlySet<string>;
   onClose: () => void;
   onTurnEnd: () => void;
@@ -183,6 +193,7 @@ export function AssistantPanel({
   const uploads = useReferenceUploads(documentId, { allowChatDocuments: true });
   const projectReferences = useProjectMentionAssets(documentId);
   const editor = useRef<ChatReferenceEditorHandle>(null);
+  const agentPicker = useRef<AgentPickerHandle>(null);
   const assetListAnchor = useRef<HTMLSpanElement>(null);
   const [projectAssetsOpen, setProjectAssetsOpen] = useState(false);
   const skillCatalog = useSkillCatalog(documentId);
@@ -201,6 +212,7 @@ export function AssistantPanel({
     open,
     selectedNodes,
     selectionRequest,
+    selectionSuppressed,
   );
   const pending = pendingReferences.pending;
   const referencedNodeIds = referencedCanvasNodeIds(
@@ -295,10 +307,13 @@ export function AssistantPanel({
 
   const previouslyOpen = useRef(open);
   const openFocusTarget = useRef<Element | null>(null);
+  const lastOpenRequest = useRef(openRequest);
   useEffect(() => {
+    const explicitOpen = open && !previouslyOpen.current && openRequest !== lastOpenRequest.current;
+    lastOpenRequest.current = openRequest;
     if (open && !previouslyOpen.current) {
       // A mode change can reveal chat while the user is still editing elsewhere.
-      openFocusTarget.current = collapsible ? document.activeElement : null;
+      openFocusTarget.current = collapsible && explicitOpen ? document.activeElement : null;
     }
     previouslyOpen.current = open;
     if (!open) {
@@ -307,6 +322,16 @@ export function AssistantPanel({
     }
     if (!chat.loaded) return;
     const active = document.activeElement;
+    if (promptFocusPending && active?.closest(".cw-composer-dock")) {
+      openFocusTarget.current = null;
+      return;
+    }
+    if (active === document.body && promptFocusPending) {
+      const timer = window.setTimeout(() => {
+        if (document.activeElement === document.body) editor.current?.focus();
+      }, 400);
+      return () => window.clearTimeout(timer);
+    }
     // Loading a default-open chat must not dismiss a project menu or rename.
     // An explicit open retains focus intent until the user chooses another control.
     if (!active?.closest('[aria-modal="true"], .cw-assistant-resizer') &&
@@ -314,7 +339,7 @@ export function AssistantPanel({
          active === openFocusTarget.current))
       editor.current?.focus();
     openFocusTarget.current = null;
-  }, [open, chat.loaded, value.conversationId]);
+  }, [open, openRequest, chat.loaded, value.conversationId, promptFocusPending]);
   const displayedAssets = [
     ...new Map(
       [
@@ -625,7 +650,8 @@ export function AssistantPanel({
             index === displayed.messages.length - 2 &&
             !chat.sending &&
             !browsing;
-          const trace = message.role === "assistant" && message !== latestReply && message.status !== "streaming" &&
+          const recovery = message.role === "assistant" && codexFailure(message);
+          const trace = message.role === "assistant" && (message !== latestReply || recovery) && message.status !== "streaming" &&
             previous?.role === "user" && new URLSearchParams({
               traceProject: documentId,
               ...(displayed.conversationId ? { conversation: displayed.conversationId } : {}),
@@ -754,7 +780,15 @@ export function AssistantPanel({
                 <AssistantTimelineResultCard key={result.editorId} result={result} projectId={documentId}
                   readOnly={readOnly} eventCursor={message.publishedTimelines?.eventCursor} snapshot={snapshot} onEdit={onEditResult} />
               ))}
-            {trace && (
+            {recovery && trace ? (
+              <CodexRecovery
+                trace={trace}
+                runtime={chat.runtimes.find((item) => item.id === "codex")}
+                canChoose={!readOnly && !browsing && chat.loaded}
+                onChoose={() => agentPicker.current?.openModels("codex")}
+                onCheck={() => chat.refreshRuntimes("codex", undefined, true)}
+              />
+            ) : trace && (
               <a className="cw-assistant-message-status cw-assistant-trace-link"
                 href={`/?${trace}`} target="_blank" rel="noopener noreferrer">
                 {t("assistant.panel.trace")} ↗
@@ -1054,6 +1088,7 @@ export function AssistantPanel({
               <span className="cw-assistant-symbol cw-assistant-symbol-at" aria-hidden="true">@</span>
             </button>
             <AgentPicker
+              ref={agentPicker}
               projectId={documentId}
               value={value}
               models={catalog.models}
@@ -1129,7 +1164,7 @@ export function AssistantPanel({
           ) : (
             `${chat.runtimes.find((item) => item.id === (value.runtime ?? "default"))?.label ?? t("assistant.panel.chooseAgent")}`
           )}
-        {latestTrace && (
+        {latestTrace && !codexFailure(latestReply) && (
             <a className="cw-assistant-trace-link cw-assistant-live-trace"
               href={`/?${latestTrace}`} target="_blank" rel="noopener noreferrer">
               {t("assistant.panel.trace")} ↗
@@ -1188,5 +1223,46 @@ export function AssistantPanel({
       />}
       {uploads.dialog}
     </aside>
+  );
+}
+
+function CodexRecovery({ trace, runtime, canChoose, onChoose, onCheck }: {
+  trace: URLSearchParams;
+  runtime?: RuntimeInfo;
+  canChoose: boolean;
+  onChoose: () => void;
+  onCheck: () => Promise<void>;
+}) {
+  const t = useT();
+  const [check, setCheck] = useState<"idle" | "checking" | "done" | "failed">("idle");
+  const hint = runtime && codexSetupHint(runtime.status);
+  return (
+    <div className="cw-codex-recovery">
+      {runtime && (
+        <button type="button" disabled={check === "checking"} onClick={async () => {
+          setCheck("checking");
+          try {
+            await onCheck();
+            setCheck("done");
+          } catch {
+            setCheck("failed");
+          }
+        }}>
+          {t(check === "checking" ? "assistant.agent.status.checking" : "assistant.codex.check")}
+        </button>
+      )}
+      {canChoose && runtime?.status === "ready" && runtime.modelOverride && (
+        <button type="button" onClick={onChoose}>{t("assistant.codex.choose")}</button>
+      )}
+      <a className="cw-assistant-trace-link" href={`/?${trace}`} target="_blank" rel="noopener noreferrer">
+        {t("assistant.codex.trace")} ↗
+      </a>
+      {check === "failed" && <small role="alert">{t("assistant.agent.checkFailed")}</small>}
+      {check === "done" && runtime && (
+        <small role="status">
+          {t(runtime.status === "ready" ? "assistant.codex.checked" : hint ?? "assistant.agent.status.checking")}
+        </small>
+      )}
+    </div>
   );
 }

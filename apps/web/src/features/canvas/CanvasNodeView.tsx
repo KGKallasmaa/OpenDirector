@@ -505,6 +505,9 @@ function DomainCard({
         <div className="cw-card-motion-meta">
           <span>
             {data.motion.width} × {data.motion.height}
+            {data.motion.web?.transparentBackground
+              ? ` · ${t("motion.card.transparentBadge")}`
+              : ""}
             {data.motion.inputs?.length
               ? ` · ${t("motion.editor.refsBadge", { count: data.motion.inputs.length })}`
               : ""}

@@ -1,5 +1,7 @@
 /** Composer, generation state, model choice and generation rules. */
 export const generation = {
+  "generation.magiLinks.frames": "Choose a first frame before adding a last frame. Remove reference links in frame mode.",
+  "generation.magiLinks.combinedLimit": "Use up to 10 images, 5 videos and 5 audio clips across local files and links.",
   "generation.seedance.videoRequired": "Editing requires a 4–30 second video. Extension requires a 2–30 second video.",
   "generation.seedance.referenceRequired": "Add reference media or choose Automatic.",
   "generation.seedance.priority": "Queue priority",
@@ -236,6 +238,10 @@ export const generation = {
   "generation.field.mossVoiceHelp":
     "Choose a voice in the MOSS voice library, open its menu, copy its Voice ID, and paste it into the Voice ID field.",
   "generation.field.mossVoiceLibrary": "MOSS voice library",
+  "generation.field.speechSubject": "Dialogue character",
+  "generation.field.saveSubjectVoice": "Save as character default",
+  "generation.field.clearSubjectVoice": "Clear character default",
+  "generation.field.subjectVoiceUnavailable": "Character voice is unavailable for this model.",
   "generation.field.voiceLibrary": "Voice library",
   "generation.field.signature": "Generation settings",
 
@@ -352,7 +358,10 @@ export const generation = {
   "generation.activity.preparing": "Preparing references",
   "generation.activity.submitting": "Submitting to the model service",
   "generation.activity.queued": "Queued",
-  "generation.activity.generating": "Generating with the model service",
+  "generation.activity.generating": "Waiting for the model service",
+  "generation.activity.running": "The model service is running the task",
+  "generation.activity.confirmed": "Last confirmed {seconds}s ago",
+  "generation.activity.stale": "No update from the model service for {seconds}s; still checking",
   "generation.activity.finishing": "Reading and saving the result",
 
   "generation.history.draft": "Request draft",

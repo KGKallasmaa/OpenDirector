@@ -31,11 +31,13 @@
 
 选择「生成一张图片」后，可填写在线服务，也可点击「部署本地图片模型」。桌面应用和模型需分别下载。返回图片设置可继续填写在线服务，或直接使用已就绪的本地模型。对话、图片和配音可能分别使用不同账户和额度，登录助手不会为其他服务提供余额。
 
-**首次连接 DeepSeek Harness Desktop**　OpenDirector 需要使用 `dsh` 命令。在运行 OpenDirector 服务的电脑上打开 DeepSeek Harness，选择「应用 → 管理 dsh 命令 → 安装」。切回「选择已有 Harness」会自动检测，也可以点击「重新检测」。看到可选择状态后点击 DeepSeek Harness。如果提示未登录，在 DeepSeek Harness 中登录后再回来。Windows 还会读取当前用户更新后的 PATH，无需在 OpenDirector 中输入命令。
+**连接 DeepSeek Harness 桌面版**　在欢迎页选择已就绪的 **DeepSeek Harness**。如果找不到 `dsh` 命令，请在运行 OpenDirector 服务的电脑上打开 DeepSeek Harness，选择「应用 → 管理 dsh 命令 → 安装」。如有提示，请完成登录。切回欢迎页或助手列表后会自动检测，也可以点击「重新检测」。整个过程无需重启 OpenDirector。
 
 **能聊天却无法执行命令时**，请查看失败回复中显示的目录。路径从 OpenDirector 状态目录下的 `agent-work` 开始。仅检查当前账户对此目录的读写权限。若系统拒绝启动 dsh，请检查运行该命令的权限。若助手已启动后工具才报错，可能已有其他操作执行，请先核对任务记录。确认安全后，在原消息上选择「编辑并重发」，检查输入再发送。OpenDirector 不会自动重试或要求完全访问权限。
 
 选择外部 Agent harness（Codex、OpenCode、Claude Code、DeepSeek Harness、JiuwenSwarm、Pi、Antigravity 和 WorkBuddy Code）时，OpenDirector 优先检查后端的 `PATH`，再查找常见 CLI 安装目录，包括用户命令目录、npm/nvm、Bun、Volta、Windows Scoop 与 Python Scripts，以及 macOS Homebrew 和用户 Python 命令目录。同时检查 Codex 桌面版、OpenCode 的 `.opencode/bin`、Claude 的 `.claude/local`，Pi 的 `~/.pi/agent/bin`、Antigravity 的 `~/.gemini/bin`、WorkBuddy 桌面应用内置的 CLI 目录，以及配置的 npm、pipx 和 uv 命令目录。检测仅访问已知目录，不扫描整个磁盘；找到 CLI 后仍需检查认证与配置是否就绪。其他安装位置可加入后端的 `PATH`，然后重启后端。
+
+如果首启或对话中提示 Codex 配置有误，请在运行 OpenDirector 的电脑上打开终端，执行 `codex login status`。按终端提示修正 `config.toml`。如果提示未登录，请执行 `codex login`，使用自定义服务时检查该服务的凭据。回到首启列表点“重新读取”，或在失败的回复下点“重新检查 Codex”。登录检查通过后，若当前模型仍不可用，点“选择 Codex 模型”更换模型。原因不明时点“查看本轮轨迹”。检查和切换模型都会保留草稿，由你决定何时重发。
 
 桌面端的**默认智能体**使用内置 Pi 和你在 OpenDirector 保存的语言模型。无需单独安装或登录 Pi，也无需重新填写模型配置。打开原对话，直接发送下一条消息即可。升级后的首次续聊会读取项目中保存的对话，原有轮次仍可查看 OpenCode 轨迹。
 
@@ -227,6 +229,17 @@ MiniMax 配音使用[同步语音合成接口](https://platform.minimax.cn/docs/
 所选音色随工程保存，收藏作为浏览器偏好保存，均按服务连接和账户隔离。同一连接下的兼容模型可以保留选择；其他服务或账户必须单独注册音色。音色的更多操作菜单可复制服务端 ID，或在服务支持时删除上传音色。删除前需要确认；MOSS 尚未开放删除操作。服务错误不会显示凭据；不支持音色库的模型保留原有音色控件。
 
 Agent 通过 `voice_list`、`voice_create`、`voice_delete` 使用同一套校验；[业务 CLI](cli.md) 也提供 `voice list`、`voice create`、`voice delete`。
+
+### 复用角色的对白音色
+
+1. 在画布上为角色创建主体，例如“小明”。
+2. 新建一个音频节点，输入小明要说的台词，选择语音模型，再从音色库选择音色。角色还没有默认音色时，需要先手动选择。
+3. 在**对白角色**中选择“小明”，点击**设为角色默认音色**。
+4. 新建另一个音频节点，填写下一句台词，选择同一模型配置和“小明”，即可带入保存的默认音色。
+
+要只改第二句，请打开填写第二句台词的音频节点，在该节点的音色控件中选择另一个音色。第一句和小明的默认音色各自保存。
+
+修改或清除角色默认音色，会影响以后选择角色时带入的音色，已保存的对白保留各自的音色。在画布上删除角色节点时，系统会隐藏该节点；已有对白保存的音色仍然保留。重新选择其他角色或音色时，请检查当前对白的音色设置。
 
 ## 查看和处理生成任务
 

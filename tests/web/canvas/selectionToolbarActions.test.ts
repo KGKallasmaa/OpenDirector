@@ -302,7 +302,23 @@ test("every single node kind converges primary bar to <= 5 controls without losi
     const motion = createNode(
       "motion",
       { x: 0, y: 0 },
-      { title: "Lower Third", src: "asset://motion.mp4", assetState: "ready" },
+      {
+        title: "Lower Third",
+        motion: {
+          width: 1920,
+          height: 1080,
+          fps: 30,
+          duration: 6,
+          web: {
+            version: 1,
+            baseWidth: 1920,
+            baseHeight: 1080,
+            theme: { background: "#0b1120", accentColor: "#6366f1", textColor: "#ffffff" },
+            html: '<div data-clip-id="t1">Hello</div>',
+            css: "",
+          },
+        },
+      },
     );
     const model = buildSelectionToolbarModel({
       node: motion,
@@ -312,11 +328,41 @@ test("every single node kind converges primary bar to <= 5 controls without losi
     assert.ok(model);
     assert.ok(model.primaryCount <= MAX_PRIMARY_TOOLBAR_ACTIONS);
     const { primaryIds, actionsById, optionIds } = collectActionIds(model);
-    assert.deepEqual(primaryIds, ["edit", "assistant", "preview", "more"]);
+    assert.deepEqual(primaryIds, ["edit", "output", "assistant", "preview", "more"]);
     assert.equal(actionsById.get("edit")?.label, "编辑动效");
+    assert.equal(actionsById.get("output")?.label, "导出视频");
+    assert.equal(actionsById.get("output")?.disabled, false);
     assert.ok(optionIds.includes("download"));
     actionsById.get("edit")?.run?.();
-    assert.deepEqual(calls, ["edit:default"]);
+    actionsById.get("output")?.run?.();
+    assert.deepEqual(calls, ["edit:default", "output"]);
+
+    const busyModel = buildSelectionToolbarModel({
+      node: motion,
+      t: makeTranslator("en-US"),
+      outputBusy: true,
+      ...fullCallbacks([]),
+    });
+    assert.ok(busyModel);
+    const busyCollected = collectActionIds(busyModel);
+    assert.equal(busyCollected.actionsById.get("output")?.disabled, true);
+    assert.equal(busyCollected.optionIds.includes("download"), false);
+  }
+
+  {
+    const emptyMotion = createNode("motion", { x: 0, y: 0 }, { title: "Blank Motion" });
+    const model = buildSelectionToolbarModel({
+      node: emptyMotion,
+      t: makeTranslator("en-US"),
+      ...fullCallbacks([]),
+    });
+    assert.ok(model);
+    assert.ok(model.primaryCount <= MAX_PRIMARY_TOOLBAR_ACTIONS);
+    const { primaryIds, actionsById, optionIds } = collectActionIds(model);
+    assert.deepEqual(primaryIds, ["edit", "output", "assistant", "more"]);
+    assert.equal(actionsById.get("output")?.label, "Export video");
+    assert.equal(actionsById.get("output")?.disabled, true);
+    assert.equal(optionIds.includes("download"), false);
   }
 
   {

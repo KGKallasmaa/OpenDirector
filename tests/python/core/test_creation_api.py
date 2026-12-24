@@ -807,20 +807,29 @@ async def test_event_hub_coalesces_dirty_flags_and_preserves_terminal_phase():
     hub.publish_job_phase(pid, 'job-1', 'running')
     hub.publish_job_phase(pid, 'job-1', None)
     hub.publish_job_phase(pid, 'job-2', 'finishing')
+    hub.publish_job_activity(pid, 'job-2', {'stage': 'queued', 'confirmedAt': 10})
+    hub.publish_job_activity(pid, 'job-2', {'stage': 'running', 'confirmedAt': 20})
     hub.publish_assistant_runs(pid, {'active': ['conv-1']})
-    commit, edit, runs, phases, deleted = hub.drain(sub)
+    commit, edit, runs, phases, activity, deleted = hub.drain(sub)
     assert commit is True
     assert edit is True
     assert runs == {'active': ['conv-1']}
     assert phases == {'job-1': None, 'job-2': 'finishing'}
+    assert activity == {'job-2': {'stage': 'running', 'confirmedAt': 20}}
     assert deleted is False
     assert hub.snapshot_job_phases(pid) == {'job-2': 'finishing'}
+    assert hub.snapshot_job_activity(pid) == {'job-2': {'stage': 'running', 'confirmedAt': 20}}
     assert hub.snapshot_assistant_runs(pid) == {'active': ['conv-1']}
 
+    hub.publish_job_activity(pid, 'job-2', None)
+    commit, edit, runs, phases, activity, deleted = hub.drain(sub)
+    assert activity == {'job-2': None}
+    assert hub.snapshot_job_activity(pid) == {}
     hub.publish_project_deleted(pid)
-    commit, edit, runs, phases, deleted = hub.drain(sub)
+    commit, edit, runs, phases, activity, deleted = hub.drain(sub)
     assert deleted is True
     assert hub.snapshot_job_phases(pid) == {}
+    assert hub.snapshot_job_activity(pid) == {}
     assert hub.snapshot_assistant_runs(pid) == {'active': []}
     hub.unsubscribe(sub)
 
@@ -886,6 +895,7 @@ async def check_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp
 
         monkeypatch.setattr(CreationProjects, 'changes', paged)
         hub.publish_job_phase(project_id, 'job-boot', 'running')
+        hub.publish_job_activity(project_id, 'job-boot', {'stage': 'queued', 'confirmedAt': 10})
         hub.publish_assistant_runs(project_id, {'active': ['conv-boot']})
 
         chunks: asyncio.Queue[bytes | None] = asyncio.Queue()
@@ -948,6 +958,7 @@ async def check_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp
             with local.transaction() as db:
                 assert local.editor(db, project_id)['conn_count'] == 1
             assert first['data']['jobPhases'] == {'job-boot': 'running'}
+            assert first['data']['jobActivity'] == {'job-boot': {'stage': 'queued', 'confirmedAt': 10}}
             assert first['data']['assistantRuns'] == {'active': ['conv-boot']}
 
             initial_event = await next_frame()
@@ -961,6 +972,7 @@ async def check_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp
             assert calls == ([0, 1] if commit_during_subscribe else [0, 1, 1])
 
             hub.publish_job_phase(project_id, 'job-boot', None)
+            hub.publish_job_activity(project_id, 'job-boot', None)
             hub.publish_assistant_runs(project_id, {'active': []})
             takeover = await asyncio.to_thread(
                 client.post,
@@ -973,15 +985,16 @@ async def check_subscribe_protocol_2_emits_bootstrap_hub_frames_and_deletion(tmp
 
             frames: list[dict] = []
             seen_types: set[str] = set()
-            for _ in range(10):
+            for _ in range(12):
                 msg = await next_frame()
                 frames.append(msg)
                 seen_types.add(msg['type'])
-                if {'edit_session', 'assistant_runs', 'job_phase'} <= seen_types:
+                if {'edit_session', 'assistant_runs', 'job_phase', 'job_activity'} <= seen_types:
                     break
-            assert {'edit_session', 'assistant_runs', 'job_phase'} <= seen_types
+            assert {'edit_session', 'assistant_runs', 'job_phase', 'job_activity'} <= seen_types
             assert [f for f in frames if f['type'] == 'edit_session'][-1]['data'] == {'mode': 'preview'}
             assert [f for f in frames if f['type'] == 'job_phase'][-1]['data'] == {'jobId': 'job-boot', 'phase': None}
+            assert [f for f in frames if f['type'] == 'job_activity'][-1]['data'] == {'jobId': 'job-boot', 'activity': None}
 
             hub.publish_project_deleted(project_id)
             deleted_frame = await next_frame()
