@@ -59,12 +59,30 @@ try {
   await page.getByText("已保存到本机", { exact: true }).waitFor();
 
   await addCanvasNode(page, "动效动画");
+  const composerDock = page.locator('.cw-composer-dock[data-node-kind="motion"]');
+  await composerDock.waitFor();
+  const canvasPrompt = composerDock.locator("textarea").first();
+  await canvasPrompt.fill("Preserve prompt across params");
+  await composerDock.locator('[data-motion-params-trigger="true"]').click();
+  const transparentSwitch = page.locator('[data-motion-transparent-toggle="true"]');
+  await transparentSwitch.waitFor();
+  await transparentSwitch.click();
+  await page.locator(".cw-card-motion-meta", { hasText: "透明底" }).waitFor();
+  await page.keyboard.press("Escape");
+  await transparentSwitch.waitFor({ state: "detached" });
+  assert.equal(await canvasPrompt.inputValue(), "Preserve prompt across params");
+
   const openBtn = page.getByRole("button", { name: "编辑动效", exact: true }).first();
   await openBtn.waitFor();
   await openBtn.click();
 
   const overlay = page.locator(".cw-motion-overlay");
   await overlay.waitFor();
+  assert.equal((await overlay.locator(".cw-m2-player-time strong").innerText()).trim(), "0.00");
+  assert.equal(
+    await overlay.locator('[data-motion-form="editor"] textarea').first().inputValue(),
+    "Preserve prompt across params",
+  );
 
   const loadTemplateBtn = overlay.getByRole("button", {
     name: "加载全元素可交互汇报样板",
@@ -143,6 +161,7 @@ try {
 
   await page.reload();
   await page.getByText("已保存到本机", { exact: true }).waitFor();
+  await page.locator('.cw-motion-card-surface[data-transparent="true"]').waitFor();
   const reopenBtn = page.getByRole("button", { name: "编辑动效", exact: true }).first();
   await reopenBtn.waitFor();
   await reopenBtn.click();
@@ -210,6 +229,17 @@ try {
   await reopenForNewChatBtn.waitFor();
   await reopenForNewChatBtn.click();
   await overlay.waitFor();
+  assert.equal(await overlay.locator('[data-templates-trigger="true"]').count(), 0);
+  assert.equal(await overlay.locator('[data-motion-advanced-drawer="true"]').count(), 0);
+  await overlay.locator('[data-layer-row-id] .cw-mi-layer-select').first().click();
+  await overlay.locator('[data-motion-clip-inspector="true"]').waitFor();
+  await overlay.locator('[data-motion-back-to-generate="true"]').click();
+  await overlay.locator('[data-motion-form="editor"]').waitFor();
+  await overlay.locator('[data-motion-advanced-toggle="true"]').click();
+  await overlay.locator('[data-motion-advanced-drawer="true"]').waitFor();
+  await overlay.locator('[data-advanced-tab="source"]').click();
+  await overlay.locator('[data-source-editor="html"]').waitFor();
+  await overlay.locator('[data-advanced-tab="chat"]').click();
   await overlay.getByText("保留原对话测试", { exact: true }).waitFor();
   await overlay.locator('[data-motion-tool-group="true"] > summary').click();
   assert.equal(
@@ -250,6 +280,9 @@ try {
   await reopenAfterFailBtn.waitFor();
   await reopenAfterFailBtn.click();
   await overlay.waitFor();
+  assert.equal(await overlay.locator('[data-motion-advanced-drawer="true"]').count(), 0);
+  await overlay.locator('[data-motion-advanced-toggle="true"]').click();
+  await overlay.locator('[data-motion-advanced-drawer="true"]').waitFor();
   await overlay.getByText("保留原对话测试", { exact: true }).waitFor();
   await overlay.locator('[data-motion-tool-group="true"] > summary').click();
   assert.equal(
@@ -604,6 +637,9 @@ try {
     await page.evaluate(() => Boolean(window.__motionVideoBase64Called)),
     false,
   );
+  assert.equal(await overlay.locator('[data-motion-advanced-drawer="true"]').count(), 0);
+  await overlay.locator('[data-motion-advanced-toggle="true"]').click();
+  await overlay.locator('[data-motion-advanced-drawer="true"]').waitFor();
   await overlay.locator('[data-motion-tool-group="true"] > summary').click();
   assert.equal(
     (await overlay.locator('[data-motion-tool-item="web_search"] .cw-md-tool-label').innerText()).trim(),

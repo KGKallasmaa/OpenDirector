@@ -7,6 +7,7 @@ import {
   type MotionWebDoc,
   type MotionWebMediaBinding,
 } from "./motionWebDoc.ts";
+import { buildMotionHtmlTagAttributes } from "./motionCanvasHelpers.ts";
 
 function escapeScriptClose(str: string): string {
   return str.replace(/<\/script/gi, "<\\/script");
@@ -79,8 +80,14 @@ export function buildWebMotionSrcdoc(options: {
   );
   const runtimeJs = escapeScriptClose(motionRuntimeCoreJs);
 
+  const htmlAttrs = buildMotionHtmlTagAttributes({
+    lang,
+    exportMode,
+    transparentBackground: web.transparentBackground,
+  });
+
   return `<!doctype html>
-<html lang="${lang}"${exportMode ? ' data-export-mode="true"' : ""}>
+<html ${htmlAttrs}>
 <head>
 <meta charset="utf-8" />
 ${cspTag}${baseTag}<meta name="viewport" content="width=device-width,initial-scale=1" />

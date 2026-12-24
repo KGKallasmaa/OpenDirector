@@ -1,7 +1,7 @@
 import type { CanvasNodeKind } from "../../providers/model.ts";
 
 export const COMPOSER_NODE_KINDS: ReadonlySet<CanvasNodeKind> =
-  new Set<CanvasNodeKind>(["text", "image", "video", "audio"]);
+  new Set<CanvasNodeKind>(["text", "image", "video", "audio", "motion"]);
 
 export function supportsGenerationComposer(
   kind: CanvasNodeKind,
