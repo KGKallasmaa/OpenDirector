@@ -274,7 +274,6 @@ class Installer:
         return phase if isinstance(phase, str) and phase else None
 
     def reset_preflight_phase(self) -> None:
-        """Reset stale attempt progress before a space preflight on an existing install."""
         path = self.layout.state
         if not path.exists():
             return
