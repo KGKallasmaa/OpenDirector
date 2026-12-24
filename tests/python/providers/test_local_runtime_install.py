@@ -20,6 +20,11 @@ from opendirector.infrastructure.cuda_inference import CATALOG, CUDA_PROJECT
 pytestmark = pytest.mark.cpu
 
 
+@pytest.fixture(autouse=True)
+def isolated_localappdata(tmp_path, monkeypatch):
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'appdata'))
+
+
 def test_runtime_lock_matches_manifest_and_pins_upstream_omni_with_matching_metal_artifacts():
     spec = load_catalog()['runtime']
     project = local_inference.RUNTIME_PROJECT
@@ -270,7 +275,7 @@ def test_auto_selects_one_verified_wheel_mirror(tmp_path, monkeypatch):
     a, b, c = policy.mirrors['pypi']
 
     async def probe(client, url, timeout):
-        assert timeout == 3
+        assert timeout == 6
         return {a: None, b: .2, c: .1, origin: .15}[url.removesuffix('test.whl')]
 
     monkeypatch.setattr(sources, 'probe', probe)
@@ -706,6 +711,12 @@ def test_platform_miss_beats_first_locked_wheel_and_failed_probes_are_bounded(tm
     miss = b'https://previous.example/packages/macosx_arm64.whl'
     assert uv_sources.probe_sample('pypi', urls, miss, {'pypi': 'https://previous.example/packages/'}) == urls[2]
     attempts = []
+    pauses = []
+
+    async def pause(delay):
+        pauses.append(delay)
+
+    monkeypatch.setattr(sources.asyncio, 'sleep', pause)
 
     async def probe(client, url, timeout):
         attempts.append(url)
@@ -716,7 +727,28 @@ def test_platform_miss_beats_first_locked_wheel_and_failed_probes_are_bounded(tm
     route = sources.SourceRoute(tmp_path, 'pypi', urls[2], policy)
     assert asyncio.run(route.select()) == origin
     assert asyncio.run(route.select()) == origin
-    assert len(attempts) == 3 and all(url.endswith('macosx_arm64.whl') for url in attempts)
+    assert attempts == [prefix + 'macosx_arm64.whl' for prefix in policy.mirrors['pypi']] * 4
+    assert pauses == [.5, 1, 2]
+
+
+def test_portable_proxy_recovers_on_last_retry(tmp_path, monkeypatch):
+    pauses = []
+    attempts = []
+
+    async def pause(delay):
+        pauses.append(delay)
+
+    async def probe(client, name, endpoint, sample, timeout):
+        attempts.append(timeout)
+        return .1 if len(attempts) == 4 else None
+
+    monkeypatch.setattr(sources.asyncio, 'sleep', pause)
+    monkeypatch.setattr(sources, 'endpoint_probe', probe)
+    policy = sources.policy_for(tmp_path)
+    route = sources.SourceRoute(tmp_path, 'comfyui-portable', '/https://github.com/runtime.7z', policy)
+    assert asyncio.run(route.select()) == 'https://gh-proxy.com'
+    assert attempts == [6] * 4
+    assert pauses == [.5, 1, 2]
 
 
 def test_shared_worker_missing_httpx_requires_targeted_repair(tmp_path, monkeypatch):
