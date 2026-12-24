@@ -991,6 +991,9 @@ export function LocalModelsPanel({
           {targetUnknown && (
             <div className="cw-local-remove cw-local-unknown" role="status" aria-live="polite">
               <p>{t("localModels.submissionUnknown")}</p>
+              {targetUnknown.requestPending && (
+                <p>{t("localModels.submissionPending")}</p>
+              )}
               <button
                 className="cw-settings-button"
                 onClick={() => void client.reconcile(wizard.id)}
@@ -1257,6 +1260,9 @@ export function LocalModelsPanel({
                   {unknown && (
                     <div className="cw-local-remove cw-local-unknown" role="status" aria-live="polite">
                       <p>{t("localModels.submissionUnknown")}</p>
+                      {unknown.requestPending && (
+                        <p>{t("localModels.submissionPending")}</p>
+                      )}
                       <button
                         className="cw-settings-button"
                         onClick={() => void client.reconcile(recipe.id)}

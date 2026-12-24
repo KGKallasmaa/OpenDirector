@@ -115,6 +115,7 @@ export const localModels = {
   "localModels.notInstalled": "Not deployed",
   "localModels.submitting": "Submitting deployment request…",
   "localModels.submissionUnknown": "Deployment status is unknown. Recheck status before trying again.",
+  "localModels.submissionPending": "The initial deployment request is still pending; retry remains locked until its outcome is confirmed.",
   "localModels.statusUnconfirmed": "Deployment status unconfirmed",
   "localModels.recheckStatus": "Recheck status",
   "localModels.state.preparing": "Preparing inference environment",

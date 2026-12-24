@@ -170,6 +170,7 @@ export interface LocalSubmission {
   reconcileDeadline?: number;
   reconcileError?: string;
   releaseOnBaseline?: boolean;
+  requestPending?: boolean;
 }
 
 const reconciliationTimeoutMs = 8000;
@@ -493,6 +494,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
         state: "submitting",
         baseline: localDeploymentBaseline(previous),
         reconcileDeadline: Date.now() + reconciliationTimeoutMs,
+        requestPending: true,
       });
     }
     try {
@@ -546,6 +548,12 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
               ...pending,
               state: "accepted",
               receipt: acceptedDeployment ?? pending.receipt,
+              requestPending: false,
+            });
+          } else {
+            updateSubmission(recipe, {
+              ...pending,
+              requestPending: false,
             });
           }
         } else if (settled) {
@@ -555,6 +563,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
           updateSubmission(recipe, {
             ...pending,
             state: "accepted",
+            requestPending: false,
             ...(acceptedDeployment ? { receipt: acceptedDeployment } : {}),
           });
         }
@@ -584,6 +593,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
           ...pending,
           reconcileError: preserved,
           releaseOnBaseline: pending.releaseOnBaseline || serverError,
+          requestPending: false,
         });
         if (alive.current) setError(preserved);
         return;
@@ -607,6 +617,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
             reconcileDeadline: deadline,
             reconcileError: failureMessage,
             releaseOnBaseline: serverError,
+            requestPending: false,
           });
           if (alive.current) setError(failureMessage);
           return;
@@ -618,6 +629,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
         reconcileDeadline: deadline,
         reconcileError: failureMessage,
         releaseOnBaseline: serverError,
+        requestPending: false,
       });
       if (alive.current) setError(failureMessage);
       const refreshed = await load();

@@ -209,8 +209,10 @@ export function localSubmissionSnapshotOutcome(
     }
     return options.manual ? "reconcile" : "wait";
   }
-  if (submission.state === "unknown" && options.manual)
+  if (submission.state === "unknown" && options.manual) {
+    if (submission.requestPending) return "wait";
     return baseline ? "release" : "reconcile";
+  }
   return "wait";
 }
 

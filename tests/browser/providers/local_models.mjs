@@ -724,6 +724,9 @@ try {
     const unknownText = zh ? "无法确认部署状态" : "Deployment status is unknown";
     const recheckText = zh ? "重新检查状态" : "Recheck status";
     const progressingText = zh ? "正在下载模型权重" : "Downloading model weights";
+    const pendingText = zh
+      ? "首次部署请求仍在等待响应，确认结果前暂不能重新提交。"
+      : "The initial deployment request is still pending; retry remains locked until its outcome is confirmed.";
     const downloadError = zh
       ? "下载未完成，重试会继续已有下载。"
       : "The download did not finish. Retry to resume it.";
@@ -1313,8 +1316,10 @@ try {
       let actionMode = "hold";
       const actionGate = Promise.withResolvers();
       let snapshotMode = "baseline";
+      let baselineReads = 0;
       const unrouteSnapshot = await installSnapshotRoute(page, snapshotUrl, async (json) => {
         if (snapshotMode === "accepted") json.deployments.push(acceptedProgressDeployment);
+        else baselineReads++;
         return json;
       });
       const unrouteAction = await installRoute(page, actionUrl, async (route) => {
@@ -1336,6 +1341,7 @@ try {
       assert.equal(posts, 1);
       assert.ok(await button.isDisabled());
       await dialog.getByRole("status").filter({ hasText: unknownText }).waitFor({ timeout: 12000 });
+      await dialog.getByText(pendingText, { exact: true }).waitFor();
       assert.ok(await button.isDisabled());
       assert.equal(await dialog.locator(".cw-omni-steps").count(), 0);
       assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
@@ -1344,10 +1350,21 @@ try {
       assert.equal(posts, 1);
       const recheck = dialog.getByRole("button", { name: recheckText, exact: true });
       assert.ok(await recheck.isEnabled());
+      const readsBefore = baselineReads;
+      await recheck.click();
+      for (let attempt = 0; attempt < 300 && baselineReads <= readsBefore; attempt++)
+        await page.waitForTimeout(10);
+      assert.ok(baselineReads > readsBefore);
+      await page.waitForTimeout(150);
+      await dialog.getByText(pendingText, { exact: true }).waitFor();
+      await dialog.getByRole("status").filter({ hasText: unknownText }).waitFor();
+      assert.ok(await button.isDisabled());
+      assert.equal(posts, 1);
       actionMode = "lateFail";
       actionGate.resolve();
       await dialog.getByRole("alert").filter({ hasText: "late server error" }).waitFor();
       await dialog.getByRole("status").filter({ hasText: unknownText }).waitFor();
+      await dialog.getByText(pendingText, { exact: true }).waitFor({ state: "detached" });
       assert.ok(await button.isDisabled());
       assert.equal(posts, 1);
       await recheck.click();
@@ -1370,8 +1387,10 @@ try {
       let actionMode = "hold";
       const actionGate = Promise.withResolvers();
       let snapshotMode = "baseline";
+      let baselineReads = 0;
       const unrouteSnapshot = await installSnapshotRoute(page, snapshotUrl, async (json) => {
         if (snapshotMode === "accepted") json.deployments.push(acceptedProgressDeployment);
+        else baselineReads++;
         return json;
       });
       const unrouteAction = await installRoute(page, actionUrl, async (route) => {
@@ -1383,10 +1402,22 @@ try {
       await button.click();
       await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
       await dialog.getByRole("status").filter({ hasText: unknownText }).waitFor({ timeout: 12000 });
+      await dialog.getByText(pendingText, { exact: true }).waitFor();
       assert.equal(posts, 1);
       assert.ok(await button.isDisabled());
       await button.evaluate((element) => element.click());
       await page.waitForTimeout(50);
+      assert.equal(posts, 1);
+      const recheck = dialog.getByRole("button", { name: recheckText, exact: true });
+      const readsBefore = baselineReads;
+      await recheck.click();
+      for (let attempt = 0; attempt < 300 && baselineReads <= readsBefore; attempt++)
+        await page.waitForTimeout(10);
+      assert.ok(baselineReads > readsBefore);
+      await page.waitForTimeout(150);
+      await dialog.getByText(pendingText, { exact: true }).waitFor();
+      await dialog.getByRole("status").filter({ hasText: unknownText }).waitFor();
+      assert.ok(await button.isDisabled());
       assert.equal(posts, 1);
       snapshotMode = "accepted";
       actionMode = "accept";
@@ -1394,6 +1425,7 @@ try {
       await dialog.getByText(progressingText, { exact: true }).waitFor();
       assert.equal(posts, 1);
       assert.equal(await dialog.getByRole("status").filter({ hasText: unknownText }).count(), 0);
+      assert.equal(await dialog.getByText(pendingText, { exact: true }).count(), 0);
       assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
       await unrouteSnapshot();
       await unrouteAction();

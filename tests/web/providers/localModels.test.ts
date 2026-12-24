@@ -768,6 +768,66 @@ test("Reconciliation deadline keeps the guard unknown without releasing", () => 
   assert.equal(localSubmissionWaiting(stop, stopped), undefined);
 });
 
+test("Pending initial action blocks baseline release until its request settles", () => {
+  const failedBaseline = deployment({
+    id: "deployment-deploy",
+    state: "failed",
+    errorCode: "local_model_download",
+    attempt: 1,
+    statusRevision: 5,
+  });
+  const pendingUnknown = submission({
+    action: "deploy",
+    state: "unknown",
+    baseline: localDeploymentBaseline(failedBaseline),
+    requestPending: true,
+    reconcileDeadline: 1000,
+    reconcileError: "server error",
+  });
+  assert.equal(
+    localSubmissionSnapshotOutcome(failedBaseline, pendingUnknown, {
+      now: 2000,
+      manual: true,
+    }),
+    "wait",
+  );
+  const emptyPending = submission({
+    action: "deploy",
+    state: "unknown",
+    baseline: undefined,
+    requestPending: true,
+  });
+  assert.equal(
+    localSubmissionSnapshotOutcome(undefined, emptyPending, {
+      now: 2000,
+      manual: true,
+    }),
+    "wait",
+  );
+  const settledRequest = { ...pendingUnknown, requestPending: false };
+  assert.equal(
+    localSubmissionSnapshotOutcome(failedBaseline, settledRequest, {
+      now: 2000,
+      manual: true,
+    }),
+    "release",
+  );
+  const newAttempt = deployment({
+    ...failedBaseline,
+    state: "preparing",
+    errorCode: null,
+    attempt: 2,
+    statusRevision: 1,
+  });
+  assert.equal(
+    localSubmissionSnapshotOutcome(newAttempt, pendingUnknown, {
+      now: 2000,
+      manual: true,
+    }),
+    "settled",
+  );
+});
+
 test("Manual reconciliation releases confirmed baseline and settles new attempts", () => {
   const failedBaseline = deployment({
     id: "deployment-deploy",
