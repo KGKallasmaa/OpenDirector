@@ -35,6 +35,7 @@ const workflows = [
   { name: "capability discovery", script: "tests/browser/providers/capability_discovery.mjs" },
   { name: "canvas composer placement", script: "tests/browser/canvas/canvas_composer_placement.mjs" },
   { name: "created node focus", script: "tests/browser/canvas/created_node_focus.mjs" },
+  { name: "created node focus retry", script: "tests/browser/canvas/created_node_focus_retry.mjs" },
   {
     name: "assistant reference dedupe",
     script: "tests/browser/agent/assistant_reference_dedupe.mjs",

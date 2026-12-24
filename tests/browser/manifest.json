@@ -574,6 +574,13 @@
       ]
     },
     {
+      "file": "canvas/created_node_focus_retry.mjs",
+      "lanes": [
+        "gate"
+      ],
+      "note": "Deterministic revision advance between helper read and command write verifies one rejected history.undo retries with fresh revision while preserving viewport, selection and focus."
+    },
+    {
       "file": "agent/assistant_reference_dedupe.mjs",
       "lanes": [
         "gate"

@@ -86,6 +86,34 @@ Windows 中等待原生成任务实际进入受控等待后再发送助手消息
 `agent_dependency_unavailable`。本地中英文上传、延迟订阅及完整生产预览与开发服务器旅程已通过；
 Linux CI 和要求的 Node 24.22.1 环境仍需单独验证。
 
+## Canvas created-node undo and workspace autosave
+
+`tests/browser/canvas/created_node_focus.mjs` reads a `canvas_item` revision for
+the affected node and then submits `history.undo`. The browser workspace also
+persists canvas changes on a debounced autosave. When that save advances the
+item revision between the read and POST, the server rejects the stale supplied
+`expectedVersions` with `revision_conflict` even though the history operation is
+valid. `tests/browser/support/workspaceCommand.mjs` waits for the saved
+workspace state before reading, retries only a rejected receipt whose issues
+all name `revision_conflict` for the requested canvas item with a freshly read
+revision, and fails on other issues or exhausted bounded attempts; product
+history and save rules stay unchanged. `tests/browser/canvas/created_node_focus_retry.mjs`
+uses the isolated fixture API, Vite and Chromium to advance the item revision
+deterministically between GET and POST, checks that a stale one-shot undo
+receives `revision_conflict`, and verifies one retried undo applies while
+retaining viewport, selection and assistant focus.
+
+`created_node_focus.mjs` 先用受影响节点的 `canvas_item` revision 提交
+`history.undo`，而画布工作区的防抖自动保存可能在读取与提交之间推进该
+revision，导致服务端拒绝过期的 `expectedVersions` 并返回
+`revision_conflict`，即使历史操作本身有效。测试辅助模块先等待工作区保存
+状态，仅在 receipt 为 `rejected` 且全部 issue 都是请求节点的
+`revision_conflict` 时读取新 revision 做有限重试；其它问题或重试耗尽直接
+失败，不改变产品历史或保存规则。确定性浏览器回归在真实隔离 API、Vite 与
+Chromium 中于 GET 与 POST 之间推进 revision，验证第一次过期的一次性 undo
+返回 `revision_conflict`，重试后的单次 undo 成功，且视口、选择与助手焦点
+保持不变。
+
 ## Canvas pointer tests at reduced zoom
 
 The toolbar top-bar test timed out on both main and PR #689 at 50% zoom. The center of the fixture node was behind the left rail, so the drag pressed Add Text. Use an exposed point on the node and check its hit target before sending pointer input. [Main run](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47344640055/job/145081431931) · [PR run](https://github.com/ThinkFlowLab/OpenDirector/actions/runs/47378835105/job/145201585744)

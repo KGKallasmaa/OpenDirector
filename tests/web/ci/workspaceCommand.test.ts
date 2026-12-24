@@ -76,6 +76,30 @@ test("workspace command fails immediately for any issue other than revision_conf
   assert.deepEqual(events, ["wait", "read:1", "call:1"]);
 });
 
+test("workspace command does not retry revision_conflict for another object", async () => {
+  const { events, send } = fixture([
+    {
+      status: "rejected",
+      issues: [{ code: "revision_conflict", objectId: "other-item" }],
+    },
+  ]);
+
+  await assert.rejects(send(), /history\.undo receipt issues: .*other-item/);
+  assert.deepEqual(events, ["wait", "read:1", "call:1"]);
+});
+
+test("workspace command does not retry a non-rejected status", async () => {
+  const { events, send } = fixture([
+    {
+      status: "accepted",
+      issues: [{ code: "revision_conflict", objectId: "item-1" }],
+    },
+  ]);
+
+  await assert.rejects(send(), /history\.undo receipt issues: .*revision_conflict/);
+  assert.deepEqual(events, ["wait", "read:1", "call:1"]);
+});
+
 test("workspace command fails after bounded revision_conflict retries", async () => {
   const rejected = {
     status: "rejected",
