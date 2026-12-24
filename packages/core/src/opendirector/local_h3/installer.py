@@ -434,7 +434,14 @@ class Installer:
                     json.dump(payload, handle, ensure_ascii=False)
                     handle.flush()
                     os.fsync(handle.fileno())
-                os.replace(temporary, path)
+                for attempt in range(4):
+                    try:
+                        os.replace(temporary, path)
+                        break
+                    except OSError:
+                        if attempt == 3:
+                            raise
+                        time.sleep(0.01 * (attempt + 1))
             except BaseException:
                 try:
                     os.unlink(temporary)
@@ -453,7 +460,13 @@ class Installer:
                     value = json.loads(path.read_text(encoding='utf-8-sig'))
                 except (OSError, ValueError):
                     value = None
-                if isinstance(value, dict) and value:
+                if isinstance(value, dict) and value and not (
+                    value.get('step')
+                    and not any(key in value for key in (
+                        'attemptStartedAt', 'startedAt', 'sampledAt', 'phaseStartedAt',
+                        'downloaded', 'total', 'percent', 'enabledCapabilities',
+                        'capabilities', 'installedAt'))
+                ):
                     self._state_snapshot = copy.deepcopy(value)
                     return copy.deepcopy(value)
                 if self._state_snapshot is not None:
@@ -523,8 +536,6 @@ class Installer:
         if not accept_license:
             raise LocalH3Error('local_h3_license')
         files = self.model_files(capabilities, reference)
-        require_space(*installation_space(self.layout.root, self.layout.models, files, self.runtime_ready(),
-                                          verify=self.verify_space_cache))
         total = catalog.artifact_bytes(files)
         self.layout.ensure()
         state = self.read_state()
@@ -535,8 +546,11 @@ class Installer:
             selected.append('r2v')
         for key in ('artifact', 'downloaded', 'total', 'percent', 'sampledAt', 'phaseStartedAt'):
             state.pop(key, None)
-        state.update({'startedAt': started, 'attemptStartedAt': now_ms,
+        state.update({'step': 'source', 'startedAt': started, 'attemptStartedAt': now_ms,
                       'comfyuiVersion': catalog.COMFYUI_VERSION, 'capabilities': selected})
+        self.publish_state(state)
+        require_space(*installation_space(self.layout.root, self.layout.models, files, self.runtime_ready(),
+                                          verify=self.verify_space_cache))
 
         def emit(step: str, **extra) -> None:
             stamp = int(time.time() * 1000)

@@ -124,46 +124,67 @@ export function localProgressSampledAt(
   return validNumber(progress?.sampledAt) ? progress!.sampledAt! : null;
 }
 
-function progressStage(progress: LocalDeployment["progress"]): number {
-  const value = progress?.phase ?? progress?.step;
-  if (!value) return 0;
-  if (
-    [
-      "source",
-      "environment",
-      "dependencies",
-      "preparing",
-      "waiting_runtime",
-      "checking_environment",
-      "creating_environment",
-      "installing_dependencies",
-      "resolving_files",
-    ].includes(value)
-  )
-    return 1;
-  if (
-    [
-      "weights",
-      "downloading_weights",
-      "downloading_dependency",
-      "downloading_package",
-      "merging_adapter",
-      "finalizing_download",
-    ].includes(value)
-  )
-    return 2;
-  if (
-    [
-      "installed",
-      "starting",
-      "launching_process",
-      "waiting_service",
-      "checking_service",
-      "registering_model",
-    ].includes(value)
-  )
-    return 3;
-  return 0;
+function hasTransferMetrics(
+  progress: LocalDeployment["progress"] | null | undefined,
+): boolean {
+  return Boolean(
+    progress &&
+      (validNumber(progress.completedBytes) ||
+        validNumber(progress.totalBytes) ||
+        validNumber(progress.percent)),
+  );
+}
+
+function carriesMissingMetrics(
+  previous: NonNullable<LocalDeployment["progress"]>,
+  next: NonNullable<LocalDeployment["progress"]>,
+  previousHasMetrics: boolean,
+): boolean {
+  return (
+    (previousHasMetrics && !hasTransferMetrics(next)) ||
+    (validNumber(previous.completedBytes) && !validNumber(next.completedBytes)) ||
+    (validNumber(previous.totalBytes) && !validNumber(next.totalBytes)) ||
+    (validNumber(previous.percent) && !validNumber(next.percent))
+  );
+}
+
+function compatibleProgress(
+  previous: NonNullable<LocalDeployment["progress"]>,
+  next: NonNullable<LocalDeployment["progress"]>,
+): boolean {
+  const previousPhase = validText(previous.phase) ? previous.phase : null;
+  const nextPhase = validText(next.phase) ? next.phase : null;
+  if (previousPhase && nextPhase && previousPhase !== nextPhase) return false;
+  const previousStep = validText(previous.step) ? previous.step : null;
+  const nextStep = validText(next.step) ? next.step : null;
+  if (previousStep && nextStep && previousStep !== nextStep) return false;
+  const previousArtifact = validText(previous.artifact)
+    ? previous.artifact
+    : null;
+  const nextArtifact = validText(next.artifact) ? next.artifact : null;
+  if (previousArtifact && nextArtifact && previousArtifact !== nextArtifact)
+    return false;
+  return true;
+}
+
+function mergeProgress(
+  previous: NonNullable<LocalDeployment["progress"]>,
+  next: NonNullable<LocalDeployment["progress"]>,
+): NonNullable<LocalDeployment["progress"]> {
+  const merged = { ...previous, ...next };
+  if (!validNumber(next.completedBytes) && validNumber(previous.completedBytes))
+    merged.completedBytes = previous.completedBytes;
+  if (!validNumber(next.totalBytes) && validNumber(previous.totalBytes))
+    merged.totalBytes = previous.totalBytes;
+  if (!validNumber(next.percent) && validNumber(previous.percent))
+    merged.percent = previous.percent;
+  if (!validNumber(next.bytesPerSecond) && validNumber(previous.bytesPerSecond))
+    merged.bytesPerSecond = previous.bytesPerSecond;
+  if (!hasTransferMetrics(next)) {
+    const previousSampledAt = localProgressSampledAt(previous);
+    if (previousSampledAt !== null) merged.sampledAt = previousSampledAt;
+  }
+  return merged;
 }
 
 export function isProgressReset(
@@ -177,27 +198,11 @@ export function isProgressReset(
   const nextAttempt = validNumber(next.attemptStartedAt)
     ? next.attemptStartedAt
     : null;
-  if (
+  return (
     previousAttempt !== null &&
     nextAttempt !== null &&
     previousAttempt !== nextAttempt
-  )
-    return true;
-  const previousCompleted = validNumber(previous.completedBytes)
-    ? previous.completedBytes
-    : null;
-  const nextCompleted = validNumber(next.completedBytes)
-    ? next.completedBytes
-    : null;
-  if (
-    previousCompleted !== null &&
-    nextCompleted !== null &&
-    nextCompleted < previousCompleted
-  )
-    return true;
-  const previousStage = progressStage(previous);
-  const nextStage = progressStage(next);
-  return previousStage >= 2 && nextStage > 0 && nextStage < previousStage;
+  );
 }
 
 export function localProgressAgeSeconds(
@@ -253,20 +258,35 @@ export function reconcileLocalProgress(
     let notice: LocalProgressNotice | null = carriedReset ? "reset" : null;
 
     if (progress) {
-      const updatedAt = localProgressSampledAt(progress) ?? now;
+      const reset = Boolean(
+        prior?.progress && isProgressReset(prior.progress, progress),
+      );
       if (
         prior?.hadProgress &&
         !busyStates.has(prior.state) &&
         (deployment.state === "preparing" || deployment.state === "downloading")
       )
         notice = "reset";
-      if (prior?.progress && isProgressReset(prior.progress, progress))
-        notice = "reset";
+      if (reset) notice = "reset";
+      let effective = progress;
+      let retained = false;
+      let updatedAt = localProgressSampledAt(progress) ?? now;
+      if (prior?.progress && !reset && compatibleProgress(prior.progress, progress)) {
+        const previousHasMetrics = hasTransferMetrics(prior.progress);
+        if (carriesMissingMetrics(prior.progress, progress, previousHasMetrics)) {
+          effective = mergeProgress(prior.progress, progress);
+          if (!hasTransferMetrics(progress) && previousHasMetrics) {
+            retained = true;
+            updatedAt =
+              localProgressSampledAt(prior.progress) ?? prior.updatedAt ?? now;
+          }
+        }
+      }
       cache[key] = {
         deploymentId: deployment.id,
         recipeId: deployment.recipeId,
         state: deployment.state,
-        progress,
+        progress: effective,
         updatedAt,
         observedAt: now,
         notice,
@@ -274,8 +294,8 @@ export function reconcileLocalProgress(
       };
       return {
         ...deployment,
-        progress,
-        progressRetained: false,
+        progress: effective,
+        progressRetained: retained,
         progressUpdatedAt: updatedAt,
         progressNotice: notice,
       };

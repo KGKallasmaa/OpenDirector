@@ -488,3 +488,88 @@ def test_shared_comfy_progress_uses_trusted_snapshot_after_transient_read_failur
     installer.layout.state.unlink()
     assert engine.progress()['downloaded'] == 50
     assert engine.progress()['sampledAt'] == 1234
+
+def test_retry_clears_previous_progress_before_space_preflight(tmp_path, monkeypatch):
+    from opendirector.local_h3 import installer as installer_module
+
+    engine = engine_for(tmp_path)
+    installer = engine.manager.installer
+    monkeypatch.setattr(MossInstaller, 'platform_ok', True)
+    artifact = catalog.Artifact('retry.bin', 10, hashlib.sha256(b'retry').hexdigest())
+    monkeypatch.setattr(installer, 'model_files', lambda *args, **kwargs: [artifact])
+    monkeypatch.setattr(installer, 'ensure_source', lambda: catalog.COMFYUI_VERSION)
+    monkeypatch.setattr(installer, 'ensure_env', lambda: None)
+    monkeypatch.setattr(installer, 'ensure_models', lambda **kwargs: {})
+    installer.layout.ensure()
+    installer.publish_state({
+        'step': 'weights', 'artifact': 'retry.bin', 'downloaded': 43, 'total': 100,
+        'percent': 43, 'attemptStartedAt': 500, 'sampledAt': 1000,
+        'phaseStartedAt': 900, 'enabledCapabilities': ['t2i'],
+    })
+    observed = {}
+
+    def require_space(*args, **kwargs):
+        observed['snapshot'] = installer.progress_state()
+        observed['disk'] = json.loads(installer.layout.state.read_text(encoding='utf-8'))
+        observed['progress'] = engine.progress()
+
+    monkeypatch.setattr(installer_module, 'require_space', require_space)
+    engine.worker = SimpleNamespace(is_alive=lambda: True)
+    installer.install(accept_license=True)
+    for state in (observed['snapshot'], observed['disk']):
+        assert state['step'] == 'source'
+        assert state['attemptStartedAt'] != 500
+        assert not any(key in state for key in (
+            'artifact', 'downloaded', 'total', 'percent', 'sampledAt', 'phaseStartedAt'))
+        assert state['enabledCapabilities'] == ['t2i']
+    progress = observed['progress']
+    assert progress['step'] == 'source'
+    assert progress['attemptStartedAt'] != 500
+    assert not any(key in progress for key in ('artifact', 'downloaded', 'total', 'percent'))
+
+
+def test_partial_state_file_and_transient_replace_failure_keep_trusted_progress(tmp_path, monkeypatch):
+    import os
+    from opendirector.local_h3.installer import Installer
+
+    installer = Installer(tmp_path)
+    installer.layout.ensure()
+    installer.publish_state({
+        'step': 'weights', 'downloaded': 43, 'total': 100, 'percent': 43,
+        'attemptStartedAt': 500, 'sampledAt': 1700000000000,
+        'phaseStartedAt': 1699999999000,
+    })
+    installer.layout.state.write_text('{"step": "weights"}', encoding='utf-8')
+    assert installer.read_state()['downloaded'] == 43
+    assert installer.progress_state()['downloaded'] == 43
+    original_replace = os.replace
+    attempts = []
+
+    def flaky_replace(source, target):
+        attempts.append(target)
+        if len(attempts) <= 2:
+            raise PermissionError('sharing violation')
+        return original_replace(source, target)
+
+    monkeypatch.setattr(os, 'replace', flaky_replace)
+    installer.publish_state({
+        'step': 'weights', 'downloaded': 44, 'total': 100, 'percent': 44,
+        'attemptStartedAt': 500, 'sampledAt': 1700000000500,
+        'phaseStartedAt': 1699999999000,
+    })
+    assert len(attempts) == 3
+    assert installer.read_state()['downloaded'] == 44
+    assert not any(entry.name.endswith('.tmp') for entry in installer.layout.root.iterdir())
+
+    def unavailable_replace(source, target):
+        raise PermissionError('still locked')
+
+    monkeypatch.setattr(os, 'replace', unavailable_replace)
+    with pytest.raises(PermissionError):
+        installer.publish_state({
+            'step': 'weights', 'downloaded': 45, 'total': 100, 'percent': 45,
+            'attemptStartedAt': 500, 'sampledAt': 1700000001000,
+            'phaseStartedAt': 1699999999000,
+        })
+    assert installer.read_state()['downloaded'] == 44
+    assert not any(entry.name.endswith('.tmp') for entry in installer.layout.root.iterdir())
