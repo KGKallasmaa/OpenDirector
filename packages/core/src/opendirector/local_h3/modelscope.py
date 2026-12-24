@@ -9,9 +9,11 @@ and the finished file is checked against the pinned SHA-256.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
+import socket
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -20,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
+import httpcore
 import httpx
 
 from opendirector.local_download_sources import ORIGINS
@@ -123,32 +126,150 @@ def _write_meta(part: Path, size: int, sha256: str, done: list[list[int]]) -> No
     os.replace(temporary, meta)
 
 
+_active = threading.local()
+
+
+class _CancelHandle:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._stream = None
+        self.cancelled = False
+
+    def attach(self, stream) -> bool:
+        with self._lock:
+            self._stream = stream
+            return self.cancelled
+
+    def detach(self, stream) -> None:
+        with self._lock:
+            if self._stream is stream:
+                self._stream = None
+
+    def cancel(self) -> None:
+        with self._lock:
+            self.cancelled = True
+            stream = self._stream
+        if stream is not None:
+            stream.cancel()
+
+
+class _WatchStream:
+    def __init__(self, inner) -> None:
+        self._inner = inner
+
+    def _run(self, operation, error_type):
+        handle = getattr(_active, 'handle', None)
+        if handle is None:
+            return operation()
+        cancelled = handle.attach(self)
+        try:
+            if cancelled:
+                raise error_type('cancelled')
+            return operation()
+        finally:
+            handle.detach(self)
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._run(lambda: self._inner.read(max_bytes, timeout=timeout), httpcore.ReadError)
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        return self._run(lambda: self._inner.write(buffer, timeout=timeout), httpcore.WriteError)
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        def upgrade():
+            return _WatchStream(self._inner.start_tls(ssl_context, server_hostname=server_hostname,
+                                                      timeout=timeout))
+        return self._run(upgrade, httpcore.ConnectError)
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def cancel(self) -> None:
+        try:
+            sock = self._inner.get_extra_info('socket')
+        except Exception:
+            sock = None
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        try:
+            self._inner.close()
+        except Exception:
+            pass
+
+    def get_extra_info(self, info: str):
+        return self._inner.get_extra_info(info)
+
+
+class _CancelBackend:
+    def __init__(self, inner) -> None:
+        self._inner = inner if inner is not None else httpcore.SyncBackend()
+
+    def connect_tcp(self, *args, **kwargs):
+        return _WatchStream(self._inner.connect_tcp(*args, **kwargs))
+
+    def connect_unix_socket(self, *args, **kwargs):
+        return _WatchStream(self._inner.connect_unix_socket(*args, **kwargs))
+
+
+def _cancellable_client(client: httpx.Client) -> httpx.Client | None:
+    transport = getattr(client, '_transport', None)
+    pool = getattr(transport, '_pool', None)
+    if not isinstance(transport, httpx.HTTPTransport) or pool is None:
+        return None
+    try:
+        clone_pool = copy.copy(pool)
+        clone_pool._connections = []
+        clone_pool._requests = []
+        if hasattr(clone_pool, '_optional_thread_lock'):
+            clone_pool._optional_thread_lock = type(pool._optional_thread_lock)()
+        clone_pool._network_backend = _CancelBackend(getattr(pool, '_network_backend', None))
+        clone_transport = httpx.HTTPTransport()
+        clone_transport._pool = clone_pool
+        return httpx.Client(transport=clone_transport, follow_redirects=client.follow_redirects,
+                            timeout=client.timeout, headers=client.headers, cookies=client.cookies)
+    except (AttributeError, TypeError):
+        return None
+
+
 @contextmanager
 def _stream(client: httpx.Client, url: str, headers: dict[str, str],
             cancel: threading.Event | None):
-    with client.stream('GET', url, headers=headers) as response:
-        stop = threading.Event()
-
-        def watch() -> None:
-            if cancel is None:
-                return
-            while not stop.wait(0.05):
-                if cancel.is_set():
-                    try:
-                        response.close()
-                    except Exception:
-                        pass
-                    return
-
-        watcher = threading.Thread(target=watch, name='modelscope-cancel', daemon=True) if cancel else None
-        if watcher is not None:
-            watcher.start()
-        try:
+    if cancel is None:
+        with client.stream('GET', url, headers=headers) as response:
             yield response
-        finally:
-            stop.set()
-            if watcher is not None:
-                watcher.join(timeout=0.5)
+        return
+    stop = threading.Event()
+    handle = _CancelHandle()
+    previous = getattr(_active, 'handle', None)
+    _active.handle = handle
+
+    def watch() -> None:
+        while not stop.wait(0.05):
+            if cancel.is_set():
+                handle.cancel()
+                return
+
+    watcher = threading.Thread(target=watch, name='modelscope-cancel', daemon=True)
+    watcher.start()
+    try:
+        with client.stream('GET', url, headers=headers) as response:
+            if cancel.is_set():
+                handle.cancel()
+                raise LocalH3Cancelled(path=Path(url).name)
+            yield response
+    finally:
+        stop.set()
+        watcher.join(timeout=0.5)
+        if previous is None:
+            try:
+                delattr(_active, 'handle')
+            except AttributeError:
+                pass
+        else:
+            _active.handle = previous
 
 
 def _range_target(client: httpx.Client, url: str, size: int,
@@ -237,88 +358,95 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
         raise LocalH3Cancelled(path=destination.name)
     destination.parent.mkdir(parents=True, exist_ok=True)
     part = destination.with_name(destination.name + '.part')
-    final_url = url if url.startswith(ORIGINS['huggingface'] + '/') else _range_target(client, url, size, cancel)
-    if cancel is not None and cancel.is_set():
-        raise LocalH3Cancelled(path=destination.name)
-    done = _load_meta(part, size, sha256)
-    if not part.is_file() or part.stat().st_size != size:
-        done = []
-        with part.open('wb') as handle:
-            handle.truncate(size)
-        _write_meta(part, size, sha256, done)
-    done_indexes = {item[0] for item in done}
-    pending = [item for item in _chunks(size, chunk_bytes) if item[0] not in done_indexes]
-    transferred = sum(item[2] - item[1] + 1 for item in done)
-    lock = threading.Lock()
-
-    if progress:
-        progress(transferred, size)
-
-    def work(chunk: tuple[int, int, int]) -> None:
-        nonlocal transferred
-        index, start, end = chunk
-        written = _fetch_range(client, final_url, start, end, part, cancel)
-        with lock:
-            if cancel is not None and cancel.is_set():
-                raise LocalH3Cancelled(path=destination.name)
-            done.append([index, start, end])
-            done.sort()
-            _write_meta(part, size, sha256, done)
-            transferred += written
-            if progress:
-                progress(min(transferred, size), size)
-
-    limit = max(1, workers)
-    with ThreadPoolExecutor(max_workers=limit) as pool:
-        queue = iter(pending)
-        active: set[Future] = set()
-        failure: BaseException | None = None
-
-        def fill() -> None:
-            while len(active) < limit:
-                if cancel is not None and cancel.is_set():
-                    return
-                chunk = next(queue, None)
-                if chunk is None:
-                    return
-                active.add(pool.submit(work, chunk))
-
-        fill()
-        while active:
-            finished, active = wait(active, timeout=0.1, return_when=FIRST_COMPLETED)
-            for future in finished:
-                if future.cancelled():
-                    continue
-                error = future.exception()
-                if error is not None and failure is None:
-                    failure = error
-            if cancel is not None and cancel.is_set():
-                for future in active:
-                    future.cancel()
-            if failure is None and not (cancel is not None and cancel.is_set()):
-                fill()
+    owned_client = _cancellable_client(client) if cancel is not None else None
+    active_client = owned_client or client
+    try:
+        final_url = (url if url.startswith(ORIGINS['huggingface'] + '/')
+                     else _range_target(active_client, url, size, cancel))
         if cancel is not None and cancel.is_set():
             raise LocalH3Cancelled(path=destination.name)
-        if failure is not None:
+        done = _load_meta(part, size, sha256)
+        if not part.is_file() or part.stat().st_size != size:
+            done = []
+            with part.open('wb') as handle:
+                handle.truncate(size)
+            _write_meta(part, size, sha256, done)
+        done_indexes = {item[0] for item in done}
+        pending = [item for item in _chunks(size, chunk_bytes) if item[0] not in done_indexes]
+        transferred = sum(item[2] - item[1] + 1 for item in done)
+        lock = threading.Lock()
+
+        if progress:
+            progress(transferred, size)
+
+        def work(chunk: tuple[int, int, int]) -> None:
+            nonlocal transferred
+            index, start, end = chunk
+            written = _fetch_range(active_client, final_url, start, end, part, cancel)
+            with lock:
+                if cancel is not None and cancel.is_set():
+                    raise LocalH3Cancelled(path=destination.name)
+                done.append([index, start, end])
+                done.sort()
+                _write_meta(part, size, sha256, done)
+                transferred += written
+                if progress:
+                    progress(min(transferred, size), size)
+
+        limit = max(1, workers)
+        with ThreadPoolExecutor(max_workers=limit) as pool:
+            queue = iter(pending)
+            active: set[Future] = set()
+            failure: BaseException | None = None
+
+            def fill() -> None:
+                while len(active) < limit:
+                    if cancel is not None and cancel.is_set():
+                        return
+                    chunk = next(queue, None)
+                    if chunk is None:
+                        return
+                    active.add(pool.submit(work, chunk))
+
+            fill()
+            while active:
+                finished, active = wait(active, timeout=0.1, return_when=FIRST_COMPLETED)
+                for future in finished:
+                    if future.cancelled():
+                        continue
+                    error = future.exception()
+                    if error is not None and failure is None:
+                        failure = error
+                if cancel is not None and cancel.is_set():
+                    for future in active:
+                        future.cancel()
+                if failure is None and not (cancel is not None and cancel.is_set()):
+                    fill()
             if cancel is not None and cancel.is_set():
-                raise LocalH3Cancelled(path=destination.name) from failure
-            raise failure
-    if cancel is not None and cancel.is_set():
-        raise LocalH3Cancelled(path=destination.name)
-    if progress:
-        progress(size, size)
-    if cancel is not None and cancel.is_set():
-        raise LocalH3Cancelled(path=destination.name)
-    digest = sha256_file(part, cancel=cancel) if cancel is not None else sha256_file(part)
-    if digest != sha256:
-        part.unlink(missing_ok=True)
+                raise LocalH3Cancelled(path=destination.name)
+            if failure is not None:
+                if cancel is not None and cancel.is_set():
+                    raise LocalH3Cancelled(path=destination.name) from failure
+                raise failure
+        if cancel is not None and cancel.is_set():
+            raise LocalH3Cancelled(path=destination.name)
+        if progress:
+            progress(size, size)
+        if cancel is not None and cancel.is_set():
+            raise LocalH3Cancelled(path=destination.name)
+        digest = sha256_file(part, cancel=cancel) if cancel is not None else sha256_file(part)
+        if digest != sha256:
+            part.unlink(missing_ok=True)
+            part.with_name(part.name + '.json').unlink(missing_ok=True)
+            raise LocalH3Error('local_h3_integrity', path=destination.name)
+        if cancel is not None and cancel.is_set():
+            raise LocalH3Cancelled(path=destination.name)
+        os.replace(part, destination)
         part.with_name(part.name + '.json').unlink(missing_ok=True)
-        raise LocalH3Error('local_h3_integrity', path=destination.name)
-    if cancel is not None and cancel.is_set():
-        raise LocalH3Cancelled(path=destination.name)
-    os.replace(part, destination)
-    part.with_name(part.name + '.json').unlink(missing_ok=True)
-    return 'downloaded'
+        return 'downloaded'
+    finally:
+        if owned_client is not None:
+            owned_client.close()
 
 
 def download_all(client: httpx.Client, base: Path, entries: Iterable[tuple[str, str, int, str]],

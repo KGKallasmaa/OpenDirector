@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -131,7 +132,8 @@ def _record_verification(records: dict[str, object], path: Path, stat: os.stat_r
 
 
 def _weight_usage(root: Path, models: Path, files: Iterable[catalog.Artifact],
-                  *, verify: bool = False) -> list[dict[str, object]]:
+                  *, verify: bool = False,
+                  cancel: threading.Event | None = None) -> list[dict[str, object]]:
     rows = []
     records = _load_verified_weights()
     changed = False
@@ -145,7 +147,9 @@ def _weight_usage(root: Path, models: Path, files: Iterable[catalog.Artifact],
         same_size = stat is not None and path.is_file() and stat.st_size == item.size
         if verify:
             if same_size:
-                present = modelscope.verify(path, item.size, item.sha256)
+                present = (modelscope.verify(path, item.size, item.sha256, cancel=cancel)
+                           if cancel is not None else
+                           modelscope.verify(path, item.size, item.sha256))
                 try:
                     current = path.stat()
                 except OSError:
@@ -159,7 +163,9 @@ def _weight_usage(root: Path, models: Path, files: Iterable[catalog.Artifact],
             if state is not None:
                 present = state
             else:
-                present = modelscope.verify(path, item.size, item.sha256)
+                present = (modelscope.verify(path, item.size, item.sha256, cancel=cancel)
+                           if cancel is not None else
+                           modelscope.verify(path, item.size, item.sha256))
                 try:
                     current = path.stat()
                 except OSError:
@@ -196,7 +202,8 @@ def _directory_size(path: Path) -> int:
     return total
 
 
-def runtime_space(root: Path, runtime_ready: bool) -> dict[str, object]:
+def runtime_space(root: Path, runtime_ready: bool, *,
+                  cancel: threading.Event | None = None) -> dict[str, object]:
     runtime_dir = root / 'runtime'
     if runtime_ready:
         occupied = _directory_size(runtime_dir / f'portable-{catalog.COMFYUI_VERSION}')
@@ -206,7 +213,10 @@ def runtime_space(root: Path, runtime_ready: bool) -> dict[str, object]:
     remaining_download = 0
     for item in catalog.RUNTIME_ARTIFACTS:
         target = runtime_dir / item.filename
-        if modelscope.verify(target, item.size, item.sha256):
+        verified = (modelscope.verify(target, item.size, item.sha256, cancel=cancel)
+                    if cancel is not None else
+                    modelscope.verify(target, item.size, item.sha256))
+        if verified:
             cached = item.size
             remaining = 0
         else:
@@ -232,17 +242,18 @@ def _volume_requirements(root: Path, models: Path, runtime_ready: bool, *,
 
 def space_requirements(root: Path, models: Path, files: Iterable[catalog.Artifact],
                        runtime_ready: bool, *, verify: bool = False,
-                       runtime_cached: int = 0) -> list[tuple[Path, int, int, int]]:
-    weights = sum(int(row['remaining']) for row in _weight_usage(root, models, files, verify=verify))
+                       runtime_cached: int = 0, cancel: threading.Event | None = None) -> list[tuple[Path, int, int, int]]:
+    weights = sum(int(row['remaining']) for row in _weight_usage(root, models, files, verify=verify,
+                                                                 cancel=cancel))
     return _volume_requirements(root, models, runtime_ready, runtime_cached=runtime_cached,
                                 weights=weights)
 
 
 def installation_space(root: Path, models: Path, files: Iterable[catalog.Artifact],
                        runtime_ready: bool, *, verify: bool = False,
-                       runtime_cached: int = 0) -> tuple[Path, int, int]:
+                       runtime_cached: int = 0, cancel: threading.Event | None = None) -> tuple[Path, int, int]:
     volumes = space_requirements(root, models, files, runtime_ready, verify=verify,
-                                 runtime_cached=runtime_cached)
+                                 runtime_cached=runtime_cached, cancel=cancel)
     return min(((path, free, runtime + weights) for path, free, runtime, weights in volumes),
                key=lambda entry: entry[1] - entry[2])
 

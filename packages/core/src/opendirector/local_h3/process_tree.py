@@ -66,6 +66,66 @@ def guard_child(process: subprocess.Popen):
         return None
 
 
+def descendant_processes(pid: int) -> set[int] | None:
+    if os.name != 'nt' or not pid:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        class ProcessEntry32W(ctypes.Structure):
+            _fields_ = [('dwSize', wintypes.DWORD),
+                        ('cntUsage', wintypes.DWORD),
+                        ('th32ProcessID', wintypes.DWORD),
+                        ('th32DefaultHeapID', ctypes.c_size_t),
+                        ('th32ModuleID', wintypes.DWORD),
+                        ('cntThreads', wintypes.DWORD),
+                        ('th32ParentProcessID', wintypes.DWORD),
+                        ('pcPriClassBase', ctypes.c_long),
+                        ('dwFlags', wintypes.DWORD),
+                        ('szExeFile', wintypes.WCHAR * 260)]
+
+        snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+        invalid = ctypes.c_void_p(-1).value
+        if not snapshot or snapshot == invalid:
+            return None
+        try:
+            children: dict[int, set[int]] = {}
+            entry = ProcessEntry32W()
+            entry.dwSize = ctypes.sizeof(ProcessEntry32W)
+            ok = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+            while ok:
+                parent = int(entry.th32ParentProcessID)
+                child = int(entry.th32ProcessID)
+                if child and child != pid:
+                    children.setdefault(parent, set()).add(child)
+                entry.dwSize = ctypes.sizeof(ProcessEntry32W)
+                ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+            descendants: set[int] = set()
+            pending = [pid]
+            while pending:
+                parent = pending.pop()
+                for child in children.get(parent, ()):
+                    if child not in descendants:
+                        descendants.add(child)
+                        pending.append(child)
+            return descendants
+        finally:
+            kernel32.CloseHandle(snapshot)
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
 def _job_api():
     import ctypes
     from ctypes import wintypes

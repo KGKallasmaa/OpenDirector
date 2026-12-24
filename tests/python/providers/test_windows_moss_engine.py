@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import json
 import sys
 import threading
 import time
@@ -1050,3 +1051,141 @@ def test_cancel_cleanup_failure_returns_cancel_error_instead_of_cancelled(tmp_pa
     record = asyncio.run(engine.deployment(recipe.id))
     assert record['state'] == 'failed' and record['errorCode'] == 'local_model_cancel'
     assert not engine.cancelled
+
+
+@pytest.mark.parametrize('kind', ['moss', 'h3'])
+def test_install_preflight_verification_cancel_returns_cancelled(tmp_path, monkeypatch, kind):
+    from opendirector.local_h3 import modelscope
+
+    engine, _, _ = _runtime_engine(tmp_path, monkeypatch, kind)
+    recipe = engine.recipes()[0]
+    installer = engine.manager.installer
+    monkeypatch.setattr(type(installer), 'platform_ok', True)
+    item = catalog.Artifact('weights/preflight-cached.bin', 4, hashlib.sha256(b'abcd').hexdigest())
+    monkeypatch.setattr(installer, 'model_files', lambda *args, **kwargs: [item])
+    target = installer.layout.models / item.path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b'abcd')
+    monkeypatch.setattr(local_hardware, 'existing_parent', lambda path: SimpleNamespace(
+        stat=lambda: SimpleNamespace(st_dev=1)))
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 100 << 30)
+    started = threading.Event()
+    real_sha = modelscope.sha256_file
+
+    def slow_sha(path, block=8 * 1024 ** 2, cancel=None):
+        started.set()
+        deadline = time.monotonic() + 5
+        while not (cancel is not None and cancel.is_set()):
+            if time.monotonic() > deadline:
+                raise AssertionError('preflight verification ignored cancellation')
+            time.sleep(0.01)
+        return real_sha(path, block=block, cancel=cancel)
+
+    monkeypatch.setattr(modelscope, 'sha256_file', slow_sha)
+    monkeypatch.setattr(installer, 'ensure_source',
+                        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('source reached')))
+    if kind == 'h3':
+        _deploy(engine, recipe, accept_license=True)
+    else:
+        _deploy(engine, recipe)
+    assert started.wait(2)
+    result = _stop(engine, recipe)
+    assert result['cancelled'] is True
+    engine.worker.join(2)
+    assert not engine.installing and engine.cancelled
+    assert asyncio.run(engine.deployment(recipe.id))['state'] == 'cancelled'
+
+
+def test_moss_remove_after_cancel_clears_partials_and_keeps_complete_weights(tmp_path, monkeypatch):
+    engine, _, _ = _runtime_engine(tmp_path, monkeypatch, 'moss')
+    recipe = engine.recipes()[0]
+    installer = engine.manager.installer
+    layout = installer.layout
+    layout.ensure()
+    layout.state.write_text(json.dumps({
+        'memoryProfile': 'bf16', 'accelerated': True,
+        'capabilities': ['t2i', 'accelerated'],
+        'enabledCapabilities': ['t2i', 'accelerated'],
+    }), encoding='utf-8')
+    complete = layout.models / moss.DIFFUSION.path
+    complete.parent.mkdir(parents=True, exist_ok=True)
+    complete.write_bytes(b'complete')
+    part_destination = layout.models / moss.VAE.path
+    part = part_destination.with_name(part_destination.name + '.part')
+    runtime_part = (layout.root / 'runtime'
+                    / (catalog.RUNTIME_ARTIFACTS[0].filename + '.part'))
+    runtime_part.parent.mkdir(parents=True, exist_ok=True)
+    runtime_part.write_bytes(b'package-partial')
+    runtime_part.with_name(runtime_part.name + '.json').write_text('{}')
+    started = threading.Event()
+
+    def install(self, *, accept_license=False, capabilities=None, reference=False, progress=None, cancel=None):
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(b'partial')
+        part.with_name(part.name + '.json').write_text('{}')
+        started.set()
+        while not (cancel is not None and cancel.is_set()):
+            time.sleep(0.01)
+        raise LocalH3Cancelled()
+
+    monkeypatch.setattr(installer, 'install', types.MethodType(install, installer))
+    _deploy(engine, recipe)
+    assert started.wait(2)
+    assert _stop(engine, recipe)['cancelled'] is True
+    assert installer.status().partial_bytes == len(b'partial')
+    assert asyncio.run(engine.deployment(recipe.id))['state'] == 'cancelled'
+
+    asyncio.run(engine.execute(recipe, LocalAction(action='remove', deployment_id=recipe.id)))
+    assert not part.exists() and not part.with_name(part.name + '.json').exists()
+    assert not runtime_part.exists() and not runtime_part.with_name(runtime_part.name + '.json').exists()
+    assert complete.read_bytes() == b'complete'
+    assert installer.status().partial_bytes == 0
+    assert installer.interrupted_progress() is None
+    assert asyncio.run(engine.deployment(recipe.id)) is None
+
+
+def test_h3_framework_remove_after_cancel_clears_partials_and_keeps_complete_weights(tmp_path, monkeypatch):
+    engine, _, _ = _runtime_engine(tmp_path, monkeypatch, 'h3')
+    recipe = engine.recipes()[0]
+    installer = engine.manager.installer
+    layout = installer.layout
+    layout.ensure()
+    monkeypatch.setattr(engine.manager.supervisor, 'running', lambda: None)
+    monkeypatch.setattr(engine.manager.supervisor, 'stop', lambda **kwargs: False)
+    monkeypatch.setattr(engine.manager.supervisor, 'require_stopped', lambda: None)
+    layout.state.write_text(json.dumps({
+        'capabilities': ['t2v'], 'enabledCapabilities': ['t2v']}), encoding='utf-8')
+    complete = layout.models / catalog.VIDEO_VAE.path
+    complete.parent.mkdir(parents=True, exist_ok=True)
+    complete.write_bytes(b'complete')
+    part_destination = layout.models / catalog.FRAME_MODEL.path
+    part = part_destination.with_name(part_destination.name + '.part')
+    runtime_part = (layout.root / 'runtime'
+                    / (catalog.RUNTIME_ARTIFACTS[0].filename + '.part'))
+    runtime_part.parent.mkdir(parents=True, exist_ok=True)
+    runtime_part.write_bytes(b'package-partial')
+    started = threading.Event()
+
+    def install(self, *, accept_license=False, capabilities=None, reference=False, progress=None, cancel=None):
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(b'partial')
+        part.with_name(part.name + '.json').write_text('{}')
+        started.set()
+        while not (cancel is not None and cancel.is_set()):
+            time.sleep(0.01)
+        raise LocalH3Cancelled()
+
+    monkeypatch.setattr(installer, 'install', types.MethodType(install, installer))
+    _deploy(engine, recipe, accept_license=True)
+    assert started.wait(2)
+    assert _stop(engine, recipe)['cancelled'] is True
+    assert installer.status().partial_bytes == len(b'partial')
+    assert asyncio.run(engine.deployment(recipe.id))['state'] == 'cancelled'
+
+    result = asyncio.run(engine.perform(LocalAction(action='remove', framework=True)))
+    assert result['partial_bytes'] == 0
+    assert not part.exists() and not part.with_name(part.name + '.json').exists()
+    assert not runtime_part.exists()
+    assert complete.read_bytes() == b'complete'
+    assert installer.interrupted_progress() is None
+    assert asyncio.run(engine.deployment(recipe.id))['state'] != 'cancelled'

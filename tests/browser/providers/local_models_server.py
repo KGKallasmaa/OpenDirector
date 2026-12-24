@@ -81,7 +81,7 @@ original_modelscope_verify = h3_modelscope.verify
 sparse_runtime_files: set[str] = set()
 
 
-def fixture_verify(path: Path, size: int, sha256: str) -> bool:
+def fixture_verify(path: Path, size: int, sha256: str, cancel=None) -> bool:
     try:
         resolved = str(Path(path).resolve())
         if (resolved in sparse_runtime_files and Path(path).is_file()
@@ -89,7 +89,7 @@ def fixture_verify(path: Path, size: int, sha256: str) -> bool:
             return True
     except OSError:
         pass
-    return original_modelscope_verify(path, size, sha256)
+    return original_modelscope_verify(path, size, sha256, cancel=cancel)
 
 
 h3_modelscope.verify = fixture_verify

@@ -107,6 +107,8 @@ class InstallStatus:
     env_ready: bool
     weights_ready: bool
     weights_bytes: int
+    partial_bytes: int = 0
+    runtime_partial_bytes: int = 0
     missing: list[str] = field(default_factory=list)
     capabilities: dict[str, bool] = field(default_factory=dict)
     running: bool = False
@@ -249,18 +251,36 @@ class Installer:
             from opendirector.local_h3 import process_tree
             if job:
                 return process_tree.terminate_job(job)
-            try:
-                result = subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
-                                        capture_output=True, text=True, timeout=10)
-            except (OSError, subprocess.SubprocessError):
+            descendants = process_tree.descendant_processes(process.pid)
+            if descendants is None:
                 return False
-            if result.returncode != 0:
-                return False
-            try:
-                process.wait(timeout=2)
-            except (OSError, subprocess.SubprocessError):
-                pass
-            return process.poll() is not None
+            if process.poll() is None:
+                try:
+                    result = subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
+                                            capture_output=True, text=True, timeout=10)
+                except (OSError, subprocess.SubprocessError):
+                    return False
+                if result.returncode != 0:
+                    return False
+                try:
+                    process.wait(timeout=2)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                remaining = process_tree.descendant_processes(process.pid)
+                if remaining is None:
+                    return False
+                if not remaining:
+                    return process.poll() is not None
+                for pid in remaining:
+                    try:
+                        subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'],
+                                       capture_output=True, text=True, timeout=10)
+                    except (OSError, subprocess.SubprocessError):
+                        return False
+                time.sleep(0.05)
+            return False
         import signal
         group = pgid or process.pid
         try:
@@ -299,10 +319,12 @@ class Installer:
         if process.poll() is None:
             return False
         if os.name == 'nt':
+            from opendirector.local_h3 import process_tree
             if job:
-                from opendirector.local_h3 import process_tree
-                return process_tree.job_active_processes(job) == 0
-            return True
+                active = process_tree.job_active_processes(job)
+                return active is not None and active == 0
+            descendants = process_tree.descendant_processes(process.pid)
+            return descendants is not None and not descendants
         try:
             os.killpg(pgid or process.pid, 0)
         except ProcessLookupError:
@@ -642,10 +664,15 @@ class Installer:
         files = self.model_files(capabilities, reference)
         missing = [artifact.path for artifact in files if not self.layout.has_weight(artifact)]
         weights_bytes = 0
+        partial_bytes = 0
         for artifact in self.all_files:
             weight_path = self.layout.models / artifact.path
             if weight_path.is_file():
                 weights_bytes += weight_path.stat().st_size
+            partial_bytes += self._partial_size(weight_path)
+        runtime_partial_bytes = sum(
+            self._partial_size(self.layout.portable.parent / artifact.filename)
+            for artifact in catalog.RUNTIME_ARTIFACTS)
         enabled = self._enabled_capabilities()
         ready = {item.id: item.id in enabled and self.capability_ready(item.id, files)
                  for item in self.capabilities}
@@ -654,7 +681,8 @@ class Installer:
         return InstallStatus(installed=installed, root=str(self.layout.root),
                              platform_ok=self.platform_ok, source_version=source_version,
                              env_ready=self.env_ready(), weights_ready=not missing,
-                             weights_bytes=weights_bytes, missing=missing,
+                             weights_bytes=weights_bytes, partial_bytes=partial_bytes,
+                             runtime_partial_bytes=runtime_partial_bytes, missing=missing,
                              capabilities=ready,
                              running=running, port=port, pid=pid)
 
@@ -679,10 +707,22 @@ class Installer:
         self.layout.state.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
 
     @staticmethod
-    def _remove_artifact(destination: Path) -> None:
-        destination.unlink(missing_ok=True)
+    def _remove_partial(destination: Path) -> None:
         destination.with_name(destination.name + '.part').unlink(missing_ok=True)
         destination.with_name(destination.name + '.part.json').unlink(missing_ok=True)
+
+    @staticmethod
+    def _partial_size(destination: Path) -> int:
+        try:
+            part = destination.with_name(destination.name + '.part')
+            return part.stat().st_size if part.is_file() else 0
+        except OSError:
+            return 0
+
+    @classmethod
+    def _remove_artifact(cls, destination: Path) -> None:
+        destination.unlink(missing_ok=True)
+        cls._remove_partial(destination)
 
     def uninstall(self, *, capabilities=None, models: bool = False,
                   framework: bool = False) -> InstallStatus:
@@ -713,6 +753,12 @@ class Installer:
                     if artifact.path not in needed:
                         self._remove_artifact(layout.models / artifact.path)
             enabled = remaining
+        elif not models and not capabilities:
+            for artifact in self.all_files:
+                self._remove_partial(layout.models / artifact.path)
+        if not framework:
+            for artifact in catalog.RUNTIME_ARTIFACTS:
+                self._remove_partial(layout.portable.parent / artifact.filename)
         self._write_enabled(enabled)
         self.clear_interrupted()
         return self.status()
@@ -733,9 +779,11 @@ class Installer:
         if not accept_license:
             raise LocalH3Error('local_h3_license')
         files = self.model_files(capabilities, reference)
+        runtime_cached = runtime_space(self.layout.root, self.runtime_ready(),
+                                       cancel=cancel)['cachedBytes']
         require_space(*installation_space(self.layout.root, self.layout.models, files, self.runtime_ready(),
-                                          verify=True,
-                                          runtime_cached=runtime_space(self.layout.root, self.runtime_ready())['cachedBytes']))
+                                          verify=True, runtime_cached=runtime_cached, cancel=cancel))
+        self._check_cancel(cancel)
         total = catalog.artifact_bytes(files)
         self.layout.ensure()
         state = _read_json(self.layout.state)

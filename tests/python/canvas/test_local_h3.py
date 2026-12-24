@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -2131,3 +2132,176 @@ def test_installer_run_reports_unconfirmed_cleanup_after_natural_exit(tmp_path, 
                 os.kill(child_pid, signal.SIGKILL)
             except OSError:
                 pass
+
+
+def test_download_cancel_interrupts_pre_header_stall_without_server_release(tmp_path):
+    data = b'x' * 4096
+    digest = hashlib.sha256(data).hexdigest()
+    accepted = threading.Event()
+    released = threading.Event()
+
+    class PreHeaderHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.headers.get('Range') == 'bytes=0-0':
+                self.send_response(206)
+                self.send_header('Content-Range', f'bytes 0-0/{len(data)}')
+                self.send_header('Content-Length', '1')
+                self.end_headers()
+                self.wfile.write(data[:1])
+                return
+            accepted.set()
+            released.wait(5)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), PreHeaderHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    destination = tmp_path / 'preheader.bin'
+    cancel = threading.Event()
+    outcome = {}
+
+    def run_target():
+        try:
+            with httpx.Client(timeout=httpx.Timeout(120, connect=5)) as client:
+                modelscope.download(client, f'http://127.0.0.1:{server.server_address[1]}/preheader',
+                                    destination, size=len(data), sha256=digest, workers=1,
+                                    chunk_bytes=len(data), cancel=cancel)
+        except BaseException as error:
+            outcome['error'] = error
+
+    worker = threading.Thread(target=run_target, daemon=True)
+    try:
+        worker.start()
+        assert accepted.wait(5)
+        cancel.set()
+        worker.join(2)
+        assert not worker.is_alive(), 'pre-header stalled request did not wake on cancellation'
+    finally:
+        released.set()
+        server.shutdown()
+        worker.join(2)
+    assert isinstance(outcome.get('error'), LocalH3Cancelled)
+    assert not destination.exists()
+    assert destination.with_name(destination.name + '.part').exists()
+
+
+def test_install_preflight_verification_honors_cancel_on_resume(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from opendirector.local_h3 import catalog
+    from opendirector.local_h3.installer import Installer
+
+    payload = b'cached-weight'
+    item = catalog.Artifact('diffusion_models/cached.safetensors', len(payload),
+                            hashlib.sha256(payload).hexdigest())
+    installer = Installer(tmp_path / 'root')
+    installer.layout.models = tmp_path / 'models'
+    target = installer.layout.models / item.path
+    target.parent.mkdir(parents=True)
+    target.write_bytes(payload)
+    monkeypatch.setattr(installer, 'model_files', lambda *args, **kwargs: [item])
+    monkeypatch.setattr(Installer, 'platform_ok', True)
+    monkeypatch.setattr(local_hardware, 'existing_parent', lambda path: SimpleNamespace(
+        stat=lambda: SimpleNamespace(st_dev=1)))
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 100 << 30)
+    started = threading.Event()
+    real_sha = modelscope.sha256_file
+
+    def slow_sha(path, block=8 * 1024 ** 2, cancel=None):
+        started.set()
+        deadline = time.monotonic() + 5
+        while not (cancel is not None and cancel.is_set()):
+            if time.monotonic() > deadline:
+                raise AssertionError('preflight verification ignored cancellation')
+            time.sleep(0.01)
+        return real_sha(path, block=block, cancel=cancel)
+
+    monkeypatch.setattr(modelscope, 'sha256_file', slow_sha)
+    monkeypatch.setattr(installer, 'ensure_source',
+                        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('source reached')))
+    cancel = threading.Event()
+    outcome = {}
+
+    def run_install():
+        try:
+            installer.install(accept_license=True, cancel=cancel)
+        except BaseException as error:
+            outcome['error'] = error
+
+    worker = threading.Thread(target=run_install, daemon=True)
+    worker.start()
+    assert started.wait(5)
+    cancel.set()
+    worker.join(3)
+    assert not worker.is_alive(), 'preflight verification blocked cancellation'
+    assert isinstance(outcome.get('error'), LocalH3Cancelled)
+    assert not (installer.layout.root / 'state.json').exists()
+
+
+def test_windows_no_job_cleanup_requires_descendant_verification(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from opendirector.local_h3 import installer as module, process_tree
+    from opendirector.local_h3.installer import Installer
+
+    monkeypatch.setattr(module, 'os', SimpleNamespace(name='nt', environ=os.environ))
+
+    class Process:
+        pid = 4242
+
+        def poll(self):
+            return 0
+
+    process = Process()
+    monkeypatch.setattr(process_tree, 'descendant_processes', lambda pid: {99})
+    assert Installer._cleanup_confirmed(process) is False
+    monkeypatch.setattr(process_tree, 'descendant_processes', lambda pid: set())
+    assert Installer._cleanup_confirmed(process) is True
+    monkeypatch.setattr(process_tree, 'descendant_processes', lambda pid: None)
+    assert Installer._cleanup_confirmed(process) is False
+
+    calls = []
+
+    def taskkill(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(module.subprocess, 'run', taskkill)
+    results = iter([{99}, {99}, None])
+    monkeypatch.setattr(process_tree, 'descendant_processes', lambda pid: next(results))
+    assert Installer._terminate_process(process) is False
+    assert calls == [['taskkill', '/PID', '99', '/T', '/F']]
+
+    installer = Installer(tmp_path / 'no-job')
+    monkeypatch.setattr(process_tree, 'descendant_processes', lambda pid: None)
+    assert installer._terminate_record(process) is False
+    assert installer._cancel_cleanup_failed is True
+
+
+def test_windows_no_job_termination_verifies_descendants_are_cleared(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from opendirector.local_h3 import installer as module, process_tree
+    from opendirector.local_h3.installer import Installer
+
+    monkeypatch.setattr(module, 'os', SimpleNamespace(name='nt', environ=os.environ))
+
+    class Process:
+        pid = 4242
+
+        def poll(self):
+            return 0
+
+    process = Process()
+    calls = []
+
+    def taskkill(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(module.subprocess, 'run', taskkill)
+    results = iter([{99}, {99}, set()])
+    monkeypatch.setattr(process_tree, 'descendant_processes', lambda pid: next(results))
+    assert Installer._terminate_process(process) is True
+    assert calls == [['taskkill', '/PID', '99', '/T', '/F']]

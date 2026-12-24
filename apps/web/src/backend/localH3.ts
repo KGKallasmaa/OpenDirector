@@ -111,6 +111,8 @@ export interface LocalH3Status {
   env_ready: boolean;
   weights_ready: boolean;
   weights_bytes: number;
+  partial_bytes: number;
+  runtime_partial_bytes: number;
   missing: string[];
   capabilities: Record<string, boolean>;
   artifacts: LocalH3Artifact[];
