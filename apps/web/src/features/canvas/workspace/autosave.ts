@@ -1,13 +1,17 @@
 import type { ProjectSnapshot } from "../../../contracts/generated.ts";
 import type { CanvasDocument } from "../../providers/model.ts";
-import type { SaveQueueEntryOptions } from "../saveQueue.ts";
+import type { SaveQueue, SaveQueueEntryOptions } from "../saveQueue.ts";
 
 export interface AutosaveState {
   epoch: () => number;
   current: () => CanvasDocument;
 }
 
-/** Whether a scheduled automatic save still belongs to the live document. */
+export type PendingWorkspaceSave = {
+  snapshot: CanvasDocument;
+  saveView: boolean;
+};
+
 export function canRunScheduledAutosave(
   scheduledEpoch: number,
   snapshot: CanvasDocument,
@@ -21,7 +25,6 @@ export function canRunScheduledAutosave(
   );
 }
 
-/** Execution-time guard for a queued automatic save. */
 export function automaticSaveEntry(
   snapshot: CanvasDocument,
   scheduledEpoch: number,
@@ -34,7 +37,22 @@ export function automaticSaveEntry(
   };
 }
 
-/** Install a clean external projection refresh and invalidate older autosaves. */
+export function enqueueWorkspaceSave(
+  queue: SaveQueue<PendingWorkspaceSave>,
+  snapshot: CanvasDocument,
+  saveView: boolean,
+  automatic: boolean,
+  scheduledEpoch: number,
+  state: AutosaveState,
+) {
+  if (!automatic) return queue.enqueue({ snapshot, saveView });
+  return queue.enqueue(
+    { snapshot, saveView },
+    snapshot.id,
+    automaticSaveEntry(snapshot, scheduledEpoch, state),
+  );
+}
+
 export function installRefreshedProjection(
   projection: { baseline: CanvasDocument; basis: ProjectSnapshot },
   snapshot: ProjectSnapshot,

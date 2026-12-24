@@ -1,9 +1,7 @@
 /** Serialize saves, replacing only an unstarted automatic save at the tail.
  * Explicit saves are barriers: work before them cannot absorb later edits. */
 export interface SaveQueueEntryOptions {
-  /** Automatic background saves may be dropped before execution when stale. */
   automatic?: boolean;
-  /** Execution-time guard for automatic saves. Explicit saves ignore it. */
   isCurrent?: () => boolean;
 }
 
@@ -57,8 +55,6 @@ export class SaveQueue<T> {
       this.pending.isCurrent = options.isCurrent;
       return this.pending.promise;
     }
-    const automatic = options.automatic ?? false;
-    const isCurrent = options.isCurrent;
     this.queued += 1;
     const task: {
       value: T;
@@ -69,13 +65,12 @@ export class SaveQueue<T> {
     } = {
       value,
       key,
-      automatic,
-      isCurrent,
+      automatic: options.automatic ?? false,
+      isCurrent: options.isCurrent,
       promise: this.tail
         .then(async () => {
           if (this.pending === task) this.pending = undefined;
-          // A stale automatic save must not overwrite a refreshed document.
-          if (automatic && isCurrent && !isCurrent()) return true;
+          if (task.automatic && task.isCurrent && !task.isCurrent()) return true;
           this.saving = true;
           try {
             return await this.save(task.value);

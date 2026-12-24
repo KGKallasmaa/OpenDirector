@@ -18,8 +18,8 @@ import type {
 import { sameCanvasContent } from "../../../apps/web/src/features/canvas/history.ts";
 import { SaveQueue } from "../../../apps/web/src/features/canvas/saveQueue.ts";
 import {
-  automaticSaveEntry,
   canRunScheduledAutosave,
+  enqueueWorkspaceSave,
   installRefreshedProjection,
 } from "../../../apps/web/src/features/canvas/workspace/autosave.ts";
 import type { CanvasDocument } from "../../../apps/web/src/features/providers/model.ts";
@@ -200,7 +200,6 @@ async function harness() {
     } as CommandReceipt;
   }) as typeof client.command;
 
-  // Public external editor.save, followed by the client refresh that delivers it.
   const externalEdit = (text: string) => {
     const current = snapshot.editorDocuments.find(
       (doc): doc is TimelineDocument => doc.id === editor.id,
@@ -255,21 +254,23 @@ function workspaceSaveQueue(
       return false;
     }
   });
+  const state = {
+    epoch: readEpoch,
+    current: () => historyCurrent.present,
+  };
   const persist = (
     snapshot: CanvasDocument,
     saveView = true,
     automatic = false,
-  ) => {
-    if (!automatic) return queue.enqueue({ snapshot, saveView });
-    return queue.enqueue(
-      { snapshot, saveView },
-      snapshot.id,
-      automaticSaveEntry(snapshot, readEpoch(), {
-        epoch: readEpoch,
-        current: () => historyCurrent.present,
-      }),
+  ) =>
+    enqueueWorkspaceSave(
+      queue,
+      snapshot,
+      saveView,
+      automatic,
+      state.epoch(),
+      state,
     );
-  };
   return { queue, persist };
 }
 
@@ -292,8 +293,6 @@ test("Workspace autosave — clean external edit then UI continuation saves once
     () => epoch,
   );
 
-  // Hold the queue so the automatic save is already queued when the external
-  // projection refresh arrives.
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -313,8 +312,6 @@ test("Workspace autosave — clean external edit then UI continuation saves once
     viewport: historyCurrent.present.viewport,
     settings: historyCurrent.present.settings,
   };
-  // Clean projection refresh installs the refreshed projection and invalidates
-  // earlier autosave scheduling before React renders the new history document.
   installRefreshedProjection(projection, client.snapshot, merged, () => {
     epoch += 1;
   });
@@ -330,11 +327,8 @@ test("Workspace autosave — clean external edit then UI continuation saves once
 
   release();
   assert.equal(await staleAuto, true);
-  // The refreshed history document renders before the UI continuation commits.
   historyCurrent.present = merged;
 
-  // UI continuation follows commitEditorData: wait for queued saves, flush the
-  // current workspace document, then apply through the pinned editor session.
   epoch += 1;
   await queue.wait();
   assert.equal(await persist(historyCurrent.present), true);
@@ -407,6 +401,33 @@ test("Workspace autosave — scheduled timers require both the same epoch and cu
     canRunScheduledAutosave(1, other, state, false),
     false,
   );
+});
+
+test("Save Queue — coalesced automatic entries persist the latest current snapshot", async () => {
+  const seen: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let current = "first";
+  const queue = new SaveQueue<string>(async (value) => {
+    seen.push(value);
+    return true;
+  });
+  assert.equal(queue.runWhenIdle(async () => gate), true);
+  const first = queue.enqueue("first", "project-a", {
+    automatic: true,
+    isCurrent: () => current === "first",
+  });
+  current = "latest";
+  const latest = queue.enqueue("latest", "project-a", {
+    automatic: true,
+    isCurrent: () => current === "latest",
+  });
+  assert.equal(first, latest);
+  release();
+  assert.equal(await latest, true);
+  assert.deepEqual(seen, ["latest"]);
 });
 
 test("Save Queue — stale automatic entries are dropped while explicit entries remain barriers", async () => {

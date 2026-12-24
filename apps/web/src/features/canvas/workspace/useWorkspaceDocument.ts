@@ -2,8 +2,8 @@
 import { pinnedReferenceAssets } from "../../library/pinnedReferenceAssets.ts";
 import { SaveQueue } from "../saveQueue.ts";
 import {
-  automaticSaveEntry,
   canRunScheduledAutosave,
+  enqueueWorkspaceSave,
   installRefreshedProjection,
 } from "./autosave.ts";
 import { useCallback, useEffect, useRef } from "react";
@@ -265,15 +265,15 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
       snapshot: CanvasDocument,
       saveView = true,
       automatic = false,
-    ): Promise<boolean> => {
-      if (!automatic)
-        return saveQueue.current!.enqueue({ snapshot, saveView });
-      return saveQueue.current!.enqueue(
-        { snapshot, saveView },
-        snapshot.id,
-        automaticSaveEntry(snapshot, autosaveEpoch.current, autosaveState),
-      );
-    },
+    ): Promise<boolean> =>
+      enqueueWorkspaceSave(
+        saveQueue.current!,
+        snapshot,
+        saveView,
+        automatic,
+        autosaveEpoch.current,
+        autosaveState,
+      ),
     [],
   );
   const commitCanvasCommand = async (value: CanvasCommand, failureMessage: string) => {
@@ -677,8 +677,6 @@ export function useWorkspaceDocument(rt: WorkspaceRuntime, readOnly: boolean) {
           const known = new Set(
             (projection.basis?.canvasItems ?? []).map((item) => item.id),
           );
-          // A timer scheduled for the old document must not write it back
-          // against the refreshed projection and revert this external edit.
           installRefreshedProjection(
             projection,
             snapshot,
