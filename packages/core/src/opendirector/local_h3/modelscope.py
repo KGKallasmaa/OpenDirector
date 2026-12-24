@@ -77,7 +77,8 @@ def verify(path: Path, size: int, sha256: str,
     if not path.is_file() or path.stat().st_size != size:
         return False
     active = None if cancel is not None and cancel.is_set() else cancel
-    return sha256_file(path, cancel=active) == sha256
+    digest = sha256_file(path, cancel=active) if active is not None else sha256_file(path)
+    return digest == sha256
 
 
 def _chunks(size: int, chunk_bytes: int) -> list[tuple[int, int, int]]:
@@ -226,7 +227,9 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
         workers = WORKERS
     if chunk_bytes is None:
         chunk_bytes = CHUNK_BYTES
-    if verify(destination, size, sha256, cancel=cancel):
+    reused = (verify(destination, size, sha256, cancel=cancel)
+              if cancel is not None else verify(destination, size, sha256))
+    if reused:
         if progress:
             progress(size, size)
         return 'reused'
@@ -306,7 +309,7 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
         progress(size, size)
     if cancel is not None and cancel.is_set():
         raise LocalH3Cancelled(path=destination.name)
-    digest = sha256_file(part, cancel=cancel)
+    digest = sha256_file(part, cancel=cancel) if cancel is not None else sha256_file(part)
     if digest != sha256:
         part.unlink(missing_ok=True)
         part.with_name(part.name + '.json').unlink(missing_ok=True)

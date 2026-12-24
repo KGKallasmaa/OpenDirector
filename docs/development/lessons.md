@@ -524,3 +524,9 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 - **Evidence / 证据** — The local installer in 0.2.1 used POSIX virtual environment paths and macOS launchctl even when Desktop used a Windows installer. A failed install could leave a CLI file behind. / 0.2.1 的本地服务安装流程仍使用 POSIX 虚拟环境路径和 macOS 的 launchctl。安装失败后可能留下命令行文件。
 - **Check / 检查** — Start with a clean Windows profile. Check a missing dependency, reopen the panel, retry installation and confirm that a second profile reads the same projects without taking control of the running process. / 使用全新 Windows 配置，检查缺少依赖时的提示，重新打开面板后重试安装，确认第二个配置能读取相同工程，且不能关闭原进程。
 - **First installation / 首次安装** — A service pinned to 0.1.8 passed the lifecycle smoke even after PyPI offered 0.1.9. Compare the installed distribution and running version with an independent stable wheel resolution, then wait for the first update check. / 即使 PyPI 已提供 0.1.9，固定安装 0.1.8 仍能通过启停测试。应独立解析兼容稳定版，对照安装版本和运行版本，再等待首次更新检查完成。
+
+## CLI subprocesses inherit platform limits
+
+[PR #1330](https://github.com/ThinkFlowLab/OpenDirector/pull/1330) exposed two risks when routing MCP through an isolated CLI. Redirected text output can use a legacy encoding after a successful write, and large inline source arguments can prevent process startup. Check explicit UTF-8 across both streams, replay a Unicode write and compare the full persisted Motion source above the platform argument limit.
+
+通过隔离的 CLI 转发 MCP 请求时，写入成功后重定向输出仍可能使用旧编码，大段源码也可能超过进程参数上限。应核对输入输出编码，重放含中文和表情符号的写入，并逐字比较超过系统参数长度限制的动效源码与保存结果。
