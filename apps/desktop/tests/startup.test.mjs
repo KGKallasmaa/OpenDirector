@@ -75,9 +75,12 @@ test('startup window is visible and localized before the Host becomes ready', as
     assert.equal(windows[0].visible, true);
     assert.equal(windows[0].view.state, 'starting');
     assert.equal(windows[0].view.theme, 'dark');
-    assert.equal(windows[0].view.title, locale === 'zh-CN' ? '正在启动 OpenDirector' : 'Starting OpenDirector');
-    if (locale === 'zh-CN') assert.match(windows[0].view.detail, /等待本地服务就绪/);
-    else assert.match(windows[0].view.detail, /Waiting for the local service/);
+    assert.equal(windows[0].view.brand, 'OpenDirector');
+    assert.equal(windows[0].view.title, locale === 'zh-CN' ? '正在启动本地服务' : 'Starting local service');
+    if (locale === 'zh-CN') assert.match(windows[0].view.detail, /首次启动可能需要一点时间/);
+    else assert.match(windows[0].view.detail, /First startup after installation/);
+    assert.equal(windows[0].view.guidance, '');
+    assert.equal(windows[0].view.diagnostics, null);
     ready.resolve({});
     await running;
     assert.equal(controller.state, 'ready');
@@ -199,7 +202,13 @@ test('startup timeout and failure show localized recovery actions and invoke the
     assert.equal(view.strings.quit, locale === 'zh-CN' ? '退出' : 'Quit');
     assert.match(view.detail, locale === 'zh-CN' ? /本地服务未能在规定时间内启动/ : /did not start in time/);
     assert.doesNotMatch(view.detail, /Host startup timed out/);
-    assert.match(view.detail, locale === 'zh-CN' ? /诊断日志：\/tmp\/desktop\.log/ : /diagnostics log: \/tmp\/desktop\.log/);
+    assert.doesNotMatch(view.detail, /desktop\.log/);
+    assert.match(view.guidance, locale === 'zh-CN' ? /重试.*诊断目录/ : /Retry.*diagnostics folder/);
+    assert.equal(view.diagnostics.path, '/tmp/desktop.log');
+    assert.equal(view.diagnostics.label, locale === 'zh-CN' ? '诊断详情' : 'Diagnostics details');
+    assert.equal(view.diagnostics.logLabel, locale === 'zh-CN' ? '诊断日志' : 'Diagnostics log');
+    assert.equal(view.diagnostics.copyPath, locale === 'zh-CN' ? '复制路径' : 'Copy path');
+    assert.equal(view.diagnostics.copied, locale === 'zh-CN' ? '已复制' : 'Copied');
     assert.equal(diagnostics, 0);
     assert.equal(quit, 0);
     await controller.perform('logs');
@@ -228,9 +237,40 @@ test('known startup failures are localized without leaking raw English details',
     assert.match(chinese.detail, zh);
     assert.doesNotMatch(english.detail, /\.log.*internal detail/);
     assert.doesNotMatch(chinese.detail, /Host |Invalid runtime|Runtime platform|control limit|internal detail/);
-    assert.match(english.detail, /diagnostics log: \/logs\/desktop\.log/);
-    assert.match(chinese.detail, /诊断日志：\/logs\/desktop\.log/);
+    assert.doesNotMatch(english.detail, /\/logs\/desktop\.log/);
+    assert.doesNotMatch(chinese.detail, /\/logs\/desktop\.log/);
+    assert.equal(english.diagnostics.path, '/logs/desktop.log');
+    assert.equal(chinese.diagnostics.path, '/logs/desktop.log');
+    assert.match(english.guidance, /Select Retry/);
+    assert.match(chinese.guidance, /重试/);
   }
+});
+
+test('long log paths stay in diagnostics instead of crowding the main message', () => {
+  const longPath = '/Users/very-long-user-name/' + 'nested-folder-for-diagnostics-and-logs/'.repeat(8) + 'desktop.log';
+  for (const locale of ['en-US', 'zh-CN']) {
+    const view = startupView({ locale, state: 'error', detail: 'Host startup timed out', logFile: longPath });
+    assert.equal(view.diagnostics.path, longPath);
+    assert.ok(!view.title.includes(longPath));
+    assert.ok(!view.detail.includes(longPath));
+    assert.ok(!view.guidance.includes(longPath));
+  }
+});
+
+test('startup page keeps brand assets and unbroken, left-aligned diagnostics layout', () => {
+  const html = readFileSync(fileURLToPath(new URL('../src/startup.html', import.meta.url)), 'utf8');
+  const css = readFileSync(fileURLToPath(new URL('../src/startup.css', import.meta.url)), 'utf8');
+  const logo = readFileSync(fileURLToPath(new URL('../src/open_director_logo.png', import.meta.url)));
+  assert.equal(logo.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.match(html, /src="open_director_logo\.png"/);
+  assert.match(html, /id="brand"/);
+  assert.match(html, /<details class="diagnostics" id="diagnostics" hidden>/);
+  assert.match(css, /\.diagnostics summary \{[^}]*white-space: nowrap;/s);
+  assert.match(css, /\.diagnostics-log-label \{[^}]*white-space: nowrap;/s);
+  assert.match(css, /\.log-path \{[^}]*overflow-x: auto;[^}]*text-align: left;[^}]*white-space: pre;/s);
+  assert.doesNotMatch(css, /\.log-path \{[^}]*text-align:\s*center/s);
+  assert.match(css, /PingFang SC/);
+  assert.match(css, /@keyframes slide/);
 });
 
 test('startup failure restores and focuses a hidden or minimized startup window', async () => {
@@ -361,9 +401,14 @@ test('migration IPC handler is registered once and dispatches to the latest hand
   assert.equal(await handlers.get('migration:action')({}, 'detect'), 'first');
 });
 
-test('startup page script applies localized query views, updates, and action URLs', () => {
-  const elements = Object.fromEntries(['title', 'detail', 'progress', 'actions', 'retry', 'logs', 'quit']
-    .map(id => [id, { textContent: '', hidden: false, listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; } }]));
+test('startup page script applies localized views, diagnostics, copy, and action URLs', async () => {
+  const ids = ['startup', 'brand', 'title', 'detail', 'guidance', 'progress', 'actions',
+    'diagnostics', 'diagnostics-label', 'log-label', 'log-path', 'copy-path', 'retry', 'logs', 'quit'];
+  const elements = Object.fromEntries(ids.map(id => [id, {
+    textContent: '', hidden: false, dataset: {}, attrs: {},
+    setAttribute(name, value) { this.attrs[name] = value; },
+    listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; },
+  }]));
   const buttons = ['retry', 'logs', 'quit'].map(action => ({
     dataset: { action }, listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; },
   }));
@@ -372,23 +417,64 @@ test('startup page script applies localized query views, updates, and action URL
     title: '',
     getElementById: id => elements[id],
     querySelectorAll: selector => selector === '[data-action]' ? buttons : [],
+    createRange: () => ({ selectNodeContents() {} }),
   };
-  const location = { search: '?locale=zh-CN&theme=dark&state=error&title=%E6%97%A0%E6%B3%95%E5%90%AF%E5%8A%A8&detail=%E8%AF%A6%E6%83%85&retry=%E9%87%8D%E8%AF%95&logs=%E6%97%A5%E5%BF%97&quit=%E9%80%80%E5%87%BA', href: 'file:///startup.html' };
-  const window = {};
+  const view = {
+    locale: 'zh-CN', theme: 'dark', state: 'error', brand: 'OpenDirector',
+    title: 'OpenDirector 无法启动', detail: '本地服务未能在规定时间内启动。',
+    guidance: '请选择“重试”再次尝试；如果问题仍然存在，可打开诊断目录查看日志。',
+    diagnostics: {
+      label: '诊断详情', logLabel: '诊断日志', path: '/very/long/path/desktop.log',
+      copyPath: '复制路径', copied: '已复制',
+    },
+    strings: { retry: '重试', logs: '打开诊断目录', quit: '退出' },
+  };
+  const location = { search: '?view=' + encodeURIComponent(JSON.stringify(view)), href: 'file:///startup.html' };
+  const window = { selection: null, getSelection: () => null };
+  let clipboardText = '';
+  let pendingTimer;
+  const navigator = { clipboard: { writeText: async text => { clipboardText = text; } } };
   const source = readFileSync(fileURLToPath(new URL('../src/startup.js', import.meta.url)), 'utf8');
-  vm.runInNewContext(source, { window, document, location, URLSearchParams });
+  vm.runInNewContext(source, {
+    window, document, location, URLSearchParams, navigator,
+    setTimeout: fn => { pendingTimer = fn; return 1; }, clearTimeout: () => {},
+  });
   assert.equal(document.documentElement.lang, 'zh-CN');
   assert.equal(document.documentElement.dataset.theme, 'dark');
-  assert.equal(elements.title.textContent, '无法启动');
-  assert.equal(elements.detail.textContent, '详情');
+  assert.equal(document.documentElement.dataset.state, 'error');
+  assert.equal(elements.startup.dataset.state, 'error');
+  assert.equal(document.title, 'OpenDirector');
+  assert.equal(elements.brand.textContent, 'OpenDirector');
+  assert.equal(elements.title.textContent, 'OpenDirector 无法启动');
+  assert.equal(elements.detail.textContent, '本地服务未能在规定时间内启动。');
+  assert.equal(elements.guidance.hidden, false);
+  assert.match(elements.guidance.textContent, /诊断目录/);
   assert.equal(elements.progress.hidden, true);
+  assert.equal(elements.progress.attrs['aria-label'], 'OpenDirector 无法启动');
   assert.equal(elements.actions.hidden, false);
+  assert.equal(elements.diagnostics.hidden, false);
+  assert.equal(elements['diagnostics-label'].textContent, '诊断详情');
+  assert.equal(elements['log-label'].textContent, '诊断日志');
+  assert.equal(elements['log-path'].textContent, '/very/long/path/desktop.log');
+  assert.equal(elements['copy-path'].textContent, '复制路径');
   assert.equal(elements.retry.textContent, '重试');
-  window.startupUpdate({ locale: 'en-US', theme: 'light', state: 'starting', title: 'Starting', detail: 'Waiting', strings: { retry: 'Retry', logs: 'Logs', quit: 'Quit' } });
+  await elements['copy-path'].listeners.click();
+  assert.equal(clipboardText, '/very/long/path/desktop.log');
+  assert.equal(elements['copy-path'].textContent, '已复制');
+  pendingTimer();
+  assert.equal(elements['copy-path'].textContent, '复制路径');
+  window.startupUpdate({
+    locale: 'en-US', theme: 'light', state: 'starting', brand: 'OpenDirector',
+    title: 'Starting local service', detail: 'First startup after installation can take a moment.',
+    guidance: '', diagnostics: null, strings: { retry: 'Retry', logs: 'Open diagnostics folder', quit: 'Quit' },
+  });
   assert.equal(document.documentElement.lang, 'en-US');
   assert.equal(document.documentElement.dataset.theme, 'light');
+  assert.equal(document.documentElement.dataset.state, 'starting');
+  assert.equal(elements.guidance.hidden, true);
   assert.equal(elements.progress.hidden, false);
   assert.equal(elements.actions.hidden, true);
+  assert.equal(elements.diagnostics.hidden, true);
   buttons[0].listeners.click();
   assert.equal(location.href, 'opendirector://startup/action/retry');
 });

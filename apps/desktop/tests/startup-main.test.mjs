@@ -127,6 +127,10 @@ test('main startup retry survives a main load failure without duplicate IPC or l
   assert.equal(result.failedView.state, 'error');
   assert.match(result.failedView.detail, /could not start/);
   assert.doesNotMatch(result.failedView.detail, /second handler|migration:action|ERR_FAKE_LOAD_FAILED/);
+  assert.doesNotMatch(result.failedView.detail, /desktop\.log/);
+  assert.match(result.failedView.guidance, /Select Retry/);
+  assert.ok(result.failedView.diagnostics.path.endsWith('/logs/desktop.log'));
+  assert.equal(result.failedView.diagnostics.logLabel, 'Diagnostics log');
   const mainBefore = result.afterFailure.filter(window => window.kind === 'main');
   assert.equal(mainBefore.length, 1);
   assert.equal(mainBefore[0].destroyed, true);
@@ -149,6 +153,10 @@ test('main startup failure presents a hidden window and closing the error state 
   assert.equal(result.errorView.state, 'error');
   assert.match(result.errorView.detail, /本地服务未能启动/);
   assert.doesNotMatch(result.errorView.detail, /simulated host failure/);
+  assert.doesNotMatch(result.errorView.detail, /desktop\.log/);
+  assert.match(result.errorView.guidance, /重试/);
+  assert.ok(result.errorView.diagnostics.path.endsWith('/logs/desktop.log'));
+  assert.equal(result.errorView.diagnostics.logLabel, '诊断日志');
   assert.equal(result.presented.visible, true);
   assert.equal(result.presented.minimized, false);
   assert.ok(result.presented.showDelta > 0);

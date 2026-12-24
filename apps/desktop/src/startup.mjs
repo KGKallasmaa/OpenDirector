@@ -23,14 +23,21 @@ export function startupView({ locale, state, detail = '', theme = 'light', logFi
   const resolvedLocale = locale && messages[locale] ? locale : 'en-US';
   const copy = messages[resolvedLocale];
   const error = state === 'error';
-  const reason = error ? localizedStartupFailure(copy, detail) : copy.startupWaiting;
-  const hint = error && logFile ? copy.startupDiagnosticsHint.replace('{path}', logFile) : '';
   return {
     locale: resolvedLocale,
     theme: theme === 'dark' ? 'dark' : 'light',
     state: error ? 'error' : 'starting',
+    brand: copy.app,
     title: error ? copy.startup : copy.startupStarting,
-    detail: hint ? `${reason}\n${hint}` : reason,
+    detail: error ? localizedStartupFailure(copy, detail) : copy.startupWaiting,
+    guidance: error ? copy.startupRecovery : '',
+    diagnostics: error && logFile ? {
+      label: copy.startupDiagnosticsDetails,
+      logLabel: copy.startupDiagnosticsLog,
+      path: logFile,
+      copyPath: copy.startupCopyPath,
+      copied: copy.startupCopied,
+    } : null,
     strings: {
       retry: copy.retry,
       logs: copy.logs,

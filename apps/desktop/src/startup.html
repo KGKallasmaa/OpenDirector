@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-state="starting">
 <head>
   <meta charset="utf-8">
   <meta name="color-scheme" content="light dark">
@@ -9,15 +9,36 @@
   <script src="startup.js" defer></script>
 </head>
 <body>
-  <main class="startup" aria-live="polite">
-    <div class="spinner" id="progress" aria-hidden="true"></div>
-    <h1 id="title">OpenDirector</h1>
-    <p id="detail"></p>
-    <div class="actions" id="actions" hidden>
-      <button type="button" id="retry" data-action="retry"></button>
-      <button type="button" id="logs" data-action="logs"></button>
-      <button type="button" id="quit" data-action="quit"></button>
-    </div>
+  <main class="startup" id="startup" data-state="starting" aria-live="polite">
+    <header class="brand">
+      <span class="brand-mark"><img src="open_director_logo.png" alt="" width="30" height="30"></span>
+      <span class="brand-name" id="brand">OpenDirector</span>
+    </header>
+    <section class="panel">
+      <div class="status-copy">
+        <h1 id="title"></h1>
+        <p id="detail"></p>
+        <p class="guidance" id="guidance" hidden></p>
+      </div>
+      <div class="loading" id="progress" role="progressbar" aria-label="Loading local service">
+        <div class="loading-track"><span class="loading-bar"></span></div>
+      </div>
+      <details class="diagnostics" id="diagnostics" hidden>
+        <summary id="diagnostics-label"></summary>
+        <div class="diagnostics-body">
+          <div class="diagnostics-head">
+            <span class="diagnostics-log-label" id="log-label"></span>
+            <button type="button" class="copy-path" id="copy-path"></button>
+          </div>
+          <code class="log-path" id="log-path" tabindex="0"></code>
+        </div>
+      </details>
+      <div class="actions" id="actions" hidden>
+        <button type="button" class="primary" id="retry" data-action="retry"></button>
+        <button type="button" class="secondary" id="logs" data-action="logs"></button>
+        <button type="button" class="secondary" id="quit" data-action="quit"></button>
+      </div>
+    </section>
   </main>
 </body>
 </html>

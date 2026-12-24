@@ -40,6 +40,7 @@ function startupView(current) {
     .map(match => JSON.parse(match[1]));
   if (executed.length) return executed.at(-1);
   const query = current.webContents.loadedQuery || {};
+  if (query.view) return JSON.parse(query.view);
   return {
     locale: query.locale, theme: query.theme, state: query.state,
     title: query.title, detail: query.detail,

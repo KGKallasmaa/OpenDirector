@@ -273,11 +273,9 @@ function createStartupWindow(view) {
     startupViews.delete(current);
     if (startupWindow === current) startupWindow = undefined;
   });
-  void current.loadFile(join(here, 'startup.html'), { query: {
-    locale: view.locale, theme: view.theme, state: view.state,
-    title: view.title, detail: view.detail,
-    retry: view.strings.retry, logs: view.strings.logs, quit: view.strings.quit,
-  } }).catch(error => log.write(`Startup page failed to load: ${error.message}\n`));
+  void current.loadFile(join(here, 'startup.html'), {
+    query: { view: JSON.stringify(view) },
+  }).catch(error => log.write(`Startup page failed to load: ${error.message}\n`));
   if (pendingActivation) {
     pendingActivation = false;
     presentWindow(current);
