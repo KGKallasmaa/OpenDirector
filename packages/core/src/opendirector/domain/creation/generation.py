@@ -124,6 +124,8 @@ class AudioParameters(Contract):
     creationType: Literal['audio', 'music'] = Field(default='audio', description='Speech or music creation mode.')
     mode: Literal['tts', 'unified'] = Field(default='tts', description='Operation mode within this contract variant.')
     voice: str | None = Field(default=None, max_length=200, description='Provider voice identifier or name; library voices retain provider naming.')
+    speechSubjectId: UUID | None = Field(default=None, exclude_if=lambda value: value is None,
+        description="Project character canvas item. On save, an omitted voice inherits its compatible default.")
     voiceSelection: VoiceSelection | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Connection-scoped voice selection; validated against the live registry before generation.')
     # Legacy: a release stored an explicit instrumental choice. It stays readable
@@ -489,6 +491,10 @@ class Job(ProjectEntity):
     execution: ExecutionParameters = Field(description='Fixed effective parameters submitted to the provider.')
     status: Literal['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted'] = Field(default='queued', description='Current operation lifecycle state.')
     phase: Literal['queued', 'prepare', 'submit', 'poll', 'download', 'check', 'save', 'adopt', 'complete'] = Field(default='queued', description='Current execution phase.')
+    liveStage: Literal['queued', 'running'] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Service-confirmed stage of a running execution; omitted unless a backend signal supplies it.')
+    liveConfirmedAt: Annotated[int, Field(strict=True, ge=0)] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Last confirmed backend response time for a running execution, in Unix milliseconds.')
     externalTaskId: str | None = Field(default=None, min_length=1, max_length=256, description='Provider task ID for polling or recovery.')
     klingDraftOutput: KlingDraftOutput | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Official Kling 480p output and conversion deadline.')

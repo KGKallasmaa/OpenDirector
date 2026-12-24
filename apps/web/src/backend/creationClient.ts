@@ -6,6 +6,7 @@ import type {
   BatchPayloadInput,
   CanvasItem,
   CharacterWorkshopDocument,
+  CommandBaseInput,
   CommandInput,
   CommandReceipt,
   GenerationSpec,
@@ -24,6 +25,7 @@ import {
   reloadedTab,
   request,
   responseError,
+  sessionId,
   storageRequest,
 } from "./api.ts";
 import { tNow } from "../i18n/messages.ts";
@@ -32,6 +34,7 @@ import { PriorityLimiter } from "./priorityLimiter.ts";
 import { abortable, resilientRead, type ReadOptions } from "./resilientRead.ts";
 
 export type CreationOperation = BatchPayloadInput["operations"][number];
+type LiveJobActivity = { stage?: "queued" | "running"; confirmedAt?: number };
 export interface VideoConversionTask {
   id: string;
   projectId: string;
@@ -56,6 +59,10 @@ export const assetReference = (asset: Asset): AssetRef => ({
   kind: asset.kind,
 });
 export const creationPath = (id: string) => `/creation/projects/${id}`;
+const commandIntent = (type: CommandInput["type"], payload: CommandInput["payload"]) =>
+  JSON.stringify({ type, payload });
+const uploadPayload = (uploadHandle: string, name: string, expectedKind: Asset["kind"]) =>
+  ({ uploadHandle, name, expectedKind });
 
 /** Leaves browser connections free for saves, opening a canvas and live events. */
 export const MEDIA_PRIORITY = { action: 0, visible: 1 } as const;
@@ -143,7 +150,7 @@ export class CreationClient {
     this.activity.add(listener);
     return () => this.activity.delete(listener);
   }
-  private deliveries = new Map<string, Record<string, unknown>>();
+  private deliveries = new Map<string, CommandBaseInput>();
   private viewState: ViewState | undefined;
   private viewPersisted = false;
   private viewRead: Promise<ViewState> | undefined;
@@ -152,7 +159,61 @@ export class CreationClient {
   private assistantRunsListeners = new Set<(runs: unknown) => void>();
   private livePhases = new Map<string, string>();
   private jobPhaseListeners = new Set<(jobId: string, phase: string | null) => void>();
+  private liveActivities = new Map<string, LiveJobActivity>();
+  private jobActivityListeners = new Set<(jobId: string, activity: LiveJobActivity | null) => void>();
+  private liveRevision = 0;
   readonly id: string;
+  generationRevision() {
+    return this.liveRevision;
+  }
+  private resetLiveOverlay() {
+    const phases = [...this.livePhases.keys()];
+    const activities = [...this.liveActivities.keys()];
+    if (!phases.length && !activities.length) return;
+    this.livePhases.clear();
+    this.liveActivities.clear();
+    this.liveRevision += 1;
+    for (const id of phases) {
+      for (const listener of this.jobPhaseListeners) listener(id, null);
+    }
+    for (const id of activities) {
+      for (const listener of this.jobActivityListeners) listener(id, null);
+    }
+  }
+  private replaceLiveOverlay(
+    phases: Record<string, string | null>,
+    activities: Record<string, LiveJobActivity | null>,
+  ) {
+    const nextPhases = new Map(
+      Object.entries(phases).filter(([, phase]) => phase !== null),
+    ) as Map<string, string>;
+    const nextActivities = new Map(
+      Object.entries(activities).filter(
+        ([, activity]) => activity !== null && activity !== undefined,
+      ),
+    ) as Map<string, LiveJobActivity>;
+    const oldPhases = [...this.livePhases.keys()];
+    const oldActivities = [...this.liveActivities.keys()];
+    this.livePhases = nextPhases;
+    this.liveActivities = nextActivities;
+    this.liveRevision += 1;
+    for (const id of oldPhases) {
+      if (!nextPhases.has(id)) {
+        for (const listener of this.jobPhaseListeners) listener(id, null);
+      }
+    }
+    for (const [id, phase] of nextPhases) {
+      for (const listener of this.jobPhaseListeners) listener(id, phase);
+    }
+    for (const id of oldActivities) {
+      if (!nextActivities.has(id)) {
+        for (const listener of this.jobActivityListeners) listener(id, null);
+      }
+    }
+    for (const [id, activity] of nextActivities) {
+      for (const listener of this.jobActivityListeners) listener(id, activity);
+    }
+  }
   listenEditSession(listener: (state: { mode: "edit" | "preview" }) => void) {
     this.editSessionListeners.add(listener);
     if (this.lastEditingState) listener(this.lastEditingState);
@@ -168,11 +229,31 @@ export class CreationClient {
   }
   generationSnapshot() {
     const snapshot = this.snapshot;
-    if (!snapshot || !this.livePhases.size) return snapshot;
+    if (!snapshot) return snapshot;
+    const hasOverlay = this.livePhases.size > 0 || this.liveActivities.size > 0;
+    const hasSnapshotLive = snapshot.jobs.some(
+      (job) => job.liveStage !== undefined || job.liveConfirmedAt !== undefined,
+    );
+    if (!hasOverlay && !hasSnapshotLive) return snapshot;
     const jobs = snapshot.jobs.map((job) => {
+      const {
+        liveStage: _liveStage,
+        liveConfirmedAt: _liveConfirmedAt,
+        ...base
+      } = job;
+      let next: Job = base;
+      if (job.status !== "running") return next;
       const phase = this.livePhases.get(job.id);
-      if (job.status !== "running" || (phase !== "download" && phase !== "save")) return job;
-      return { ...job, phase } satisfies Job;
+      if (phase === "download" || phase === "save")
+        next = { ...next, phase } satisfies Job;
+      const activity = this.liveActivities.get(job.id);
+      if (activity) {
+        if (activity.stage)
+          next = { ...next, liveStage: activity.stage } satisfies Job;
+        if (typeof activity.confirmedAt === "number")
+          next = { ...next, liveConfirmedAt: activity.confirmedAt } satisfies Job;
+      }
+      return next;
     });
     return { ...snapshot, jobs };
   }
@@ -182,12 +263,20 @@ export class CreationClient {
       this.jobPhaseListeners.delete(listener);
     };
   }
+  listenJobActivity(
+    listener: (jobId: string, activity: LiveJobActivity | null) => void,
+  ) {
+    this.jobActivityListeners.add(listener);
+    return () => {
+      this.jobActivityListeners.delete(listener);
+    };
+  }
   constructor(id: string) {
     this.id = id;
     // This is a transport outbox, not a second job store. A page reload must
     // retain the original command ID when a paid submission's reply is lost.
     try {
-      const pending: [string, Record<string, unknown>][] = JSON.parse(
+      const pending: [string, CommandBaseInput][] = JSON.parse(
         sessionStorage.getItem(this.deliveryKey()) ?? "[]",
       );
       for (const [intent, body] of pending)
@@ -215,6 +304,11 @@ export class CreationClient {
     } catch {
       /* Transport state is never required for reading project facts. */
     }
+  }
+  private retireDelivery(intent: string, body: CommandBaseInput) {
+    if (this.deliveries.get(intent) !== body) return;
+    this.deliveries.delete(intent);
+    this.saveDeliveries();
   }
   async open() {
     // The view belongs to this project and browser tab across switches.
@@ -477,7 +571,7 @@ export class CreationClient {
               ? `${type}:${p.specId}:${p.batchId ?? ""}:${p.adoptionPolicy ?? ""}${slot}`
               : `${type}:${p.specId}`;
           })()
-        : JSON.stringify({ type, payload });
+        : commandIntent(type, payload);
     // Archive provenance is delivered as a header, not a payload field: the
     // backend only accepts it on asset.import from a trusted entrypoint.
     const extra: Record<string, string> = importedFrom
@@ -499,10 +593,6 @@ export class CreationClient {
     };
     this.deliveries.set(intent, body);
     this.saveDeliveries();
-    const clearDelivery = () => {
-      if (this.deliveries.get(intent) === body) this.deliveries.delete(intent);
-      this.saveDeliveries();
-    };
     const confirmation = type === "generation.submit" ? (payload as GenerationSubmitInput).confirmedUnknownJobId : undefined;
     const perform = async () => {
       let receipt: CommandReceipt;
@@ -514,16 +604,14 @@ export class CreationClient {
       } catch (error) {
         // A lost HTTP response is not permission to mint another paid request.
         try {
-          receipt = await storageRequest<CommandReceipt>(
-            `${creationPath(this.id)}/receipts/${body.commandId}`,
-          );
+          receipt = await this.readReceipt(body.commandId);
         } catch {
           if (
             error instanceof ApiError &&
             ([400, 401, 403, 413, 422].includes(error.status ?? 0) ||
               (error.status === 409 && error.code !== "storage_busy"))
           ) {
-            clearDelivery();
+            this.retireDelivery(intent, body);
           }
           throw error;
         }
@@ -531,23 +619,29 @@ export class CreationClient {
       if (receipt.status === "rejected") {
         // A definitive rejection created no job. Retire it before a
         // failed refresh or reload can replay it as the next submission.
-        clearDelivery();
+        this.retireDelivery(intent, body);
         await this.refresh().catch(() => {});
         throw new CreationCommandError(receipt);
       }
-      const cursor = committedEventCursor(receipt);
-      if ((type === "asset.writeText" || type === "asset.import") && cursor != null &&
-          receipt.changed.every((change) => change.objectType === "asset")) {
-        const previous = this.assetEvents;
-        if (!previous || cursor > previous.last)
-          this.assetEvents = { first: previous?.last === cursor - 1 ? previous.first : cursor, last: cursor };
-      }
-      await this.refresh(receipt.eventCursor ?? undefined,
-        receipt.eventCursor != null && deferredCommands.has(type));
-      clearDelivery();
+      await this.refreshAfterCommand(type, receipt);
+      this.retireDelivery(intent, body);
       return receipt;
     };
     return perform;
+  }
+  private readReceipt(commandId: string) {
+    return storageRequest<CommandReceipt>(`${creationPath(this.id)}/receipts/${commandId}`);
+  }
+  private async refreshAfterCommand(type: CommandInput["type"], receipt: CommandReceipt) {
+    const cursor = committedEventCursor(receipt);
+    if ((type === "asset.writeText" || type === "asset.import") && cursor != null &&
+        receipt.changed.every((change) => change.objectType === "asset")) {
+      const previous = this.assetEvents;
+      if (!previous || cursor > previous.last)
+        this.assetEvents = { first: previous?.last === cursor - 1 ? previous.first : cursor, last: cursor };
+    }
+    await this.refresh(receipt.eventCursor ?? undefined,
+      receipt.eventCursor != null && deferredCommands.has(type));
   }
   batch(operations: CreationOperation[], versions: readonly ObjectVersion[]) {
     return operations.length
@@ -556,6 +650,7 @@ export class CreationClient {
   }
   stopSubscription() {
     this.subscription?.abort();
+    this.resetLiveOverlay();
   }
   restartSubscription() {
     if (this.snapshot && this.subscription) this.subscribe();
@@ -563,6 +658,7 @@ export class CreationClient {
   private subscribe() {
     this.lastEditingState = undefined;
     this.subscription?.abort();
+    this.resetLiveOverlay();
     const controller = new AbortController();
     this.subscription = controller;
     void (async () => {
@@ -602,11 +698,13 @@ export class CreationClient {
         } catch {
           attempt.abort();
           if (controller.signal.aborted) return;
+          this.resetLiveOverlay();
           // Cursor rejection/server replacement falls back to an authoritative
           // snapshot; an interrupted stream resumes from that snapshot's cursor.
           await this.refreshSubscription().catch(() => {});
         }
         if (controller.signal.aborted) return;
+        this.resetLiveOverlay();
         await new Promise<void>((resolve) => {
           const finish = () => {
             clearTimeout(timer);
@@ -644,6 +742,7 @@ export class CreationClient {
           editSession?: { mode: "edit" | "preview" } | null;
           assistantRuns?: unknown;
           jobPhases?: Record<string, string | null>;
+          jobActivity?: Record<string, LiveJobActivity | null>;
         };
         if (payload.editSession) {
           this.lastEditingState = parseEditingState(payload.editSession);
@@ -652,19 +751,10 @@ export class CreationClient {
         if (payload.assistantRuns !== undefined) {
           for (const listener of this.assistantRunsListeners) listener(payload.assistantRuns);
         }
-        if (payload.jobPhases) {
-          const oldIds = [...this.livePhases.keys()];
-          this.livePhases.clear();
-          for (const id of oldIds) {
-            if (!Object.hasOwn(payload.jobPhases, id)) {
-              for (const listener of this.jobPhaseListeners) listener(id, null);
-            }
-          }
-          for (const [jobId, phase] of Object.entries(payload.jobPhases)) {
-            if (phase !== null) this.livePhases.set(jobId, phase);
-            for (const listener of this.jobPhaseListeners) listener(jobId, phase);
-          }
-        }
+        this.replaceLiveOverlay(
+          payload.jobPhases ?? {},
+          payload.jobActivity ?? {},
+        );
         if (typeof payload.eventCursor === "number" && payload.eventCursor > this.snapshot.eventCursor) {
           await this.refreshSubscription(payload.eventCursor);
         }
@@ -681,11 +771,24 @@ export class CreationClient {
         const payload = data as { jobId: string; phase: string | null };
         if (payload.phase === null) this.livePhases.delete(payload.jobId);
         else this.livePhases.set(payload.jobId, payload.phase);
+        this.liveRevision += 1;
         for (const listener of this.jobPhaseListeners) listener(payload.jobId, payload.phase);
         break;
       }
+      case "job_activity": {
+        const payload = data as {
+          jobId: string;
+          activity: LiveJobActivity | null;
+        };
+        if (payload.activity === null) this.liveActivities.delete(payload.jobId);
+        else this.liveActivities.set(payload.jobId, payload.activity);
+        this.liveRevision += 1;
+        for (const listener of this.jobActivityListeners)
+          listener(payload.jobId, payload.activity);
+        break;
+      }
       case "project_deleted":
-        this.subscription?.abort();
+        this.stopSubscription();
         break;
       default:
         break;
@@ -921,8 +1024,21 @@ export class CreationClient {
     signal?: AbortSignal,
     purpose?: "chat-document",
   ) {
+    const upload = await this.stageBlob(blob, name, kind, signal, handle, purpose);
+    return upload.register(importedFrom);
+  }
+  async stageBlob(
+    blob: Blob,
+    name: string,
+    kind: Asset["kind"],
+    signal?: AbortSignal,
+    handle: string = crypto.randomUUID(),
+    purpose?: "chat-document",
+  ) {
     signal?.throwIfAborted();
+    const owner = sessionId;
     const path = `${creationPath(this.id)}/uploads/${handle}`;
+    const cancel = () => storageRequest(path, { method: "DELETE" }).catch(() => undefined);
     try {
       // Through request(): an upload after a long local render can meet a
       // lease that lapsed while the page was busy; it is renewed and resent.
@@ -938,13 +1054,16 @@ export class CreationClient {
       });
       signal?.throwIfAborted();
     } catch (error) {
-      if (signal?.aborted) {
-        // A cancelled client may race a completed staging write.
-        await storageRequest(path, { method: "DELETE" }).catch(() => undefined);
-      }
+      if (signal?.aborted) await cancel();
       throw error;
     }
-    return this.registerUpload(handle, name, kind, importedFrom);
+    return {
+      name,
+      isCurrent: () => owner === sessionId,
+      recover: () => this.recoverUpload(handle, name, kind),
+      cancel,
+      register: (origin?: "generated" | "edited") => this.registerUpload(handle, name, kind, origin),
+    };
   }
   /** Copies another project's asset on the server; no bytes pass through the page. */
   async copyAsset(
@@ -987,6 +1106,23 @@ export class CreationClient {
     );
     return this.registerUpload(handle, info.name || name, info.kind || "video");
   }
+  private async recoverUpload(handle: string, name: string, kind: Asset["kind"]) {
+    const intent = commandIntent("asset.import", uploadPayload(handle, name, kind));
+    const body = this.deliveries.get(intent);
+    if (!body) return;
+    const receipt = await this.readReceipt(body.commandId).catch((error) => {
+      if (error instanceof ApiError && error.status === 404 && error.code === "missing_receipt") return;
+      throw error;
+    });
+    if (receipt?.status === "rejected") {
+      this.retireDelivery(intent, body);
+      throw new CreationCommandError(receipt);
+    }
+    if (receipt) await this.refreshAfterCommand("asset.import", receipt);
+    const asset = receipt && this.uploadedAsset(receipt);
+    this.retireDelivery(intent, body);
+    return asset;
+  }
   private async registerUpload(
     handle: string,
     name: string,
@@ -995,16 +1131,15 @@ export class CreationClient {
   ) {
     const receipt = await this.command(
       "asset.import",
-      {
-        uploadHandle: handle,
-        name,
-        expectedKind: kind,
-      },
+      uploadPayload(handle, name, kind),
       [],
       undefined,
       undefined,
       importedFrom,
     );
+    return this.uploadedAsset(receipt);
+  }
+  private uploadedAsset(receipt: CommandReceipt) {
     const asset = this.snapshot.assets.find((asset) =>
       receipt.changed.some(
         (v) => v.objectType === "asset" && v.id === asset.id,
@@ -1294,7 +1429,7 @@ export class CreationClient {
   pauseDisplayReads() {
     this.referenceCheck?.abort();
     this.textRead?.abort();
-    this.subscription?.abort();
+    this.stopSubscription();
     for (const read of this.mediaReads.values()) {
       if (!read.retained) read.controller.abort();
     }
@@ -1309,7 +1444,6 @@ export class CreationClient {
   close() {
     this.stopSubscription();
     this.subscription = undefined;
-    this.livePhases.clear();
     this.textRead?.abort();
     this.deferredTexts = undefined;
     this.referenceCheck?.abort();

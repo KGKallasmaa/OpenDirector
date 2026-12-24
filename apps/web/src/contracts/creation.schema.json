@@ -1729,6 +1729,20 @@
             "description": "Provider voice identifier or name; library voices retain provider naming.",
             "title": "Voice"
           },
+          "speechSubjectId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Project character canvas item. On save, an omitted voice inherits its compatible default.",
+            "title": "Speechsubjectid"
+          },
           "voiceSelection": {
             "anyOf": [
               {
@@ -10506,6 +10520,37 @@
             "title": "Phase",
             "type": "string"
           },
+          "liveStage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "queued",
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Service-confirmed stage of a running execution; omitted unless a backend signal supplies it.",
+            "title": "Livestage"
+          },
+          "liveConfirmedAt": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Last confirmed backend response time for a running execution, in Unix milliseconds.",
+            "title": "Liveconfirmedat"
+          },
           "externalTaskId": {
             "anyOf": [
               {
@@ -18777,6 +18822,18 @@
       "SubjectData": {
         "additionalProperties": false,
         "properties": {
+          "defaultSpeechVoice": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SubjectSpeechVoice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Default synthesized voice for new dialogue using this project subject."
+          },
           "description": {
             "default": "",
             "description": "User-facing annotation only; not subject media or a generation reference",
@@ -18928,6 +18985,42 @@
           "importId"
         ],
         "title": "SubjectLibrarySource",
+        "type": "object"
+      },
+      "SubjectSpeechVoice": {
+        "additionalProperties": false,
+        "properties": {
+          "modelConfigId": {
+            "description": "Project speech model configuration ID.",
+            "minLength": 1,
+            "title": "Modelconfigid",
+            "type": "string"
+          },
+          "voiceName": {
+            "description": "Provider voice identifier.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Voicename",
+            "type": "string"
+          },
+          "voiceSelection": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/VoiceSelection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Connection-scoped library voice, when selected."
+          }
+        },
+        "required": [
+          "modelConfigId",
+          "voiceName"
+        ],
+        "title": "SubjectSpeechVoice",
         "type": "object"
       },
       "TextCanvasItem": {
@@ -25854,6 +25947,20 @@
             "default": null,
             "description": "Provider voice identifier or name; library voices retain provider naming.",
             "title": "Voice"
+          },
+          "speechSubjectId": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Project character canvas item. On save, an omitted voice inherits its compatible default.",
+            "title": "Speechsubjectid"
           },
           "voiceSelection": {
             "anyOf": [
@@ -34912,6 +35019,37 @@
             "title": "Phase",
             "type": "string"
           },
+          "liveStage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "queued",
+                  "running"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Service-confirmed stage of a running execution; omitted unless a backend signal supplies it.",
+            "title": "Livestage"
+          },
+          "liveConfirmedAt": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Last confirmed backend response time for a running execution, in Unix milliseconds.",
+            "title": "Liveconfirmedat"
+          },
           "externalTaskId": {
             "anyOf": [
               {
@@ -43438,6 +43576,18 @@
       "SubjectData": {
         "additionalProperties": false,
         "properties": {
+          "defaultSpeechVoice": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SubjectSpeechVoice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Default synthesized voice for new dialogue using this project subject."
+          },
           "description": {
             "default": "",
             "description": "User-facing annotation only; not subject media or a generation reference",
@@ -43600,6 +43750,43 @@
           "importId"
         ],
         "title": "SubjectLibrarySource",
+        "type": "object"
+      },
+      "SubjectSpeechVoice": {
+        "additionalProperties": false,
+        "properties": {
+          "modelConfigId": {
+            "description": "Project speech model configuration ID.",
+            "minLength": 1,
+            "title": "Modelconfigid",
+            "type": "string"
+          },
+          "voiceName": {
+            "description": "Provider voice identifier.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Voicename",
+            "type": "string"
+          },
+          "voiceSelection": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/VoiceSelection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Connection-scoped library voice, when selected."
+          }
+        },
+        "required": [
+          "modelConfigId",
+          "voiceName",
+          "voiceSelection"
+        ],
+        "title": "SubjectSpeechVoice",
         "type": "object"
       },
       "TextCanvasItem": {

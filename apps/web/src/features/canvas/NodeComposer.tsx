@@ -114,8 +114,24 @@ import {
   type PromptOptimizationResult,
 } from "./promptOptimization.ts";
 
+import { inheritedSubjectVoice } from "./subjectSpeechVoice.ts";
+
 export interface NodeComposerProps {
+  speechSubjects?: readonly CanvasNode[];
+  onSetSubjectVoice?: (id: string, voice: import("../../contracts/generated.ts").SubjectSpeechVoice | undefined) => void;
   selectedNode: CanvasNode | null;
+  projectId: string;
+  focusRequest?: {
+    projectId: string;
+    nodeId: string;
+    token: string;
+  } | null;
+  promptFocusBlocked?: boolean;
+  onFocusRequestHandled?: (request: {
+    projectId: string;
+    nodeId: string;
+    token: string;
+  }) => void;
   previewSpace?: ComposerPreviewSpace;
   incomingNodes: CanvasNode[];
   /** Pinned assets included in run-before reference checks, not frame-slot limits. */
@@ -205,6 +221,12 @@ const PRESET_HELP: Record<
 
 export function NodeComposer({
   selectedNode,
+  speechSubjects = [],
+  onSetSubjectVoice,
+  projectId,
+  focusRequest = null,
+  promptFocusBlocked = false,
+  onFocusRequestHandled,
   previewSpace,
   incomingNodes,
   pinnedPrecheck,
@@ -244,6 +266,8 @@ export function NodeComposer({
   const mentions = useRef<GenerationReferenceHandle>(null);
   const pendingOptimization = useRef<AbortController | null>(null);
   const restoreFocus = useRef(false);
+  const focusHandled = useRef(onFocusRequestHandled);
+  focusHandled.current = onFocusRequestHandled;
   const [optimizing, setOptimizing] = useState(false);
   /** Preset popovers hold their own anchor: they are not composer panels. */
   const [presetPromptAnchor, setPresetPromptAnchor] =
@@ -279,6 +303,31 @@ export function NodeComposer({
     restoreFocus.current = false;
     mentions.current?.focusPrompt();
   }, [optimizing]);
+  useLayoutEffect(() => {
+    const request = focusRequest;
+    if (
+      !request ||
+      request.projectId !== projectId ||
+      request.nodeId !== selectedNode?.id ||
+      promptFocusBlocked
+    )
+      return;
+    let cancelled = false;
+    let frame = 0;
+    const attempt = () => {
+      if (cancelled) return;
+      if (mentions.current?.focusPrompt()) {
+        focusHandled.current?.(request);
+        return;
+      }
+      frame = requestAnimationFrame(attempt);
+    };
+    attempt();
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
+  }, [focusRequest, projectId, promptFocusBlocked, selectedNode?.id]);
   useEffect(() => {
     setPanel(null);
   }, [selectedNode?.id, running]);
@@ -628,6 +677,13 @@ export function NodeComposer({
     !music &&
     !config?.inputRules.audioTasks?.length &&
     (backend || settings.audioMode === "tts");
+  const speechSubject = speechSubjects.find((node) => node.id === settings.speechSubjectId);
+  const defaultVoice = speechSubject?.data.subject?.defaultSpeechVoice;
+  const currentVoice = config && settings.voiceName ? {
+    modelConfigId: config.id,
+    voiceName: settings.voiceName,
+    voiceSelection: settings.voiceSelection ?? null,
+  } : undefined;
   // YuE2-style music models can follow one connected recording.
   const musicReferences =
     music && Boolean(config?.inputRules.allowedKinds.includes("audio"));
@@ -1802,6 +1858,7 @@ export function NodeComposer({
                   spellCheck={false}
                   onChange={(event) =>
                     updateSettings({
+                      voiceSelection: undefined,
                       voiceName:
                         event.target.value
                           .trim()
@@ -1810,6 +1867,49 @@ export function NodeComposer({
                   }
                 />
               )}
+            {reading && config && speechSubjects.length > 0 && (
+              <>
+                <select
+                  aria-label={t("generation.field.speechSubject")}
+                  value={speechSubject?.id ?? ""}
+                  disabled={running || optimizing}
+                  onChange={(event) => {
+                    const id = event.target.value;
+
+                    const binding = speechSubjects.find((subject) => subject.id === id)
+                      ?.data.subject?.defaultSpeechVoice;
+                    const inherited = inheritedSubjectVoice(binding, config);
+                    updateSettings({
+                      speechSubjectId: id || undefined,
+                      ...(inherited ?? (settings.speechSubjectId
+                        ? { voiceName: undefined, voiceSelection: undefined }
+                        : {})),
+                    });
+                  }}
+                >
+                  <option value="">{t("generation.field.speechSubject")}</option>
+                  {speechSubjects.map((subject) => (
+                    <option key={subject.id} value={subject.id}>{subject.data.title}</option>
+                  ))}
+                </select>
+                {speechSubject && onSetSubjectVoice && currentVoice &&
+                  inheritedSubjectVoice(currentVoice, config) && (
+                  <button type="button" className="cw-voice-pick-trigger nodrag"
+                    disabled={running || optimizing}
+                    onClick={() => onSetSubjectVoice(speechSubject.id, currentVoice)}
+                  >{t("generation.field.saveSubjectVoice")}</button>
+                )}
+                {speechSubject && defaultVoice && onSetSubjectVoice && (
+                  <button type="button" className="cw-voice-pick-trigger nodrag"
+                    disabled={running || optimizing}
+                    onClick={() => onSetSubjectVoice(speechSubject.id, undefined)}
+                  >{t("generation.field.clearSubjectVoice")}</button>
+                )}
+                {defaultVoice && !inheritedSubjectVoice(defaultVoice, config) && (
+                  <span role="status">{t("generation.field.subjectVoiceUnavailable")}</span>
+                )}
+              </>
+            )}
             {reading && (!backend || voiceLibrary) && (
               <button
                 type="button"

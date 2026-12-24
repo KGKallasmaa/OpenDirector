@@ -18,7 +18,7 @@ from fastapi import APIRouter, Header, Query, Request
 from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from filelock import Timeout
-from starlette.background import BackgroundTask, BackgroundTasks
+from starlette.background import BackgroundTasks
 from starlette.concurrency import run_in_threadpool
 
 from opendirector.application.library.creation_assets import CreationAssets
@@ -42,6 +42,7 @@ from opendirector.media.system_fonts import list_local_system_fonts
 from opendirector_api.event_hub import ProjectEventHub, _UNSET, probe_db_data_version, probe_manifest_stat
 from opendirector_api.models import AssetSource, HarnessRuntime, Session, UrlSource
 from opendirector_api.localization import localized_receipt
+from opendirector_api.media_responses import media_response
 
 from opendirector_api.localization import localized_error_for_language, localized_pipeline_issue
 
@@ -545,6 +546,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                     'editSession': edit_state,
                     'assistantRuns': hub.snapshot_assistant_runs(project_id),
                     'jobPhases': hub.snapshot_job_phases(project_id),
+                    'jobActivity': hub.snapshot_job_activity(project_id),
                 })
                 for event in initial['events']:
                     yield frame('project_event', event.model_dump(mode='json'))
@@ -560,7 +562,7 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                             await asyncio.wait_for(sub.wake.wait(), timeout=max(0, probe_at - loop.time()))
                         except asyncio.TimeoutError:
                             pass
-                    commit_dirty, edit_dirty, assistant_runs, job_phases, deleted = hub.drain(sub)
+                    commit_dirty, edit_dirty, assistant_runs, job_phases, job_activity, deleted = hub.drain(sub)
                     if deleted:
                         yield frame('project_deleted', {})
                         return
@@ -609,6 +611,10 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
                     if job_phases:
                         for jid, phase in job_phases.items():
                             yield frame('job_phase', {'jobId': jid, 'phase': phase})
+                        emitted = True
+                    if job_activity:
+                        for jid, activity in job_activity.items():
+                            yield frame('job_activity', {'jobId': jid, 'activity': activity})
                         emitted = True
                     if not emitted:
                         yield '\n'
@@ -718,57 +724,3 @@ def creation_routes(projects: CreationProjects, generation=None, prompt_optimiza
         return media_response(stream, asset.metadata, headers, range_header, close=stream.close)
 
     return router
-
-
-def media_response(stream, metadata, headers, range_header, *, close, check=None):
-    """Stream a range-aware media response, allowing temporary previews to close mid-stream."""
-    size = metadata.size
-    start, end = 0, size - 1
-    if range_header is not None:
-        try:
-            match = re.fullmatch(r'bytes=(\d*)-(\d*)', range_header) if len(range_header) <= 128 else None
-            if match is None or not any(match.groups()) or not size:
-                raise ValueError()
-            first, last = match.groups()
-            if first:
-                start, end = int(first), min(int(last), size - 1) if last else size - 1
-            else:
-                suffix = int(last)
-                if suffix <= 0:
-                    raise ValueError()
-                start = max(0, size - suffix)
-            if start > end or start >= size:
-                raise ValueError()
-        except ValueError:
-            close()
-            return Response(status_code=416, headers={**headers, 'Content-Range': f'bytes */{size}'})
-        headers['Content-Range'] = f'bytes {start}-{end}/{size}'
-    if check is None:
-        headers['Content-Length'] = str(end - start + 1)
-    else:
-        headers['X-OpenDirector-Preview-Length'] = str(end - start + 1)
-    def read(amount):
-        if check:
-            check()
-        chunk = stream.read(amount)
-        if check:
-            check()
-        return chunk
-
-    async def chunks():
-        try:
-            stream.seek(start)
-            remaining = end - start + 1
-            while remaining > 0:
-                data = await run_in_threadpool(read, min(1024 * 1024, remaining))
-                if not data:
-                    break
-                remaining -= len(data)
-                yield data
-        except ProjectError as error:
-            if check is None or error.code != 'import_closed':
-                raise
-        finally:
-            close()
-    return StreamingResponse(chunks(), status_code=206 if range_header else 200,
-        media_type=metadata.mimeType, headers=headers, background=BackgroundTask(close))

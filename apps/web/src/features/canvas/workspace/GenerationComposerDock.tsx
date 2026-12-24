@@ -78,12 +78,14 @@ export function GenerationComposerDock({
     composerExpanded,
     composerIncoming,
     composerNode,
+    composerPromptFocusRequest,
     composerRunning,
     doc,
     generationReferenceControls,
     hasComposer,
     historyRef,
     interacting,
+    lockedIds,
     notify,
     persist,
     prepareGeneration,
@@ -91,6 +93,7 @@ export function GenerationComposerDock({
     references,
     root,
     selectionPresentation,
+    setComposerPromptFocusRequest,
     setDismissedComposer,
     setExpandedComposerId,
     setLibraryOpen,
@@ -262,10 +265,32 @@ export function GenerationComposerDock({
           <NodeComposer
             key={`${composerNode.id}:${toolRevision}`}
             selectedNode={composerNode}
+            projectId={doc.id}
+            focusRequest={composerPromptFocusRequest}
+            promptFocusBlocked={readOnly || hiddenWhileInteracting}
+            onFocusRequestHandled={(request) =>
+              setComposerPromptFocusRequest((current) =>
+                current &&
+                current.projectId === request.projectId &&
+                current.nodeId === request.nodeId &&
+                current.token === request.token
+                  ? null
+                  : current,
+              )
+            }
             previewSpace={
               composerExpanded ? undefined : selectionPresentation.previewSpace
             }
             incomingNodes={composerIncoming}
+            speechSubjects={doc.nodes.filter((node) => node.type === "subject" && node.data.subject)}
+            onSetSubjectVoice={readOnly ? undefined : (id, defaultSpeechVoice) => {
+              const subject = doc.nodes.find((node) => node.id === id)?.data.subject;
+              if (subject && !lockedIds.has(id)) command({
+                type: "update-node",
+                id,
+                patch: { data: { subject: { ...subject, defaultSpeechVoice } } },
+              });
+            }}
             imagePresets={imagePresetsFromFields(
               toolCatalog.capabilities["image-presets"]?.fields,
             )}

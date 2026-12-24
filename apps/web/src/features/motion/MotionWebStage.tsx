@@ -270,7 +270,16 @@ export function MotionWebStage({
       exportMode: false,
       locale,
     });
-  }, [renderWeb.baseWidth, renderWeb.baseHeight, renderWeb.html, renderWeb.css, renderWeb.script, mediaSignature, locale]);
+  }, [
+    renderWeb.baseWidth,
+    renderWeb.baseHeight,
+    renderWeb.html,
+    renderWeb.css,
+    renderWeb.script,
+    renderWeb.transparentBackground,
+    mediaSignature,
+    locale,
+  ]);
 
   const postToIframe = (payload: Record<string, unknown>) => {
     try {
@@ -1339,8 +1348,12 @@ export function MotionWebStage({
 
   return (
     <div className="cw-motion-web-stage" data-motion-web-stage="true">
-      <div className="cw-motion-web-frame-clip">
+      <div
+        className="cw-motion-web-frame-clip"
+        data-transparent={web.transparentBackground ? "true" : undefined}
+      >
         <iframe
+          key={web.transparentBackground ? "alpha" : "opaque"}
           ref={iframeRef}
           className="cw-motion-web-iframe"
           title={t("motion.stage.iframeTitle")}

@@ -238,6 +238,10 @@ export const generation = {
   "generation.field.mossVoiceHelp":
     "Choose a voice in the MOSS voice library, open its menu, copy its Voice ID, and paste it into the Voice ID field.",
   "generation.field.mossVoiceLibrary": "MOSS voice library",
+  "generation.field.speechSubject": "Dialogue character",
+  "generation.field.saveSubjectVoice": "Save as character default",
+  "generation.field.clearSubjectVoice": "Clear character default",
+  "generation.field.subjectVoiceUnavailable": "Character voice is unavailable for this model.",
   "generation.field.voiceLibrary": "Voice library",
   "generation.field.signature": "Generation settings",
 
@@ -354,7 +358,10 @@ export const generation = {
   "generation.activity.preparing": "Preparing references",
   "generation.activity.submitting": "Submitting to the model service",
   "generation.activity.queued": "Queued",
-  "generation.activity.generating": "Generating with the model service",
+  "generation.activity.generating": "Waiting for the model service",
+  "generation.activity.running": "The model service is running the task",
+  "generation.activity.confirmed": "Last confirmed {seconds}s ago",
+  "generation.activity.stale": "No update from the model service for {seconds}s; still checking",
   "generation.activity.finishing": "Reading and saving the result",
 
   "generation.history.draft": "Request draft",
