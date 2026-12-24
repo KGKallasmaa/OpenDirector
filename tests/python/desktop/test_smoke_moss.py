@@ -1,0 +1,124 @@
+import asyncio
+import importlib.util
+import os
+from pathlib import Path
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from opendirector import local_download_sources
+
+pytestmark = pytest.mark.cpu
+
+SCRIPT = Path(__file__).resolve().parents[3] / 'apps/desktop/scripts/smoke_moss.py'
+
+
+def load_smoke_moss():
+    spec = importlib.util.spec_from_file_location('smoke_moss', SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_deploy_writes_official_only_download_policy_before_startup(tmp_path, monkeypatch):
+    module = load_smoke_moss()
+    workspace = tmp_path / '工程 data'
+    observed = []
+
+    def exercise(captured, weights, received):
+        policy_path = captured / '.opendirector' / 'local-inference' / 'download-sources.toml'
+        assert policy_path.read_text(encoding='utf-8') == '[policy]\nmode = "official-only"\n'
+        config_dir = local_download_sources.config_root()
+        assert config_dir == (captured / '.opendirector' / 'local-inference').resolve()
+        policy = local_download_sources.policy_for(config_dir)
+        assert policy.mode == 'official-only'
+        assert set(policy.mirrors) == set(local_download_sources.ORIGINS)
+        assert all(mirrors == [] for mirrors in policy.mirrors.values())
+
+        async def fail_probe(*args, **kwargs):
+            raise AssertionError('mirror probe should not run')
+
+        monkeypatch.setattr(local_download_sources, 'endpoint_probe', fail_probe)
+        portable = local_download_sources.SourceRoute(
+            config_dir, 'comfyui-portable', '/fixture', policy)
+        assert asyncio.run(portable.select()) == local_download_sources.ORIGINS['comfyui-portable']
+        huggingface = local_download_sources.SourceRoute(config_dir, 'huggingface', '/fixture', policy)
+        assert huggingface.override == os.environ['HF_ENDPOINT']
+        assert asyncio.run(huggingface.select()) == os.environ['HF_ENDPOINT']
+        observed.append(policy_path)
+
+    monkeypatch.setattr(module, 'exercise', exercise)
+    module.deploy(tmp_path, tmp_path / 'OpenDirector.exe')
+    assert observed == [workspace / '.opendirector' / 'local-inference' / 'download-sources.toml']
+
+
+def test_cleanup_permission_error_does_not_mask_deploy_timeout(monkeypatch):
+    module = load_smoke_moss()
+    modes = []
+
+    class FailingCleanup:
+        def __init__(self, *, ignore_cleanup_errors=False):
+            modes.append(ignore_cleanup_errors)
+
+        def __enter__(self):
+            return '/tmp/smoke-root'
+
+        def __exit__(self, exc_type, exc, tb):
+            if not modes[-1]:
+                raise PermissionError(32, 'The process cannot access the file')
+
+    def timeout_deploy(root, desktop):
+        raise subprocess.TimeoutExpired(['node', 'smoke-moss.mjs'], 960)
+
+    monkeypatch.setattr(module, 'TemporaryDirectory', FailingCleanup)
+    monkeypatch.setattr(module, 'deploy', timeout_deploy)
+    with pytest.raises(subprocess.TimeoutExpired):
+        module.main(Path('/desktop'))
+    assert modes == [True]
+
+
+def test_exercise_timeout_prints_download_diagnostics(tmp_path, monkeypatch, capsys):
+    module = load_smoke_moss()
+    workspace = tmp_path / '工程 data'
+    workspace.mkdir()
+    layout = SimpleNamespace(
+        root=workspace.resolve() / '.opendirector' / 'local-inference' / 'local-moss-sft',
+        source=tmp_path / 'missing-source',
+        python=tmp_path / 'missing-python',
+        state=tmp_path / 'state.json',
+    )
+    transfer = SimpleNamespace(snapshot={
+        'step': 'package',
+        'phase': 'downloading_package',
+        'artifact': 'ComfyUI_windows_portable_nvidia.7z',
+        'sourceHost': 'gh-proxy.com',
+        'completedBytes': 1_900_000_000,
+        'totalBytes': 2_000_000_000,
+        'sampledAt': 1_766_590_000_123,
+    })
+    installer = SimpleNamespace(layout=layout, transfer=transfer, source_host='')
+    supervisor = SimpleNamespace(log_tail=lambda: 'supervisor log tail')
+    manager = SimpleNamespace(installer=installer, supervisor=supervisor)
+    engine = SimpleNamespace(manager=manager)
+    app = SimpleNamespace(state=SimpleNamespace(
+        local_engines=SimpleNamespace(resolve=lambda recipe_id: (engine, None))))
+
+    def timeout(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs.get('timeout'))
+
+    server = SimpleNamespace(should_exit=False, run=lambda **kwargs: None)
+    monkeypatch.setenv('HF_ENDPOINT', 'http://127.0.0.1:9')
+    monkeypatch.setattr(module, 'create_app', lambda: app)
+    monkeypatch.setattr(module.uvicorn, 'Config', lambda app, log_level: app)
+    monkeypatch.setattr(module.uvicorn, 'Server', lambda config: server)
+    monkeypatch.setattr(module.subprocess, 'run', timeout)
+    with pytest.raises(subprocess.TimeoutExpired):
+        module.exercise(workspace, (), [])
+    output = capsys.readouterr().out
+    assert 'source=gh-proxy.com' in output
+    assert 'artifact=ComfyUI_windows_portable_nvidia.7z' in output
+    assert 'completed=1900000000' in output
+    assert 'total=2000000000' in output
+    assert 'lastProgressAt=1766590000123' in output
+    assert 'supervisor log tail' in output

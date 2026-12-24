@@ -1,5 +1,6 @@
 """Exercise the installed deployment API with miniature weights and simulated GPU and real CPU ComfyUI."""
 import hashlib
+import json
 import os
 import sys
 from tempfile import TemporaryDirectory
@@ -18,6 +19,34 @@ from opendirector import local_hardware
 from opendirector.local_h3 import catalog, moss
 from opendirector.local_h3.moss_runtime import MossManager
 from opendirector_api.main import create_app
+
+
+def configure_download_sources(workspace: Path) -> Path:
+    path = workspace / '.opendirector' / 'local-inference' / 'download-sources.toml'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[policy]\nmode = "official-only"\n', encoding='utf-8')
+    return path
+
+
+def failure_diagnostics(installer) -> str:
+    transfer = installer.transfer
+    snapshot = (transfer.snapshot if transfer else None) or {}
+    state = {}
+    try:
+        state = json.loads(installer.layout.state.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        state = {}
+    source = snapshot.get('sourceHost') or installer.source_host or state.get('sourceHost') or ''
+    artifact = snapshot.get('artifact') or state.get('artifact') or ''
+    completed = snapshot.get('completedBytes')
+    if completed is None:
+        completed = state.get('downloaded')
+    total = snapshot.get('totalBytes')
+    if total is None:
+        total = state.get('total')
+    sampled = snapshot.get('sampledAt') or state.get('sampledAt') or state.get('lastProgressAt')
+    return (f'Download diagnostics: source={source} artifact={artifact} '
+            f'completed={completed} total={total} lastProgressAt={sampled}')
 
 
 def deploy(root: Path, desktop: Path):
@@ -55,6 +84,7 @@ def deploy(root: Path, desktop: Path):
 
     gpu = local_hardware.NvidiaGpu(uuid='GPU-smoke', name='NVIDIA', vram_mb=24576, driver='580.0')
     workspace = root / '工程 data'
+    configure_download_sources(workspace)
     with ThreadingHTTPServer(('127.0.0.1', 0), FixtureServer) as server, patch.dict(
         os.environ, OPENDIRECTOR_DESKTOP_DATA=str(root), OPENDIRECTOR_ROOT=str(workspace),
         OPENDIRECTOR_DESKTOP_EXECUTABLE=str(desktop),
@@ -100,6 +130,7 @@ def exercise(workspace, weights, received):
             assert stopped.json()['deployment']['state'] == 'stopped'
             supervisor.require_stopped()
         except Exception:
+            print(failure_diagnostics(installer))
             print(engine.manager.supervisor.log_tail())
             raise
         finally:
@@ -133,6 +164,11 @@ assert sys.version_info[:2] == (3, 13) and torch.version.cuda == '13.0'
         print('MOSS restart retained the connection and reused weights')
 
 
-sys.stdout.reconfigure(encoding='utf-8')
-with TemporaryDirectory() as directory:
-    deploy(Path(directory), Path(sys.argv[1]).resolve(strict=True))
+def main(desktop: Path) -> None:
+    with TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+        deploy(Path(directory), desktop)
+
+
+if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8')
+    main(Path(sys.argv[1]).resolve(strict=True))
