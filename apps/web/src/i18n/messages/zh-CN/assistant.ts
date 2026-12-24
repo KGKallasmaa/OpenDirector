@@ -183,6 +183,9 @@ export const assistant = {
   "assistant.reply.empty": "本次回复未生成内容。",
   "assistant.failure.login":
     "Agent 命令行未登录或凭据被拒绝：先用该命令行登录，或在助手面板改用其他运行时。",
+  "assistant.failure.dsh.workspace": "工作目录准备被拒，未启动 DeepSeek Harness，未提交生成任务。请仅检查当前账户对该目录的读写权限，恢复后选择「编辑并重发」。",
+  "assistant.failure.dsh.launch": "系统拒绝启动 dsh，未提交生成任务。请检查当前账户能否在此目录运行 dsh，恢复后选择「编辑并重发」。",
+  "assistant.failure.dsh.sandbox": "DeepSeek Harness 工具无法使用工作目录。请检查沙箱能否启动及该目录的读写授权，先核对已有任务，确认没有重复提交风险后再选择「编辑并重发」。",
   "assistant.failure.cleanup":
     "无法确认 Agent CLI 进程树已退出，可能仍有进程在运行。请检查系统进程后再重试。",
   "assistant.failure.exit":
@@ -216,6 +219,11 @@ export const assistant = {
   "assistant.reply.toolModelUnavailable": "所选模型不可用。",
   "assistant.reply.toolUnknown": "未知业务工具。",
   "assistant.reply.toolForbidden": "批量命令包含未开放的 Agent 操作。",
+  "assistant.reply.observationContextMissing": "缺少当前会话上下文，无法记录媒体观察。",
+  "assistant.reply.observationContextInvalid": "当前会话标识无效，无法记录媒体观察。",
+  "assistant.reply.observationConfigUnavailable": "无法确定当前模型配置指纹，媒体观察未记录。",
+  "assistant.reply.observationAssetMismatch":
+    "观察必须引用当前工程中精确匹配的素材版本（AssetRef 已过期、不存在或类型不符）。",
 
   // Attachment cards and hover preview inside the conversation.
   "assistant.media.preview": "预览素材 {name}",
@@ -249,6 +257,7 @@ export const assistant = {
   "assistant.modelPicker.tabs": "模型类型",
   "assistant.modelPicker.empty": "暂无{kind}模型",
   "assistant.modelPicker.add": "添加模型",
+  "assistant.modelPicker.reselect": "已选模型暂不可用，请重新选择或检查模型接入。",
   "assistant.modelPicker.listAria": "{kind}模型",
   "assistant.choice.aria": "{label}：{value}",
   "assistant.choice.unset": "未配置",

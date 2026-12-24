@@ -33,6 +33,7 @@ from typer._click.core import ParameterSource
 from typer._click.exceptions import UsageError
 from typer.core import TyperCommand
 
+from opendirector.agent.skill_resources import SKILL_ENGLISH, helper_script, present
 from opendirector.agent.canvas_links import canvas_link_guide
 from opendirector.agent.command_help import COMMANDS, PLAN_COMPLETE_STEP_HELP, PLAN_SAVE_HELP, command_help
 from opendirector.domain.creation.assets import (
@@ -40,6 +41,7 @@ from opendirector.domain.creation.assets import (
 )
 from opendirector.domain.creation.commands import COMMAND_MODELS, command_fingerprint, parse_command
 from opendirector.domain.creation.contract_messages import CONTRACT_MESSAGES, contract_message, kebab
+from opendirector.domain.memory_errors import observation_error_message
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.timeline_errors import timeline_error, timeline_error_message
 from opendirector.domain.library.url_import import url_import_error, url_import_message
@@ -54,6 +56,7 @@ app = typer.Typer(no_args_is_help=True, help="Start OpenDirector and create or e
     epilog="Run opendirector COMMAND --help for subcommands and usage. "
            "Place --project, --url and other global options before the command.")
 GROUP_HELP = {
+    "skill": "Browse installed skills or select a project with --project. / 浏览内置技能或通过 --project 指定工程。",
     "workshop": "Read and operate character replacement workshops shared with the UI.",
     "project": "List, inspect, create, rename, trash or restore projects.",
     "model": "Inspect available model configurations and input capabilities.",
@@ -77,6 +80,7 @@ GROUP_HELP = {
     "history": "Undo or redo reversible project operations.",
     "creation": "Apply multiple project operations atomically.",
     "plan": "Save or update a versioned plan snapshot for the active agent task.",
+    "observation": "Record explicit bounded media observations into project memory.",
 }
 groups: dict[str, typer.Typer] = {}
 
@@ -1486,6 +1490,54 @@ def migration_run(yes: Annotated[bool, typer.Option('--yes', help='Confirm copyi
         raise typer.Exit(1)
 
 
+def skill_content(ctx: typer.Context, name: str | None = None, path: str | None = None):
+    client = ctx.obj
+    client.command = ctx.command_path
+    params = {key: value for key, value in (("name", name), ("path", path)) if value is not None}
+    if client.live:
+        return client.call("skill_content", params)
+    if client.project is not None:
+        result = client.request("GET", client.path("/assistant/skills"), params=params)
+        if name is None:
+            return {"skills": result}
+        if not isinstance(result, dict):
+            raise ProjectError("服务端不支持读取技能，请更新 OpenDirector。", 409, code="skill_server_outdated")
+        return result
+    from opendirector.agent.skills import installed_catalog
+
+    return present(installed_catalog(), name, path)
+
+
+@group("skill").command("list", help="List available creative skills. / 列出可用创作技能。")
+def skill_list(ctx: typer.Context):
+    emit(skill_content(ctx))
+
+
+@group("skill").command("show", help="Read instructions and list resources. / 查看技能说明和资源清单。")
+def skill_show(ctx: typer.Context, name: str):
+    emit(skill_content(ctx, name))
+
+
+@group("skill").command("read", help="Read a UTF-8 resource by relative path. / 按相对路径读取 UTF-8 资源。")
+def skill_read(ctx: typer.Context, name: str, path: str):
+    emit(skill_content(ctx, name, path))
+
+
+@group("skill").command("exec", context_settings={"allow_extra_args": True},
+    help="Run an installed Python helper locally. Pass arguments after --. / 在本机运行内置脚本，用 -- 分隔脚本参数。")
+def skill_exec(ctx: typer.Context, name: str, script: str):
+    from opendirector.agent.skills import installed_catalog
+
+    catalog = installed_catalog()
+    path = helper_script(catalog, name, script)
+    if ctx.obj.live or ctx.obj.project is not None:
+        selected = skill_content(ctx, name)
+        if selected.get("source") != "builtin" or selected.get("digest") != present(catalog, name)["digest"]:
+            raise ProjectError("所选技能与本机内置版本不一致。", 409, code="skill_version_mismatch")
+    raise typer.Exit(subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(path), *ctx.args],
+                                    check=False).returncode)
+
+
 @app.command("serve", help="Start the API and serve the built application.")
 def serve(port: PortOption = 8000, web_port: WebPortOption = 5173, log_level: LogLevel = LogLevel.info,
           video_gateway: VideoGatewayOption = None):
@@ -2174,7 +2226,7 @@ def video_create(ctx: typer.Context,
                  y: Annotated[float, typer.Option(help="Canvas Y coordinate. Choose using the current item positions and sizes.")],
                  first_frame: Annotated[UUID | None, typer.Option(help="Source image canvas item for first-frame mode.")] = None,
                  last_frame: Annotated[UUID | None, typer.Option(help="Source image canvas item for the final frame.")] = None,
-                 video_operation: Annotated[Literal['edit', 'extend'] | None, typer.Option(help="HappyWan video operation. Supply one video via --reference-item. For edit, repeat for image or audio references.")] = None,
+                 video_operation: Annotated[Literal['edit', 'extend'] | None, typer.Option(help="Supply the source video via --reference-item. Repeat for supported guides. Muse extension uses the first video as source.")] = None,
                  auto_duration: Annotated[bool, typer.Option(help="Let HappyWan select the output duration.")] = False,
                  resolution: Annotated[str | None, typer.Option(help="Video resolution from model list, e.g. 4K.")] = None,
                  aspect_ratio: Annotated[str | None, typer.Option(help="Video aspect ratio, e.g. 17:9 for DCI 4K.")] = None,
@@ -2191,8 +2243,9 @@ def video_create(ctx: typer.Context,
         raise ProjectError("Choose frame slots or reference items for the selected video mode.")
     if any(role == "last_frame" for _, role in frames) and "last_frame" not in (config["inputRules"].get("frameRoles") or ()):
         raise ProjectError("The selected model does not support a final-frame input.")
+    muse = config["inputRules"].get("profile") == "higgsfield-muse-video-2.0"
     if video_operation and (not reference_item or keyframe or
-                            (video_operation == "extend" and len(reference_item) != 1)):
+                            (video_operation == "extend" and not muse and len(reference_item) != 1)):
         raise ProjectError("Video editing and extension require one source video.")
     pinned = []
     for value in keyframe or []:
@@ -2231,7 +2284,10 @@ def video_create(ctx: typer.Context,
         references.append({"id": str(uuid5(operation, f"reference-{index}")), "projectId": project_id,
             "targetSpecId": spec_id, "role": role,
             "order": index, "binding": "follow_current", "source": {"id": str(source_id)}})
-    if video_operation and (source_kinds.count("video") != 1 or not set(source_kinds) <= {"video", "image", "audio", "text"}):
+    if muse and video_operation:
+        from opendirector.domain.providers.higgsfield import validate_muse_media
+        validate_muse_media(mode, source_kinds)
+    elif video_operation and (source_kinds.count("video") != 1 or not set(source_kinds) <= {"video", "image", "audio", "text"}):
         raise ProjectError("Video editing and extension require one source video.")
     for source_id, milliseconds in pinned:
         if not any(item["id"] == str(source_id) and item["kind"] == "image" for item in snapshot["canvasItems"]):
@@ -2240,7 +2296,7 @@ def video_create(ctx: typer.Context,
         references.append({"id": str(uuid5(operation, f"reference-{index}")), "projectId": project_id,
             "targetSpecId": spec_id, "role": "keyframe", "frameTimeMs": milliseconds,
             "order": index, "binding": "follow_current", "source": {"id": str(source_id)}})
-    parameters = {"videoMode": mode, "durationSeconds": None if auto_duration or mode == "edit" else duration}
+    parameters = {"videoMode": mode, "durationSeconds": None if auto_duration or (mode == "edit" and not muse) else duration}
     if auto_duration:
         parameters["autoDuration"] = True
     if resolution:
@@ -2431,6 +2487,25 @@ def ask_user_command(
     client.command = ctx.command_path
     body = AskUserInput.model_validate(read_file(file)).model_dump(mode="json")
     emit(client.call("ask_user", body, identity=client.operation_id))
+
+
+@group("observation").command(
+    "record",
+    help="Record an explicit bounded media observation for a current project asset into project memory.",
+    epilog='Example JSON for --file: '
+           '{"assetRef":{"assetId":"UUID","revision":1,"fingerprint":"sha256:...","kind":"image"},'
+           '"purpose":"composition","structured":{"summary":"centered portrait"},'
+           '"confidence":0.8,"method":"vision-model"}',
+)
+def observation_record_command(
+    ctx: typer.Context,
+    file: Annotated[Path, typer.Option(help="UTF-8 JSON file with assetRef, purpose, structured, confidence and method; use - for stdin.")],
+):
+    from opendirector.domain.memory import ObservationRecordInput
+    client = ctx.obj
+    client.command = ctx.command_path
+    payload = ObservationRecordInput.model_validate(read_file(file)).model_dump(mode="json")
+    emit(client.call("observation_record", payload, identity=client.operation_id))
 
 
 @group("plan").command(
@@ -2655,9 +2730,9 @@ def main():
             guidance = error.guidance if isinstance(error, _CliCallError) else None
             receipt_command = error.receipt_command if isinstance(error, _CliCallError) else None
             language = os.environ.get('OPENDIRECTOR_LANGUAGE', 'en-US')
-            translated = timeline_error_message(error.code, language)
+            translated = timeline_error_message(error.code, language) or observation_error_message(error.code, language)
             if not language.lower().startswith('zh'):
-                translated = translated or ASSET_DOWNLOAD_ENGLISH.get(error.code)
+                translated = translated or ASSET_DOWNLOAD_ENGLISH.get(error.code) or SKILL_ENGLISH.get(error.code)
                 if translated is None and error.code == 'missing_receipt':
                     translated = 'No committed receipt was found for this command or operation ID.'
                 elif (translated is None and error.code == 'command_conflict'

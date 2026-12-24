@@ -20,6 +20,8 @@ node apps/desktop/scripts/smoke.mjs /absolute/path/to/packaged/OpenDirector
 
 运行时准备复用现有构建后端生成 Python wheel，包含前端、技能和内置 Pi 运行时；将 wheel 和依赖安装到私有独立 Python，验证 CLI 帮助及两个媒体程序及 macOS 动态库的依赖路径，并将平台写入 `runtime/manifest.json`。不会修改系统 Python。提供对应平台可分发的媒体程序及许可证；依赖包管理器外部动态库的系统二进制不能直接作为便携运行时。
 
+macOS 和 Windows 的冒烟检查都会先在临时工程中向安装后的默认助手发送一条消息。内置 Pi 必须向模拟模型发出一次请求，流式返回回复，并在重新读取会话时保留相同的文本。在上面的命令末尾加上 `--agent-only` 可单独运行这项检查。Windows 上请传入安装后的 `OpenDirector.exe` 路径。
+
 冒烟检查使用临时数据目录启动打包程序，连接内置 Pi，选择画布模式，并通过欢迎页导入 WAV。测试使用无需调用模型服务的本地媒体模型配置。随后拖入本地 MP4、PNG 和 WAV 文件，重开工程确认素材和节点已保存，检查 API 鉴权、渲染隔离和中英文切换，并确认隐藏窗口后 Host 仍在运行。设置 `OPENDIRECTOR_DESKTOP_SMOKE_CLIPBOARD=1` 时，冒烟还断言带用户激活的复制确实写入系统剪贴板、渲染进程读取剪贴板被拒绝；默认关闭，避免在日常运行中改写开发机的剪贴板。全屏断言在每次冒烟中都会执行。该检查不代表已完成 Agent 辅助创作、导出质量、签名或未测试平台的验收。
 
 首次启动时，冒烟测试点击拖入视频的全屏按钮，验证视频和桌面窗口进入全屏，再按 Esc 返回画布。测试也检查 Chromium 会拒绝未经用户激活的全屏请求。将 `OPENDIRECTOR_DESKTOP_EVIDENCE` 设为输出目录，可保存切换前后的截图。
@@ -51,5 +53,7 @@ PLAYWRIGHT_MODULE="$TMPDIR/od-browser/node_modules/playwright-core/index.mjs" \
 ## 发布安装包
 
 [桌面安装检查](../../.github/workflows/desktop-installers.yml)构建并安装两个平台的产物。Apple Silicon DMG 内的 App 使用 ad-hoc 签名，macOS 任务在冒烟测试前后均验证已安装 App 的签名。Windows x64 NSIS 安装包为未签名版本，Windows 任务也测试静默卸载。
+
+Windows 的 MOSS 冒烟测试使用 Edge 打开安装包中的网页，从空工作区开始。测试从模拟服务的模型列表选择语言模型，直接进入画布创作，从图片设置部署 MOSS，再检查保存的画布是否使用选中的模型。测试模拟显卡探测，使用微型权重，在 CPU 上运行真实的 ComfyUI。完整出图需另行在 NVIDIA 显卡上验证。
 
 PR、合并组合或 push 改动打包输入、共用应用代码或冒烟测试素材时，[Release checks](../../.github/workflows/release-checks.yml)会运行两端安装检查，任一失败都会导致汇总检查失败。CI 将安装包和校验文件保存为工作流产物。[桌面发布](../../.github/workflows/desktop-release.yml)在发布 tag 上复用相同检查，将两端验证通过的安装包及 SHA-256 校验文件上传到草稿 Release。工作流成功后再公开草稿。

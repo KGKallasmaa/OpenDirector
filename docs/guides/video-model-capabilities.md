@@ -69,6 +69,38 @@ Protocol references: [create task](https://platform.minimax.cn/docs/api-referenc
 
 ## Providers and per-model settings
 
+### Muse Video 2.0 on Higgsfield Open
+
+In **Settings → Model connections → Video**, select Higgsfield Open, enter `KEY_ID:KEY_SECRET` and enable `meta/muse-video-2.0`. The canvas and Agent share these inputs.
+
+| Operation | Inputs |
+| --- | --- |
+| [Text to video](https://open.higgsfield.ai/models/meta/muse-video-2.0/text-to-video/playground) | Enter a prompt without media. |
+| [Reference to video](https://open.higgsfield.ai/models/meta/muse-video-2.0/reference-to-video/playground) | Connect at least one file. Mix up to 20 images, 5 videos and 5 audio clips. Use `@Image1`, `@Video1` and `@Audio1` for the first file of each type. |
+| [Edit](https://open.higgsfield.ai/models/meta/muse-video-2.0/edit/playground) | Connect one source video and up to 20 images. Describe what to change and what to keep. |
+| [Extend](https://open.higgsfield.ai/models/meta/muse-video-2.0/extend/playground) | The first video in reference order is the source. Add up to 20 images, 5 more videos and 5 audio clips. Describe what happens next. The result contains only the new footage and follows the source aspect ratio. |
+
+Each request needs a prompt of up to 32,000 characters. Output is 720p and lasts 4 to 30 whole seconds, with a default of 10 seconds. Except for extensions, choose 16:9 (default), 9:16, 4:3, 3:4, 1:1 or 21:9. There is no audio switch.
+
+Use MP4 video and WAV audio. Each clip must last at least 4 seconds. OpenDirector limits all input videos together, including the source, to 30 seconds. It also limits the total audio to 30 seconds. Arrange the source and the extension on the timeline to play them in sequence.
+
+### Sand AI MAGI-2
+
+Open **Settings → Model connections → Video model → Add service**. Select **Sand AI**, enter your Sand AI API key, enable `magi-2` and save. The service URL is `https://api.sandai.cn`. All new jobs from the canvas and assistant use the [Sand AI Ark-compatible API](https://platform.sandai.cn/docs/ark-generations/). No Volcengine account is required. OpenDirector offers 1080p, whole seconds from 4 to 30 (default 5), and an option to turn off generated audio.
+
+Text-only generation requires a prompt of up to 15,000 characters. With an image, video or audio file or a public HTTPS media link, the prompt is optional. An audio clip alone is sufficient. In reference mode, a single image remains an ordinary reference. OpenDirector [uploads local references to Sand AI](https://platform.sandai.cn/docs/upload-asset/) in reference order, followed by links in the request. Only use media you can share with this service. Files and links together may include up to 10 images, 5 videos and 5 audio clips. Each video or audio clip must last 2–30 seconds, with separate 30-second totals for video and audio. Sand AI validates the contents of remote links.
+
+- Local images can be JPEG, PNG, WebP or GIF under 30 MB each. For JPEG, PNG and WebP above 16 million pixels or 10,000 pixels on either side, OpenDirector scales down a copy before upload and keeps the original intact.
+- Local videos can be MP4 or MOV (H.264 or H.265) up to 200 MB each. Audio can be WAV or MP3 up to 15 MB each.
+
+In **First and last frames** mode, select a first image and optionally a last image. The prompt is optional. Remove ordinary media references and links. Agents use `videoMode=first_frame` with the image roles `first_frame` and optionally `last_frame`.
+
+Prompt mentions follow the order of each media type in the submitted request. Frame mentions identify the first or last frame. Downloads use a checked public IP at each redirect. If a proxy cannot tunnel to the checked IP, resume the download on a compatible network without submitting a new job.
+
+Once a job ID is available, OpenDirector polls the original endpoint and downloads the result. If submission times out without an ID, check the platform before submitting again to avoid duplicate charges.
+
+### Other video connections
+
 Higgsfield Open supports `sand/magi-2` through one video connection: text, first/last frames and mixed image/video/audio references. Output is 1080p at 4–30 seconds with optional generated audio. See the [MAGI-2 guide](higgsfield-magi-2.md) for setup, input limits and recovery.
 
 In **Settings → Model connections → Video**, add or edit **Higgsfield Open**. Use `https://api.higgsfield.ai` and `KEY_ID:KEY_SECRET`, enable `kling-video/v4.5-preview` and save. The canvas and Agent can generate a 1080p video directly (3–45 whole seconds, default 10). For [text-to-video](https://open.higgsfield.ai/models/kling-video/v4.5-preview/text-to-video/api-reference), enter a prompt and choose an aspect ratio (default 16:9). For [image-to-video](https://open.higgsfield.ai/models/kling-video/v4.5-preview/image-to-video/api-reference), supply a first frame and optionally a last frame and prompt. The first frame sets the aspect ratio. The combined prompt limit is 52,000 characters. Mixed references and audio controls are unavailable.
@@ -92,3 +124,13 @@ The image page's "vLLM-Omni compatible" group holds image and segmentation APIs;
 Each selected model shows its own capability card. Chat models declare image understanding independently; video models configure the adapter and output specs per model, while official H3 and Kling show fixed backend capabilities. Editing one model never overwrites the capabilities of another. Saving stores configuration only: it runs no inference test and does not switch the current creation model; chat models can run a connectivity test separately.
 
 First/last-frame references use image assets with `role=first_frame` / `last_frame` and do not fill `subjectRole`, which marks a subject-media slot rather than a video's first frame. If an explicitly assigned frame would be filtered by the reference policy, submission returns `reference_invalid` and neither accepts the task nor degrades it to text-to-video; text-to-video without frames is still allowed. `fasth3_dual`'s first/last-frame mode requires both anchors: a missing anchor, or an attached audio or video reference, is rejected without creating a job.
+
+## Seedance 2.6
+
+In **Model services**, add a video connection using **Volcano Ark / Seedance 2.6**, the standard Ark endpoint `https://ark.cn-beijing.volces.com/api/v3` and an API key authorized for `doubao-seedance-2-6-261215`. Keep the Agent Plan connection separate.
+
+- Enter a prompt, select a first frame and optional last frame, or use universal references. In reference mode choose automatic, reference generation, editing or extension. Describe which video to change and where to extend it. Editing follows source duration and aspect ratio. Extension follows source aspect ratio.
+- Combine up to 30 images, 10 videos and 10 audio clips. Audio alone is valid. Each clip must be 2–30 seconds, with at most 30 seconds per media type. An edit needs a video of at least 4 seconds. Project upload limits and the 64 MiB request budget also apply.
+- For local video, configure a private TOS bucket on the connection. The adapter signs a read URL for one hour and attempts to remove the temporary object on exit. Set a bucket lifecycle rule for `od/` to handle crashes or cleanup failures. For existing Ark assets, choose a role and add an authorized `asset://` ID. Ark checks these assets at submission.
+- Select 720p, 1080p or 4K, 4–30 seconds or automatic duration, sound, MP4 or MOV and an optional separate last frame. Allowing web search leaves the decision to Ark. Priority ranges from 0 to 9 and expiry from 3,600 to 259,200 seconds.
+- The agent uses the same video parameters. For an edit with a connected video, use `{"videoMode":"reference","seedance":{"taskType":"edit"},"outputFormat":"mov","returnLastFrame":true}`. Results use the roles `primary` and `last_frame`.

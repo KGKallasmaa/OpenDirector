@@ -56,7 +56,7 @@ export function CanvasSourceCard({
   return (
     <MediaCard
       title={item.title}
-      src={preview ? src : item.main.src}
+      src={preview || item.main.kind === "image" ? src : item.main.src}
       icon={
         item.kind === "subject"
           ? "subject"

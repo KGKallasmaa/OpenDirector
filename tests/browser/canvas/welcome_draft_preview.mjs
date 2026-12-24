@@ -26,8 +26,13 @@ try {
       projectId, commandId: crypto.randomUUID(), type: "project.create",
       payload: { name: `Welcome draft ${locale} ${projectId.slice(0, 8)}` },
     });
+    const partition = crypto.randomUUID();
+    headers["X-OpenDirector-Client-Partition"] = partition;
     const ownerContext = await browser.newContext();
-    await ownerContext.addInitScript(() => localStorage.setItem("opendirector.modelSetup.v1", "dismissed"));
+    await ownerContext.addInitScript(value => {
+      localStorage.setItem("opendirector.modelSetup.v1", "dismissed");
+      localStorage.setItem("opendirector.clientPartition.v1", value);
+    }, partition);
     const owner = await ownerContext.newPage();
     await owner.goto(`${base}/projects/${projectId}`);
     await owner.locator('[data-edit-mode="edit"]').waitFor();
@@ -38,7 +43,10 @@ try {
     assert.equal((await initialSave).status(), 200);
     assert.equal((await api(projectPath + "/assistant")).draft, draft);
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    await context.addInitScript(value => localStorage.setItem("opendirector.locale.v1", value), locale);
+    await context.addInitScript(({ locale, partition }) => {
+      localStorage.setItem("opendirector.locale.v1", locale);
+      localStorage.setItem("opendirector.clientPartition.v1", partition);
+    }, { locale, partition });
     const page = await context.newPage();
     page.setDefaultTimeout(20000);
     const errors = [];
@@ -67,8 +75,6 @@ try {
     assert.equal(receipt.status(), 200, await receipt.text());
     const payload = receipt.request().postDataJSON();
     for (const field of ["revision", "messages", "activeTurnId"]) assert.equal(field in payload, false);
-    await welcome.getByRole("heading", { name: zh ? "选择已有 Harness" : "Choose an existing harness", exact: true }).waitFor();
-    await welcome.getByRole("button", { name: zh ? "继续" : "Continue", exact: true }).click();
     await welcome.getByRole("heading", { name: zh ? "选择创作方式" : "Choose how to create", exact: true }).waitFor();
     assert.equal(await welcome.getByRole("alert").count(), 0);
     const persisted = await api(projectPath + "/assistant");

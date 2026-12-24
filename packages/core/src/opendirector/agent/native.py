@@ -12,8 +12,9 @@ from tempfile import TemporaryDirectory
 from urllib.request import getproxies
 from uuid import UUID, uuid4
 
+from opendirector.agent.capabilities import declared_model_input_modalities
 from opendirector.agent.model_gateway import ModelGateway
-from opendirector.agent import antigravity, cli_transport, deepseek, pi, windows_powershell
+from opendirector.agent import antigravity, cli_transport, deepseek, pi, windows_media, windows_powershell
 from opendirector.agent.cli_discovery import cli_executable
 from opendirector.agent.context import RunContext
 from opendirector.agent.canvas_links import canvas_link_rule
@@ -206,7 +207,7 @@ def command(runtime: str, work: Path, socket: str, token: str, model: str | None
     else:
         plugin = work / 'plugin'
         (plugin / '.claude-plugin').mkdir(parents=True, exist_ok=True)
-        (plugin / '.claude-plugin/plugin.json').write_text(json.dumps({'name': 'opendirector', 'version': '0.1.8'}))
+        (plugin / '.claude-plugin/plugin.json').write_text(json.dumps({'name': 'opendirector', 'version': '0.1.10'}))
         skill_root = work / '.agents/skills'
         skill_root.mkdir(parents=True, exist_ok=True)
         unlink_directory(plugin / 'skills')
@@ -319,16 +320,43 @@ def event_like(runtime: str, raw: dict) -> bool:
     return True
 
 
-def text_events(runtime: str, raw: dict) -> list[dict]:
-    kind = raw.get('type')
+def codex_failure_code(error) -> str | None:
+    info = error.get('codexErrorInfo') if isinstance(error, dict) else None
+    if isinstance(info, dict):
+        info = next(iter(info), None)
+    if info == 'unauthorized':
+        return 'harness_authentication'
+    if info == 'usageLimitExceeded':
+        return 'harness_quota'
+    return None
+
+
+def codex_terminal_failure(raw: dict) -> str | None:
+    if raw.get('type') == 'turn.failed' or (raw.get('type') == 'error' and raw.get('willRetry') is False):
+        return codex_failure_code(raw.get('error'))
+    return None
+
+
+def check_cli_login(runtime: str, raw: dict) -> None:
+    if runtime == 'codex' and codex_terminal_failure(raw) == 'harness_authentication':
+        raise ProjectError('请重新登录 Codex。', 401, code='agent_cli_login')
     if runtime in CLAUDE_PROTOCOL and raw.get('error') == 'authentication_failed':
         raise ProjectError('Claude Code 登录已过期，请在终端执行 claude auth login 后重试。' if runtime == 'claude'
                            else 'WorkBuddy 登录已过期，请在终端运行 codebuddy 并执行 /login 后重试。', 401,
                            code='agent_cli_login')
+
+
+def cli_turn_failed(raw: dict) -> bool:
+    return raw.get('type') == 'turn.failed' or (raw.get('type') == 'result' and bool(raw.get('is_error')))
+
+
+def text_events(runtime: str, raw: dict) -> list[dict]:
+    check_cli_login(runtime, raw)
+    kind = raw.get('type')
     if runtime == 'codex' and kind == 'error':
         # Codex also emits this event while reconnecting. Wait for turn.failed or process exit.
         return []
-    if kind in {'error', 'turn.failed'} or kind == 'result' and raw.get('is_error'):
+    if kind == 'error' or cli_turn_failed(raw):
         raise ProjectError(f'{runtime} 运行失败，请检查登录、模型或原生轨迹。', 502)
     if runtime == 'opencode' and kind == 'text':
         part = raw.get('part')
@@ -429,7 +457,6 @@ class NativeRuntime:
                 work = candidate_work
             else:
                 work = run.work_directory(uuid4())
-            work.mkdir(parents=True, exist_ok=reuse_workspace)
             gateway.execution_directory = work
             # OpenCode emits session events in the session's original instance
             # directory. Keep that engine directory stable, while the gateway,
@@ -438,12 +465,18 @@ class NativeRuntime:
             server = model_server = model = None
             permissions = AsyncExitStack()
             try:
-                if runtime == 'deepseek':
-                    # A fresh tree is initialized before copying files. A saved
-                    # session already has its standing projection; only lease
-                    # its ancestors and validate the populated tree on resume.
-                    await permissions.enter_async_context(native_owner_access(work,
-                        **({'initialized': True} if reuse_workspace else {})))
+                try:
+                    work.mkdir(parents=True, exist_ok=reuse_workspace)
+                    if runtime == 'deepseek':
+                        # A fresh tree is initialized before copying files. A saved
+                        # session already has its standing projection; only lease
+                        # its ancestors and validate the populated tree on resume.
+                        await permissions.enter_async_context(native_owner_access(work,
+                            **({'initialized': True} if reuse_workspace else {})))
+                except PermissionError as error:
+                    if runtime == 'deepseek':
+                        raise deepseek.access_failure(work, 'dsh_workspace_denied') from error
+                    raise
                 if runtime == 'opencode':
                     try:
                         git = await asyncio.create_subprocess_exec(
@@ -466,6 +499,7 @@ class NativeRuntime:
                     model = ModelGateway(
                         config, thinking, token, str(project_id), str(turn_id), self.transport,
                         trace_path=directory / 'agent-runs' / f'{turn_id}.model.jsonl',
+                        attachments=run.image_attachments,
                     )
                 model_server = await asyncio.start_server(model.connect, '127.0.0.1', 0) if model else None
                 model_url = f'http://127.0.0.1:{model_server.sockets[0].getsockname()[1]}' if model_server else ''
@@ -477,7 +511,9 @@ class NativeRuntime:
                     args, env = command(run.runtime, work, endpoint, token,
                         config['modelId'] if config else runtime_model, model_url, catalog, bridge_env=bridge_env,
                         **({'native_directory': native_work} if runtime == 'opencode' else {}),
-                        **({'input_modalities': config.get('inputModalities', ['text'])} if run.runtime == 'default' else {}))
+                        **({'input_modalities': declared_model_input_modalities(run.runtime, config)} if run.runtime == 'default' else {}))
+                if os.name == 'nt':
+                    permissions.enter_context(windows_media.turn_launchers(work, env))
                 if runtime == 'opencode':
                     await windows_powershell.configure_opencode(args[0], native_work, env, Path(temporary))
                 if thinking != 'auto' and runtime == 'codex':
@@ -506,7 +542,9 @@ class NativeRuntime:
                 )
                 execution_context = (f'Execution directory: {work}\nNative session directory: {native_work}\n'
                     'Set the native shell workdir to this execution directory for file and media operations. '
-                    'Use inherited PATH to discover installed programs with Get-Command in PowerShell or command -v in POSIX shells. '
+                    'Prefer OpenDirector commands for media work. Use inherited PATH for other tools. '
+                    'If a tool cannot start or access is denied, do not retry or try alternate paths. '
+                    'Use an available project command or report the limitation. '
                     'Read source assets at their supplied absolute paths; do not move or modify them. '
                     'Write all intermediate files and outputs into the execution directory. '
                     + CLI_DISCOVERY
@@ -533,6 +571,8 @@ class NativeRuntime:
                         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE, start_new_session=True, limit=64 * 1024 * 1024)
                 except OSError as error:
+                    if runtime == 'deepseek' and isinstance(error, PermissionError):
+                        raise deepseek.access_failure(work, 'dsh_launch_denied') from error
                     if run.runtime == 'default':
                         raise ProjectError(BUNDLED_INSTALL_ERROR, 503, code='agent_dependency_unavailable') from error
                     raise
@@ -688,6 +728,7 @@ class NativeRuntime:
                 run_dir = directory / 'agent-runs'
                 run_dir.mkdir(exist_ok=True)
                 native_calls = {}
+                workspace_blocked = False
                 pi_state = {}
                 antigravity_state = {'redact': lambda text: redacted(text, config, token)}
                 with (run_dir / f'{turn_id}.{runtime}.jsonl').open('a', encoding='utf-8') as trace:
@@ -701,16 +742,22 @@ class NativeRuntime:
                                     else pi.events(event['native'], pi_state) if runtime == 'pi'
                                     else antigravity.events(event['native'], antigravity_state) if runtime == 'antigravity'
                                     else text_events(runtime, event['native'])):
+                                if runtime == 'deepseek' and item['type'] == 'tool':
+                                    workspace_blocked = deepseek.workspace_denied(event['native'], work)
                                 yield item
                             if runtime == 'antigravity' and (failure := antigravity_state.pop('failure', None)):
                                 raise failure
                         else:
                             if runtime == 'antigravity':
                                 antigravity.note_bridge(event, antigravity_state)
+                            if event.get('type') == 'tool':
+                                workspace_blocked = False
                             yield event
                     completed_session = await pump
                     if runtime == 'pi':
                         pi.finish(pi_state)
+                    if workspace_blocked:
+                        raise deepseek.access_failure(work, 'dsh_sandbox_denied')
                     if completed_session:
                         run.save_native_session(completed_session, selection,
                             engine_directory=native_work,

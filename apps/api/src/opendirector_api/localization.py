@@ -9,6 +9,7 @@ import re
 from fastapi import Request
 
 
+from opendirector.domain.memory_errors import observation_error_message
 from opendirector.domain.timeline_errors import timeline_error_message
 from opendirector.domain.library.url_import import url_import_message
 
@@ -20,9 +21,15 @@ from opendirector.domain.providers.capability_messages import english_capability
 
 from opendirector.domain.creation.plan_guides import GUIDE_MISMATCH
 from opendirector.domain.creation.assets import ASSET_DOWNLOAD_ENGLISH
+from opendirector.agent.skill_resources import SKILL_ENGLISH
 from opendirector.domain.providers.local_models import ERRORS as LOCAL_MODEL_ERRORS
 
 ENGLISH_BY_CODE = {
+    'folder_changed': 'Folder selection changed. Restart and try again.',
+    'folder_switching': 'The folder changed or is switching. Refresh the page and try again.',
+    'folder_busy': 'Finish active tasks, stop local models and close other editing windows before switching folders.',
+    'folder_unavailable': 'Choose an existing writable folder.',
+    'folder_browse_failed': 'Cannot open this folder. Check read permissions or choose another folder.',
     "context_budget_exceeded": "This turn's context is over the request budget. Shorten the current message or remove some attachments or references; alternatively, start a new conversation or clear archived conversations, then retry.",
     "canvas_position_space_required": "Specify canvas or parent positionSpace when creating an item inside a group.",
     "h3_timeline_guides_single_model": "Configure native timeline guides for one FastH3 model at a time.",
@@ -39,6 +46,33 @@ ENGLISH_BY_CODE = {
     'local_moss_generation': 'Local MOSS image generation failed.',
     'local_moss_output': 'ComfyUI did not return the requested PNG image.',
     'local_moss_mode': 'The MOSS memory profile or acceleration mode changed. Review the task before retrying.',
+    'harness_settings': 'Could not read the Harness capability settings.',
+    'harness_unsupported': 'The selected Harness has no integration for this capability.',
+    'harness_not_ready': 'Install and sign in to the selected Harness first.',
+    'harness_selection_pending': 'Wait for the assistant model to load, then try again.',
+    'history_model_restore_required': 'Applying the full version would change the model. Confirm the historical model or adopt the result on its own.',
+    'pipeline_submission_unknown': 'The previous submission may still have completed. Check the original job before generating again.',
+    'generation_submission_unknown': 'The previous submission may still have completed. Check the original job before generating again.',
+    'pipeline_source_changed': 'The generation source changed. Restore the original source before retrying, or start a new pipeline with the new source.',
+    'harness_model_unavailable': 'The selected Harness model is unavailable. Choose a model in the assistant and try again.',
+    'harness_save_first': 'Save this Harness capability before verifying it.',
+    'harness_settings_changed': 'The Harness settings or runtime changed. Verify the capability again in Settings → Model connections → External Harness.',
+    'harness_catalog_timeout': 'The Harness model list timed out. No generation request was sent. Try again shortly.',
+    'harness_pipeline_result_unadopted': 'Adopt the saved Harness result, then retry the pipeline.',
+    'harness_image_selection_changed': 'The image source differs from the node or assistant selection. Confirm an existing node’s source on the canvas. When using the assistant, choose the same source under Multimodal and try again.',
+    'harness_text_selection_changed': 'The text source differs from the node selection. Keep the original source or select the new text source on the canvas node and try again.',
+    'harness_text_test': 'The Harness returned no usable test text. Check its sign-in and model.',
+    'harness_authentication': 'Sign in to the selected Harness again.',
+    'harness_quota': 'Check the remaining quota for the Harness account.',
+    'harness_text_invalid': 'The Harness returned empty or invalid text, or more than 1 MiB. Check the original result before retrying.',
+    'harness_image_invalid': 'The Harness returned a damaged or oversized image. Check the original result before retrying.',
+    'harness_image_missing': 'The Harness returned no image. Check that its image tool is available.',
+    'harness_timeout': 'The Harness request timed out. Check the original request before retrying.',
+    'harness_generation_failed': 'The Harness returned no usable result. Check the original request before retrying.',
+    'harness_request_failed': 'The Harness could not complete this request. Check its sign-in and tool settings.',
+    'harness_reference_image_unsupported': 'The current Codex model cannot read images. Select a model that supports image input.',
+    'harness_connection_lost': 'The Harness connection was lost. Check the original request before retrying.',
+    'harness_image_test': 'The Harness returned no importable test image. Check its image generation capability.',
     'local_h3_not_installed': 'The local H3 runtime is not installed. Open Settings, Local model, and install it first.',
     'local_h3_not_running': 'The local H3 runtime is not running. Start it before generating.',
     'local_h3_installing': 'The local H3 runtime is already being installed.',
@@ -67,6 +101,7 @@ ENGLISH_BY_CODE = {
     'video_compression_preset': 'Choose a valid compression preset.',
     'video_compression_source': 'Select one video to compress.',
     **ASSET_DOWNLOAD_ENGLISH,
+    **SKILL_ENGLISH,
     'keyframe_unsupported': 'This model or mode does not support keyframes. Clear the keyframe times or choose another model.',
     'keyframe_mode': 'Keyframes work in Universal reference mode only, not with first/last frames, continuation or structure control.',
     'keyframe_kind': 'A keyframe must be an image.',
@@ -93,12 +128,21 @@ ENGLISH_BY_CODE = {
     'higgsfield_reference_changed': 'A reference asset changed. Review the inputs before submitting again.',
     'higgsfield_frames': 'Each frame slot accepts one image. A last frame requires a first frame.',
     'higgsfield_references': 'Reference mode requires at least one image, video, or audio clip. Check the reference roles.',
+    'higgsfield_muse_duration': 'Each Muse reference clip must be at least 4 seconds. Videos including the source may total up to 30 seconds. Audio may total up to 30 seconds.',
+    'higgsfield_muse_media': 'Use Muse reference mode for up to 20 images, 5 videos and 5 audio clips. The extension source video is separate.',
+    'higgsfield_muse_edit': 'Muse editing requires one source video and accepts optional images. Remove audio references.',
+    'higgsfield_muse_extend': 'Muse extension requires a source video. The first video in reference order is the source.',
+    'higgsfield_muse': 'Muse Video 2.0 requires a prompt (1–32,000 characters), a supported aspect ratio, 720p and 4–30 whole seconds. Audio controls are unavailable.',
     'higgsfield_kling_output': 'Kling 4.5 Preview supports 480p drafts, 1080p finals and whole seconds from 3 to 45.',
     'higgsfield_kling_mode': 'Kling 4.5 Preview supports text or first/last frames only.',
     'higgsfield_kling_parameters': 'Choose a supported aspect ratio. Kling 4.5 Preview has no audio switch.',
     'higgsfield_kling_prompt': 'Kling 4.5 Preview allows up to 52,000 characters. Text-to-video requires a prompt.',
     'higgsfield_prompt': 'MAGI-2 prompts allow up to 15,000 characters. Text-to-video requires a prompt.',
     'nextlabs_token': 'The NextLabs upload token is invalid.',
+    'sandai_model': 'Choose Sand AI MAGI-2 with the official API address.',
+    'sandai_key': 'Enter your Sand AI API key.',
+    'sandai_mode': 'Provide a first frame and optionally a last frame. Remove ordinary references and links in frame mode.',
+    'sandai_media': 'Check the Sand AI reference format and dimensions. Use JPEG, PNG, WebP, GIF, MP4, MOV, WAV or MP3.',
     'opendev_magi_model': 'Choose OpenDev MAGI-2 with the official API address.',
     'opendev_magi_key': 'Enter your OpenDev API key.',
     'opendev_magi_prompt': 'Enter a MAGI-2 prompt of up to 15,000 characters.',
@@ -197,12 +241,31 @@ ENGLISH_BY_CODE = {
     'kling_output': 'Choose an output resolution and integer duration supported by the selected Kling model.',
     'happywan_connection': 'Enter a valid Model Studio Base URL and use an API key from the same workspace.',
     'happywan_model': 'Choose HappyWan Standard or HappyWan Prime.',
+    'bailian_connection': 'Use the Model Studio compatible-mode Base URL with API Key authentication.',
+    'bailian_model': 'Choose a Model Studio model that supports this modality.',
+    'bailian_image_prompt': 'Enter a Model Studio image prompt of at most 8,000 characters.',
+    'bailian_image_reference': 'Model Studio image generation accepts text prompts only. Remove reference images.',
+    'bailian_speech_text': 'Enter Model Studio speech text of at most 600 characters.',
+    'bailian_speech_voice': 'Enter a valid Model Studio voice name.',
+    'bailian_speech_reference': 'Model Studio speech synthesis does not accept references. Enter speech text and select a voice.',
+    'seedance_frames': 'Use frame mode with one first frame and an optional last frame.',
+    'seedance_count': 'Local and Ark references together allow up to 30 images, 10 videos and 10 audio clips.',
+    'seedance_model': 'These options require Volcano Ark Seedance 2.6.',
+    'seedance_ratio': 'Choose an aspect ratio supported by Seedance 2.6.',
+    'seedance_reference': 'Switch to reference mode and add reference media.',
+    'seedance_video': 'Editing requires a 4–30 second video. Extension requires a 2–30 second video.',
+    'seedance_dimensions': 'Check reference dimensions, pixel count and frame rate against Seedance 2.6 limits.',
     'happywan_options': 'The selected duration, aspect ratio or output options are unavailable for this model and mode.',
     'happywan_source': 'Video editing and extension require a single source video.',
     'happywan_duration': 'Each HappyWan reference video or audio clip must be 2–45 seconds. Each media type is limited to 45 seconds in total.',
     'happywan_media': 'Check the reference file format, dimensions, length and the model reference limits.',
     'happywan_prompt': 'Enter a HappyWan prompt or reference. Editing and extension require an instruction of up to 25,000 characters.',
     'kling_cancel': 'Remote Kling cancellation is not connected. The task may continue running and incur charges.',
+    'image_input_ready': 'The selected model and runtime accept structured image input.',
+    'image_input_policy_off': 'Image attachments are turned off; no image bytes will be sent.',
+    'image_input_model_unsupported': 'The selected model does not declare image input; no image bytes will be sent.',
+    'image_input_transport_unsupported': 'The selected runtime or transport does not support structured image input.',
+    'image_input_runtime_unknown': 'Unknown runtime; treated as not supporting image input.',
     'capability_unavailable': 'This request is not supported.',
     'capability_paused': 'Service paused. Resume it and try again.',
     'image_input_count': 'Too many input images.',
@@ -300,6 +363,9 @@ ENGLISH_BY_CODE = {
     "zhipu_speech_reference": "GLM-TTS does not accept references. Enter speech text and select a voice.",
     "moss_prompt_limit": "MOSS requires a nonempty prompt of at most 4,000 characters, including text references.",
     "image_decode": "The image could not be decoded. Check its actual format and file integrity.",
+    "video_decode": "The video could not be decoded. Check its actual format and file integrity.",
+    "video_thumbnail_runtime_unavailable": "The local runtime lacks the FFmpeg or image encoding capability required to generate video thumbnails. Install a full FFmpeg build and retry.",
+    "video_thumbnail_timeout": "Video thumbnail generation timed out. Retry later.",
     "asset_preview_unsupported": "This asset type does not support this preview format.",
     "thumbnail_unavailable": "A preview of this media could not be generated.",
     "video_compat_ffmpeg_missing": "Compatible video conversion requires FFmpeg. Install FFmpeg, ensure ffmpeg and ffprobe are in PATH, and restart the server.",
@@ -325,6 +391,10 @@ ENGLISH_BY_CODE = {
     "bigmodel_image_prompt": "Enter a GLM-Image prompt.",
     "bigmodel_image_size": "GLM-Image requires a preset size, or dimensions of 1024–2048 in multiples of 32.",
     "moss_layout_reference": "MOSS layout JSON does not accept additional text references. Put the requirements in the JSON or remove the text references.",
+    "dsh_workspace_denied": "Workspace access was denied. DeepSeek Harness did not start and no generation was submitted. Check read and write access for this account on this folder only, then choose Edit and resend.",
+    "dsh_launch_denied": "The system blocked dsh before any generation was submitted. Check whether this account can run dsh in this folder, then choose Edit and resend.",
+    "dsh_sandbox_denied": "A DeepSeek Harness tool could not use the workspace. Check sandbox availability and read/write access to this folder, and review existing jobs before choosing Edit and resend to avoid duplicates.",
+    "deepseek_login": "Sign in to DeepSeek Harness, then try again.",
     "antigravity_login": "Antigravity CLI is not signed in or its sign-in expired. Run agy in a terminal to sign in, then try again.",
     "antigravity_models": "Could not read the Antigravity model list. Check the local agy installation.",
     "antigravity_failed": "Antigravity did not finish this turn. Check its sign-in, the selected model, or the native trace.",
@@ -342,6 +412,7 @@ ENGLISH_BY_CODE = {
     "motion_render_missing": "Rendered video file is missing.",
     "motion_render_failed": "Web Motion MP4 render failed.",
     "motion_render_cancelled": "Web Motion MP4 render was cancelled.",
+    "motion_frame_format": "Motion PNG frame dimensions or color format mismatch.",
     "motion_render_project_mismatch": "Render job does not belong to the target project.",
     "motion_inspect_failed": "Frame inspection failed. Please try again.",
     "motion_inspect_cancelled": "Frame inspection was cancelled.",
@@ -349,6 +420,9 @@ ENGLISH_BY_CODE = {
     "motion_skill_not_found": "The requested Motion Director skill or reference file was not found.",
     "motion_skill_invalid": "The Motion Director skill file request is invalid.",
     "motion_edit_failed": "The Motion edit did not pass validation. Check the clip, stylesheet, or script input.",
+    "motion_contract_violation": "The Motion composition failed structural contract checks. Fix the reported diagnostics and retry.",
+    "motion_repair_no_progress": "Motion repair made no progress; stopped retrying and preserved the last clean checkpoint.",
+    "motion_budget_exhausted": "Motion repair or inspection budget exhausted for this turn.",
     "motion_chat_failed": "Motion Director chat failed. Please try again.",
     "motion_api_unavailable": "Motion commands require a running API. Start the API and check OPENDIRECTOR_API_URL.",
     "motion_provider_input": "The model service rejected the input or parameters. Check your request and model capabilities.",
@@ -376,6 +450,10 @@ ENGLISH_BY_CODE = {
     "revision_conflict": "This item changed since it was loaded. Reload it and try again.",
     "ask_mode_runtime_unsupported": "This Agent runtime does not support Ask mode. Choose a runtime that supports Ask mode.",
     "task_conversation_changed": "Switch back to the conversation that owns this task before continuing.",
+    "conversation_corrupt": "The conversation messages or draft are malformed. Reload the conversation and try again.",
+    "conversation_append_only": "Conversation history is append-only. Send a new message instead of rewriting or deleting earlier messages.",
+    "conversation_storage_corrupt": "The conversation storage is damaged or incomplete. Restore the project files and try again.",
+    "conversation_migration_failed": "The legacy conversation file could not be converted. Its original file was kept; repair it and try again.",
     "task_waiting_input": "This task already has an unanswered question. Wait for the answer before continuing.",
     "decision_answer_invalid": (
         "Answer every required question and submit at most one answer per current question. "
@@ -398,17 +476,28 @@ ENGLISH_BY_CODE = {
     "reference_invalid": "A reference is no longer valid. Select it again and retry.",
     "role_restricted": "This item does not allow that operation.",
     "result_not_adoptable": "A side artifact such as an audio track or subtitle cannot replace the adopted result. Generate again or adopt the primary output.",
+    "result_not_rejectable": "A side artifact (audio track or subtitle) cannot be rejected on its own.",
     "canvas_run_layout_extent": "Canvas positions or dimensions are too large to arrange. Resize the affected items.",
     "canvas_run_layout_group": "Run layout is only available for top-level groups.",
     "canvas_run_layout_conflict": "Locked Run areas overlap. Unlock one of the groups and try again.",
     "canvas_run_layout_shared_object": "Two Runs use the same editable object. Copy the configuration or editor document and try again.",
     "storage_unavailable": "A stored file is missing or has changed. Restore the file and try again.",
+    "source_unauthorized": "Access to the original was denied. Select the file again to grant access.",
+    "source_offline": "The original is offline. Reconnect the drive or relink the file.",
+    "source_unbound": "Relink the original file on this device.",
+    "render_unpinned": "This drive cannot guarantee stable input during rendering. Consolidate the media first.",
+    "media_verifying": "Verifying the original. Submit again when verification finishes.",
+    "media_too_large": "This original exceeds the memory limit for this operation. Trim it first or use a streaming tool.",
+    "source_format": "Choose an image, audio or video file that matches the target.",
+    "content_changed": "The original has changed. Confirm replacement before using the new content.",
+    "import_closed": "This action is no longer available for this import. Check its current status.",
     "catalog_storage_error": "Project catalog database error. Check directory permissions, disk space, and file locks; existing project data will not be removed.",
     "capability_unsupported": "This capability is not supported yet.",
     "tool_adapter_conflict": "The saved model adapter does not support this capability. Check the adapter in Settings.",
     "tool_connection_invalid": "Choose a compatible saved service or enter a new service URL.",
     "model_key_required": "Enter an API key for this service. Saved keys can only be used at the original URL.",
     "model_append_conflict": "This action can only add models. Change the service connection in Settings.",
+    "connection_request_conflict": "The submission content changed. Submit the updated connection again.",
     "tool_model_incompatible": "This model and protocol do not support the requested tool. Check the model ID.",
     "tool_model_not_listed": "The service did not list this model. Check the model ID and service URL.",
     "tool_connection_changed": "The saved connection changed during the check. Refresh and try again.",
@@ -491,6 +580,21 @@ def model_list_message(chinese: str) -> str | None:
     )
 
 
+_UNAVAILABLE_MODEL = '所选模型不存在或类别不符，请在设置中配置并重新选择。'
+
+
+def localized_pipeline_issue(language, issue):
+    if not issue or not (issue['code'].startswith(('harness_', 'image_input_')) or issue['code'] in {
+                         'reference_invalid', 'revision_conflict', 'pipeline_submission_unknown',
+                         'generation_submission_unknown', 'pipeline_source_changed'}
+                         or issue['message'] == _UNAVAILABLE_MODEL):
+        return issue
+    messages = {locale: localized_error_for_language(locale, chinese=issue['message'], status=422, code=issue['code'])
+                for locale in ('zh-CN', 'en-US')}
+    locale = 'en-US' if wants_english_language(language) else 'zh-CN'
+    return {**issue, 'message': messages[locale], 'localizedMessages': messages}
+
+
 def localized_error_for_language(
     language: str | None,
     *,
@@ -504,7 +608,8 @@ def localized_error_for_language(
     if code == 'agent_dependency_unavailable' and 'git' in chinese.lower():
         return (chinese if not wants_english_language(language) else
                 'Bundled Agent requires Git. Install Git and ensure git is on PATH, then restart the service.')
-    specific = (timeline_error_message(code, language) or url_import_message(code, language, chinese)
+    specific = (timeline_error_message(code, language) or observation_error_message(code, language)
+                or url_import_message(code, language, chinese)
                 or contract_message(code, language, chinese))
     if specific is not None:
         return specific
@@ -526,11 +631,17 @@ def localized_error_for_language(
     if code == 'reference_invalid' and chinese == GUIDE_MISMATCH:
         return 'Restore the anchor, guide source and frame order from the published plan.'
     if code == 'reference_invalid':
+        if chinese == '文本参考文件应不超过 64 KB，请缩短文件后重新添加。':
+            return 'Text references must be 64 KiB or smaller. Shorten the file and add it again.'
+        if chinese == '此 Harness 不支持该参考图格式，请改用 PNG、JPEG、WebP 或 GIF。':
+            return 'This Harness cannot use that image format. Choose a PNG, JPEG, WebP or GIF reference.'
         segment = re.fullmatch(r'组装片段「(.+)」的生成任务缺少来源画布节点（originItemId）。', chinese, re.DOTALL)
         if segment:
             return f'The generation job for assembly segment “{segment[1]}” is missing its source canvas node (originItemId).'
     if code == 'command_conflict' and chinese == '该工程标识已经使用。':
         return 'This project ID is already in use.'
+    if code == 'invalid_input' and chinese == _UNAVAILABLE_MODEL:
+        return 'The selected model is unavailable or does not match this task. Choose an available model and try again.'
     if code == 'invalid_input' and chinese == '对象标识已存在。':
         return 'This object ID is already in use.'
     if code == 'invalid_input' and chinese == '聊天引用超过数量上限，请移除部分引用。':

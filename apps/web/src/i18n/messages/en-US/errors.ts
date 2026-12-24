@@ -919,6 +919,7 @@ export const errors = {
   "errors.refEvidence.historyMaterial": "Source node's historical media",
   "errors.refEvidence.nextUses": "Used by next generation: ",
   "errors.refEvidence.separator": ": ",
+  "errors.refs.connected": "Connected",
   "errors.refs.canvasMaterial": "Canvas media",
   "errors.refs.projectMaterial": "Project media",
   "errors.refs.tooLarge": "The file exceeds the reference size limit",
@@ -1087,5 +1088,6 @@ export const errors = {
   "errors.capability.label.audioMask": "an audio editing mask",
   "errors.capability.label.videoTask": "Video task mode",
   "errors.capability.label.aspectRatio": "Aspect ratio",
+  "errors.rules.museEditAudio": "Remove audio references before editing a video with Muse.",
   "errors.rules.happywanSource": "Video editing and extension require one source video.",
 } as const;

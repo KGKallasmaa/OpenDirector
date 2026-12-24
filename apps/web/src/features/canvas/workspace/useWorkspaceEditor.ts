@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 
 import { currentAsset } from "../../../backend/creationClient";
 import { creationClient, CreationCommandError } from "../../../backend/creationClient.ts";
@@ -25,6 +25,7 @@ import { resourceFromNode } from "../operations";
 
 import { persistCurrentDocument } from "../projectManagement";
 import { createCanvasToolTask, type CanvasToolId, type CanvasToolTask, type ToolParameters } from "../../media-tools/toolCatalog";
+import { createEditorGuardController, type EditorGuardHandle } from "./editorGuard.ts";
 import type { WorkspaceRuntime } from "./runtimeTypes.ts";
 import type { EditorMode } from "./workspaceChrome.tsx";
 
@@ -211,12 +212,27 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
     }
   };
 
-  const closeEditor = () => {
-    if (editorSaving.current && !backgroundMotionCommitRef.current) return;
+  const closeEditorRef = useRef<() => boolean>(() => true);
+  const editorGuardController = useRef(
+    createEditorGuardController(() => closeEditorRef.current()),
+  );
+  const registerEditorGuard = useCallback((guard: EditorGuardHandle | null) => {
+    editorGuardController.current.register(guard);
+  }, []);
+
+  const closeEditor = (): boolean => {
+    if (editorSaving.current && !backgroundMotionCommitRef.current) return false;
+    editorGuardController.current.clear();
     setEditing(null);
     editorSession.current = null;
     editorOrigin.current = null;
+    return true;
   };
+  closeEditorRef.current = closeEditor;
+  const requestCloseEditor = (): boolean | Promise<boolean> =>
+    editorGuardController.current.requestClose();
+  const prepareActiveEditorForAssistant = (): Promise<boolean> =>
+    editorGuardController.current.prepareForAssistant();
   const commitEditorData = async (data: Partial<CanvasNodeData>) => {
     if (editorSaving.current && backgroundMotionCommitRef.current) {
       await motionWriteQueueRef.current.catch(() => undefined);
@@ -579,6 +595,9 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
   rt.openEditor = openEditor;
   rt.openProjectEditor = openProjectEditor;
   rt.closeEditor = closeEditor;
+  rt.registerEditorGuard = registerEditorGuard;
+  rt.requestCloseEditor = requestCloseEditor;
+  rt.prepareActiveEditorForAssistant = prepareActiveEditorForAssistant;
   rt.commitEditorData = commitEditorData;
   rt.commitNodeMotion = commitNodeMotion;
   rt.publishNodeMotionResult = publishNodeMotionResult;

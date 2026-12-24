@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { eventSchema, proxyRequest, videoPlayback, Host } from "../src/host.mjs";
+import { eventSchema, proxyRequest, videoPlayback, Host, startupDeadline } from "../src/host.mjs";
 import { messages } from "../src/locale.mjs";
 import { migrationMessages } from "../src/migration-locale.mjs";
 import { registerCommand } from "../src/command.mjs";
@@ -21,6 +21,27 @@ test('Host readiness rejects foreign origins and malformed control messages', ()
     assert.equal(eventSchema.safeParse({ ...ready, url }).success, false);
   }
   assert.equal(eventSchema.safeParse({ ...ready, url: 'http://127.0.0.1:23456' }).success, true);
+});
+
+test('Windows cold imports leave time for host setup without repeated starting events delaying failure', t => {
+  const clock = t.mock.timers;
+  clock.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  const expired = [];
+  const launch = (id, platform = 'win32') => startupDeadline(() => expired.push(id), platform);
+  const slow = launch('slow');
+  const ready = launch('ready');
+  launch('silent');
+  launch('mac', 'darwin');
+  clock.tick(90_000);
+  assert.deepEqual(expired, ['mac']);
+  slow.starting();
+  ready.starting();
+  clock.tick(30_000);
+  assert.deepEqual(expired, ['mac', 'silent']);
+  ready.close();
+  slow.starting();
+  clock.tick(30_000);
+  assert.deepEqual(expired, ['mac', 'silent', 'slow']);
 });
 
 test('Proxy forwards only the owned Host and streams media range responses', async () => {
@@ -291,6 +312,7 @@ test('Packaged migration detects the legacy catalog and publishes only after con
   delete env.OPENDIRECTOR_DESKTOP_DATA;
   let host;
   try {
+    const projectId = randomUUID();
     const legacy = spawnSync(python, ['-I', '-B', '-c', [
       'from uuid import uuid4',
       'from opendirector.domain.creation.commands import parse_command',
@@ -300,9 +322,9 @@ test('Packaged migration detects the legacy catalog and publishes only after con
       'from opendirector.wiring import configure_runtime',
       'configure_runtime()',
       'old = CreationProjects(LocalProjects(legacy_workspace()))',
-      "command = parse_command(dict(type='project.create', projectId=uuid4(), commandId=uuid4(), payload={'name': 'Upgrade fixture'}))",
+      `command = parse_command(dict(type='project.create', projectId='${projectId}', commandId=uuid4(), payload={'name': 'Upgrade fixture'}))`,
       "assert old.execute(command).status == 'applied'",
-      'print(old.root / "Upgrade fixture" / "project.json")',
+      'print(old.root / str(command.projectId) / "project.json")',
     ].join('\n')], { env, encoding: 'utf8' });
     assert.equal(legacy.status, 0, legacy.stderr);
     const original = await readFile(legacy.stdout.trim());
@@ -312,7 +334,7 @@ test('Packaged migration detects the legacy catalog and publishes only after con
     const preview = await host.migration();
     assert.equal(preview.total, 1, JSON.stringify(preview));
     assert.equal(preview.blocker, null, JSON.stringify(preview));
-    const destination = join(ready.workspace, 'projects', 'Upgrade fixture', 'project.json');
+    const destination = join(ready.workspace, 'projects', projectId, 'project.json');
     await assert.rejects(readFile(destination), { code: 'ENOENT' });
 
     assert.equal((await host.migration('/start', {})).phase, 'running');

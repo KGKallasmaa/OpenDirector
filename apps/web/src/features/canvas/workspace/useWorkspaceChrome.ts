@@ -1,3 +1,4 @@
+import { returnToSetup } from "../folderSwitch";
 /** Panels, assistant shortcut, menus, and welcome. */
 import { doubleShiftDetector } from "../../assistant/doubleShift.ts";
 import { useEffect, useRef } from "react";
@@ -21,7 +22,6 @@ export function useWorkspaceChrome(rt: WorkspaceRuntime) {
     setAssistantSelectionRequest,
     setMenu,
     setPanel,
-    setSettingsCategory,
     setSettingsOpen,
     setWelcomeOpen,
     setupChecked,
@@ -36,14 +36,14 @@ export function useWorkspaceChrome(rt: WorkspaceRuntime) {
     setupChecked.current = true;
     const preview = new URLSearchParams(window.location.search).get("setup");
     if (preview === "models") {
-      setSettingsCategory("models");
       setSettingsOpen(true);
+      if (returnToSetup) return;
     }
     const configuredHost = checkHost && backendCatalog.connected && backendCatalog.models.length > 0;
     if (preview === "welcome" || (!configuredHost && shouldShowModelSetup())) {
       setWelcomeOpen(true);
     }
-  }, [backendCatalog.loading, backendCatalog.connected, backendCatalog.models.length, ready, rt.doc.nodes.length, setupChecked, setSettingsCategory, setSettingsOpen, setWelcomeOpen]);
+  }, [backendCatalog.loading, backendCatalog.connected, backendCatalog.models.length, ready, rt.doc.nodes.length, setupChecked, setSettingsOpen, setWelcomeOpen]);
   const showAssistant = () => {
     setAssistantOpen(true);
     if (selected.length) setAssistantSelectionRequest((n) => n + 1);

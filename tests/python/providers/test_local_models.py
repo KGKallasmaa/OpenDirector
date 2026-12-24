@@ -112,7 +112,7 @@ class FakeBackend(MetalInferenceBackend):
         held = self.download_holds.get(recipe['id'], self.hold_download)
         while not held.is_set():
             await asyncio.sleep(.01)
-        return str(self.root / 'models' / recipe['id']), recipe['revision']
+        return str(self.snapshot_directory(recipe)), recipe['revision']
 
     async def download_adapter(self, recipe: ModelRecipe, on_progress: Progress, *, log_id: str | None = None) -> None:
         self.adapter_downloads.append(recipe['id'])
@@ -982,13 +982,22 @@ def test_actions_validate_recipe_identity_and_reuse_the_omni_lifecycle(tmp_path:
 
 def test_comfy_install_is_shared_by_both_routes_and_requires_consent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'h3'))
-    hold = threading.Event()
     entered = threading.Event()
 
-    def install(self: Installer, *, accept_license: bool, capabilities: list[str]) -> None:
+    def install(self: Installer, *, accept_license: bool, capabilities: list[str], progress) -> None:
         assert accept_license and capabilities == ['t2v']
+        progress({'step': 'environment'})
         entered.set()
-        hold.wait(5)
+        self._run([sys.executable, '-c', '''
+import pathlib, sys, time
+print("Collecting torch")
+print("WARNING: https://example.org/private", file=sys.stderr)
+print("Authorization: Bearer private-value")
+for _ in range(500):
+    if pathlib.Path(sys.argv[1]).exists():
+        break
+    time.sleep(.01)
+''', tmp_path / 'release'])
 
     monkeypatch.setattr(Installer, 'install', install)
     with application(tmp_path) as (client, service, backend):
@@ -1006,12 +1015,21 @@ def test_comfy_install_is_shared_by_both_routes_and_requires_consent(tmp_path: P
             result = client.post(url, json={**request, 'acceptLicense': True})
             assert result.json()['deployment']['state'] == 'downloading'
             assert entered.wait(1)
+            logs = url.removesuffix('/actions') + '/logs'
+            for _ in range(200):
+                part, = client.get(logs).json()['parts']
+                if len(part['rows']) >= 4:
+                    break
+                time.sleep(.01)
+            assert part['phase'] == 'environment'
+            assert part['rows'][1:] == [
+                ['info', 'Collecting torch'], ['warn', 'WARNING: [URL]'], ['info', '[REDACTED]']]
             assert client.get('/api/local-h3/status').json()['install']['running']
             assert client.post('/api/local-h3/stop').status_code == 409
             assert client.post('/api/local-h3/uninstall', json={'models': True}).status_code == 409
             assert client.post('/api/local-h3/install', json={'acceptLicense': True}).status_code == 409
         finally:
-            hold.set()
+            (tmp_path / 'release').touch()
             engine, _ = client.app.state.local_engines.resolve('comfyui-h3-lite')
             engine.worker.join(5)
         assert client.get(url.removesuffix('/actions')).json()['deployment']['state'] == 'failed'
@@ -1542,3 +1560,39 @@ def test_shared_runtime_repair_waits_for_active_model_then_retries(tmp_path):
         assert client.post(f"/api/local-models/{first['id']}/stop").status_code == 204
         assert deploy(client, 'yue2-3b')['id'] == second['id']
         assert backend.prepare_calls == 2 and service.runtime_state == 'ready'
+
+
+def test_comfyui_deployment_logs_split_install_and_service_output(tmp_path):
+    from opendirector.application.providers.deployment_logs import DeploymentLogs
+
+    logs = DeploymentLogs(tmp_path, 'moss-image-sft-comfyui', comfy=True)
+    logs.mark('environment', begin=True)
+    (tmp_path / 'runtime.log').write_text('$ uv pip install torch\nResolved 3 packages\n', encoding='utf-8')
+    logs.mark('download')
+    with (tmp_path / 'runtime.log').open('a', encoding='utf-8') as stream:
+        stream.write('weights: model.safetensors: ready\n')
+    logs.mark('service')
+    (tmp_path / 'comfyui.log').write_text('Starting server\n', encoding='utf-8')
+    data = logs.read()
+    assert [part['phase'] for part in data['parts']] == ['environment', 'download', 'service']
+    assert [part['file'] for part in data['parts']] == ['runtime.log', 'runtime.log', 'comfyui.log']
+    assert data['parts'][0]['rows'] == [['info', '$ uv pip install torch'], ['info', 'Resolved 3 packages']]
+    assert data['parts'][1]['rows'] == [['info', 'weights: model.safetensors: ready']]
+    assert data['parts'][2]['rows'] == [['info', 'Starting server']]
+
+
+def test_interrupted_comfy_attempt_keeps_original_log_after_upgrade(tmp_path):
+    from opendirector.application.providers.deployment_logs import DeploymentLogs
+
+    logs = DeploymentLogs(tmp_path, 'moss-image-sft-comfyui', comfy=True)
+    previous = 'a' * 32
+    logs.index.write_text(json.dumps([dict(id=previous, started=1, parts=[
+        dict(phase='environment', start=0, end=4), dict(phase='download', start=4)])]))
+    (tmp_path / 'comfyui.log').write_bytes(b'old\nweights\n')
+    logs.mark('environment', begin=True)
+    logs.append_runtime_line('new environment')
+    with (tmp_path / 'comfyui.log').open('ab') as stream:
+        stream.write(b'new server\n')
+    assert logs.read()['parts'][0]['rows'] == [['info', 'new environment']]
+    assert [part['rows'] for part in logs.read(previous)['parts']] == [
+        [['info', 'old']], [['info', 'weights']]]

@@ -377,7 +377,7 @@ try {
       await page.locator(`.react-flow__node[data-id="${source.id}"]`).click();
       await page
         .getByRole("button", {
-          name: en ? "Marketing tools" : "营销工具",
+          name: en ? "Tools" : "工具",
           exact: true,
         })
         .click();

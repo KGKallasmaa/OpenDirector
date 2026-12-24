@@ -209,6 +209,28 @@ def test_generation_nodes_retain_only_a_matching_explicit_output():
         VideoCanvasItem.model_validate(item)
 
 
+def test_audio_generation_can_retain_only_an_archived_generated_video():
+    data = wire()
+    video = next(a for a in data['assets'] if a['kind'] == 'video')
+    ref = asset_ref(Asset.model_validate(video))
+    data['generationSpecs'].append(entity(81, kind='audio', purpose='generation',
+        parameters=dict(taskType='dubbing', targetLanguage='en')))
+    item = entity(82, kind='audio', binding=dict(role='generation', objectRef=dict(id=uid(81)),
+                                                 materialOverride=ref))
+    data['canvasItems'].append(item)
+    video['provenance'] = dict(source='imported', importedFrom='generated')
+    project = ProjectSnapshot.model_validate(data)
+    assert ProjectSnapshot.model_validate_json(project.model_dump_json()).canvasItems[-1].binding.materialOverride == ref
+    for provenance in [dict(source='upload'), dict(source='imported', importedFrom='edited')]:
+        video['provenance'] = provenance
+        with pytest.raises(ValidationError, match='imported generation'):
+            ProjectSnapshot.model_validate(data)
+    video['provenance'] = dict(source='imported', importedFrom='generated')
+    item['binding'] = dict(role='material', objectRef=ref)
+    with pytest.raises(ValidationError, match='Material asset kind'):
+        ProjectSnapshot.model_validate(data)
+
+
 def test_undo_can_restore_empty_display_without_removing_accepted_history():
     data = wire()
     data['canvasItems'][11]['binding'] = dict(role='empty')

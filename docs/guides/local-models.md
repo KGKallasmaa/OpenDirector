@@ -2,6 +2,18 @@
 
 [简体中文](local-models.zh-CN.md)
 
+## Choosing a local models folder
+
+Open **Settings → General → Local models folder**. Click **Choose folder**, open the destination on the server and click **Select this folder**. Use the standalone button above the path to switch locations (**Switch drive** on Windows drives; **Locations** for Linux and macOS locations such as Home, `/`, or `/Volumes`). Enable **Show hidden folders** to browse folders such as .cache. OpenDirector resolves the weight cache in this order.
+
+1. A manually selected home uses its `hub` subfolder. Choosing `D:\OpenDirector\huggingface` sets the cache to `D:\OpenDirector\huggingface\hub`, even when `HF_HUB_CACHE` is set. Choose a private home because it may contain sign-in data.
+2. With no selection, OpenDirector checks `HF_HUB_CACHE`, then `hub` under `HF_HOME`, then `huggingface/hub` under `XDG_CACHE_HOME`.
+3. Otherwise, the cache defaults to `~/.cache/huggingface/hub`.
+
+Use **Clear selection** to follow the environment or defaults again. Changes take effect immediately. System variables and existing files stay unchanged. H3 and MOSS download new weights to this cache. They can still read matching weights from the installation’s `models` folder when missing from the cache.
+
+Open **Change storage locations** in Windows MOSS setup or **Settings → General**. The project data folder holds projects, assets and project records. Inference environments default to its `.opendirector/local-inference/` subfolder. Choose a trusted private folder. App configuration stays under `~/.opendirector` by default. Change only **Local models folder** for weights and cache. Setup rechecks space automatically. Changing the project folder saves the current project and refreshes the workspace. Wait for tasks to finish and stop local models before switching. Existing files stay in place. Changing projects may require preparing the environment again.
+
 ## Model library
 
 The usage bar refreshes about every three seconds while the panel is visible. Linux and Windows show total VRAM used on the displayed NVIDIA GPU across all processes. Apple Silicon shows estimated system-wide unified memory use (anonymous, wired and physically compressed pages). A dash means usage is unavailable.
@@ -15,6 +27,10 @@ Cards and list rows use the publisher avatar bundled with the app. If no avatar 
 **Deployments** lists installed and in-progress setups. Start, stop or restart an idle model, or open **Logs**. Removing a managed Apple Silicon deployment keeps its weights. **Engines** shows platform requirements and models.
 
 **Weights** lists cached catalog revisions and their dependencies. Open a snapshot folder entry to copy its path. Select a linked deployment to manage it. Remove all linked deployments before deleting a revision. Check other applications that use the same cache first. Shared files can reduce the space reclaimed.
+
+On Windows, **Overall setup** tracks three stages for MOSS-Image-SFT. It prepares the environment and dependencies, downloads the model weights, then starts and registers the model. Each stage can take a different amount of time. **Current file** shows the percentage and speed for one package and resets for each new file. When the size is unknown, the panel shows bytes received. **All weights** measures the combined bytes of the required weights, including verified files reused from the cache. The model is available when the status changes to **Running**.
+
+**Download source** identifies the selected mirror or official index. If pip reports a different host for the file link, **File host** shows it separately.
 
 On Windows x64, open **MiniMax H3 Lite** to select video modes, review the hardware check, and accept the license before downloading. The service can run before a workflow loads the weights. See [Local H3](../development/local-h3-runtime.md).
 
@@ -210,9 +226,7 @@ Existing weights are not moved or deleted. If another tool removes required cach
 files, remove the deployment record and set it up again to restore them.
 
 Inference environments, deployment state, reference recordings, dynamic modules
-and logs remain application-managed. The desktop default
-is `~/Library/Application Support/OpenDirector/local-inference/`; source/API runs
-use `<OPENDIRECTOR_ROOT>/.opendirector/local-inference/`. Logs live in `logs/`.
+and logs remain application-managed. Desktop and source/API runs default to `.opendirector/local-inference/` under the project data folder. Logs live in `logs/`.
 `runtime.log` diagnoses environment preparation; model-specific logs diagnose
 downloads and startup. Disk shortage, interrupted downloads and startup failures
 are reported separately.
@@ -226,7 +240,7 @@ inference evidence.
 
 Create `download-sources.toml` in the local inference directory above and restart
 OpenDirector. All local model installers share it, including Windows H3 and MOSS.
-The example opts into a third-party Hugging Face endpoint and replaces the PyPI
+The example keeps the default third-party Hugging Face mirror and replaces the PyPI
 mirror list. Only add sources you trust with your IP and requested package or model
 paths. Some models execute repository code. A matching revision alone cannot
 authenticate a mirror's files.
@@ -234,7 +248,7 @@ authenticate a mirror's files.
 ```toml
 [policy]
 mode = "auto"
-probe_timeout_ms = 3000
+probe_timeout_ms = 6000
 cooldown_seconds = 600
 
 [sources.huggingface]
@@ -244,14 +258,19 @@ mirrors = ["https://hf-mirror.com"]
 mirrors = ["https://pypi.tuna.tsinghua.edu.cn/packages/"]
 ```
 
-- `auto` ranks responsive mirrors and the original by sample response time.
-  `prefer-mirrors` tries mirrors first. `custom` only adds your own lists to the originals.
-  `official-only` disables TOML mirrors. Invalid TOML settings use the original sources.
-- A nonempty process `HF_ENDPOINT` always gets the first attempt, even in
-  `official-only`. No alternative is probed before that attempt. On transfer failure,
-  remaining configured sources compete under the selected policy. Unset the variable
-  to give TOML full control. Hub workers disable implicit login on nonofficial endpoints.
-  An explicit endpoint is a preference, not an outbound network restriction.
+- Each install or download selects a source once per category before the first
+  transfer in that category. All its files use that source. Clients may retry
+  the same source. A missing package, exhausted retries or an integrity failure
+  stops the operation. Start a new attempt to select sources again.
+- `auto` and `prefer-mirrors` choose the fastest responsive mirror and use the
+  official source only after all probe rounds fail. Each round probes eligible mirrors in parallel with a default timeout of 6 seconds. If none passes, up to three retries follow after delays of 0.5, 1 and 2 seconds. `custom` probes
+  only configured mirrors. `official-only` and invalid settings disable mirrors.
+  Defaults include Tsinghua and Alibaba Cloud for pip, Nanjing University and
+  Shanghai Jiao Tong University for CUDA 13.0, npmmirror for Python and
+  hf-mirror.com for models.
+- A nonempty `HF_ENDPOINT` pins Hub downloads even in `official-only` mode.
+  Unset it to use TOML selection. Hub workers disable implicit login on
+  nonofficial endpoints.
 - Each list replaces one built-in list. Use up to eight HTTPS URLs without credentials,
   queries or fragments. Official addresses are fixed in the bundled TOML. Probe timeout
   accepts 100–15000 ms and cooldown accepts 0–86400 seconds. Each request tries each
@@ -266,17 +285,13 @@ mirrors = ["https://pypi.tuna.tsinghua.edu.cn/packages/"]
 | `python` | uv managed CPython release download prefix for CUDA |
 | `huggingface` | Hub API and resolve endpoint for snapshots, dependencies, adapters and Windows MOSS |
 | `modelscope` | ModelScope base URL for H3 files |
-| `comfyui` | Full Git clone URL. Defaults to GitCode and Gitee |
-| `pip`, `torch-cu130` | Windows pip simple index and CUDA wheel index respectively |
+| `comfyui-portable` | Proxy prefix for the full GitHub release URL. Defaults to gh-proxy.com |
 
-Other lists start empty. Frozen sync tries the offline cache first. If uv reports
-a failed URL in `logs/runtime.log`, only the failing family switches. A cache miss
-identifying a locked file selects that file as the probe. Otherwise a universal wheel
-is preferred. After all ranked choices fail, up to two unconfirmed mirrors may still
-serve the requested locked file. uv checks the
-locked hashes. Hub snapshot probes check revision metadata and sample a file.
+Frozen sync tries the offline cache first. It probes the missing locked file
+if known, otherwise a universal wheel. uv checks the locked hashes.
+Hub snapshot probes check revision metadata and sample a file.
 A CDN redirect can still reach an upstream host. Windows downloads check size and
-SHA-256, and Git checkout uses the pinned commit. These settings do not change
+SHA-256. For ComfyUI, setup probes a byte range of the official NVIDIA archive through the proxy and uses GitHub directly if the probe fails in auto mode. It verifies both 7zr and the archive before extraction. Setup also verifies a 2 MB C++ runtime from PyPI or its selected mirror and installs it inside the portable directory without changing Windows. These settings do not change
 desktop update links or remote generation services.
 
 ## Development and configuration
@@ -374,14 +389,15 @@ they do not download models or establish GPU compatibility.
 
 ## Generate images with MOSS-Image-SFT on Windows
 
+Before downloading, the setup screen verifies cached weights and lists the additional space needed per drive. A new inference environment reserves 12 GiB. When both folders share a drive, the two requirements are added together. Changing Turbo LoRA recalculates the estimate. Free the indicated space and select **Recheck space** to continue.
+
 On Windows x64, choose **MOSS-Image-SFT** with **ComfyUI · CUDA** in the local model library.
 OpenDirector checks the NVIDIA GPU and driver before setup and checks PyTorch CUDA access at startup.
 Setup selects the diffusion model by GPU memory. A 16 GB or larger card uses BF16.
 A 12 GB card uses INT8. On 6 GB and 8 GB cards, ComfyUI also offloads weights to system memory.
 These low-memory settings are experimental. The **Turbo LoRA** switch controls sampling independently.
 Select **Download and start** to prepare managed ComfyUI and download the selected model, text encoder
-and VAE from Hugging Face. OpenDirector verifies the files and stores them under
-`%LOCALAPPDATA%\OpenDirector\local-moss-sft`, separately from H3. ComfyUI loads the model
+and VAE from Hugging Face. OpenDirector verifies the weights and stores them in the local model cache. The runtime uses the managed `local-moss-sft` subfolder, separate from H3. ComfyUI loads the model
 on the first request, so startup alone cannot confirm that enough GPU memory is available.
 
 **Turbo LoRA** defaults to on. First use downloads lvladikov’s rank-64 adapter for ComfyUI.

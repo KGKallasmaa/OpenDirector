@@ -15,6 +15,7 @@ const workflows = [
   { name: "locale", script: "tests/browser/docs/locale.mjs" },
   { name: "creation closure", script: "scripts/verify_creation_browser.mjs" },
   { name: "assistant activity", script: "tests/browser/agent/assistant_activity.mjs" },
+  { name: "assistant Harness selection", script: "tests/browser/agent/assistant_harness_selection.mjs" },
   { name: "assistant wait outcome", script: "tests/browser/agent/assistant_wait_outcome.mjs" },
   {
     name: "generation reference",
@@ -26,6 +27,7 @@ const workflows = [
   },
   { name: "minimax h3", script: "tests/browser/providers/minimax_h3.mjs" },
   { name: "provider settings", script: "tests/browser/providers/provider_settings.mjs" },
+  { name: "folder picker", script: "tests/browser/providers/folder_picker.mjs" },
   { name: "new model discovery", script: "tests/browser/providers/new_model_discovery.mjs" },
   { name: "model select all", script: "tests/browser/providers/model_select_all.mjs" },
   { name: "shortcut hints", script: "tests/browser/shortcuts.mjs" },
@@ -88,6 +90,7 @@ const workflows = [
   },
   { name: "first-run setup", script: "tests/browser/canvas/first_run.mjs" },
   { name: "first-run harness without model", script: "tests/browser/canvas/first_run_harness_without_model.mjs" },
+  { name: "first-run added models", script: "tests/browser/canvas/first_run_added_models.mjs" },
   { name: "welcome draft preview", script: "tests/browser/canvas/welcome_draft_preview.mjs" },
   { name: "multimodal connection", script: "tests/browser/model_connection.mjs" },
   { name: "selection toolbar hover", script: "tests/browser/canvas/selection_toolbar_hover.mjs" },

@@ -109,6 +109,7 @@ export interface ChatMessage {
   status: "complete" | "streaming" | "stopped" | "interrupted";
   error?: string;
   errorCode?: string;
+  errorWorkspace?: string;
   assets?: ChatAsset[];
   skills?: string[];
   model?: string | null;
@@ -141,12 +142,14 @@ export interface ChatAsset {
 }
 export interface ChatDraft {
   conversationId?: string;
+  clientId?: string;
   draft: string;
   draftContent?: ReferenceContent | null;
   assets: ChatAsset[];
   thinking: Thinking;
   builtinModelThinking?: Record<string, Thinking>;
   modelSelections: ModelSelections;
+  automaticImageSelection?: boolean;
   runtime?: AgentRuntime;
   runtimeModel?: string | null;
   harnessModels?: Partial<
@@ -208,6 +211,7 @@ export interface ChatRequest {
   assets: string[];
   thinking: Thinking;
   modelSelections: ModelSelections;
+  automaticImageSelection?: boolean;
   runtime?: AgentRuntime;
   runtimeModel?: string | null;
   skills?: string[];

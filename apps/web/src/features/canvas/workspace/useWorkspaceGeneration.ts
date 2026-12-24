@@ -11,6 +11,7 @@ import type {
   PipelineExecutionQuery,
   PipelineExecutionsQuery,
 } from "../../../contracts/generated.ts";
+import type { Locale } from "../../../i18n/messages.ts";
 
 import { deliverTool, pendingToolDelivery } from "../../../backend/toolDeliveries";
 import {
@@ -27,11 +28,13 @@ import { lockedNodeIds } from "../hierarchy";
 import { imageAnnotationPayload } from "../../media-tools/imageActionPayload";
 import {
   appendPendingResult,
+  appendPresetGeneration,
   removePendingResult,
   validateNodeActionSource,
   type LinkedMediaResult,
   type ResultSource,
 } from "../linkedResults";
+import { newNodeGenerationSettings } from "../../providers/modelResolution.ts";
 import { type CanvasNode } from "../../providers/model";
 import { incomingReferenceNodes } from "../generationReferenceContent.ts";
 import { getNodeGenerationSettings } from "../NodeComposer";
@@ -70,6 +73,12 @@ export type PipelineStepStatus =
   | "failed"
   | "skipped"
   | "cancelled";
+type PipelineIssue = {
+  code: string;
+  message: string;
+  itemId?: string | null;
+  localizedMessages?: Record<Locale, string>;
+};
 export type PipelineStep = {
   itemId: string;
   kind: "generation" | "assembly";
@@ -78,7 +87,7 @@ export type PipelineStep = {
   status: PipelineStepStatus;
   jobId: string | null;
   assetId: string | null;
-  issue: { code: string; message: string; itemId?: string | null } | null;
+  issue: PipelineIssue | null;
 };
 export type PipelineExecution = {
   executionId: string;
@@ -87,7 +96,7 @@ export type PipelineExecution = {
   cachePolicy: PipelineCachePolicy;
   status: PipelineExecutionStatus;
   steps: readonly PipelineStep[];
-  issue: { code: string; message: string; itemId?: string | null } | null;
+  issue: PipelineIssue | null;
   createdAt?: number;
   updatedAt?: number;
 };
@@ -207,6 +216,7 @@ export function useWorkspaceGeneration(
     origin: ResultSource,
     _title: string,
     count = 1,
+    current = historyRef.current.present,
   ): Promise<string[]> => {
     const id = crypto.randomUUID();
     let jobIds: string[] = [];
@@ -225,7 +235,6 @@ export function useWorkspaceGeneration(
     serviceRuns.current.set(id, run);
     refreshRunning();
     try {
-      const current = historyRef.current.present;
       const configured = {
         ...current,
         nodes: current.nodes.map((node) =>
@@ -248,7 +257,7 @@ export function useWorkspaceGeneration(
                         settings: {
                           ...getNodeGenerationSettings(
                             node,
-                            backendCatalog.models,
+                            backendCatalog.generationModels,
                           ),
                           model: modelLabel(request.config),
                           modelConfigId: request.config.id,
@@ -371,6 +380,35 @@ export function useWorkspaceGeneration(
         CANVAS_TOOLS.find((tool) => tool.id === task.tool)?.title ??
         task.tool,
     );
+    if (task.tool === "image-presets" && imagePresetsFromFields(
+      toolCatalog.capabilities["image-presets"]?.fields,
+    ).some((item) => item.value === task.parameters.preset)) {
+      const selected = String(task.parameters.imageModelConfigId ||
+        toolCatalog.capabilities["image-presets"]?.models?.["image.edit"]?.[0]?.id || "");
+      const settings = newNodeGenerationSettings("image", backendCatalog.models, { image: selected });
+      if (!selected || settings.modelConfigId !== selected) {
+        notify(t("canvas.workspace.error.modelUnavailable"));
+        return;
+      }
+      const result = appendPresetGeneration(
+        present, origin, title, settings, String(task.parameters.preset), task.parameters.faceEmphasis === true,
+      );
+      if (result.error) {
+        notify(result.error);
+        return;
+      }
+      const target = result.document.nodes.at(-1)!;
+      const incoming = incomingNodes(result.document, target.id);
+      if (!incoming.some((item) => item.id === origin.nodeId)) {
+        notify(t("canvas.workspace.error.referenceBatchStale"));
+        return;
+      }
+      closeAction();
+      change(() => result.document);
+      rt.setSelected([target.id]);
+      await runServiceGeneration(target, incoming, result.document);
+      return;
+    }
     const outputKind = toolOutputKind(task.tool, origin.kind);
     const targetNodeId = outputKind ? crypto.randomUUID() : undefined;
     // Persist the draft and owned placeholder before any execution can be accepted.
@@ -663,24 +701,23 @@ export function useWorkspaceGeneration(
   const imagePresetSkill = (node: CanvasNode, sources: readonly CanvasNode[] = []) => {
     if (node.type !== "image") return undefined;
     // The persisted choice leads the prompt; the chip only mirrors it.
-    const settings = getNodeGenerationSettings(node, backendCatalog.models);
+    const settings = getNodeGenerationSettings(node, backendCatalog.generationModels);
     const value = settings.imagePreset ?? "none";
     if (value === "none") return undefined;
     const preset = imagePresetsFromFields(
       toolCatalog.capabilities["image-presets"]?.fields,
     ).find((item) => item.value === value);
     if (!preset) return undefined;
-    const config = backendModel(settings, backendCatalog.models);
+    const config = backendModel(settings, backendCatalog.generationModels);
     return presetSkillText(preset, presetImageTitles(settings, sources, config), settings.faceEmphasis === true);
   };
-  const runServiceGeneration = (node: CanvasNode, incoming: CanvasNode[]) => {
-    const document = historyRef.current.present;
+  const runServiceGeneration = (node: CanvasNode, incoming: CanvasNode[], document = historyRef.current.present) => {
     const assets = submissionAssets();
     const plan = serviceGenerationPlan({
       document,
       node,
       incoming,
-      models: backendCatalog.models,
+      models: backendCatalog.generationModels,
       assets,
       promptPrefix: imagePresetSkill(node, node.type === "image"
         ? presetReferenceSources({ node, incoming: incomingReferenceNodes(document, node.id, true), assets })
@@ -690,7 +727,7 @@ export function useWorkspaceGeneration(
       notify(plan.message ?? t("canvas.workspace.error.modelUnavailable"));
       return Promise.resolve<string[]>([]);
     }
-    return runServiceTask(plan.request, plan.origin, plan.label, plan.count);
+    return runServiceTask(plan.request, plan.origin, plan.label, plan.count, document);
   };
   const cancelServiceRuns = (nodeId: string) => {
     for (const job of jobs)
@@ -750,7 +787,7 @@ export function useWorkspaceGeneration(
         document: current,
         node,
         incoming,
-        models: backendCatalog.models,
+        models: backendCatalog.generationModels,
         assets: submissionAssets(),
       });
       if (plan.status === "blocked") {
@@ -760,7 +797,7 @@ export function useWorkspaceGeneration(
       return runServiceTask(plan.request, plan.origin, plan.label);
     }
 
-    const settings = getNodeGenerationSettings(node, backendCatalog.models);
+    const settings = getNodeGenerationSettings(node, backendCatalog.generationModels);
     if (settings.modelConfigId) {
       try {
         return runServiceGeneration(node, incoming);

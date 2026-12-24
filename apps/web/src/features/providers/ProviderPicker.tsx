@@ -6,10 +6,12 @@ import { useT } from "../../i18n/I18nProvider.tsx";
 export function ProviderPicker({
   kind,
   allowProtocol,
+  displayName,
   ...props
 }: {
   kind: ModelKind;
   allowProtocol?: (protocol: ModelConfig["protocol"]) => boolean;
+  displayName?: string;
   value: string;
   disabled: boolean;
   onChange: (id: string) => void;
@@ -18,6 +20,7 @@ export function ProviderPicker({
   return (
     <SearchableSelect
       {...props}
+      displayName={displayName}
       label={t("models.service.provider")}
       options={providerOptions(kind, allowProtocol)}
     />

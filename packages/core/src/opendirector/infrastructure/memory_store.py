@@ -12,7 +12,14 @@ from filelock import FileLock
 from pydantic import ValidationError
 
 from opendirector.domain.memory import (
-    MEMORY_SECTION_NAMES, MemoryJournalEntry, MemoryRecord, MemoryState,
+    MEDIA_CARD_ROLES,
+    MEMORY_SECTION_NAMES,
+    RENDERER_VERSION,
+    JournalEntry,
+    MemoryJournalEntry,
+    MemoryObservationEntry,
+    MemoryRecord,
+    MemoryState,
 )
 from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.creation_records import durable_json
@@ -24,7 +31,7 @@ JOURNAL_MAX_ENTRIES = 200
 JOURNAL_MAX_BYTES = 512 * 1024
 EVENTS_MAX_BYTES = 1024 * 1024
 EVENTS_KEEP_ENTRIES = 500
-CONTEXT_INDEX_VERSION = 1
+CONTEXT_INDEX_VERSION = 3
 CONTEXT_INDEX_MAX_BYTES = 256 * 1024
 
 
@@ -185,8 +192,12 @@ class MemoryStore:
             return None
         if (
             not isinstance(value, dict)
-            or set(value) != {'v', 'signature', 'checksum', 'seq', 'version', 'active', 'sections'}
+            or set(value) != {
+                'v', 'signature', 'checksum', 'seq', 'version', 'active',
+                'activeObservations', 'sections', 'renderer', 'media',
+            }
             or value.get('v') != CONTEXT_INDEX_VERSION
+            or value.get('renderer') != RENDERER_VERSION
         ):
             return None
         signature = value.get('signature')
@@ -246,6 +257,36 @@ class MemoryStore:
             total_active += total
         if total_active != active:
             return None
+        active_observations = value.get('activeObservations')
+        if (
+            type(active_observations) is not int
+            or active_observations < 0
+            or active_observations > sections['observations']['total']
+        ):
+            return None
+        media = value.get('media')
+        if not isinstance(media, dict) or set(media) != {
+            'observations', 'roles', 'tombstones', 'complete',
+        }:
+            return None
+        if type(media.get('complete')) is not bool:
+            return None
+        observations = media.get('observations')
+        roles = media.get('roles')
+        tombstones = media.get('tombstones')
+        if (
+            not isinstance(observations, dict)
+            or any(not isinstance(key, str) or not isinstance(summary, str)
+                   for key, summary in observations.items())
+            or not isinstance(roles, dict)
+            or any(
+                not isinstance(key, str) or role not in MEDIA_CARD_ROLES
+                for key, role in roles.items()
+            )
+            or not isinstance(tombstones, list)
+            or any(not isinstance(asset_id, str) for asset_id in tombstones)
+        ):
+            return None
         return value
 
     def write_context_index(self, snapshot: dict) -> bool:
@@ -287,6 +328,8 @@ class MemoryStore:
             ).encode('utf-8')
         except (TypeError, ValueError):
             return False
+        if len(encoded) > CONTEXT_INDEX_MAX_BYTES:
+            return False
         temporary = None
         try:
             fd, name = tempfile.mkstemp(
@@ -323,7 +366,7 @@ class MemoryStore:
         except (OSError, ValueError, ValidationError):
             return None
 
-    def read_journal(self, conversation_id: UUID | str) -> tuple[list[MemoryJournalEntry], bool]:
+    def read_journal(self, conversation_id: UUID | str) -> tuple[list[JournalEntry], bool]:
         if not self.exists():
             return [], False
         path = self.journal_path(conversation_id)
@@ -333,7 +376,7 @@ class MemoryStore:
         lines = _jsonl_lines(raw)
         nonempty = [index for index, line in enumerate(lines) if line.strip()]
         last = nonempty[-1] if nonempty else None
-        entries: list[MemoryJournalEntry] = []
+        entries: list[JournalEntry] = []
         corrupt_tail = False
         for index, line in enumerate(lines):
             if not line.strip():
@@ -349,7 +392,10 @@ class MemoryStore:
             if not isinstance(value, dict) or value.get('v') != 1:
                 raise MemoryCorrupt('journal uses an unknown schema')
             try:
-                entries.append(MemoryJournalEntry.model_validate(value))
+                entry_model = (
+                    MemoryObservationEntry if value.get('type') == 'observation' else MemoryJournalEntry
+                )
+                entries.append(entry_model.model_validate(value))
             except ValidationError as error:
                 if tail:
                     corrupt_tail = True
@@ -390,7 +436,7 @@ class MemoryStore:
         self.replace_records(kept)
         return kept
 
-    def append_journal_entry(self, conversation_id: UUID | str, entry: MemoryJournalEntry) -> None:
+    def append_journal_entry(self, conversation_id: UUID | str, entry: JournalEntry) -> None:
         self.ensure()
         path = self.journal_path(conversation_id)
         if path.is_symlink():
@@ -401,7 +447,7 @@ class MemoryStore:
         if not corrupt_tail and len(all_entries) <= JOURNAL_MAX_ENTRIES and sum(sizes) <= JOURNAL_MAX_BYTES:
             append_jsonl(path, entry.model_dump(mode='json'))
             return
-        keep: list[MemoryJournalEntry] = []
+        keep: list[JournalEntry] = []
         used = 0
         for item, size in reversed(list(zip(all_entries, sizes))):
             if keep and (len(keep) >= JOURNAL_MAX_ENTRIES or used + size > JOURNAL_MAX_BYTES):

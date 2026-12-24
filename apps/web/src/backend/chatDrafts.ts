@@ -1,3 +1,4 @@
+import { clientPartitionId } from "./api.ts";
 import { saveChatDraft, type ChatDraft, type Conversation } from "./chat.ts";
 
 // Only unsaved UI drafts live here; the backend owns persisted conversation state.
@@ -13,12 +14,14 @@ const pending = new Map<string, Promise<void>>();
 export function draftOf(value: Conversation): ChatDraft {
   return {
     conversationId: value.conversationId,
+    clientId: clientPartitionId,
     draft: value.draft,
     draftContent: value.draftContent,
     assets: value.assets,
     thinking: value.thinking,
     builtinModelThinking: value.builtinModelThinking,
     modelSelections: value.modelSelections,
+    ...(value.automaticImageSelection === undefined ? {} : { automaticImageSelection: value.automaticImageSelection }),
     runtime: value.runtime,
     runtimeModel: value.runtimeModel,
     harnessModels: value.harnessModels,

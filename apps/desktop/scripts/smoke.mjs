@@ -6,7 +6,7 @@ import { createLargeVideo } from './large-video.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 
 const binary = process.argv[2];
-if (!binary) throw new Error('Usage: node scripts/smoke.mjs /path/to/packaged/OpenDirector');
+if (!binary) throw new Error('Usage: node scripts/smoke.mjs /path/to/packaged/OpenDirector [--agent-only]');
 const directory = await realpath(await mkdtemp(join(tmpdir(), 'opendirector-desktop-')));
 let logOffset = 0;
 let previous;
@@ -17,6 +17,31 @@ try {
  const runtime = resolve(dirname(binary), process.platform === 'darwin' ? '../Resources/runtime' : 'resources/runtime');
  const { python } = JSON.parse(await readFile(join(runtime, 'manifest.json'), 'utf8'));
  const pythonBinary = join(runtime, python);
+ const venv = join(directory, 'python env');
+ const venvPython = join(venv, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+ const options = { cwd: directory, stdio: 'inherit', timeout: 90_000 };
+ if (process.platform === 'win32') {
+   execFileSync(pythonBinary, ['-I', '-B', '-c', 'import idlelib, tkinter; tkinter.Tcl()'], options);
+ }
+ execFileSync(pythonBinary, ['-I', '-B', '-m', 'pip', '--version'], options);
+ execFileSync(pythonBinary, ['-I', '-B', '-m', 'venv', venv], {
+   ...options, env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+ });
+ execFileSync(venvPython, ['-I', '-B', '-m', 'pip', '--version'], options);
+ const home = join(directory, 'agent');
+ await mkdir(home);
+ const agentScript = fileURLToPath(new URL('./smoke-agent.py', import.meta.url));
+ execFileSync(pythonBinary, ['-I', '-B', '-X', 'utf8', agentScript], {
+   cwd: home, stdio: 'inherit', timeout: 60_000,
+   env: {
+     ...process.env, NODE_PATH: '', NODE_OPTIONS: '', HOME: home, USERPROFILE: home,
+     OPENDIRECTOR_DESKTOP_EXECUTABLE: resolve(binary),
+   },
+ });
+ if (!process.argv.includes('--agent-only')) await smokeWindow(runtime, pythonBinary);
+} finally { await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+
+async function smokeWindow(runtime, pythonBinary) {
  await access(join(runtime, 'bin/LICENSE.three.txt'));
  execFileSync(pythonBinary, ['-I', '-B', '-X', 'utf8', '-c', [
   'import sys',
@@ -129,4 +154,4 @@ try {
   previous = current;
  }
   process.stdout.write('Packaged first run, canvas, media drag-and-drop, video fullscreen, authenticated API, isolation, both locales, hidden-window Host, reopen and sidebar preferences: passed\n');
-} finally { await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+}

@@ -668,7 +668,14 @@ def test_canvas_source_thumb_failure_never_falls_back_to_original(client, store,
     original = client.get(url, params=dict(revision=revision))
     assert original.status_code == 200
     assert original.content == original_bytes
+    assert original.headers['accept-ranges'] == 'bytes'
     assert 'immutable' in original.headers['cache-control']
+
+    ranged = client.get(url, params=dict(revision=revision), headers={'Range': 'bytes=0-7'})
+    assert ranged.status_code == 206
+    assert ranged.content == original_bytes[:8]
+    assert ranged.headers['accept-ranges'] == 'bytes'
+    assert 'immutable' in ranged.headers['cache-control']
     projects.heartbeat(session, owner)
 
 

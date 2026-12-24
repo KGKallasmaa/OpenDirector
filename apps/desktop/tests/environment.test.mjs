@@ -52,9 +52,8 @@ test('mergePath deduplicates entries while preserving precedence across platform
 test('buildHostEnv avoids undefined PATH and normalizes Windows Path casing', () => {
   const posixEnv = buildHostEnv({
     runtimeBin: '/app/runtime/bin',
-    workspace: '/tmp/workspace',
     platform: 'darwin',
-    env: { HOME: '/Users/tester' },
+    env: { HOME: '/Users/tester', OPENDIRECTOR_ROOT: '/tmp/workspace' },
     userPath: '/opt/homebrew/bin:/usr/bin',
   });
   assert.equal(posixEnv.OPENDIRECTOR_ROOT, '/tmp/workspace');
@@ -63,7 +62,6 @@ test('buildHostEnv avoids undefined PATH and normalizes Windows Path casing', ()
 
   const winEnv = buildHostEnv({
     runtimeBin: 'C:\\App\\bin',
-    workspace: 'C:\\Workspace',
     platform: 'win32',
     env: { Path: 'C:\\Tools;C:\\Windows\\System32', PATH: 'C:\\Extra' },
   });

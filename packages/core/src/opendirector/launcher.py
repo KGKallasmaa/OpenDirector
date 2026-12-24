@@ -12,7 +12,7 @@ import threading
 import urllib.error
 import urllib.request
 
-from opendirector.installation import SOURCE_ROOT, data_root, web_root
+from opendirector.installation import SOURCE_ROOT, folders, web_root
 
 ROOT = SOURCE_ROOT
 VIDEO_GATEWAY_FILE = ".opendirector/video-gateway.yaml"  # beside models.json
@@ -87,9 +87,14 @@ def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level
         raise ValueError("Web resources missing; reinstall with pip install -e . or pip install --force-reinstall opendirector. / 缺少前端产物，请重新安装。")
     if mode == "dev" and ROOT is None:
         raise ValueError("Development mode requires an editable source checkout. / 开发模式需要源码安装。")
-    workspace = data_root()
-    workspace.mkdir(parents=True, exist_ok=True)
-    environment = {**os.environ, "OPENDIRECTOR_ROOT": str(workspace), "OPENDIRECTOR_API_URL": f"http://127.0.0.1:{port}"}
+    startup = folders()
+    workspace = startup.repository
+    if startup.unavailable:
+        workspace = None
+        mode = 'serve'
+    else:
+        workspace.mkdir(parents=True, exist_ok=True)
+    environment = {**os.environ, "OPENDIRECTOR_API_URL": f"http://127.0.0.1:{port}"}
     source_paths = [str(ROOT / "packages/core/src"), str(ROOT / "apps/api/src")] if ROOT else []
     environment["OPENDIRECTOR_DEVELOPMENT"] = "1" if mode == "dev" else "0"
     if environment.get("PYTHONPATH"):
@@ -107,7 +112,7 @@ def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level
         require_free_port(port, "--port")
         if mode == "dev":
             require_free_port(web_port, "--web-port")
-        gateway_config = video_gateway_config(video_gateway, workspace)
+        gateway_config = video_gateway_config(video_gateway, workspace) if workspace else None
         gateway = None
         if gateway_config:
             gateway_host, gateway_port = video_gateway_listen(gateway_config, {port, web_port} if mode == "dev" else {port})
@@ -115,7 +120,8 @@ def start(mode: str = "serve", port: int = 8000, web_port: int = 5173, log_level
                                        cwd=workspace, env=environment, start_new_session=os.name != 'nt')
             processes.append(gateway)
         api = subprocess.Popen([sys.executable, "-m", "opendirector_api.server", "--port", str(port), "--log-level", log_level,
-                                "--parent-control"], cwd=workspace, env=environment, stdin=subprocess.PIPE,
+                                "--parent-control"], cwd=workspace, env={**environment, "_OPENDIRECTOR_STARTUP_FOLDERS": startup.serialize()},
+                                stdin=subprocess.PIPE,
                                start_new_session=os.name != 'nt')
         processes.append(api)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

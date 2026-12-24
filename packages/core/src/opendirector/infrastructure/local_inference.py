@@ -147,7 +147,7 @@ class LocalInferenceBackend:
     def open(self):
         _private_directory(self.root)
         _private_directory(self.root / 'logs')
-        self.lock = FileLock(self.root / 'manager.lock', timeout=0, thread_local=False)
+        self.lock = self.lock or FileLock(self.root / 'manager.lock', timeout=0, thread_local=False)
         try:
             self.lock.acquire()
         except Timeout:
@@ -158,13 +158,24 @@ class LocalInferenceBackend:
             value = json.loads(self.state_file.read_text()) if self.state_file.exists() else {'version': 1, 'deployments': []}
             if not isinstance(value, dict) or value.get('version') != 1 or not isinstance(value.get('deployments'), list):
                 raise ValueError()
+            recipes = {item['id']: item for item in self.catalog['models']}
+            cache_changed = value.get('cache') != str(self.cache)
+            for record in value['deployments']:
+                recipe = recipes.get(record['recipeId'])
+                if not recipe:
+                    continue
+                stale = record.get('installed') and record.get('snapshot') != str(self.snapshot_directory(recipe))
+                if cache_changed or stale:
+                    status = self.cache_status(recipe)
+                    if 'cache' in value or record.get('installed') or status['installed']:
+                        record.update(status)
             return value['deployments']
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             self.lock.release()
             raise local_error('local_model_state') from None
 
     def save(self, deployments):
-        _atomic_json(self.state_file, {'version': 1, 'deployments': deployments})
+        _atomic_json(self.state_file, {'version': 1, 'cache': str(self.cache), 'deployments': deployments})
 
     def environment(self):
         env = {key: value for key, value in os.environ.items()
@@ -352,35 +363,22 @@ class LocalInferenceBackend:
 
     async def _hub_download(self, args, sample, log_id, on_progress):
         route = SourceRoute(self.root, 'huggingface', sample)
-        endpoint = await route.next()
-        while endpoint:
-            env = self.environment()
-            env['HF_ENDPOINT'] = endpoint
-            if endpoint != ORIGINS['huggingface']:
-                env['HF_HUB_DISABLE_IMPLICIT_TOKEN'] = '1'
-                for key in ('HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN', 'HF_TOKEN_PATH'):
-                    env.pop(key, None)
-            retry = False
-            missing = False
+        endpoint = await route.select()
+        env = self.environment()
+        env['HF_ENDPOINT'] = endpoint
+        if endpoint != ORIGINS['huggingface']:
+            env['HF_HUB_DISABLE_IMPLICIT_TOKEN'] = '1'
+            for key in ('HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN', 'HF_TOKEN_PATH'):
+                env.pop(key, None)
 
-            def progress(value):
-                nonlocal retry, missing
-                if 'sourceFailure' in value:
-                    retry = True
-                    missing = value['sourceFailure'] == 404
-                else:
-                    on_progress(value)
+        def progress(value):
+            if 'sourceFailure' not in value:
+                on_progress(value)
+            else:
+                route.failed()
 
-            try:
-                await self._run([self.python, '-I', '-B', WORKER, *args], env=env,
-                                log_id=log_id, on_progress=progress)
-                return
-            except RuntimeError:
-                if not retry:
-                    raise
-                endpoint = await route.next(missing=missing)
-                if not endpoint:
-                    raise
+        await self._run([self.python, '-I', '-B', WORKER, *args], env=env,
+                        log_id=log_id, on_progress=progress)
 
     async def download(self, recipe: ModelRecipe, revision: str | None, on_progress: Progress, *,
                        log_id: str | None = None) -> tuple[str, str]:
@@ -425,6 +423,24 @@ class LocalInferenceBackend:
 
     def snapshot_directory(self, artifact):
         return self.cache / ('models--' + artifact['modelId'].replace('/', '--')) / 'snapshots' / artifact['revision']
+
+    def cache_status(self, recipe):
+        if self.weights_complete(recipe):
+            return dict(installed=True, snapshot=str(self.snapshot_directory(recipe)),
+                        revision=recipe['revision'], totalBytes=recipe['downloadBytes'])
+        return dict(installed=False, snapshot=None, revision=None, totalBytes=None)
+
+    def weights_complete(self, recipe):
+        if not self.weights_available(recipe):
+            return False
+        for item in (recipe, *recipe.get('dependencies', [])):
+            if item.get('requiredFiles'):
+                continue
+            path = self.snapshot_directory(item)
+            expected = item['downloadBytes'] - sum(dep['downloadBytes'] for dep in item.get('dependencies', []))
+            if sum(file.stat().st_size for file in path.rglob('*') if file.is_file()) != expected:
+                return False
+        return True
 
     def weights_available(self, recipe):
         try:

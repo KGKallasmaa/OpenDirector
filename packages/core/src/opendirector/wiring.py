@@ -4,10 +4,13 @@ Application and infrastructure must not import this module. Process
 entrypoints call ``configure_runtime`` before executing commands or opening
 storage-backed services.
 """
+import asyncio
 from pathlib import Path
 
 from opendirector.application.creation.creation_commands import register_creation_commands
+from opendirector.domain.projects import ProjectError
 from opendirector.infrastructure.app_settings import AppSettings
+from opendirector.infrastructure.chrome_motion_frames import ChromeMotionFrameProvider
 from opendirector.infrastructure.creation_files import file_identity as read_file_identity
 from opendirector.infrastructure.directories import directory as ensure_directory, sync_directory
 from opendirector.infrastructure.execution_files import execution_file
@@ -29,6 +32,9 @@ from opendirector.ports.gateway import register_gateway
 
 class InfrastructureGateway:
     """Concrete adapters behind ``opendirector.ports.gateway``."""
+
+    def __init__(self) -> None:
+        self._motion_frames = ChromeMotionFrameProvider()
 
     def child(self, directory: Path, name: str) -> Path:
         return child_path(directory, name)
@@ -72,6 +78,23 @@ class InfrastructureGateway:
     def settings(self, repository: Path):
         return AppSettings(repository)
 
+    def harness_generation_environment(self, configs, runtime: str, *, model_id=None):
+        from opendirector.agent.harness_generation import checked_generation_environment
+
+        try:
+            return asyncio.run(checked_generation_environment(configs, runtime, model_id=model_id))
+        except ProjectError as error:
+            if runtime != 'codex' or not isinstance(error.__cause__, TimeoutError):
+                raise
+            raise ProjectError('读取 Harness 模型列表超时。未提交生成请求，请稍后重试。', 503,
+                               code='harness_catalog_timeout') from error
+
+    async def generate_with_harness(self, config, prompt, *, thinking: str, max_tokens: int, before_dispatch, on_model=None):
+        from opendirector.agent.harness_generation import generate
+
+        return await generate(config, prompt, thinking=thinking, max_tokens=max_tokens,
+                              before_dispatch=before_dispatch, on_model=on_model)
+
     def results(self, directory, task_id, *, video_limit_mib=None):
         if video_limit_mib is None:
             return GenerationResults(directory, task_id)
@@ -85,6 +108,9 @@ class InfrastructureGateway:
 
     def library_now(self) -> str:
         return library_timestamp()
+
+    def motion_frames(self) -> ChromeMotionFrameProvider:
+        return self._motion_frames
 
 
 def configure_runtime() -> InfrastructureGateway:

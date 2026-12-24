@@ -9,7 +9,8 @@ export const eventSchema = z.discriminatedUnion('type', [
     const url = new URL(value);
     return url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port !== '' &&
       url.pathname === '/' && !url.username && !url.password && !url.search && !url.hash;
-  }), runtime: z.record(z.string(), z.string()), workspace: z.string().min(1) }),
+  }), runtime: z.record(z.string(), z.string()), workspace: z.string().min(1).nullable(),
+    migrationAvailable: z.boolean().default(false) }),
   z.object({ type: z.literal('fatal'), version: z.literal(1), message: z.string() }),
   z.object({ type: z.literal('inspection'), requestId: z.number().int().positive(),
     agents: z.number().int().nonnegative(), generations: z.number().int().nonnegative(), tools: z.number().int().nonnegative() }),
@@ -17,6 +18,30 @@ export const eventSchema = z.discriminatedUnion('type', [
     action: z.enum(['snapshot', 'check', 'automatic', 'skip']), value: z.union([z.boolean(), z.string().max(64), z.null()]) }),
   z.object({ type: z.literal('shutdown-complete') }),
 ]);
+
+export function startupDeadline(expire, platform = process.platform) {
+  const started = Date.now();
+  const limit = platform === 'win32' ? 120_000 : 60_000;
+  let waitingForPython = true;
+  let timer = setTimeout(() => {
+    waitingForPython = false;
+    expire();
+  }, limit);
+  return {
+    starting() {
+      if (!waitingForPython) return;
+      waitingForPython = false;
+      if (platform === 'win32' && Date.now() - started > limit - 60_000) {
+        clearTimeout(timer);
+        timer = setTimeout(expire, 60_000);
+      }
+    },
+    close() {
+      waitingForPython = false;
+      clearTimeout(timer);
+    },
+  };
+}
 
 export class Host {
   url;
@@ -33,18 +58,20 @@ export class Host {
     this.child.stderr.pipe(log, { end: false });
     this.closed = new Promise(resolve => this.child.once('close', resolve));
     this.ready = new Promise((resolve, reject) => {
-      const deadline = setTimeout(() => reject(new Error('Host startup timed out')), 60_000);
+      const deadline = startupDeadline(() => reject(new Error('Host startup timed out')));
       const input = createInterface({ input: this.child.stdout });
       input.on('line', line => {
         try {
           if (line.length > 65536) throw new Error('Host message exceeds the control limit');
           const event = eventSchema.parse(JSON.parse(line));
-          if (event.type === 'ready') {
+          if (event.type === 'starting') {
+            deadline.starting();
+          } else if (event.type === 'ready') {
             this.url = event.url;
-            clearTimeout(deadline);
+            deadline.close();
             resolve(event);
           } else if (event.type === 'fatal') {
-            clearTimeout(deadline);
+            deadline.close();
             reject(new Error(event.message));
           } else if (event.type === 'shutdown-complete') {
             this.shutdownComplete = true;
@@ -55,14 +82,14 @@ export class Host {
             this.pending.delete(event.requestId);
           }
         } catch (error) {
-          clearTimeout(deadline);
+          deadline.close();
           reject(error);
           this.child.kill();
         }
       });
-      this.child.once('error', error => { clearTimeout(deadline); reject(error); });
+      this.child.once('error', error => { deadline.close(); reject(error); });
       this.child.once('close', code => {
-        clearTimeout(deadline);
+        deadline.close();
         reject(new Error(`Host exited (${code})`));
         for (const resolve of this.pending.values()) resolve(null);
         this.pending.clear();

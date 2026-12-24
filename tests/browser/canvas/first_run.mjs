@@ -32,6 +32,10 @@ try {
     id: "codex", label: "Codex", group: "harness", modelSource: "cli",
     modelOverride: true, available: true, status: "ready",
   };
+  const opencode = {
+    id: "opencode", label: "OpenCode", group: "harness", modelSource: "settings",
+    modelOverride: false, available: true, status: "ready",
+  };
   const claude = { ...codex, id: "claude", label: "Claude Code", status: "needs_login" };
   const defaultAgent = { ...codex, id: "default", label: "Default", group: "default", modelSource: "settings", modelOverride: false };
   const slowHarness = { ...codex, id: "deepseek", label: "DeepSeek Harness", status: "checking" };
@@ -41,19 +45,25 @@ try {
     await route.fulfill({ json: { ...slowHarness, status: "unknown" } }).catch(() => {});
   });
   await page.route(/\/assistant\/runtimes\?probe=false$/, (route) =>
-    route.fulfill({ json: [slowHarness, { ...codex, status: "checking" }, claude] }));
-  await page.route(/\/assistant\/runtimes\/(codex|claude)\/status$/, (route) =>
-    route.fulfill({ json: route.request().url().includes("codex") ? codex : claude }));
+    route.fulfill({ json: [slowHarness, { ...codex, status: "checking" }, opencode, claude] }));
+  const harnessStatus = { codex, opencode, claude };
+  await page.route(/\/assistant\/runtimes\/(codex|opencode|claude)\/status$/, (route) => {
+    const id = route.request().url().match(/runtimes\/([^/]+)\/status$/)?.[1] ?? "codex";
+    return route.fulfill({ json: harnessStatus[id] });
+  });
   await page.route("**/assistant/runtimes/default/status", (route) => route.fulfill({ json: defaultAgent }));
   const languageModel = `first-run-agent-${projectId.slice(0, 8)}`;
+  const secondLanguageModel = `first-run-agent-kept-${projectId.slice(0, 8)}`;
+  const unavailableHarnessModel = `first-run-agent-down-${projectId.slice(0, 8)}`;
   const videoModels = ["alpha", "beta"].map((suffix) => `first-run-video-${projectId.slice(0, 8)}-${suffix}`);
   const imageModel = `first-run-image-${projectId.slice(0, 8)}`;
   const chatImageModel = `chat-canvas-image-${projectId.slice(0, 8)}`;
   let failCatalog = true;
   let showBlockedImage = false;
   let showSearchModels = false;
+  let showPriorLanguageModel = false;
   let onlyLanguage = false;
-  let blockedImage;
+  let blockedImage, localImageId;
   await page.route(/\/api\/model-configs$/, async (route) => {
     if (failCatalog) {
       await route.fulfill({ status: 503, json: {} });
@@ -62,6 +72,8 @@ try {
     const response = await route.fetch();
     const configs = await response.json();
     const models = configs.filter((item) => item.modelId === languageModel || item.modelId === chatImageModel ||
+      (showPriorLanguageModel && item.modelId === "fixture-agent") ||
+      item.modelId === secondLanguageModel || item.modelId === unavailableHarnessModel ||
       (!onlyLanguage && !showBlockedImage && (videoModels.includes(item.modelId) || item.modelId === imageModel)));
     const savedLanguage = showSearchModels && configs.find((item) => item.modelId === languageModel);
     if (savedLanguage) models.push(
@@ -78,7 +90,8 @@ try {
           reasonCode: "execution_paused", checkedAt: null, expiresAt: null,
         }],
       };
-      models.push({ ...image, availability: blockedImage });
+      localImageId = image.id;
+      models.push({ ...image, localRuntimeRunning: true, localCapabilities: ["t2i"], availability: blockedImage });
     }
     await route.fulfill({ response, json: models });
   });
@@ -97,16 +110,16 @@ try {
     await codexButton.waitFor();
     assert.equal(await welcome.getByRole("button", { name: /^Claude Code/ }).isDisabled(), true);
     await codexButton.click();
-    const languageStep = welcome.getByRole("searchbox", { name: "Search language models" });
-    await welcome.getByRole("heading", { name: "Choose how to create" }).or(languageStep).waitFor();
-    if (await languageStep.isVisible()) {
-      await welcome.getByRole("button", { name: new RegExp(`^${languageModel}`) }).click();
-    }
     await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
   };
   await page.goto(`${url}?setup=models`);
   await page.locator("#settings-dialog .cw-settings-close").click();
   await welcomeTitle.waitFor();
+  const assistantHeaders = {
+    ...headers,
+    "X-OpenDirector-Client-Partition": await page.evaluate(() =>
+      localStorage.getItem("opendirector.clientPartition.v1") ?? ""),
+  };
   await page.goto(`${url}?setup=welcome&from=onboarding`);
   await welcomeTitle.waitFor();
   await welcome.getByRole("alert").getByText("Could not read model configuration. Try again.").waitFor();
@@ -168,9 +181,9 @@ try {
   assert.ok(languageReceipt.ok(), await languageReceipt.text());
   const [savedLanguage] = await languageReceipt.json();
   configuredIds.push(savedLanguage.id);
-  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
-  await welcome.getByRole("button", { name: "Continue", exact: true }).click();
   await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
+  const firstAssistant = await (await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders })).json();
+  assert.equal(firstAssistant.runtime, "default");
   assert.ok(await agentMode.isVisible() && await canvasMode.isVisible());
   assert.equal(await welcome.getByRole("checkbox").count(), 0);
   assert.equal(await welcome.getByRole("button", { name: "Import media" }).count(), 0);
@@ -186,7 +199,7 @@ try {
   assert.ok(await chatStart.isEnabled(), "The blocked canvas offers the chat route");
   assert.equal(await savedMode(), null);
   await welcome.getByRole("button", { name: "Back" }).click();
-  const languageAssistant = await page.request.get(base + projectPath + "/assistant", { headers });
+  const languageAssistant = await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders });
   assert.ok(languageAssistant.ok(), await languageAssistant.text());
   assert.equal((await languageAssistant.json()).modelSelections.agent, savedLanguage.id);
 
@@ -195,7 +208,14 @@ try {
   await page.goto(url + "?setup=welcome&from=onboarding");
   await getStarted.click();
   await assistantTitle.waitFor();
+  const back = welcome.getByRole("button", { name: "Back", exact: true });
+  await welcome.getByRole("button", { name: "Use an existing harness", exact: true }).click();
+  await welcome.getByRole("button", { name: /^OpenCode/ }).click();
+  await welcome.getByText("Choose the language model to use with OpenCode.").waitFor();
+  await back.click();
+  await back.click();
   await configureLanguage.click();
+  await welcome.getByText("Choose a saved chat model or add a new one.").waitFor();
   const modelSearch = welcome.getByRole("searchbox", { name: "Search language models" });
   await modelSearch.waitFor();
   const modelOptions = welcome.locator(".cw-welcome-model-list .cw-welcome-option");
@@ -212,11 +232,7 @@ try {
   assert.equal(await modelSearch.inputValue(), "");
   assert.equal(await modelOptions.count(), 3);
   await welcome.getByRole("button", { name: new RegExp(`^${languageModel}`) }).click();
-  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
-  await welcome.getByRole("button", { name: "Continue", exact: true }).click();
   await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
-  await welcome.getByRole("button", { name: "Back", exact: true }).click();
-  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
   await welcome.getByRole("button", { name: "Back", exact: true }).click();
   await modelSearch.waitFor();
   await welcome.getByRole("button", { name: "Back", exact: true }).click();
@@ -226,9 +242,73 @@ try {
   probe.resolve();
   assert.equal(await welcome.getByRole("button", { name: "Continue" }).count(), 0);
 
-  const assistant = await page.request.get(base + projectPath + "/assistant", { headers });
+  const assistant = await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders });
   assert.ok(assistant.ok(), await assistant.text());
   assert.equal((await assistant.json()).runtime, "codex");
+
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await assistantTitle.waitFor();
+  await configureLanguage.click();
+  await welcome.getByRole("button", { name: "Add a language model", exact: true }).click();
+  await welcome.getByLabel("Service URL (Base URL)").fill("http://127.0.0.1:12345/v1");
+  await welcome.getByRole("button", { name: "Add manually" }).click();
+  await welcome.getByLabel(manualModelId, { exact: true }).fill(secondLanguageModel);
+  await welcome.getByRole("button", { name: "Add", exact: true }).click();
+  const savingSecond = page.waitForResponse((response) => response.url().endsWith("/api/model-configs/batch"));
+  await welcome.getByRole("button", { name: "Save and continue", exact: true }).click();
+  const secondReceipt = await savingSecond;
+  assert.ok(secondReceipt.ok(), await secondReceipt.text());
+  const [savedSecond] = await secondReceipt.json();
+  configuredIds.push(savedSecond.id);
+  await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
+  await welcome.getByText("Selected assistant: Codex", { exact: true }).waitFor();
+  const keptHarness = await (await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders })).json();
+  assert.equal(keptHarness.runtime, "codex");
+  assert.equal(keptHarness.modelSelections.agent, savedSecond.id);
+
+  await page.reload();
+  await welcomeTitle.waitFor();
+  await getStarted.click();
+  await assistantTitle.waitFor();
+  const reopenedHarness = await (await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders })).json();
+  assert.equal(reopenedHarness.runtime, "codex");
+  assert.equal(reopenedHarness.modelSelections.agent, savedSecond.id);
+
+  harnessStatus.codex = { ...codex, available: false };
+  await welcome.getByRole("button", { name: "Use an existing harness", exact: true }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll("dialog.cw-welcome button")]
+    .some((button) => button.textContent?.trim().startsWith("Codex") && button.disabled));
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await assistantTitle.waitFor();
+  await configureLanguage.click();
+  await welcome.getByRole("button", { name: "Add a language model", exact: true }).click();
+  await welcome.getByLabel("Service URL (Base URL)").fill("http://127.0.0.1:12345/v1");
+  await welcome.getByRole("button", { name: "Add manually" }).click();
+  await welcome.getByLabel(manualModelId, { exact: true }).fill(unavailableHarnessModel);
+  await welcome.getByRole("button", { name: "Add", exact: true }).click();
+  const savingUnavailable = page.waitForResponse((response) => response.url().endsWith("/api/model-configs/batch"));
+  await welcome.getByRole("button", { name: "Save and continue", exact: true }).click();
+  const unavailableReceipt = await savingUnavailable;
+  assert.ok(unavailableReceipt.ok(), await unavailableReceipt.text());
+  configuredIds.push(...(await unavailableReceipt.json()).map((model) => model.id));
+  await welcome.getByRole("alert")
+    .getByText("This assistant isn’t available right now. Check its setup or choose another way to connect.").waitFor();
+  const stoppedHarness = await (await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders })).json();
+  assert.equal(stoppedHarness.runtime, "codex");
+  assert.equal(stoppedHarness.modelSelections.agent, savedSecond.id);
+  harnessStatus.codex = codex;
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await assistantTitle.waitFor();
+  await welcome.getByRole("button", { name: "Use an existing harness", exact: true }).click();
+  await welcome.getByRole("button", { name: /^OpenCode/ }).click();
+  const opencodeLanguage = welcome.getByRole("searchbox", { name: "Search language models" });
+  await opencodeLanguage.waitFor();
+  await welcome.getByRole("button", { name: new RegExp(`^${languageModel}`) }).click();
+  await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
+  const switchedHarness = await (await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders })).json();
+  assert.equal(switchedHarness.runtime, "opencode");
 
   assert.equal(await welcome.getByRole("checkbox", { checked: true }).count(), 0);
   await canvasMode.click();
@@ -274,9 +354,18 @@ try {
   await imageUrl.fill("http://127.0.0.1:12345/v1");
   await imageSetup.getByRole("button", { name: "Add manually" }).click();
   await imageSetup.getByLabel(manualModelId, { exact: true }).fill(imageModel);
+  await imageSetup.getByText(/provider.*credit/i).waitFor();
+  await imageSetup.getByRole("button", { name: "Set up a local image model" }).click();
+  const local = page.getByRole("dialog", { name: "Local image models", exact: true });
+  await local.locator(".cw-local-card").first().waitFor();
+  await local.getByRole("button", { name: "Back to image setup" }).click();
+  assert.ok(await imageTask.isChecked());
+  assert.equal(await imageUrl.inputValue(), "http://127.0.0.1:12345/v1");
+  assert.equal(await imageSetup.getByLabel(manualModelId, { exact: true }).inputValue(), imageModel);
   const speechTask = welcome.getByRole("checkbox", { name: "Create voice-over" });
   await speechTask.check();
   const speechSetup = welcome.getByRole("region", { name: "Set up a text-to-speech model" });
+  await speechSetup.getByText(/voice.*provider.*credit/i).waitFor();
   await speechSetup.getByRole("button", { name: "Add manually" }).click();
   const speechInput = speechSetup.getByLabel(manualModelId, { exact: true });
   assert.notEqual(await speechInput.getAttribute("id"), await imageSetup.getByLabel(manualModelId, { exact: true }).getAttribute("id"));
@@ -358,19 +447,45 @@ try {
   await page.locator(".react-flow__node").first().waitFor();
   assert.equal(await welcome.isVisible(), false);
 
+  const existing = await (await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders })).json();
+  const modelConfigs = await (await page.request.get(base + "/api/model-configs", { headers })).json();
+  const priorLanguage = modelConfigs.find(item => item.modelId === "fixture-agent");
+  assert.ok(priorLanguage && priorLanguage.id !== savedLanguage.id);
+  showPriorLanguageModel = true;
+  await page.evaluate(({ projectId, conversationId, apiModel, priorModel }) => {
+    localStorage.setItem(`opendirector.agent-selection:${projectId}:${conversationId ?? "default"}`,
+      JSON.stringify({ runtime: "codex", runtimeModel: priorModel, harnessModels: { codex: priorModel }, agent: apiModel }));
+  }, { projectId, conversationId: existing.conversationId, apiModel: savedLanguage.id, priorModel: priorLanguage.id });
+  const queriedHarnessModels = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/harness-generation") queriedHarnessModels.push(url.searchParams.get("model_id"));
+  });
   await page.goto(url + "?setup=welcome&from=onboarding");
   await getStarted.click();
   await assistantTitle.waitFor();
-  await welcome.getByRole("button", { name: "Use an existing harness", exact: true }).click();
-  await welcome.getByRole("button", { name: /^Codex/ }).click();
+  await chooseHarness();
+  assert.equal(await welcome.getByRole("searchbox", { name: "Search language models" }).count(), 0);
+  const harnessAssistant = await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders });
+  assert.ok(harnessAssistant.ok(), await harnessAssistant.text());
+  const harnessDraft = await harnessAssistant.json();
+  assert.equal(harnessDraft.runtime, "codex");
+  assert.equal(harnessDraft.modelSelections.agent, savedLanguage.id);
+  assert.equal(harnessDraft.runtimeModel, null);
+  assert.equal(harnessDraft.harnessModels.codex, null);
+  assert.ok(!queriedHarnessModels.includes(priorLanguage.id));
+  showPriorLanguageModel = false;
+  await welcome.getByRole("button", { name: "Back", exact: true }).click();
+  await welcome.getByRole("heading", { name: "Choose an existing harness" }).waitFor();
+  await welcome.getByRole("button", { name: /^OpenCode/ }).click();
   const harnessLanguage = welcome.getByRole("searchbox", { name: "Search language models" });
   await harnessLanguage.waitFor();
   await welcome.getByRole("button", { name: new RegExp(`^${languageModel}`) }).click();
   await welcome.getByRole("heading", { name: "Choose how to create" }).waitFor();
-  const harnessAssistant = await page.request.get(base + projectPath + "/assistant", { headers });
-  assert.ok(harnessAssistant.ok(), await harnessAssistant.text());
-  assert.equal((await harnessAssistant.json()).runtime, "codex");
-  assert.equal((await harnessAssistant.json()).modelSelections.agent, savedLanguage.id);
+  const openCodeAssistant = await page.request.get(base + projectPath + "/assistant", { headers: assistantHeaders });
+  assert.ok(openCodeAssistant.ok(), await openCodeAssistant.text());
+  assert.equal((await openCodeAssistant.json()).runtime, "opencode");
+  assert.equal((await openCodeAssistant.json()).modelSelections.agent, savedLanguage.id);
   await welcome.getByRole("button", { name: "Back", exact: true }).click();
   await harnessLanguage.waitFor();
   await welcome.getByRole("button", { name: "Back", exact: true }).click();
@@ -406,6 +521,17 @@ try {
   await recheck;
   await welcome.getByRole("combobox", { name: "Choose a text-to-image model" }).waitFor();
   assert.ok(await welcome.getByRole("button", { name: "Import media", exact: true }).isEnabled(), "One ready image model unlocks the canvas");
+
+  await imageSetup.getByRole("button", { name: "Set up a local image model" }).click();
+  await local.getByRole("button", { name: "Use fixture-image", exact: true }).click();
+  await local.waitFor({ state: "hidden" });
+  assert.equal(await imagePicker.inputValue(), localImageId);
+  await start.click();
+  await welcome.waitFor({ state: "hidden" });
+  const localCanvas = await page.request.get(base + projectPath + "/canvas", { headers });
+  assert.ok(localCanvas.ok());
+  assert.deepEqual((await localCanvas.json()).snapshot.generationSpecs.map(spec => spec.modelConfigId).sort(),
+    [configured.id, savedImage.id, localImageId].sort());
 
   onlyLanguage = true;
   // An unavailable model catalog cannot be bypassed, even on a project deep link.
@@ -455,6 +581,11 @@ try {
   await canvasMode.click();
   assert.ok(await chatStart.isEnabled(), "Only language models keep the canvas blocked");
   await welcome.locator("#welcome-language").selectOption("zh-CN");
+  const zhImage = welcome.getByRole("checkbox", { name: "生成一张图片" });
+  await zhImage.check();
+  await welcome.getByRole("button", { name: "部署本地图片模型" }).click();
+  await page.getByRole("dialog", { name: "本地图片模型", exact: true }).getByRole("button", { name: "返回图片设置" }).click();
+  await zhImage.uncheck();
   const chatStartZh = welcome.getByRole("button", { name: "改用对话创作", exact: true });
   await chatStartZh.waitFor();
   await welcome.locator("#welcome-language").selectOption("en-US");

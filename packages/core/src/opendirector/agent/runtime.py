@@ -13,8 +13,9 @@ import opendirector.agent.native as native
 import opendirector.agent.jiuwenswarm as jiuwenswarm
 from opendirector.agent.tools import AgentTools
 from opendirector.agent.process import terminate
+from opendirector.application.providers.harness_login import guard_harness_login
 from opendirector.domain.projects import ProjectError
-from opendirector.domain.agent_runtime import supports_ask
+from opendirector.domain.agent_runtime import structured_image_transport, supports_ask
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -27,18 +28,33 @@ class RuntimeSpec:
     engine: RuntimeId
     supportsSkills: bool = True
     supportsAsk: bool = False
+    supportsStructuredImage: bool = False
+    structuredImageTransport: str | None = None
+    structuredImageTransportVersion: str = 'none'
+
+
+def _spec(runtime: RuntimeId, label: str, group: Literal['default', 'harness'], model_source: Literal['settings', 'cli'],
+          model_override: bool) -> RuntimeSpec:
+    transport = structured_image_transport(runtime)
+    return RuntimeSpec(
+        id=runtime, label=label, group=group, modelSource=model_source, modelOverride=model_override,
+        engine=runtime, supportsAsk=supports_ask(runtime),
+        supportsStructuredImage=transport is not None,
+        structuredImageTransport=transport[0] if transport else None,
+        structuredImageTransportVersion=transport[1] if transport else 'none',
+    )
 
 
 RUNTIMES = {
-    'default': RuntimeSpec(id='default', label='Default', group='default', modelSource='settings', modelOverride=False, engine='default', supportsAsk=supports_ask('default')),
-    'opencode': RuntimeSpec(id='opencode', label='OpenCode', group='harness', modelSource='cli', modelOverride=True, engine='opencode', supportsAsk=supports_ask('opencode')),
-    'jiuwenswarm': RuntimeSpec(id='jiuwenswarm', label='JiuwenSwarm', group='harness', modelSource='cli', modelOverride=True, engine='jiuwenswarm', supportsAsk=supports_ask('jiuwenswarm')),
-    'deepseek': RuntimeSpec(id='deepseek', label='DeepSeek Harness', group='harness', modelSource='cli', modelOverride=True, engine='deepseek', supportsAsk=supports_ask('deepseek')),
-    'codex': RuntimeSpec(id='codex', label='Codex', group='harness', modelSource='cli', modelOverride=True, engine='codex', supportsAsk=supports_ask('codex')),
-    'claude': RuntimeSpec(id='claude', label='Claude Code', group='harness', modelSource='cli', modelOverride=True, engine='claude', supportsAsk=supports_ask('claude')),
-    'pi': RuntimeSpec(id='pi', label='Pi', group='harness', modelSource='cli', modelOverride=True, engine='pi', supportsAsk=supports_ask('pi')),
-    'antigravity': RuntimeSpec(id='antigravity', label='Antigravity', group='harness', modelSource='cli', modelOverride=True, engine='antigravity', supportsAsk=supports_ask('antigravity')),
-    'workbuddy': RuntimeSpec(id='workbuddy', label='WorkBuddy Code', group='harness', modelSource='cli', modelOverride=True, engine='workbuddy', supportsAsk=supports_ask('workbuddy')),
+    'default': _spec('default', 'Default', 'default', 'settings', False),
+    'opencode': _spec('opencode', 'OpenCode', 'harness', 'cli', True),
+    'jiuwenswarm': _spec('jiuwenswarm', 'JiuwenSwarm', 'harness', 'cli', True),
+    'deepseek': _spec('deepseek', 'DeepSeek Harness', 'harness', 'cli', True),
+    'codex': _spec('codex', 'Codex', 'harness', 'cli', True),
+    'claude': _spec('claude', 'Claude Code', 'harness', 'cli', True),
+    'pi': _spec('pi', 'Pi', 'harness', 'cli', True),
+    'antigravity': _spec('antigravity', 'Antigravity', 'harness', 'cli', True),
+    'workbuddy': _spec('workbuddy', 'WorkBuddy Code', 'harness', 'cli', True),
 }
 
 
@@ -85,22 +101,24 @@ _install_cache: dict[tuple, tuple[float, str | None]] = {}
 _install_flights: dict[tuple, asyncio.Task] = {}
 
 
-async def installation_cached(name: str) -> str | None:
+async def installation_cached(name: str, *, refresh: bool = False) -> str | None:
     spec = runtime_spec(name)
     target = jiuwenswarm.executable if spec.engine == 'jiuwenswarm' else native.executable
     key = (name, installation, target)
     now = time.monotonic()
-    hit = _install_cache.get(key)
+    hit = None if refresh else _install_cache.get(key)
     if hit and now - hit[0] < _INSTALL_TTL:
         return hit[1]
-    flight = _install_flights.get(key)
-    if flight is None or flight.done():
+    flight_key = (asyncio.get_running_loop(), key)
+    flight = _install_flights.get(flight_key)
+    if flight is None:
         async def compute() -> str | None:
             value = await asyncio.to_thread(installation, name)
             _install_cache[key] = (time.monotonic(), value)
             return value
         flight = asyncio.create_task(compute())
-        _install_flights[key] = flight
+        _install_flights[flight_key] = flight
+        flight.add_done_callback(lambda _: _install_flights.pop(flight_key, None))
     if hit:
         return hit[1]
     try:
@@ -116,16 +134,18 @@ async def runtime_catalog_cached() -> list[dict]:
             for spec, exe in zip(specs, executables)]
 
 
-async def runtime_readiness(engine: str) -> str:
+async def runtime_readiness(engine: str, *, account_identity: dict | None = None) -> str:
     """Probe one engine. Installation is decided once, by `installation`."""
-    executable = await installation_cached(engine)
+    executable = await installation_cached(engine, refresh=engine == 'deepseek')
     if executable is None:
         return 'not_installed'
     if engine == 'deepseek':
         from opendirector.agent.deepseek import model_choices
         try:
-            return 'ready' if await model_choices() else 'needs_configuration'
-        except ProjectError:
+            return 'ready' if await model_choices(binary=executable) else 'needs_configuration'
+        except ProjectError as error:
+            return 'needs_login' if error.status == 401 else 'unknown'
+        except OSError:
             return 'unknown'
     if engine == 'jiuwenswarm':
         return await jiuwenswarm.readiness(executable)
@@ -159,9 +179,14 @@ async def runtime_readiness(engine: str) -> str:
             return 'ready' if process.returncode == 0 and output.strip() else 'unknown'
         if engine == 'claude':
             try:
-                logged_in = json.loads(output)['loggedIn']
+                status = json.loads(output)
+                logged_in = status['loggedIn']
             except (ValueError, KeyError, TypeError):
                 return 'unknown'
+            if logged_in is True and account_identity is not None:
+                account_identity.update({key: status[key] for key in
+                    ('authMethod', 'apiProvider', 'configDirectory', 'userId', 'email', 'orgId', 'organizationId')
+                    if isinstance(status.get(key), str) and status[key]})
             return 'ready' if logged_in is True else 'needs_login'
         if engine == 'workbuddy':
             text = (output + error).decode('utf-8', 'replace')
@@ -185,9 +210,8 @@ async def resolve_runtime_model(runtime: str, model: str | None) -> str | None:
     if runtime != 'codex' or model:
         return model
     # Codex launch isolates user config; carry only the resolved default model.
-    from opendirector.agent.catalog import model_choices
-    choices = await model_choices('codex')
-    return next((item['id'] for item in choices if item.get('isDefault')), None)
+    from opendirector.agent.catalog import codex_default_choice
+    return (await codex_default_choice()).get('id')
 
 
 class AgentRuntimes:
@@ -198,14 +222,16 @@ class AgentRuntimes:
 
     async def stream(self, run: RunContext) -> AsyncIterator[AgentEvent]:
         runtime_spec(run.runtime)
-        if run.runtime == 'codex' and not run.runtime_model:
+        follows_cli_default = run.runtime == 'codex' and not run.runtime_model
+        if follows_cli_default:
             run = replace(run, runtime_model=await resolve_runtime_model(run.runtime, run.runtime_model))
             if run.runtime_model:
                 yield {'type': 'model', 'model': run.runtime_model}
-        gateway = ToolGateway(self.business, run)
+        gateway = ToolGateway(self.business, run, follows_cli_default=follows_cli_default)
         try:
             adapter = self.jiuwenswarm if run.runtime == 'jiuwenswarm' else self.adapter
-            async with aclosing(adapter.stream(run, gateway)) as stream:
+            async with (guard_harness_login(self.business.configs, run.runtime),
+                        aclosing(adapter.stream(run, gateway)) as stream):
                 async for event in stream:
                     yield event
         finally:

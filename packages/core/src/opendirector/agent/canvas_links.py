@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
@@ -31,7 +32,11 @@ def _identity(target: str) -> tuple[str, Any]:
     raw = target.strip()
     if raw.startswith('<') and raw.endswith('>'):
         raw = raw[1:-1].strip()
-    if raw.startswith(('#', '?')):
+    if raw.startswith('#'):
+        fragment = re.fullmatch(r'#(?:(?:canvas|node)[:=-])?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})', raw, re.I)
+        node_id = _uuid(fragment[1]) if fragment else None
+        return ('node', node_id) if node_id else ('external', raw)
+    if raw.startswith('?'):
         return 'external', raw
     if raw.startswith('project:'):
         project, separator, remainder = raw[len('project:'):].partition('/')
@@ -73,7 +78,8 @@ def canvas_link_rule() -> str:
     cross = format_canvas_link(sample, sample)
     return ('Link content the user should open from the chat: a file you delivered as [name](name), '
             f'a canvas item in this project as [title]({item}), or an item in another project as '
-            f'[title]({cross}). Use the real canvas item id, and the target project id for another project.')
+            f'[title]({cross}). Use the real canvas item id from canvasItems[].id or itemId from the placement receipt and '
+            'the target project id for another project. Use Markdown links in prose, never # anchors.')
 
 
 def canvas_link_guide() -> dict:

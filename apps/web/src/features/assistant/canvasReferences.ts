@@ -5,7 +5,8 @@ function isProjectRelative(href: string): boolean {
 }
 
 function isProjectReference(href: string): boolean {
-  return isProjectRelative(href) || /^(?:canvas|node|project):/i.test(href);
+  return isProjectRelative(href) || /^(?:canvas|node|project):/i.test(href) ||
+    /^#(?:(?:canvas|node)[:=-])?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(href);
 }
 
 function canvasReferencePlugin({ targets, prepare, neutral }: { targets: string[]; prepare: boolean; neutral: boolean }) {

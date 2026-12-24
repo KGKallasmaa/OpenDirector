@@ -16,18 +16,19 @@ from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import (
     CONTROL_VIDEO_SECONDS, FASTH3_MEDIA_REFERENCE_LIMIT, FRAME_IMAGE_LIMIT, KEYFRAME_FPS, keyframe_frame, LYRICS_MAX_LENGTH,
     MUSIC_SECONDS_INITIAL, MUSIC_SECONDS_MAX, MUSIC_SECONDS_MIN, PROMPT_MAX_LENGTH, VIDEO_PROMPT_MAX_LENGTH,
-    REFERENCE_MEDIA_SECONDS, STORED_VOICE_PATTERN, TEXT_DEFAULT_MAX_TOKENS, TEXT_MAX_TOKENS,
+    REFERENCE_MEDIA_SECONDS, STORED_VOICE_PATTERN, TEXT_DEFAULT_MAX_TOKENS, TEXT_MAX_TOKENS, TEXT_REFERENCE_BYTES,
     duration_matches, effective_video_mode, generate_audio_options, prompt_optional_with_media,
 )
 from opendirector.domain.providers.video_capabilities import mixed_h3_guide_error, supports_h3_segments, unsupported_h3_segment
 from .assets import AssetRef, MediaMetadata
 from .base import CanvasItemVersion, Contract, Digest, GenerationKind, NonNegative, ObjectVersion, PositiveInt, ProjectEntity, Revision, digest, unique
+from .harness_sources import HARNESS_PROTOCOL
 from .models import ImageQuality, ModelConfigPublic, ModelSnapshot, VideoMode
 
 
 class TextParameters(Contract):
     thinking: Literal['auto', 'low', 'medium', 'high'] = Field(default='auto', description='Requested reasoning effort.')
-    maxTokens: Annotated[int, Field(strict=True, ge=1, le=TEXT_MAX_TOKENS)] = Field(default=TEXT_DEFAULT_MAX_TOKENS, description='Maximum generated text tokens.')
+    maxTokens: Annotated[int, Field(strict=True, ge=1, le=TEXT_MAX_TOKENS)] = Field(default=TEXT_DEFAULT_MAX_TOKENS, description='Maximum generated text tokens for API models. External Harnesses use this as a prompt target and may exceed it.')
 
 
 class ImageParameters(Contract):
@@ -61,7 +62,22 @@ class VideoReferenceUrl(Contract):
         description='Public HTTPS media URL readable without signing in.')
 
 
+class ArkMedia(Contract):
+    role: Literal['first_frame', 'last_frame', 'reference_image', 'reference_video', 'reference_audio'] = Field(description='Ark input role.')
+    uri: str = Field(pattern=r'^asset://[A-Za-z0-9_-]+$', max_length=256, description='Approved Ark library asset URI, not a local project asset ID.')
+
+
+class SeedanceOptions(Contract):
+    arkMedia: tuple[ArkMedia, ...] = Field(default=(), max_length=50, description='Existing Ark library references, appended after local references.')
+    priority: int = Field(default=0, strict=True, ge=0, le=9, description='Remote queue priority within the endpoint.')
+    taskType: Literal['auto', 'reference', 'edit', 'extend'] = Field(default='auto', description='Reference intent. Edit and extend require a video and follow its ratio. Edit also follows its duration.')
+    webSearch: bool = Field(default=False, description='Allow Ark to search the web.')
+    expiresAfter: int = Field(default=172800, strict=True, ge=3600, le=259200, description='Remote task lifetime in seconds.')
+
+
 class VideoParameters(Contract):
+    seedance: SeedanceOptions | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Volcano Ark Seedance 2.6 only. Use reference mode for explicit reference, edit or extend.')
     h3Segment: H3Segment | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Native H3 source-video segment and optional timeline guides.')
     seed: int | None = Field(default=None, strict=True, ge=0, le=2**31 - 1, exclude_if=lambda value: value is None,
@@ -78,7 +94,7 @@ class VideoParameters(Contract):
     resolution: str = Field(default='auto', pattern=r'^(?:auto|[A-Z0-9][A-Z0-9_.-]{0,23})$', description='Requested output resolution.')
     referenceMediaUrls: tuple[VideoReferenceUrl, ...] = Field(
         default=(), max_length=sum(opendev_magi.REFERENCE_LIMITS.values()), exclude_if=lambda value: not value,
-        description='OpenDev MAGI-2 remote references, in the order supplied.')
+        description='Sand AI and OpenDev MAGI-2 remote references, in the order supplied.')
 
 
 # Music models count audio frames at 25 per second, between 200 and 9000 frames.
@@ -405,7 +421,7 @@ class ImageExecution(Contract):
         description='Image rendering quality fixed for this execution; auto omits the provider field.')
     size: str = Field(description='Effective image dimensions sent to the provider.')
     responseFormat: Literal['url', 'b64_json'] | None = Field(default=None, description='Provider response representation.')
-    outputFormat: Literal['png'] = Field(default='png', description='Generated image encoding.')
+    outputFormat: Literal['png', 'auto'] = Field(default='png', description='Requested encoding. Auto preserves the format returned by the image tool.')
     watermark: bool | None = Field(default=None, description='Whether provider watermarking is enabled.')
     # Set only when the profile fixes diffusion sampling at acceptance (Z-Image-Turbo).
     numInferenceSteps: PositiveInt | None = Field(default=None, exclude_if=lambda value: value is None, description='Diffusion sampling step count.')
@@ -452,6 +468,8 @@ class AudioExecution(Contract):
 
 
 class TextExecution(TextParameters):
+    lengthMode: Literal['prompt_target'] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='A prompt target requests an approximate length and preserves the full response.')
     kind: Literal['text'] = Field(description='Business object or media type.')
 
 
@@ -476,6 +494,8 @@ class Job(ProjectEntity):
         description='Official Kling 480p output and conversion deadline.')
     runningHubSucceededAt: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None,
         description='First observed remote success, independent of media download and adoption.')
+    harnessExecutionModelId: str | None = Field(default=None, min_length=1, max_length=200, exclude_if=lambda value: value is None,
+        description='Model reported at Harness thread start or passed to the text CLI, when known. Excludes internal tool models.')
     providerRequestId: str | None = Field(default=None, min_length=1, max_length=200, exclude_if=lambda value: value is None,
         description='Provider request ID reported when the generation was accepted.')
     asset: AssetRef | None = Field(default=None, description='Immutable asset version.')
@@ -497,8 +517,21 @@ class Job(ProjectEntity):
     agentRunId: UUID | None = Field(default=None, exclude_if=lambda value: value is None, description='Agent turn that submitted this job; omitted for jobs not submitted by an Agent.')
     agentCallId: str | None = Field(default=None, min_length=1, max_length=512, exclude_if=lambda value: value is None, description='Tool call within that turn that submitted this job; CLI operation IDs set the command ID directly, other calls derive it from both.')
 
+    @property
+    def submission_unconfirmed(self) -> bool:
+        if self.errorDetails is not None:
+            return self.errorDetails.category == 'submission_unknown' and self.recovery != 'retry'
+        return (self.recovery == 'review' and self.phase == 'submit' and not self.externalTaskId
+                and self.status in {'interrupted', 'cancelled'})
+
+    @property
+    def harness_submission_unconfirmed(self) -> bool:
+        return self.inputSnapshot.model.protocol == HARNESS_PROTOCOL and self.submission_unconfirmed
+
     @model_validator(mode='after')
     def execution_identity(self):
+        if self.harnessExecutionModelId is not None and self.inputSnapshot.model.protocol != HARNESS_PROTOCOL:
+            raise ValueError('Only a Harness job can record a Harness execution model')
         if (self.agentRunId is None) != (self.agentCallId is None):
             raise ValueError('Agent run and call identity are recorded together')
         if self.showAdditionalResult and (self.originItemId is None or self.adoptionPolicy != 'candidate_only'):
@@ -541,6 +574,24 @@ def is_kling_draft(job: Job) -> bool:
                      and job.adapterParameters.get('draft') is True)))
 
 
+ResultFeedbackCode = Literal[
+    'ignored_instruction', 'poor_quality', 'duplicate_content', 'text_error', 'blurry',
+    'unable_to_generate', 'too_slow', 'ignored_reference', 'other',
+]
+
+
+class ResultFeedbackReason(Contract):
+    code: ResultFeedbackCode = Field(description='Stable adoption or rejection reason code; presentation labels are localized separately.')
+    detail: str | None = Field(default=None, min_length=1, max_length=2000, exclude_if=lambda value: value is None,
+        description='Optional free-form explanation for the decision, including the other code fallback.')
+
+
+class ResultFeedback(Contract):
+    decision: Literal['adopted', 'rejected'] = Field(description='Latest explicit adoption or rejection decision recorded for the result.')
+    reason: ResultFeedbackReason | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Optional structured reason for the decision.')
+
+
 class ResultVersion(ProjectEntity):
     specId: UUID = Field(description='Generation configuration ID.')
     jobId: UUID = Field(description='Generation job ID.')
@@ -552,6 +603,8 @@ class ResultVersion(ProjectEntity):
         description='Same-role distinction, such as a target and a source subtitle.')
     track: str | None = Field(default=None, exclude_if=lambda value: value is None,
         description='Separated stem identity, such as speaker:0.')
+    feedback: ResultFeedback | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Latest explicit adoption or rejection feedback recorded on this result; omitted until recorded. Current adoption in GenerationSpec remains authoritative.')
 
 
 def execution_spec(spec, references, rules):
@@ -565,7 +618,7 @@ def execution_spec(spec, references, rules):
     mode = effective_video_mode({
         'mode': spec.parameters.videoMode,
         'allowedModes': rules.videoModes,
-        'hasNonTextMedia': bool(spec.parameters.referenceMediaUrls) or any(
+        'hasNonTextMedia': bool(spec.parameters.referenceMediaUrls or (spec.parameters.seedance and spec.parameters.seedance.arkMedia)) or any(
             ref.transmission != 'context_only' and ref.asset.kind != 'text' for ref in references),
         'configured': True,
     })
@@ -623,11 +676,13 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
         raise ValueError('三维人体模型仅用于视频脱模，请选择生成模型。')
     if model.inputRules.profile == 'vllm-omni-score':
         raise ValueError('扒谱模型仅用于参照音乐生成，请选择音乐生成模型。')
-    long_prompt = (model.inputRules.profile in {'runninghub', higgsfield.KLING_PROFILE}
+    long_prompt = (model.inputRules.profile in {'runninghub', higgsfield.KLING_PROFILE, higgsfield.MUSE_PROFILE}
                    or model.protocol == 'kling_video' and model.modelId == kling_models.PREVIEW)
     if not long_prompt and (len(spec.prompt) > PROMPT_MAX_LENGTH or any(
             isinstance(part, PromptText) and len(part.text) > PROMPT_MAX_LENGTH for part in spec.promptContent or ())):
         raise ValueError(f'生成提示词不能超过 {PROMPT_MAX_LENGTH} 个字符。')
+    if submitting and model.inputRules.profile == higgsfield.MUSE_PROFILE:
+        higgsfield.validate_muse_media(spec.parameters.videoMode, [ref.asset.kind for ref in references])
     if submitting and model.protocol == 'runninghub' and any(
             ref.asset.kind != 'text' and ref.transmission == 'context_only' for ref in references):
         from opendirector.domain.providers.runninghub_models import frame_error
@@ -637,7 +692,9 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
     optional_prompt = prompt_optional_with_media({
         'profile': model.inputRules.profile,
         'mode': spec.parameters.videoMode if spec.kind == 'video' else None,
-        'hasMedia': any(ref.transmission != 'context_only' and ref.asset.kind in {'image', 'video', 'audio'} for ref in references),
+        'hasMedia': (spec.kind == 'video' and model.inputRules.profile == opendev_magi.SAND_PROFILE
+                     and bool(spec.parameters.referenceMediaUrls)) or any(
+            ref.transmission != 'context_only' and ref.asset.kind in {'image', 'video', 'audio'} for ref in references),
     })
     has_preset = spec.kind == 'image' and spec.parameters.preset in PRESETS
     dubbing = spec.kind == 'audio' and spec.parameters.taskType == 'dubbing'
@@ -647,7 +704,15 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
     rules = model.inputRules
     if spec.kind == 'video':
         links = spec.parameters.referenceMediaUrls
-        if rules.profile == opendev_magi.PROFILE:
+        if rules.profile == opendev_magi.SAND_PROFILE:
+            urls = [link.model_dump() for link in links]
+            kinds = [ref.asset.kind for ref in references if ref.transmission != 'context_only']
+            opendev_magi.validate_sand_counts(kinds, urls)
+            opendev_magi.validate_reference_urls(urls)
+            opendev_magi.sand_frames(spec.parameters.videoMode, [
+                (str(ref.asset.assetId), ref.asset.kind, ref.role) for ref in references
+                if submitting or ref.transmission != 'context_only'], urls)
+        elif rules.profile == opendev_magi.PROFILE:
             if any(ref.asset.kind in {'video', 'audio'} or ref.asset.kind == 'image' and not rules.maxImages for ref in references):
                 raise ProjectError('本地图片需在模型服务中配置 NextLabs 上传令牌；视频和音频参考请使用公网链接。', 422,
                                    code='opendev_magi_local_reference')
@@ -668,6 +733,14 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
         from opendirector.domain.providers.zhipu_speech import validate_zhipu_speech_input
         text = spec.prompt if spec.promptContent is None else ''.join(part.text for part in spec.promptContent if part.type == 'text')
         validate_zhipu_speech_input(text, spec.parameters.voice)
+    elif rules.profile == 'bailian-image':
+        from opendirector.domain.providers import bailian
+        text = spec.prompt if spec.promptContent is None else ''.join(part.text for part in spec.promptContent if part.type == 'text')
+        bailian.validate_image_input(text, has_images=any(ref.asset.kind == 'image' for ref in references))
+    elif rules.profile == 'bailian-speech':
+        from opendirector.domain.providers import bailian
+        text = spec.prompt if spec.promptContent is None else ''.join(part.text for part in spec.promptContent if part.type == 'text')
+        bailian.validate_speech_input(text, spec.parameters.voice, has_references=bool(references))
     elif spec.kind == 'audio' and rules.voiceRequired and not spec.parameters.voice:
         raise ValueError('请填写服务音色 ID。')
     unique([(ref.referenceId, ref.asset.assetId) for ref in references], 'resolved reference assets')
@@ -693,6 +766,11 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
     if sum(ref.metadata.size for ref in (*transmitted, *keyframes)) > rules.requestBytes:
         raise ValueError('参考素材总大小超过模型请求上限。')
     for ref in transmitted:
+        if model.protocol == HARNESS_PROTOCOL:
+            if ref.asset.kind == 'text' and ref.metadata.size > TEXT_REFERENCE_BYTES:
+                raise ProjectError('文本参考文件应不超过 64 KB，请缩短文件后重新添加。', 422, code='reference_invalid')
+            if ref.asset.kind == 'image' and ref.metadata.mimeType not in {'image/png', 'image/jpeg', 'image/webp', 'image/gif'}:
+                raise ProjectError('此 Harness 不支持该参考图格式，请改用 PNG、JPEG、WebP 或 GIF。', 422, code='reference_invalid')
         limit = (rules.imageBytes if ref.asset.kind == 'image' else rules.videoBytes if ref.asset.kind == 'video'
                  else rules.audioBytes if ref.asset.kind == 'audio' and rules.audioBytes is not None else rules.requestBytes)
         if ref.metadata.size > limit:
@@ -708,7 +786,8 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
             raise ValueError('参照音乐最多连接 1 个音频节点。')
     if any(kind not in rules.allowedKinds for kind in kinds):
         raise ValueError('当前模型不支持这种参考素材类型。')
-    for kind, limit in [('image', rules.maxImages), ('video', 1 if h3_segment is not None else rules.maxVideos), ('audio', rules.maxAudios)] if spec.kind != 'text' else []:
+    limits = [('image', rules.maxImages), ('video', 1 if h3_segment is not None else rules.maxVideos), ('audio', rules.maxAudios)]
+    for kind, limit in limits if spec.kind != 'text' or model.protocol == HARNESS_PROTOCOL else ():
         count = sum(ref.asset.kind == kind for ref in transmitted)
         if count > limit:
             label = {'image': '图片', 'video': '视频', 'audio': '音频'}[kind]
@@ -754,7 +833,34 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
     if keyframes:
         validate_keyframes(spec, rules, keyframes, has_reference=any(ref.asset.kind in {'image', 'video'} for ref in transmitted))
     params = spec.parameters
-    if rules.profile == 'happywan':
+    if params.seedance is not None and rules.profile != 'seedance-2.6':
+        raise ProjectError('这些参数仅适用于火山方舟 Seedance 2.6。', 422, code='seedance_model')
+    if rules.profile == 'seedance-2.6':
+        options = params.seedance or SeedanceOptions()
+        remote = [item.role for item in options.arkMedia]
+        if params.videoMode == 'first_frame':
+            slots = ['first_frame' if ref.role == 'reference' else ref.role
+                     for ref in transmitted if ref.asset.kind == 'image'] + remote
+            if (set(slots) - {'first_frame', 'last_frame'} or len(slots) != len(set(slots))
+                    or submitting and 'last_frame' in slots and 'first_frame' not in slots):
+                raise ProjectError('首尾帧模式需要一张首帧，可额外指定一张尾帧。', 422, code='seedance_frames')
+        elif any(role in {'first_frame', 'last_frame'} for role in remote):
+            raise ProjectError('首尾帧素材需要使用首尾帧模式。', 422, code='seedance_frames')
+        for kind, maximum in [('image', rules.maxImages), ('video', rules.maxVideos), ('audio', rules.maxAudios)]:
+            if kinds.count(kind) + remote.count('reference_' + kind) > maximum:
+                raise ProjectError('本地与方舟参考合计最多 30 张图片、10 段视频、10 段音频。', 422, code='seedance_count')
+        if params.aspectRatio and params.aspectRatio not in rules.aspectRatios:
+            raise ProjectError('请选择 Seedance 2.6 支持的画幅比例。', 422, code='seedance_ratio')
+        if options.taskType != 'auto' and (params.videoMode != 'reference' or
+                submitting and not remote and not any(ref.asset.kind in {'image', 'video', 'audio'} for ref in transmitted)):
+            raise ProjectError('请切换到素材参考模式并添加参考素材。', 422, code='seedance_reference')
+        if submitting and options.taskType in {'edit', 'extend'}:
+            minimum = 4 if options.taskType == 'edit' else 2
+            if 'reference_video' not in remote and not any(ref.asset.kind == 'video' and (ref.metadata.durationSeconds or 0) >= minimum for ref in transmitted):
+                raise ProjectError('编辑需要至少一段 4–30 秒的视频，延长需要至少一段 2–30 秒的视频。', 422, code='seedance_video')
+        if params.dynamicRange:
+            raise ProjectError('当前模型不支持所选的智能时长或产物选项。', 422, code='happywan_options')
+    elif rules.profile == 'happywan':
         from opendirector.domain.providers.happywan import validate_intent
         validate_intent(params.model_dump(), [ref.asset.kind for ref in transmitted], submitting=submitting,
                         model=model.modelId, default=rules.videoCapabilities.defaultResolution if rules.videoCapabilities else '1080P')
@@ -827,6 +933,8 @@ def validate_generation(spec: GenerationSpec, model: ModelConfigPublic, referenc
             label = '视频' if kind == 'video' else '音频'
             if rules.profile == 'happywan':
                 raise ProjectError('HappyWan 参考视频和音频每段须为 2–45 秒，同类素材总时长最多 45 秒。', 422, code='happywan_duration')
+            if rules.profile == higgsfield.MUSE_PROFILE:
+                raise higgsfield.muse_duration_error()
             if rules.referenceMediaSeconds is not None:
                 raise ProjectError('参考视频和音频每段须为 2–30 秒，同类素材总时长不能超过 30 秒。', 422, code='higgsfield_duration')
             raise ValueError(f'{label}参考的时长必须已知，且总时长不能超过 {REFERENCE_MEDIA_SECONDS} 秒。')

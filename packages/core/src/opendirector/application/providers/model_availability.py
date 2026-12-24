@@ -11,7 +11,7 @@ import hashlib
 import json
 from urllib.parse import urlsplit
 
-from opendirector.domain.providers import capability_contract
+from opendirector.domain.providers import bailian, capability_contract
 from opendirector.domain.media.image_inputs import image_input_policy
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.rule_facts import keyframe_frame
@@ -51,12 +51,16 @@ class RequestOperation:
 
 def requests_for(config, *, inputs=None):
     """Only the protocols this application actually sends, including music."""
+    if config.get('connectionType') == 'harness':
+        return []
     kind, protocol = config['kind'], config.get('protocol', 'openai')
     def request(operation, profile, suffix, output):
         return RequestOperation(operation, profile, urlsplit(endpoint(config['url'], suffix)).path, output,
                                 inputs=frozenset(inputs) if inputs is not None else None)
     if kind == 'agent':
-        return [request('chat', 'text_response', '/chat/completions', 'text')]
+        base = bailian.compatible_api_base(config['url'])
+        return [RequestOperation('chat', 'text_response', urlsplit(endpoint(base, '/chat/completions')).path, 'text',
+                                 inputs=frozenset(inputs) if inputs is not None else None)]
     if kind == 'image' and protocol == 'openai':
         return [request('image_generation', 'text_to_image', '/images/generations', 'image'),
                 request('image_edit', 'image_to_image', '/images/edits', 'image')]
@@ -200,13 +204,14 @@ class ModelAvailability:
         self.probe = probe or CapabilityProbe()
 
     def prepare(self, config, *, manual=False):
-        self.probe.query(config, manual=manual)
+        if config.get('connectionType') != 'harness':
+            self.probe.query(config, manual=manual)
         return identity(config)
 
     def prepare_many(self, configs):
         """Check one acceptance's dependencies within a shared query budget."""
         configs = list(configs)
-        self.probe.query_many(configs)
+        self.probe.query_many([config for config in configs if config.get('connectionType') != 'harness'])
         return [identity(config) for config in configs]
 
     def assert_identity(self, config, prepared):
@@ -385,7 +390,7 @@ class ModelAvailability:
     def require(self, config, request, prepared=None):
         if prepared is not None:
             self.assert_identity(config, prepared)
-        if request is None:
+        if request is None or config.get('connectionType') == 'harness':
             return
         decision = self.decision(config, request)
         if decision['status'] == 'unavailable':

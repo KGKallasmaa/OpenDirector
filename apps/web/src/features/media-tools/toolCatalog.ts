@@ -45,6 +45,21 @@ export type CanvasToolId =
   | "audio-trim"
   | "video-frame-capture"
   | "director-stage";
+
+const IMAGE_ACTIONS: readonly CanvasToolId[] = [
+  "smart-edit",
+  "annotation",
+  "outpaint",
+  "image-hd",
+  "cutout",
+  "inpainting-remove",
+  "view-control",
+  "lighting",
+];
+
+export function isImageActionTool(tool: CanvasToolId): boolean {
+  return IMAGE_ACTIONS.includes(tool);
+}
 export type ToolValue = string | number | boolean;
 export type ToolParameters = Record<string, ToolValue>;
 export interface ToolField {

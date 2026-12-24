@@ -150,10 +150,27 @@ Agent 的 Shell 通过 PATH 使用同一个 `opendirector`。宿主提供受令�
 
 ### 对话中的画布链接 / Canvas links in chat replies
 
-`opendirector capabilities` 和 `project show --summary` 的 `canvasLinks` 字段给出回复中可点击链接的格式与示例：同工程画布项使用 `[标题](canvas:ITEM_UUID)`，跨工程画布项使用 `[标题](project:PROJECT_UUID/canvas:ITEM_UUID)`；交付文件的相对链接 `[名称](文件名)` 会按本轮执行上下文和素材来源解析。链接只保存稳定 ID，点击时重新解析对象当前状态。
+`opendirector capabilities` 和 `project show --summary` 的 `canvasLinks` 字段给出回复中可点击链接的格式与示例：同工程画布项使用 `[标题](canvas:ITEM_UUID)`，跨工程画布项使用 `[标题](project:PROJECT_UUID/canvas:ITEM_UUID)`；交付文件的相对链接 `[名称](文件名)` 会按本轮执行上下文和素材来源解析。链接只保存稳定 ID，点击时重新解析对象当前状态。外部助手返回的 `#ITEM_UUID`、`#canvas:ITEM_UUID` 或 `#node-ITEM_UUID` 也可定位本工程节点。请优先生成标准的 `canvas:` 链接。
 
-The `canvasLinks` field of `opendirector capabilities` and `project show --summary` describes the link format for clickable chat references: use `[title](canvas:ITEM_UUID)` for an item in this project and `[title](project:PROJECT_UUID/canvas:ITEM_UUID)` for another project; a delivered file link such as `[name](file.md)` resolves through the originating turn and asset provenance. Links store stable IDs and resolve the current object state when selected.
+The `canvasLinks` field of `opendirector capabilities` and `project show --summary` describes the link format for clickable chat references: use `[title](canvas:ITEM_UUID)` for an item in this project and `[title](project:PROJECT_UUID/canvas:ITEM_UUID)` for another project; a delivered file link such as `[name](file.md)` resolves through the originating turn and asset provenance. Links store stable IDs and resolve the current object state when selected. Chat also recognizes local item IDs in fragments such as `#ITEM_UUID`, `#canvas:ITEM_UUID` and `#node-ITEM_UUID` from external assistants. Prefer `canvas:` when generating links.
 
+
+## 创作技能 / Creative skills
+
+安装 [OpenDirector 入口技能](../../skills/opendirector/SKILL.md)时复制整个目录。以下命令可离线使用。要查询工程和工作区技能，请在 `skill` 前加 `--url URL --project UUID`。助手会话按本轮快照读取。
+
+Copy the entire [OpenDirector entry skill](../../skills/opendirector/SKILL.md) directory into your assistant's skills folder. The commands below work offline. Put `--url URL --project UUID` before `skill` to include project and workspace skills. An active assistant turn reads its own snapshot.
+
+```sh
+opendirector skill list
+opendirector skill show character-replacement
+opendirector skill read character-replacement examples/case03-frame-plan.json
+opendirector skill exec character-replacement scripts/validate_frame_plan.py -- plan.json
+```
+
+先把第三条命令返回的 `content` 字符串保存为本机的 `plan.json`，再运行最后一条。只读取清单中的 UTF-8 文本资源，每个文件最多 1 MiB。`exec` 只在本机运行与所选内置技能版本匹配的 Python 脚本，保留标准输入、输出和退出码。
+
+Save the third command's `content` string as a local `plan.json` before running the last command. Read UTF-8 files listed by `show` up to 1 MiB each. `exec` runs only local Python helpers matching the selected built-in skill version. It preserves standard input, output and exit status.
 
 ## 紧凑工程索引与生成前预检
 

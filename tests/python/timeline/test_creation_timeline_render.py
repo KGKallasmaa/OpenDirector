@@ -592,6 +592,29 @@ def check_agent_create_with_clip_assets_keeps_unique_visible_source_connections(
     assert [clip.resource.asset.assetId for clip in clips] == [first.id, second.id]
 
 
+def test_dubbed_video_shared_with_a_video_node_is_not_auto_connected(project):
+    store, pid, session = project
+    assets = CreationToolAssets(store)
+    record = assets.import_file(pid, uuid4(), 'dubbed.mp4', clip(), session,
+                                provenance=AssetProvenance(source='imported', importedFrom='generated'))
+    asset = assets.assets.get(pid, record['id'])
+    spec_id = uuid4()
+    receipt = send(store, pid, 'creation.batch', session=session, operations=[
+        dict(type='generationSpec.create', payload=dict(spec=dict(
+            id=spec_id, projectId=pid, kind='audio', purpose='generation',
+            parameters=dict(taskType='dubbing', targetLanguage='en')))),
+        dict(type='canvas.show', payload=dict(item=dict(id=uuid4(), projectId=pid, kind='audio',
+            binding=dict(role='generation', objectRef=dict(id=spec_id), materialOverride=asset_ref(asset))))),
+        dict(type='canvas.show', payload=dict(item=dict(id=uuid4(), projectId=pid, kind='video',
+            binding=dict(role='material', objectRef=asset_ref(asset))))),
+    ])
+    assert receipt.status == 'applied', receipt
+    document = _timeline(pid, [_clip(asset, 'shot')])
+    _create(store, pid, session, document, store.snapshot(pid).canvasItems)
+    _, connections = _connections(_reopen(store, pid), document['id'])
+    assert connections == []
+
+
 def check_same_asset_on_two_visible_nodes_is_not_guessed(project, tmp_path):
     store, pid, session = project
     source, asset = upload_source(project, tmp_path, 'video')

@@ -69,6 +69,38 @@ H3 预设的时长为 4–15 秒。若服务支持分段接续长视频，可在
 
 ## 提供商与逐模型设置
 
+### Higgsfield Open 的 Muse Video 2.0
+
+在**设置 → 模型接入 → 视频模型**中选择 Higgsfield Open，填写 `KEY_ID:KEY_SECRET`，启用 `meta/muse-video-2.0`。画布和 Agent 使用相同的输入规则。
+
+| 操作 | 输入 |
+| --- | --- |
+| [文生视频](https://open.higgsfield.ai/models/meta/muse-video-2.0/text-to-video/playground) | 只填写提示词，不连接媒体。 |
+| [参考生成](https://open.higgsfield.ai/models/meta/muse-video-2.0/reference-to-video/playground) | 至少连接一个文件。可混用最多 20 张图片、5 段视频和 5 段音频。用 `@Image1`、`@Video1`、`@Audio1` 指代各类素材中的第一项。 |
+| [视频编辑](https://open.higgsfield.ai/models/meta/muse-video-2.0/edit/playground) | 连接一段源视频，可另加最多 20 张图片。在提示词中说明要修改和保留的内容。 |
+| [视频续写](https://open.higgsfield.ai/models/meta/muse-video-2.0/extend/playground) | 按参考顺序取第一段视频作为源视频。可另加最多 20 张图片、5 段视频和 5 段音频。描述接下来发生的动作。结果只包含新增片段，画幅跟随源视频。 |
+
+每次都需填写提示词，最多 32,000 字符。输出固定为 720p，时长为 4 到 30 秒的整数，默认 10 秒。除续写外，画幅可选 16:9（默认）、9:16、4:3、3:4、1:1 或 21:9。模型不提供音频开关。
+
+视频使用 MP4，音频使用 WAV，每段至少 4 秒。所有输入视频含源视频合计不超过 30 秒。OpenDirector 也限制输入音频合计不超过 30 秒。要连续播放原片和续写片段，请在时间线上依次排列两段视频。
+
+### Sand AI 官方 MAGI-2
+
+进入 **设置 → 模型接入 → 视频模型 → 添加服务**，选择 **Sand AI**，填写官方 API Key，勾选 `magi-2` 并保存。服务地址为 `https://api.sandai.cn`。画布和助手的新任务均使用 [Sand AI 方舟兼容接口](https://platform.sandai.cn/docs/ark-generations/)，无需火山引擎账号。OpenDirector 提供 1080p、4–30 秒整数时长（默认 5 秒），可关闭生成音频。
+
+纯文本生成需要提示词（最多 15,000 个字符）。连接图片、视频或音频，或添加公网 HTTPS 素材直链后，提示词可以留空。单独使用一段音频也可以生成。普通参考模式中的单张图片按参考图处理，不会自动成为首帧。本地素材按参考顺序[上传至 Sand AI](https://platform.sandai.cn/docs/upload-asset/)，链接排在本地素材之后。仅使用允许发送给该服务的素材。两种来源合计最多 10 张图片、5 段视频、5 段音频。视频和音频每段 2–30 秒，视频合计和音频合计各不超过 30 秒。远程链接的内容由服务端检查。
+
+- 本地图片支持 JPEG、PNG、WebP、GIF，单张小于 30 MB。对于超过 1600 万像素或单边超过 10,000 像素的 JPEG、PNG、WebP，上传前等比缩小副本，原图不变。
+- 本地视频支持 MP4、MOV（H.264 或 H.265），单个不超过 200 MB。音频支持 WAV、MP3，单个不超过 15 MB。
+
+在**首尾帧**模式中选择一张首帧图，可再选一张尾帧图，提示词可以留空。请移除普通素材参考和链接。助手使用 `videoMode=first_frame`，将图片角色设为 `first_frame` 和可选的 `last_frame`。
+
+提示词中的素材按实际发送的同类素材顺序编号，首尾帧按角色标记。每次下载和跳转都使用已校验的公网 IP。若代理无法连接该 IP，请在可用网络下恢复原任务下载，避免重复提交。
+
+获得任务 ID 后，OpenDirector 使用对应接口查询原任务并下载结果。若提交超时且未收到 ID，请先核对平台记录，重复提交可能再次计费。
+
+### 其他视频连接
+
 Higgsfield Open 通过同一个视频连接支持 `sand/magi-2`：文本、首尾帧和图片、视频、音频混合参考。输出为 1080p，时长支持 4–30 秒，可以关闭生成音频。接入、输入限制与恢复说明见 [MAGI-2 指南](higgsfield-magi-2.zh-CN.md)。
 
 在**设置 → 模型接入 → 视频模型**里添加或编辑 **Higgsfield Open**，使用 `https://api.higgsfield.ai` 和 `KEY_ID:KEY_SECRET`，勾选 `kling-video/v4.5-preview` 后保存。画布和 Agent 都可直接生成 1080p 成片，时长为 3–45 秒的整数，默认 10 秒。[文生视频](https://open.higgsfield.ai/models/kling-video/v4.5-preview/text-to-video/api-reference)需输入提示词，可选画幅，默认 16:9。[图生视频](https://open.higgsfield.ai/models/kling-video/v4.5-preview/image-to-video/api-reference)需要首帧，尾帧和提示词可选，画幅跟随首帧。合并后的提示词上限为 52,000 字符。不支持混合参考和音频开关。
@@ -92,3 +124,13 @@ MiniMax 官方视频提供四个型号，新增服务时默认全部勾选，保
 已选模型各自显示能力卡片。对话模型独立声明图片理解；视频模型独立配置适配方式和输出规格，官方 H3 与可灵展示后端发布的固定能力。编辑一个模型不会批量覆盖其他模型的能力。保存只保存配置，不执行推理测试，也不自动切换当前创作模型；对话模型可单独执行连通性测试。
 
 首尾帧引用使用图片素材与 `role=first_frame` / `last_frame`，不填写 `subjectRole`。`subjectRole` 表示主体素材槽位，不表示视频首帧。明确指定的首尾帧若会被引用策略过滤，提交会返回 `reference_invalid`，不接受任务或退化为文生视频；未配置首尾帧的文生视频仍然允许。`fasth3_dual` 的首尾帧模式要求首帧和尾帧同时存在：缺少任一锚点或附带音频、视频参考时，提交被拒绝且不创建任务。
+
+## Seedance 2.6
+
+在「模型接入」添加视频连接，选择「火山方舟 / Seedance 2.6」，使用方舟标准接口 `https://ark.cn-beijing.volces.com/api/v3` 和已获 `doubao-seedance-2-6-261215` 权限的 API Key。Agent Plan 请使用独立连接。
+
+- 可输入文字、设置首帧和可选尾帧，或选择全能参考。参考任务支持自动识别、参考生视频、编辑和延长。请在提示词中说明目标视频和延长方向。编辑沿用原视频时长和画幅，延长沿用原画幅。
+- 最多组合 30 张图、10 段视频和 10 段音频，也可单独参考音频。每段音视频 2–30 秒，同类合计不超过 30 秒。编辑需要至少 4 秒的视频。工程上传限制和 64 MiB 请求预算仍然生效。
+- 本地视频需要在连接中配置 TOS 私有桶。读取链接有效期一小时，任务退出时尝试删除临时对象。建议为 `od/` 设置过期清理策略，以处理进程中断或清理失败。已有方舟素材可选择角色并添加获授权的 `asset://` ID，由方舟在提交时校验。
+- 可选 720p、1080p 或 4K，4–30 秒或自动时长，音频开关、MP4 或 MOV 及单独保存尾帧。允许联网搜索后由方舟决定是否搜索。队列优先级为 0–9，任务有效期为 3,600–259,200 秒。
+- 助手使用相同视频参数。连接视频后可用 `{"videoMode":"reference","seedance":{"taskType":"edit"},"outputFormat":"mov","returnLastFrame":true}` 编辑。视频和尾帧结果的角色分别为 `primary` 和 `last_frame`。

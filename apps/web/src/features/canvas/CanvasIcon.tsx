@@ -267,6 +267,7 @@ const icons: Record<string, ReactNode> = {
   referenceArrowsHorizontal: <path d="M3 9h18l-5-4M21 15H3l5 4" />,
   referenceArrowsVertical: <path d="M9 21V3L5 8M15 3v18l4-5" />,
   chevronDown: <path d="m6 9 6 6 6-6" />,
+  chevronLeft: <path d="m15 18-6-6 6-6" />,
   chevronRight: <path d="m9 6 6 6-6 6" />,
   camera: (
     <>
@@ -437,6 +438,12 @@ const icons: Record<string, ReactNode> = {
     </>
   ),
   folder: <path d="M3 7V4h7l3 3h8v13H3Z" />,
+  drive: (
+    <>
+      <rect x="2.5" y="6" width="19" height="12" rx="2.5" />
+      <path d="M6 10h6M6 14h.01M10 14h.01M17 10v4" />
+    </>
+  ),
   history: (
     <>
       <path d="M3 5v6h6M3 11a9 9 0 1 1 2 7M12 7v5l3 2" />

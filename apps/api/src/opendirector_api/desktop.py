@@ -1,5 +1,6 @@
 """Parent-controlled local API and web host for the desktop application."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 import json
 import logging
@@ -16,9 +17,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 import uvicorn
 
-from opendirector.infrastructure.local_projects import LocalProjects
 from opendirector.infrastructure.server_discovery import remove_server_discovery, write_server_discovery
-from opendirector.installation import data_root, legacy_workspace
+from opendirector.installation import initialize_folders, legacy_workspace
 from opendirector_api.legacy_migration import DesktopMigration
 from opendirector_api.main import create_app
 from opendirector_api.server import logging_config
@@ -104,14 +104,23 @@ def runtime_check() -> dict[str, str]:
     if not (web_root() / 'index.html').is_file():
         raise RuntimeError('Web resources are missing.')
     commands = {'agent': executable('default'), 'ffmpeg': shutil.which('ffmpeg'), 'ffprobe': shutil.which('ffprobe')}
-    versions = {'python': sys.version.split()[0]}
+    resolved: dict[str, str] = {}
     for name, path in commands.items():
         if not path:
             raise RuntimeError(f'{name} is missing from the bundled runtime.')
+        resolved[name] = path
+
+    def check(name: str, path: str) -> str:
         args, env = version_command(path) if name == 'agent' else ([path, '-version'], None)
         result = subprocess.run(args, env=env,
                                 capture_output=True, text=True, timeout=20, check=True)
-        versions[name] = result.stdout.splitlines()[0]
+        return result.stdout.splitlines()[0]
+
+    versions = {'python': sys.version.split()[0]}
+    with ThreadPoolExecutor(max_workers=len(resolved)) as pool:
+        futures = {name: pool.submit(check, name, path) for name, path in resolved.items()}
+        for name, future in futures.items():
+            versions[name] = future.result()
     return versions
 
 
@@ -139,10 +148,13 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
     emit({'type': 'starting', 'version': 1})
     with redirect_stdout(sys.stderr):
         versions = await asyncio.to_thread(runtime_check)
-        store = LocalProjects(data_root())
-        app = create_app(store, desktop_updates=desktop_updates)
-    migration = DesktopMigration(store.repository, legacy_workspace(), migration_token)
-    app.include_router(migration.routes())
+        initialize_folders()
+        app = create_app(desktop_updates=desktop_updates)
+        store = app.state.project_store
+    legacy = legacy_workspace() if store else None
+    migration = DesktopMigration(store.repository, legacy, migration_token) if store else None
+    if migration:
+        app.include_router(migration.routes())
     listener = bind_local_listener(preferred_port)
     port = listener.getsockname()[1]
     url = f'http://127.0.0.1:{port}'
@@ -165,8 +177,10 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
             nonlocal discovery_path
             await super().startup(sockets)
             if not self.should_exit:
-                discovery_path = write_server_discovery(store.state_dir, url=url, port=port, workspace=store.repository)
-                emit({'type': 'ready', 'version': 1, 'url': url, 'runtime': versions, 'workspace': str(store.repository)})
+                if store:
+                    discovery_path = write_server_discovery(store.repository / '.opendirector', url=url, port=port, workspace=store.repository)
+                emit({'type': 'ready', 'version': 1, 'url': url, 'runtime': versions, 'workspace': str(store.repository) if store else None,
+                      'migrationAvailable': legacy is not None})
 
     server = DesktopServer(uvicorn.Config(app, log_config=logging_config(), access_log=False,
                                          timeout_graceful_shutdown=15))
@@ -202,13 +216,15 @@ async def serve(preferred_port: int | None = None, migration_token: str | None =
             raise reader.exception()
         await serving
     finally:
-        await migration.close()
+        if migration:
+            await migration.close()
         reader.cancel()
         await asyncio.gather(reader, return_exceptions=True)
         listener.close()
         remove_server_discovery(discovery_path, pid=os.getpid())
-        for session_id in sessions:
-            await asyncio.to_thread(store.release, session_id)
+        if store:
+            for session_id in sessions:
+                await asyncio.to_thread(app.state.project_store.release, session_id)
     emit({'type': 'shutdown-complete'})
 
 

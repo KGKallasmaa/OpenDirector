@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'website/**'
+      - 'apps/web/src/assets/provider-logos/deepseek-color.svg'
       - 'apps/desktop/src/releases.mjs'
       - 'scripts/build-website.sh'
       - 'tests/browser/engine.mjs'
@@ -19,6 +20,7 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'apps/web/src/assets/provider-logos/deepseek-color.svg'
       - 'apps/desktop/src/releases.mjs'
       - 'scripts/build-website.sh'
       - 'tests/browser/engine.mjs'

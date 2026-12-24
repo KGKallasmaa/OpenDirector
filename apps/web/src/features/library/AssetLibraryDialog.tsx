@@ -1,4 +1,3 @@
-/** Global library: every import creates independent canvas nodes. */
 import { useCallback, useEffect, useState } from "react";
 import { CanvasIcon } from "../canvas/CanvasIcon";
 import { AssetsPanel } from "./AssetsPanel";
@@ -21,6 +20,7 @@ const tabs: readonly { key: LibraryTab; labelKey: MessageKey }[] = [
 ];
 export function AssetLibraryDialog({
   initialTab = "assets",
+  frameMode = false,
   currentId,
   readOnly = false,
   liveCanvas,
@@ -33,6 +33,7 @@ export function AssetLibraryDialog({
   onBackupSubject,
 }: {
   initialTab?: LibraryTab;
+  frameMode?: boolean;
   currentId: string;
   readOnly?: boolean;
   /** Rows of the open canvas, so its tab never waits on the network. */
@@ -67,8 +68,10 @@ export function AssetLibraryDialog({
   }, [tab, query, reset]);
   const toggle = useCallback(
     (entry: { id: string }) =>
-      setSelected((current) => toggleSelection(current, entry.id)),
-    [],
+      setSelected((current) => frameMode && !current.has(entry.id)
+        ? new Set([entry.id])
+        : toggleSelection(current, entry.id)),
+    [frameMode],
   );
   const report = useCallback((rows: LibraryItem[], pending: boolean) => {
     setItems(rows);
@@ -92,7 +95,10 @@ export function AssetLibraryDialog({
   const unavailableSubject = chosenItems.find(
     (item) => !(item as SubjectLibraryItem).available,
   );
-  const issue = busy
+  const invalidFrame = frameMode && selected.size > 0 && (tab === "canvases"
+    ? canvasChoices[0]?.kind !== "image"
+    : chosenItems[0]?.mediaKind !== "image");
+  const issue = invalidFrame ? t("generation.error.referenceUnavailable") : busy
     ? t("library.busy")
     : loading
       ? t("library.loading")
@@ -149,7 +155,7 @@ export function AssetLibraryDialog({
             role="tablist"
             aria-label={t("library.sections")}
           >
-            {tabs.map((entry) => (
+            {tabs.filter(({ key }) => !frameMode || key === "assets" || key === "canvases").map((entry) => (
               <button
                 key={entry.key}
                 type="button"
@@ -255,7 +261,7 @@ export function AssetLibraryDialog({
         </div>
         <footer className="cw-lib-footer">
           <span role="status">
-            {notice ||
+            {notice || (invalidFrame && issue) ||
               (busy
                 ? t("library.processing")
                 : t("library.selected", { count: selected.size }))}
@@ -269,10 +275,10 @@ export function AssetLibraryDialog({
               <button
                 type="button"
                 disabled={readOnly || Boolean(issue)}
-                title={issue ?? t("library.insertHint")}
+                title={issue ?? (frameMode ? undefined : t("library.insertHint"))}
                 onClick={insert}
               >
-                {t("library.action.insert")}
+                {t(frameMode ? "generation.frame.addImage" : "library.action.insert")}
               </button>
             )}
           </div>

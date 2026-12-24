@@ -167,12 +167,14 @@ READ_AND_PLANNING_TOOLS = frozenset({
     'voice_list',
     'timeline_package_export',
     'asset_download',
+    'skill_content',
     'motion_skills',
     'motion_skill_read',
     'motion_scene',
     'motion_inspect',
     'ask_user',
     'update_plan',
+    'observation_record',
 })
 
 
@@ -211,7 +213,7 @@ def _query_type(name, arguments) -> str | None:
 
 def _read_only(name, arguments) -> bool:
     return (
-        name in {'motion_skills', 'motion_skill_read', 'motion_scene', 'read_project', 'voice_list'} and isinstance(arguments, dict)
+        name in {'skill_content', 'motion_skills', 'motion_skill_read', 'motion_scene', 'read_project', 'voice_list'} and isinstance(arguments, dict)
         or _query_type(name, arguments) in READ_ONLY_QUERIES
     )
 
@@ -286,10 +288,12 @@ class _AsyncRWLock:
 
 
 class ToolGateway:
-    def __init__(self, business: AgentTools, run: RunContext):
+    def __init__(self, business: AgentTools, run: RunContext, *, follows_cli_default: bool = False):
         self.business = business
         self.run = run
+        self.selected_harness_model = None if follows_cli_default else run.runtime_model
         self.model_selections = dict(run.model_selections)
+        self.preferred_image_model = None if run.automatic_image_selection else self.model_selections.get('image')
         self.execution_directory: Path | None = None
         self.roots: list[Path] = []
         self.closed = False
@@ -338,8 +342,39 @@ class ToolGateway:
         # Transport cancellation must not discard an accepted write or its receipt.
         return await asyncio.shield(task)
 
+    def _note_observation(self, name: str, arguments: dict[str, JsonValue], outcome: ToolResult) -> None:
+        if name != 'observation_record':
+            return
+        audit = getattr(self.run, 'observation_audit', None)
+        if not isinstance(audit, list):
+            return
+        raw = arguments.get('assetRef') if isinstance(arguments, dict) else None
+        ref = raw if isinstance(raw, dict) else {}
+        asset_ref = {
+            key: ref[key] for key in ('assetId', 'revision', 'fingerprint', 'kind')
+            if isinstance(ref.get(key), (str, int)) and not isinstance(ref.get(key), bool)
+        }
+        fingerprint = str(asset_ref.get('fingerprint') or '')
+        value = outcome.value if isinstance(outcome.value, dict) else {}
+        if value.get('status') == 'recorded' and value.get('recorded') is True:
+            entry = {'status': 'accepted', 'reason': 'observation_accepted',
+                     'assetRef': asset_ref, 'fingerprint': fingerprint}
+            if isinstance(value.get('observationId'), str):
+                entry['observationId'] = value['observationId']
+        else:
+            if value.get('status') == 'disabled':
+                reason = 'observation_disabled'
+            elif isinstance(value.get('code'), str) and value['code']:
+                reason = value['code']
+            else:
+                reason = 'observation_rejected'
+            entry = {'status': 'rejected', 'reason': reason,
+                     'assetRef': asset_ref, 'fingerprint': fingerprint}
+        audit.append(entry)
+
     async def _execute_call(self, call_id: str, identity: str, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
         outcome = await self.execute(call_id, name, arguments)
+        self._note_observation(name, arguments, outcome)
         if outcome.retryable or outcome.release_id:
             async with self.lock:
                 if self.calls.get(call_id) == (identity, asyncio.current_task()):
@@ -432,8 +467,17 @@ class ToolGateway:
                     self.run.runtime if self.run.config is None else None,
                     self.execution_directory, **({'runtime_model': self.run.runtime_model, 'thinking': self.run.thinking}
                         if name in {'prompt_optimize', 'workshop'} else {}),
+                    **({'runtime_model': self.selected_harness_model}
+                       if name in {'execute_command', 'read_project', 'query', 'command_schema'}
+                       and self.run.runtime in {'codex', 'claude'} and self.selected_harness_model else {}),
+                    **({'skill_catalog': self.run.skills} if name == 'skill_content' else {}),
                     **({'stop_event': self.stop_event} if name in {'motion_inspect', 'motion_render'} else {}),
-                    **({'motion_inspect_session': self.motion_inspect_session} if name == 'motion_inspect' else {}))
+                    **({'preferred_image_model': self.preferred_image_model}
+                       if name == 'execute_command' and self.preferred_image_model else {}),
+                    **({'motion_inspect_session': self.motion_inspect_session} if name == 'motion_inspect' else {}),
+                    **({'conversation_id': self.run.conversation_id,
+                        'config_fingerprint': self.run.config_fingerprint}
+                       if name == 'observation_record' else {}))
                 if name in {'execute_command', 'timeline_package_import', 'motion_edit'} and isinstance(value, dict):
                     receipt = value.get('receipt') if name == 'timeline_package_import' else value
                     if receipt and receipt.get('status') == 'applied':
@@ -442,6 +486,8 @@ class ToolGateway:
                                 self.run.edited_documents[changed['id']] = changed['revision']
                 if name == 'read_project':
                     value['modelSelections'] = dict(self.model_selections)
+                    if self.run.automatic_image_selection:
+                        value['automaticImageSelection'] = True
                     if references:
                         value['turnReferences'] = [ref.observation() for ref in references]
                 elif name == 'ask_user' and isinstance(value, dict) and value.get('status') == 'waiting_input':

@@ -10,7 +10,7 @@ from uuid import uuid4
 import uvicorn
 
 from opendirector.infrastructure.server_discovery import remove_server_discovery, write_server_discovery
-from opendirector.installation import data_root
+from opendirector.installation import initialize_folders
 
 
 def logging_config(level: str = 'info') -> dict[str, object]:
@@ -72,9 +72,12 @@ def main() -> None:
     parser.add_argument('--parent-control', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--container', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
-    workspace = data_root()
+    startup = initialize_folders(os.environ.pop('_OPENDIRECTOR_STARTUP_FOLDERS', None) if args.parent_control else None)
+    workspace = startup.repository
     guard = os.environ.get('OPENDIRECTOR_GUARD') if args.container else None
     if args.container:
+        if startup.unavailable:
+            parser.error('Unavailable storage / 存储目录不可用')
         if not workspace.is_mount():
             parser.error('Missing workspace volume / 缺少工程数据卷')
         try:
@@ -94,7 +97,7 @@ def main() -> None:
         async def startup(self, sockets=None):
             nonlocal discovery
             await super().startup(sockets)
-            if self.started:
+            if self.started and not startup.unavailable:
                 port = self.servers[0].sockets[0].getsockname()[1]
                 discovery = write_server_discovery(
                     workspace / '.opendirector', url=f'http://127.0.0.1:{port}', port=port, workspace=workspace, mode='api')

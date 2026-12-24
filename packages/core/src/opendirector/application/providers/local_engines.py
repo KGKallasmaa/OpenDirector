@@ -215,6 +215,7 @@ class ComfyEngine:
     def __init__(self, manager: LocalH3Manager, host: LocalModels) -> None:
         self.manager = manager
         self.logs = DeploymentLogs(manager.layout.logs, getattr(self, 'directory_key', 'comfyui-h3-lite'), comfy=True)
+        manager.installer.on_output = self.logs.append_runtime_line
         self.catalog_revision = 0
         self.device = host.device
         self.configs = host.configs
@@ -232,9 +233,10 @@ class ComfyEngine:
 
     async def deployment(self, recipe_id: str) -> dict[str, object] | None:
         if self.installing:
+            progress = await asyncio.to_thread(self.progress)
             return {'id': recipe_id, 'recipeId': recipe_id, 'installed': False,
                     'state': 'downloading',
-                    'progress': await asyncio.to_thread(self.progress)}
+                    'progress': progress}
         status = await asyncio.to_thread(self.manager.status)
         capabilities = [key for key, enabled in status['capabilities'].items() if enabled]
         if not self.failure and not capabilities and not status['env_ready'] and not status['weights_bytes']:
@@ -254,11 +256,18 @@ class ComfyEngine:
         return self.worker is not None and self.worker.is_alive()
 
     def progress(self) -> dict[str, object] | None:
+        transfer = self.manager.installer.transfer
+        if transfer is not None:
+            return transfer.snapshot or {'step': 'dependencies', 'phase': 'installing_dependencies',
+                                         'sourceHost': transfer.index}
         try:
             value = json.loads(self.manager.installer.layout.state.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             return None
-        return {key: value[key] for key in ('step', 'artifact', 'downloaded', 'total', 'percent') if key in value}
+        progress = {key: value[key] for key in ('step', 'artifact', 'downloaded', 'total', 'percent') if key in value}
+        if host := self.manager.installer.source_host:
+            progress['sourceHost'] = host
+        return progress
 
     def recipe_for_config(self, config: dict[str, object]) -> str | None:
         if (config.get('protocol') == 'comfyui' and config.get('kind') == 'video'
@@ -277,6 +286,32 @@ class ComfyEngine:
         ):
             raise local_error('local_model_busy')
 
+    def install_runtime(self, capabilities: list[str] | None) -> None:
+        self.logs.mark('environment', begin=True)
+        last = None
+
+        def progress(event):
+            nonlocal last
+            step = event['step']
+            artifact = event.get('artifact', '')
+            key = (step, artifact, event.get('percent', 0) // 5)
+            if key == last:
+                return
+            if step == 'weights':
+                if not last or last[0] != step:
+                    self.logs.mark('download')
+                self.logs.append_runtime_line(f"weights {artifact} {event['downloaded']}/{event['total']} B")
+            else:
+                self.logs.append_runtime_line(f'ComfyUI {catalog.COMFYUI_VERSION} [{step}]')
+            last = key
+
+        try:
+            self.manager.installer.install(accept_license=True, capabilities=capabilities, progress=progress)
+        except Exception as error:
+            code = error.code if isinstance(error, LocalH3Error) else type(error).__name__
+            self.logs.append_runtime_line(f'ERROR [{code}]')
+            raise
+
     def begin_install(self, accept_license: bool, capabilities: list[str]) -> dict[str, bool]:
         if not accept_license:
             error = LocalH3Error('local_h3_license')
@@ -286,9 +321,8 @@ class ComfyEngine:
         self.failure = None
 
         def run() -> None:
-            self.logs.mark('download', begin=True)
             try:
-                self.manager.installer.install(accept_license=True, capabilities=capabilities or None)
+                self.install_runtime(capabilities or None)
                 self.register_connection(None, True)
                 self.logs.mark('stopped')
             except Exception as error:
@@ -434,17 +468,21 @@ class MossEngine(ComfyEngine):
                 if step == 'weights':
                     progress.update(phase='downloading_weights', completedBytes=progress.get('downloaded'),
                                     totalBytes=progress.get('total'))
+                elif step == 'package':
+                    record['state'] = 'downloading'
+                elif step == 'dependencies':
+                    record['state'] = 'preparing'
                 elif step == 'installed':
                     record.update(state='starting', progress={'phase': 'launching_process'})
                 else:
-                    record.update(state='preparing', progress={'phase': 'creating_environment'})
+                    record.update(state='preparing', progress={'phase': 'creating_environment',
+                                                              'sourceHost': progress.get('sourceHost', '')})
         return record
 
     def install(self, accelerated: bool) -> None:
-        self.logs.mark('download', begin=True)
         try:
             capabilities = ['t2i', 'accelerated'] if accelerated else ['t2i']
-            self.manager.installer.install(accept_license=True, capabilities=capabilities)
+            self.install_runtime(capabilities)
             self.logs.mark('start')
             self.start_and_connect(accelerated)
         except Exception as error:

@@ -184,6 +184,9 @@ export const assistant = {
   "assistant.reply.empty": "This reply produced no content.",
   "assistant.failure.login":
     "The Agent CLI is not signed in, or its credential was rejected. Sign in with that CLI, or choose another runtime in the Agent panel.",
+  "assistant.failure.dsh.workspace": "Workspace access was denied. DeepSeek Harness did not start and no generation was submitted. Check read and write access for this account on this folder only, then choose Edit and resend.",
+  "assistant.failure.dsh.launch": "The system blocked dsh before any generation was submitted. Check whether this account can run dsh in this folder, then choose Edit and resend.",
+  "assistant.failure.dsh.sandbox": "A DeepSeek Harness tool could not use the workspace. Check sandbox availability and read/write access to this folder, and review existing jobs before choosing Edit and resend to avoid duplicates.",
   "assistant.failure.cleanup":
     "The Agent CLI process tree may still be running. Check system processes before retrying.",
   "assistant.failure.exit":
@@ -223,6 +226,14 @@ export const assistant = {
   "assistant.reply.toolUnknown": "Unknown business tool.",
   "assistant.reply.toolForbidden":
     "The batch command contains an Agent operation that is not open.",
+  "assistant.reply.observationContextMissing":
+    "The current conversation context is unavailable, so the media observation was not recorded.",
+  "assistant.reply.observationContextInvalid":
+    "The current conversation identity is invalid, so the media observation was not recorded.",
+  "assistant.reply.observationConfigUnavailable":
+    "The current model configuration fingerprint is unavailable, so the media observation was not recorded.",
+  "assistant.reply.observationAssetMismatch":
+    "An observation must reference the exact asset revision in this project. The AssetRef is stale, missing, or has the wrong kind.",
 
   // Attachment cards and hover preview inside the conversation.
   "assistant.media.preview": "Preview {name}",
@@ -256,6 +267,7 @@ export const assistant = {
   "assistant.modelPicker.tabs": "Model types",
   "assistant.modelPicker.empty": "No {kind} models yet",
   "assistant.modelPicker.add": "Add model",
+  "assistant.modelPicker.reselect": "The selected model is unavailable. Choose a model again or check model connections.",
   "assistant.modelPicker.listAria": "{kind} models",
   "assistant.choice.aria": "{label}: {value}",
   "assistant.choice.unset": "Not configured",

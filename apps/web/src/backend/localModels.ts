@@ -55,10 +55,13 @@ export interface LocalDeployment {
   revision: string | null;
   totalBytes: number | null;
   progress: {
+    step?: string;
     percent?: number;
     phase?: string;
     phaseStartedAt?: number;
     artifact?: string;
+    sourceHost?: string;
+    fileHost?: string;
     completedBytes?: number;
     totalBytes?: number;
     bytesPerSecond?: number | null;
@@ -248,4 +251,39 @@ export function deleteWeights({ modelId, revision }: CachedWeight) {
     "/local-models/weights/remove",
     json("POST", { modelId, revision, confirm: true }),
   );
+}
+
+interface SpaceVolume {
+  volume: string;
+  runtimeBytes: number;
+  weightsBytes: number;
+  freeBytes: number;
+  requiredBytes: number;
+  deficitBytes: number;
+}
+
+export function useInstallationSpace(id: string | undefined, accelerated: boolean) {
+  const [revision, setRevision] = useState(0);
+  const [result, setResult] = useState<{ key: string; rows: SpaceVolume[] | null }>();
+  const key = id ? [id, accelerated, revision].join(":") : "";
+  useEffect(() => {
+    if (!id) {
+      setResult(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    void request<SpaceVolume[]>(`/local-models/recipes/${encodeURIComponent(id)}/space?accelerated=${accelerated}`, {
+      signal, cache: "no-store",
+    }).catch(() => null).then(rows => {
+      if (!signal.aborted) setResult({ key, rows });
+    });
+    return () => controller.abort();
+  }, [key, id, accelerated]);
+  const rows = result?.key === key ? result.rows : undefined;
+  return {
+    rows,
+    blocked: Boolean(id && (!rows || rows.some(row => row.deficitBytes > 0))),
+    recheck: () => setRevision(value => value + 1),
+  };
 }

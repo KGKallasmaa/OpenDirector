@@ -13,6 +13,8 @@ flowchart LR
     Host --> Store["Project storage"]
 ```
 
+The diagram shows clients connected to the desktop Host. See [services and DSH connections](runtime.md) for the separate background service, remote targets and how the plugin verifies control of an instance.
+
 ## Electron and local clients share one Host
 
 The main process starts the bundled Python runtime over a private stdio control pipe. The Host binds on `127.0.0.1`, preferring port `18000` (configurable via `OPENDIRECTOR_DESKTOP_PORT`), stepping upward up to 20 ports on conflict, and falling back to an ephemeral port before reporting its address. When ready, the Host atomically writes `<workspace>/.opendirector/server.json` (`0600` on POSIX) with its URL, port, and PID, and removes that file on shutdown when owned by the exiting PID.

@@ -43,6 +43,10 @@
 
 桌面版、从桌面版安装的终端命令和 pip 安装版默认共用 `~/.opendirector/`。工程保存在 `~/.opendirector/projects/`。
 
+在 **设置 → 通用** 修改工程数据目录和本地模型目录。点击「选择文件夹」，进入目标目录后点击「选择此文件夹」。点击顶部路径中的文件夹名可返回上级，或点击路径上方的独立按钮切换位置：Windows 有盘符时显示「切换磁盘」，Linux 和 macOS 列出个人文件夹、`/`、`/Volumes` 等位置时显示「位置」。取消不会更改设置。例如选择 `D:\OpenDirector` 作为工程数据目录，工程会保存在 `D:\OpenDirector\projects`。远程使用时，路径属于服务所在机器。
+
+同一系统账户下，桌面版和网页版共用目录偏好。手动选择优先于环境变量，未配置时使用默认值。设置里显示当前路径及来源，展开后可查看变量名、权重缓存路径或点击「清除选择」。更改后重启桌面应用或后端服务，刷新浏览器不会切换目录。已有文件保留在原处。若重启时所选目录已失效，可重新连接磁盘后重启，或在恢复页清除失效的选择后重启。恢复前不会打开替代工程库。设置 `OPENDIRECTOR_DESKTOP_DATA` 启动的隔离实例使用自己的偏好。
+
 桌面版发现旧工程后，选择「立即迁移」即可复制和校验。选择「稍后再说」会把工程留在旧目录。macOS 和 Linux 可从应用菜单选择「迁移旧版工程」，macOS 和 Windows 也可从工作台的「更多」菜单打开。暂停或意外退出后可从剩余工程继续。如果只剩旧版设置，重新打开向导后选择「迁移设置」。已迁移工程及其后续编辑会保留。同一工程 ID 存在不同版本时，目标版本仍可使用，原始工程留在旧目录。
 
 向导会显示源路径、目标路径、文件总大小和可用空间。迁移会保留原始目录。两处均有同一项模型配置或偏好时，以统一目录中的值为准。首次确认迁移时会补齐缺少的模型配置和凭据。桌面日志与语言偏好继续保存在 Electron 用户数据目录。
@@ -162,29 +166,28 @@ Windows PowerShell：
 ```powershell
 git clone https://github.com/ThinkFlowLab/OpenDirector.git
 cd OpenDirector
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -e .
-opendirector serve
+py -3.12 scripts/install_source.py
+if ($LASTEXITCODE -ne 0) { throw "install_source.py ($LASTEXITCODE)" }
+& .\.venv\Scripts\opendirector.exe serve
 ```
 
-Windows 示例使用 Python 3.12；如果安装了其他受支持版本，请将 `py -3.12` 替换为对应版本。使用虚拟环境时，安装和启动前请先激活对应环境；wheel 安装也推荐使用虚拟环境。
+可将 `py -3.12` 换成已安装的 Python 3.11+ 解释器。脚本会创建或复用项目的 `.venv`，无需激活。缺少 pip 时先运行 `ensurepip`，失败后尝试用基础解释器的 pip 22.3+ 联网安装到项目环境。如果两种方式都失败，请修复 Python 安装后重试。若现有环境无效，先将它移到备份目录。
 
-安装过程会明确执行 `npm ci`、前端构建和内置 OpenCode 校验，无需手动重复这些步骤。源码构建需要 Node.js 24.22.1+、npm 和网络；使用 `python -m pip install -v -e .` 查看完整构建日志。`serve` 仅启动服务，不在启动时下载依赖或构建。
+安装过程会明确执行 `npm ci`、前端构建和内置 OpenCode 校验，无需手动重复这些步骤。源码构建需要 Node.js 24.22.1+、npm 和网络；Windows 脚本已启用详细日志，macOS/Linux 可在激活环境后使用 `python -m pip install -v -e .`。`serve` 仅启动服务，不在启动时下载依赖或构建。
 
 同一个 Python 包支持 wheel 安装，wheel 已包含前端、技能和当前平台的内置 OpenCode，无需 Node.js。发布后可使用 `python -m pip install opendirector`；发布前从项目可信发布渠道取得匹配系统及架构的 wheel，再用 `python -m pip install <wheel路径>` 安装。此说明不表示该版本已上传 PyPI。
 
 ### 3. 打开与更新
 
-打开 <http://127.0.0.1:8000>；按 `Ctrl+C` 停止，再次运行 `opendirector serve` 启动。更换端口使用 `opendirector serve --port 8001`，排查问题使用 `--log-level debug`。
+打开 <http://127.0.0.1:8000>；按 `Ctrl+C` 停止，再次执行对应平台的启动命令即可重启。更换端口时追加 `--port 8001`，排查问题使用 `--log-level debug`。
 
-新开终端后，先进入仓库目录并重新激活虚拟环境：macOS/Linux 执行 `source .venv/bin/activate`，Windows PowerShell 执行 `.\.venv\Scripts\Activate.ps1`，然后运行 `opendirector serve`。已有虚拟环境无需每次重新创建。
+新开终端后进入仓库目录。Windows PowerShell 直接运行 `& .\.venv\Scripts\opendirector.exe serve`。macOS/Linux 运行 `source .venv/bin/activate` 后执行 `opendirector serve`。
 
 源码安装和 wheel 安装默认使用 `~/.opendirector/`。可通过 `OPENDIRECTOR_ROOT` 指定其他数据目录，例如已保存源码版工程的检出目录。应用资源仍从安装位置读取。
 
 抽帧默认使用软件解码。通过源码或 wheel 安装时，在 Apple Silicon Mac 上可以用 `OPENDIRECTOR_HWACCEL=auto` 启动 `opendirector serve` 来试用硬件解码；不设置或设为 `off` 即恢复软件解码。目前仅适用于只含一条视频流、格式为有限范围 8-bit 4:2:0（`yuv420p`）H.264、且不带旋转等流附加数据的素材，且要求 `PATH` 中的 FFmpeg 在 `ffmpeg -hwaccels` 里列出 `videotoolbox`；其他平台、格式和构建仍走软件解码。在已验证的样片（B 帧、变帧率）中，FFmpeg 6.1 和 9.1 抽出的帧都与软件结果逐像素一致；带旋转的素材仍走软件解码。VideoToolbox 不可用时，由 FFmpeg 自身回退，操作照常完成；硬解报错或解码格式在中途变化时，在原时限内用软件重试一次并替换其结果。服务日志会记录 FFmpeg 路径和版本、请求的解码器、实际确认的后端（`videotoolbox`、`software` 或 `unknown`）以及回退原因。
 
-更新源码后重新运行 `python -m pip install -e .`，再启动服务。修改 Python 源码即时生效；修改前端时使用 `opendirector dev`，或重新安装以构建供 `serve` 使用的产物。开发检查见[验证指南](../development/validation.md)。
+更新源码后在 Windows 重新运行 `py -3.12 scripts/install_source.py`，在 macOS/Linux 的虚拟环境中运行 `python -m pip install -e .`，再启动服务。修改 Python 源码即时生效；修改前端时使用 `opendirector dev`，或重新安装以构建供 `serve` 使用的产物。开发检查见[验证指南](../development/validation.md)。
 
 ### 保存大尺寸生成视频
 

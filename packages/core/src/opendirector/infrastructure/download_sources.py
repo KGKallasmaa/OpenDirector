@@ -77,27 +77,23 @@ async def sync_runtime(root, project, install, *, managed=None):
             sample = await managed()
             if sample:
                 choices['python'] = SourceRoute(root, 'python', sample, policy)
-        routes = {name: await route.next() for name, route in choices.items()}
-        while True:
-            locked = {key: routes[key] for key in files}
-            selected = write_project(project, temp, lock, files, locked)
-            with log.open('ab') as stream:
-                hosts = {k: urlsplit(v).hostname for k, v in routes.items()}
-                stream.write(f'\ndownload-sources: {hosts}\n'.encode())
-                offset = stream.tell()
-            try:
-                if 'python' in routes:
-                    await install(selected, False, routes['python'])
-                else:
-                    await install(selected, False)
-                record_health(health_path, read_health(health_path)[0], locked)
-                return
-            except RuntimeError:
-                error = log_tail(log, offset)
-                failed = next((name for name, prefix in routes.items() if prefix.encode() in error), None)
-                if failed is None:
-                    raise
-                replacement = await choices[failed].next(missing=bool(re.search(rb'\b404\b', error)))
-                if not replacement:
-                    raise
-                routes[failed] = replacement
+        routes = {name: await route.select() for name, route in choices.items()}
+        locked = {key: routes[key] for key in files}
+        selected = write_project(project, temp, lock, files, locked)
+        with log.open('ab') as stream:
+            hosts = {k: urlsplit(v).hostname for k, v in routes.items()}
+            stream.write(f'\ndownload-sources: {hosts}\n'.encode())
+            offset = stream.tell()
+        try:
+            if 'python' in routes:
+                await install(selected, False, routes['python'])
+            else:
+                await install(selected, False)
+            record_health(health_path, read_health(health_path)[0], locked)
+            return
+        except RuntimeError:
+            error = log_tail(log, offset)
+            failed = next((name for name, prefix in routes.items() if prefix.encode() in error), None)
+            if failed:
+                choices[failed].failed()
+            raise

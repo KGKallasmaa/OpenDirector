@@ -1,9 +1,12 @@
+import { finishReturn, returnToSetup } from "../canvas/folderSwitch";
+import { WorkspaceSettings } from "../canvas/WorkspaceSettings";
 import { DeploymentLogs } from "./DeploymentLogs";
 import { useEffect, useState } from "react";
 import { errorMessage } from "../../backend/api.ts";
 import {
   deploymentBusy,
   useDeviceMemory,
+  useInstallationSpace,
   type LocalModelsSnapshot,
   cachedWeights,
   deleteWeights,
@@ -14,6 +17,7 @@ import {
   type LocalDeployment,
 } from "../../backend/localModels.ts";
 import {
+  comfySetupStage,
   formatTransferBytes,
   localProgressMetrics,
 } from "../../backend/localModelProgress.ts";
@@ -24,6 +28,10 @@ import { CanvasIcon } from "../canvas/CanvasIcon.tsx";
 import { HuggingFaceLink, huggingFaceOwner, modelRepository } from "./HuggingFaceLink";
 import { publisherLogo } from "./ModelLogo";
 import "./local-models.css";
+
+function diskSize(bytes: number) {
+  return bytes > 0 && bytes < 0.01 * 1024 ** 3 ? formatTransferBytes(bytes) : (bytes / 1024 ** 3).toFixed(2) + " GiB";
+}
 
 function LocalModelIcon({ modelId, kind, size = 38 }: Pick<LocalRecipe, "modelId" | "kind"> & { size?: number }) {
   const owner = huggingFaceOwner(modelRepository(modelId));
@@ -40,10 +48,12 @@ function LocalModelIcon({ modelId, kind, size = 38 }: Pick<LocalRecipe, "modelId
   );
 }
 
-const localStateKey = (deployment: LocalDeployment): MessageKey =>
-  deployment.progress?.phase === "merging_adapter"
-    ? "localModels.state.preparingWeights"
-    : `localModels.state.${deployment.state}`;
+function localStateKey(deployment: LocalDeployment): MessageKey {
+  if (deployment.progress?.phase === "merging_adapter") return "localModels.state.preparingWeights";
+  if (deployment.state === "downloading" && deployment.progress?.phase === "downloading_package")
+    return "localModels.state.preparing";
+  return `localModels.state.${deployment.state}`;
+}
 const gib = (bytes: number) => (bytes / 1024 ** 3).toFixed(1);
 function MemoryFacts({ device }: { device: LocalModelsSnapshot["device"] }) {
   const t = useT();
@@ -114,6 +124,7 @@ const phaseKeys: Record<string, MessageKey> = {
   resolving_files: "localModels.phase.resolvingFiles",
   downloading_weights: "localModels.phase.downloadingWeights",
   downloading_dependency: "localModels.phase.downloadingDependency",
+  downloading_package: "localModels.phase.downloadingPackage",
   merging_adapter: "localModels.phase.mergingAdapter",
   finalizing_download: "localModels.phase.finalizingDownload",
   launching_process: "localModels.phase.launchingProcess",
@@ -122,19 +133,59 @@ const phaseKeys: Record<string, MessageKey> = {
   registering_model: "localModels.phase.registeringModel",
 };
 
+function LocalModelsLoading() {
+  const t = useT();
+  return (
+    <div role="status">
+      <p>{t("localModels.loading")}</p>
+      <div className="cw-local-wave" aria-hidden="true" />
+    </div>
+  );
+}
+
+const setupStages = [
+  "localModels.stage.environment",
+  "localModels.stage.weights",
+  "localModels.stage.launch",
+] as const;
+
+function ComfySetupStages({ stage }: { stage: number }) {
+  const t = useT();
+  return (
+    <div className="cw-setup-stages">
+      <strong role="status">{t("localModels.stage.overall", { stage, total: setupStages.length })}</strong>
+      <ol>
+        {setupStages.map((key, index) => (
+          <li key={key} aria-current={index + 1 === stage ? "step" : undefined} data-done={index + 1 < stage}>
+            {t(key)}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 function LocalDeploymentProgress({
   deployment,
+  compact = false,
 }: {
   deployment: LocalDeployment;
+  compact?: boolean;
 }) {
   const t = useT();
   if (!deploymentBusy(deployment.state)) return null;
   const metrics = localProgressMetrics(deployment);
   const phase = deployment.progress?.phase;
+  const { sourceHost, fileHost } = deployment.progress ?? {};
   const merging = phase === "merging_adapter";
   const download = deployment.state === "downloading" && !merging;
-  const completed = merging ? deployment.progress?.completed : metrics.completed;
-  const total = merging ? deployment.progress?.total : metrics.total;
+  const fallback = metrics.completed === null ? deployment.progress?.percent : undefined;
+  const completed = merging ? deployment.progress?.completed : fallback ?? metrics.completed;
+  const total = merging ? deployment.progress?.total : fallback != null ? 100 : metrics.total;
+  const measured = (download || merging) && completed != null && total != null && total > 0;
+  const scope = phase === "downloading_package" ? t("localModels.stage.file")
+    : phase === "downloading_weights" && deployment.progress?.step === "weights"
+      ? t("localModels.stage.allWeights") : null;
   return (
     <div
       className="cw-local-operation"
@@ -150,29 +201,31 @@ function LocalDeploymentProgress({
         {merging && completed != null && total != null && (
           <strong>{completed} / {total}</strong>
         )}
-        {download && metrics.percent !== null && (
-          <strong>{metrics.percent}%</strong>
+        {download && (metrics.percent ?? fallback) != null && (
+          <strong>{scope && `${scope} `}{metrics.percent ?? fallback}%</strong>
         )}
       </div>
-      {(download || merging) && completed != null && total != null && total > 0 ? (
+      <div
+        className="cw-local-wave"
+        aria-hidden={measured || undefined}
+        role={measured ? undefined : "progressbar"}
+        aria-label={measured ? undefined : t("localModels.deploymentProgress")}
+      />
+      {measured && (
         <progress
-          aria-label={t(merging ? "localModels.phase.mergingAdapter" : "localModels.downloadProgress")}
+          aria-label={scope ?? t(merging ? "localModels.phase.mergingAdapter" : "localModels.downloadProgress")}
           max={total}
           value={completed}
         />
-      ) : (
-        <div
-          className="cw-local-wave"
-          role="progressbar"
-          aria-label={t("localModels.deploymentProgress")}
-        />
       )}
-      {download && (
+      {download && fallback == null && (
         <div className="cw-local-transfer">
           <span>
-            {metrics.completed !== null && metrics.total !== null
-              ? `${formatTransferBytes(metrics.completed)} / ${formatTransferBytes(metrics.total)}`
-              : t("localModels.waitingTransfer")}
+            {metrics.completed === null
+              ? t("localModels.waitingTransfer")
+              : metrics.total === null
+                ? formatTransferBytes(metrics.completed)
+                : `${formatTransferBytes(metrics.completed)} / ${formatTransferBytes(metrics.total)}`}
           </span>
           <span>
             {t("localModels.downloadSpeed", {
@@ -184,9 +237,19 @@ function LocalDeploymentProgress({
           </span>
         </div>
       )}
-      {phase === "downloading_dependency" && deployment.progress?.artifact && (
+      {(phase === "downloading_dependency" || (!compact && phase === "downloading_package")) && deployment.progress?.artifact && (
         <small className="cw-local-operation-artifact">
           {deployment.progress.artifact}
+        </small>
+      )}
+      {!compact && sourceHost && (
+        <small className="cw-local-operation-artifact">
+          {t("localModels.downloadSource", { host: sourceHost })}
+        </small>
+      )}
+      {!compact && fileHost && fileHost !== sourceHost && (
+        <small className="cw-local-operation-artifact">
+          {t("localModels.fileHost", { host: fileHost })}
         </small>
       )}
     </div>
@@ -361,7 +424,7 @@ function WeightInventory({
       {error && <p role="alert">{error}</p>}
       {deleted && <p role="status">{t("localModels.deleted")}</p>}
       {loading ? (
-        <p role="status">{t("localModels.loading")}</p>
+        <LocalModelsLoading />
       ) : (
         !error &&
         !items.length &&
@@ -458,7 +521,9 @@ function WeightInventory({
 export function LocalModelsPanel({
   client,
   initialKind,
+  assistant,
 }: {
+  assistant?: string;
   client: LocalModelsClient;
   initialKind: string | null;
 }) {
@@ -470,6 +535,8 @@ export function LocalModelsPanel({
       ? initialKind
       : "all",
   );
+  const [resume, setResume] = useState(returnToSetup);
+  const [storageOpen, setStorageOpen] = useState(false);
   const [wizard, setWizard] = useState<Selection | null>(null);
   const [view, setView] = useState<
     "library" | "deployments" | "engines" | "weightManager"
@@ -486,6 +553,23 @@ export function LocalModelsPanel({
   const [removing, setRemoving] = useState<string | null>(null);
   const [failure, setFailure] = useState("");
   const snapshot = client.snapshot;
+  useEffect(() => {
+    if (!resume || !snapshot?.library) return;
+    for (const model of snapshot.library) {
+      const recipe = model.recipes.find(item => item.id === resume.recipe && item.memoryProfile);
+      if (recipe) {
+        setWizard(selection(model, recipe));
+        if (resume.accelerated !== undefined) setAcceleration({ [recipe.id]: resume.accelerated });
+        break;
+      }
+    }
+    finishReturn();
+    setResume(undefined);
+  }, [snapshot?.library, resume]);
+  const target = wizard ? snapshot?.deployments.find(item => item.recipeId === wizard.id) : undefined;
+  const checkSpace = wizard?.memoryProfile && !target?.installed && !(target && deploymentBusy(target.state));
+  const space = useInstallationSpace(checkSpace ? wizard.id : undefined,
+    (wizard && acceleration[wizard.id]) ?? target?.accelerated ?? true);
   const operate = async (id: string, run: () => Promise<void>) => {
     setPending(id);
     setFailure("");
@@ -500,7 +584,7 @@ export function LocalModelsPanel({
   if (!snapshot?.library)
     return (
       <section className="cw-omni-models" aria-busy={!client.error}>
-        <p role="status">{client.error || t("localModels.loading")}</p>
+        {client.error ? <p role="status">{client.error}</p> : <LocalModelsLoading />}
         {client.error && (
           <button
             className="cw-settings-button"
@@ -535,9 +619,10 @@ export function LocalModelsPanel({
   const deployments = new Map(
     snapshot.deployments.map((item) => [item.recipeId, item]),
   );
-  const target = wizard ? deployments.get(wizard.id) : undefined;
   const setupAction = target?.installed ? "start" : "deploy";
   const targetBusy = target && deploymentBusy(target.state);
+  const setupStage = target && wizard?.engine === "comfyui" && wizard.kind === "image"
+    ? comfySetupStage(target) : null;
 
   const managing = view === "deployments";
   const hasMergedLora = (setup: string, kind: string) =>
@@ -569,7 +654,7 @@ export function LocalModelsPanel({
   });
   const open = (recipe: Selection) => {
     if (recipe.setup === "h3") setDialog("install");
-    else setWizard(recipe);
+    else { setStorageOpen(false); setWizard(recipe); }
   };
 
   function accelerated(recipe: Selection) {
@@ -820,6 +905,43 @@ export function LocalModelsPanel({
               </dd>
             </div>
           </dl>
+          {checkSpace && (
+            <div className="cw-local-space" aria-live="polite">
+              {space.rows?.map((row, index) => (
+                <p key={index} role={row.deficitBytes ? "alert" : "status"}>
+                  {t("localModels.disk.plan", {
+                    volume: row.volume,
+                    weights: diskSize(row.weightsBytes),
+                    runtime: diskSize(row.runtimeBytes),
+                    required: diskSize(row.requiredBytes),
+                    free: diskSize(row.freeBytes),
+                  })}{" "}
+                  {row.deficitBytes > 0 && t("localModels.disk.short", { amount: diskSize(row.deficitBytes) })}
+                </p>
+              )) ?? t(space.rows === null ? "localModels.disk.failed" : "localModels.disk.checking")}
+              {space.rows !== undefined && (
+                <button className="cw-settings-button" onClick={space.recheck}>
+                  {t("localModels.disk.recheck")}
+                </button>
+              )}
+            </div>
+          )}
+          {checkSpace && (
+            <section className="cw-model-storage">
+              <button className="cw-settings-button" aria-expanded={storageOpen}
+                onClick={() => setStorageOpen(!storageOpen)}>
+                {t(storageOpen ? "settings.storageBack" : "settings.storageChange")}
+              </button>
+              {storageOpen && <>
+                <p>{t("settings.storageExplain")}</p>
+                <WorkspaceSettings setup={{ recipe: wizard.id, accelerated: accelerated(wizard), assistant }}
+                  onChanged={() => {
+                    space.recheck();
+                    void client.refresh();
+                  }} />
+              </>}
+            </section>
+          )}
           {hasMergedLora(wizard.setup, wizard.kind) && (
             <p className="cw-local-note">{t("localModels.cuda.mergeSpace")}</p>
           )}
@@ -831,7 +953,9 @@ export function LocalModelsPanel({
           {wizard.referenceAudio && (
             <p className="cw-local-note">{t("localModels.voiceHint")}</p>
           )}
-          {!target && <ol className="cw-omni-steps">
+          {!target && wizard.engine === "comfyui" && wizard.kind === "image" ? (
+            <ol className="cw-omni-steps">{setupStages.map(key => <li key={key}>{t(key)}</li>)}</ol>
+          ) : !target && <ol className="cw-omni-steps">
             {[
               "localModels.step.environment",
               "localModels.step.download",
@@ -843,7 +967,7 @@ export function LocalModelsPanel({
           </ol>}
           {target && (
             <div className="cw-omni-progress">
-              {(!targetBusy || (target.progress?.phase && phaseKeys[target.progress.phase])) && (
+              {setupStage ? <ComfySetupStages stage={setupStage} /> : (!targetBusy || (target.progress?.phase && phaseKeys[target.progress.phase])) && (
                 <strong role="status">{t(target.state === "failed" ? "localLogs.setupFailed" : localStateKey(target))}</strong>
               )}
               <LocalDeploymentProgress deployment={target} />
@@ -897,6 +1021,7 @@ export function LocalModelsPanel({
               <button
                 className="cw-settings-button cw-settings-button-primary"
                 disabled={
+                  space.blocked ||
                   !wizard.platformSupported ||
                   !wizard.actions.includes(setupAction) ||
                   pending !== null
@@ -1027,6 +1152,8 @@ export function LocalModelsPanel({
             {matches.map(({ recipe, options }) => {
               const deployment = deployments.get(recipe.id);
               const busy = deployment && deploymentBusy(deployment.state);
+              const stage = deployment && recipe.engine === "comfyui" && recipe.kind === "image"
+                ? comfySetupStage(deployment) : null;
               const logDirectory =
                 snapshot.directories?.[recipe.id]?.logs ??
                 snapshot.directories?.[recipe.engine]?.logs;
@@ -1082,6 +1209,7 @@ export function LocalModelsPanel({
                   {!managing && !list && loraSwitch(recipe)}
                   <div className="cw-local-card-status" role="status">
                     <span data-ready={deployment?.state === "ready"}>
+                      {stage && `${stage}/${setupStages.length} · `}
                       {deployment
                         ? t(localStateKey(deployment))
                         : t("localModels.notInstalled")}
@@ -1090,12 +1218,8 @@ export function LocalModelsPanel({
                       {downloadSize(recipe)}
                     </small>
                   </div>
-                  {deployment?.progress?.percent != null && busy ? (
-                    <progress max={100} value={deployment.progress.percent} />
-                  ) : (
-                    deployment && (
-                      <LocalDeploymentProgress deployment={deployment} />
-                    )
+                  {deployment && (
+                    <LocalDeploymentProgress deployment={deployment} compact />
                   )}
                   {deployment?.errorCode && (
                     <p className="cw-model-feedback">

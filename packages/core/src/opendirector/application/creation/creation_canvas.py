@@ -4,6 +4,7 @@ Mutations work on a private draft. The repository validates and publishes the
 entire transaction once, including versions, receipt and outbox event.
 """
 import asyncio
+from functools import cache, partial
 from uuid import UUID, uuid4
 
 from pydantic import JsonValue
@@ -13,8 +14,11 @@ from opendirector.application.library.creation_assets import CreationAssets
 
 from opendirector.domain.creation.assets import AssetRef
 from opendirector.domain.creation.base import CanvasItemVersion, ObjectVersion, Point
-from opendirector.domain.creation.commands import CanvasShow, EditorWrite, Query, SpecWrite
-from opendirector.domain.creation.generation import FollowingSource, ResolvedReference
+from opendirector.domain.creation.commands import (
+    CanvasCreateGeneration, CanvasShow, EditorWrite, Query, SpecWrite, ResultFeedbackCount, ResultFeedbackEntry, ResultFeedbackResult,
+)
+from opendirector.domain.creation.generation import FollowingSource, ResolvedReference, ResultFeedback
+from opendirector.domain.creation.harness_sources import HARNESS_CONFIG_KINDS
 from opendirector.domain.creation.canvas import CanvasReferenceSources, canvas_origin, FollowingReferenceSource, PinnedReferenceSource, media_card_size, node_capabilities, TimelineCanvasItem, VideoCanvasItem
 from opendirector.domain.creation.models import ModelConfigPublic
 from opendirector.domain.creation.project import ProjectSnapshot, asset_references
@@ -293,7 +297,7 @@ def bind_unique_timeline_sources(data, document, *, new_slot_ids):
         if item.id not in visible:
             continue
         asset = current_asset(snapshot, item)
-        if asset is None or item.kind != asset.kind or 'timeline' not in downstream_kinds(snapshot, item):
+        if asset is None or 'timeline' not in downstream_kinds(snapshot, item):
             continue
         try:
             CreationCanvas._editable(data, item.id)
@@ -304,17 +308,33 @@ def bind_unique_timeline_sources(data, document, *, new_slot_ids):
         for clip in track['clips']:
             if clip['id'] not in new_slot_ids or clip['id'] in used_slots:
                 continue
-            candidates = by_asset.get(_asset_key(AssetRef.model_validate(clip['resource']['asset'])), [])
+            ref = AssetRef.model_validate(clip['resource']['asset'])
+            candidates = by_asset.get(_asset_key(ref), [])
             if len(candidates) != 1:
                 continue
             source = candidates[0]
-            if str(source.id) in used_sources:
+            if source.kind != ref.kind or str(source.id) in used_sources:
                 continue
             connections.append(dict(id=str(uuid4()), sourceId=str(source.id), slotId=clip['id'],
                                     asset=asset_ref(current_asset(snapshot, source)).model_dump(mode='json')))
             used_sources.add(str(source.id))
             used_slots.add(clip['id'])
     document['inputConnections'] = connections
+
+
+def validate_agent_source_change(kind, current_model, requested_model, spec_id):
+    current, requested = str(current_model), str(requested_model)
+    harness_kinds = (HARNESS_CONFIG_KINDS.get(current), HARNESS_CONFIG_KINDS.get(requested))
+    if current == requested:
+        return
+    if kind == 'image' and 'image' in harness_kinds:
+        raise ContractError('harness_image_selection_changed',
+                            '图片来源与节点或助手的选择不一致。已有节点请在画布确认来源。使用助手生成时，请在「媒体模型」中选择相同来源后重试。',
+                            spec_id)
+    if kind == 'text' and 'agent' in harness_kinds:
+        raise ContractError('harness_text_selection_changed',
+            '文本来源与节点当前选择不一致。请沿用原来源，或在画布节点上手动选择新的文本来源后重试。',
+            spec_id)
 
 
 class CreationCanvas:
@@ -326,10 +346,61 @@ class CreationCanvas:
     def _available(self, asset):
         return self.assets.reference_available(asset.projectId, asset.id)
 
-    def execute(self, command, *, session=None, source='ui'):
-        return self.projects.commit(command, lambda before: self.apply(before, command), session=session, source=source)
+    def execute(self, command, *, session=None, source='ui', preferred_image_model=None, assignment_models=None):
+        service = self
+        if self.projects.media_bindings is not None:
+            operations = command.payload.operations if command.type == 'creation.batch' else (command,)
+            ids, references, editors = set(), [], set()
+            shown_subjects = {}
+            for op in operations:
+                if op.type in {'editor.create', 'editor.save', 'timeline.create'}:
+                    document = op.payload.document
+                    if document.kind == 'timeline':
+                        from ..timeline.creation_timeline import timeline_source_refs
+                        ids.update(ref.assetId for ref in timeline_source_refs(document.data))
+                    ids.update(connection.asset.assetId for connection in document.inputConnections)
+                    if document.kind in {'layers', 'image_crop', 'subject'}:
+                        ids.update(ref.assetId for ref in asset_references(document))
+                elif op.type == 'canvas.applyEdit':
+                    ids.add(op.payload.source.assetId)
+                    editors.add(op.payload.editorId)
+                elif op.type == 'canvas.publishMedia':
+                    ids.update(ref.assetId for ref in asset_references(op.payload.document))
+                elif op.type in {'canvas.materialize', 'canvas.show'} and len(operations) > 1:
+                    ids.update(ref.assetId for ref in asset_references(op.payload))
+                    if op.type == 'canvas.show':
+                        item = op.payload.item
+                        if item.kind == 'subject' and item.binding.role == 'editor':
+                            shown_subjects[item.id] = item.binding.objectRef.id
+                elif op.type == 'canvas.createGeneration':
+                    references.extend(op.payload.ordered_references())
+                elif op.type in {'reference.add', 'reference.restore', 'reference.update'}:
+                    references.append(op.payload.reference)
+            if ids or references:
+                replay = self.projects.replay(command)
+                if replay is not None:
+                    return replay
+                if source in {'agent', 'ui'}:
+                    self.projects.verify_session(command.projectId, session)
+                snapshot = self.projects.snapshot(command.projectId)
+                for ref in references:
+                    if ref.binding == 'follow_current' and ref.source.id in shown_subjects:
+                        editors.add(shown_subjects[ref.source.id])
+                for doc in snapshot.editorDocuments:
+                    if doc.id in editors:
+                        ids.update(ref.assetId for ref in asset_references(doc))
+                for reference in references:
+                    try:
+                        ids.update(value.asset.assetId for value in resolve_reference(snapshot, reference))
+                    except ContractError:
+                        continue
+                service = CreationCanvas(self.projects)
+                service.assets.prepare_references(snapshot, ids)
+        apply = partial(service.apply, command=command, source=source, preferred_image_model=preferred_image_model,
+                        assignment_models=assignment_models)
+        return self.projects.commit(command, apply, session=session, source=source)
 
-    def apply(self, before, command):
+    def apply(self, before, command, *, source='ui', preferred_image_model=None, assignment_models=None):
         data = before.model_dump(mode='json')
         operations = command.payload.operations if command.type == 'creation.batch' else [command]
         for operation in operations:
@@ -346,6 +417,17 @@ class CreationCanvas:
         previous_specs = {str(spec.id): spec.model_dump(mode='json') for spec in before.generationSpecs}
         for spec in data['generationSpecs']:
             previous = previous_specs.get(spec['id'])
+            if source == 'agent':
+                current_model = previous['modelConfigId'] if previous else None
+                if current_model:
+                    validate_agent_source_change(spec['kind'], current_model, spec['modelConfigId'], UUID(spec['id']))
+                elif assignment_models is not None and spec['modelConfigId']:
+                    requested = spec['modelConfigId']
+                    kind = 'agent' if spec['kind'] == 'text' else spec['kind']
+                    if requested in HARNESS_CONFIG_KINDS and assignment_models.get(requested) != kind:
+                        raise ContractError('harness_settings_changed', 'Harness 环境已变化，请在设置中重新验证。', UUID(spec['id']))
+                    if kind == 'image' and assignment_models.get(preferred_image_model) == 'image':
+                        validate_agent_source_change('image', preferred_image_model, requested, UUID(spec['id']))
             if spec['promptContent'] is not None and (previous is None or any(spec[key] != previous[key] for key in ('prompt', 'promptContent'))):
                 spec['prompt'] = prompt_projection(data, spec)
         # Bind after every mutation in this transaction so a later canvas.show
@@ -462,8 +544,9 @@ class CreationCanvas:
         sources = {current.id: asset_ref(current)}
         for ref in asset_references(doc):
             sources[ref.assetId] = ref
-        for ref in (*sources.values(), payload.asset):
+        for ref in sources.values():
             self._available(self.assets._reference(snapshot, ref))
+        self.assets.require_managed_output(snapshot, output)
         revision = 1 if old_doc is None else old_doc.revision + (old_doc != doc)
         asset = self._get(data, 'asset', output.id)
         asset['provenance'] = dict(source='edited', editorDocumentId=str(doc.id),
@@ -523,9 +606,12 @@ class CreationCanvas:
             if (ref and str(ref.get('id')) == str(object_id)) or attached:
                 cls._editable(data, item['id'])
 
-    def _validate_timeline(self, document, snapshot, *, staged=frozenset()):
+    def _validate_timeline(self, document, snapshot, *, staged=frozenset(), retained=frozenset(), retained_font_texts=None):
         from ..timeline.creation_timeline import validate_timeline_resources
-        validate_timeline_resources(document.data, snapshot, self.assets, staged=staged)
+        validate_timeline_resources(
+            document.data, snapshot, self.assets,
+            staged=staged, retained=retained, retained_font_texts=retained_font_texts,
+        )
 
     def publish_render(self, data, payload, *, staged=frozenset()):
         from ..timeline.creation_timeline import timeline_source_refs
@@ -554,10 +640,12 @@ class CreationCanvas:
         if (meta.width, meta.height) != (doc.data.width, doc.data.height) or meta.durationSeconds is None or abs(meta.durationSeconds - duration) > max(.15, 2 / doc.data.fps):
             raise ContractError('invalid_input', '合成视频的实际尺寸或时长与时间线不一致。', output.id)
         sources = timeline_source_refs(doc.data)
-        for ref in (*sources, payload.asset):
+        for ref in sources:
             resolved = self.assets._reference(snapshot, ref)
             if resolved.id not in staged:
                 self._available(resolved)
+        if output.id not in staged:
+            self.assets.require_managed_output(snapshot, output)
         asset = self._get(data, 'asset', output.id)
         existing = next((i for i in snapshot.canvasItems if i.id == payload.outputId), None)
         if existing is not None:
@@ -650,7 +738,24 @@ class CreationCanvas:
     def _mutate(self, data, kind, payload):
         value = payload.model_dump(mode='json', exclude_unset=True)
         if kind in {'editor.create', 'editor.save'} and payload.document.kind == 'timeline':
-            self._validate_timeline(payload.document, ProjectSnapshot.model_validate(data))
+            snapshot = ProjectSnapshot.model_validate(data)
+            retained = frozenset()
+            retained_font_texts = None
+            if kind == 'editor.save':
+                previous = next(
+                    (doc for doc in snapshot.editorDocuments if doc.id == payload.document.id and doc.kind == 'timeline'),
+                    None,
+                )
+                if previous is not None:
+                    from ..timeline.creation_timeline import timeline_source_refs
+                    retained = frozenset(timeline_source_refs(previous.data))
+                    retained_font_texts = {}
+                    for overlay in previous.data.overlays:
+                        retained_font_texts.setdefault(overlay.fontId, []).append(overlay.text)
+            self._validate_timeline(
+                payload.document, snapshot,
+                retained=retained, retained_font_texts=retained_font_texts,
+            )
         if kind == 'canvas.publishMedia':
             from .creation_media_publication import publish_media
             publish_media(self, data, payload)
@@ -860,25 +965,43 @@ class CreationCanvas:
                 if owner and owner.get('id') == spec['id']:
                     self._editable(data, item['id'])
             spec.update(prompt=payload.prompt, promptContent=[part.model_dump(mode='json') for part in payload.promptContent] if payload.promptContent is not None else None)
-        elif kind == 'result.select':
+        elif kind in {'result.select', 'result.reject'}:
             spec = self._get(data, 'generation_spec', payload.specId)
-            for item in data['canvasItems']:
-                if item['binding'].get('objectRef', {}).get('id') == spec['id']:
-                    self._editable(data, item['id'])
             result = self._get(data, 'result', payload.resultId)
             if result['specId'] != spec['id']:
                 raise ContractError('invalid_input', '结果不属于该生成配置。', payload.resultId)
             if result.get('role', 'primary') != 'primary':
-                raise ContractError('result_not_adoptable', '附加产物（音轨、字幕）不能替代主结果采用。', payload.resultId)
-            stream, _ = self.assets.open_media(data['project']['id'], result['asset']['assetId'])
-            stream.close()
-            spec['currentResultId'] = result['id']
-            for item in data['canvasItems']:
-                if item['binding'].get('objectRef', {}).get('id') == spec['id'] and item['binding']['role'] == 'generation':
-                    item['binding']['materialOverride'] = None
-                    item['editors'] = [ref for ref in item.get('editors', []) if ref['kind'] not in {'layers', 'image_crop'}]
+                code = 'result_not_adoptable' if kind == 'result.select' else 'result_not_rejectable'
+                message = ('附加产物（音轨、字幕）不能替代主结果采用。' if kind == 'result.select'
+                           else '附加产物（音轨、字幕）不能单独否决。')
+                raise ContractError(code, message, payload.resultId)
+            if kind == 'result.select':
+                for item in data['canvasItems']:
+                    if item['binding'].get('objectRef', {}).get('id') == spec['id']:
+                        self._editable(data, item['id'])
+                stream, _ = self.assets.open_media(data['project']['id'], result['asset']['assetId'])
+                stream.close()
+                spec['currentResultId'] = result['id']
+                self._unbind_generation_items(data, spec['id'])
+                if payload.reason is not None:
+                    result['feedback'] = ResultFeedback(decision='adopted', reason=payload.reason).model_dump(mode='json')
+            else:
+                if spec['currentResultId'] == result['id']:
+                    for item in data['canvasItems']:
+                        if item['binding'].get('objectRef', {}).get('id') == spec['id']:
+                            self._editable(data, item['id'])
+                    spec['currentResultId'] = None
+                    self._unbind_generation_items(data, spec['id'])
+                result['feedback'] = ResultFeedback(decision='rejected', reason=payload.reason).model_dump(mode='json')
         else:
             raise ContractError('capability_unsupported', '未实现该业务命令。')
+
+    @staticmethod
+    def _unbind_generation_items(data, spec_id):
+        for item in data['canvasItems']:
+            if item['binding'].get('objectRef', {}).get('id') == spec_id and item['binding']['role'] == 'generation':
+                item['binding']['materialOverride'] = None
+                item['editors'] = [ref for ref in item.get('editors', []) if ref['kind'] not in {'layers', 'image_crop'}]
 
     def item_status(self, project_id: UUID, item_id: UUID) -> dict:
         return self._item_view(self.projects.snapshot(project_id), item_id)
@@ -1021,8 +1144,8 @@ class CreationCanvas:
             if asset.id not in availability:
                 try:
                     if read is None:
-                        read = self.assets.snapshot_media_reader(snapshot)
-                    availability[asset.id] = self.assets.check_reference_media(*read(asset.id))
+                        read = self.assets.snapshot_availability(snapshot, reference=True)
+                    availability[asset.id] = read(asset)
                 except (ContractError, ProjectError, OSError) as error:
                     availability[asset.id] = error
             value = availability[asset.id]
@@ -1081,7 +1204,44 @@ class CreationCanvas:
                 targetSpecId=spec.id, state=state))
         return edges
 
-    def projection(self, project_id, snapshot=None):
+    @staticmethod
+    def _harness_environment(configs, runtime, *, model_id=None):
+        try:
+            selection = {'model_id': model_id} if model_id and model_id != 'default' else {}
+            return gateway().harness_generation_environment(configs, runtime, **selection)
+        except ProjectError:
+            return {}
+
+    def model_catalog(self, availability, active_harness, *, harness_model=None):
+        configs = gateway().models(self.projects.local.repository)
+        models = availability.catalog() if availability is not None else configs.list()
+        if active_harness and configs.harness_sources(runtime=active_harness):
+            environment = self._harness_environment(configs, active_harness, model_id=harness_model)
+            models.extend(configs.harness_sources(runtime=active_harness, environment=environment))
+        return models
+
+    def models_for_assignment(self, command, preferred_image_model, availability, active_harness, *, harness_model=None):
+        operations = command.payload.operations if command.type == 'creation.batch' else (command,)
+        assignments = [
+            operation for operation in operations
+            if isinstance(operation.payload, (CanvasCreateGeneration, SpecWrite))
+            and operation.payload.spec.modelConfigId
+            and (str(operation.payload.spec.modelConfigId) in HARNESS_CONFIG_KINDS
+                 or (operation.payload.spec.kind == 'image' and preferred_image_model in HARNESS_CONFIG_KINDS))
+        ]
+        if not assignments:
+            return None
+        if all(operation.type == 'generationSpec.update' for operation in assignments):
+            snapshot = self.projects.snapshot(command.projectId)
+            configured = {spec.id for spec in snapshot.generationSpecs if spec.modelConfigId}
+            if all(operation.payload.spec.id in configured for operation in assignments):
+                return None
+        models = self.model_catalog(availability, active_harness, harness_model=harness_model)
+        return {model['id']: model['kind'] for model in models}
+
+    def projection(self, project_id, snapshot=None, *, active_harness=None, harness_model=None):
+        from opendirector.application.creation.creation_generation import CreationGeneration
+
         snapshot = self.projects.snapshot(project_id) if snapshot is None else snapshot
         snapshot = live_snapshot(self.projects, snapshot)
         check_asset = self._asset_checker(snapshot)
@@ -1090,6 +1250,8 @@ class CreationCanvas:
         capabilities = {}
         models = gateway().models(self.projects.local.repository)
         public_models = {}
+
+        read_environment = cache(partial(self._harness_environment, models, model_id=harness_model))
         presentation = snapshot.model_dump(mode='json')
         for item in snapshot.canvasItems:
             spec, model, references, available = None, None, (), False
@@ -1099,7 +1261,10 @@ class CreationCanvas:
                 try:
                     key = (str(spec.modelConfigId), spec.kind)
                     if key not in public_models:
-                        config = models.resolve(str(spec.modelConfigId), 'agent' if spec.kind == 'text' else spec.kind)
+                        config = models.resolve(str(spec.modelConfigId), 'agent' if spec.kind == 'text' else spec.kind,
+                                                active_harness=active_harness)
+                        if active_harness is not None:
+                            config = CreationGeneration.with_harness_inputs(config, read_environment)
                         public_models[key] = ModelConfigPublic.from_service(config, input_rules(config))
                     model = public_models[key]
                     spec, references = current_generation_inputs(snapshot, spec, model.inputRules, visible)
@@ -1133,7 +1298,7 @@ class CreationCanvas:
         return dict(snapshot=snapshot, visibleItemIds=[i.id for i in snapshot.canvasItems if i.id in visible],
                     hiddenItemIds=[i.id for i in snapshot.canvasItems if i.id not in visible], edges=edges, capabilities=capabilities)
 
-    def project_view(self, snapshot: ProjectSnapshot, *, view: str = 'full', item_ids: tuple[UUID, ...] = (), availability=None):
+    def project_view(self, snapshot: ProjectSnapshot, *, view: str = 'full', item_ids: tuple[UUID, ...] = (), model_entries=None):
         snapshot = live_snapshot(self.projects, snapshot)
         if view == 'full' and not item_ids:
             return snapshot
@@ -1244,10 +1409,8 @@ class CreationCanvas:
                 'editorId': str(item.binding.objectRef.id) if item.binding.role == 'editor' else None,
                 'status': status_job.status if status_job else 'idle',
             })
-        model_entries = (
-            availability.catalog() if availability is not None
-            else gateway().models(self.projects.local.repository).list()
-        )
+        if model_entries is None:
+            model_entries = gateway().models(self.projects.local.repository).list()
         result = {
             'view': 'summary',
             'project': snapshot.project.model_dump(mode='json'),
@@ -1304,13 +1467,43 @@ class CreationCanvas:
             result['scopedItemIds'] = [str(item_id) for item_id in item_ids]
         return result
 
-    def generation_precheck(self, snapshot: ProjectSnapshot, spec_ids: tuple[UUID, ...], *, generation=None) -> dict:
+    def generation_precheck(self, snapshot: ProjectSnapshot, spec_ids: tuple[UUID, ...], *,
+                            generation=None, active_harness=None, harness_model=None) -> dict:
         if generation is None:
             from opendirector.application.creation.creation_generation import CreationGeneration
             generation = CreationGeneration(self.projects, gateway().models(self.projects.local.repository))
-        return generation.precheck(snapshot, spec_ids)
+        return generation.precheck(snapshot, spec_ids, active_harness=active_harness, harness_model=harness_model)
 
-    async def query(self, query: Query, *, generation=None, availability=None) -> JsonValue:
+    @staticmethod
+    def result_feedback(snapshot, query):
+        current = {spec.id: spec.currentResultId for spec in snapshot.generationSpecs}
+        counts = {}
+        rows = []
+        for result in snapshot.results:
+            if query.specId is not None and result.specId != query.specId:
+                continue
+            feedback = result.feedback
+            adopted = current.get(result.specId) == result.id
+            if feedback is None and not adopted:
+                continue
+            if adopted:
+                decision = 'adopted'
+                reason = feedback.reason if feedback is not None and feedback.decision == 'adopted' else None
+            else:
+                decision = feedback.decision
+                reason = feedback.reason
+            code = reason.code if reason is not None else None
+            counts[(decision, code)] = counts.get((decision, code), 0) + 1
+            rows.append(ResultFeedbackEntry(
+                specId=result.specId, jobId=result.jobId, resultId=result.id, assetId=result.asset.assetId,
+                role=result.role, decision=decision, reason=reason))
+        ordered_counts = tuple(
+            ResultFeedbackCount(decision=decision, reasonCode=code, count=count)
+            for (decision, code), count in sorted(
+                counts.items(), key=lambda item: (item[0][0], item[0][1] or '')))
+        return ResultFeedbackResult(specId=query.specId, counts=ordered_counts, results=tuple(rows))
+
+    async def query(self, query: Query, *, generation=None, availability=None, active_harness=None, harness_model=None) -> JsonValue:
         if query.type == 'canvas.status':
             return await self.wait_item_status(query.projectId, query.objectId, query.waitSeconds)
         if query.type == 'job.status':
@@ -1322,17 +1515,21 @@ class CreationCanvas:
             return await asyncio.to_thread(CreationAssets(self.projects).preview, query.projectId, query.objectId, target)
         return to_jsonable_python(await asyncio.to_thread(
             self.query_snapshot, query, generation=generation, availability=availability,
+            active_harness=active_harness, harness_model=harness_model,
         ))
 
-    def query_snapshot(self, query, *, generation=None, availability=None):
+    def query_snapshot(self, query, *, generation=None, availability=None, active_harness=None, harness_model=None):
         from opendirector.application.creation.creation_history import CreationHistory
         snapshot = self.projects.snapshot(query.projectId)
         history = CreationHistory(self.projects)
         if query.type == 'project.get':
             resolved_availability = availability or getattr(generation, 'availability', None)
-            return self.project_view(snapshot, view=query.view, item_ids=query.itemIds, availability=resolved_availability)
+            models = (self.model_catalog(resolved_availability, active_harness, harness_model=harness_model)
+                      if query.view == 'summary' else None)
+            return self.project_view(snapshot, view=query.view, item_ids=query.itemIds, model_entries=models)
         if query.type == 'generation.precheck':
-            return self.generation_precheck(snapshot, query.specIds, generation=generation)
+            return self.generation_precheck(snapshot, query.specIds, generation=generation,
+                                            active_harness=active_harness, harness_model=harness_model)
         if query.type == 'generationSpec.versions':
             return history.versions(query.projectId, query.objectId)
         if query.type == 'canvas.versions':
@@ -1342,6 +1539,8 @@ class CreationCanvas:
         if query.type == 'asset.usage':
             assets = [a for a in snapshot.assets if query.objectId is None or a.id == query.objectId]
             return [history.usage(snapshot, a.id) for a in assets[query.offset:query.offset+query.limit]]
+        if query.type == 'result.feedback':
+            return self.result_feedback(snapshot, query)
         def find(state):
             for (kind, object_id), value in object_index(state).items():
                 if (object_id == query.objectId

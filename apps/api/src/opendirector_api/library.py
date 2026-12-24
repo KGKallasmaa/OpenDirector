@@ -6,7 +6,7 @@ preparation verifies bytes and preserves node identity until confirmation.
 from uuid import UUID
 from typing import Literal
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Header, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -15,6 +15,7 @@ from opendirector.application.library.library import Library
 from opendirector.application.library.subject_library import SubjectLibrary
 from opendirector.application.creation.canvas_sources import CanvasSources
 from opendirector.media import thumbnails
+from opendirector_api.creation import media_response
 from opendirector_api.localization import localized_error
 
 # Node revisions cover the asset fingerprint, so a revision-addressed URL never
@@ -95,7 +96,8 @@ def library_routes(projects):
     @router.get('/canvases/{project_id}/nodes/{node_id}/media/{slot}')
     def canvas_source_media(project_id: UUID, node_id: str, slot: str, request: Request,
                             revision: str = Query(pattern=r'^[0-9a-f]{64}$'),
-                            size: str = Query(default='', pattern=r'^(|thumb)$')):
+                            size: str = Query(default='', pattern=r'^(|thumb)$'),
+                            range_header: str | None = Header(default=None, alias='Range')):
         preview_key = f'{node_id}:{revision}:{slot}'
         if size == 'thumb':
             # Serving a grid must not read the megabytes behind each card, so an
@@ -103,8 +105,7 @@ def library_routes(projects):
             known = thumbnails.lookup(preview_key)
             if known is not None:
                 return Response(known, media_type='image/jpeg', headers={'Cache-Control': MEDIA_CACHE})
-        data, value = sources.media(project_id, node_id, revision, slot)
-        if size == 'thumb':
+            data, value = sources.media(project_id, node_id, revision, slot, thumbnail=True)
             rendered = thumbnails.preview(preview_key, data, value.get('kind') or '')
             if rendered:
                 return Response(rendered, media_type='image/jpeg', headers={'Cache-Control': MEDIA_CACHE})
@@ -121,9 +122,12 @@ def library_routes(projects):
                 status_code=404,
                 headers={'Cache-Control': 'no-store'},
             )
-        src = value.get('src', '')
-        mime = value.get('mimeType') or (src[5:].split(';', 1)[0] if src.startswith('data:') else 'application/octet-stream')
-        return Response(data, media_type=mime, headers={'Cache-Control': MEDIA_CACHE})
+        stream, asset, _ = sources.open_media(project_id, node_id, revision, slot)
+        return media_response(
+            stream, asset.metadata,
+            {'Cache-Control': MEDIA_CACHE, 'Accept-Ranges': 'bytes'},
+            range_header, close=stream.close,
+        )
 
     @router.post('/items/{item_id}/prepare-subject-media')
     def prepare_subject_media(item_id: UUID, value: SubjectMediaPreparation):

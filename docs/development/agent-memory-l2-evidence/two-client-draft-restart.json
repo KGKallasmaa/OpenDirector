@@ -1,0 +1,155 @@
+{
+  "head_sha": "f63992cc48a4749719a042a2e0f844094c0f9fc4",
+  "recorded_at": "2026-12-21T02:27:36.554Z",
+  "isolated_api_root": "/tmp/opendirector-creation-1108-evidence",
+  "api_port": 8043,
+  "web_url": "http://127.0.0.1:5203",
+  "project_id": "77dcd676-f42b-46f3-a1bf-2d7b4fd6d5cc",
+  "conversation_id": "fa8c90fd-0277-5c2a-ba3d-44340bedfa68",
+  "clients": {
+    "A": {
+      "session": "ce900b04-f8a0-45eb-acf2-1acd6a65d1d8",
+      "partition": "6af5de06-0ec6-4eeb-bc46-8e4067894c09",
+      "draft": "Client A draft: keep the blue harbor shots — A only"
+    },
+    "B": {
+      "session": "30d2a56b-c012-4328-98e5-0a51e8d13bff",
+      "partition": "11959045-d9cb-4256-87aa-deccd91e3b26",
+      "draft": "Client B draft: try the sunset ending — B only"
+    }
+  },
+  "disk_before_restart": [
+    {
+      "path": "projects/77dcd676-f42b-46f3-a1bf-2d7b4fd6d5cc/agent-runs/conversations/drafts/fa8c90fd-0277-5c2a-ba3d-44340bedfa68/11959045-d9cb-4256-87aa-deccd91e3b26.json",
+      "size": 585,
+      "content": {
+        "version": 1,
+        "clientId": "11959045-d9cb-4256-87aa-deccd91e3b26",
+        "draft": "Client B draft: try the sunset ending — B only",
+        "draftContent": [
+          {
+            "type": "text",
+            "text": "Client B draft: try the sunset ending — B only"
+          }
+        ],
+        "assets": [],
+        "runtime": "default",
+        "runtimeModel": null,
+        "harnessModels": {},
+        "thinking": "auto",
+        "builtinModelThinking": {},
+        "modelSelections": {
+          "agent": "9f29285a-532d-4fea-9dc3-8a0145d1d59d",
+          "image": "944e17a9-00e0-4ba9-8077-a53f3b8fa724",
+          "video": null,
+          "audio": null
+        },
+        "skills": []
+      }
+    },
+    {
+      "path": "projects/77dcd676-f42b-46f3-a1bf-2d7b4fd6d5cc/agent-runs/conversations/drafts/fa8c90fd-0277-5c2a-ba3d-44340bedfa68/6af5de06-0ec6-4eeb-bc46-8e4067894c09.json",
+      "size": 595,
+      "content": {
+        "version": 1,
+        "clientId": "6af5de06-0ec6-4eeb-bc46-8e4067894c09",
+        "draft": "Client A draft: keep the blue harbor shots — A only",
+        "draftContent": [
+          {
+            "type": "text",
+            "text": "Client A draft: keep the blue harbor shots — A only"
+          }
+        ],
+        "assets": [],
+        "runtime": "default",
+        "runtimeModel": null,
+        "harnessModels": {},
+        "thinking": "auto",
+        "builtinModelThinking": {},
+        "modelSelections": {
+          "agent": "9f29285a-532d-4fea-9dc3-8a0145d1d59d",
+          "image": "944e17a9-00e0-4ba9-8077-a53f3b8fa724",
+          "video": null,
+          "audio": null
+        },
+        "skills": []
+      }
+    }
+  ],
+  "disk_after_restart_reload": [
+    {
+      "path": "projects/77dcd676-f42b-46f3-a1bf-2d7b4fd6d5cc/agent-runs/conversations/drafts/fa8c90fd-0277-5c2a-ba3d-44340bedfa68/11959045-d9cb-4256-87aa-deccd91e3b26.json",
+      "size": 585,
+      "content": {
+        "version": 1,
+        "clientId": "11959045-d9cb-4256-87aa-deccd91e3b26",
+        "draft": "Client B draft: try the sunset ending — B only",
+        "draftContent": [
+          {
+            "type": "text",
+            "text": "Client B draft: try the sunset ending — B only"
+          }
+        ],
+        "assets": [],
+        "runtime": "default",
+        "runtimeModel": null,
+        "harnessModels": {},
+        "thinking": "auto",
+        "builtinModelThinking": {},
+        "modelSelections": {
+          "agent": "9f29285a-532d-4fea-9dc3-8a0145d1d59d",
+          "image": "944e17a9-00e0-4ba9-8077-a53f3b8fa724",
+          "video": null,
+          "audio": null
+        },
+        "skills": []
+      }
+    },
+    {
+      "path": "projects/77dcd676-f42b-46f3-a1bf-2d7b4fd6d5cc/agent-runs/conversations/drafts/fa8c90fd-0277-5c2a-ba3d-44340bedfa68/6af5de06-0ec6-4eeb-bc46-8e4067894c09.json",
+      "size": 595,
+      "content": {
+        "version": 1,
+        "clientId": "6af5de06-0ec6-4eeb-bc46-8e4067894c09",
+        "draft": "Client A draft: keep the blue harbor shots — A only",
+        "draftContent": [
+          {
+            "type": "text",
+            "text": "Client A draft: keep the blue harbor shots — A only"
+          }
+        ],
+        "assets": [],
+        "runtime": "default",
+        "runtimeModel": null,
+        "harnessModels": {},
+        "thinking": "auto",
+        "builtinModelThinking": {},
+        "modelSelections": {
+          "agent": "9f29285a-532d-4fea-9dc3-8a0145d1d59d",
+          "image": "944e17a9-00e0-4ba9-8077-a53f3b8fa724",
+          "video": null,
+          "audio": null
+        },
+        "skills": []
+      }
+    }
+  ],
+  "api_after_restart": {
+    "A": {
+      "conversationId": "fa8c90fd-0277-5c2a-ba3d-44340bedfa68",
+      "draft": "Client A draft: keep the blue harbor shots — A only"
+    },
+    "B": {
+      "conversationId": "fa8c90fd-0277-5c2a-ba3d-44340bedfa68",
+      "draft": "Client B draft: try the sunset ending — B only"
+    }
+  },
+  "assertions": [
+    "Client A draft persisted to its own partition file",
+    "Client B reload stayed empty and did not inherit Client A draft",
+    "Client B draft persisted to a second partition file without overwriting A",
+    "API backend stopped and restarted on same root",
+    "After reload Client A restored draft A and Client B restored draft B",
+    "Disk draft files byte-identical before restart and after reload"
+  ]
+}

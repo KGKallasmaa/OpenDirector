@@ -29,6 +29,7 @@ export function SearchableSelect({
   disabled,
   onChange,
   label,
+  displayName,
   compact = false,
   openOnHover = false,
 }: {
@@ -37,6 +38,7 @@ export function SearchableSelect({
   disabled: boolean;
   onChange: (id: string) => void;
   label: string;
+  displayName?: string;
   compact?: boolean;
   openOnHover?: boolean;
 }) {
@@ -270,7 +272,7 @@ export function SearchableSelect({
           />
         )}
         <span>
-          {selected?.name ?? t("common.chooseNamed", { name: label })}
+          {displayName ?? selected?.name ?? t("common.chooseNamed", { name: label })}
         </span>
         <CanvasIcon name="chevron" size={16} />
       </button>

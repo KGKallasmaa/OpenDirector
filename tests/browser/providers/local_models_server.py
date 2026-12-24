@@ -20,6 +20,13 @@ parser.add_argument('--port', type=int, default=8042)
 args = parser.parse_args()
 root = Path(tempfile.mkdtemp(prefix='opendirector-local-models-'))
 os.environ['LOCALAPPDATA'] = str(root)
+os.environ['OPENDIRECTOR_DESKTOP_DATA'] = str(root)
+os.environ['OPENDIRECTOR_ROOT'] = str(root)
+os.environ.pop('OPENDIRECTOR_LOCAL_MODELS_ROOT', None)
+os.environ['HF_HOME'] = str(root / 'weights')
+os.environ.pop('HF_HUB_CACHE', None)
+for folder in ('.', 'weights'):
+    (root / folder / 'New disk').mkdir(parents=True)
 os.environ['OPENDIRECTOR_LOCAL_H3_ROOT'] = str(root / 'h3')
 
 
@@ -40,11 +47,17 @@ class MeterBackend(FakeBackend):
 
 
 backend = MeterBackend(root)
-backend.cache = root / 'hub'
+backend.cache = root / 'weights' / 'hub'
 backend.gateway_url = f'http://127.0.0.1:{args.port}/fixture'
 adapters = {}
 for model in load_catalog()['models']:
-    if model['id'] in ('moss-tts-nano', 'moss-image-sft'):
+    if model['id'] == 'moss-tts-nano':
+        for item in (model, *model['dependencies']):
+            snapshot = backend.snapshot_directory(item)
+            snapshot.mkdir(parents=True)
+            with (snapshot / 'weights').open('wb') as file:
+                file.truncate(item['downloadBytes'] - sum(dep['downloadBytes'] for dep in item.get('dependencies', [])))
+    if model['id'] == 'moss-image-sft':
         snapshot = backend.cache / ('models--' + model['modelId'].replace('/', '--')) / 'snapshots' / model['revision']
         snapshot.mkdir(parents=True)
         (snapshot / 'weights').write_bytes(b'fixture')
@@ -92,10 +105,17 @@ async def windows(low: bool = False) -> dict[str, str]:
     app.state.local_models.device.update(platform='Windows', arch='AMD64', supported=False)
     local_hardware.host = lambda: local_hardware.Host(system='Windows', arch='AMD64', memory_bytes=64 << 30)
     card = local_hardware.NvidiaGpu(uuid='GPU-A', name='NVIDIA RTX 4090', vram_mb=24576, driver='590.2')
+    local_hardware.disk_free_bytes = lambda _: round(19.1 * (1 << 30)) if low else 80 << 30
     if low:
         card = local_hardware.NvidiaGpu(uuid='GPU-B', name='NVIDIA RTX 3060 Laptop GPU', vram_mb=6144, driver='590.2')
     local_hardware.nvidia_gpus = lambda: (card,)
     return {'platform': 'Windows'}
+
+
+@app.post('/api/local-model-test/space')
+async def free_space():
+    local_hardware.disk_free_bytes = lambda _: 80 << 30
+    return {'ok': True}
 
 
 @app.post('/api/local-model-test/linux')
