@@ -1,6 +1,9 @@
 import asyncio
 import hashlib
+import json
 import sys
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -349,3 +352,139 @@ def test_moss_bad_hash_does_not_publish_weights(tmp_path, monkeypatch):
             installer.ensure_models(capabilities=['accelerated'])
     assert error.value.code == 'local_h3_integrity'
     assert not (installer.layout.models / bad.path).exists()
+
+
+def test_moss_progress_state_is_atomic_monotonic_and_retains_trusted_snapshot(tmp_path, monkeypatch):
+    from opendirector.local_h3 import installer as installer_module
+
+    engine = engine_for(tmp_path)
+    installer = engine.manager.installer
+    monkeypatch.setattr(MossInstaller, 'platform_ok', True)
+    first = catalog.Artifact('first.bin', 4, hashlib.sha256(b'aaaa').hexdigest())
+    second = catalog.Artifact('second.bin', 6, hashlib.sha256(b'bbbbbb').hexdigest())
+    monkeypatch.setattr(installer, 'model_files', lambda *args, **kwargs: [first, second])
+    monkeypatch.setattr(installer_module, 'require_space', lambda *args, **kwargs: None)
+    monkeypatch.setattr(installer, 'ensure_source', lambda: catalog.COMFYUI_VERSION)
+    monkeypatch.setattr(installer, 'ensure_env', lambda: None)
+    events = []
+
+    def ensure_models(*, capabilities=None, reference=False, progress=None):
+        for name, done in [('first.bin', 0), ('first.bin', 4), ('second.bin', 4), ('second.bin', 7)]:
+            progress(name, done, 10)
+            events.append(json.loads(installer.layout.state.read_text(encoding='utf-8')))
+        return {}
+
+    monkeypatch.setattr(installer, 'ensure_models', ensure_models)
+    engine.worker = SimpleNamespace(is_alive=lambda: True)
+    installer.install(accept_license=True)
+    assert [item['artifact'] for item in events] == ['first.bin', 'first.bin', 'second.bin', 'second.bin']
+    assert [item['downloaded'] for item in events] == [0, 4, 4, 7]
+    assert [item['percent'] for item in events] == [0, 40, 40, 70]
+    for item in events:
+        assert item['step'] == 'weights'
+        assert isinstance(item['sampledAt'], int) and isinstance(item['phaseStartedAt'], int)
+        assert isinstance(item['attemptStartedAt'], int)
+    assert not any(entry.name.endswith('.tmp') for entry in installer.layout.root.iterdir())
+    installer.publish_state({
+        'created': 'keep', 'startedAt': 100, 'attemptStartedAt': 123456,
+        'step': 'weights', 'artifact': 'first.bin', 'downloaded': 43, 'total': 100,
+        'percent': 43, 'sampledAt': 1700000000000, 'phaseStartedAt': 1699999999000,
+    })
+    engine.worker = SimpleNamespace(is_alive=lambda: True)
+    record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert record['state'] == 'downloading'
+    progress = record['progress']
+    assert progress['phase'] == 'downloading_weights'
+    assert progress['completedBytes'] == 43 and progress['totalBytes'] == 100
+    assert progress['sampledAt'] == 1700000000000 and progress['phaseStartedAt'] == 1699999999000
+    restored = MossInstaller(installer.layout.root)
+    assert restored.read_state()['downloaded'] == 43
+    original_read = Path.read_text
+
+    def unavailable(path, *args, **kwargs):
+        if path == installer.layout.state:
+            raise OSError('sharing violation')
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', unavailable)
+    assert installer.read_state()['downloaded'] == 43
+    assert engine.progress()['downloaded'] == 43
+    monkeypatch.setattr(Path, 'read_text', original_read)
+    installer.layout.state.write_text('{"step": "wei', encoding='utf-8')
+    assert installer.read_state()['downloaded'] == 43
+    record = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert record['progress']['completedBytes'] == 43
+    installer._write_enabled({'t2v'})
+    stored = json.loads(installer.layout.state.read_text(encoding='utf-8'))
+    assert stored['created'] == 'keep' and stored['downloaded'] == 43
+    assert stored['enabledCapabilities'] == ['t2v']
+    engine.failure = 'local_model_download'
+    failed = asyncio.run(engine.deployment(moss.RECIPE_ID))
+    assert failed['state'] == 'failed' and failed['errorCode'] == 'local_model_download'
+    assert failed['progress'] is None
+    engine.failure = None
+
+    def broken_source():
+        raise LocalH3Error('local_h3_source')
+
+    monkeypatch.setattr(installer, 'ensure_source', broken_source)
+    with pytest.raises(LocalH3Error):
+        installer.install(accept_license=True)
+    reset = json.loads(installer.layout.state.read_text(encoding='utf-8'))
+    assert reset['step'] == 'source'
+    assert not any(key in reset for key in ('artifact', 'downloaded', 'total', 'percent'))
+    assert reset['enabledCapabilities'] == ['t2v']
+
+
+def test_state_publish_is_atomic_under_concurrent_reads(tmp_path):
+    from opendirector.local_h3.installer import Installer
+
+    installer = Installer(tmp_path)
+    installer.layout.ensure()
+    installer.publish_state({'step': 'weights', 'downloaded': 0, 'total': 200, 'percent': 0})
+    failures = []
+    finished = threading.Event()
+
+    def write():
+        for index in range(1, 200):
+            installer.publish_state({'step': 'weights', 'downloaded': index,
+                                     'total': 200, 'percent': index // 2})
+        finished.set()
+
+    def read():
+        while not finished.is_set():
+            try:
+                value = json.loads(installer.layout.state.read_text(encoding='utf-8'))
+                assert value['step'] == 'weights'
+            except (OSError, ValueError) as error:
+                failures.append(error)
+
+    writer = threading.Thread(target=write)
+    readers = [threading.Thread(target=read) for _ in range(3)]
+    for thread in readers:
+        thread.start()
+    writer.start()
+    writer.join(5)
+    for thread in readers:
+        thread.join(5)
+    assert not failures
+
+
+def test_shared_comfy_progress_uses_trusted_snapshot_after_transient_read_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'h3'))
+    host = SimpleNamespace(device={'platform': 'Windows', 'arch': 'AMD64'},
+                           configs=ModelConfigs(tmp_path / 'configs'), busy=lambda _: False)
+    engine = ComfyEngine(LocalH3Manager(tmp_path / 'h3'), host)
+    installer = engine.manager.installer
+    installer.layout.ensure()
+    installer.publish_state({'step': 'weights', 'artifact': 'h3.bin', 'downloaded': 50,
+                             'total': 100, 'percent': 50, 'sampledAt': 1234,
+                             'phaseStartedAt': 1200, 'attemptStartedAt': 1000})
+    engine.worker = SimpleNamespace(is_alive=lambda: True)
+    recipe, = engine.recipes()
+    record = asyncio.run(engine.deployment(recipe.id))
+    assert record['state'] == 'downloading'
+    assert record['progress']['downloaded'] == 50
+    installer.layout.state.unlink()
+    assert engine.progress()['downloaded'] == 50
+    assert engine.progress()['sampledAt'] == 1234

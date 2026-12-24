@@ -19,6 +19,7 @@ import {
 import {
   comfySetupStage,
   formatTransferBytes,
+  localProgressAgeSeconds,
   localProgressMetrics,
 } from "../../backend/localModelProgress.ts";
 import { useT } from "../../i18n/I18nProvider.tsx";
@@ -116,6 +117,13 @@ const errorKeys: Record<string, MessageKey> = {
   local_model_start: "localModels.error.start",
 };
 
+const progressNoticeKeys: Record<NonNullable<LocalDeployment["progressNotice"]>, MessageKey> = {
+  failed: "localModels.progress.clearedFailed",
+  stopped: "localModels.progress.clearedStopped",
+  stopping: "localModels.progress.clearedStopping",
+  reset: "localModels.progress.clearedReset",
+};
+
 const phaseKeys: Record<string, MessageKey> = {
   waiting_runtime: "localModels.phase.waitingRuntime",
   creating_environment: "localModels.phase.creatingEnvironment",
@@ -173,7 +181,8 @@ function LocalDeploymentProgress({
   compact?: boolean;
 }) {
   const t = useT();
-  if (!deploymentBusy(deployment.state)) return null;
+  const busy = deploymentBusy(deployment.state);
+  if (!busy && !deployment.progressNotice) return null;
   const metrics = localProgressMetrics(deployment);
   const phase = deployment.progress?.phase;
   const { sourceHost, fileHost } = deployment.progress ?? {};
@@ -183,6 +192,9 @@ function LocalDeploymentProgress({
   const completed = merging ? deployment.progress?.completed : fallback ?? metrics.completed;
   const total = merging ? deployment.progress?.total : fallback != null ? 100 : metrics.total;
   const measured = (download || merging) && completed != null && total != null && total > 0;
+  const updatedSeconds = localProgressAgeSeconds(deployment.progressUpdatedAt);
+  const showUpdated = updatedSeconds !== null
+    && (deployment.progressRetained || updatedSeconds >= 2);
   const scope = phase === "downloading_package" ? t("localModels.stage.file")
     : phase === "downloading_weights" && deployment.progress?.step === "weights"
       ? t("localModels.stage.allWeights") : null;
@@ -191,65 +203,81 @@ function LocalDeploymentProgress({
       className="cw-local-operation"
       aria-label={t("localModels.deploymentProgress")}
     >
-      <div className="cw-local-operation-phase">
-        <span role="status">
-          {t((phase && phaseKeys[phase]) || localStateKey(deployment))}
-        </span>
-        {metrics.elapsed !== null && (
-          <small>{t("localModels.phaseElapsed", { time: metrics.elapsed })}</small>
-        )}
-        {merging && completed != null && total != null && (
-          <strong>{completed} / {total}</strong>
-        )}
-        {download && (metrics.percent ?? fallback) != null && (
-          <strong>{scope && `${scope} `}{metrics.percent ?? fallback}%</strong>
-        )}
-      </div>
-      <div
-        className="cw-local-wave"
-        aria-hidden={measured || undefined}
-        role={measured ? undefined : "progressbar"}
-        aria-label={measured ? undefined : t("localModels.deploymentProgress")}
-      />
-      {measured && (
-        <progress
-          aria-label={scope ?? t(merging ? "localModels.phase.mergingAdapter" : "localModels.downloadProgress")}
-          max={total}
-          value={completed}
-        />
-      )}
-      {download && fallback == null && (
-        <div className="cw-local-transfer">
-          <span>
-            {metrics.completed === null
-              ? t("localModels.waitingTransfer")
-              : metrics.total === null
-                ? formatTransferBytes(metrics.completed)
-                : `${formatTransferBytes(metrics.completed)} / ${formatTransferBytes(metrics.total)}`}
+      {busy && (
+        <div className="cw-local-operation-phase">
+          <span role="status">
+            {t((phase && phaseKeys[phase]) || localStateKey(deployment))}
           </span>
-          <span>
-            {t("localModels.downloadSpeed", {
-              speed:
-                metrics.speed === null
-                  ? t("localModels.measuringSpeed")
-                  : `${formatTransferBytes(metrics.speed)}/s`,
-            })}
-          </span>
+          {metrics.elapsed !== null && (
+            <small>{t("localModels.phaseElapsed", { time: metrics.elapsed })}</small>
+          )}
+          {merging && completed != null && total != null && (
+            <strong>{completed} / {total}</strong>
+          )}
+          {download && (metrics.percent ?? fallback) != null && (
+            <strong>{scope && `${scope} `}{metrics.percent ?? fallback}%</strong>
+          )}
         </div>
       )}
-      {(phase === "downloading_dependency" || (!compact && phase === "downloading_package")) && deployment.progress?.artifact && (
-        <small className="cw-local-operation-artifact">
-          {deployment.progress.artifact}
+      {showUpdated && updatedSeconds !== null && (
+        <small className="cw-local-operation-updated">
+          {t("localModels.progress.updated", { seconds: updatedSeconds })}
         </small>
       )}
-      {!compact && sourceHost && (
-        <small className="cw-local-operation-artifact">
-          {t("localModels.downloadSource", { host: sourceHost })}
-        </small>
+      {busy && (
+        <>
+          <div
+            className="cw-local-wave"
+            aria-hidden={measured || undefined}
+            role={measured ? undefined : "progressbar"}
+            aria-label={measured ? undefined : t("localModels.deploymentProgress")}
+          />
+          {measured && (
+            <progress
+              aria-label={scope ?? t(merging ? "localModels.phase.mergingAdapter" : "localModels.downloadProgress")}
+              max={total}
+              value={completed}
+            />
+          )}
+          {download && fallback == null && (
+            <div className="cw-local-transfer">
+              <span>
+                {metrics.completed === null
+                  ? t("localModels.waitingTransfer")
+                  : metrics.total === null
+                    ? formatTransferBytes(metrics.completed)
+                    : `${formatTransferBytes(metrics.completed)} / ${formatTransferBytes(metrics.total)}`}
+              </span>
+              <span>
+                {t("localModels.downloadSpeed", {
+                  speed:
+                    metrics.speed === null
+                      ? t("localModels.measuringSpeed")
+                      : `${formatTransferBytes(metrics.speed)}/s`,
+                })}
+              </span>
+            </div>
+          )}
+          {(phase === "downloading_dependency" || (!compact && phase === "downloading_package")) && deployment.progress?.artifact && (
+            <small className="cw-local-operation-artifact">
+              {deployment.progress.artifact}
+            </small>
+          )}
+          {!compact && sourceHost && (
+            <small className="cw-local-operation-artifact">
+              {t("localModels.downloadSource", { host: sourceHost })}
+            </small>
+          )}
+          {!compact && fileHost && fileHost !== sourceHost && (
+            <small className="cw-local-operation-artifact">
+              {t("localModels.fileHost", { host: fileHost })}
+            </small>
+          )}
+        </>
       )}
-      {!compact && fileHost && fileHost !== sourceHost && (
-        <small className="cw-local-operation-artifact">
-          {t("localModels.fileHost", { host: fileHost })}
+      {deployment.progressNotice && (
+        <small className="cw-local-operation-notice" role="status">
+          {t(progressNoticeKeys[deployment.progressNotice])}
         </small>
       )}
     </div>

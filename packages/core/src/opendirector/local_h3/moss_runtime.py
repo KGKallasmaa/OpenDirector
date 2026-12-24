@@ -1,5 +1,4 @@
 """Windows MOSS deployment using the managed ComfyUI installer and supervisor."""
-import json
 from functools import cached_property
 from pathlib import Path
 
@@ -10,7 +9,7 @@ from opendirector.domain.providers.local_models import local_error
 from opendirector.local_h3 import catalog, hardware, moss
 from opendirector.local_h3.client import ComfyUIClient
 from opendirector.local_h3.errors import LocalH3Error
-from opendirector.local_h3.installer import Installer, _read_json, managed_runtime_root
+from opendirector.local_h3.installer import Installer, managed_runtime_root
 from opendirector.local_h3.manager import LocalH3Manager
 from opendirector.local_h3.supervisor import Running, Supervisor
 
@@ -30,7 +29,7 @@ class MossInstaller(Installer):
 
     @cached_property
     def profile(self) -> moss.MemoryProfile:
-        saved = _read_json(self.layout.state).get('memoryProfile')
+        saved = self.read_state().get('memoryProfile')
         if saved in moss.PROFILES:
             return moss.MemoryProfile(saved)
         device = self._device()
@@ -82,11 +81,11 @@ class MossManager(LocalH3Manager):
 
     @property
     def accelerated(self) -> bool:
-        return _read_json(self.layout.state).get('accelerated', True) is True
+        return self.installer.read_state().get('accelerated', True) is True
 
     @property
     def removed(self) -> bool:
-        return _read_json(self.layout.state).get('enabledCapabilities') == []
+        return self.installer.read_state().get('enabledCapabilities') == []
 
     def remove(self, *, models: bool, framework: bool) -> None:
         self.uninstall(models=models, framework=framework)
@@ -133,12 +132,10 @@ class MossManager(LocalH3Manager):
                 raise local_error('local_model_download') from error
         running = self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=profile.vram_args)
         try:
-            state = _read_json(self.layout.state)
+            state = self.installer.read_state()
             state['accelerated'] = mode
             state['memoryProfile'] = profile.value
-            temporary = self.layout.state.with_suffix('.tmp')
-            temporary.write_text(json.dumps(state), encoding='utf-8')
-            temporary.replace(self.layout.state)
+            self.installer.publish_state(state)
         except OSError:
             self.stop()
             raise local_error('local_model_state') from None

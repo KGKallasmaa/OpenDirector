@@ -1,5 +1,4 @@
 import asyncio
-import json
 import logging
 import threading
 from dataclasses import dataclass
@@ -260,14 +259,15 @@ class ComfyEngine:
         if transfer is not None:
             return transfer.snapshot or {'step': 'dependencies', 'phase': 'installing_dependencies',
                                          'sourceHost': transfer.index}
-        try:
-            value = json.loads(self.manager.installer.layout.state.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
+        value = self.manager.installer.progress_state()
+        if not value:
             return None
-        progress = {key: value[key] for key in ('step', 'artifact', 'downloaded', 'total', 'percent') if key in value}
+        progress = {key: value[key] for key in (
+            'step', 'artifact', 'downloaded', 'total', 'percent',
+            'sampledAt', 'phaseStartedAt', 'attemptStartedAt') if key in value}
         if host := self.manager.installer.source_host:
             progress['sourceHost'] = host
-        return progress
+        return progress or None
 
     def recipe_for_config(self, config: dict[str, object]) -> str | None:
         if (config.get('protocol') == 'comfyui' and config.get('kind') == 'video'
@@ -462,9 +462,11 @@ class MossEngine(ComfyEngine):
             record['accelerated'] = self.install_accelerated if self.installing else self.manager.accelerated
             record['configId'] = next((item['id'] for item in self.connections()), None)
             if self.failure:
-                record.update(state='failed', errorCode=self.failure)
-            if progress := record.get('progress'):
+                record.update(state='failed', errorCode=self.failure, progress=None)
+            elif progress := record.get('progress'):
                 step = progress.get('step')
+                timestamps = {key: progress[key] for key in (
+                    'sampledAt', 'phaseStartedAt', 'attemptStartedAt') if key in progress}
                 if step == 'weights':
                     progress.update(phase='downloading_weights', completedBytes=progress.get('downloaded'),
                                     totalBytes=progress.get('total'))
@@ -473,10 +475,12 @@ class MossEngine(ComfyEngine):
                 elif step == 'dependencies':
                     record['state'] = 'preparing'
                 elif step == 'installed':
-                    record.update(state='starting', progress={'phase': 'launching_process'})
+                    record.update(state='starting',
+                                  progress={'phase': 'launching_process', **timestamps})
                 else:
-                    record.update(state='preparing', progress={'phase': 'creating_environment',
-                                                              'sourceHost': progress.get('sourceHost', '')})
+                    record.update(state='preparing',
+                                  progress={'phase': 'creating_environment',
+                                            'sourceHost': progress.get('sourceHost', ''), **timestamps})
         return record
 
     def install(self, accelerated: bool) -> None:

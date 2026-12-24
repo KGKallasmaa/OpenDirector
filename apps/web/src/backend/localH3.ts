@@ -7,6 +7,9 @@ export interface LocalH3InstallProgress {
   downloaded?: number;
   total?: number;
   percent?: number;
+  sampledAt?: number;
+  phaseStartedAt?: number;
+  attemptStartedAt?: number;
 }
 
 export interface LocalH3Capability {

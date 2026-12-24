@@ -22,6 +22,11 @@ export const localModels = {
   "localModels.measuringSpeed": "Measuring…",
   "localModels.waitingTransfer": "Waiting for download information…",
   "localModels.phaseElapsed": "Elapsed {time}",
+  "localModels.progress.updated": "Updated {seconds}s ago",
+  "localModels.progress.clearedFailed": "Download failed; previous progress was cleared.",
+  "localModels.progress.clearedStopped": "Download stopped; previous progress was cleared.",
+  "localModels.progress.clearedStopping": "Download stopping; previous progress was cleared.",
+  "localModels.progress.clearedReset": "Download restarted; previous progress was cleared.",
   "localModels.phase.waitingRuntime": "Waiting for the shared environment",
   "localModels.phase.creatingEnvironment": "Creating the runtime environment",
   "localModels.phase.installingDependencies":

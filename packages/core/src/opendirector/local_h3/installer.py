@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import os
 import platform
@@ -9,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -208,6 +210,8 @@ class Installer:
         self.on_output: Callable[[str], None] | None = None
         self.transfer: PackageTransfer | None = None
         self.source_host = ''
+        self._state_lock = threading.RLock()
+        self._state_snapshot: dict | None = None
 
     @property
     def platform_ok(self) -> bool:
@@ -418,8 +422,55 @@ class Installer:
                  'installed': self.layout.has_weight(artifact)}
                 for artifact in self.all_files]
 
+    def publish_state(self, state: dict) -> None:
+        payload = copy.deepcopy(state)
+        path = self.layout.state
+        with self._state_lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, temporary = tempfile.mkstemp(
+                dir=str(path.parent), prefix=f'.{path.name}.', suffix='.tmp')
+            try:
+                with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
+                    json.dump(payload, handle, ensure_ascii=False)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, path)
+            except BaseException:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+                raise
+            self._state_snapshot = copy.deepcopy(payload)
+
+    def read_state(self, *, prefer_snapshot: bool = False) -> dict:
+        with self._state_lock:
+            if prefer_snapshot and self._state_snapshot is not None:
+                return copy.deepcopy(self._state_snapshot)
+            path = self.layout.state
+            for attempt in range(3):
+                try:
+                    value = json.loads(path.read_text(encoding='utf-8-sig'))
+                except (OSError, ValueError):
+                    value = None
+                if isinstance(value, dict) and value:
+                    self._state_snapshot = copy.deepcopy(value)
+                    return copy.deepcopy(value)
+                if self._state_snapshot is not None:
+                    return copy.deepcopy(self._state_snapshot)
+                if attempt < 2:
+                    time.sleep(0.01)
+            return {}
+
+    def progress_state(self) -> dict:
+        with self._state_lock:
+            snapshot = self._state_snapshot
+            if snapshot and snapshot.get('step'):
+                return copy.deepcopy(snapshot)
+        return self.read_state()
+
     def _enabled_capabilities(self) -> set[str]:
-        state = _read_json(self.layout.state)
+        state = self.read_state()
         ids = {item.id for item in self.capabilities}
         stored = state.get('enabledCapabilities')
         if stored is None:
@@ -428,10 +479,10 @@ class Installer:
         return {capability for capability in stored if capability in ids}
 
     def _write_enabled(self, enabled: set[str]) -> None:
-        state = _read_json(self.layout.state)
+        state = self.read_state()
         state['enabledCapabilities'] = sorted(enabled)
         state['capabilities'] = sorted(enabled)
-        self.layout.state.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+        self.publish_state(state)
 
     def uninstall(self, *, capabilities=None, models: bool = False,
                   framework: bool = False) -> InstallStatus:
@@ -476,18 +527,45 @@ class Installer:
                                           verify=self.verify_space_cache))
         total = catalog.artifact_bytes(files)
         self.layout.ensure()
-        state = _read_json(self.layout.state)
-        started = int(time.time())
+        state = self.read_state()
+        now_ms = int(time.time() * 1000)
+        started = now_ms // 1000
         selected = list(capabilities) if capabilities else ['t2v', 'i2v', 'flf2v']
         if reference and 'r2v' not in selected:
             selected.append('r2v')
-        state.update({'startedAt': started, 'comfyuiVersion': catalog.COMFYUI_VERSION,
-                      'capabilities': selected})
+        for key in ('artifact', 'downloaded', 'total', 'percent', 'sampledAt', 'phaseStartedAt'):
+            state.pop(key, None)
+        state.update({'startedAt': started, 'attemptStartedAt': now_ms,
+                      'comfyuiVersion': catalog.COMFYUI_VERSION, 'capabilities': selected})
 
         def emit(step: str, **extra) -> None:
+            stamp = int(time.time() * 1000)
+            if step == 'weights':
+                total_value = extra.get('total', state.get('total'))
+                delivered = max(0, int(extra.get('downloaded', 0)))
+                if state.get('step') == 'weights':
+                    delivered = max(delivered, int(state.get('downloaded', 0)))
+                    previous_percent = int(state.get('percent', 0))
+                else:
+                    previous_percent = 0
+                if isinstance(total_value, (int, float)) and total_value > 0:
+                    delivered = min(delivered, int(total_value))
+                    percent = max(previous_percent, round(delivered * 100 / total_value))
+                else:
+                    percent = extra.get('percent', previous_percent)
+                extra = {**extra, 'downloaded': delivered, 'percent': percent}
+                if (state.get('step') != step or state.get('artifact') != extra.get('artifact')
+                        or 'phaseStartedAt' not in state):
+                    state['phaseStartedAt'] = stamp
+            else:
+                for key in ('artifact', 'downloaded', 'total', 'percent'):
+                    state.pop(key, None)
+                if state.get('step') != step or 'phaseStartedAt' not in state:
+                    state['phaseStartedAt'] = stamp
             state['step'] = step
             state.update(extra)
-            self.layout.state.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+            state['sampledAt'] = stamp
+            self.publish_state(state)
             if progress:
                 progress({'step': step, **extra})
 
@@ -502,10 +580,14 @@ class Installer:
                            progress=lambda name, done, total: emit(
                                'weights', artifact=name, downloaded=done, total=total,
                                percent=round(done * 100 / total) if total else 0))
-        state.update({'installedAt': int(time.time()), 'step': 'installed',
+        completed_ms = int(time.time() * 1000)
+        state.update({'installedAt': completed_ms // 1000, 'step': 'installed',
                       'downloaded': total, 'percent': 100,
+                      'sampledAt': completed_ms,
+                      'phaseStartedAt': completed_ms if state.get('step') != 'installed'
+                      else state.get('phaseStartedAt', completed_ms),
                       'enabledCapabilities': sorted(self._enabled_capabilities() | set(selected))})
-        self.layout.state.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+        self.publish_state(state)
         if progress:
             progress({'step': 'installed'})
         return self.status(capabilities=capabilities, reference=reference)

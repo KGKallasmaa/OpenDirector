@@ -651,15 +651,25 @@ try {
     const recipeId = "moss-image-sft-comfyui";
     const actionUrl = "**/api/local-models/recipes/" + recipeId + "/actions";
     let setupPhase = "package";
+    const weightTotal = 18352401916;
     await page.route(snapshotUrl, async (route) => {
       const response = await route.fetch();
       const json = await response.json();
       const progress = setupPhase === "start" ? { phase: "launching_process" }
-        : setupPhase === "weights" ? { step: "weights", phase: "downloading_weights", completedBytes: 3, totalBytes: 5 }
+        : setupPhase === "weights" ? { step: "weights", phase: "downloading_weights",
+          completedBytes: 7956000000, totalBytes: weightTotal, sampledAt: Date.now() }
+        : setupPhase === "weights-missing" ? null
+        : setupPhase === "weights-recovered" ? { step: "weights", phase: "downloading_weights",
+          artifact: "text_encoders/qwen3.5_9b_w4a8_gptq.safetensors", completedBytes: 8100000000,
+          totalBytes: weightTotal, sampledAt: Date.now() }
+        : setupPhase === "failed" ? { step: "weights", phase: "downloading_weights",
+          completedBytes: 8100000000, totalBytes: weightTotal }
         : { phase: "downloading_package", percent: 25, completedBytes: 1048576, totalBytes: 4194304,
           artifact: "torch-2.13.0.whl", bytesPerSecond: 1048576, sourceHost: "mirror.test", fileHost: "cdn.test" };
-      json.deployments.push({ id: recipeId, recipeId, state: setupPhase === "start" ? "starting" : "downloading",
-        installed: false, accelerated: false, progress });
+      const state = setupPhase === "start" ? "starting" : setupPhase === "failed" ? "failed" : "downloading";
+      const deployment = { id: recipeId, recipeId, state, installed: false, accelerated: false, progress };
+      if (setupPhase === "failed") deployment.errorCode = "local_model_download";
+      json.deployments.push(deployment);
       await route.fulfill({ response, json });
     });
     await page.route(actionUrl, (route) => route.fulfill({ json: {} }));
@@ -679,8 +689,17 @@ try {
     await dialog.getByText("1.00 MiB / 4.00 MiB", { exact: true }).waitFor();
     if (evidence) await dialog.screenshot({ path: evidence + "/package-" + locale + ".png" });
     setupPhase = "weights";
-    await dialog.getByText(zh ? "全部权重 60%" : "All weights 60%").waitFor();
+    await dialog.getByText(zh ? "全部权重 43%" : "All weights 43%", { exact: true }).waitFor();
     assert.equal(await currentStage.innerText(), zh ? "模型权重" : "Model weights");
+    assert.match(await dialog.locator(".cw-local-transfer").innerText(), /7\.41 GiB \/ 17\.1 GiB/);
+    setupPhase = "weights-missing";
+    const updated = zh ? /更新于 \d+ 秒前/ : /Updated \d+s ago/;
+    await dialog.getByText(updated).waitFor();
+    await dialog.getByText(zh ? "全部权重 43%" : "All weights 43%", { exact: true }).waitFor();
+    assert.equal(await dialog.getByText(zh ? "正在下载模型权重" : "Downloading model weights", { exact: true }).count(), 1);
+    setupPhase = "weights-recovered";
+    await dialog.getByText(zh ? "全部权重 44%" : "All weights 44%", { exact: true }).waitFor();
+    assert.equal(await dialog.getByText(zh ? "全部权重 43%" : "All weights 43%", { exact: true }).count(), 0);
     setupPhase = "start";
     await dialog.getByText(zh ? "整体部署 · 第 3/3 阶段" : "Overall setup · Stage 3 of 3").waitFor();
     assert.equal(await currentStage.innerText(), zh ? "启动与注册" : "Start and register");
@@ -697,6 +716,12 @@ try {
     assert.equal(await windowsMoss.locator(".cw-local-operation-artifact").count(), 0);
     if (evidence) await windowsMoss.screenshot({ path: evidence + "/card-" + locale + ".png" });
     assert.equal(await windowsMoss.getByRole("button", cancelSetup).count(), 0);
+    setupPhase = "failed";
+    await windowsMoss.getByText(zh ? "下载未完成，重试会继续已有下载。" : "The download did not finish. Retry to resume it.", { exact: true }).waitFor();
+    await windowsMoss.getByText(zh ? "下载失败，已清除之前的进度。" : "Download failed; previous progress was cleared.", { exact: true }).waitFor();
+    assert.equal(await windowsMoss.getByText(zh ? "当前文件 25%" : "Current file 25%", { exact: true }).count(), 0);
+    assert.equal(await windowsMoss.locator(".cw-local-operation progress").count(), 0);
+    if (evidence) await windowsMoss.screenshot({ path: evidence + "/card-failed-" + locale + ".png" });
     await page.unroute(snapshotUrl);
     await page.unroute(actionUrl);
     const mac = await fetch(base + "/api/local-model-test/mac", { method: "POST", headers });

@@ -318,7 +318,9 @@
 }
 .cw-local-transfer,
 .cw-local-operation-phase small,
-.cw-local-operation-artifact {
+.cw-local-operation-artifact,
+.cw-local-operation-updated,
+.cw-local-operation-notice {
   color: var(--settings-muted);
   font-size: 11px;
 }
