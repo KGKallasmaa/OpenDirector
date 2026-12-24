@@ -95,6 +95,7 @@ test("Provider Presets — BigModel video uses its native endpoint and preserves
       setActiveLocale(original);
     }
     for (const [id, protocol, modelId, url] of [
+      ["sandai-magi-2", "sandai_magi", "magi-2", "https://api.sandai.cn"],
       ["opendev-magi-2", "opendev_magi", "magi-2", "https://api.openai-next.com"],
       ["opendev-seedance", "volcengine", "doubao-seedance-2-0-260128", "https://api.openai-next.com/seedance/api/v3"],
       ["ark", "volcengine", "doubao-seedance-2.0", "https://ark.cn-beijing.volces.com/api/plan/v3"],

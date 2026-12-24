@@ -148,9 +148,6 @@ class DownloadSampler:
             rate_progressed = rate_value > self._rate_completed
             active = progressed or rate_progressed
             gap = now - self._last_activity_mono
-            # A gap at or beyond the active stall window is a genuine stall,
-            # even after an earlier slow cadence widened that window. Reset the
-            # sampling baseline so the idle gap cannot dilute the new rate/ETA.
             if (active and self.status == 'transferring' and gap >= self._stall_window
                     and self._rate is not None):
                 self._rate_completed = rate_value

@@ -385,6 +385,17 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     },
   },
   {
+    id: "sandai-magi-2",
+    logoOrganization: "SandAI",
+    name: "Sand AI",
+    kinds: ["video"],
+    url: "https://api.sandai.cn",
+    protocol: "sandai_magi",
+    connectionType: "api",
+    authMode: "bearer",
+    modelsByKind: { video: ["magi-2"] },
+  },
+  {
     id: "opendev-magi-2",
     logoOrganization: "OpenDev",
     name: "OpenDev 视频",

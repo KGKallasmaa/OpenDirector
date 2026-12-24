@@ -7,6 +7,7 @@ import {
 } from "./motionWebDoc.ts";
 import { useResolvedMotionApiAssets } from "./motionWebApiAssets.ts";
 import { buildWebMotionSrcdoc } from "./motionWebSrcdoc.ts";
+import "./motion-node-composer.css";
 
 export function MotionCardPreview({ motion }: { motion: MotionData }) {
   const { t } = useI18n();
@@ -80,29 +81,37 @@ export function MotionCardPreview({ motion }: { motion: MotionData }) {
     );
   }
 
+  const transparent = Boolean(motion.web?.transparentBackground);
+
   return (
-    <iframe
-      ref={iframeRef}
-      title={t("motion.preview.iframeTitle")}
-      sandbox="allow-scripts"
-      srcDoc={srcdoc}
-      tabIndex={-1}
-      onLoad={() => {
-        const blobs = latestBlobsRef.current;
-        if (Object.keys(blobs).length === 0) return;
-        try {
-          iframeRef.current?.contentWindow?.postMessage({ type: "od:blobs", blobs }, "*");
-        } catch {
-        }
-      }}
-      style={{
-        width: "100%",
-        height: "100%",
-        border: "none",
-        display: "block",
-        pointerEvents: "none",
-        background: "#0b1120",
-      }}
-    />
+    <div
+      className="cw-motion-card-surface"
+      data-transparent={transparent ? "true" : undefined}
+    >
+      <iframe
+        key={transparent ? "alpha" : "opaque"}
+        ref={iframeRef}
+        title={t("motion.preview.iframeTitle")}
+        sandbox="allow-scripts"
+        srcDoc={srcdoc}
+        tabIndex={-1}
+        onLoad={() => {
+          const blobs = latestBlobsRef.current;
+          if (Object.keys(blobs).length === 0) return;
+          try {
+            iframeRef.current?.contentWindow?.postMessage({ type: "od:blobs", blobs }, "*");
+          } catch {
+          }
+        }}
+        style={{
+          width: "100%",
+          height: "100%",
+          border: "none",
+          display: "block",
+          pointerEvents: "none",
+          background: transparent ? "transparent" : "#0b1120",
+        }}
+      />
+    </div>
   );
 }
