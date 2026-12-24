@@ -19,11 +19,11 @@ from opendirector.domain.projects import ProjectError
 from opendirector.domain.providers import bailian
 from opendirector.integrations.chat_completions import (
     ERROR_BODY_LIMIT,
-    classify_reasoning_effort_rejection,
+    classify_reasoning_effort_rejection_scope,
     gateway_chat_payload,
     reasoning_effort_fallback_allowed,
     reasoning_effort_rejection_remembered,
-    remember_reasoning_effort_rejection,
+    remember_reasoning_effort_rejection_scope,
 )
 from opendirector.integrations.generation_errors import REASONING_EFFORT_REJECTED_CODE
 from opendirector.integrations.http_settings import (
@@ -370,6 +370,7 @@ class ModelGateway:
                     timeout=httpx.Timeout(120, connect=15),
                 ) as client:
                     for attempt in range(2):
+                        sent_effort = payload.get("reasoning_effort")
                         request_id = secrets.token_hex(8)
                         self.request_count += 1
                         if self.trace_path is not None:
@@ -397,9 +398,13 @@ class ModelGateway:
                             if (response_status == 400 and fallback_allowed
                                     and ("reasoning_effort" in payload or attempt == 1)):
                                 preview, replay_chunks, remaining = await _read_error_prefix(response)
-                                rejected, rejected_value = classify_reasoning_effort_rejection(response_status, preview)
+                                rejected, rejected_value, scope = classify_reasoning_effort_rejection_scope(
+                                    response_status, preview)
                                 if rejected:
-                                    remember_reasoning_effort_rejection(self.config, rejected_value)
+                                    remember_value = rejected_value
+                                    if remember_value is None and scope != "blanket":
+                                        remember_value = sent_effort
+                                    remember_reasoning_effort_rejection_scope(self.config, scope, remember_value)
                                     if attempt == 0:
                                         payload = {
                                             key: item for key, item in payload.items()

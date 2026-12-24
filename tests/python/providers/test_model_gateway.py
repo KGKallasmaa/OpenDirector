@@ -2033,6 +2033,46 @@ def test_reasoning_effort_rejection_classifier_distinguishes_blanket_and_value()
         500, b"reasoning_effort='low' is not supported") == (False, None)
 
 
+def test_reasoning_effort_rejection_classifier_reports_scope():
+    from opendirector.integrations.chat_completions import classify_reasoning_effort_rejection_scope
+
+    assert classify_reasoning_effort_rejection_scope(
+        400,
+        json.dumps({'error': {'param': 'reasoning_effort', 'message': 'Invalid value'}}).encode(),
+    ) == (True, None, 'ambiguous')
+    assert classify_reasoning_effort_rejection_scope(
+        400, json.dumps({'error': {'message': 'reasoning_effort has invalid value'}}).encode()
+    ) == (True, None, 'ambiguous')
+    assert classify_reasoning_effort_rejection_scope(
+        400, json.dumps({'error': {'message': 'reasoning_effort value is invalid'}}).encode()
+    ) == (True, None, 'ambiguous')
+    assert classify_reasoning_effort_rejection_scope(
+        400, json.dumps({'error': {'param': 'reasoning_effort', 'message': 'Invalid'}}).encode()
+    ) == (True, None, 'ambiguous')
+    assert classify_reasoning_effort_rejection_scope(
+        400, json.dumps({'error': {'param': 'reasoning_effort', 'message': 'Unsupported parameter'}}).encode()
+    ) == (True, None, 'blanket')
+    assert classify_reasoning_effort_rejection_scope(
+        400, json.dumps({'error': {'message': 'reasoning_effort: Extra inputs are not permitted'}}).encode()
+    ) == (True, None, 'blanket')
+    assert classify_reasoning_effort_rejection_scope(
+        400,
+        json.dumps({'error': {'message': "does not support parameters: ['temperature', 'reasoning_effort']"}}).encode(),
+    ) == (True, None, 'blanket')
+    assert classify_reasoning_effort_rejection_scope(
+        400, json.dumps({'error': {'message': 'The reasoning_effort parameter is not supported'}}).encode()
+    ) == (True, None, 'blanket')
+    assert classify_reasoning_effort_rejection_scope(
+        400, json.dumps({'error': {'message': "Invalid value 'low' for reasoning_effort"}}).encode()
+    ) == (True, 'low', 'value_specific')
+    assert classify_reasoning_effort_rejection_scope(
+        400, json.dumps({'error': {'param': 'reasoning_effort', 'message': 'Invalid value', 'value': 'low'}}).encode()
+    ) == (True, 'low', 'value_specific')
+    assert classify_reasoning_effort_rejection_scope(
+        500, json.dumps({'error': {'param': 'reasoning_effort', 'message': 'Invalid value'}}).encode()
+    ) == (False, None, None)
+
+
 def test_chat_completions_value_rejection_does_not_drop_later_different_effort():
     from opendirector.integrations.chat_completions import ChatCompletions
 
@@ -2058,6 +2098,37 @@ def test_chat_completions_value_rejection_does_not_drop_later_different_effort()
         assert events == [{'type': 'delta', 'text': 'OK'}]
         events = [event async for event in provider.stream(config, {**payload, 'reasoning_effort': 'high'})]
         assert events == [{'type': 'delta', 'text': 'OK'}]
+
+    asyncio.run(run())
+    assert len(seen) == 4
+    assert seen[0]['reasoning_effort'] == 'low'
+    assert 'reasoning_effort' not in seen[1]
+    assert 'reasoning_effort' not in seen[2]
+    assert seen[3]['reasoning_effort'] == 'high'
+
+
+def test_chat_completions_ambiguous_value_rejection_does_not_drop_later_different_effort():
+    from opendirector.integrations.chat_completions import ChatCompletions
+
+    config = {'modelId': 'fixture-ambiguous-rejection', 'url': 'https://gateway.example.com/v1', 'apiKey': 'secret'}
+    rejection = {'error': {'param': 'reasoning_effort', 'message': 'Invalid value'}}
+    seen = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen.append(payload)
+        if payload.get('reasoning_effort') == 'low':
+            return httpx.Response(400, json=rejection)
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=SSE_OK)
+
+    payload = {'model': 'fixture-ambiguous-rejection', 'messages': [{'role': 'user', 'content': 'hi'}],
+               'stream': True, 'max_tokens': 1024}
+
+    async def run():
+        provider = ChatCompletions(httpx.MockTransport(handler))
+        for effort in ('low', 'low', 'high'):
+            events = [event async for event in provider.stream(config, {**payload, 'reasoning_effort': effort})]
+            assert events == [{'type': 'delta', 'text': 'OK'}]
 
     asyncio.run(run())
     assert len(seen) == 4
@@ -2099,6 +2170,38 @@ def test_chat_completions_blanket_rejection_omits_later_different_effort():
 
 def test_gateway_value_rejection_does_not_drop_later_different_effort(tmp_path):
     rejection = {'error': {'message': "Invalid value 'low' for reasoning_effort"}}
+    seen = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen.append(payload)
+        if payload.get('reasoning_effort') == 'low':
+            return httpx.Response(400, json=rejection)
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=SSE_OK)
+
+    async def run():
+        async with gateway_server(tmp_path, handler, thinking='low') as (_, url):
+            async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+                for _ in range(2):
+                    async with request(client, url) as response:
+                        assert response.status_code == 200
+                        assert await response.aread() == SSE_OK
+        async with gateway_server(tmp_path, handler, thinking='high') as (_, url):
+            async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+                async with request(client, url) as response:
+                    assert response.status_code == 200
+                    assert await response.aread() == SSE_OK
+
+    asyncio.run(run())
+    assert len(seen) == 4
+    assert seen[0]['reasoning_effort'] == 'low'
+    assert 'reasoning_effort' not in seen[1]
+    assert 'reasoning_effort' not in seen[2]
+    assert seen[3]['reasoning_effort'] == 'high'
+
+
+def test_gateway_ambiguous_value_rejection_does_not_drop_later_different_effort(tmp_path):
+    rejection = {'error': {'param': 'reasoning_effort', 'message': 'Invalid value'}}
     seen = []
 
     def handler(request):

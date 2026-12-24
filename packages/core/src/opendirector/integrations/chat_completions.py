@@ -86,6 +86,29 @@ _REASONING_EFFORT_VALUE_FOR_FIELD_RE = re.compile(
     r"reasoning_effort(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
+_REASONING_EFFORT_FIELD_NOUN = (
+    r"(?:parameters?|params?|fields?|arguments?|options?|properties?|settings?|keys?|inputs?)"
+)
+_REASONING_EFFORT_VALUE_SIGNAL_RE = re.compile(
+    r"(?<![A-Za-z0-9_])values?(?![A-Za-z0-9_])", re.IGNORECASE
+)
+_REASONING_EFFORT_BLANKET_RE = re.compile(
+    r"(?:"
+    r"(?<![A-Za-z0-9_])(?:unsupported|invalid|unknown|unrecognized|unexpected|unused|forbidden|disallowed|extra|rejected|no\s+such)"
+    rf"\s+(?:(?:the\s+)?(?:request\s+)?)?{_REASONING_EFFORT_FIELD_NOUN}(?![A-Za-z0-9_])"
+    r"|"
+    rf"(?<![A-Za-z0-9_]){_REASONING_EFFORT_FIELD_NOUN}(?![A-Za-z0-9_])"
+    r"\s+(?:(?:is|are|was|were)\s+)?(?:not\s+)?(?:supported|allowed|permitted|accepted|recognized|known|valid|unsupported|invalid|forbidden|disallowed|rejected)"
+    r"|"
+    r"(?<![A-Za-z0-9_])(?:does(?:n't|\s+not)\s+(?:support|accept|recognize|recognise|allow|permit)|"
+    r"not\s+(?:support(?:ed)?|accept(?:ed)?|allowed|permitted|recognized|known)|"
+    r"unsupported|"
+    r"(?:cannot|can't|unable\s+to)\s+(?:be\s+)?(?:use[d]?|accept(?:ed)?|set|include[d]?|pass(?:ed)?|provide[d]?|sent?)|"
+    r"must\s+not\s+be\s+(?:provided|sent|used|set|included)|"
+    r"extra\s+inputs?\s+(?:are|is)\s+not\s+permitted)"
+    r")",
+    re.IGNORECASE,
+)
 _REASONING_EFFORT_REJECTION_WORD = (
     r"(?:unsupported|invalid|unknown|unrecognized|unexpected|unused|forbidden|"
     r"disallowed|extra|rejected)"
@@ -238,12 +261,16 @@ def reasoning_effort_rejection_remembered(config: dict, value: str | None = None
     return key + (str(value).strip().lower(),) in _REASONING_EFFORT_REJECTED_VALUE_KEYS
 
 
-def remember_reasoning_effort_rejection(config: dict, value: str | None = None) -> None:
+def remember_reasoning_effort_rejection_scope(config: dict, scope: str, value: str | None = None) -> None:
     key = reasoning_effort_state_key(config)
-    if value is None:
+    if scope == "blanket":
         _REASONING_EFFORT_REJECTED_KEYS.add(key)
-    else:
+    elif value:
         _REASONING_EFFORT_REJECTED_VALUE_KEYS.add(key + (str(value).strip().lower(),))
+
+
+def remember_reasoning_effort_rejection(config: dict, value: str | None = None) -> None:
+    remember_reasoning_effort_rejection_scope(config, "blanket" if value is None else "value_specific", value)
 
 
 def _strip_request_echoes(text: str) -> str:
@@ -482,6 +509,58 @@ def reasoning_effort_rejected(status_code: int, body: bytes) -> bool:
     return _structured_rejection(value)
 
 
+def _text_rejection_scope(text: str) -> str:
+    cleaned = _clean_reasoning_effort_text(text)
+    if _REASONING_EFFORT_VALUE_SIGNAL_RE.search(cleaned):
+        return "ambiguous"
+    if _field_list_rejects_reasoning_effort(cleaned) or _REASONING_EFFORT_BLANKET_RE.search(cleaned):
+        return "blanket"
+    return "ambiguous"
+
+
+def _structured_rejection_scope(value, allow_fallback: bool = False) -> str | None:
+    if isinstance(value, str):
+        if not (allow_fallback or _mentions_rejected_reasoning_effort(value)):
+            return None
+        return _text_rejection_scope(value)
+    if isinstance(value, (list, tuple)):
+        scopes = []
+        for item in value:
+            scope = _structured_rejection_scope(item, allow_fallback)
+            if scope is not None:
+                scopes.append(scope)
+        if "ambiguous" in scopes:
+            return "ambiguous"
+        if "blanket" in scopes:
+            return "blanket"
+        return None
+    if not isinstance(value, dict):
+        return None
+    field_parts: list[str] = []
+    for key in ("param", "parameter", "field", "argument", "property", "loc", "path", "location"):
+        if key in value:
+            field_parts.extend(_flatten_error_strings(value[key]))
+    field_reasoning = bool(_REASONING_EFFORT_TOKEN_RE.search(" ".join(field_parts)))
+    scopes = []
+    for key in ("message", "msg", "detail", "details", "description", "reason", "error", "errors"):
+        if key not in value:
+            continue
+        child = value[key]
+        if isinstance(child, str):
+            if not (field_reasoning or _mentions_rejected_reasoning_effort(child)):
+                continue
+            scopes.append(_text_rejection_scope(child))
+        elif isinstance(child, (dict, list, tuple)):
+            scope = _structured_rejection_scope(child, allow_fallback or field_reasoning)
+            if scope is not None:
+                scopes.append(scope)
+    if "ambiguous" in scopes:
+        return "ambiguous"
+    if "blanket" in scopes:
+        return "blanket"
+    return None
+
+
 def classify_reasoning_effort_rejection(status_code: int, body: bytes) -> tuple[bool, str | None]:
     if not reasoning_effort_rejected(status_code, body):
         return False, None
@@ -491,6 +570,22 @@ def classify_reasoning_effort_rejection(status_code: int, body: bytes) -> tuple[
         text = body.decode("utf-8", errors="replace")
         return _text_rejected_reasoning_effort(text)
     return True, _structured_rejection_value(value)
+
+
+def classify_reasoning_effort_rejection_scope(
+    status_code: int, body: bytes
+) -> tuple[bool, str | None, str | None]:
+    rejected, rejected_value = classify_reasoning_effort_rejection(status_code, body)
+    if not rejected:
+        return False, None, None
+    if rejected_value is not None:
+        return True, rejected_value, "value_specific"
+    try:
+        value = json.loads(body)
+    except (ValueError, UnicodeError):
+        text = body.decode("utf-8", errors="replace")
+        return True, None, _text_rejection_scope(text)
+    return True, None, _structured_rejection_scope(value) or "ambiguous"
 
 
 async def read_bounded_error_body(response) -> bytes:
@@ -1128,6 +1223,7 @@ class ChatCompletions:
         try:
             async with httpx.AsyncClient(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(config['url'], config=config), timeout=httpx.Timeout(120, connect=15), follow_redirects=False) as client:
                 for attempt in range(2):
+                    sent_effort = send_payload.get("reasoning_effort")
                     async with client.stream("POST", url, headers=headers, json=send_payload) as response:
                         if response.status_code != 200:
                             if (response.status_code == 400 and fallback_allowed
@@ -1135,9 +1231,13 @@ class ChatCompletions:
                                 body = await read_bounded_error_body(response)
                                 value = _error_value(body)
                                 secrets = (config.get('apiKey', ''),)
-                                rejected, rejected_value = classify_reasoning_effort_rejection(response.status_code, body)
+                                rejected, rejected_value, scope = classify_reasoning_effort_rejection_scope(
+                                    response.status_code, body)
                                 if rejected:
-                                    remember_reasoning_effort_rejection(config, rejected_value)
+                                    remember_value = rejected_value
+                                    if remember_value is None and scope != "blanket":
+                                        remember_value = sent_effort
+                                    remember_reasoning_effort_rejection_scope(config, scope, remember_value)
                                     if attempt == 0:
                                         send_payload = {
                                             key: item for key, item in send_payload.items()
