@@ -663,6 +663,84 @@ def test_comfy_failure_classes_match_moss(tmp_path, monkeypatch, scenario, expec
     assert reopened['failureStage'] == stage
 
 
+def test_comfy_space_preflight_resets_stale_phase_and_progress(tmp_path, monkeypatch):
+    from opendirector.local_h3 import installer as installer_module
+
+    host = engine_host(tmp_path)
+    engine = ComfyEngine(LocalH3Manager(tmp_path / 'h3'), host)
+    installer = engine.manager.installer
+    installer.layout.root.mkdir(parents=True, exist_ok=True)
+    stale = {
+        'phase': 'registering_model',
+        'phaseStartedAt': 1000000,
+        'lastProgressAt': 1000010,
+        'milestone': 'model_registered',
+        'milestoneAt': 1000015,
+        'step': 'installed',
+        'artifact': 'stale.pt',
+        'sourceHost': 'stale-host',
+        'fileHost': 'stale-file-host',
+        'downloaded': 123,
+        'total': 456,
+        'percent': 100,
+        'completedBytes': 123,
+        'totalBytes': 456,
+        'bytesPerSecond': 7,
+        'sampledAt': 1000020,
+        'completed': 1,
+        'unit': 'files',
+        'enabledCapabilities': ['t2v'],
+    }
+    installer.layout.state.write_text(json.dumps(stale), encoding='utf-8')
+    observed = []
+    original_require_space = installer_module.require_space
+
+    def check_space(*args, **kwargs):
+        observed.append(installer.progress_snapshot())
+        return original_require_space(*args, **kwargs)
+
+    monkeypatch.setattr(installer_module, 'require_space', check_space)
+    monkeypatch.setattr(installer_module, 'installation_space',
+                        lambda *args, **kwargs: (installer.layout.root, 0, 1))
+    monkeypatch.setattr(installer_module, 'runtime_space',
+                        lambda *args, **kwargs: {'cachedBytes': 0})
+    monkeypatch.setattr(installer_module.Installer, 'platform_ok', True)
+    monkeypatch.setattr(installer, 'ensure_source',
+                        lambda: (_ for _ in ()).throw(AssertionError('source should not start')))
+    monkeypatch.setattr(engine.manager, 'status', lambda *args, **kwargs: {
+        'installed': False, 'env_ready': False, 'weights_bytes': 0,
+        'capabilities': {}, 'running': False})
+
+    engine.begin_install(True, ['t2v'])
+    engine.worker.join(5)
+    assert not engine.worker.is_alive()
+    assert engine.failure == 'local_model_disk'
+    assert engine.failure_stage == 'checking_environment'
+    assert observed and observed[0]['phase'] == 'checking_environment'
+    assert observed[0]['milestone'] == 'checking_environment'
+    for key in installer.phase_scoped:
+        assert key not in observed[0]
+    record = asyncio.run(engine.deployment('comfyui-h3-lite'))
+    assert record['state'] == 'failed'
+    assert record['errorCode'] == 'local_model_disk'
+    assert record['failureStage'] == 'checking_environment'
+    progress = engine.progress()
+    assert progress['phase'] == 'checking_environment'
+    assert progress['milestone'] == 'checking_environment'
+    for key in ('step', 'artifact', 'sourceHost', 'fileHost', 'downloaded', 'total',
+                'percent', 'completedBytes', 'totalBytes', 'bytesPerSecond', 'sampledAt',
+                'completed', 'unit'):
+        assert key not in progress
+    state = json.loads(installer.layout.state.read_text(encoding='utf-8'))
+    assert state['errorCode'] == 'local_model_disk'
+    assert state['failureStage'] == 'checking_environment'
+    assert state['phase'] == 'checking_environment'
+    assert state['milestone'] == 'checking_environment'
+    assert state['enabledCapabilities'] == ['t2v']
+    for key in installer.phase_scoped:
+        assert key not in state
+
+
 @pytest.mark.parametrize('action', ['start', 'restart'])
 def test_explicit_moss_start_exposes_progress_in_deployment(tmp_path, monkeypatch, action):
     engine = engine_for(tmp_path)

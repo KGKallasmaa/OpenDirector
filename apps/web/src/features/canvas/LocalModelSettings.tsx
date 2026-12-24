@@ -327,7 +327,7 @@ function LocalModelDialog({
 
   return (
     <div className="cw-local-dialog-backdrop" role="presentation" onClick={onClose}>
-      <div className="cw-local-dialog" role="dialog" aria-modal="true"
+      <div className="cw-local-dialog cw-local-install-dialog" role="dialog" aria-modal="true"
            aria-label={t("models.localH3.dialogTitle")} onClick={(event) => event.stopPropagation()}>
         <header>
           <div>
@@ -429,40 +429,42 @@ function LocalModelDialog({
               onRecheck={() => retry(probe + 1)}
               disabled={installing || busy}
             />
-            <label className="cw-local-license">
-              <input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)}
-                     aria-describedby={blocker ? "cw-local-install-blocker" : undefined} />
-              {t("models.localH3.license")}
-            </label>
-            {blocker && (
-              <p id="cw-local-install-blocker" className="cw-local-blocker" role="status"
-                 aria-live="polite" aria-atomic="true">
-                {t(BLOCKER_KEYS[blocker])}
-              </p>
-            )}
-            <div className="cw-local-dialog-actions">
-              <button className="cw-settings-button cw-settings-button-primary"
-                      disabled={blocker !== null}
-                      aria-describedby={blocker ? "cw-local-install-blocker" : undefined}
-                      onClick={() => void install()}>
-                {installing ? t("models.localH3.installing")
-                  : nextUninstalled.length && installed.size ? t("models.localH3.installRest")
-                    : t("models.localH3.installSelected")}
-              </button>
-              {selectedInstalled.length > 0 && (
-                <button className="cw-settings-button cw-local-remove-action"
-                        disabled={busy || installing}
-                        onClick={() => void uninstall()}>
-                  {busy ? t("models.localH3.uninstalling") : t("models.localH3.uninstallSelected")}
-                </button>
-              )}
-              {installing && (
-                <button className="cw-settings-button" onClick={onClose}>
-                  {t("models.localH3.backgroundInstall")}
-                </button>
-              )}
-            </div>
           </aside>
+        </div>
+        <div className="cw-local-install-footer">
+          <label className="cw-local-license">
+            <input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)}
+                   aria-describedby={blocker ? "cw-local-install-blocker" : undefined} />
+            {t("models.localH3.license")}
+          </label>
+          {blocker && (
+            <p id="cw-local-install-blocker" className="cw-local-blocker" role="status"
+               aria-live="polite" aria-atomic="true">
+              {t(BLOCKER_KEYS[blocker])}
+            </p>
+          )}
+          <div className="cw-local-dialog-actions">
+            <button className="cw-settings-button cw-settings-button-primary"
+                    disabled={blocker !== null}
+                    aria-describedby={blocker ? "cw-local-install-blocker" : undefined}
+                    onClick={() => void install()}>
+              {installing ? t("models.localH3.installing")
+                : nextUninstalled.length && installed.size ? t("models.localH3.installRest")
+                  : t("models.localH3.installSelected")}
+            </button>
+            {selectedInstalled.length > 0 && (
+              <button className="cw-settings-button cw-local-remove-action"
+                      disabled={busy || installing}
+                      onClick={() => void uninstall()}>
+                {busy ? t("models.localH3.uninstalling") : t("models.localH3.uninstallSelected")}
+              </button>
+            )}
+            {installing && (
+              <button className="cw-settings-button" onClick={onClose}>
+                {t("models.localH3.backgroundInstall")}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

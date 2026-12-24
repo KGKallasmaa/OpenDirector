@@ -938,6 +938,13 @@
 }
 .cw-local-dialog-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: grid; place-items: center; z-index: 60; padding: 24px; }
 .cw-local-dialog { width: min(1080px, 96vw); max-height: calc(100vh - 24px); overflow: auto; background: #17181c; color: #f2f2f2; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 16px; padding: 16px 20px; }
+.cw-local-install-dialog { display: flex; flex-direction: column; max-height: calc(100vh - 48px); overflow: hidden; }
+.cw-local-install-dialog > header, .cw-local-install-dialog > .cw-local-steps, .cw-local-install-footer { flex: none; }
+.cw-local-install-dialog .cw-local-dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; scrollbar-width: thin; }
+.cw-local-install-footer { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.1); }
+.cw-local-install-footer .cw-local-license { margin-top: 0; }
+.cw-local-install-footer .cw-local-blocker { margin-top: 8px; }
+.cw-local-install-footer .cw-local-dialog-actions { margin-top: 10px; }
 .cw-local-dialog header { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
 .cw-local-dialog header h3 { margin: 0 0 4px; }
 .cw-local-dialog header p { margin: 0; font-size: 12px; opacity: 0.66; }

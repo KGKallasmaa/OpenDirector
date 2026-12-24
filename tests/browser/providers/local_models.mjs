@@ -223,7 +223,39 @@ async function checkH3DeployBlockers(page, locale, zh, evidence) {
   const license = h3.locator(".cw-local-license input");
   const download = h3.locator(".cw-local-dialog-actions .cw-settings-button-primary");
   const reason = h3.locator("#" + blockerId);
+  const assertVisibleFooter = async (state) => {
+    const geometry = await h3.evaluate((dialog) => {
+      const rect = (element) => {
+        if (!element) return null;
+        const bounds = element.getBoundingClientRect();
+        return { top: bounds.top, bottom: bounds.bottom, left: bounds.left, right: bounds.right };
+      };
+      const body = dialog.querySelector(".cw-local-dialog-body");
+      return {
+        viewport: { top: 0, bottom: innerHeight, left: 0, right: innerWidth },
+        dialog: rect(dialog),
+        footer: rect(dialog.querySelector(".cw-local-install-footer")),
+        license: rect(dialog.querySelector(".cw-local-license")),
+        action: rect(dialog.querySelector(".cw-local-dialog-actions .cw-settings-button-primary")),
+        blocker: rect(dialog.querySelector("#cw-local-install-blocker")),
+        bodyOverflow: body ? getComputedStyle(body).overflowY : null,
+      };
+    });
+    const inside = (box, outer) => box && outer &&
+      box.top >= outer.top - 0.5 && box.bottom <= outer.bottom + 0.5 &&
+      box.left >= outer.left - 0.5 && box.right <= outer.right + 0.5;
+    assert.ok(geometry.footer, `${state}: install footer exists`);
+    assert.ok(inside(geometry.footer, geometry.dialog), `${state}: footer fits dialog`);
+    assert.ok(inside(geometry.footer, geometry.viewport), `${state}: footer fits viewport`);
+    assert.ok(inside(geometry.license, geometry.footer), `${state}: license visible in footer`);
+    assert.ok(inside(geometry.action, geometry.footer), `${state}: primary action visible in footer`);
+    if (geometry.blocker) {
+      assert.ok(inside(geometry.blocker, geometry.footer), `${state}: blocker visible in footer`);
+    }
+    assert.equal(geometry.bodyOverflow, "auto");
+  };
   const snap = async (state) => {
+    await assertVisibleFooter(state);
     if (!evidence) return;
     await page.screenshot({ path: `${evidence}/h3-blocker-${state}-${locale}-page.png` });
     await h3.screenshot({ path: `${evidence}/h3-blocker-${state}-${locale}-dialog.png` });

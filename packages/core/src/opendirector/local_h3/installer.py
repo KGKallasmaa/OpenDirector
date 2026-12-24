@@ -273,6 +273,17 @@ class Installer:
         phase = _read_json(self.layout.state).get('phase')
         return phase if isinstance(phase, str) and phase else None
 
+    def reset_preflight_phase(self) -> None:
+        """Reset stale attempt progress before a space preflight on an existing install."""
+        path = self.layout.state
+        if not path.exists():
+            return
+        state = _read_json(path)
+        for key in ('errorCode', 'failureStage', 'failedAt'):
+            state.pop(key, None)
+        self._phase_update(state, 'checking_environment', milestone='checking_environment', reset=True)
+        self._write_state(state)
+
     def failure_info(self) -> tuple[str | None, str | None]:
         state = _read_json(self.layout.state)
         code = state.get('errorCode')
@@ -596,6 +607,7 @@ class Installer:
         if not accept_license:
             raise LocalH3Error('local_h3_license')
         files = self.model_files(capabilities, reference)
+        self.reset_preflight_phase()
         require_space(*installation_space(self.layout.root, self.layout.models, files, self.runtime_ready(),
                                           verify=True,
                                           runtime_cached=runtime_space(self.layout.root, self.runtime_ready())['cachedBytes']))
