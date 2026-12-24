@@ -28,23 +28,88 @@ def configure_download_sources(workspace: Path) -> Path:
     return path
 
 
+def _part_diagnostics(directory: Path) -> dict:
+    try:
+        parts = [path for path in directory.glob('*.part') if path.is_file()]
+    except OSError:
+        return {}
+    if not parts:
+        return {}
+    try:
+        part = max(parts, key=lambda path: path.stat().st_mtime_ns)
+    except OSError:
+        return {}
+    sidecar = part.with_name(part.name + '.json')
+    meta = {}
+    try:
+        meta = json.loads(sidecar.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        meta = {}
+    completed = 0
+    done = meta.get('done') if isinstance(meta, dict) else None
+    if isinstance(done, list):
+        for item in done:
+            if (isinstance(item, list) and len(item) == 3
+                    and all(type(value) is int for value in item) and item[2] >= item[1]):
+                completed += item[2] - item[1] + 1
+    size = meta.get('size') if isinstance(meta, dict) else None
+    try:
+        total = size if type(size) is int else part.stat().st_size
+        mtime = part.stat().st_mtime
+        if sidecar.exists():
+            mtime = max(mtime, sidecar.stat().st_mtime)
+    except OSError:
+        total, mtime = size if type(size) is int else None, None
+    return {'artifact': part.name.removesuffix('.part'), 'completed': completed,
+            'total': total, 'sampledAt': round(mtime * 1000) if mtime is not None else None}
+
+
+def _runtime_source(directory: Path) -> str:
+    try:
+        with (directory / 'runtime.log').open('rb') as stream:
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            stream.seek(max(0, size - 65536))
+            text = stream.read().decode('utf-8', errors='replace')
+    except OSError:
+        return ''
+    source = ''
+    for line in text.splitlines():
+        _, separator, host = line.rpartition(' · ')
+        host = host.strip()
+        if separator and host and all(char.isalnum() or char in '.:-' for char in host):
+            source = host
+    return source
+
+
 def failure_diagnostics(installer) -> str:
+    layout = installer.layout
     transfer = installer.transfer
     snapshot = (transfer.snapshot if transfer else None) or {}
+    part = _part_diagnostics(layout.portable.parent)
     state = {}
     try:
-        state = json.loads(installer.layout.state.read_text(encoding='utf-8'))
+        state = json.loads(layout.state.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         state = {}
-    source = snapshot.get('sourceHost') or installer.source_host or state.get('sourceHost') or ''
-    artifact = snapshot.get('artifact') or state.get('artifact') or ''
+    source = (snapshot.get('sourceHost') or installer.source_host
+              or _runtime_source(layout.logs) or state.get('sourceHost') or '')
+    artifact = snapshot.get('artifact') or part.get('artifact') or state.get('artifact') or ''
     completed = snapshot.get('completedBytes')
+    if completed is None:
+        completed = part.get('completed')
     if completed is None:
         completed = state.get('downloaded')
     total = snapshot.get('totalBytes')
     if total is None:
+        total = part.get('total')
+    if total is None:
         total = state.get('total')
-    sampled = snapshot.get('sampledAt') or state.get('sampledAt') or state.get('lastProgressAt')
+    sampled = snapshot.get('sampledAt')
+    if sampled is None:
+        sampled = part.get('sampledAt')
+    if sampled is None:
+        sampled = state.get('sampledAt') or state.get('lastProgressAt')
     return (f'Download diagnostics: source={source} artifact={artifact} '
             f'completed={completed} total={total} lastProgressAt={sampled}')
 

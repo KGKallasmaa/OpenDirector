@@ -1,5 +1,6 @@
 import asyncio
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -87,6 +88,8 @@ def test_exercise_timeout_prints_download_diagnostics(tmp_path, monkeypatch, cap
         source=tmp_path / 'missing-source',
         python=tmp_path / 'missing-python',
         state=tmp_path / 'state.json',
+        portable=tmp_path / 'runtime' / 'portable-test',
+        logs=tmp_path / 'logs',
     )
     transfer = SimpleNamespace(snapshot={
         'step': 'package',
@@ -122,3 +125,45 @@ def test_exercise_timeout_prints_download_diagnostics(tmp_path, monkeypatch, cap
     assert 'total=2000000000' in output
     assert 'lastProgressAt=1766590000123' in output
     assert 'supervisor log tail' in output
+
+
+def test_failure_diagnostics_recovers_part_and_source_after_transfer_clear(tmp_path):
+    module = load_smoke_moss()
+    workspace = tmp_path / '工程 data'
+    workspace.mkdir()
+    root = workspace.resolve() / '.opendirector' / 'local-inference' / 'local-moss-sft'
+    runtime = root / 'runtime'
+    logs = root / 'logs'
+    runtime.mkdir(parents=True)
+    logs.mkdir(parents=True)
+    part = runtime / 'ComfyUI_windows_portable_nvidia.7z.part'
+    total = 4096
+    with part.open('wb') as handle:
+        handle.truncate(total)
+    sidecar = part.with_name(part.name + '.json')
+    sidecar.write_text(json.dumps({
+        'size': total,
+        'sha256': '0' * 64,
+        'done': [[0, 0, 1023], [1, 1024, 2047], [2, 2048, 3071]],
+    }), encoding='utf-8')
+    stamp = 1_766_590_123
+    os.utime(part, (stamp, stamp))
+    os.utime(sidecar, (stamp, stamp))
+    (logs / 'runtime.log').write_text('comfyui-portable · github.com\n', encoding='utf-8')
+    state = root / 'state.json'
+    state.write_text(json.dumps({'step': 'source'}), encoding='utf-8')
+    layout = SimpleNamespace(
+        root=root,
+        source=root / 'runtime' / 'portable-test' / 'ComfyUI',
+        python=root / 'runtime' / 'portable-test' / 'python_embeded' / 'python.exe',
+        state=state,
+        portable=runtime / 'portable-test',
+        logs=logs,
+    )
+    installer = SimpleNamespace(layout=layout, transfer=None, source_host='')
+    diagnostics = module.failure_diagnostics(installer)
+    assert 'source=github.com' in diagnostics
+    assert 'artifact=ComfyUI_windows_portable_nvidia.7z' in diagnostics
+    assert 'completed=3072' in diagnostics
+    assert f'total={total}' in diagnostics
+    assert f'lastProgressAt={stamp * 1000}' in diagnostics
