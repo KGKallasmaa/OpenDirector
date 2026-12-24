@@ -2,7 +2,6 @@ from contextlib import contextmanager
 import json
 import os
 import threading
-import time
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -986,27 +985,58 @@ def test_deleting_a_connection_during_a_save_cannot_resurrect_it(tmp_path, monke
     provider_id = created['providerId']
     model_id = created['saved'][0]['id']
 
-    writing = threading.Event()
+    saving = threading.Event()
+    deleting = threading.Event()
+    delete_entered = threading.Event()
+    delete_contended = threading.Event()
+    delete_completed = threading.Event()
     deleted = []
-    original = ModelConfigs.save_many
+    original = ModelConfigs._apply_many
 
-    def stalled_save(self, *args, **kwargs):
-        writing.set()
-        time.sleep(0.3)
+    class TrackedLock:
+        def __init__(self, lock):
+            self.lock = lock
+            self.holder = None
+
+        def __enter__(self):
+            if deleting.is_set():
+                if self.holder is not None:
+                    delete_contended.set()
+                delete_entered.set()
+            self.lock.__enter__()
+            self.holder = threading.get_ident()
+            return self
+
+        def __exit__(self, *exc):
+            self.holder = None
+            return self.lock.__exit__(*exc)
+
+    def stalled_apply(self, *args, **kwargs):
+        saving.set()
+        assert delete_entered.wait(timeout=5)
+        if not delete_contended.is_set():
+            assert delete_completed.wait(timeout=5)
         return original(self, *args, **kwargs)
 
     def delete_connection():
-        writing.wait(timeout=5)
+        assert saving.wait(timeout=5)
+        deleting.set()
         configs.delete_service(model_id)
         deleted.append(True)
+        delete_completed.set()
 
-    monkeypatch.setattr(ModelConfigs, 'save_many', stalled_save)
-    deleting = threading.Thread(target=delete_connection)
-    deleting.start()
-    receipt = configs.save_connection('https://models.example/v1', 'test-secret',
-                                      [{'kind': 'agent', 'modelIds': ['chat-a']}],
-                                      provider_id=provider_id)
-    deleting.join(timeout=5)
+    monkeypatch.setattr(configs, 'lock', TrackedLock(configs.lock))
+    monkeypatch.setattr(ModelConfigs, '_apply_many', stalled_apply)
+    deleting_thread = threading.Thread(target=delete_connection)
+    deleting_thread.start()
+    try:
+        receipt = configs.save_connection('https://models.example/v1', 'test-secret',
+                                          [{'kind': 'agent', 'modelIds': ['chat-a']}],
+                                          provider_id=provider_id)
+    finally:
+        delete_completed.set()
+        deleting_thread.join(timeout=5)
+    assert not deleting_thread.is_alive()
     assert deleted == [True]
     assert [item['kind'] for item in receipt['saved']] == ['agent']
     assert configs.list() == []
