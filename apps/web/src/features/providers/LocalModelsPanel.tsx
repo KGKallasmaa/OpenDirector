@@ -517,6 +517,7 @@ export function LocalModelsPanel({
   useEffect(client.watchLibrary, [client.watchLibrary]);
   const [pending, setPending] = useState<string | null>(null);
   const operating = useRef<string | null>(null);
+  const operateToken = useRef(0);
   const [removing, setRemoving] = useState<string | null>(null);
   const [failure, setFailure] = useState("");
   const snapshot = client.snapshot;
@@ -555,18 +556,28 @@ export function LocalModelsPanel({
     (wizard && acceleration[wizard.id]) ?? target?.accelerated ?? true);
   const operate = async (id: string, run: () => Promise<void>) => {
     if (operating.current !== null || client.submitting[id]) return;
+    const token = ++operateToken.current;
     operating.current = id;
     setPending(id);
     setFailure("");
     try {
       await run();
     } catch (error) {
-      setFailure(errorMessage(error));
+      if (operateToken.current === token) setFailure(errorMessage(error));
     } finally {
+      if (operateToken.current === token) {
+        operating.current = null;
+        setPending(null);
+      }
+    }
+  };
+  useEffect(() => {
+    if (pending !== null && client.submitting[pending]?.state === "unknown") {
+      operateToken.current++;
       operating.current = null;
       setPending(null);
     }
-  };
+  }, [client.submitting, pending]);
   if (!snapshot?.library)
     return (
       <section className="cw-omni-models" aria-busy={!client.error}>

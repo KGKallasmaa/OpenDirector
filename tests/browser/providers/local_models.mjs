@@ -1308,6 +1308,161 @@ try {
       await unrouteAction();
       await leaveDeployWizard();
     }
+    {
+      let posts = 0;
+      let actionMode = "hold";
+      const actionGate = Promise.withResolvers();
+      let snapshotMode = "baseline";
+      const unrouteSnapshot = await installSnapshotRoute(page, snapshotUrl, async (json) => {
+        if (snapshotMode === "accepted") json.deployments.push(acceptedProgressDeployment);
+        return json;
+      });
+      const unrouteAction = await installRoute(page, actionUrl, async (route) => {
+        posts++;
+        if (actionMode === "hold") await actionGate.promise;
+        if (actionMode === "lateFail") {
+          await route.fulfill({ status: 503, json: { detail: "late server error" } });
+          return;
+        }
+        if (actionMode === "accept") {
+          await route.fulfill({ json: { deployment: errorRecoveryDeployment } });
+        }
+      });
+      const button = await openDeployWizard();
+      await button.click();
+      await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
+      for (let attempt = 0; attempt < 300 && posts < 1; attempt++)
+        await page.waitForTimeout(10);
+      assert.equal(posts, 1);
+      assert.ok(await button.isDisabled());
+      await dialog.getByRole("status").filter({ hasText: unknownText }).waitFor({ timeout: 12000 });
+      assert.ok(await button.isDisabled());
+      assert.equal(await dialog.locator(".cw-omni-steps").count(), 0);
+      assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
+      await button.evaluate((element) => element.click());
+      await page.waitForTimeout(50);
+      assert.equal(posts, 1);
+      const recheck = dialog.getByRole("button", { name: recheckText, exact: true });
+      assert.ok(await recheck.isEnabled());
+      actionMode = "lateFail";
+      actionGate.resolve();
+      await dialog.getByRole("alert").filter({ hasText: "late server error" }).waitFor();
+      await dialog.getByRole("status").filter({ hasText: unknownText }).waitFor();
+      assert.ok(await button.isDisabled());
+      assert.equal(posts, 1);
+      await recheck.click();
+      await waitEnabled(button, 3000);
+      await dialog.getByRole("alert").filter({ hasText: "late server error" }).waitFor();
+      assert.equal(await dialog.getByRole("status").filter({ hasText: unknownText }).count(), 0);
+      assert.equal(posts, 1);
+      snapshotMode = "accepted";
+      actionMode = "accept";
+      await button.click();
+      await dialog.getByText(progressingText, { exact: true }).waitFor();
+      assert.equal(posts, 2);
+      assert.equal(await dialog.getByRole("status").filter({ hasText: unknownText }).count(), 0);
+      await unrouteSnapshot();
+      await unrouteAction();
+      await leaveDeployWizard();
+    }
+    {
+      let posts = 0;
+      let actionMode = "hold";
+      const actionGate = Promise.withResolvers();
+      let snapshotMode = "baseline";
+      const unrouteSnapshot = await installSnapshotRoute(page, snapshotUrl, async (json) => {
+        if (snapshotMode === "accepted") json.deployments.push(acceptedProgressDeployment);
+        return json;
+      });
+      const unrouteAction = await installRoute(page, actionUrl, async (route) => {
+        posts++;
+        if (actionMode === "hold") await actionGate.promise;
+        await route.fulfill({ json: { deployment: errorRecoveryDeployment } });
+      });
+      const button = await openDeployWizard();
+      await button.click();
+      await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
+      await dialog.getByRole("status").filter({ hasText: unknownText }).waitFor({ timeout: 12000 });
+      assert.equal(posts, 1);
+      assert.ok(await button.isDisabled());
+      await button.evaluate((element) => element.click());
+      await page.waitForTimeout(50);
+      assert.equal(posts, 1);
+      snapshotMode = "accepted";
+      actionMode = "accept";
+      actionGate.resolve();
+      await dialog.getByText(progressingText, { exact: true }).waitFor();
+      assert.equal(posts, 1);
+      assert.equal(await dialog.getByRole("status").filter({ hasText: unknownText }).count(), 0);
+      assert.equal(await dialog.getByRole("status").filter({ hasText: submittingText }).count(), 0);
+      await unrouteSnapshot();
+      await unrouteAction();
+      await leaveDeployWizard();
+    }
+    {
+      let posts = 0;
+      let actionMode = "fail";
+      let holdSnapshots = true;
+      let heldReads = 0;
+      let heldActive = 0;
+      let snapshotMode = "baseline";
+      const holdGate = Promise.withResolvers();
+      const unrouteSnapshot = await installSnapshotRoute(page, snapshotUrl, async (json) => {
+        if (holdSnapshots) {
+          heldReads++;
+          heldActive++;
+          try {
+            await holdGate.promise;
+          } finally {
+            heldActive--;
+          }
+        } else if (snapshotMode === "accepted") {
+          json.deployments.push(acceptedProgressDeployment);
+        }
+        return json;
+      });
+      const unrouteAction = await installRoute(page, actionUrl, async (route) => {
+        posts++;
+        if (actionMode === "fail") {
+          await route.fulfill({ status: 503, json: { detail: "server error 503" } });
+          return;
+        }
+        await route.fulfill({ json: { deployment: errorRecoveryDeployment } });
+      });
+      const button = await openDeployWizard();
+      await button.click();
+      await dialog.getByRole("status").filter({ hasText: submittingText }).waitFor();
+      for (let attempt = 0; attempt < 300 && heldReads < 1; attempt++)
+        await page.waitForTimeout(10);
+      assert.ok(heldReads >= 1);
+      await dialog.getByRole("status").filter({ hasText: unknownText }).waitFor({ timeout: 12000 });
+      assert.ok(heldActive >= 1);
+      assert.equal(posts, 1);
+      assert.ok(await button.isDisabled());
+      await button.evaluate((element) => element.click());
+      await page.waitForTimeout(50);
+      assert.equal(posts, 1);
+      holdSnapshots = false;
+      const recheck = dialog.getByRole("button", { name: recheckText, exact: true });
+      await recheck.click();
+      await waitEnabled(button, 3000);
+      await dialog.getByRole("alert").filter({ hasText: "server error 503" }).waitFor();
+      assert.equal(await dialog.getByRole("status").filter({ hasText: unknownText }).count(), 0);
+      assert.equal(posts, 1);
+      holdGate.resolve();
+      for (let attempt = 0; attempt < 300 && heldActive > 0; attempt++)
+        await page.waitForTimeout(10);
+      assert.equal(heldActive, 0);
+      snapshotMode = "accepted";
+      actionMode = "accept";
+      await button.click();
+      await dialog.getByText(progressingText, { exact: true }).waitFor();
+      assert.equal(posts, 2);
+      assert.equal(await dialog.getByRole("status").filter({ hasText: unknownText }).count(), 0);
+      await unrouteSnapshot();
+      await unrouteAction();
+      await leaveDeployWizard();
+    }
     const stoppedDeployment = { id: recipeId + "-stopped", recipeId, state: "stopped", installed: true,
       accelerated: false, errorCode: null, progress: null, totalBytes: 1024, revision: null,
       attempt: 1, statusRevision: 1 };

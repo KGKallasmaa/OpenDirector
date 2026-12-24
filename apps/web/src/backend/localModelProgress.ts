@@ -173,7 +173,7 @@ export function localSubmissionDeadlineOutcome(
   submission: LocalSubmission,
   now: number,
 ): "unknown" | "wait" {
-  if (submission.state !== "reconciling") return "wait";
+  if (submission.state === "unknown") return "wait";
   if (
     submission.reconcileDeadline === undefined ||
     now < submission.reconcileDeadline
@@ -190,6 +190,12 @@ export function localSubmissionSnapshotOutcome(
 ): "settled" | "release" | "unknown" | "reconcile" | "wait" {
   if (localSubmissionSettled(deployment, submission)) return "settled";
   const baseline = localSubmissionAtBaseline(deployment, submission);
+  if (submission.state === "submitting" || submission.state === "accepted") {
+    return localSubmissionDeadlineOutcome(deployment, submission, options.now) ===
+      "unknown"
+      ? "unknown"
+      : "wait";
+  }
   if (submission.state === "reconciling") {
     if (baseline) {
       if (submission.releaseOnBaseline || options.manual) return "release";

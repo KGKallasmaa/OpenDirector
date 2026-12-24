@@ -640,6 +640,76 @@ test("Local deployment waiting hides the submitting state once progress is autho
   assert.equal(localSubmissionWaiting(undefined, receipt), undefined);
 });
 
+test("Submitting and accepted deadlines become unknown without observed progress", () => {
+  const baseline = deployment({
+    id: "deployment-deploy",
+    state: "failed",
+    errorCode: "local_model_download",
+    attempt: 1,
+    statusRevision: 5,
+  });
+  const submitting = submission({
+    action: "deploy",
+    state: "submitting",
+    baseline: undefined,
+    reconcileDeadline: 1000,
+  });
+  assert.equal(localSubmissionDeadlineOutcome(undefined, submitting, 999), "wait");
+  assert.equal(localSubmissionDeadlineOutcome(undefined, submitting, 1000), "unknown");
+  assert.equal(
+    localSubmissionSnapshotOutcome(undefined, submitting, { now: 1000 }),
+    "unknown",
+  );
+
+  const accepted = submission({
+    action: "deploy",
+    state: "accepted",
+    baseline: localDeploymentBaseline(baseline),
+    reconcileDeadline: 1000,
+  });
+  assert.equal(localSubmissionDeadlineOutcome(baseline, accepted, 999), "wait");
+  assert.equal(localSubmissionDeadlineOutcome(baseline, accepted, 1000), "unknown");
+  assert.equal(
+    localSubmissionSnapshotOutcome(baseline, accepted, { now: 1000 }),
+    "unknown",
+  );
+  const progress = deployment({
+    ...baseline,
+    state: "preparing",
+    errorCode: null,
+    attempt: 2,
+    statusRevision: 1,
+  });
+  assert.equal(localSubmissionDeadlineOutcome(progress, accepted, 9999), "wait");
+  assert.equal(
+    localSubmissionSnapshotOutcome(progress, accepted, { now: 9999 }),
+    "settled",
+  );
+
+  const acceptedEmpty = submission({
+    action: "deploy",
+    state: "accepted",
+    baseline: undefined,
+    reconcileDeadline: 1000,
+  });
+  assert.equal(
+    localSubmissionDeadlineOutcome(undefined, acceptedEmpty, 1000),
+    "unknown",
+  );
+  assert.equal(
+    localSubmissionSnapshotOutcome(undefined, acceptedEmpty, { now: 1000 }),
+    "unknown",
+  );
+  assert.equal(
+    localSubmissionSnapshotOutcome(
+      deployment({ attempt: 1, state: "preparing" }),
+      acceptedEmpty,
+      { now: 9999 },
+    ),
+    "settled",
+  );
+});
+
 test("Reconciliation deadline keeps the guard unknown without releasing", () => {
   const failedBaseline = deployment({
     id: "deployment-deploy",
