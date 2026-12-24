@@ -1059,6 +1059,84 @@ test("Local Model Progress — cumulative weights keep bytes across artifacts wh
   assert.equal(current.progressUpdatedAt, 22000);
 });
 
+test("Local Model Progress — percent-only fallback preserves observation age", () => {
+  const deployment = (changes: Partial<LocalDeployment> = {}): LocalDeployment => ({
+    id: "moss",
+    recipeId: "moss-image-sft-comfyui",
+    configId: null,
+    state: "downloading",
+    errorCode: null,
+    installed: false,
+    revision: null,
+    totalBytes: null,
+    progress: null,
+    ...changes,
+  });
+  const percentOnly = {
+    step: "weights",
+    phase: "downloading_weights",
+    percent: 43,
+    sampledAt: 10000,
+    attemptStartedAt: 1000,
+  };
+  let result = reconcileLocalProgress({}, [deployment({ progress: percentOnly })], 11000);
+  let current = result.deployments[0];
+  assert.equal(current.progressRetained, false);
+  assert.equal(current.progressUpdatedAt, 10000);
+  assert.equal(current.progressNotice, null);
+  assert.equal(localProgressMetrics(current).percent, null);
+  const heartbeat = {
+    step: "weights",
+    phase: "downloading_weights",
+    sampledAt: 17000,
+    attemptStartedAt: 1000,
+  };
+  result = reconcileLocalProgress(result.cache, [deployment({ progress: heartbeat })], 18000);
+  current = result.deployments[0];
+  assert.equal(current.progressRetained, true);
+  assert.equal(current.progressUpdatedAt, 10000);
+  assert.equal(current.progress!.percent, 43);
+  assert.equal(current.progress!.sampledAt, 10000);
+  assert.equal(current.progressNotice, null);
+  assert.equal(localProgressAgeSeconds(current.progressUpdatedAt, 18000), 8);
+  const freshPercent = { ...percentOnly, sampledAt: 18000 };
+  result = reconcileLocalProgress(result.cache, [deployment({ progress: freshPercent })], 19000);
+  current = result.deployments[0];
+  assert.equal(current.progressRetained, false);
+  assert.equal(current.progressUpdatedAt, 18000);
+  assert.equal(current.progress!.percent, 43);
+  assert.equal(current.progress!.sampledAt, 18000);
+  assert.equal(current.progressNotice, null);
+  const freshBytes = {
+    step: "weights",
+    phase: "downloading_weights",
+    completedBytes: 50,
+    totalBytes: 100,
+    sampledAt: 20000,
+    attemptStartedAt: 1000,
+  };
+  result = reconcileLocalProgress(result.cache, [deployment({ progress: freshBytes })], 21000);
+  current = result.deployments[0];
+  assert.equal(current.progressRetained, false);
+  assert.equal(current.progressUpdatedAt, 20000);
+  assert.equal(current.progress!.sampledAt, 20000);
+  assert.equal(localProgressMetrics(current).percent, 50);
+  assert.equal(current.progressNotice, null);
+  const retried = {
+    step: "weights",
+    phase: "downloading_weights",
+    percent: 0,
+    sampledAt: 21000,
+    attemptStartedAt: 2000,
+  };
+  const reset = reconcileLocalProgress(result.cache, [deployment({ progress: retried })], 22000).deployments[0];
+  assert.equal(reset.progressNotice, "reset");
+  assert.equal(reset.progressRetained, false);
+  assert.equal(reset.progress!.percent, 0);
+  assert.equal(reset.progress!.sampledAt, 21000);
+  assert.equal(reset.progressUpdatedAt, 21000);
+});
+
 test("Local Model Progress — total-only heartbeat preserves byte observation age", () => {
   const deployment = (changes: Partial<LocalDeployment> = {}): LocalDeployment => ({
     id: "moss",

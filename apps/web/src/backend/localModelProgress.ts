@@ -160,7 +160,10 @@ function inheritsTransferObservation(
 ): boolean {
   return (
     (validNumber(previous.completedBytes) && !validNumber(next.completedBytes)) ||
-    (validNumber(previous.bytesPerSecond) && !validNumber(next.bytesPerSecond))
+    (validNumber(previous.bytesPerSecond) && !validNumber(next.bytesPerSecond)) ||
+    (validNumber(previous.percent) &&
+      !validNumber(next.percent) &&
+      !validNumber(next.completedBytes))
   );
 }
 
