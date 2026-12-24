@@ -543,11 +543,32 @@ def test_stop_all_clears_state_and_stops_orphans(tmp_path, monkeypatch):
                                               encoding='utf-8')
     supervisor = module.Supervisor(installer)
     monkeypatch.setattr(supervisor, 'healthy', lambda port, timeout=2: False)
+    orphan_pid = 4242 if os.getpid() != 4242 else 4243
     killed = []
-    monkeypatch.setattr(supervisor, 'runtime_pids', lambda: [4242])
+    monkeypatch.setattr(supervisor, 'runtime_pids', lambda: [orphan_pid])
     monkeypatch.setattr(module, '_terminate', lambda pid: killed.append(pid))
     assert supervisor.stop_all() == 1
-    assert killed == [4242]
+    assert killed == [orphan_pid]
+    assert not installer.layout.runtime_state.exists()
+
+
+def test_stop_all_skips_current_process_pid(tmp_path, monkeypatch):
+    from opendirector.local_h3 import supervisor as module
+    from opendirector.local_h3.installer import Installer
+
+    installer = Installer(tmp_path)
+    installer.layout.ensure()
+    installer.layout.runtime_state.write_text('{"pid": 999, "port": 18998, "startedAt": 0}',
+                                              encoding='utf-8')
+    supervisor = module.Supervisor(installer)
+    monkeypatch.setattr(supervisor, 'healthy', lambda port, timeout=2: False)
+    current_pid = os.getpid()
+    orphan_pid = 4242 if current_pid != 4242 else 4243
+    killed = []
+    monkeypatch.setattr(supervisor, 'runtime_pids', lambda: [current_pid, orphan_pid])
+    monkeypatch.setattr(module, '_terminate', lambda pid: killed.append(pid))
+    assert supervisor.stop_all() == 1
+    assert killed == [orphan_pid]
     assert not installer.layout.runtime_state.exists()
 
 
