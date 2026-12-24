@@ -148,10 +148,38 @@ function carriesMissingMetrics(
   );
 }
 
+function isCumulativeWeightProgress(
+  progress: NonNullable<LocalDeployment["progress"]>,
+): boolean {
+  return progress.step === "weights" || progress.phase === "downloading_weights";
+}
+
+function inheritsTransferObservation(
+  previous: NonNullable<LocalDeployment["progress"]>,
+  next: NonNullable<LocalDeployment["progress"]>,
+): boolean {
+  return (
+    (validNumber(previous.completedBytes) && !validNumber(next.completedBytes)) ||
+    (validNumber(previous.bytesPerSecond) && !validNumber(next.bytesPerSecond))
+  );
+}
+
 function compatibleProgress(
   previous: NonNullable<LocalDeployment["progress"]>,
   next: NonNullable<LocalDeployment["progress"]>,
 ): boolean {
+  const previousAttempt = validNumber(previous.attemptStartedAt)
+    ? previous.attemptStartedAt
+    : null;
+  const nextAttempt = validNumber(next.attemptStartedAt)
+    ? next.attemptStartedAt
+    : null;
+  if (
+    previousAttempt !== null &&
+    nextAttempt !== null &&
+    previousAttempt !== nextAttempt
+  )
+    return false;
   const previousPhase = validText(previous.phase) ? previous.phase : null;
   const nextPhase = validText(next.phase) ? next.phase : null;
   if (previousPhase && nextPhase && previousPhase !== nextPhase) return false;
@@ -163,7 +191,10 @@ function compatibleProgress(
     : null;
   const nextArtifact = validText(next.artifact) ? next.artifact : null;
   if (previousArtifact && nextArtifact && previousArtifact !== nextArtifact)
-    return false;
+    return (
+      isCumulativeWeightProgress(previous) &&
+      isCumulativeWeightProgress(next)
+    );
   return true;
 }
 
@@ -180,7 +211,7 @@ function mergeProgress(
     merged.percent = previous.percent;
   if (!validNumber(next.bytesPerSecond) && validNumber(previous.bytesPerSecond))
     merged.bytesPerSecond = previous.bytesPerSecond;
-  if (!hasTransferMetrics(next)) {
+  if (inheritsTransferObservation(previous, next)) {
     const previousSampledAt = localProgressSampledAt(previous);
     if (previousSampledAt !== null) merged.sampledAt = previousSampledAt;
   }
@@ -274,11 +305,17 @@ export function reconcileLocalProgress(
       if (prior?.progress && !reset && compatibleProgress(prior.progress, progress)) {
         const previousHasMetrics = hasTransferMetrics(prior.progress);
         if (carriesMissingMetrics(prior.progress, progress, previousHasMetrics)) {
+          const inheritedObservation = inheritsTransferObservation(
+            prior.progress,
+            progress,
+          );
           effective = mergeProgress(prior.progress, progress);
-          if (!hasTransferMetrics(progress) && previousHasMetrics) {
+          if (inheritedObservation) {
             retained = true;
-            updatedAt =
+            const preserved =
               localProgressSampledAt(prior.progress) ?? prior.updatedAt ?? now;
+            updatedAt = preserved;
+            effective = { ...effective, sampledAt: preserved };
           }
         }
       }

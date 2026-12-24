@@ -975,3 +975,132 @@ test("Local Model Progress — partial heartbeat keeps trusted byte evidence", (
   assert.equal(current.progress!.completedBytes, 44);
   assert.equal(current.progressNotice, null);
 });
+
+test("Local Model Progress — cumulative weights keep bytes across artifacts while packages switch", () => {
+  const deployment = (changes: Partial<LocalDeployment> = {}): LocalDeployment => ({
+    id: "moss",
+    recipeId: "moss-image-sft-comfyui",
+    configId: null,
+    state: "downloading",
+    errorCode: null,
+    installed: false,
+    revision: null,
+    totalBytes: null,
+    progress: null,
+    ...changes,
+  });
+  const weightsA = {
+    step: "weights",
+    phase: "downloading_weights",
+    artifact: "artifact-A",
+    completedBytes: 43,
+    totalBytes: 100,
+    percent: 43,
+    sampledAt: 10000,
+    attemptStartedAt: 1000,
+  };
+  let result = reconcileLocalProgress({}, [deployment({ progress: weightsA })], 11000);
+  const weightsBPartial = {
+    step: "weights",
+    phase: "downloading_weights",
+    artifact: "artifact-B",
+    sampledAt: 15000,
+    attemptStartedAt: 1000,
+  };
+  result = reconcileLocalProgress(result.cache, [
+    deployment({ progress: weightsBPartial }),
+  ], 16000);
+  let current = result.deployments[0];
+  assert.equal(current.progressNotice, null);
+  assert.equal(current.progressRetained, true);
+  assert.equal(current.progressUpdatedAt, 10000);
+  assert.equal(current.progress!.artifact, "artifact-B");
+  assert.equal(current.progress!.completedBytes, 43);
+  assert.equal(current.progress!.totalBytes, 100);
+  assert.equal(current.progress!.percent, 43);
+  assert.equal(current.progress!.sampledAt, 10000);
+  const resetPartial = {
+    step: "weights",
+    phase: "downloading_weights",
+    artifact: "artifact-B",
+    sampledAt: 18000,
+    attemptStartedAt: 2000,
+  };
+  const reset = reconcileLocalProgress(result.cache, [
+    deployment({ progress: resetPartial }),
+  ], 19000).deployments[0];
+  assert.equal(reset.progressNotice, "reset");
+  assert.equal(reset.progressRetained, false);
+  assert.equal(reset.progress!.completedBytes, undefined);
+  const packageA = {
+    phase: "downloading_package",
+    artifact: "pkg-A",
+    completedBytes: 1000,
+    totalBytes: 4096,
+    percent: 24,
+    sampledAt: 20000,
+    attemptStartedAt: 1000,
+  };
+  let packages = reconcileLocalProgress({}, [deployment({ progress: packageA })], 21000);
+  const packageBPartial = {
+    phase: "downloading_package",
+    artifact: "pkg-B",
+    sampledAt: 22000,
+    attemptStartedAt: 1000,
+  };
+  packages = reconcileLocalProgress(packages.cache, [
+    deployment({ progress: packageBPartial }),
+  ], 23000);
+  current = packages.deployments[0];
+  assert.equal(current.progressNotice, null);
+  assert.equal(current.progressRetained, false);
+  assert.equal(current.progress!.artifact, "pkg-B");
+  assert.equal(current.progress!.completedBytes, undefined);
+  assert.equal(current.progressUpdatedAt, 22000);
+});
+
+test("Local Model Progress — total-only heartbeat preserves byte observation age", () => {
+  const deployment = (changes: Partial<LocalDeployment> = {}): LocalDeployment => ({
+    id: "moss",
+    recipeId: "moss-image-sft-comfyui",
+    configId: null,
+    state: "downloading",
+    errorCode: null,
+    installed: false,
+    revision: null,
+    totalBytes: null,
+    progress: null,
+    ...changes,
+  });
+  const moving = {
+    step: "weights",
+    phase: "downloading_weights",
+    artifact: "artifact-A",
+    completedBytes: 43,
+    totalBytes: 100,
+    percent: 43,
+    bytesPerSecond: 1024,
+    sampledAt: 10000,
+    attemptStartedAt: 1000,
+  };
+  let result = reconcileLocalProgress({}, [deployment({ progress: moving })], 11000);
+  const totalOnly = {
+    step: "weights",
+    phase: "downloading_weights",
+    artifact: "artifact-A",
+    totalBytes: 100,
+    sampledAt: 17000,
+    attemptStartedAt: 1000,
+  };
+  result = reconcileLocalProgress(result.cache, [deployment({ progress: totalOnly })], 18000);
+  const current = result.deployments[0];
+  assert.equal(current.progressNotice, null);
+  assert.equal(current.progressRetained, true);
+  assert.equal(current.progressUpdatedAt, 10000);
+  assert.equal(current.progress!.completedBytes, 43);
+  assert.equal(current.progress!.totalBytes, 100);
+  assert.equal(current.progress!.percent, 43);
+  assert.equal(current.progress!.bytesPerSecond, 1024);
+  assert.equal(current.progress!.sampledAt, 10000);
+  assert.equal(localProgressMetrics(current, 18000).speed, 0);
+});
