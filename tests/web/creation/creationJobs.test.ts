@@ -4,11 +4,13 @@ import {
   creationJobs,
   creationJobPreview,
   applyCreationPreview,
+  generationProjectionNeedsRefresh,
 } from "../../../apps/web/src/backend/creationJobs.ts";
 import { creationClient } from "../../../apps/web/src/backend/creationClient.ts";
 import type { ProjectSnapshot } from "../../../apps/web/src/contracts/generated.ts";
 import projectFixture from "../../fixtures/creation-project.json" with { type: "json" };
 import { recoverGeneration } from "../../../apps/web/src/backend/generation.ts";
+import { getActiveLocale, setActiveLocale } from "../../../apps/web/src/i18n/messages.ts";
 import {
   generationTaskActions,
   parseGenerationJob,
@@ -18,6 +20,13 @@ import {
 import {
   JobFailureNotifications,
 } from "../../../apps/web/src/features/canvas/workspace/jobFailureNotifications.ts";
+
+test("generation projection refreshes on live revision changes at the same cursor", () => {
+  assert.equal(generationProjectionNeedsRefresh(5, 5, "zh-CN", "zh-CN", 2, 2), false);
+  assert.equal(generationProjectionNeedsRefresh(5, 5, "zh-CN", "zh-CN", 3, 2), true);
+  assert.equal(generationProjectionNeedsRefresh(5, 5, "en-US", "zh-CN", 2, 2), true);
+  assert.equal(generationProjectionNeedsRefresh(5, 4, "zh-CN", "zh-CN", 2, 2), true);
+});
 
 // Creation Jobs
 {
@@ -39,6 +48,69 @@ import {
       active,
     };
   }
+
+  test("history distinguishes the recorded Harness execution model from its selection", () => {
+    const { snapshot, active } = fixture();
+    const job = {
+      ...active,
+      inputSnapshot: {
+        ...active.inputSnapshot,
+        model: {
+          ...active.inputSnapshot.model,
+          connectionType: "harness" as const,
+          modelId: "codex-agent",
+          harnessModelId: "selected-a",
+          harnessModelExplicit: true,
+        },
+      },
+    };
+    const rows = creationJobs({ ...snapshot, jobs: [job, { ...job, id: "finished", harnessExecutionModelId: "reported-b" }] });
+    assert.match(rows[0]!.generationSource!.label, /Codex/);
+    assert.equal(rows[0]!.generationSource!.executionModel, "reported-b");
+    assert.equal(rows[1]!.generationSource!.executionModel, undefined);
+    assert.equal(rows[1]!.generationSource!.selectedModel, "selected-a");
+    assert.equal(creationJobs(snapshot)[0]!.generationSource!.label, active.inputSnapshot.model.modelId);
+  });
+
+  test("the Chinese canvas notification keeps Harness recovery instructions", () => {
+    const { snapshot, active } = fixture();
+    const model = { ...active.inputSnapshot.model, protocol: "harness_cli" as const };
+    for (const [category, providerCode, expected] of [
+      ["submission_unknown", "harness_connection_lost", /先核对/],
+      ["submission_unknown", "harness_timeout", /先核对/],
+      ["protocol", "harness_text_invalid", /检查原结果/],
+    ] as const) {
+      const job = {
+        ...active, status: "failed" as const, inputSnapshot: { ...active.inputSnapshot, model },
+        errorDetails: { category, providerCode, stage: "submit" as const, message: "生成失败。", suggestion: "" },
+      };
+      const [row] = creationJobs({ ...snapshot, jobs: [job] });
+      assert.match(row!.failure!, expected);
+    }
+  });
+
+  test("catalogue timeouts say the generation was not sent in both locales", () => {
+    const { snapshot, active } = fixture();
+    const job = {
+      ...active, status: "failed" as const,
+      errorDetails: {
+        category: "temporary" as const, stage: "submit" as const, providerCode: "harness_catalog_timeout",
+        message: "读取 Harness 模型列表超时。未提交生成请求，请稍后重试。", suggestion: "可以保留当前能力验证。",
+      },
+    };
+    const previous = getActiveLocale();
+    try {
+      for (const [locale, expected] of [["en-US", /No generation request was sent\. Try again shortly/],
+        ["zh-CN", /未提交生成请求，请稍后重试/]] as const) {
+        setActiveLocale(locale);
+        const [row] = creationJobs({ ...snapshot, jobs: [job] });
+        assert.match(row!.message!, expected);
+        assert.match(row!.failure!, expected);
+      }
+    } finally {
+      setActiveLocale(previous);
+    }
+  });
 
   test("Creation Jobs — fixture / creationJobs", async () => {
     // the history projection retains the execution revision used by confirmed recovery
@@ -83,6 +155,30 @@ import {
       );
       assert.equal(rows.find((j) => j.id === active.id)!.status, "cancelled");
       assert.equal(rows.find((j) => j.id === active.id)!.activityPhase, undefined);
+      const [running] = creationJobs({
+        ...snapshot,
+        jobs: [{
+          ...active,
+          phase: "poll",
+          liveStage: "running",
+          liveConfirmedAt: 1234,
+        }],
+      });
+      assert.equal(running!.activityPhase, "generating");
+      assert.equal(running!.liveStage, "running");
+      assert.equal(running!.liveConfirmedAt, 1234);
+      const [queued] = creationJobs({
+        ...snapshot,
+        jobs: [{
+          ...active,
+          phase: "poll",
+          liveStage: "queued",
+          liveConfirmedAt: 5678,
+        }],
+      });
+      assert.equal(queued!.activityPhase, "queued");
+      assert.equal(queued!.liveStage, "queued");
+      assert.equal(queued!.liveConfirmedAt, 5678);
       release("blob:history");
       const preview = await pending;
       const historical = rows.find((j) => j.id !== active.id)!;

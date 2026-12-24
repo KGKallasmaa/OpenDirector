@@ -2382,6 +2382,10 @@ test("subscribe requests protocol=2 and routes bootstrap, live frames, and proje
   const editSessions: { mode: "edit" | "preview" }[] = [];
   const assistantRuns: unknown[] = [];
   const jobPhases: [string, string | null][] = [];
+  const jobActivities: [
+    string,
+    { stage?: "queued" | "running"; confirmedAt?: number } | null,
+  ][] = [];
   let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
   let aborted = false;
   const encoder = new TextEncoder();
@@ -2413,6 +2417,9 @@ test("subscribe requests protocol=2 and routes bootstrap, live frames, and proje
   client.listenEditSession((state) => editSessions.push(state));
   client.listenAssistantRuns((runs) => assistantRuns.push(runs));
   client.listenJobPhase((jobId, phase) => jobPhases.push([jobId, phase]));
+  client.listenJobActivity((jobId, activity) =>
+    jobActivities.push([jobId, activity]),
+  );
 
   try {
     await client.open();
@@ -2431,6 +2438,9 @@ test("subscribe requests protocol=2 and routes bootstrap, live frames, and proje
         editSession: { mode: "edit" },
         assistantRuns: { active: ["conv-1"] },
         jobPhases: { "job-1": "running" },
+        jobActivity: {
+          "job-1": { stage: "queued", confirmedAt: 100 },
+        },
       },
     });
     push({
@@ -2453,11 +2463,22 @@ test("subscribe requests protocol=2 and routes bootstrap, live frames, and proje
       { id: "gap", phase: "poll", status: "running" } as ProjectSnapshot["jobs"][number],
     ] };
     push({ type: "job_phase", projectId: snapshot.project.id, data: { jobId: "gap", phase: "download" } });
+    push({
+      type: "job_activity",
+      projectId: snapshot.project.id,
+      data: {
+        jobId: "gap",
+        activity: { stage: "running", confirmedAt: 200 },
+      },
+    });
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(client.generationSnapshot().jobs[0]!.phase, "download");
+    assert.equal(client.generationSnapshot().jobs[0]!.liveStage, "running");
+    assert.equal(client.generationSnapshot().jobs[0]!.liveConfirmedAt, 200);
     assert.equal(client.snapshot.jobs[0]!.phase, "poll");
+    assert.equal(client.snapshot.jobs[0]!.liveStage, undefined);
     client.snapshot = { ...client.snapshot, jobs: originalJobs };
-    push({ type: "bootstrap", projectId: snapshot.project.id, data: { jobPhases: {} } });
+    push({ type: "bootstrap", projectId: snapshot.project.id, data: { jobPhases: {}, jobActivity: {} } });
     push({
       type: "project_event",
       projectId: snapshot.project.id,
@@ -2486,8 +2507,121 @@ test("subscribe requests protocol=2 and routes bootstrap, live frames, and proje
       ["gap", "download"],
       ["gap", null],
     ]);
+    assert.deepEqual(jobActivities, [
+      ["job-1", { stage: "queued", confirmedAt: 100 }],
+      ["gap", { stage: "running", confirmedAt: 200 }],
+      ["job-1", null],
+      ["gap", null],
+    ]);
     assert.equal(client.snapshot.eventCursor, nextSnapshot.eventCursor);
     assert.equal(aborted, true);
+  } finally {
+    client.close();
+    globalThis.fetch = original;
+  }
+});
+
+test("creationClient — reconnect clears ephemeral live activity and converges over snapshot live fields", async () => {
+  const original = globalThis.fetch;
+  const snapshot = empty();
+  const liveJob = {
+    id: "job-live",
+    phase: "poll",
+    status: "running",
+    liveStage: "running",
+    liveConfirmedAt: 111,
+  } as unknown as ProjectSnapshot["jobs"][number];
+  const liveSnapshot = { ...snapshot, jobs: [liveJob] };
+  const requests: string[] = [];
+  const jobActivities: [
+    string,
+    { stage?: "queued" | "running"; confirmedAt?: number } | null,
+  ][] = [];
+  const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const encoder = new TextEncoder();
+
+  globalThis.fetch = async (url, options = {}) => {
+    const path = String(url);
+    requests.push(path);
+    if (path.endsWith("/open-canvas"))
+      return Response.json({ snapshot: liveSnapshot, edges: [] });
+    if (path.includes("/views/")) return new Response(null, { status: 204 });
+    if (path.endsWith("/canvas"))
+      return Response.json({ snapshot: liveSnapshot, edges: [] });
+    if (path.includes("/subscribe")) {
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controllers.push(controller);
+          },
+        }),
+      );
+    }
+    throw new Error(`Unexpected request ${path}`);
+  };
+
+  const client = new CreationClient(snapshot.project.id);
+  client.listenJobActivity((jobId, activity) =>
+    jobActivities.push([jobId, activity]),
+  );
+  const push = (
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    frame: Record<string, unknown>,
+  ) => controller.enqueue(encoder.encode(`${JSON.stringify(frame)}\n`));
+
+  try {
+    await client.open();
+    assert.equal(client.generationSnapshot().jobs[0]!.liveStage, undefined);
+    assert.equal(client.generationSnapshot().jobs[0]!.liveConfirmedAt, undefined);
+    assert.ok(controllers[0]);
+    push(controllers[0]!, {
+      type: "bootstrap",
+      projectId: snapshot.project.id,
+      data: {
+        jobPhases: {},
+        jobActivity: {
+          "job-live": { stage: "queued", confirmedAt: 100 },
+        },
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(client.generationSnapshot().jobs[0]!.liveStage, "queued");
+    assert.equal(client.generationSnapshot().jobs[0]!.liveConfirmedAt, 100);
+    const activeRevision = client.generationRevision();
+    controllers[0]!.error(new Error("stream dropped"));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(jobActivities.at(-1), ["job-live", null]);
+    assert.equal(client.generationSnapshot().jobs[0]!.liveStage, undefined);
+    assert.equal(client.generationSnapshot().jobs[0]!.liveConfirmedAt, undefined);
+    assert.ok(client.generationRevision() > activeRevision);
+    assert.equal(client.snapshot.eventCursor, snapshot.eventCursor);
+    for (let i = 0; i < 150 && controllers.length < 2; i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(controllers.length, 2);
+    assert.ok(requests.filter((path) => path.includes("/subscribe")).length >= 2);
+    push(controllers[1]!, {
+      type: "bootstrap",
+      projectId: snapshot.project.id,
+      data: { jobPhases: {}, jobActivity: {} },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(client.generationSnapshot().jobs[0]!.liveStage, undefined);
+    assert.equal(client.generationSnapshot().jobs[0]!.liveConfirmedAt, undefined);
+    push(controllers[1]!, {
+      type: "job_activity",
+      projectId: snapshot.project.id,
+      data: {
+        jobId: "job-live",
+        activity: { stage: "running", confirmedAt: 300 },
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(client.generationSnapshot().jobs[0]!.liveStage, "running");
+    assert.equal(client.generationSnapshot().jobs[0]!.liveConfirmedAt, 300);
+    client.stopSubscription();
+    assert.deepEqual(jobActivities.at(-1), ["job-live", null]);
+    assert.equal(client.generationSnapshot().jobs[0]!.liveStage, undefined);
+    assert.equal(client.generationSnapshot().jobs[0]!.liveConfirmedAt, undefined);
   } finally {
     client.close();
     globalThis.fetch = original;
@@ -2811,4 +2945,104 @@ test("same batch candidate slots keep independent replay identities without chan
   assert.equal(new Set(ids).size, 4);
   await assert.rejects(submit(2));
   assert.equal(ids[4], ids[2]);
+});
+
+test("canvas submissions and group retries use the current project Harness", async () => {
+  const previousFetch = globalThis.fetch;
+  const snapshot = empty();
+  const client = new CreationClient(snapshot.project.id);
+  client.install(snapshot);
+  const seen: (string | null)[] = [];
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).endsWith("/commands")) return Response.json({ snapshot, edges: [] });
+    seen.push(new Headers(init?.headers).get("X-OpenDirector-Harness"));
+    return Response.json({ ...JSON.parse(String(init?.body)), status: "accepted", jobIds: [], issues: [],
+      changed: [], eventCursor: snapshot.eventCursor });
+  };
+  try {
+    const groupId = crypto.randomUUID();
+    await client.command("pipeline.start", { scope: { kind: "group", groupId }, cachePolicy: "force_all" });
+    await client.command("pipeline.retry", { executionId: crypto.randomUUID() });
+    client.activeHarness = "default";
+    await client.command("pipeline.start", { scope: { kind: "group", groupId }, cachePolicy: "force_all" });
+    client.activeHarness = "claude";
+    await client.command("pipeline.retry", { executionId: crypto.randomUUID() });
+    client.activeHarness = "codex";
+    await client.command("generation.submit", { specId: crypto.randomUUID(), expectedSpecRevision: 1 });
+    assert.deepEqual(seen, ["pending", "pending", "default", "claude", "codex"]);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("ordinary edits refresh the canvas without probing the selected Harness", async (t) => {
+  const snapshot = empty();
+  const client = new CreationClient(snapshot.project.id);
+  client.install(snapshot);
+  client.activeHarness = "codex";
+  client.activeHarnessModel = "picked";
+  let cursor = snapshot.eventCursor;
+  const requests: { method: string; runtime: string | null; model: string | null }[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    const headers = new Headers(options.headers);
+    requests.push({
+      method: options.method ?? "GET",
+      runtime: headers.get("X-OpenDirector-Harness"),
+      model: headers.get("X-OpenDirector-Harness-Model"),
+    });
+    if (url.endsWith("/canvas")) {
+      return Response.json({ snapshot: { ...snapshot, eventCursor: cursor }, edges: [] });
+    }
+    return Response.json({ status: "applied", changed: [], eventCursor: ++cursor });
+  });
+
+  try {
+    const receipts = await Promise.all([
+      client.command("canvas.update", { itemId: crypto.randomUUID(), title: "First edit" }),
+      client.command("canvas.update", { itemId: crypto.randomUUID(), title: "Second edit" }),
+    ]);
+    assert.deepEqual(receipts.map((receipt) => receipt.eventCursor), [2, 3]);
+    assert.deepEqual(requests, [
+      { method: "POST", runtime: null, model: null },
+      { method: "GET", runtime: null, model: null },
+      { method: "POST", runtime: null, model: null },
+      { method: "GET", runtime: null, model: null },
+    ]);
+  } finally {
+    client.close();
+  }
+});
+
+test("new generation attempts use the current assistant model", async (t) => {
+  const snapshot = empty();
+  const client = new CreationClient(snapshot.project.id);
+  client.install(snapshot);
+  const seen: { type: string; model?: string; runtime: string | null }[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, options: RequestInit) => {
+    const command = JSON.parse(String(options.body));
+    seen.push({
+      type: command.type,
+      model: command.payload.harnessModelId,
+      runtime: new Headers(options.headers).get("X-OpenDirector-Harness"),
+    });
+    return Response.json({ status: "accepted", eventCursor: snapshot.eventCursor });
+  });
+  const specId = crypto.randomUUID();
+  const scope = { kind: "selection" as const, itemIds: [crypto.randomUUID()] };
+  client.activeHarness = "codex";
+  client.activeHarnessModel = "picked";
+  const first = client.command("generation.submit", { specId, expectedSpecRevision: 1 });
+  client.activeHarnessModel = "new-pick";
+  await first;
+  await client.command("pipeline.start", { scope });
+  const executionId = crypto.randomUUID();
+  await client.command("pipeline.retry", { executionId, harnessModelId: "picked" });
+  client.activeHarnessModel = null;
+  await client.command("pipeline.retry", { executionId, harnessModelId: "picked" });
+  assert.deepEqual(seen, [
+    { type: "generation.submit", model: "picked", runtime: "codex" },
+    { type: "pipeline.start", model: "new-pick", runtime: "codex" },
+    { type: "pipeline.retry", model: "new-pick", runtime: "codex" },
+    { type: "pipeline.retry", model: undefined, runtime: "codex" },
+  ]);
 });

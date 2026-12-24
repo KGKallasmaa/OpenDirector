@@ -20,14 +20,20 @@ from opendirector.local_h3.moss_runtime import MossManager
 from opendirector_api.main import create_app
 
 
-def deploy(root: Path):
+def deploy(root: Path, desktop: Path):
     files = {item.path: item.path.encode() for item in moss.ARTIFACTS}
     artifacts = tuple(catalog.Artifact(name, len(data), hashlib.sha256(data).hexdigest())
                       for name, data in files.items())
     received = []
 
-    class Weights(BaseHTTPRequestHandler):
+    class FixtureServer(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path == '/v1/models':
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(b'{"object":"list","data":[{"id":"smoke-chat","object":"model"}]}')
+                return
             path = self.path.partition('/resolve/' + moss.REVISION + '/')[2]
             if self.path.startswith('/lvladikov/MOSS-SFT-Distill-4step-LoRA/resolve/') and self.path.endswith('/' + moss.LORA.filename):
                 path = moss.LORA.path
@@ -49,8 +55,9 @@ def deploy(root: Path):
 
     gpu = local_hardware.NvidiaGpu(uuid='GPU-smoke', name='NVIDIA', vram_mb=24576, driver='580.0')
     workspace = root / '工程 data'
-    with ThreadingHTTPServer(('127.0.0.1', 0), Weights) as server, patch.dict(
+    with ThreadingHTTPServer(('127.0.0.1', 0), FixtureServer) as server, patch.dict(
         os.environ, OPENDIRECTOR_DESKTOP_DATA=str(root), OPENDIRECTOR_ROOT=str(workspace),
+        OPENDIRECTOR_DESKTOP_EXECUTABLE=str(desktop),
         OPENDIRECTOR_LOCAL_MOSS_ARGS='--cpu', HF_HOME=str(root / 'weights'),
         HF_ENDPOINT=f'http://127.0.0.1:{server.server_port}'
     ), patch.object(MossManager, 'check_cuda'), patch.object(local_hardware, 'nvidia_gpus', return_value=(gpu,)), patch.multiple(moss, ARTIFACTS=artifacts, LORA=artifacts[-1]):
@@ -80,7 +87,8 @@ def exercise(workspace, weights, received):
         thread = Thread(target=server.run, kwargs={'sockets': [listener]}, daemon=True)
         thread.start()
         try:
-            subprocess.run(['node', Path(__file__).with_name('smoke-moss.mjs'), base], check=True, timeout=960)
+            subprocess.run(['node', Path(__file__).with_name('smoke-moss.mjs'), base,
+                            os.environ['HF_ENDPOINT'] + '/v1'], check=True, timeout=960)
             record = httpx.get(base + url, headers=headers).raise_for_status().json()['deployment']
             supervisor = engine.manager.supervisor
             port = supervisor.running().port
@@ -127,4 +135,4 @@ assert sys.version_info[:2] == (3, 13) and torch.version.cuda == '13.0'
 
 sys.stdout.reconfigure(encoding='utf-8')
 with TemporaryDirectory() as directory:
-    deploy(Path(directory))
+    deploy(Path(directory), Path(sys.argv[1]).resolve(strict=True))

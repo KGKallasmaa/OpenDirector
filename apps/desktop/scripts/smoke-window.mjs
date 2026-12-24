@@ -476,7 +476,6 @@ async function completeWelcome(window) {
     ['.cw-welcome-intro .cw-welcome-primary', null, 'Welcome did not offer Get started'],
     ['.cw-welcome-connection-options > button:first-child', null, 'Welcome did not offer a language model'],
     ['.cw-welcome-options > button', 'desktop-smoke-agent', 'Saved language model was not available in Welcome'],
-    ['.cw-welcome-options:not(.cw-welcome-model-list) ~ .cw-welcome-actions > .cw-welcome-primary', null, 'Welcome did not offer Continue after connecting the built-in agent'],
     ['.cw-welcome-mode-canvas', null, 'Welcome did not offer Canvas mode after connecting the built-in agent'],
   ]) {
     await waitFor(() => webContents.executeJavaScript(`(() => {

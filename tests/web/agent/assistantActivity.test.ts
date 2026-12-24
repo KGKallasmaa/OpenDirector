@@ -696,6 +696,16 @@ const makeConversation = (patch: Partial<Conversation> = {}): Conversation => ({
   ...patch,
 });
 
+test("turns distinguish an automatic image suggestion from the same manual choice", () => {
+  const args = {id: "turn", editing: null};
+  const modelSelections = { image: "ordinary" };
+  for (const automaticImageSelection of [true, false]) {
+    const body = turnRequest(makeConversation({ modelSelections, automaticImageSelection }), args);
+    assert.equal(body.automaticImageSelection, automaticImageSelection);
+    assert.equal(body.modelSelections.image, "ordinary");
+  }
+});
+
 test("Assistant Revision — turnRequest / makeConversation", () => {
   // an ordinary turn carries no revision identity
   {

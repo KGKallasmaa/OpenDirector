@@ -45,6 +45,7 @@ from opendirector.agent.skills import skills
 from opendirector.agent.skill_resources import present as present_skills
 from opendirector.application.providers.model_availability import requests_for
 from opendirector.domain.creation.base import agent_call_command_id, agent_command_id
+from opendirector.domain.creation.harness_sources import HARNESS_CAPABILITIES
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.rule_facts import PROMPT_MAX_LENGTH, REFERENCE_CONTENT_PARTS
 from opendirector.infrastructure.agent_work import prune_work
@@ -97,6 +98,7 @@ class Draft(BaseModel):
     thinking: Literal['auto', 'low', 'medium', 'high'] = 'auto'
     builtinModelThinking: dict[str, Literal['auto', 'low', 'medium', 'high']] = Field(default_factory=dict)
     modelSelections: dict[str, str | None] = Field(default_factory=dict)
+    automaticImageSelection: bool = True
     skills: list[str] = Field(default_factory=list, max_length=1)
 
 
@@ -112,6 +114,7 @@ class Turn(BaseModel):
     runtimeModel: str | None = Field(default=None, max_length=200)
     thinking: Literal['auto', 'low', 'medium', 'high'] = 'auto'
     modelSelections: dict[str, str | None] = Field(default_factory=dict)
+    automaticImageSelection: bool = False
     skills: list[str] = Field(default_factory=list, max_length=1)
     mode: InteractionMode = 'auto'
     planOnly: bool = False
@@ -892,6 +895,10 @@ class Conversations:
             reply = _live_reply(self.projects, project_id, index.get(cid), None)
             return reply == str(uuid5(turn_id, 'assistant'))
 
+    def trace_audit(self, project_id: UUID, turn_id: UUID) -> dict:
+        with self._conv_scope(project_id) as (directory, _):
+            return agent_timing.read_audit(directory, str(turn_id))
+
     def conversation_of(self, project_id: UUID, turn_id: UUID) -> str:
         """Id of the conversation that persisted this executed turn, current or archived."""
         with self._conv_scope(project_id) as (directory, _):
@@ -928,7 +935,7 @@ class Conversations:
                     index.save(current, publish_guard=guard)
                     return with_trace_sources(public_conversation(current), directory)
                 target = {'messages': [], **Draft().model_dump(mode='json', exclude={'clientId'}),
-                          **{key: current[key] for key in ('runtime', 'runtimeModel', 'harnessModels', 'thinking', 'builtinModelThinking', 'modelSelections') if key in current},
+                          **{key: current[key] for key in ('runtime', 'runtimeModel', 'harnessModels', 'thinking', 'builtinModelThinking', 'modelSelections', 'automaticImageSelection') if key in current},
                           'conversationId': requested}
             guard = self._lease_write_guard(project_id, directory, session)
             index.save(target, activate=True, publish_guard=guard)
@@ -1324,6 +1331,10 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         headers['X-Trace-More'] = '1' if next_offset < stat.st_size else '0'
         return Response(content=data, media_type='text/plain', headers=headers)
 
+    @router.get('/turns/{turn_id}/audit')
+    def turn_audit(project_id: UUID, turn_id: UUID):
+        return conversations.trace_audit(project_id, turn_id)
+
     @router.get('/turns/{turn_id}/jobs')
     def turn_jobs(project_id: UUID, turn_id: UUID):
         # Read-only like the trace routes: no session lease, and the Agent trace is not consulted.
@@ -1515,7 +1526,12 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
     async def available_runtimes(project_id: UUID, probe: bool = True):
         await asyncio.to_thread(conversations.path, project_id)
         if probe:
-            return await configured_runtimes()
+            previous = await asyncio.to_thread(configs.harness_verification_snapshot, None)
+            rows = await configured_runtimes()
+            expired = {row['id'] for row in rows if row['status'] == 'needs_login'}
+            if expired:
+                await asyncio.to_thread(configs.expire_harness_verifications, previous, expired)
+            return rows
         catalog = await runtime_catalog_cached()
         return [{**item, 'status': 'not_installed' if not item['available']
                  else ('ready' if item['engine'] == 'opencode' else 'checking')}
@@ -1524,7 +1540,10 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
     @router.get('/runtimes/{runtime}/status')
     async def runtime_detail(project_id: UUID, runtime: Runtime):
         await asyncio.to_thread(conversations.path, project_id)
+        previous = await asyncio.to_thread(configs.harness_verification_snapshot, runtime)
         status = await runtime_status(runtime)
+        if status == 'needs_login':
+            await asyncio.to_thread(configs.expire_harness_verifications, previous, {runtime})
         return {**asdict(runtime_spec(runtime)), 'available': status != 'not_installed', 'status': status}
 
     @router.get('/runtimes/{runtime}/models')
@@ -1554,6 +1573,9 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
 
     async def preferences_for(model_selections: dict) -> dict:
         names = {row['id']: row['modelId'] for row in await asyncio.to_thread(configs.list)}
+        if any(model_id and model_id not in names for model_id in model_selections.values()):
+            sources = await asyncio.to_thread(configs.harness_sources)
+            names.update((row['id'], row['modelId']) for row in sources)
         return {kind: {'modelConfigId': model_id, 'modelName': names.get(model_id)}
                 for kind, model_id in model_selections.items() if model_id}
 
@@ -1568,7 +1590,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         if config is None or prepared is None:
             return None
         def check() -> None:
-            current = configs.resolve(str(plan.get('config_id')), 'agent')
+            current = configs.agent(str(plan.get('config_id')))
             generation.availability.require(current, _assistant_request(current, plan.get('thinking') or 'auto'), prepared)
         return check
 
@@ -1596,11 +1618,11 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         if runtime_name == 'jiuwenswarm' and thinking != 'auto':
             raise ProjectError('JiuwenSwarm 当前使用原生默认推理强度。', 409)
         resolved_model_id = str(model_id) if model_id is not None else model_selections.get('agent')
-        config = await asyncio.to_thread(configs.resolve, str(resolved_model_id), 'agent') if spec.modelSource == 'settings' else None
+        config = await asyncio.to_thread(configs.agent, str(resolved_model_id)) if spec.modelSource == 'settings' else None
         prepared = None
         if config is not None:
             prepared = await asyncio.to_thread(generation.availability.prepare, config)
-            current = await asyncio.to_thread(configs.resolve, str(resolved_model_id), 'agent')
+            current = await asyncio.to_thread(configs.agent, str(resolved_model_id))
             generation.availability.require(current, _assistant_request(current, thinking), prepared)
             config = current
         available = await skills(projects.local.repository, directory) if spec.supportsSkills else []
@@ -1673,6 +1695,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                 'runtime': value.runtime,
                 'runtimeModel': value.runtimeModel,
                 'modelSelections': dict(value.modelSelections),
+                'automaticImageSelection': value.automaticImageSelection,
                 'model': base['model'],
                 'modelId': str(config['id']) if config is not None else None,
                 'modelIsCliDefault': base['model_is_cli_default'],
@@ -1698,7 +1721,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         config_id = message.get('modelConfigId') or message.get('modelId')
         if spec.modelSource == 'settings' and config_id:
             try:
-                config = await asyncio.to_thread(configs.resolve, config_id, 'agent')
+                config = await asyncio.to_thread(configs.agent, config_id)
             except Exception:
                 logger.warning('agent.queue.model_missing project_id=%s message_id=%s',
                                project_id, message.get('id'))
@@ -1870,11 +1893,15 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                 earlier_messages = [item for item in history
                                     if item.get('role') == 'user' and item is not reference_message]
 
+            automatic_image_selection = message.get('automaticImageSelection', False)
+            preferences = plan['preferences']
+            if automatic_image_selection and 'image' in preferences:
+                preferences['image']['automatic'] = True
             context = _build_context_messages(
                 plan['directory'],
                 history,
                 assets,
-                plan['preferences'],
+                preferences,
                 decisions_by_message,
                 current_segment=segment_meta,
                 reference_message=reference_message,
@@ -1963,6 +1990,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                 thinking=plan['thinking'],
                 model_selections=plan['model_selections'],
                 runtime_model=message.get('runtimeModel'),
+                automatic_image_selection=automatic_image_selection,
                 skills=plan['available'],
                 conversation_id=chain.conversation_id,
                 config_fingerprint=config_fingerprint_value,
@@ -2332,10 +2360,9 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                 runtime_model = current_conv.get('runtimeModel')
             if runtime_model is None:
                 runtime_model = (current_conv.get('harnessModels') or {}).get(runtime_name)
-        model_selections = {
-            **dict(initial_user.get('modelSelections') or {}),
-            **dict(current_conv.get('modelSelections') or {}),
-        }
+        draft_models = current_conv.get('modelSelections') or {}
+        model_selections = {**(initial_user.get('modelSelections') or {}), **draft_models}
+        selection = current_conv if 'image' in draft_models else initial_user
         thinking = (
             initial_user.get('thinking')
             or (current_conv.get('thinking') if current_conv.get('runtime') == runtime_name else None)
@@ -2356,7 +2383,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                 if not candidate_id:
                     continue
                 try:
-                    resolved = configs.resolve(str(candidate_id), 'agent')
+                    resolved = configs.agent(str(candidate_id))
                     resolved_id = str(resolved['id'])
                     break
                 except ProjectError:
@@ -2373,13 +2400,18 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             'runtime': runtime_name,
             'runtimeModel': runtime_model,
             'modelSelections': model_selections,
+            'automaticImageSelection': selection.get('automaticImageSelection', False),
             'thinking': thinking,
             'skills': selected_skills,
             'modelId': model_id,
         }
 
-    async def _completed_sse(project_id, cid, turn_id, language) -> StreamingResponse:
-        value = await asyncio.to_thread(conversations.update, project_id, conversation_id=cid)
+    def _task_client_id(task, client_id):
+        return client_id if HARNESS_CAPABILITIES.get(task.get('runtime')) else None
+
+    async def _completed_sse(project_id, cid, turn_id, language, task, client_id) -> StreamingResponse:
+        client_id = _task_client_id(task, client_id)
+        value = await asyncio.to_thread(conversations.update, project_id, conversation_id=cid, client_id=client_id)
         saved_conv = await asyncio.to_thread(_enrich_conversation, project_id, value, decisions, replay=True)
         events = RunEvents()
         events.put({'type': 'end', 'turnId': str(turn_id), 'nextTurnId': None, 'conversation': saved_conv, 'error': None})
@@ -2391,6 +2423,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         accept_language: str | None,
         *,
         ownership: FileLock,
+        client_id: str | None,
         segment_turn_id: UUID,
         task: dict,
         task_stage: str,
@@ -2398,9 +2431,12 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         current_segment_meta: dict,
         claim_execution=None,
     ) -> StreamingResponse:
-        if running(project_id, UUID(task['conversationId'])):
+        conversation_id = UUID(task['conversationId'])
+        if running(project_id, conversation_id):
             raise ProjectError('当前工程已有回复正在执行。', 409, code='project_assistant_busy')
-        current_conv = await asyncio.to_thread(conversations.update, project_id, session)
+        client_id = _task_client_id(task, client_id)
+        draft = {'conversation_id': conversation_id, 'client_id': client_id} if client_id else {}
+        current_conv = await asyncio.to_thread(conversations.update, project_id, session, **draft)
         params = await asyncio.to_thread(_resolve_task_turn_parameters, current_conv, task)
         mode: InteractionMode = task.get('mode', 'ask')
         plan = await _prepare_runtime_and_assets(
@@ -2440,11 +2476,13 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             project_id,
             session,
             begin_segment=seg,
-            conversation_id=UUID(task['conversationId']),
+            conversation_id=conversation_id,
             before_begin=check,
             agent_session=run_session,
+            client_id=client_id,
         )
         plan['run_session'] = run_session
+        plan['client_id'] = client_id
         plan['task_id'] = UUID(task['taskId'])
         plan['task_stage'] = task_stage
         plan['mode'] = mode
@@ -2453,6 +2491,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
             'id': str(segment_turn_id),
             'runtime': params['runtime'],
             'runtimeModel': params['runtimeModel'],
+            'automaticImageSelection': params['automaticImageSelection'],
             'skills': params['skills'],
             'mode': mode,
             'planOnly': False,
@@ -2466,8 +2505,10 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         continuation_id: UUID,
         x_opendirector_session: UUID = Header(),
         accept_language: AcceptLanguage = None,
+        x_opendirector_client_partition: str = Header(default=''),
     ):
         session = str(x_opendirector_session)
+        client_id = client_partition(x_opendirector_client_partition)
         async with admit_turn(project_id, session) as (cid, ownership):
             chain = running(project_id, cid)
             if chain is not None and chain.task is not None and not chain.task.done():
@@ -2487,7 +2528,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                         decisions.claim_continuation, project_id, session, continuation_id, conversation_id=cid,
                     )
                 if claimed['state'] == 'already_completed':
-                    return await _completed_sse(project_id, cid, continuation_id, accept_language)
+                    return await _completed_sse(project_id, cid, continuation_id, accept_language, claimed['task'], client_id)
                 if claimed['state'] == 'already_resuming':
                     if claimed['task'].get('pendingModelTurnId') == str(continuation_id):
                         raise ProjectError('项目存储正忙，请稍后重试。', 409, code='storage_busy')
@@ -2504,6 +2545,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                         session,
                         accept_language,
                         ownership=ownership,
+                        client_id=client_id,
                         segment_turn_id=continuation_id,
                         task=task,
                         task_stage='resuming',
@@ -2535,8 +2577,10 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
         value: PlanConfirmInput,
         x_opendirector_session: UUID = Header(),
         accept_language: AcceptLanguage = None,
+        x_opendirector_client_partition: str = Header(default=''),
     ):
         session = str(x_opendirector_session)
+        client_id = client_partition(x_opendirector_client_partition)
         async with admit_turn(project_id, session) as (cid, ownership):
             tentative_exec_cid = uuid5(task_id, f'execute:{value.planRevision}')
             launching[project_id, cid] = tentative_exec_cid
@@ -2561,13 +2605,13 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                     await asyncio.to_thread(decisions.public_state, project_id, cid)
                     reconciled_task = await asyncio.to_thread(decisions.get_task, project_id, task_id)
                     if reconciled_task and reconciled_task.get('stage') in {'completed', 'waiting_jobs', 'execution_failed'}:
-                        return await _completed_sse(project_id, cid, exec_cid, accept_language)
+                        return await _completed_sse(project_id, cid, exec_cid, accept_language, reconciled_task, client_id)
                     claimed = await asyncio.to_thread(
                         decisions.claim_plan_execution, project_id, session, task_id, value,
                         inspect_only=True, conversation_id=cid,
                     )
                 if claimed['state'] == 'already_completed':
-                    return await _completed_sse(project_id, cid, exec_cid, accept_language)
+                    return await _completed_sse(project_id, cid, exec_cid, accept_language, claimed['task'], client_id)
                 if claimed['state'] == 'already_executing':
                     if claimed['task'].get('pendingModelTurnId') == str(exec_cid):
                         raise ProjectError('项目存储正忙，请稍后重试。', 409, code='storage_busy')
@@ -2593,6 +2637,7 @@ def agent_routes(projects, generation, configs, provider=None, *, active=None, e
                         session,
                         accept_language,
                         ownership=ownership,
+                        client_id=client_id,
                         segment_turn_id=exec_cid,
                         task=claimed['task'],
                         task_stage='executing',
