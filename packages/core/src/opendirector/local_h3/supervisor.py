@@ -191,6 +191,7 @@ class Running:
     port: int
     started_at: int
     token: str = ''
+    reused: bool | None = None
 
 
 class Supervisor:
@@ -284,7 +285,7 @@ class Supervisor:
             raise LocalH3Error('local_h3_not_installed')
         current = self.running()
         if current and self.healthy(current.port):
-            return current
+            return Running(current.pid, current.port, current.started_at, current.token, True)
         self.layout.ensure()
         token = secrets.token_urlsafe(32)
         self._write_auth_node()
@@ -292,7 +293,7 @@ class Supervisor:
         if not _port_available(port):
             if self.healthy(port) and self._ours(port):
                 pid = _pid_on_port(port)
-                adopted = Running(pid, port, 0)
+                adopted = Running(pid, port, 0, reused=True)
                 self._remember(adopted)
                 return adopted
             for candidate in range(port + 1, port + 31):
@@ -345,7 +346,7 @@ class Supervisor:
                 self.layout.runtime_state.write_text(json.dumps(
                     {'pid': self._process.pid, 'port': port, 'startedAt': started,
                      'token': token, 'models': str(self.layout.models)}), encoding='utf-8')
-                return Running(self._process.pid, port, started, token)
+                return Running(self._process.pid, port, started, token, reused=False)
             time.sleep(1.0)
         self.stop()
         raise LocalH3Error('local_h3_timeout', seconds=int(timeout))

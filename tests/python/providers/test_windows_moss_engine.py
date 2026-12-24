@@ -897,6 +897,116 @@ def test_retry_start_resets_same_phase_timestamps(tmp_path, monkeypatch, engine_
     assert installer.failure_info() == (None, None)
 
 
+def registration_start_engine(tmp_path, monkeypatch, engine_kind):
+    if engine_kind == 'moss':
+        engine = engine_for(tmp_path)
+        connection = {'kind': 'image', 'url': 'http://127.0.0.1:18288', 'modelId': moss.MODEL_ID,
+                      'localCapabilities': ['t2i']}
+        capabilities = {'t2i': True}
+    else:
+        engine = ComfyEngine(LocalH3Manager(tmp_path / 'h3'), engine_host(tmp_path))
+        connection = {'kind': 'video', 'url': 'http://127.0.0.1:18288', 'modelId': catalog.MODEL_ID,
+                      'localCapabilities': ['t2v']}
+        capabilities = {'t2v': True}
+    installer = engine.manager.installer
+    installer.record_phase('finalizing_download', step='installed', milestone='installation_complete')
+    state = {'running': False, 'stops': 0}
+
+    def status(*args, **kwargs):
+        return {'installed': True, 'running': state['running'],
+                'pid': 11 if state['running'] else None,
+                'port': 18288 if state['running'] else None,
+                'env_ready': True, 'weights_bytes': 1, 'capabilities': capabilities}
+
+    def start(*args, **kwargs):
+        state['running'] = True
+        return Running(11, 18288, 0)
+
+    def stop(*args, **kwargs):
+        state['stops'] += 1
+        state['running'] = False
+        return True
+
+    monkeypatch.setattr(engine.manager, 'status', status)
+    monkeypatch.setattr(engine.manager, 'start', start)
+    monkeypatch.setattr(engine.manager, 'stop', stop)
+    monkeypatch.setattr(engine.manager, 'connection', lambda *args, **kwargs: connection)
+    save = {'fail': True}
+    original_save = engine.configs.save
+
+    def guarded_save(*args, **kwargs):
+        if save['fail']:
+            raise RuntimeError('cannot write model config')
+        return original_save(*args, **kwargs)
+
+    monkeypatch.setattr(engine.configs, 'save', guarded_save)
+    return engine, engine.recipes()[0], state, save
+
+
+def registration_action(engine, recipe, engine_kind, action):
+    if engine_kind == 'moss':
+        return engine.execute(recipe, LocalAction(action=action, deployment_id=moss.RECIPE_ID, accelerated=False))
+    return engine.perform(LocalAction(action=action))
+
+
+@pytest.mark.parametrize('engine_kind', ['comfy', 'moss'])
+@pytest.mark.parametrize('action', ['start', 'restart'])
+def test_registration_failure_after_start_stops_new_service_and_recovers(
+        tmp_path, monkeypatch, engine_kind, action):
+    engine, recipe, state, save = registration_start_engine(tmp_path, monkeypatch, engine_kind)
+    with pytest.raises(ProjectError) as raised:
+        asyncio.run(registration_action(engine, recipe, engine_kind, action))
+    assert raised.value.code == 'local_model_register'
+    assert state['stops'] == (2 if action == 'restart' else 1)
+    assert state['running'] is False
+    assert engine.failure == 'local_model_register'
+    assert engine.failure_stage == 'registering_model'
+    state['running'] = True
+    record = asyncio.run(engine.deployment(recipe.id))
+    assert record['state'] == 'failed'
+    assert record['errorCode'] == 'local_model_register'
+    assert record['failureStage'] == 'registering_model'
+    logs = asyncio.run(LocalEngines(engine).logs(recipe.id, '', (), ''))
+    assert logs['options'][0]['error'] == 'local_model_register'
+    assert logs['parts']
+    save['fail'] = False
+    asyncio.run(registration_action(engine, recipe, engine_kind, action))
+    record = asyncio.run(engine.deployment(recipe.id))
+    assert record['state'] == ('ready' if engine_kind == 'moss' else 'running')
+    assert record.get('errorCode') is None
+    assert record.get('failureStage') is None
+    assert engine.failure_code() is None
+
+
+@pytest.mark.parametrize('engine_kind', ['comfy', 'moss'])
+def test_registration_failure_keeps_preexisting_running_service(
+        tmp_path, monkeypatch, engine_kind):
+    engine, recipe, state, save = registration_start_engine(tmp_path, monkeypatch, engine_kind)
+    state['running'] = True
+    with pytest.raises(ProjectError) as raised:
+        asyncio.run(registration_action(engine, recipe, engine_kind, 'start'))
+    assert raised.value.code == 'local_model_register'
+    assert state['stops'] == 0
+    assert state['running'] is True
+    assert engine.failure == 'local_model_register'
+    assert engine.failure_stage == 'registering_model'
+    record = asyncio.run(engine.deployment(recipe.id))
+    assert record['state'] == 'failed'
+    assert record['errorCode'] == 'local_model_register'
+    assert record['failureStage'] == 'registering_model'
+    logs = asyncio.run(LocalEngines(engine).logs(recipe.id, '', (), ''))
+    assert logs['options'][0]['error'] == 'local_model_register'
+    assert logs['parts']
+    save['fail'] = False
+    asyncio.run(registration_action(engine, recipe, engine_kind, 'start'))
+    assert state['stops'] == 0
+    record = asyncio.run(engine.deployment(recipe.id))
+    assert record['state'] == ('ready' if engine_kind == 'moss' else 'running')
+    assert record.get('errorCode') is None
+    assert record.get('failureStage') is None
+    assert engine.failure_code() is None
+
+
 def test_moss_busy_start_does_not_poison_running_deployment(tmp_path, monkeypatch):
     engine = engine_for(tmp_path)
     installer = engine.manager.installer

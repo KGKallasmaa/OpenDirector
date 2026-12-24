@@ -254,6 +254,38 @@ class ComfyEngine:
         self.failure_stage = None
         self.manager.installer.clear_failure()
 
+    def _prior_running(self) -> tuple[bool, tuple[int | None, int | None] | None]:
+        try:
+            status = self.manager.status()
+        except Exception:
+            return False, None
+        if not isinstance(status, dict) or not status.get('running'):
+            return False, None
+        pid, port = status.get('pid'), status.get('port')
+        return True, (pid, port) if pid is not None and port is not None else None
+
+    @staticmethod
+    def _reused_running(prior, running) -> bool:
+        if running is None:
+            return False
+        reused = getattr(running, 'reused', None)
+        if isinstance(reused, bool):
+            return reused
+        previously_running, identity = prior
+        if not previously_running:
+            return False
+        if identity is None:
+            return True
+        return (getattr(running, 'pid', None), getattr(running, 'port', None)) == identity
+
+    def _stop_started_service(self, prior, running) -> None:
+        if self._reused_running(prior, running):
+            return
+        try:
+            self.manager.stop()
+        except Exception:
+            logger.exception('failed to stop local service after registration failure')
+
     def directories(self) -> dict[str, str]:
         return {'runtime': str(self.manager.root / 'runtime'), 'weights': str(self.manager.layout.models),
                 'logs': str(self.manager.layout.logs)}
@@ -272,10 +304,10 @@ class ComfyEngine:
         failure, stage = self._failure_values()
         if not failure and not capabilities and not status['env_ready'] and not status['weights_bytes']:
             return None
-        if status['running']:
-            state = 'running'
-        elif failure:
+        if failure:
             state = 'failed'
+        elif status['running']:
+            state = 'running'
         else:
             state = 'stopped'
         record = {'id': recipe_id, 'recipeId': recipe_id, 'installed': status['installed'],
@@ -399,9 +431,12 @@ class ComfyEngine:
                 if command.action == 'deploy':
                     return self.begin_install(command.accept_license, capabilities)
                 if command.action in ('start', 'restart'):
+                    prior = (False, None)
                     if command.action == 'restart':
                         await asyncio.to_thread(self.manager.stop)
                         self.catalog_revision += 1
+                    else:
+                        prior = await asyncio.to_thread(self._prior_running)
                     self._clear_failure()
                     self.logs.mark('start', begin=True)
                     self._phase('launching_process', milestone='launching_process', reset=True)
@@ -418,6 +453,7 @@ class ComfyEngine:
                         try:
                             await self.connect(None, False)
                         except Exception as error:
+                            await asyncio.to_thread(self._stop_started_service, prior, running)
                             code = self._mark_failure(error, fallback='registering_model')
                             self.logs.mark('failed', error=code)
                             raise local_error(code) from error
@@ -515,10 +551,6 @@ class MossEngine(ComfyEngine):
                 record['state'] = 'ready'
             record['accelerated'] = self.install_accelerated if self.installing else self.manager.accelerated
             record['configId'] = next((item['id'] for item in self.connections()), None)
-            if failure:
-                record.update(state='failed', errorCode=failure)
-                if stage:
-                    record['failureStage'] = stage
             if progress := record.get('progress'):
                 step = progress.get('step')
                 phase = progress.get('phase')
@@ -551,6 +583,10 @@ class MossEngine(ComfyEngine):
                 else:
                     record.update(state='preparing', progress={**progress, 'phase': 'creating_environment',
                                                               'sourceHost': progress.get('sourceHost', '')})
+            if failure:
+                record.update(state='failed', errorCode=failure)
+                if stage:
+                    record['failureStage'] = stage
         return record
 
     def install(self, accelerated: bool) -> None:
@@ -564,16 +600,18 @@ class MossEngine(ComfyEngine):
             code = self._mark_failure(error)
             self.logs.mark('failed', error=code)
 
-    def start_and_connect(self, accelerated: bool | None) -> None:
+    def start_and_connect(self, accelerated: bool | None, prior=None) -> None:
+        if prior is None:
+            prior = self._prior_running()
         self._phase('launching_process', milestone='launching_process')
-        self.manager.start(accelerated)
+        running = self.manager.start(accelerated)
         self.logs.mark('service')
         self._phase('checking_service', milestone='service_ready')
         self._phase('registering_model', milestone='registering_model')
         try:
             self.register_connection(None, False)
         except Exception:
-            self.manager.stop()
+            self._stop_started_service(prior, running)
             raise
         self._phase('registering_model', milestone='model_registered')
         self._clear_failure()
@@ -606,15 +644,17 @@ class MossEngine(ComfyEngine):
                                                name='local-moss-install', daemon=True)
                 self.worker.start()
                 return
+            prior = None
             if command.action == 'restart':
                 await asyncio.to_thread(self.manager.stop)
+                prior = (False, None)
             self._clear_failure()
             self.logs.mark('start', begin=True)
             self._phase('launching_process', milestone='launching_process', reset=True)
             self.starting = True
             try:
                 try:
-                    await asyncio.to_thread(self.start_and_connect, command.accelerated)
+                    await asyncio.to_thread(self.start_and_connect, command.accelerated, prior)
                 except Exception as error:
                     code = self._mark_failure(error, fallback='launching_process')
                     self.logs.mark('failed', error=code)
