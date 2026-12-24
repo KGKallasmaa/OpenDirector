@@ -7,14 +7,15 @@ function isDisposed(error: unknown) {
 export function createRouteGuard<Route>(handler: (route: Route) => Promise<void>) {
   let stopped = false;
   const pending = new Set<Promise<void>>();
+  const failures: unknown[] = [];
   const run = (route: Route) => {
     if (stopped) return;
     const task = (async () => {
       try {
         await handler(route);
       } catch (error) {
-        if (stopped || isDisposed(error)) return;
-        throw error;
+        if (stopped && isDisposed(error)) return;
+        failures.push(error);
       }
     })();
     pending.add(task);
@@ -29,7 +30,51 @@ export function createRouteGuard<Route>(handler: (route: Route) => Promise<void>
     stop: () => {
       stopped = true;
     },
-    settled: () => Promise.allSettled([...pending]),
+    settled: async () => {
+      while (pending.size) await Promise.allSettled([...pending]);
+      return [...failures];
+    },
     isStopped: () => stopped,
   };
+}
+
+export type RouteGuard<Route> = ReturnType<typeof createRouteGuard<Route>>;
+
+export async function teardownRouteGuard<Route>({
+  page,
+  pattern,
+  guard,
+  unroute,
+  close,
+}: {
+  page?: { unroute: (pattern: unknown, handler: unknown) => Promise<void> } | null;
+  pattern?: unknown;
+  guard?: RouteGuard<Route> | null;
+  unroute?: () => Promise<void>;
+  close: () => Promise<void>;
+}) {
+  const failures: unknown[] = [];
+  guard?.stop();
+  if (page && guard && pattern !== undefined) {
+    try {
+      await page.unroute(pattern, guard.handler);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (unroute) {
+    try {
+      await unroute();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  try {
+    await close();
+  } catch (error) {
+    failures.push(error);
+  }
+  if (guard) failures.push(...(await guard.settled()));
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, "Route teardown failed");
 }
