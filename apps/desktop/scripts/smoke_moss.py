@@ -83,35 +83,39 @@ def _runtime_source(directory: Path) -> str:
 
 
 def failure_diagnostics(installer) -> str:
-    layout = installer.layout
-    transfer = installer.transfer
-    snapshot = (transfer.snapshot if transfer else None) or {}
-    part = _part_diagnostics(layout.portable.parent)
-    state = {}
     try:
-        state = json.loads(layout.state.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        state = {}
-    source = (snapshot.get('sourceHost') or installer.source_host
-              or _runtime_source(layout.logs) or state.get('sourceHost') or '')
-    artifact = snapshot.get('artifact') or part.get('artifact') or state.get('artifact') or ''
-    completed = snapshot.get('completedBytes')
-    if completed is None:
-        completed = part.get('completed')
-    if completed is None:
-        completed = state.get('downloaded')
-    total = snapshot.get('totalBytes')
-    if total is None:
-        total = part.get('total')
-    if total is None:
-        total = state.get('total')
-    sampled = snapshot.get('sampledAt')
-    if sampled is None:
-        sampled = part.get('sampledAt')
-    if sampled is None:
-        sampled = state.get('sampledAt') or state.get('lastProgressAt')
-    return (f'Download diagnostics: source={source} artifact={artifact} '
-            f'completed={completed} total={total} lastProgressAt={sampled}')
+        layout = installer.layout
+        transfer = installer.transfer
+        snapshot = (transfer.snapshot if transfer else None) or {}
+        part = _part_diagnostics(layout.portable.parent)
+        try:
+            state = json.loads(layout.state.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            state = {}
+        if not isinstance(state, dict):
+            state = {}
+        source = (snapshot.get('sourceHost') or installer.source_host
+                  or _runtime_source(layout.logs) or state.get('sourceHost') or '')
+        artifact = snapshot.get('artifact') or part.get('artifact') or state.get('artifact') or ''
+        completed = snapshot.get('completedBytes')
+        if completed is None:
+            completed = part.get('completed')
+        if completed is None:
+            completed = state.get('downloaded')
+        total = snapshot.get('totalBytes')
+        if total is None:
+            total = part.get('total')
+        if total is None:
+            total = state.get('total')
+        sampled = snapshot.get('sampledAt')
+        if sampled is None:
+            sampled = part.get('sampledAt')
+        if sampled is None:
+            sampled = state.get('sampledAt') or state.get('lastProgressAt')
+        return (f'Download diagnostics: source={source} artifact={artifact} '
+                f'completed={completed} total={total} lastProgressAt={sampled}')
+    except Exception as error:
+        return f'Download diagnostics unavailable: {type(error).__name__}'
 
 
 def deploy(root: Path, desktop: Path):
@@ -195,8 +199,14 @@ def exercise(workspace, weights, received):
             assert stopped.json()['deployment']['state'] == 'stopped'
             supervisor.require_stopped()
         except Exception:
-            print(failure_diagnostics(installer))
-            print(engine.manager.supervisor.log_tail())
+            try:
+                print(failure_diagnostics(installer))
+            except Exception:
+                print('Download diagnostics unavailable')
+            try:
+                print(engine.manager.supervisor.log_tail())
+            except Exception:
+                pass
             raise
         finally:
             server.should_exit = True

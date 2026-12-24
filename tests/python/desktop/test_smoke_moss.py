@@ -167,3 +167,65 @@ def test_failure_diagnostics_recovers_part_and_source_after_transfer_clear(tmp_p
     assert 'completed=3072' in diagnostics
     assert f'total={total}' in diagnostics
     assert f'lastProgressAt={stamp * 1000}' in diagnostics
+
+
+@pytest.mark.parametrize('state_text', ['[]', 'null'])
+def test_failure_diagnostics_ignores_non_object_state(tmp_path, state_text):
+    module = load_smoke_moss()
+    workspace = tmp_path / '工程 data'
+    workspace.mkdir()
+    root = workspace.resolve() / '.opendirector' / 'local-inference' / 'local-moss-sft'
+    state = root / 'state.json'
+    state.parent.mkdir(parents=True)
+    state.write_text(state_text, encoding='utf-8')
+    layout = SimpleNamespace(
+        root=root,
+        source=root / 'runtime' / 'portable-test' / 'ComfyUI',
+        python=root / 'runtime' / 'portable-test' / 'python_embeded' / 'python.exe',
+        state=state,
+        portable=root / 'runtime' / 'portable-test',
+        logs=root / 'logs',
+    )
+    installer = SimpleNamespace(layout=layout, transfer=None, source_host='')
+    diagnostics = module.failure_diagnostics(installer)
+    assert diagnostics.startswith('Download diagnostics:')
+    assert 'source= artifact= completed=None total=None lastProgressAt=None' in diagnostics
+
+
+def test_exercise_timeout_preserves_original_error_when_diagnostics_fail(tmp_path, monkeypatch, capsys):
+    module = load_smoke_moss()
+    workspace = tmp_path / '工程 data'
+    workspace.mkdir()
+    layout = SimpleNamespace(
+        root=workspace.resolve() / '.opendirector' / 'local-inference' / 'local-moss-sft',
+        source=tmp_path / 'missing-source',
+        python=tmp_path / 'missing-python',
+        state=tmp_path / 'state.json',
+        portable=tmp_path / 'runtime' / 'portable-test',
+        logs=tmp_path / 'logs',
+    )
+    installer = SimpleNamespace(layout=layout, transfer=None, source_host='')
+    supervisor = SimpleNamespace(log_tail=lambda: 'supervisor log tail')
+    manager = SimpleNamespace(installer=installer, supervisor=supervisor)
+    engine = SimpleNamespace(manager=manager)
+    app = SimpleNamespace(state=SimpleNamespace(
+        local_engines=SimpleNamespace(resolve=lambda recipe_id: (engine, None))))
+
+    def timeout(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, kwargs.get('timeout'))
+
+    def broken_diagnostics(installer):
+        raise RuntimeError('diagnostics failed')
+
+    server = SimpleNamespace(should_exit=False, run=lambda **kwargs: None)
+    monkeypatch.setenv('HF_ENDPOINT', 'http://127.0.0.1:9')
+    monkeypatch.setattr(module, 'create_app', lambda: app)
+    monkeypatch.setattr(module.uvicorn, 'Config', lambda app, log_level: app)
+    monkeypatch.setattr(module.uvicorn, 'Server', lambda config: server)
+    monkeypatch.setattr(module.subprocess, 'run', timeout)
+    monkeypatch.setattr(module, 'failure_diagnostics', broken_diagnostics)
+    with pytest.raises(subprocess.TimeoutExpired):
+        module.exercise(workspace, (), [])
+    output = capsys.readouterr().out
+    assert 'Download diagnostics unavailable' in output
+    assert 'supervisor log tail' in output
