@@ -18,6 +18,7 @@ from filelock import FileLock
 from opendirector.domain.projects import ProjectError, identifier
 from opendirector.infrastructure.process import pid_alive
 from opendirector.installation import folders
+from opendirector.workspace_directories import WorkspaceDirectories, ensure_private
 
 class _DatabaseCoordinator:
     def __init__(self):
@@ -219,7 +220,7 @@ class LocalProjects:
         self.default_root = home / "projects"
         if projects_root is None:
             self.root = self.default_root
-            self.state_dir = home / ".opendirector"
+            state_workspace = home
         else:
             raw = Path(projects_root).expanduser()
             if not raw.is_absolute():
@@ -234,9 +235,9 @@ class LocalProjects:
             if os.name != "nt" and not os.access(root, os.W_OK | os.X_OK):
                 raise ProjectError("项目保存目录不可写，请检查权限或选择其他目录。", 409, code="projects_directory_not_writable")
             self.root = root
-            self.state_dir = self.repository / ".opendirector"
+            state_workspace = self.repository
         self.projects_root_override = self.root if self._custom_root else None
-        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.state_dir = ensure_private(WorkspaceDirectories(state_workspace).state, preserve_posix_mode=True)
         self.lock = FileLock(self.state_dir / "catalog.lock", timeout=15)
         self._project_locks: dict[str, FileLock] = {}
         self._project_locks_guard = threading.Lock()

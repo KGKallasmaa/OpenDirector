@@ -23,6 +23,11 @@ window.__ModuleLoader__.load({
       less: ['收起', 'Show fewer'],
 
       title: ['OpenDirector', 'OpenDirector'],
+      plugin: ['DSH 插件', 'DSH plugin'],
+      pluginScope: [
+        'DSH 插件更新只更新插件本身；桌面应用和后台服务需从服务菜单单独更新。',
+        'A DSH plugin update only updates this plugin. Update the Desktop app and background service separately from the Services menu.',
+      ],
       site: ['官网', 'Website'],
       github: ['GitHub', 'GitHub'],
       external: ['在新窗口打开', 'Opens in a new window'],
@@ -304,6 +309,9 @@ window.__ModuleLoader__.load({
       .odc-brand,.odc-links{display:flex;align-items:center;gap:9px}
       .odc-links{flex-wrap:wrap;gap:4px 16px}
       .odc header button{margin-left:auto;white-space:nowrap}
+      .odc-plugin{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin:12px 0 -8px;padding:9px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:color-mix(in srgb,currentColor 3%,transparent);font-size:13px;line-height:1.55;color:var(--dsw-alias-label-secondary)}
+      .odc-plugin strong{color:var(--dsw-alias-label-primary);font-weight:550;font-variant-numeric:tabular-nums}
+      .odc-plugin span:last-child{flex:1 1 280px;min-width:0}
       .odc .odc-intro{font-size:14px;margin:12px 0 -10px}
       .odc a.odc-external{min-height:26px;padding:0;gap:4px;white-space:nowrap;font-weight:450;border-radius:3px}
       .odc a.odc-external span:first-child{text-decoration:underline;text-underline-offset:3px;text-decoration-color:color-mix(in srgb,currentColor 40%,transparent)}
@@ -1193,6 +1201,13 @@ window.__ModuleLoader__.load({
               ),
               h('button', { onClick: () => ctx.layout.selectPanel(null) }, t('chat')),
             ),
+            data.nonce &&
+              h(
+                'div',
+                { className: 'odc-plugin', role: 'note' },
+                h('strong', null, t('plugin') + (data.pluginVersion ? ' v' + data.pluginVersion : '')),
+                h('span', null, t('pluginScope')),
+              ),
             data.nonce &&
               !connected &&
               !installed &&

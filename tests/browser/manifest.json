@@ -195,6 +195,15 @@
       "note": "Needs --assistant-fixture services. Builds a 100-turn session, so it is not preview-safe."
     },
     {
+      "file": "agent/trace_audit.mjs",
+      "fixture": true,
+      "previewSafe": true,
+      "lanes": [
+        "extendedFixture"
+      ],
+      "note": "Needs --assistant-fixture services. Checks bilingual memory and attachment audit rendering from a seeded timing audit and graceful corrupt-audit handling."
+    },
+    {
       "file": "agent/double_shift_chat.mjs",
       "scenario": "prompt_optimizer_workspace",
       "previewSafe": true,

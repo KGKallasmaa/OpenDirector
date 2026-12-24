@@ -43,7 +43,7 @@ try {
         window.language = language
         window.fetch = async (_, options) => {
           if (options?.method === 'POST') window.sent = JSON.parse(options.body)
-          return Response.json({ nonce: 'test', revision: 7, ...state })
+          return Response.json({ nonce: 'test', revision: 7, pluginVersion: '0.2.5', ...state })
         }
       },
       { language, state },
@@ -66,6 +66,16 @@ try {
       desktopState: 'desktopStopped',
       desktopControl: { ...desktop, state: 'stopped' },
     })
+    const plugin = page.locator('.odc-plugin')
+    await plugin.waitFor()
+    const pluginVersion = zh ? 'DSH 插件 v0.2.5' : 'DSH plugin v0.2.5'
+    const pluginScope = zh
+      ? 'DSH 插件更新只更新插件本身；桌面应用和后台服务需从服务菜单单独更新。'
+      : 'A DSH plugin update only updates this plugin. Update the Desktop app and background service separately from the Services menu.'
+    assert.equal((await plugin.locator('strong').innerText()).trim(), pluginVersion)
+    const scopeText = (await plugin.locator('span').last().innerText()).trim()
+    assert.equal(scopeText, pluginScope)
+    if (zh) assert(!/\b(?:plugin|Desktop|background service|Updating|Services menu)\b/.test(await plugin.innerText()))
     await page.locator('.odc-trigger').click()
     const labels = zh ? ['桌面应用', '后台服务', '远程服务'] : ['Desktop app', 'Background service', 'Remote service']
     const items = page.getByRole('menuitemradio')
