@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { launchBrowser } from "../engine.mjs";
+import { createRouteGuard } from "../support/routeGuard.ts";
 
 const base = process.env.CREATION_WEB_URL ?? "http://127.0.0.1:5179";
 const headers = { "X-OpenDirector-Request": "1", "Content-Type": "application/json" };
@@ -19,8 +20,10 @@ assert.ok(create.ok, await create.text());
 
 const browser = await launchBrowser();
 const configuredIds = [];
+let page;
+let modelConfigsGuard;
 try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.addInitScript(() => {
     if (localStorage.getItem("opendirector.locale.v1") === null)
       localStorage.setItem("opendirector.locale.v1", "en-US");
@@ -38,8 +41,9 @@ try {
   const freshLanguageModels = ["first-run-fresh-a", "first-run-fresh-b"].map((name) => `${name}-${projectId.slice(0, 8)}`);
   let discoveredModels = addedLanguageModels;
   let blockedModel;
-  await page.route(/\/api\/model-configs$/, async (route) => {
+  modelConfigsGuard = createRouteGuard(async (route) => {
     const response = await route.fetch();
+    if (modelConfigsGuard.isStopped()) return;
     const configs = await response.json();
     const models = configs.filter((item) => item.modelId === languageModel || addedLanguageModels.includes(item.modelId) || freshLanguageModels.includes(item.modelId));
     if (blockedModel !== undefined) {
@@ -58,8 +62,10 @@ try {
         },
       };
     }
+    if (modelConfigsGuard.isStopped()) return;
     await route.fulfill({ response, json: models });
   });
+  await page.route(/\/api\/model-configs$/, modelConfigsGuard.handler);
   await page.route("**/api/model-configs/discover", (route) => route.fulfill({ json: { models: discoveredModels } }));
 
   const url = `${base}/ai-tool/ai-canvas/${projectId}`;
@@ -199,6 +205,9 @@ try {
   assert.deepEqual(errors, []);
   console.log("First-run multi-model current selection and edit path passed");
 } finally {
+  modelConfigsGuard?.stop();
+  await page?.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
   await browser.close();
+  await modelConfigsGuard?.settled();
   for (const id of configuredIds) await fetch(base + "/api/model-configs/" + id, { method: "DELETE", headers });
 }
