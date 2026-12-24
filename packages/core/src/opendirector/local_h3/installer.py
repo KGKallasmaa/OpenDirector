@@ -183,7 +183,8 @@ class PackageTransfer:
             self.sampler.set_status('transferring')
         elif status:
             self.sampler.set_status(status, retry_attempt=value.get('retryAttempt'),
-                                    retry_delay_seconds=value.get('retryDelaySeconds'))
+                                    retry_delay_seconds=value.get('retryDelaySeconds'),
+                                    next_retry_at=value.get('nextRetryAt'))
 
     @property
     def snapshot(self):
@@ -409,7 +410,8 @@ class Installer:
                         active.set_status('transferring')
                     elif status:
                         active.set_status(status, retry_attempt=value.get('retryAttempt'),
-                                          retry_delay_seconds=value.get('retryDelaySeconds'))
+                                          retry_delay_seconds=value.get('retryDelaySeconds'),
+                                          next_retry_at=value.get('nextRetryAt'))
                     publish()
 
                 destination = layout.models / artifact.path

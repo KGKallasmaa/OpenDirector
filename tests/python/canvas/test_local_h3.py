@@ -264,6 +264,90 @@ def test_multi_worker_progress_keeps_transferring_while_other_worker_advances(tm
     assert any(event['status'] == 'transferring' for event in events[waiting + 1:])
 
 
+def test_multi_worker_retry_publishes_earliest_absolute_deadline(tmp_path, monkeypatch):
+    from opendirector.local_h3.installer import PackageTransfer
+
+    data = b'abcdefgh'
+    digest = hashlib.sha256(data).hexdigest()
+    first_waiting = threading.Event()
+    second_waiting = threading.Event()
+    release_first = threading.Event()
+    release_second = threading.Event()
+
+    def fake_fetch_range(client, url, start, end, part, *, on_progress=None, on_retry=None, on_start=None):
+        index = start // 4
+
+        def finish():
+            with part.open('r+b') as handle:
+                handle.seek(start)
+                handle.write(data[start:end + 1])
+            if on_progress:
+                on_progress(end - start + 1)
+            return end - start + 1
+
+        if index == 0:
+            on_retry(1, 1.0)
+            first_waiting.set()
+            assert release_first.wait(5)
+            if on_start:
+                on_start(1)
+            return finish()
+        assert first_waiting.wait(5)
+        on_retry(1, 1.0)
+        if on_start:
+            on_start(1)
+        on_retry(2, 2.0)
+        second_waiting.set()
+        assert release_second.wait(5)
+        if on_start:
+            on_start(2)
+        return finish()
+
+    monkeypatch.setattr(modelscope, '_fetch_range', fake_fetch_range)
+    destination = tmp_path / 'model.bin'
+    url = modelscope.ORIGINS['huggingface'] + '/model.bin'
+    events = []
+    transfer = PackageTransfer(url, len(data))
+
+    def record(event):
+        events.append(event)
+        transfer.event(event)
+
+    result = []
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(500))) as client:
+        thread = threading.Thread(target=lambda: result.append(modelscope.download(
+            client, url, destination, size=len(data), sha256=digest,
+            workers=2, chunk_bytes=4, events=record)))
+        thread.start()
+        try:
+            assert second_waiting.wait(3)
+            waiting = [event for event in events if event['status'] == 'waiting_retry']
+            assert waiting
+            first = waiting[0]
+            assert first['retryAttempt'] == 1 and first['retryDelaySeconds'] == 1.0
+            assert isinstance(first['nextRetryAt'], int)
+            assert events[-1]['status'] == 'waiting_retry'
+            assert events[-1]['retryAttempt'] == 1
+            assert events[-1]['retryDelaySeconds'] == 1.0
+            assert events[-1]['nextRetryAt'] == first['nextRetryAt']
+            assert all(event.get('retryAttempt') == 1 for event in waiting)
+            snapshot = transfer.snapshot
+            assert snapshot['status'] == 'waiting_retry'
+            assert snapshot['retryAttempt'] == 1
+            assert snapshot['nextRetryAt'] == first['nextRetryAt']
+            first_index = events.index(first)
+            following = events[first_index + 1:]
+            resumed = next(index for index, event in enumerate(following) if event['status'] == 'transferring')
+            assert all(event['status'] != 'waiting_retry' for event in following[:resumed])
+        finally:
+            release_first.set()
+            release_second.set()
+            thread.join(5)
+    assert result == ['downloaded']
+    assert destination.read_bytes() == data
+    assert events[-1]['status'] == 'verifying'
+
+
 def test_reused_download_reports_verification_stage(tmp_path):
     data = b'cached-weight'
     destination = tmp_path / 'model.bin'

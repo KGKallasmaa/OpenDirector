@@ -275,6 +275,34 @@ def test_package_transfer_keeps_host_phase_started_and_explicit_states():
     assert verifying['etaSeconds'] is None and verifying['etaReason'] == 'verifying'
 
 
+def test_absolute_retry_deadline_survives_later_backoff_and_relative_fallback():
+    now, wall = [0.0], [1000.0]
+    transfer = PackageTransfer('https://mirror.test/model.bin', 1000,
+                               clock=lambda: now[0], wall_clock=lambda: wall[0])
+    transfer.event({'status': 'waiting_retry', 'retryAttempt': 1,
+                    'retryDelaySeconds': 1, 'nextRetryAt': 1001000})
+    first = transfer.snapshot
+    assert first['status'] == 'waiting_retry'
+    assert first['retryAttempt'] == 1
+    assert first['nextRetryAt'] == 1001000
+    wall[0] = 1000.4
+    transfer.event({'status': 'waiting_retry', 'retryAttempt': 2,
+                    'retryDelaySeconds': 8, 'nextRetryAt': 1008400})
+    later = transfer.snapshot
+    assert later['retryAttempt'] == 1
+    assert later['nextRetryAt'] == 1001000
+    wall[0] = 1000.5
+    transfer.event({'status': 'waiting_retry', 'retryAttempt': 1,
+                    'retryDelaySeconds': 0.2, 'nextRetryAt': 1000700})
+    assert transfer.snapshot['nextRetryAt'] == 1000700
+    transfer.event({'status': 'transferring'})
+    wall[0] = 1001.0
+    transfer.event({'status': 'waiting_retry', 'retryAttempt': 3, 'retryDelaySeconds': 4})
+    relative = transfer.snapshot
+    assert relative['retryAttempt'] == 3
+    assert relative['nextRetryAt'] == 1005000
+
+
 def test_retry_resume_keeps_rate_and_eta_without_counting_replayed_prefix():
     now, wall = [0.0], [1000.0]
     total = 3 * 1024 * 1024

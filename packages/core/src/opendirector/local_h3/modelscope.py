@@ -193,8 +193,8 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
     transferred = sum(item[2] - item[1] + 1 for item in done)
     lock = threading.Lock()
     partial: dict[int, int] = {}
-    worker_states: dict[int, tuple[str, int | None, float | None]] = {}
-    last_state: tuple[str, int | None, float | None] = ('transferring', None, None)
+    worker_states: dict[int, tuple[str, int | None, float | None, int | None]] = {}
+    last_state: tuple[str, int | None, int | None] = ('transferring', None, None)
     reported = transferred
 
     def publish_progress() -> None:
@@ -208,41 +208,45 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
     def publish_state() -> None:
         nonlocal last_state
         if any(state[0] == 'transferring' for state in worker_states.values()):
-            target = ('transferring', None, None)
+            target = ('transferring', None, None, None)
         else:
-            waiting = [state for state in worker_states.values() if state[0] == 'waiting_retry']
+            waiting = [state for state in worker_states.values()
+                       if state[0] == 'waiting_retry' and state[3] is not None]
             if not waiting:
                 return
-            target = max(waiting, key=lambda item: (item[1] or 0, item[2] or 0))
-        if target == last_state:
+            target = min(waiting, key=lambda item: (item[3], item[1] or 0))
+        key = (target[0], target[1], target[3])
+        if key == last_state:
             return
-        last_state = target
+        last_state = key
         completed = min(size, transferred + sum(partial.values()))
         if target[0] == 'transferring':
             notify('transferring', completed=completed, total=size)
         else:
             notify('waiting_retry', completed=completed, total=size,
-                   retryAttempt=target[1], retryDelaySeconds=target[2])
+                   retryAttempt=target[1], retryDelaySeconds=target[2],
+                   nextRetryAt=target[3])
 
     notify('transferring', completed=transferred, total=size, resetSampling=True)
     if progress:
         progress(transferred, size)
 
     def chunk_retry(index: int, attempt: int, delay: float) -> None:
+        deadline = round((time.time() + delay) * 1000)
         with lock:
-            worker_states[index] = ('waiting_retry', attempt, delay)
+            worker_states[index] = ('waiting_retry', attempt, delay, deadline)
             publish_state()
 
     def chunk_start(index: int, attempt: int) -> None:
         with lock:
-            worker_states[index] = ('transferring', None, None)
+            worker_states[index] = ('transferring', None, None, None)
             publish_state()
 
     def work(chunk: tuple[int, int, int]) -> None:
         nonlocal transferred
         index, start, end = chunk
         with lock:
-            worker_states[index] = ('transferring', None, None)
+            worker_states[index] = ('transferring', None, None, None)
             publish_state()
 
         def chunk_progress(written: int) -> None:

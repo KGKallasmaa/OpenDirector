@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import sys
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -310,10 +311,13 @@ def test_ensure_models_publishes_retry_verify_and_cross_file_reset_with_cumulati
     monkeypatch.setattr(installer, '_from_source', lambda route, transfer: transfer('https://mirror.example'))
     snapshots = []
 
+    deadline = int(time.time() * 1000) + 3000
+
     def fake_download(client, url, destination, *, size, sha256, progress, events=None):
         events({'status': 'transferring', 'completed': 0, 'total': size, 'resetSampling': True})
         progress(size // 2, size)
-        events({'status': 'waiting_retry', 'retryAttempt': 2, 'retryDelaySeconds': 3})
+        events({'status': 'waiting_retry', 'retryAttempt': 2, 'retryDelaySeconds': 3,
+                'nextRetryAt': deadline})
         events({'status': 'transferring'})
         progress(size, size)
         events({'status': 'verifying', 'completed': size, 'total': size})
@@ -331,6 +335,7 @@ def test_ensure_models_publishes_retry_verify_and_cross_file_reset_with_cumulati
     assert all(item['totalBytes'] == 160 for item in second_snapshots)
     retry = next(item for item in snapshots if item['status'] == 'waiting_retry')
     assert retry['retryAttempt'] == 2 and retry['etaReason'] == 'waiting_retry'
+    assert retry['nextRetryAt'] == deadline
     verify = next(item for item in snapshots if item['status'] == 'verifying')
     assert verify['etaReason'] == 'verifying'
     phase_starts = {item['phaseStartedAt'] for item in snapshots}

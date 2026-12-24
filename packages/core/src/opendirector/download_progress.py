@@ -171,7 +171,8 @@ class DownloadSampler:
                 self._last_activity_at = wall
 
     def set_status(self, status: str, *, retry_attempt: int | None = None,
-                   retry_delay_seconds: float | None = None) -> None:
+                   retry_delay_seconds: float | None = None,
+                   next_retry_at: int | None = None) -> None:
         if status not in TRANSFER_STATUSES:
             raise ValueError(status)
         with self._lock:
@@ -179,11 +180,20 @@ class DownloadSampler:
             wall = self._wall_ms()
             self._heartbeat_at = wall
             if status == 'waiting_retry':
+                existing = self._next_retry_at if self.status == 'waiting_retry' else None
+                if next_retry_at is not None:
+                    candidate = max(0, round(float(next_retry_at)))
+                elif retry_delay_seconds is not None:
+                    candidate = wall + max(0, round(float(retry_delay_seconds) * 1000))
+                else:
+                    candidate = existing
+                if existing is not None and candidate is not None and candidate > existing:
+                    return
                 self.status = status
                 if retry_attempt is not None:
                     self._retry_attempt = max(1, int(retry_attempt))
-                if retry_delay_seconds is not None:
-                    self._next_retry_at = wall + max(0, round(float(retry_delay_seconds) * 1000))
+                if candidate is not None:
+                    self._next_retry_at = candidate
                 return
             if status == 'verifying':
                 self.status = status
