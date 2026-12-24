@@ -23,8 +23,6 @@ from opendirector_api.localization import localized_error
 # changes content and browsers may keep it instead of refetching megabytes.
 MEDIA_CACHE = 'private, max-age=31536000, immutable'
 
-# Thumbnail rendering happens after source resolution; these codes describe a
-# preview that cannot be produced, not a missing/stale canvas source.
 THUMBNAIL_FAILURE_CODES = frozenset({
     'video_decode',
     'video_thumbnail_runtime_unavailable',
