@@ -34,8 +34,11 @@ export interface GenerationJob {
   finishedAt?: number;
   durationKey?: string;
   outputKind?: "text" | "image" | "video" | "audio";
+  generationSource?: { label: string; executionModel?: string; selectedModel?: string };
   videoDuration?: { requestedSeconds?: number; resultSeconds?: number };
   activityPhase?: import("./generationActivity.ts").GenerationPhase;
+  liveStage?: "queued" | "running";
+  liveConfirmedAt?: number;
   message?: string;
   /** Service-reported reason for a failed or interrupted execution. */
   failure?: string;

@@ -17,7 +17,7 @@ from opendirector.media.csv_reader import read_csv
 from opendirector.media.docx import DOCX_MIME, read_docx
 from opendirector.media.xlsx import XLSX_MIME, read_xlsx
 from opendirector.infrastructure.creation_files import file_identity, upload_directory
-from opendirector.ports.files import MAX_CREATION_TEXT_BYTES
+from opendirector.ports.files import MAX_CREATION_TEXT_BYTES, decode_creation_text
 from opendirector.infrastructure.creation_projects import directory, durable_json, sync_directory
 from opendirector.infrastructure.local_projects import child, read_json
 from opendirector.infrastructure.rename import rename_path
@@ -75,14 +75,8 @@ def inspect_file(path: Path, name: str, *, expected_kind=None, verify_packets=Fa
         font = inspect_font(path)
         return 'file', MediaMetadata(size=size, mimeType=font.mimeType)
     if suffix in {'.txt', '.md', '.srt'} or expected_kind == 'text':
-        if size > MAX_CREATION_TEXT_BYTES:
-            raise ProjectError('文本素材应不超过 1 MiB。', 413)
-        try:
-            text = path.read_text(encoding='utf-8-sig')
-        except UnicodeDecodeError:
-            raise ProjectError('文本素材需使用 UTF-8 编码。') from None
-        if any(ord(char) < 32 and char not in '\t\r\n' for char in text):
-            raise ProjectError('文件包含非文本内容，请导入 UTF-8 文本。')
+        with path.open('rb') as stream:
+            decode_creation_text(stream.read(MAX_CREATION_TEXT_BYTES + 1))
         mime = {'md': 'text/markdown', 'srt': 'application/x-subrip'}.get(suffix.lstrip('.'), 'text/plain')
         return 'text', MediaMetadata(size=size, mimeType=mime)
     with path.open('rb') as stream:
@@ -247,8 +241,12 @@ class UploadWriter:
         self.digest.update(chunk)
         self.stream.write(chunk)
 
-    def finish(self, *, chat_document=False):
+    def finish(self, *, chat_document=False, expected_asset=None):
         try:
+            fingerprint = 'sha256:' + self.digest.hexdigest()
+            if expected_asset is not None and (self.size, fingerprint) != (
+                    expected_asset.metadata.size, expected_asset.fingerprint):
+                raise ProjectError('来源素材已变化。', 409, code='content_changed')
             self.stream.flush()
             os.fsync(self.stream.fileno())
             self.stream.close()
@@ -256,7 +254,7 @@ class UploadWriter:
                                           chat_document=chat_document)
             if self.owner.expectedKind is not None and kind != self.owner.expectedKind:
                 raise ProjectError('文件实际类型与声明类型不一致。')
-            record = UploadRecord(kind=kind, metadata=metadata, fingerprint='sha256:' + self.digest.hexdigest())
+            record = UploadRecord(kind=kind, metadata=metadata, fingerprint=fingerprint)
             snapshot = self.uploads._scope(self.owner.projectId, str(self.owner.sessionId) if self.owner.sessionId else None, self.trusted)
             ready = child(self.folder, 'ready.json')
             if ready.exists():

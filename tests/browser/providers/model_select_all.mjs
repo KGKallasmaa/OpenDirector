@@ -78,7 +78,7 @@ const copy = {
     current: "当前", currentAria: id => `将 ${id} 设为当前模型`,
     wizardCount: n => `${n} 个模型`,
     willEnableOne: model => `将启用 1 个模型，保存后使用 ${model} 继续`,
-    saveAndContinue: "保存并继续", chooseHarness: "选择已有 Harness",
+    saveAndContinue: "保存并继续", chooseMode: "选择创作方式",
   },
   "en-US": {
     settings: "Settings", models: "Model connections", agentOverview: "Text model", add: "Add service",
@@ -95,7 +95,7 @@ const copy = {
     current: "Current", currentAria: id => `Use ${id} as the current model`,
     willEnableCurrent: model => `Will enable 2 models; continue with ${model}`,
     willEnableOne: model => `Will enable 1 model; continue with ${model}`,
-    saveAndContinue: "Save and continue", chooseHarness: "Choose an existing harness",
+    saveAndContinue: "Save and continue", chooseMode: "Choose how to create",
   },
 };
 
@@ -514,11 +514,11 @@ try {
     createdConfigIds.push(...wizardSaved.map((item) => item.id));
     const wizardChosen = wizardSaved.find((item) => item.modelId === wizardPrimaryId);
     assert.ok(wizardChosen, "the chosen current model is saved with the service");
-    await dialog.getByRole("heading", { name: copy["zh-CN"].chooseHarness, exact: true }).waitFor();
-    await wizard.screenshot({ path: join(output, "zh-CN-wizard-harness.png") });
+    await dialog.getByRole("heading", { name: copy["zh-CN"].chooseMode, exact: true }).waitFor();
+    await wizard.screenshot({ path: join(output, "zh-CN-wizard-mode.png") });
     const wizardAssistant = await call(`/api/creation/projects/${wizardId}/assistant`, { page: wizard });
     assert.equal(wizardAssistant.modelSelections.agent, wizardChosen.id,
-      "saving with the chosen current model lands directly on harness setup");
+      "saving with the chosen current model lands directly on creation mode selection");
     console.log(JSON.stringify({ wizardWindow }));
   } finally {
     await wizard.close();
@@ -643,7 +643,7 @@ try {
       "all modalities keep the international canonical URL through multi-modal save");
     const chosenBailianAgent = savedBailianAgent[0];
     assert.ok(chosenBailianAgent);
-    await bailianDialog.getByRole("heading", { name: copy["en-US"].chooseHarness, exact: true }).waitFor();
+    await bailianDialog.getByRole("heading", { name: copy["en-US"].chooseMode, exact: true }).waitFor();
     const bailianAssistant = await call(`/api/creation/projects/${bailianProjectId}/assistant`, { page: bailianWizard });
     assert.equal(bailianAssistant.modelSelections.agent, chosenBailianAgent.id,
       "the first saved agent model becomes primary through multi-modal save");
@@ -761,10 +761,10 @@ try {
       createdConfigIds.push(...soloSaved.map((item) => item.id));
       const soloChosen = soloSaved.find((item) => item.modelId === soloModel);
       assert.ok(soloChosen, `${locale}: the single chosen model is saved`);
-      await soloDialog.getByRole("heading", { name: labels.chooseHarness, exact: true }).waitFor();
+      await soloDialog.getByRole("heading", { name: labels.chooseMode, exact: true }).waitFor();
       const soloAssistant = await call(`/api/creation/projects/${soloProjectId}/assistant`, { page: soloWizard });
       assert.equal(soloAssistant.modelSelections.agent, soloChosen.id,
-        `${locale}: saving one chosen model lands on harness setup with that model selected`);
+        `${locale}: saving one chosen model lands on creation mode selection with that model selected`);
     } finally {
       await soloWizard.close();
     }
@@ -783,7 +783,7 @@ try {
       "selected models stay one line until their capability details are expanded",
       "a long model list scrolls inside a bounded window",
       "the first-run wizard model list scrolls inside a bounded window",
-      "the wizard lets the user pick one current model and saving lands directly on harness setup",
+      "the wizard lets the user pick one current model and saving lands directly on creation mode selection",
       "the chosen current model stays primary through multi-modal Bailian save",
       "international Bailian agent setup shows the regional key link, workspace note, and clears keys across canonical regions",
       "editing a saved out-of-preset Bailian model keeps it visible and selected across key and proxy edits",

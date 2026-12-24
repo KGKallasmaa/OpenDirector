@@ -15,6 +15,7 @@ const workflows = [
   { name: "locale", script: "tests/browser/docs/locale.mjs" },
   { name: "creation closure", script: "scripts/verify_creation_browser.mjs" },
   { name: "assistant activity", script: "tests/browser/agent/assistant_activity.mjs" },
+  { name: "assistant Harness selection", script: "tests/browser/agent/assistant_harness_selection.mjs" },
   { name: "assistant wait outcome", script: "tests/browser/agent/assistant_wait_outcome.mjs" },
   {
     name: "generation reference",
@@ -26,6 +27,7 @@ const workflows = [
   },
   { name: "minimax h3", script: "tests/browser/providers/minimax_h3.mjs" },
   { name: "provider settings", script: "tests/browser/providers/provider_settings.mjs" },
+  { name: "folder picker", script: "tests/browser/providers/folder_picker.mjs" },
   { name: "new model discovery", script: "tests/browser/providers/new_model_discovery.mjs" },
   { name: "model select all", script: "tests/browser/providers/model_select_all.mjs" },
   { name: "shortcut hints", script: "tests/browser/shortcuts.mjs" },
@@ -96,6 +98,7 @@ const workflows = [
   { name: "model editor hosts", script: "tests/browser/providers/model_editor_hosts.mjs" },
   { name: "motion studio", script: "tests/browser/motion/motion_studio.mjs" },
   { name: "grouped coordinate space", script: "tests/browser/canvas/canvas_group_position_space.mjs" },
+  { name: "first-run image reference", script: "tests/browser/canvas/first_run_image_reference.mjs" },
 ];
 
 const { values } = parseArgs({

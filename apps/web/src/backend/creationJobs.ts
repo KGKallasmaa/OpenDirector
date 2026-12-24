@@ -1,12 +1,28 @@
 import { creationClient, currentAsset } from "./creationClient.ts";
 import type { Asset, ProjectSnapshot } from "../contracts/generated.ts";
 import type { GenerationJob } from "../features/canvas/generationHistory.ts";
+import { modelLabel } from "./rules.ts";
 import {
-  GENERATION_LABELS,
+  generationLabelKey,
   generationPhase,
 } from "../features/canvas/generationActivity.ts";
 import { generatedVideoLimitFailure, generationFailureMessage } from "../features/canvas/generationFailureText.ts";
 import { getActiveLocale, tNow } from "../i18n/messages.ts";
+
+export function generationProjectionNeedsRefresh(
+  snapshotCursor: number,
+  cachedCursor: number | undefined,
+  locale: string,
+  cachedLocale: string | undefined,
+  liveRevision: number,
+  cachedLiveRevision: number | undefined,
+): boolean {
+  return (
+    snapshotCursor > (cachedCursor ?? -1) ||
+    cachedLocale !== locale ||
+    cachedLiveRevision !== liveRevision
+  );
+}
 
 /** Activity is snapshot metadata: it must never wait for historical media. */
 export function creationJobs(
@@ -66,7 +82,13 @@ export function creationJobs(
         ? asset.id
         : undefined;
     const phase = generationPhase(job);
+    const liveStage =
+      job.liveStage === "queued" || job.liveStage === "running"
+        ? job.liveStage
+        : undefined;
     const videoLimitExceeded = generatedVideoLimitFailure(job.errorDetails) !== null;
+    const harnessAdvice = model.protocol === "harness_cli" &&
+      (job.errorDetails?.category === "submission_unknown" || job.errorDetails?.providerCode === "harness_text_invalid");
     const failureMessage = job.errorDetails
       ? generationFailureMessage(job.errorDetails)
       : undefined;
@@ -84,6 +106,11 @@ export function creationJobs(
       createdAt: job.createdAt ? Date.parse(job.createdAt) : undefined,
       durationKey: `generate:${spec.kind}:${job.inputSnapshot.model.modelConfigId}`,
       outputKind: spec.kind,
+      generationSource: {
+        label: modelLabel(model),
+        executionModel: job.harnessExecutionModelId ?? undefined,
+        selectedModel: model.harnessModelExplicit ? model.harnessModelId ?? undefined : undefined,
+      },
       videoDuration: job.execution.kind === "video"
         ? {
             requestedSeconds: job.execution.durationSeconds ?? undefined,
@@ -93,13 +120,17 @@ export function creationJobs(
           }
         : undefined,
       activityPhase: phase ?? undefined,
+      ...(liveStage ? { liveStage } : {}),
+      ...(typeof job.liveConfirmedAt === "number"
+        ? { liveConfirmedAt: job.liveConfirmedAt }
+        : {}),
       ...(delivered ? { deliveredAssetId: delivered } : {}),
       preview:
         preview ??
         (asset ? { assetId: asset.id, state: "pending" } : undefined),
       outputs: preview ? prior?.outputs : undefined,
       videoLimitExceeded,
-      failure: getActiveLocale() === "zh-CN" && !videoLimitExceeded
+      failure: getActiveLocale() === "zh-CN" && !videoLimitExceeded && !harnessAdvice
         ? job.errorDetails?.message ?? undefined
         : failureMessage,
       message:
@@ -115,7 +146,13 @@ export function creationJobs(
                   ? tNow("errors.backend.resultHistory")
                   : tNow("errors.backend.resultCandidate")
             : phase
-              ? tNow(GENERATION_LABELS[phase])
+              ? tNow(
+                  generationLabelKey({
+                    phase,
+                    count: 1,
+                    serviceStage: liveStage,
+                  }),
+                )
               : job.phase),
       serviceTask: {
         protocol: job.inputSnapshot.model.protocol,

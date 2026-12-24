@@ -5,11 +5,13 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from opendirector.ports.execution import provider_slot
+import time
+from opendirector.ports.execution import GENERATION_ACTIVITY, provider_slot
 from opendirector.integrations.downloads import PendingDownload, DownloadPool, download_target
 
 import anyio
 from filelock import Timeout as StorageLockTimeout
+from opendirector.domain.creation.harness_sources import HARNESS_PROTOCOL
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.generation import GeneratedVideoTooLarge, GenerationError, GenerationFailure
 from opendirector.ports.gateway import gateway
@@ -65,15 +67,43 @@ class GenerationRuntime(ABC):
         self.committing = set()
         self.downloads = DownloadPool()
         self.publish_phase = None
+        self.publish_activity = None
+        self.live_activity = {}
+
+    def _report(self, task, *, stage=None, confirmed=True, clear_stage=False, confirmed_at=None):
+        key = (str(task['projectId']), str(task['id']))
+        info = dict(self.live_activity.get(key) or {})
+        if stage in {'queued', 'running'}:
+            info['stage'] = stage
+        elif clear_stage:
+            info.pop('stage', None)
+        if confirmed:
+            info['confirmedAt'] = confirmed_at if confirmed_at is not None else int(time.time() * 1000)
+        if info:
+            self.live_activity[key] = info
+        else:
+            self.live_activity.pop(key, None)
+        if self.publish_activity:
+            self.publish_activity(*key, dict(info) if info else None)
 
     def _phase(self, task, phase):
         key = (str(task['projectId']), str(task['id']))
         if phase is None:
             self.live_phases.pop(key, None)
+            self.live_activity.pop(key, None)
         else:
             self.live_phases[key] = phase
+            info = dict(self.live_activity.get(key) or {})
+            if phase != 'poll':
+                info.pop('stage', None)
+            if info:
+                self.live_activity[key] = info
+            else:
+                self.live_activity.pop(key, None)
         if self.publish_phase:
             self.publish_phase(*key, phase)
+        if self.publish_activity:
+            self.publish_activity(*key, dict(self.live_activity[key]) if key in self.live_activity else None)
 
     @abstractmethod
     def checkpoint(self, project_id, task, pinned):
@@ -154,7 +184,7 @@ class GenerationRuntime(ABC):
         if hasattr(self.provider, 'generate_all'):
             return tuple(await self.provider.generate_all(config, task, submitted,
                 result_ready=result_ready, recovery_cache=cache))
-        if task.get('protocol') in {'higgsfield_open', 'opendev_magi', 'openrouter'}:
+        if task.get('protocol') in {'higgsfield_open', 'opendev_magi', 'sandai_magi', 'openrouter'}:
             suffix, data = await self.provider.generate(config, task, submitted,
                 result_ready=result_ready, recovery_cache=cache)
         elif hasattr(self.provider, 'resume_result'):
@@ -198,6 +228,10 @@ class GenerationRuntime(ABC):
         stage = 'save'
         cache = gateway().results(pinned, task['id'], video_limit_mib=self.settings.generated_video_limit_mib)
         trace_token = MODEL_JOB_CONTEXT.set((str(task['projectId']), str(task['id'])))
+        def report(*, stage=None, confirmed=True, clear_stage=False, confirmed_at=None):
+            self._report(task, stage=stage if task.get('phase') == 'poll' else None,
+                         confirmed=confirmed, clear_stage=clear_stage, confirmed_at=confirmed_at)
+        activity_token = GENERATION_ACTIVITY.set(report)
         async def save():
             async def write_checkpoint():
                 try:
@@ -300,6 +334,10 @@ class GenerationRuntime(ABC):
                             extras = produced[1:]
                     elif cached:
                         suffix, data = cached
+                        if task['protocol'] == HARNESS_PROTOCOL:
+                            model = (cache.metadata() or {}).get('harnessExecutionModelId')
+                            if isinstance(model, str) and model.strip() and len(model) <= 200 and model.isprintable():
+                                task['harnessExecutionModelId'] = model
                     await slots.aclose()
                     if asset is None and (isinstance(data, PendingDownload) or cached):
                         stage = 'download'
@@ -329,7 +367,10 @@ class GenerationRuntime(ABC):
                                 if data != cache.directory / 'output':
                                     raise ProjectError('生成结果未写入任务缓存。', 409)
                             else:
-                                await asyncio.to_thread(cache.save, suffix, data)
+                                if model := task.get('harnessExecutionModelId'):
+                                    await asyncio.to_thread(cache.save, suffix, data, harness_execution_model_id=model)
+                                else:
+                                    await asyncio.to_thread(cache.save, suffix, data)
                     try:
                         asset = await retry_storage_lock(self._commit_output, task, pinned, suffix if asset is None else None, data if asset is None else None)
                     except BaseException:
@@ -339,10 +380,16 @@ class GenerationRuntime(ABC):
                     task.update(status="succeeded", assetId=asset["id"], phase='complete', recovery='done')
         except SubmissionCancelled as stopped:
             task.update(status='cancelled', phase=stopped.phase, resumeAllowed=False)
+            if task['protocol'] == HARNESS_PROTOCOL:
+                task['cancelRequested'] = True
         except asyncio.CancelledError:
             task["status"] = "cancelled" if task["id"] in self.cancelled else "interrupted"
             task['resumeAllowed'] = False
-            task["error"] = "已停止本地生成；已提交任务和费用需在服务控制台核对。" if task["status"] == "cancelled" else "服务中断；有供应商任务 ID 的视频将在重启后查询，其他任务不会自动重复提交。"
+            if (task['status'] == 'cancelled' and mode == 'submit' and task['phase'] == 'submit'
+                    and task['protocol'] == HARNESS_PROTOCOL and not task.get('harnessDispatchAdmitted')):
+                task.update(phase='queued', cancelRequested=True)
+            else:
+                task["error"] = "已停止本地生成；已提交任务和费用需在服务控制台核对。" if task["status"] == "cancelled" else "服务中断；有供应商任务 ID 的视频将在重启后查询，其他任务不会自动重复提交。"
             if task["status"] == "cancelled" and task["externalTaskId"]:
                 try:
                     cancel_config = config or self.configs.resolve(task['modelConfigId'], task['kind'])
@@ -408,6 +455,7 @@ class GenerationRuntime(ABC):
                         await asyncio.to_thread(cache.clear)
                 except (OSError, ProjectError):
                     pass  # Original task receipt remains available for startup reconciliation.
+            GENERATION_ACTIVITY.reset(activity_token)
             MODEL_JOB_CONTEXT.reset(trace_token)
             self.cancelled.discard(task["id"])
             self.committing.discard(task["id"])

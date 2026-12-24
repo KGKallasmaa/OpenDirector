@@ -21,6 +21,7 @@ from pydantic_core import to_jsonable_python
 from opendirector.agent.canvas_links import canvas_link_guide, canvas_link_rule
 from opendirector.agent.command_help import COMMANDS, EXCLUDED, PLAN_COMPLETE_STEP_HELP, PLAN_SAVE_HELP, command_help
 from opendirector.application.providers.local_engines import DeploymentControl
+from opendirector.application.library.linked_changes import LinkedRequest
 from opendirector.domain.creation.base import agent_command_id
 from opendirector.application.creation.creation_artifacts import publish_artifact
 from opendirector.application.library.creation_assets import CreationAssets
@@ -37,7 +38,8 @@ from opendirector.integrations.chat_completions import ChatCompletions
 from opendirector.application.library.voice_library import VoiceInputError, VoiceLibrary
 from opendirector.domain.creation.assets import AssetDownloadFile, AssetInputError, AssetProvenance
 from opendirector.domain.creation.base import ObjectVersion
-from opendirector.domain.creation.commands import Query, COMMAND_MODELS, CommandReceipt, command_fingerprint, parse_command
+from opendirector.domain.creation.commands import (
+    Query, COMMAND_MODELS, CommandReceipt, command_fingerprint, parse_command)
 from opendirector.domain.creation.models import ModelSnapshot
 from opendirector.domain.memory_errors import observation_error
 from opendirector.domain.projects import ProjectError
@@ -378,11 +380,15 @@ def tools() -> list[dict]:
         'observation_record',
         'Record one explicit, bounded media observation for an exact current project asset revision. '
         'The server validates the AssetRef against project state and stores the raw observation in the project memory journal. '
-        'It becomes an active memory record only after deterministic promotion (repeated across turns or the asset is referenced across at least two turns). '
+        'It becomes an active memory record after deterministic promotion: an observation whose exact asset fingerprint is referenced or published in the same completed turn, repeated across completed turns, or an asset referenced or published across at least two completed turns. '
         'Use only structured facts you actually observed; never include bytes, base64 or data URIs. '
         'asset.preview remains side-effect free and this tool writes no project asset.',
         ObservationRecordInput.model_json_schema(),
     ))
+    result.append(tool_schema('linked_media', 'Desktop linked media. Use status for links and import tasks. '
+        'Select opens the user picker. For relink, folder or consolidate pass current assetId, commandId, '
+        'bindingVersion and a stable operationId per target. Query operation by operationId. '
+        'Cancel or retry an import by importId. Never pass paths.', LinkedRequest.model_json_schema()))
     result.append(tool_schema('asset_download', 'Save original bytes of an exact asset revision to a new file in the active execution directory. The project stays read-only.', AssetDownloadFile.model_json_schema()))
     result.append(tool_schema('timeline_package_export', 'Export an exact saved timeline revision to a new .timeline.zip file in the active execution directory. No editing session or open editor UI is required.', TimelinePackageExportFile.model_json_schema()))
     result.append(tool_schema('timeline_package_import', 'Import a .timeline.zip file from this execution directory. Reuse operationId and archiveFingerprint on retry. Omit replacement fields to create a new editable timeline.', TimelinePackageImportFile.model_json_schema()))
@@ -547,10 +553,10 @@ class AgentTools:
     async def execute(self, project_id: UUID, turn_id: UUID, session: str, call_id: str,
                       name: str, arguments: dict, roots: list[Path], config: dict | None, native_runtime: str | None = None,
                       execution_directory: Path | None = None, *, runtime_model=None, thinking='auto',
-                      motion_inspect_session=None, stop_event=None, skill_catalog=None,
+                      motion_inspect_session=None, stop_event=None, preferred_image_model=None, skill_catalog=None,
                       conversation_id=None, config_fingerprint=None) -> JsonValue:
         args = (project_id, turn_id, session, call_id, name, arguments, roots, config, native_runtime,
-                execution_directory, motion_inspect_session, stop_event, skill_catalog,
+                execution_directory, motion_inspect_session, stop_event, preferred_image_model, skill_catalog,
                 conversation_id, config_fingerprint)
         task_read = name in TASK_TOOLS and arguments.get('action') == 'get'
         workshop_read = name == 'workshop' and 'request' not in arguments
@@ -578,7 +584,7 @@ class AgentTools:
             if prior and 'result' in prior:
                 return prior['result']
             try:
-                result = await self._dispatch(*args)
+                result = await self._dispatch(*args, runtime_model=runtime_model)
             except (ProjectError, ValueError, KeyError, OSError) as err:
                 if prior and 'resultId' in prior and getattr(err, '_invalid_tool_input', False):
                     await asyncio.to_thread(self.decisions.release_read_output, project_id, turn_id, call_id, prior['resultId'])
@@ -664,7 +670,8 @@ class AgentTools:
             raise ProjectError('项目记忆存储不可用，媒体观察未记录。', 409, code='storage_unavailable') from error
 
     async def _dispatch(self, project_id, turn_id, session, call_id, name, arguments, roots, config, native_runtime,
-                        execution_directory, motion_inspect_session, stop_event, skill_catalog=None,
+                        execution_directory, motion_inspect_session, stop_event, preferred_image_model,
+                        skill_catalog=None,
                         conversation_id=None, config_fingerprint=None, *, runtime_model=None, thinking='auto'):
         if name == 'observation_record':
             return await self._record_observation(
@@ -807,9 +814,9 @@ class AgentTools:
                 err._invalid_tool_input = True
                 raise
         args = (project_id, turn_id, session, call_id, name, arguments, roots, config, native_runtime,
-                execution_directory, motion_inspect_session, stop_event)
+                execution_directory, motion_inspect_session, stop_event, preferred_image_model)
         if name not in {'timeline_package_import', 'voice_create', 'voice_delete'}:
-            return await self._execute(*args)
+            return await self._execute(*args, runtime_model=runtime_model)
         import_request = _tool_input(TimelinePackageImportFile, arguments) if name == 'timeline_package_import' else None
         command_id = await asyncio.to_thread(self.decisions.command_id_for_write, project_id, turn_id, call_id)
         command = {'commandId': str(command_id), 'type': name, 'payload': arguments}
@@ -890,7 +897,8 @@ class AgentTools:
 
     async def _execute(self, project_id: UUID, turn_id: UUID, session: str, call_id: str,
                        name: str, arguments: dict, roots: list[Path], config: dict | None, native_runtime: str | None,
-                       execution_directory: Path | None, motion_inspect_session=None, stop_event=None) -> JsonValue:
+                       execution_directory: Path | None, motion_inspect_session=None, stop_event=None,
+                       preferred_image_model=None, *, runtime_model=None) -> JsonValue:
         if name == 'ask_user':
             payload = _tool_input(AskUserInput, arguments)
             recorded = await asyncio.to_thread(self.decisions.record_question, project_id, turn_id, call_id, payload)
@@ -925,6 +933,12 @@ class AgentTools:
             if completed is None:
                 raise ProjectError('找不到待标记的计划步骤。', 404, code='missing_object')
             return completed
+        if name == 'linked_media':
+            imports = getattr(self.generation, 'linked_imports', None)
+            if imports is None:
+                raise ProjectError('请在桌面应用中选择媒体。', 409, code='source_unauthorized')
+            value = _tool_input(LinkedRequest, arguments)
+            return to_jsonable_python(await imports.request(project_id, session, value))
         if name == 'asset_download':
             if execution_directory is None:
                 raise ProjectError('素材下载需要当前轮次的执行目录。', 403, code='asset_download_workdir_required')
@@ -1376,11 +1390,12 @@ class AgentTools:
                 err._invalid_tool_input = True
                 raise
             snapshot = await asyncio.to_thread(self.projects.snapshot, project_id)
+            canvas = CreationCanvas(self.projects)
+            models = await asyncio.to_thread(canvas.model_catalog, self.availability, native_runtime, harness_model=runtime_model)
             projected = await asyncio.to_thread(
-                CreationCanvas(self.projects).project_view, snapshot, view=view, item_ids=item_ids, availability=self.availability
-            )
+                canvas.project_view, snapshot, view=view, item_ids=item_ids, model_entries=models)
             project_value = projected.model_dump(mode='json') if hasattr(projected, 'model_dump') else to_jsonable_python(projected)
-            return {'project': project_value, 'models': self.availability.catalog(), 'commands': list(COMMANDS),
+            return {'project': project_value, 'models': models, 'commands': list(COMMANDS),
                 'canvasLinks': canvas_link_guide(),
                 'commandMetadata': {kind: {'description': model.__doc__} for kind, model in COMMANDS.items()}}
         if name in {'local_models', 'local_model_control'}:
@@ -1425,6 +1440,7 @@ class AgentTools:
                 if query.type == 'pipeline.plan':
                     return await executor.plan(
                         project_id, query.scope, cache_policy=query.cachePolicy, force_from_item_id=query.forceFromItemId,
+                        active_harness=native_runtime, harness_model_id=runtime_model,
                     )
                 if query.type == 'pipeline.executions.list':
                     return {'executions': await executor.history(project_id, query.groupId)}
@@ -1434,7 +1450,9 @@ class AgentTools:
                 from opendirector.application.creation.creation_generation import CreationGeneration
                 generation = CreationGeneration(self.projects, self.configs, availability=self.availability)
                 generation.voices = self.voices
-            result = await CreationCanvas(self.projects).query(query, generation=generation, availability=self.availability)
+            result = await CreationCanvas(self.projects).query(
+                query, generation=generation, availability=self.availability, active_harness=native_runtime or 'default',
+                harness_model=runtime_model)
             if query.type == 'asset.preview' and 'preview' in result:
                 target = directory(self._execution_work_dir(project_id, turn_id, execution_directory) / 'previews')
                 target.mkdir(parents=True, exist_ok=True)
@@ -1488,6 +1506,10 @@ class AgentTools:
             if 'modelConfigId' in arguments:
                 config_id = _model_config_id(arguments)
                 config = next((value for value in self.configs.list() if value['id'] == config_id), None)
+                if config is None and native_runtime:
+                    models = await asyncio.to_thread(CreationCanvas(self.projects).model_catalog, None, native_runtime,
+                                                     harness_model=runtime_model)
+                    config = next((value for value in models if value['id'] == config_id), None)
                 if config is None:
                     raise ProjectError('所选模型不可用。')
                 media_kind = 'text' if config['kind'] == 'agent' else config['kind']
@@ -1529,20 +1551,30 @@ class AgentTools:
         if name != 'execute_command':
             raise ProjectError('未知业务工具。')
         command_id = await asyncio.to_thread(self.decisions.command_id_for_write, project_id, turn_id, call_id)
+        if native_runtime in {'codex', 'claude'} and arguments.get('type') in {
+            'generation.submit', 'pipeline.start', 'pipeline.retry',
+        } and isinstance(arguments.get('payload'), dict):
+            model = None if runtime_model == 'default' else runtime_model
+            arguments = {**arguments, 'payload': {**arguments['payload'], 'harnessModelId': model}}
         try:
             command = parse_command({**arguments, 'projectId': str(project_id), 'commandId': str(command_id)})
         except ValidationError as err:
             err._invalid_tool_input = True
             raise
-        if command.type == 'creation.batch' and any(operation.type not in COMMANDS for operation in command.payload.operations):
-            raise ProjectError('批量命令包含未开放的 Agent 操作。', 403)
+
+        operations = command.payload.operations if command.type == 'creation.batch' else (command,)
+        for operation in operations:
+            if operation.type not in COMMANDS:
+                raise ProjectError('批量命令包含未开放的 Agent 操作。', 403)
         return await self._journal_project_write(
             project_id, turn_id, session, call_id, command,
             config=config, native_runtime=native_runtime, execution_directory=execution_directory,
+            preferred_image_model=preferred_image_model, runtime_model=runtime_model,
         )
 
     async def _journal_project_write(self, project_id, turn_id, session, call_id, command, *,
-                                     config=None, native_runtime=None, execution_directory=None, preserve_dispatch_error=False):
+                                     config=None, native_runtime=None, execution_directory=None, preserve_dispatch_error=False,
+                                     preferred_image_model=None, runtime_model=None):
         command_dict = command.model_dump(mode='json')
         input_fp = command_fingerprint(command)
         replayed = await asyncio.to_thread(
@@ -1560,18 +1592,32 @@ class AgentTools:
             return await self._execute_project_write(
                 project_id, turn_id, session, call_id, command, command_dict, input_fp, config, native_runtime,
                 execution_directory, preserve_dispatch_error=preserve_dispatch_error,
+                preferred_image_model=preferred_image_model, runtime_model=runtime_model,
             )
 
     async def _execute_project_write(
         self, project_id, turn_id, session, call_id, command, command_dict, input_fp, config, native_runtime,
-        execution_directory, *, preserve_dispatch_error=False,
+        execution_directory, *, preserve_dispatch_error=False, preferred_image_model=None, runtime_model=None,
     ):
         try:
             if command.type == 'generation.submit':
-                receipt = await self.generation.execute(command, session=session, source='agent', agent_origin=(turn_id, call_id))
+                receipt = await self.generation.execute(command, session=session, source='agent', agent_origin=(turn_id, call_id),
+                    active_harness=native_runtime or 'default')
             elif command.type in {'job.cancel', 'job.recover', 'pipeline.start', 'pipeline.pause',
                                   'pipeline.resume', 'pipeline.cancel', 'pipeline.retry', 'pipeline.adopt'}:
-                receipt = await self.generation.execute(command, session=session, source='agent')
+                receipt = await self.generation.execute(command, session=session, source='agent',
+                    active_harness=native_runtime or 'default')
+            elif command.type in {
+                'generationSpec.create', 'generationSpec.update', 'canvas.createGeneration', 'creation.batch',
+            }:
+                canvas = CreationCanvas(self.projects)
+                assignment_models = await asyncio.to_thread(canvas.models_for_assignment, command, preferred_image_model,
+                                                            self.availability, native_runtime, harness_model=runtime_model)
+                if assignment_models is None:
+                    receipt = await asyncio.to_thread(self.projects.execute, command, session=session, source='agent')
+                else:
+                    receipt = await asyncio.to_thread(canvas.execute, command, session=session, source='agent',
+                                                      preferred_image_model=preferred_image_model, assignment_models=assignment_models)
             elif command.type in {'asset.writeText', 'artifact.publish'}:
                 if config is not None:
                     provenance = AssetProvenance(source='agent_written', agentRunId=turn_id,

@@ -4,15 +4,15 @@
 
 ## Choosing a local models folder
 
-Open **Settings → General → Local models folder**. Click **Choose folder**, open the destination on the server and click **Select this folder**. Use **Locations** to switch drives. Enable **Show hidden folders** to browse folders such as .cache. OpenDirector resolves the weight cache in this order.
+Open **Settings → General → Local models folder**. Click **Choose folder**, open the destination on the server and click **Select this folder**. Use the standalone button above the path to switch locations (**Switch drive** on Windows drives; **Locations** for Linux and macOS locations such as Home, `/`, or `/Volumes`). Enable **Show hidden folders** to browse folders such as .cache. OpenDirector resolves the weight cache in this order.
 
 1. A manually selected home uses its `hub` subfolder. Choosing `D:\OpenDirector\huggingface` sets the cache to `D:\OpenDirector\huggingface\hub`, even when `HF_HUB_CACHE` is set. Choose a private home because it may contain sign-in data.
 2. With no selection, OpenDirector checks `HF_HUB_CACHE`, then `hub` under `HF_HOME`, then `huggingface/hub` under `XDG_CACHE_HOME`.
 3. Otherwise, the cache defaults to `~/.cache/huggingface/hub`.
 
-Use **Clear selection** to follow the environment or defaults again. Restart the desktop app or backend service to apply changes. System variables and existing files stay unchanged. H3 and MOSS download new weights to this cache. They can still read matching weights from the installation’s `models` folder when missing from the cache.
+Use **Clear selection** to follow the environment or defaults again. Changes take effect immediately. System variables and existing files stay unchanged. H3 and MOSS download new weights to this cache. They can still read matching weights from the installation’s `models` folder when missing from the cache.
 
-Open **Change storage locations** in Windows MOSS setup or **Settings → General**. The project data folder holds projects, assets and project records. Inference environments default to its `.opendirector/local-inference/` subfolder. Choose a trusted private folder. App configuration stays under `~/.opendirector` by default. Change only **Local models folder** for weights and cache. Restart Desktop or the service and recheck space. Existing files stay in place. Changing projects may require preparing the environment again.
+Open **Change storage locations** in Windows MOSS setup or **Settings → General**. The project data folder holds projects, assets and project records. Inference environments default to its `.opendirector/local-inference/` subfolder. Choose a trusted private folder. App configuration stays under `~/.opendirector` by default. Change only **Local models folder** for weights and cache. Setup rechecks space automatically. Changing the project folder saves the current project and refreshes the workspace. Wait for tasks to finish and stop local models before switching. Existing files stay in place. Changing projects may require preparing the environment again.
 
 ## Model library
 
@@ -32,7 +32,7 @@ On Windows, **Overall setup** tracks three stages for MOSS-Image-SFT. It prepare
 
 **Download source** identifies the selected mirror or official index. If pip reports a different host for the file link, **File host** shows it separately.
 
-On Windows x64, open **MiniMax H3 Lite** to select video modes, review the hardware check, and accept the license before downloading. The service can run before a workflow loads the weights. See [Local H3](../development/local-h3-runtime.md).
+On Windows x64, open **MiniMax H3 Lite** to select video modes, review the hardware check and per-volume space plan in GiB, and accept the license before downloading. The plan deduplicates shared weights, deducts cached files, and separates new download, long-term usage, install peak and any deficit. Install peak is the additional space still needed on the target volume without double-counting cached files, so it can be lower than long-term usage. The service can run before a workflow loads the weights. See [Local H3](../development/local-h3-runtime.md).
 
 ## Deployment and service logs
 
@@ -248,7 +248,7 @@ authenticate a mirror's files.
 ```toml
 [policy]
 mode = "auto"
-probe_timeout_ms = 3000
+probe_timeout_ms = 6000
 cooldown_seconds = 600
 
 [sources.huggingface]
@@ -263,7 +263,7 @@ mirrors = ["https://pypi.tuna.tsinghua.edu.cn/packages/"]
   the same source. A missing package, exhausted retries or an integrity failure
   stops the operation. Start a new attempt to select sources again.
 - `auto` and `prefer-mirrors` choose the fastest responsive mirror and use the
-  official source only if no mirror passes the initial probe. `custom` probes
+  official source only after all probe rounds fail. Each round probes eligible mirrors in parallel with a default timeout of 6 seconds. If none passes, up to three retries follow after delays of 0.5, 1 and 2 seconds. `custom` probes
   only configured mirrors. `official-only` and invalid settings disable mirrors.
   Defaults include Tsinghua and Alibaba Cloud for pip, Nanjing University and
   Shanghai Jiao Tong University for CUDA 13.0, npmmirror for Python and
@@ -389,7 +389,7 @@ they do not download models or establish GPU compatibility.
 
 ## Generate images with MOSS-Image-SFT on Windows
 
-Before downloading, the setup screen verifies cached weights and lists the additional space needed per drive. A new inference environment reserves 12 GiB. When both folders share a drive, the two requirements are added together. Changing Turbo LoRA recalculates the estimate. Free the indicated space and select **Recheck space** to continue.
+Before downloading, the setup screen verifies cached weights and shows a per-volume space plan in GiB like H3: actual new download, long-term usage, install peak, available space and any deficit. Weight size is not the first-run traffic: on a cold install the new download also includes the remaining ComfyUI runtime archive bytes (about 1.92 GiB), while the 12 GiB environment reserve is not traffic and counts only toward long-term usage and install peak. Install peak counts only additional space still needed and can be lower than long-term usage when files are cached. When the runtime archives are fully or partially cached, or the environment is ready, the plan reports cached bytes, remaining runtime download and actual ready-environment occupancy separately. When both folders share a drive, the two requirements are added together. Changing Turbo LoRA recalculates the estimate. Free the indicated space and select **Recheck space** to continue.
 
 On Windows x64, choose **MOSS-Image-SFT** with **ComfyUI · CUDA** in the local model library.
 OpenDirector checks the NVIDIA GPU and driver before setup and checks PyTorch CUDA access at startup.

@@ -257,6 +257,7 @@ export const assistant = {
   "assistant.modelPicker.tabs": "模型类型",
   "assistant.modelPicker.empty": "暂无{kind}模型",
   "assistant.modelPicker.add": "添加模型",
+  "assistant.modelPicker.reselect": "已选模型暂不可用，请重新选择或检查模型接入。",
   "assistant.modelPicker.listAria": "{kind}模型",
   "assistant.choice.aria": "{label}：{value}",
   "assistant.choice.unset": "未配置",
