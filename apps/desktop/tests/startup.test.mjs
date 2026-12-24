@@ -269,6 +269,10 @@ test('startup page keeps brand assets and unbroken, left-aligned diagnostics lay
   assert.match(css, /\.diagnostics-log-label \{[^}]*white-space: nowrap;/s);
   assert.match(css, /\.log-path \{[^}]*overflow-x: auto;[^}]*text-align: left;[^}]*white-space: pre;/s);
   assert.doesNotMatch(css, /\.log-path \{[^}]*text-align:\s*center/s);
+  assert.match(css, /\.diagnostics-body \{[^}]*max-height:\s*\d+px;[^}]*overflow-y: auto;/s);
+  const shortLayout = /@media \(max-height: 340px\) \{([\s\S]*?)\n\}/.exec(css);
+  assert.ok(shortLayout, 'short-height layout media query is missing');
+  assert.match(shortLayout[1], /\.diagnostics-body \{[^}]*max-height:\s*\d+px;/s);
   assert.match(css, /PingFang SC/);
   assert.match(css, /@keyframes slide/);
 });
