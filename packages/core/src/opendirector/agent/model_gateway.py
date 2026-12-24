@@ -19,9 +19,9 @@ from opendirector.domain.projects import ProjectError
 from opendirector.domain.providers import bailian
 from opendirector.integrations.chat_completions import (
     ERROR_BODY_LIMIT,
+    classify_reasoning_effort_rejection,
     gateway_chat_payload,
     reasoning_effort_fallback_allowed,
-    reasoning_effort_rejected,
     reasoning_effort_rejection_remembered,
     remember_reasoning_effort_rejection,
 )
@@ -177,7 +177,6 @@ def _merge_usage(previous: dict[str, int] | None, observed: dict[str, int] | Non
 
 
 async def _read_error_prefix(response: httpx.Response, limit: int = ERROR_BODY_LIMIT):
-    """Read a bounded preview while retaining chunks so an unrelated error can be forwarded intact."""
     iterator = response.aiter_bytes()
     chunks: list[bytes] = []
     preview = bytearray()
@@ -362,7 +361,7 @@ class ModelGateway:
                 payload["model"] = self.config["modelId"]
                 url = bailian.compatible_api_base(self.config["url"]).rstrip("/") + "/chat/completions"
                 fallback_allowed = reasoning_effort_fallback_allowed(self.config)
-                if reasoning_effort_rejection_remembered(self.config):
+                if reasoning_effort_rejection_remembered(self.config, payload.get("reasoning_effort")):
                     payload.pop("reasoning_effort", None)
                 async with httpx.AsyncClient(
                     transport=self.transport,
@@ -398,17 +397,15 @@ class ModelGateway:
                             if (response_status == 400 and fallback_allowed
                                     and ("reasoning_effort" in payload or attempt == 1)):
                                 preview, replay_chunks, remaining = await _read_error_prefix(response)
-                                if reasoning_effort_rejected(response_status, preview):
-                                    remember_reasoning_effort_rejection(self.config)
+                                rejected, rejected_value = classify_reasoning_effort_rejection(response_status, preview)
+                                if rejected:
+                                    remember_reasoning_effort_rejection(self.config, rejected_value)
                                     if attempt == 0:
                                         payload = {
                                             key: item for key, item in payload.items()
                                             if key != "reasoning_effort"
                                         }
                                         continue
-                                    # The retry was also explicitly rejected for the same
-                                    # parameter. Return a stable, safe diagnostic instead of
-                                    # exposing the upstream body to the bundled Agent.
                                     synthetic_body = json.dumps({
                                         "error": {
                                             "code": REASONING_EFFORT_REJECTED_CODE,
@@ -451,7 +448,6 @@ class ModelGateway:
                             async for chunk in chunks():
                                 if not chunk:
                                     continue
-                                # Frame decoded upstream bytes, not the provider's wire chunks.
                                 writer.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
                                 await writer.drain()
                                 forwarded_bytes += len(chunk)

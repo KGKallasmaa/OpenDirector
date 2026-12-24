@@ -48,6 +48,44 @@ _REASONING_EFFORT_VALUE = (
     r"(?:['\"`][^'\"`]*['\"`]|"
     r"(?:minimal|low|medium|high|xhigh|none|auto|-?\d+(?:\.\d+)?))"
 )
+_REASONING_EFFORT_BARE_VALUE = (
+    r"(?:minimal|low|medium|high|xhigh|max|none|auto|off|disabled|-?\d+(?:\.\d+)?)"
+)
+_REASONING_EFFORT_VALUE_TOKEN = (
+    r"(?:['\"`]([^'\"`]+)['\"`]|"
+    rf"(?<![A-Za-z0-9_])({_REASONING_EFFORT_BARE_VALUE})(?![A-Za-z0-9_]))"
+)
+_REASONING_EFFORT_ASSIGNED_VALUE_RE = re.compile(
+    rf"(?<![A-Za-z0-9_])reasoning_effort(?![A-Za-z0-9_])\s*[:=]\s*{_REASONING_EFFORT_VALUE_TOKEN}",
+    re.IGNORECASE,
+)
+_LEADING_QUOTED_REASONING_EFFORT_VALUE_RE = re.compile(
+    rf"(?<=[A-Za-z0-9_])(['\"`]{_REASONING_EFFORT_BARE_VALUE}['\"`])",
+    re.IGNORECASE,
+)
+_TRAILING_QUOTED_REASONING_EFFORT_VALUE_RE = re.compile(
+    rf"(['\"`]{_REASONING_EFFORT_BARE_VALUE}['\"`])(?=[A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_REASONING_EFFORT_FIELD_VALUE_RE = re.compile(
+    rf"(?<![A-Za-z0-9_])reasoning_effort(?![A-Za-z0-9_])"
+    rf"(?:\s+(?:inputs?|parameters?|params?|fields?|arguments?|options?|properties?|settings?|keys?|values?)){{0,2}}"
+    rf"\s+{_REASONING_EFFORT_VALUE_TOKEN}",
+    re.IGNORECASE,
+)
+_REASONING_EFFORT_VALUE_WORD_RE = re.compile(
+    rf"(?<![A-Za-z0-9_])(?:value|option|setting)\s*(?:[:=]\s*)?{_REASONING_EFFORT_VALUE_TOKEN}",
+    re.IGNORECASE,
+)
+_REASONING_EFFORT_VALUE_FOR_FIELD_RE = re.compile(
+    rf"(?<![A-Za-z0-9_]){_REASONING_EFFORT_VALUE_TOKEN}\s+"
+    r"(?:(?:is|are|was|were)\s+)?"
+    r"(?:(?:not\s+)?(?:a\s+)?(?:supported|valid|allowed|permitted|accepted|recognized|known)|"
+    r"unsupported|invalid|forbidden|disallowed|rejected)"
+    r"\s+(?:for|of)\s+(?:the\s+)?(?:(?:parameter|param|field|argument|option|property|setting|key)\s+)?"
+    r"reasoning_effort(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
 _REASONING_EFFORT_REJECTION_WORD = (
     r"(?:unsupported|invalid|unknown|unrecognized|unexpected|unused|forbidden|"
     r"disallowed|extra|rejected)"
@@ -144,15 +182,15 @@ _REQUEST_ECHO_ASSIGNMENT_RE = re.compile(
     re.IGNORECASE,
 )
 _REASONING_EFFORT_REJECTED_KEYS: set[tuple[str, str]] = set()
+_REASONING_EFFORT_REJECTED_VALUE_KEYS: set[tuple[str, str, str]] = set()
 
 
 def reset_reasoning_effort_rejections() -> None:
-    """Clear process-wide rejection memory; tests call this between cases."""
     _REASONING_EFFORT_REJECTED_KEYS.clear()
+    _REASONING_EFFORT_REJECTED_VALUE_KEYS.clear()
 
 
 def reasoning_effort_fallback_allowed(config: dict) -> bool:
-    """Dedicated hosts keep their own reasoning mappings and never use the generic fallback."""
     hostname = (urlsplit(str(config.get("url") or "")).hostname or "").lower()
     return hostname not in _REASONING_EFFORT_FALLBACK_EXCLUDED_HOSTS
 
@@ -191,12 +229,21 @@ def reasoning_effort_state_key(config: dict) -> tuple[str, str]:
             str(config.get("modelId") or ""))
 
 
-def reasoning_effort_rejection_remembered(config: dict) -> bool:
-    return reasoning_effort_state_key(config) in _REASONING_EFFORT_REJECTED_KEYS
+def reasoning_effort_rejection_remembered(config: dict, value: str | None = None) -> bool:
+    key = reasoning_effort_state_key(config)
+    if key in _REASONING_EFFORT_REJECTED_KEYS:
+        return True
+    if value is None:
+        return False
+    return key + (str(value).strip().lower(),) in _REASONING_EFFORT_REJECTED_VALUE_KEYS
 
 
-def remember_reasoning_effort_rejection(config: dict) -> None:
-    _REASONING_EFFORT_REJECTED_KEYS.add(reasoning_effort_state_key(config))
+def remember_reasoning_effort_rejection(config: dict, value: str | None = None) -> None:
+    key = reasoning_effort_state_key(config)
+    if value is None:
+        _REASONING_EFFORT_REJECTED_KEYS.add(key)
+    else:
+        _REASONING_EFFORT_REJECTED_VALUE_KEYS.add(key + (str(value).strip().lower(),))
 
 
 def _strip_request_echoes(text: str) -> str:
@@ -237,36 +284,75 @@ def _field_list_rejects_reasoning_effort(text: str) -> bool:
     return False
 
 
-def _mentions_rejected_reasoning_effort(text: str) -> bool:
-    if not isinstance(text, str) or not text:
-        return False
+def _clean_reasoning_effort_text(text: str) -> str:
     cleaned = _strip_request_echoes(text)
     cleaned = _REASONING_EFFORT_QUOTED_TOKEN_RE.sub("reasoning_effort", cleaned)
+    cleaned = _LEADING_QUOTED_REASONING_EFFORT_VALUE_RE.sub(r" \1", cleaned)
+    cleaned = _TRAILING_QUOTED_REASONING_EFFORT_VALUE_RE.sub(r"\1 ", cleaned)
     cleaned = _PLURAL_MARKER_RE.sub(r"\1s", cleaned)
     cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
     cleaned = _NEWLINE_CONTINUATION_RE.sub(r"\1 ", cleaned)
-    cleaned = re.sub(r"[ \t]+", " ", cleaned)
-    if not cleaned.strip():
+    return re.sub(r"[ \t]+", " ", cleaned)
+
+
+def _clause_rejects_reasoning_effort(clause: str) -> bool:
+    if not _REASONING_EFFORT_TOKEN_RE.search(clause):
         return False
-    if _field_list_rejects_reasoning_effort(cleaned):
-        return True
-    for clause in _TEXT_SUBCLAUSE_SPLIT_RE.split(cleaned):
-        if not _REASONING_EFFORT_TOKEN_RE.search(clause):
-            continue
-        if _REASONING_EFFORT_REQUIRED_RE.search(clause):
-            continue
-        for match in _REASONING_EFFORT_TOKEN_RE.finditer(clause):
-            before = clause[:match.start()]
-            after = clause[match.end():]
-            if _REASONING_EFFORT_PRE_WORD_RE.search(before):
-                return True
-            if _REASONING_EFFORT_PRE_PREDICATE_RE.search(before):
-                return True
-            if _REASONING_EFFORT_PRE_VALUE_RE.search(before):
-                return True
-            if _REASONING_EFFORT_POST_REJECTION_RE.match(after):
-                return True
+    if _REASONING_EFFORT_REQUIRED_RE.search(clause):
+        return False
+    for match in _REASONING_EFFORT_TOKEN_RE.finditer(clause):
+        before = clause[:match.start()]
+        after = clause[match.end():]
+        if _REASONING_EFFORT_PRE_WORD_RE.search(before):
+            return True
+        if _REASONING_EFFORT_PRE_PREDICATE_RE.search(before):
+            return True
+        if _REASONING_EFFORT_PRE_VALUE_RE.search(before):
+            return True
+        if _REASONING_EFFORT_POST_REJECTION_RE.match(after):
+            return True
     return False
+
+
+def _clause_rejected_value(clause: str) -> str | None:
+    for pattern in (
+        _REASONING_EFFORT_ASSIGNED_VALUE_RE,
+        _REASONING_EFFORT_FIELD_VALUE_RE,
+        _REASONING_EFFORT_VALUE_WORD_RE,
+        _REASONING_EFFORT_VALUE_FOR_FIELD_RE,
+    ):
+        match = pattern.search(clause)
+        if not match:
+            continue
+        value = (match.group(1) or match.group(2) or "").strip().lower()
+        if value and value != "reasoning_effort":
+            return value
+    return None
+
+
+def _text_rejected_reasoning_effort(text: str) -> tuple[bool, str | None]:
+    if not isinstance(text, str) or not text:
+        return False, None
+    cleaned = _clean_reasoning_effort_text(text)
+    if not cleaned.strip():
+        return False, None
+    if _field_list_rejects_reasoning_effort(cleaned):
+        return True, None
+    rejected = False
+    value = None
+    for clause in _TEXT_SUBCLAUSE_SPLIT_RE.split(cleaned):
+        if not _clause_rejects_reasoning_effort(clause):
+            continue
+        rejected = True
+        if value is None:
+            value = _clause_rejected_value(clause)
+        if value is not None:
+            break
+    return rejected, value
+
+
+def _mentions_rejected_reasoning_effort(text: str) -> bool:
+    return _text_rejected_reasoning_effort(text)[0]
 
 
 def _flatten_error_strings(value) -> list[str]:
@@ -345,8 +431,45 @@ def _structured_rejection(value) -> bool:
                for child in value.values())
 
 
+def _structured_rejection_value(value, allow_fallback: bool = False) -> str | None:
+    if isinstance(value, str):
+        _, found = _text_rejected_reasoning_effort(value)
+        if found:
+            return found
+        if allow_fallback:
+            cleaned = _clean_reasoning_effort_text(value)
+            for clause in _TEXT_SUBCLAUSE_SPLIT_RE.split(cleaned):
+                found = _clause_rejected_value(clause)
+                if found:
+                    return found
+        return None
+    if isinstance(value, list):
+        for item in value:
+            found = _structured_rejection_value(item, allow_fallback)
+            if found:
+                return found
+        return None
+    if not isinstance(value, dict):
+        return None
+    field_present = any(key in value for key in (
+        "param", "parameter", "field", "argument", "property", "loc", "path", "location",
+    ))
+    for key in ("message", "msg", "detail", "details", "description", "reason", "error", "errors"):
+        if key not in value:
+            continue
+        found = _structured_rejection_value(value[key], allow_fallback or field_present)
+        if found:
+            return found
+    for key in ("value", "rejected_value", "rejectedValue"):
+        candidate = value.get(key)
+        if isinstance(candidate, (str, int, float)) and not isinstance(candidate, bool):
+            found = str(candidate).strip().lower()
+            if found and found != "reasoning_effort":
+                return found
+    return None
+
+
 def reasoning_effort_rejected(status_code: int, body: bytes) -> bool:
-    """Whether a bounded error response explicitly rejects reasoning_effort itself."""
     if status_code != 400:
         return False
     try:
@@ -357,6 +480,17 @@ def reasoning_effort_rejected(status_code: int, body: bytes) -> bool:
             return False
         return _mentions_rejected_reasoning_effort(text)
     return _structured_rejection(value)
+
+
+def classify_reasoning_effort_rejection(status_code: int, body: bytes) -> tuple[bool, str | None]:
+    if not reasoning_effort_rejected(status_code, body):
+        return False, None
+    try:
+        value = json.loads(body)
+    except (ValueError, UnicodeError):
+        text = body.decode("utf-8", errors="replace")
+        return _text_rejected_reasoning_effort(text)
+    return True, _structured_rejection_value(value)
 
 
 async def read_bounded_error_body(response) -> bytes:
@@ -987,12 +1121,10 @@ class ChatCompletions:
         hostname = (urlsplit(str(config.get("url") or "")).hostname or "").lower()
         fallback_allowed = reasoning_effort_fallback_allowed(config)
         send_payload = dict(payload)
-        if reasoning_effort_rejection_remembered(config):
+        if reasoning_effort_rejection_remembered(config, send_payload.get("reasoning_effort")):
             send_payload.pop("reasoning_effort", None)
         headers = ({"Authorization": f"Bearer {config['apiKey']}"} if config.get("apiKey") and config.get("authMode") != "none" else {})
-        # No automatic retry: retrying a paid request after a timeout or an unrelated
-        # failure can duplicate it. Only an explicit HTTP 400 reasoning_effort refusal
-        # falls back once to the same request without that parameter.
+        # No automatic retry: retrying a paid request after a timeout can duplicate it.
         try:
             async with httpx.AsyncClient(event_hooks=MODEL_HTTP_HOOKS, transport=self.transport, trust_env=trust_environment(config['url'], config=config), timeout=httpx.Timeout(120, connect=15), follow_redirects=False) as client:
                 for attempt in range(2):
@@ -1003,8 +1135,9 @@ class ChatCompletions:
                                 body = await read_bounded_error_body(response)
                                 value = _error_value(body)
                                 secrets = (config.get('apiKey', ''),)
-                                if reasoning_effort_rejected(response.status_code, body):
-                                    remember_reasoning_effort_rejection(config)
+                                rejected, rejected_value = classify_reasoning_effort_rejection(response.status_code, body)
+                                if rejected:
+                                    remember_reasoning_effort_rejection(config, rejected_value)
                                     if attempt == 0:
                                         send_payload = {
                                             key: item for key, item in send_payload.items()

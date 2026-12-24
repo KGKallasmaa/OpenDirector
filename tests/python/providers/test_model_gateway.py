@@ -1991,6 +1991,173 @@ def check_queued_moss_stops_if_adapter_changed(project, variant, replacement):
     assert store.snapshot(value['id']).jobs[-1].status == 'interrupted'
 
 
+
+
+def test_reasoning_effort_rejection_classifier_distinguishes_blanket_and_value():
+    from opendirector.integrations.chat_completions import classify_reasoning_effort_rejection
+
+    assert classify_reasoning_effort_rejection(
+        400, b"reasoning_effort='low' is not supported") == (True, 'low')
+    assert classify_reasoning_effort_rejection(
+        400, json.dumps({'error': {'message': "invalid value for reasoning_effort: 'low'"}}).encode()
+    ) == (True, 'low')
+    assert classify_reasoning_effort_rejection(
+        400, json.dumps({'error': {'message': "Invalid value 'low' for reasoning_effort"}}).encode()
+    ) == (True, 'low')
+    assert classify_reasoning_effort_rejection(
+        400, json.dumps({'error': {'message': "The value 'low' is not supported for reasoning_effort"}}).encode()
+    ) == (True, 'low')
+    assert classify_reasoning_effort_rejection(
+        400, json.dumps({'error': {'message': "Invalid value'low'for reasoning_effort"}}).encode()
+    ) == (True, 'low')
+    assert classify_reasoning_effort_rejection(
+        400,
+        json.dumps({'error': {'message': 'Invalid value', 'param': 'reasoning_effort', 'value': 'low'}}).encode(),
+    ) == (True, 'low')
+    assert classify_reasoning_effort_rejection(
+        400, json.dumps({'error': {'message': 'Unsupported parameter', 'param': 'reasoning_effort'}}).encode()
+    ) == (True, None)
+    assert classify_reasoning_effort_rejection(
+        400, json.dumps({'error': {'message': 'reasoning_effort: Extra inputs are not permitted'}}).encode()
+    ) == (True, None)
+    assert classify_reasoning_effort_rejection(
+        400, b'Unsupported parameter:\nreasoning_effort') == (True, None)
+    assert classify_reasoning_effort_rejection(
+        400,
+        json.dumps({'error': {'message': "does not support parameters: ['temperature', 'reasoning_effort']"}}).encode(),
+    ) == (True, None)
+    assert classify_reasoning_effort_rejection(
+        400, json.dumps({'error': {'message': 'Invalid value for temperature; reasoning_effort not validated'}}).encode()
+    ) == (False, None)
+    assert classify_reasoning_effort_rejection(
+        500, b"reasoning_effort='low' is not supported") == (False, None)
+
+
+def test_chat_completions_value_rejection_does_not_drop_later_different_effort():
+    from opendirector.integrations.chat_completions import ChatCompletions
+
+    config = {'modelId': 'fixture-value-rejection', 'url': 'https://gateway.example.com/v1', 'apiKey': 'secret'}
+    rejection = {'error': {'message': "Invalid value 'low' for reasoning_effort"}}
+    seen = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen.append(payload)
+        if payload.get('reasoning_effort') == 'low':
+            return httpx.Response(400, json=rejection)
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=SSE_OK)
+
+    payload = {'model': 'fixture-value-rejection', 'messages': [{'role': 'user', 'content': 'hi'}],
+               'stream': True, 'max_tokens': 1024}
+
+    async def run():
+        provider = ChatCompletions(httpx.MockTransport(handler))
+        events = [event async for event in provider.stream(config, {**payload, 'reasoning_effort': 'low'})]
+        assert events == [{'type': 'delta', 'text': 'OK'}]
+        events = [event async for event in provider.stream(config, {**payload, 'reasoning_effort': 'low'})]
+        assert events == [{'type': 'delta', 'text': 'OK'}]
+        events = [event async for event in provider.stream(config, {**payload, 'reasoning_effort': 'high'})]
+        assert events == [{'type': 'delta', 'text': 'OK'}]
+
+    asyncio.run(run())
+    assert len(seen) == 4
+    assert seen[0]['reasoning_effort'] == 'low'
+    assert 'reasoning_effort' not in seen[1]
+    assert 'reasoning_effort' not in seen[2]
+    assert seen[3]['reasoning_effort'] == 'high'
+
+
+def test_chat_completions_blanket_rejection_omits_later_different_effort():
+    from opendirector.integrations.chat_completions import ChatCompletions
+
+    config = {'modelId': 'fixture-blanket-rejection', 'url': 'https://gateway.example.com/v1', 'apiKey': 'secret'}
+    seen = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen.append(payload)
+        if 'reasoning_effort' in payload:
+            return httpx.Response(400, json=REASONING_EFFORT_REJECTION)
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=SSE_OK)
+
+    payload = {'model': 'fixture-blanket-rejection', 'messages': [{'role': 'user', 'content': 'hi'}],
+               'stream': True, 'max_tokens': 1024}
+
+    async def run():
+        provider = ChatCompletions(httpx.MockTransport(handler))
+        events = [event async for event in provider.stream(config, {**payload, 'reasoning_effort': 'low'})]
+        assert events == [{'type': 'delta', 'text': 'OK'}]
+        events = [event async for event in provider.stream(config, {**payload, 'reasoning_effort': 'high'})]
+        assert events == [{'type': 'delta', 'text': 'OK'}]
+
+    asyncio.run(run())
+    assert len(seen) == 3
+    assert seen[0]['reasoning_effort'] == 'low'
+    assert 'reasoning_effort' not in seen[1]
+    assert 'reasoning_effort' not in seen[2]
+
+
+def test_gateway_value_rejection_does_not_drop_later_different_effort(tmp_path):
+    rejection = {'error': {'message': "Invalid value 'low' for reasoning_effort"}}
+    seen = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen.append(payload)
+        if payload.get('reasoning_effort') == 'low':
+            return httpx.Response(400, json=rejection)
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=SSE_OK)
+
+    async def run():
+        async with gateway_server(tmp_path, handler, thinking='low') as (_, url):
+            async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+                for _ in range(2):
+                    async with request(client, url) as response:
+                        assert response.status_code == 200
+                        assert await response.aread() == SSE_OK
+        async with gateway_server(tmp_path, handler, thinking='high') as (_, url):
+            async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+                async with request(client, url) as response:
+                    assert response.status_code == 200
+                    assert await response.aread() == SSE_OK
+
+    asyncio.run(run())
+    assert len(seen) == 4
+    assert seen[0]['reasoning_effort'] == 'low'
+    assert 'reasoning_effort' not in seen[1]
+    assert 'reasoning_effort' not in seen[2]
+    assert seen[3]['reasoning_effort'] == 'high'
+
+
+def test_gateway_blanket_rejection_omits_later_different_effort(tmp_path):
+    seen = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen.append(payload)
+        if 'reasoning_effort' in payload:
+            return httpx.Response(400, json=REASONING_EFFORT_REJECTION)
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=SSE_OK)
+
+    async def run():
+        async with gateway_server(tmp_path, handler, thinking='low') as (_, url):
+            async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+                async with request(client, url) as response:
+                    assert response.status_code == 200
+                    assert await response.aread() == SSE_OK
+        async with gateway_server(tmp_path, handler, thinking='high') as (_, url):
+            async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+                async with request(client, url) as response:
+                    assert response.status_code == 200
+                    assert await response.aread() == SSE_OK
+
+    asyncio.run(run())
+    assert len(seen) == 3
+    assert seen[0]['reasoning_effort'] == 'low'
+    assert 'reasoning_effort' not in seen[1]
+    assert 'reasoning_effort' not in seen[2]
+
+
 # Tos transfer
 
 MOMENT = datetime(2026, 12, 4, 1, 2, 3, tzinfo=timezone.utc)
