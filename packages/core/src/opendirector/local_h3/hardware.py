@@ -10,7 +10,7 @@ from pathlib import Path
 
 from opendirector import local_hardware
 from opendirector.local_h3 import catalog, modelscope
-from opendirector.local_h3.errors import LocalH3Error
+from opendirector.local_h3.errors import LocalH3Cancelled, LocalH3Error
 
 MIN_VRAM_MB = 8 * 1024
 RECOMMENDED_VRAM_MB = 16 * 1024
@@ -190,15 +190,21 @@ def volume_label(path: Path) -> str:
     return path.resolve().anchor
 
 
-def _directory_size(path: Path) -> int:
+def _directory_size(path: Path, cancel: threading.Event | None = None) -> int:
+    if cancel is not None and cancel.is_set():
+        raise LocalH3Cancelled(path=path.name)
     total = 0
     try:
         if path.is_dir():
             for entry in path.rglob('*'):
+                if cancel is not None and cancel.is_set():
+                    raise LocalH3Cancelled(path=path.name)
                 if entry.is_file():
                     total += entry.stat().st_size
     except OSError:
         pass
+    if cancel is not None and cancel.is_set():
+        raise LocalH3Cancelled(path=path.name)
     return total
 
 
@@ -206,7 +212,8 @@ def runtime_space(root: Path, runtime_ready: bool, *,
                   cancel: threading.Event | None = None) -> dict[str, object]:
     runtime_dir = root / 'runtime'
     if runtime_ready:
-        occupied = _directory_size(runtime_dir / f'portable-{catalog.COMFYUI_VERSION}')
+        occupied = _directory_size(runtime_dir / f'portable-{catalog.COMFYUI_VERSION}',
+                                   cancel=cancel)
         return {'ready': True, 'state': 'ready', 'cachedBytes': occupied,
                 'remainingDownloadBytes': 0, 'reserveBytes': 0, 'longTermBytes': occupied}
     package_cached = 0

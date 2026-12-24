@@ -2305,3 +2305,155 @@ def test_windows_no_job_termination_verifies_descendants_are_cleared(tmp_path, m
     monkeypatch.setattr(process_tree, 'descendant_processes', lambda pid: next(results))
     assert Installer._terminate_process(process) is True
     assert calls == [['taskkill', '/PID', '99', '/T', '/F']]
+
+
+def test_verify_and_directory_size_honor_already_set_cancel(tmp_path, monkeypatch):
+    from opendirector.local_h3 import catalog
+
+    data = b'cached' * 1024
+    digest = hashlib.sha256(data).hexdigest()
+    complete = tmp_path / 'complete.bin'
+    complete.write_bytes(data)
+    cancel = threading.Event()
+    cancel.set()
+    hashed = []
+    monkeypatch.setattr(modelscope, 'sha256_file',
+                        lambda *args, **kwargs: hashed.append(args) or '')
+    with pytest.raises(LocalH3Cancelled):
+        modelscope.verify(complete, len(data), digest, cancel=cancel)
+    assert hashed == []
+    runtime = tmp_path / 'runtime' / f'portable-{catalog.COMFYUI_VERSION}'
+    runtime.mkdir(parents=True)
+    (runtime / 'marker.bin').write_bytes(b'x')
+    with pytest.raises(LocalH3Cancelled):
+        hardware.runtime_space(tmp_path, True, cancel=cancel)
+
+
+def test_cancellable_clone_preserves_config_and_custom_mounts():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, content=b'ok')
+
+    client = httpx.Client(
+        trust_env=False, auth=('user', 'pass'), params={'token': 'secret'},
+        headers={'X-Test': '1'}, follow_redirects=True, max_redirects=9,
+        timeout=httpx.Timeout(12, connect=3),
+        mounts={'http://models.test': httpx.MockTransport(handler)},
+    )
+    clone = modelscope._cancellable_client(client)
+    try:
+        assert clone._trust_env is False
+        assert clone._params['token'] == 'secret'
+        assert clone.headers['X-Test'] == '1'
+        assert clone.follow_redirects is True and clone.max_redirects == 9
+        assert clone._auth is client._auth
+        assert [pattern.pattern for pattern in clone._mounts] == [
+            pattern.pattern for pattern in client._mounts]
+        with clone.stream('GET', 'http://models.test/file') as response:
+            assert response.read() == b'ok'
+        request = requests[0]
+        assert request.url.params['token'] == 'secret'
+        assert request.headers['X-Test'] == '1'
+        assert request.headers['Authorization'].startswith('Basic ')
+    finally:
+        clone.close()
+
+
+def test_cancel_enabled_download_preserves_env_proxy_mounts_and_cancels_target_only(
+        tmp_path, monkeypatch):
+    data = b'proxy-data-' * 512
+    digest = hashlib.sha256(data).hexdigest()
+    stalled = threading.Event()
+    release = threading.Event()
+    seen = []
+
+    class ProxyHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            target = self.path.split('?', 1)[0].rstrip('/').rsplit('/', 1)[-1]
+            rng = self.headers.get('Range')
+            seen.append((target, rng))
+            if target == 'a' and rng != 'bytes=0-0':
+                stalled.set()
+                release.wait(5)
+                return
+            if rng == 'bytes=0-0':
+                self.send_response(206)
+                self.send_header('Content-Range', f'bytes 0-0/{len(data)}')
+                self.send_header('Content-Length', '1')
+                self.end_headers()
+                self.wfile.write(data[:1])
+                return
+            if rng is None:
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            self.send_response(206)
+            self.send_header('Content-Range', f'bytes 0-{len(data) - 1}/{len(data)}')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), ProxyHandler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    proxy = f'http://127.0.0.1:{server.server_address[1]}'
+    monkeypatch.setenv('HTTP_PROXY', proxy)
+    monkeypatch.setenv('http_proxy', proxy)
+    for name in ('NO_PROXY', 'no_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy'):
+        monkeypatch.delenv(name, raising=False)
+    client = httpx.Client(trust_env=True, timeout=httpx.Timeout(120, connect=5))
+    target_destination = tmp_path / 'target.bin'
+    peer_destination = tmp_path / 'peer.bin'
+    cancel = threading.Event()
+    peer_cancel = threading.Event()
+    target_error = {}
+    peer_error = {}
+
+    def run_target():
+        try:
+            modelscope.download(client, 'http://models.test/a', target_destination,
+                                size=len(data), sha256=digest, workers=1,
+                                chunk_bytes=len(data), cancel=cancel)
+        except BaseException as error:
+            target_error['error'] = error
+
+    def run_peer():
+        try:
+            modelscope.download(client, 'http://models.test/b', peer_destination,
+                                size=len(data), sha256=digest, workers=1,
+                                chunk_bytes=len(data), cancel=peer_cancel)
+        except BaseException as error:
+            peer_error['error'] = error
+
+    target_thread = threading.Thread(target=run_target, daemon=True)
+    peer_thread = threading.Thread(target=run_peer, daemon=True)
+    try:
+        assert client._mounts
+        target_thread.start()
+        assert stalled.wait(5)
+        peer_thread.start()
+        peer_thread.join(3)
+        assert not peer_thread.is_alive()
+        assert 'error' not in peer_error
+        assert peer_destination.read_bytes() == data
+        assert target_thread.is_alive()
+        cancel.set()
+        target_thread.join(2)
+        assert not target_thread.is_alive()
+    finally:
+        release.set()
+        server.shutdown()
+        target_thread.join(2)
+        peer_thread.join(2)
+        client.close()
+    assert isinstance(target_error.get('error'), LocalH3Cancelled)
+    assert not target_destination.exists()
+    assert {name for name, _ in seen} >= {'a', 'b'}
+    assert all(name in {'a', 'b'} for name, _ in seen)

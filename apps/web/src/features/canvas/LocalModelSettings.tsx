@@ -471,8 +471,23 @@ function RemoveLocalModelDialog({
 }) {
   const [framework, setFramework] = useState(false);
   const [models, setModels] = useState(false);
-  const canFramework = Boolean(status.env_ready || status.source_version || status.runtime_partial_bytes > 0);
-  const canModels = status.weights_bytes > 0 || status.partial_bytes > 0;
+  const hasFullFramework = Boolean(status.env_ready || status.source_version);
+  const hasFullModels = status.weights_bytes > 0;
+  const canFramework = hasFullFramework || status.runtime_partial_bytes > 0;
+  const canModels = hasFullModels || status.partial_bytes > 0;
+  const frameworkLabel = hasFullFramework || status.runtime_partial_bytes === 0
+    ? "models.localH3.removeFramework"
+    : "models.localH3.removePartialFramework";
+  const frameworkHint = hasFullFramework || status.runtime_partial_bytes === 0
+    ? t("models.localH3.removeFrameworkHint")
+    : t("models.localH3.removePartialFrameworkHint", { size: formatGiB(status.runtime_partial_bytes) });
+  const modelsLabel = !hasFullModels && status.partial_bytes > 0
+    ? "models.localH3.removePartialModels"
+    : "models.localH3.removeModels";
+  const modelsSize = formatGiB(status.weights_bytes + status.partial_bytes);
+  const modelsHint = !hasFullModels && status.partial_bytes > 0
+    ? t("models.localH3.removePartialModelsHint", { size: modelsSize })
+    : t("models.localH3.removeModelsHint", { size: modelsSize });
   const confirm = async () => {
     if (!framework && !models) {
       setError(t("models.localH3.removeNothing"));
@@ -510,16 +525,16 @@ function RemoveLocalModelDialog({
             <input type="checkbox" checked={framework} disabled={!canFramework || busy}
                    onChange={(event) => setFramework(event.target.checked)} />
             <span>
-              <strong>{t("models.localH3.removeFramework")}</strong>
-              <em>{t("models.localH3.removeFrameworkHint")}</em>
+              <strong>{t(frameworkLabel)}</strong>
+              <em>{frameworkHint}</em>
             </span>
           </label>
           <label className={`cw-local-remove-option${models ? " is-selected" : ""}`}>
             <input type="checkbox" checked={models} disabled={!canModels || busy}
                    onChange={(event) => setModels(event.target.checked)} />
             <span>
-              <strong>{t("models.localH3.removeModels")}</strong>
-              <em>{t("models.localH3.removeModelsHint", { size: formatGiB(status.modelsBytes) })}</em>
+              <strong>{t(modelsLabel)}</strong>
+              <em>{modelsHint}</em>
             </span>
           </label>
         </div>

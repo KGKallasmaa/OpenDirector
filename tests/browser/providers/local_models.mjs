@@ -351,6 +351,74 @@ async function checkH3DeployBlockers(page, locale, zh, evidence) {
   await h3.waitFor({ state: "detached" });
 }
 
+async function checkH3PartialRemove(page, locale, zh, evidence) {
+  const copy = zh ? {
+    partialFramework: "移除未完成的运行时下载",
+    partialFrameworkHint: "删除约 1.0 GiB 的未完成运行包下载；模型权重保留。",
+    partialModels: "移除未完成的模型下载",
+    partialModelsHint: "删除约 3.0 GiB 的未完成模型下载，并清除已取消的部署状态。",
+    remove: "移除",
+    deployments: "部署管理",
+    close: "关闭",
+  } : {
+    partialFramework: "Remove partial runtime download",
+    partialFrameworkHint: "Deletes about 1.0 GiB of incomplete runtime package downloads; model weights are kept.",
+    partialModels: "Remove partial model downloads",
+    partialModelsHint: "Deletes about 3.0 GiB of incomplete model downloads and clears the cancelled setup.",
+    remove: "Remove",
+    deployments: "Deployments",
+    close: "Close",
+  };
+  const partialBytes = 3 * (1 << 30);
+  const runtimePartialBytes = 1 * (1 << 30);
+  const snapshot = await fetch(base + "/api/local-models?library=true", { headers }).then(result => result.json());
+  const status = await fetch(base + "/api/local-h3/status", { headers }).then(result => result.json());
+  await page.route("**/api/local-models?library=true", async (route) => {
+    const json = structuredClone(snapshot);
+    json.deployments = (json.deployments || []).filter(item => item.recipeId !== "comfyui-h3-lite");
+    json.deployments.push({
+      id: "comfyui-h3-lite", recipeId: "comfyui-h3-lite", state: "cancelled", installed: false,
+      errorCode: null, totalBytes: partialBytes, accelerated: null, configId: null,
+      progress: { step: "weights", phase: "downloading_weights", percent: 50,
+        completedBytes: partialBytes, totalBytes: partialBytes * 2, artifact: "weights/partial" },
+    });
+    await route.fulfill({ json });
+  });
+  await page.route("**/api/local-h3/status*", async (route) => {
+    const json = structuredClone(status);
+    Object.assign(json, {
+      installed: false, env_ready: false, source_version: null, weights_bytes: 0,
+      partial_bytes: partialBytes, runtime_partial_bytes: runtimePartialBytes,
+      modelsBytes: 68 * (1 << 30), capabilities: { t2v: false, i2v: false, flf2v: false, r2v: false },
+      artifacts: (json.artifacts || []).map(item => ({ ...item, installed: false })),
+      install: { running: false, state: "cancelled", error: null,
+        progress: { step: "weights", percent: 50 } },
+    });
+    await route.fulfill({ json });
+  });
+  await page.locator(".cw-library-reload").click();
+  await page.getByRole("button", { name: copy.deployments, exact: true }).click();
+  const card = page.locator(".cw-local-card").filter({ hasText: "MiniMax H3 Lite" });
+  const remove = card.getByRole("button", { name: copy.remove, exact: true });
+  await remove.waitFor();
+  await remove.click();
+  const dialog = page.locator(".cw-local-dialog");
+  await dialog.getByText(copy.partialModels, { exact: true }).waitFor();
+  await dialog.getByText(copy.partialModelsHint, { exact: true }).waitFor();
+  await dialog.getByText(copy.partialFramework, { exact: true }).waitFor();
+  await dialog.getByText(copy.partialFrameworkHint, { exact: true }).waitFor();
+  assert.equal(await dialog.getByText(zh ? "4 项能力" : "4 capabilities", { exact: false }).count(), 0);
+  assert.deepEqual(
+    await dialog.locator(".cw-local-remove-option input").evaluateAll(inputs => inputs.map(input => input.disabled)),
+    [false, false],
+  );
+  if (evidence) await dialog.screenshot({ path: `${evidence}/h3-partial-remove-${locale}.png` });
+  await dialog.getByRole("button", { name: copy.close, exact: true }).first().click();
+  await dialog.waitFor({ state: "detached" });
+  await page.unroute("**/api/local-h3/status*");
+  await page.unroute("**/api/local-models?library=true");
+}
+
 try {
   for (const locale of ["zh-CN", "en-US"]) {
     const zh = locale === "zh-CN";
@@ -1202,6 +1270,7 @@ try {
     if (!zh) assert.doesNotMatch(await page.locator(".cw-local-hardware").innerText(), /[\u4e00-\u9fff]/);
     if (evidence) await page.screenshot({path: evidence + "/windows-" + locale + ".png"});
     await checkH3DeployBlockers(page, locale, zh, evidence);
+    await checkH3PartialRemove(page, locale, zh, evidence);
     if (zh) await fetch(base + "/api/local-model-test/mac", { method: "POST", headers });
     await page.close();
   }

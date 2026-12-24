@@ -77,10 +77,11 @@ def sha256_file(path: Path, block: int = 8 * 1024 ** 2,
 
 def verify(path: Path, size: int, sha256: str,
            cancel: threading.Event | None = None) -> bool:
+    if cancel is not None and cancel.is_set():
+        raise LocalH3Cancelled(path=path.name)
     if not path.is_file() or path.stat().st_size != size:
         return False
-    active = None if cancel is not None and cancel.is_set() else cancel
-    digest = sha256_file(path, cancel=active) if active is not None else sha256_file(path)
+    digest = sha256_file(path, cancel=cancel) if cancel is not None else sha256_file(path)
     return digest == sha256
 
 
@@ -214,11 +215,23 @@ class _CancelBackend:
         return _WatchStream(self._inner.connect_unix_socket(*args, **kwargs))
 
 
-def _cancellable_client(client: httpx.Client) -> httpx.Client | None:
-    transport = getattr(client, '_transport', None)
+class _CancellableClient(httpx.Client):
+    def __init__(self, *, owned_transports, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._owned_transports = owned_transports
+
+    def close(self) -> None:
+        transports, self._owned_transports = self._owned_transports, []
+        for transport in transports:
+            transport.close()
+
+
+def _wrap_transport(transport):
+    if not isinstance(transport, httpx.HTTPTransport):
+        return transport, False
     pool = getattr(transport, '_pool', None)
-    if not isinstance(transport, httpx.HTTPTransport) or pool is None:
-        return None
+    if pool is None:
+        return transport, False
     try:
         clone_pool = copy.copy(pool)
         clone_pool._connections = []
@@ -228,10 +241,31 @@ def _cancellable_client(client: httpx.Client) -> httpx.Client | None:
         clone_pool._network_backend = _CancelBackend(getattr(pool, '_network_backend', None))
         clone_transport = httpx.HTTPTransport()
         clone_transport._pool = clone_pool
-        return httpx.Client(transport=clone_transport, follow_redirects=client.follow_redirects,
-                            timeout=client.timeout, headers=client.headers, cookies=client.cookies)
+        return clone_transport, True
     except (AttributeError, TypeError):
-        return None
+        return transport, False
+
+
+def _cancellable_client(client: httpx.Client) -> httpx.Client:
+    owned_transports = []
+    default_transport, owned = _wrap_transport(client._transport)
+    if owned:
+        owned_transports.append(default_transport)
+    mounts = {}
+    for pattern, transport in client._mounts.items():
+        if transport is None:
+            mounts[pattern.pattern] = None
+            continue
+        wrapped, owned = _wrap_transport(transport)
+        mounts[pattern.pattern] = wrapped
+        if owned:
+            owned_transports.append(wrapped)
+    return _CancellableClient(
+        transport=default_transport, mounts=mounts, auth=client._auth, params=client._params,
+        headers=client.headers, cookies=client.cookies, timeout=client.timeout,
+        follow_redirects=client.follow_redirects, max_redirects=client.max_redirects,
+        event_hooks=client._event_hooks, base_url=client.base_url, trust_env=client._trust_env,
+        default_encoding=client._default_encoding, owned_transports=owned_transports)
 
 
 @contextmanager
@@ -348,8 +382,12 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
         workers = WORKERS
     if chunk_bytes is None:
         chunk_bytes = CHUNK_BYTES
-    reused = (verify(destination, size, sha256, cancel=cancel)
-              if cancel is not None else verify(destination, size, sha256))
+    if cancel is not None:
+        active = None if cancel.is_set() else cancel
+        reused = (verify(destination, size, sha256, cancel=active)
+                  if active is not None else verify(destination, size, sha256))
+    else:
+        reused = verify(destination, size, sha256)
     if reused:
         if progress:
             progress(size, size)
