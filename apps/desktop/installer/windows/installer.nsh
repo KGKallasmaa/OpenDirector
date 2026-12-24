@@ -5,6 +5,12 @@
 !include "getProcessInfo.nsh"
 Var /GLOBAL pid
 Var /GLOBAL odIsOverwrite
+Var /GLOBAL odProgressHwnd
+Var /GLOBAL odProgressLast
+Var /GLOBAL odProgressMarquee
+Var /GLOBAL odExtractCallback
+Var /GLOBAL odExtractStart
+Var /GLOBAL odExtractEnd
 
 !macro customCheckAppRunning
   !include "extract-stage.nsh"
@@ -75,6 +81,108 @@ LangString odStageOverwriteFiles 1028 "正在直接覆寫程式檔案…"
 LangString odStageFinalize 2052 "正在创建快捷方式并完成安装…"
 LangString odStageFinalize 1028 "正在建立捷徑並完成安裝…"
 
+!insertmacro odLangStringNonChinese odStageComplete "Installation complete"
+LangString odStageComplete 2052 "安装完成"
+LangString odStageComplete 1028 "安裝完成"
+
+!macro odProgressUseMarquee
+  Push $0
+  Push $1
+  ${If} $odProgressHwnd <> 0
+  ${AndIf} $odProgressMarquee <> 1
+    System::Call 'user32::GetWindowLongW(p $odProgressHwnd, i -16) i.r0'
+    IntOp $1 $0 | 8
+    System::Call 'user32::SetWindowLongW(p $odProgressHwnd, i -16, i $1) i.r0'
+    SendMessage $odProgressHwnd 0x40A 1 50
+    StrCpy $odProgressMarquee "1"
+  ${EndIf}
+  Pop $1
+  Pop $0
+!macroend
+
+!macro odProgressUseDeterminate
+  Push $0
+  Push $1
+  ${If} $odProgressHwnd <> 0
+  ${AndIf} $odProgressMarquee = 1
+    SendMessage $odProgressHwnd 0x40A 0 0
+    System::Call 'user32::GetWindowLongW(p $odProgressHwnd, i -16) i.r0'
+    IntOp $1 $0 & -9
+    System::Call 'user32::SetWindowLongW(p $odProgressHwnd, i -16, i $1) i.r0'
+    StrCpy $odProgressMarquee "0"
+    SendMessage $odProgressHwnd 0x402 $odProgressLast 0
+    System::Call 'user32::InvalidateRect(p $odProgressHwnd, p 0, i 1) i.r0'
+  ${EndIf}
+  Pop $1
+  Pop $0
+!macroend
+
+!macro odProgressAdvance VALUE
+  Push $0
+  ${If} $odProgressHwnd <> 0
+  ${AndIf} $odProgressMarquee = 0
+  ${AndIf} $odProgressLast < ${VALUE}
+    StrCpy $odProgressLast "${VALUE}"
+    SendMessage $odProgressHwnd 0x402 $odProgressLast 0
+  ${EndIf}
+  Pop $0
+!macroend
+
+!macro odProgressBeginExtraction START END
+  Push $0
+  ${If} $odProgressLast > ${START}
+    StrCpy $odExtractStart $odProgressLast
+  ${Else}
+    StrCpy $odExtractStart "${START}"
+  ${EndIf}
+  ${If} $odExtractStart > ${END}
+    StrCpy $odExtractEnd $odExtractStart
+  ${Else}
+    StrCpy $odExtractEnd "${END}"
+  ${EndIf}
+  ${If} $odProgressHwnd <> 0
+    !insertmacro odProgressUseDeterminate
+    !insertmacro odProgressAdvance $odExtractStart
+  ${EndIf}
+  Pop $0
+!macroend
+
+!macro odProgressFinishExtraction END
+  !insertmacro odProgressAdvance ${END}
+!macroend
+
+Function odProgressExtractCallback
+  Pop $R8
+  Pop $R9
+  StrCmp $odProgressHwnd "" odExtractCallbackReturn
+  StrCmp $odProgressHwnd "0" odExtractCallbackReturn
+  StrCmp $R9 "" odExtractCallbackReturn
+  StrCmp $R9 "0" odExtractCallbackReturn
+  Push $0
+  Push $1
+  Push $2
+  IntOp $0 $R9 / 1000
+  IntOp $0 $0 + 1
+  IntOp $1 $R8 / $0
+  IntCmp $1 1000 odExtractClampDone odExtractClampDone odExtractClamp
+odExtractClamp:
+  StrCpy $1 1000
+odExtractClampDone:
+  IntOp $2 $odExtractEnd - $odExtractStart
+  IntOp $2 $2 * $1
+  IntOp $2 $2 / 1000
+  IntOp $2 $2 + $odExtractStart
+  IntCmp $2 $odProgressLast odExtractSkip odExtractSkip odExtractUpdate
+odExtractUpdate:
+  StrCpy $odProgressLast $2
+  SendMessage $odProgressHwnd 0x402 $odProgressLast 0
+odExtractSkip:
+  Pop $2
+  Pop $1
+  Pop $0
+odExtractCallbackReturn:
+FunctionEnd
+
 !macro odSetStage STAGE
   Push $0
   Push $1
@@ -95,6 +203,7 @@ LangString odStageFinalize 1028 "正在建立捷徑並完成安裝…"
   Push $0
   Push $1
   Push $2
+  Push $3
   ${IfNot} ${Silent}
     FindWindow $0 "#32770" "" $HWNDPARENT
     ${If} $0 != 0
@@ -105,6 +214,10 @@ LangString odStageFinalize 1028 "正在建立捷徑並完成安裝…"
       ${EndIf}
     ${EndIf}
   ${EndIf}
+  IntOp $3 $R1 * 100
+  IntOp $3 $3 + 7500
+  !insertmacro odProgressAdvance $3
+  Pop $3
   Pop $2
   Pop $1
   Pop $0
@@ -129,12 +242,20 @@ LangString odStageFinalize 1028 "正在建立捷徑並完成安裝…"
   Function odInstFilesShow
     Push $0
     Push $1
+    StrCpy $odProgressHwnd "0"
+    StrCpy $odProgressLast "0"
+    StrCpy $odProgressMarquee "0"
+    StrCpy $odExtractStart "0"
+    StrCpy $odExtractEnd "0"
     ${IfNot} ${Silent}
       FindWindow $0 "#32770" "" $HWNDPARENT
       ${If} $0 != 0
         GetDlgItem $1 $0 1004
         ${If} $1 != 0
-          ShowWindow $1 ${SW_HIDE}
+          System::Call 'user32::SetWindowLongW(p $1, i -12, i 2004) i.r0'
+          SendMessage $1 0x406 0 10000
+          SendMessage $1 0x402 0 0
+          StrCpy $odProgressHwnd $1
         ${EndIf}
       ${EndIf}
 
@@ -151,6 +272,7 @@ LangString odStageFinalize 1028 "正在建立捷徑並完成安裝…"
         ${EndIf}
       ${EndIf}
 
+      !insertmacro odProgressUseMarquee
       ${If} $odIsOverwrite == "1"
         !insertmacro odSetStage odStageOverwrite
       ${Else}
@@ -176,14 +298,22 @@ LangString odStageFinalize 1028 "正在建立捷徑並完成安裝…"
 
 !macro customFiles_x64
   !insertmacro odSetStage odStageFinalize
+  !insertmacro odProgressAdvance 9500
 !macroend
 
 !macro customFiles_arm64
   !insertmacro odSetStage odStageFinalize
+  !insertmacro odProgressAdvance 9500
 !macroend
 
 !macro customFiles_ia32
   !insertmacro odSetStage odStageFinalize
+  !insertmacro odProgressAdvance 9500
+!macroend
+
+!macro customInstall
+  !insertmacro odProgressAdvance 10000
+  !insertmacro odSetStage odStageComplete
 !macroend
 
 !endif

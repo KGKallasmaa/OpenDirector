@@ -8,7 +8,10 @@
   ClearErrors
   SetOutPath "$PLUGINSDIR\7z-out"
   !insertmacro odSetStage odStageExtract
-  Nsis7z::Extract "${FILE}"
+  !insertmacro odProgressBeginExtraction 1000 7500
+  GetFunctionAddress $odExtractCallback odProgressExtractCallback
+  Nsis7z::ExtractWithCallback "${FILE}" $odExtractCallback
+  !insertmacro odProgressFinishExtraction 7500
   Pop $R0
   SetOutPath $R0
   !insertmacro odSetStage odStageCopy
@@ -25,12 +28,15 @@
       Goto RetryExtract7za
     ${else}
       !insertmacro odSetStage odStageRetryLimit
+      !insertmacro odProgressAdvance 8000
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDRETRY IDCANCEL AbortExtract7za
     ${endIf}
 
     !insertmacro odSetStage odStageOverwriteFiles
+    !insertmacro odProgressBeginExtraction 8100 9300
     RMDir /r "$PLUGINSDIR\7z-out"
-    Nsis7z::Extract "${FILE}"
+    Nsis7z::ExtractWithCallback "${FILE}" $odExtractCallback
+    !insertmacro odProgressFinishExtraction 9300
     Goto DoneExtract7za
 
   AbortExtract7za:
