@@ -525,17 +525,114 @@ def test_shared_runtime_owner_write_failure_reports_frozen_snapshot(tmp_path, mo
         raise LocalH3Cancelled()
 
     monkeypatch.setattr(Installer, 'ensure_source', source)
-    with pytest.raises(LocalH3Cancelled):
+    with pytest.raises(LocalH3Error) as error:
         owner.installer.install(accept_license=True, capabilities=['t2v'], cancel=threading.Event())
-    assert called == [1]
+    assert error.value.code == 'local_h3_source'
+    assert called == []
     assert not marker.exists()
     assert owner.installer._runtime_owner_failed
+    assert owner.installer._runtime_owner_invalid_path.exists()
     frozen_owner = {'step': 'package', 'phase': 'downloading_package', 'artifact': 'owner-frozen.bin',
                     'completedBytes': 11, 'totalBytes': 22, 'percent': 50}
     _interrupted_state(owner, frozen_owner, ['t2v'])
     assert owner.installer.interrupted_progress() == frozen_owner
     assert partial.is_file()
     assert owner.installer.interrupted_progress().get('artifact') != artifact.filename
+
+
+def test_shared_runtime_owner_invalidation_failure_stops_before_source(tmp_path, monkeypatch):
+    owner, peer = _shared_managers(tmp_path, monkeypatch)
+    artifact, partial = _shared_runtime_partial(owner.layout.runtime)
+    marker = owner.layout.runtime / 'runtime-owner.json'
+    old_marker = json.dumps({'root': str(owner.layout.root)})
+    marker.write_text(old_marker, encoding='utf-8')
+    frozen_owner = {'step': 'package', 'phase': 'downloading_package', 'artifact': 'owner-frozen.bin',
+                    'completedBytes': 11, 'totalBytes': 22, 'percent': 50}
+    _interrupted_state(owner, frozen_owner, ['t2v'])
+    real_replace = Path.replace
+    real_unlink = Path.unlink
+
+    def fail_replace(path, target):
+        if path.name == 'runtime-owner.json.tmp':
+            raise OSError('marker locked')
+        return real_replace(path, target)
+
+    def fail_unlink(path, *args, **kwargs):
+        if path.name == 'runtime-owner.json':
+            raise OSError('marker locked')
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'replace', fail_replace)
+    monkeypatch.setattr(Path, 'unlink', fail_unlink)
+    monkeypatch.setattr('opendirector.local_h3.installer.require_space', lambda *args: None)
+    called = []
+
+    def source(self):
+        called.append(1)
+        raise LocalH3Cancelled()
+
+    monkeypatch.setattr(Installer, 'ensure_source', source)
+    before_sidecar = partial.with_name(partial.name + '.json').read_text(encoding='utf-8')
+    with pytest.raises(LocalH3Error) as error:
+        peer.installer.install(accept_license=True, capabilities=['t2i'], cancel=threading.Event())
+    assert error.value.code == 'local_h3_source'
+    assert called == []
+    assert marker.read_text(encoding='utf-8') == old_marker
+    assert partial.stat().st_size > 0
+    assert partial.with_name(partial.name + '.json').read_text(encoding='utf-8') == before_sidecar
+    assert peer.installer._runtime_owner_failed
+    assert peer.installer._runtime_owner_invalid_path.exists()
+    sidecar = partial.with_name(partial.name + '.json')
+    meta = json.loads(sidecar.read_text(encoding='utf-8'))
+    meta['done'].append([1, modelscope.CHUNK_BYTES,
+                         min(2 * modelscope.CHUNK_BYTES, artifact.size) - 1])
+    sidecar.write_text(json.dumps(meta), encoding='utf-8')
+    reopened_owner = LocalH3Manager()
+    assert reopened_owner.installer.interrupted_progress() == frozen_owner
+    assert partial.is_file()
+
+
+def test_shared_runtime_owner_clear_failure_aborts_before_weights(tmp_path, monkeypatch):
+    owner, peer = _shared_managers(tmp_path, monkeypatch)
+    marker = owner.layout.runtime / 'runtime-owner.json'
+    real_unlink = Path.unlink
+
+    def fail_unlink(path, *args, **kwargs):
+        if path.name == 'runtime-owner.json':
+            raise OSError('marker locked')
+        return real_unlink(path, *args, **kwargs)
+
+    def source(self):
+        self.layout.source.mkdir(parents=True, exist_ok=True)
+        (self.layout.source / 'main.py').touch()
+        (self.layout.source / 'comfyui_version.py').write_text(
+            f'__version__ = "{catalog.COMFYUI_VERSION}"', encoding='utf-8')
+        return catalog.COMFYUI_VERSION
+
+    def env(self):
+        self.layout.python.parent.mkdir(parents=True, exist_ok=True)
+        self.layout.python.touch()
+        for name in MSVC_LIBRARIES:
+            self.layout.python.with_name(name).touch()
+        (self.layout.portable / 'ready').touch()
+
+    monkeypatch.setattr('opendirector.local_h3.installer.require_space', lambda *args: None)
+    monkeypatch.setattr(Installer, 'ensure_source', source)
+    monkeypatch.setattr(Installer, 'ensure_env', env)
+    weights = []
+    monkeypatch.setattr(Installer, 'ensure_models', lambda *args, **kwargs: weights.append(1))
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'unlink', fail_unlink)
+        with pytest.raises(LocalH3Error) as error:
+            owner.installer.install(accept_license=True, capabilities=['t2v'], cancel=threading.Event())
+    assert error.value.code == 'local_h3_source'
+    assert marker.exists() and owner.installer._runtime_owner_invalid_path.exists()
+    assert owner.installer._runtime_owner_failed
+    assert weights == []
+    owner.installer.install(accept_license=True, capabilities=['t2v'], cancel=threading.Event())
+    assert owner.installer.runtime_ready()
+    assert not marker.exists() and not owner.installer._runtime_owner_invalid_path.exists()
+    assert weights == [1]
 
 
 def test_shared_runtime_partial_owner_only_after_reopen_with_both_interrupted(tmp_path, monkeypatch):
@@ -556,3 +653,33 @@ def test_shared_runtime_partial_owner_only_after_reopen_with_both_interrupted(tm
     assert owner_progress['totalBytes'] == artifact.size
     assert reopened_peer.installer.interrupted_progress() == frozen_peer
     assert frozen_owner != frozen_peer and partial.is_file()
+
+
+def test_reopened_owner_ignores_peer_growth_after_owner_transfer(tmp_path, monkeypatch):
+    owner, peer = _shared_managers(tmp_path, monkeypatch)
+    artifact, partial = _shared_runtime_partial(owner.layout.runtime)
+    marker = owner.layout.runtime / 'runtime-owner.json'
+    marker.write_text(json.dumps({'root': str(owner.layout.root)}), encoding='utf-8')
+    frozen_owner = {'step': 'package', 'phase': 'downloading_package', 'artifact': 'owner-frozen.bin',
+                    'completedBytes': 11, 'totalBytes': 22, 'percent': 50}
+    _interrupted_state(owner, frozen_owner, ['t2v'])
+    monkeypatch.setattr('opendirector.local_h3.installer.require_space', lambda *args: None)
+
+    def source(self):
+        sidecar = partial.with_name(partial.name + '.json')
+        meta = json.loads(sidecar.read_text(encoding='utf-8'))
+        meta['done'].append([1, modelscope.CHUNK_BYTES,
+                             min(2 * modelscope.CHUNK_BYTES, artifact.size) - 1])
+        sidecar.write_text(json.dumps(meta), encoding='utf-8')
+        raise LocalH3Cancelled()
+
+    monkeypatch.setattr(Installer, 'ensure_source', source)
+    with pytest.raises(LocalH3Cancelled):
+        peer.installer.install(accept_license=True, capabilities=['t2i'], cancel=threading.Event())
+    assert json.loads(marker.read_text(encoding='utf-8'))['root'] == str(peer.layout.root)
+    reopened_owner, reopened_peer = LocalH3Manager(), MossManager()
+    assert reopened_owner.installer.interrupted_progress() == frozen_owner
+    peer_progress = reopened_peer.installer.interrupted_progress()
+    assert peer_progress and peer_progress['artifact'] == artifact.filename
+    assert peer_progress['completedBytes'] > modelscope.CHUNK_BYTES
+    assert partial.is_file()

@@ -138,6 +138,16 @@ def _read_json(path: Path) -> dict:
         return {}
 
 
+def _entry_present(path: Path) -> bool:
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def _base_dir() -> Path:
     return application_data_dir()
 
@@ -649,7 +659,7 @@ class Installer:
             with FileLock(str(runtime_lock_path(self.layout)), timeout=900, thread_local=False):
                 runtime.mkdir(parents=True, exist_ok=True)
                 if self.layout.shared:
-                    self._clear_runtime_owner()
+                    self._require_clear_runtime_owner()
                 if self.runtime_ready():
                     if progress:
                         progress('installed')
@@ -983,18 +993,14 @@ class Installer:
         try:
             runtime.mkdir(parents=True, exist_ok=True)
             if self.layout.shared and self.runtime_ready():
-                self._clear_runtime_owner()
+                self._require_clear_runtime_owner()
             if not self.runtime_ready():
                 if self.layout.shared and self.layout.portable.exists():
                     from opendirector.local_h3.supervisor import Supervisor
                     if Supervisor.pids_in(self.layout.portable) != []:
                         raise local_error('local_runtime_in_use')
                 if self.layout.shared:
-                    try:
-                        self._write_runtime_owner()
-                    except OSError:
-                        self._runtime_owner_failed = True
-                        self._clear_runtime_owner()
+                    self._write_runtime_owner()
                 version = self.ensure_source()
                 if version != catalog.COMFYUI_VERSION:
                     raise LocalH3Error('local_h3_source', detail=f'ComfyUI {version} != {catalog.COMFYUI_VERSION}')
@@ -1003,7 +1009,7 @@ class Installer:
                 self.ensure_env()
                 self._check_cancel(cancel)
             if self.layout.shared and self.runtime_ready():
-                self._clear_runtime_owner()
+                self._require_clear_runtime_owner()
         finally:
             lock.release()
         emit('weights', total=total, artifact='', downloaded=0, percent=0)
@@ -1024,46 +1030,103 @@ class Installer:
     def _runtime_owner_path(self) -> Path:
         return self.layout.runtime / 'runtime-owner.json'
 
-    def _write_runtime_owner(self) -> None:
-        if not self.layout.shared:
-            return
-        path = self._runtime_owner_path
-        temporary = path.with_name(path.name + '.tmp')
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary.write_text(json.dumps({'root': str(self.layout.root)}, ensure_ascii=False),
-                                 encoding='utf-8')
-            temporary.replace(path)
-        except OSError:
-            self._runtime_owner_failed = True
-            self._clear_runtime_owner()
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
-            return
-        self._runtime_owner_failed = False
+    @property
+    def _runtime_owner_invalid_path(self) -> Path:
+        return self.layout.runtime / 'runtime-owner.invalid'
 
-    def _clear_runtime_owner(self) -> None:
-        if not self.layout.shared:
-            return
-        try:
-            self._runtime_owner_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+    @staticmethod
+    def _runtime_owner_error(detail: str) -> LocalH3Error:
+        return LocalH3Error('local_h3_source', detail=detail)
 
-    def _owns_runtime_partial(self, state: dict) -> bool:
-        if not self.layout.shared:
-            return True
-        if self._runtime_owner_failed:
-            return False
-        owner = _read_json(self._runtime_owner_path).get('root')
+    def _runtime_owner_matches(self, path: Path) -> bool:
+        owner = _read_json(path).get('root')
         if not isinstance(owner, str) or not owner:
             return False
         try:
             return Path(owner).resolve() == self.layout.root.resolve()
         except OSError:
             return Path(owner) == self.layout.root
+
+    def _invalidate_runtime_owner(self) -> bool:
+        if not self.layout.shared:
+            return True
+        self._runtime_owner_failed = True
+        invalid = self._runtime_owner_invalid_path
+        try:
+            invalid.parent.mkdir(parents=True, exist_ok=True)
+            invalid.write_text('invalid', encoding='utf-8')
+        except OSError:
+            return False
+        return True
+
+    def _clear_runtime_owner(self) -> bool:
+        if not self.layout.shared:
+            return True
+        if not self._invalidate_runtime_owner():
+            return False
+        marker = self._runtime_owner_path
+        try:
+            marker.unlink(missing_ok=True)
+        except OSError:
+            self._invalidate_runtime_owner()
+            return False
+        if _entry_present(marker):
+            self._invalidate_runtime_owner()
+            return False
+        invalid = self._runtime_owner_invalid_path
+        try:
+            invalid.unlink(missing_ok=True)
+        except OSError:
+            self._invalidate_runtime_owner()
+            return False
+        if _entry_present(invalid):
+            self._invalidate_runtime_owner()
+            return False
+        self._runtime_owner_failed = False
+        return True
+
+    def _require_clear_runtime_owner(self) -> None:
+        if not self._clear_runtime_owner():
+            raise self._runtime_owner_error('shared runtime ownership marker could not be cleared')
+
+    def _write_runtime_owner(self) -> None:
+        if not self.layout.shared:
+            return
+        path = self._runtime_owner_path
+        temporary = path.with_name(path.name + '.tmp')
+        try:
+            if not self._invalidate_runtime_owner():
+                raise OSError('runtime owner invalidation marker could not be written')
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps({'root': str(self.layout.root)}, ensure_ascii=False),
+                                 encoding='utf-8')
+            temporary.replace(path)
+            if not self._runtime_owner_matches(path):
+                raise OSError('runtime owner marker verification failed')
+            self._runtime_owner_invalid_path.unlink(missing_ok=True)
+            if _entry_present(self._runtime_owner_invalid_path):
+                raise OSError('runtime owner invalidation marker could not be cleared')
+        except OSError as error:
+            self._runtime_owner_failed = True
+            self._invalidate_runtime_owner()
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise self._runtime_owner_error(
+                'shared runtime ownership marker could not be updated') from error
+        self._runtime_owner_failed = False
+
+    def _owns_runtime_partial(self, state: dict) -> bool:
+        if not self.layout.shared:
+            return True
+        if self._runtime_owner_failed or _entry_present(self._runtime_owner_invalid_path):
+            return False
+        return self._runtime_owner_matches(self._runtime_owner_path)
 
     def clear_interrupted(self) -> None:
         state = _read_json(self.layout.state)
@@ -1134,6 +1197,8 @@ class Installer:
                                                   step='package', phase='downloading_package',
                                                   label=artifact.filename)
                 if progress:
+                    if not self._owns_runtime_partial(state):
+                        break
                     return progress
         if state.get('interrupted') is True:
             progress = state.get('interruptedProgress')

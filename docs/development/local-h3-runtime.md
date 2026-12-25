@@ -202,7 +202,7 @@ stay while another enabled capability still needs them (t2v/i2v/flf2v share the
 fl2va diffusion model); uninstalling the last capability that needs a file
 deletes it, while the common text encoder and VAEs remain for future installs.
 
-Removing a deployment stops its service and clears its enabled capabilities. Shared engines stay installed. Per-deployment removal leaves shared runtime partial downloads in place, and interrupted shared partial progress is reported only by the deployment named in a verifiable `runtime-owner.json` marker under the shared runtime. Without a matching marker, a deployment reports only its frozen cancelled snapshot or an unknown state, never another deployment's growing shared bytes. A legacy private runtime is removed with its deployment. Weight deletion is optional.
+Removing a deployment stops its service and clears its enabled capabilities. Shared engines stay installed. Per-deployment removal leaves shared runtime partial downloads in place, and interrupted shared partial progress is reported only by the deployment named in a verifiable `runtime-owner.json` marker under the shared runtime. Before shared runtime source or package bytes are downloaded, setup must durably replace or clear the previous owner marker; if marker update cannot be confirmed, setup aborts before downloading and leaves a `runtime-owner.invalid` marker so every reader fails closed. Without a matching marker, a deployment reports only its frozen cancelled snapshot or an unknown state, never another deployment's growing shared bytes. A legacy private runtime is removed with its deployment. Weight deletion is optional.
 
 ## Port conflicts
 
