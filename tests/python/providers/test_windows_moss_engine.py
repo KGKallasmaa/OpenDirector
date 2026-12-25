@@ -1351,3 +1351,98 @@ def test_comfy_framework_remove_clears_mixed_legacy_and_shared_runtimes(tmp_path
     result = asyncio.run(engines.remove_framework('comfyui-cuda'))
     assert result['installed'] is False
     assert not legacy.exists() and not shared_runtime().exists()
+
+
+def test_parallel_framework_install_survives_deployment_cancel(tmp_path, monkeypatch):
+    from opendirector.local_h3.installer import DownloadTransfer
+    engine, _, _ = _runtime_engine(tmp_path, monkeypatch, 'h3')
+    installer = engine.manager.installer
+    monkeypatch.setattr(type(installer), 'platform_ok', True)
+    monkeypatch.setattr(local_hardware, 'disk_free_bytes', lambda _: 100 * 1024 ** 3)
+    monkeypatch.setattr('opendirector.local_h3.installer.require_space', lambda *args: None)
+    ready = installer.layout.runtime / 'portable-ready'
+    monkeypatch.setattr(installer, 'runtime_ready', lambda: ready.exists())
+    monkeypatch.setattr(installer, 'env_ready', lambda: True)
+    monkeypatch.setattr(installer, 'ensure_env', lambda: None)
+    started = threading.Event()
+    child_ready = tmp_path / 'child-ready'
+    child_release = tmp_path / 'child-release'
+    child_code = (
+        'import pathlib, time\n'
+        f'pathlib.Path({str(child_ready)!r}).write_text("ready")\n'
+        'while True:\n'
+        f'    if pathlib.Path({str(child_release)!r}).exists(): break\n'
+        '    time.sleep(0.02)\n'
+    )
+
+    def source(self):
+        transfer = DownloadTransfer('https://mirror.test/' + catalog.PORTABLE.filename)
+        transfer.update(5, 10)
+        self.transfer = transfer
+        started.set()
+        try:
+            self._run([sys.executable, '-c', child_code])
+            ready.parent.mkdir(parents=True, exist_ok=True)
+            ready.write_text('ready', encoding='utf-8')
+            return catalog.COMFYUI_VERSION
+        finally:
+            self.transfer = None
+
+    monkeypatch.setattr(installer, 'ensure_source', types.MethodType(source, installer))
+    engine.install_framework('comfyui-cuda')
+    try:
+        assert started.wait(2)
+        deadline = time.monotonic() + 5
+        while not child_ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert child_ready.exists()
+        recipe = engine.recipes()[0]
+        engine.begin_install(True, ['t2v'])
+        deadline = time.monotonic() + 5
+        state = {}
+        while time.monotonic() < deadline:
+            try:
+                state = json.loads(installer.layout.state.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                state = {}
+            if state.get('step') == 'source':
+                break
+            time.sleep(0.01)
+        assert state.get('step') == 'source'
+        live = asyncio.run(engine.deployment(recipe.id))
+        assert live['state'] == 'downloading'
+        assert (live.get('progress') or {}).get('artifact') != catalog.PORTABLE.filename
+        assert _stop(engine, recipe)['cancelled'] is True
+        engine.worker.join(5)
+        preparing = engine.frameworks()[0]
+        assert preparing['state'] == 'preparing' and preparing['error'] is None
+        assert engine.runtime_failure is None
+    finally:
+        child_release.write_text('release', encoding='utf-8')
+        if engine.runtime_worker is not None:
+            engine.runtime_worker.join(5)
+    assert not engine.runtime_installing
+    framework = engine.frameworks()[0]
+    assert framework['state'] == 'installed' and framework['error'] is None
+    assert engine.runtime_failure is None
+    recipe = engine.recipes()[0]
+    record = asyncio.run(engine.deployment(recipe.id))
+    assert record['state'] == 'cancelled'
+    assert (record.get('progress') or {}).get('artifact') != catalog.PORTABLE.filename
+    assert (record.get('progress') or {}).get('phase') != 'downloading_package'
+
+
+def test_framework_install_rejected_while_deployment_active(tmp_path, monkeypatch):
+    engine, _, _ = _runtime_engine(tmp_path, monkeypatch, 'moss')
+    state = _state('active')
+    _wire_install(engine, monkeypatch, state)
+    recipe = engine.recipes()[0]
+    _deploy(engine, recipe)
+    assert state['started'].wait(2)
+    assert engine.installing
+    with pytest.raises(ProjectError) as blocked:
+        engine.install_framework('comfyui-cuda')
+    assert blocked.value.code == 'local_framework_busy'
+    assert engine.runtime_worker is None and not engine.runtime_installing
+    assert _stop(engine, recipe)['cancelled'] is True
+    engine.worker.join(5)

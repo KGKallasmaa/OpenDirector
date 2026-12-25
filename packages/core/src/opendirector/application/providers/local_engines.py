@@ -376,11 +376,15 @@ class ComfyEngine:
         self.runtime_worker: threading.Thread | None = None
         self.runtime_failure: str | None = None
         self.runtime_stage: str | None = None
+        self._runtime_cancel: threading.Event | None = None
         self.failure: str | None = None
         self.cancel_event: threading.Event | None = None
         self._cancelling = False
         self._cancelled = False
         self._cancel_progress: dict[str, object] | None = None
+        self._state_lock = threading.RLock()
+        self._deployment_active = False
+        self._runtime_active = False
         self.lock = asyncio.Lock()
 
     def directories(self) -> dict[str, str]:
@@ -433,7 +437,8 @@ class ComfyEngine:
 
     @property
     def installing(self) -> bool:
-        return self.worker is not None and self.worker.is_alive()
+        with self._state_lock:
+            return self._deployment_active or (self.worker is not None and self.worker.is_alive())
 
     @property
     def cancelling(self) -> bool:
@@ -464,17 +469,21 @@ class ComfyEngine:
 
     @property
     def runtime_installing(self) -> bool:
-        return self.runtime_worker is not None and self.runtime_worker.is_alive()
+        with self._state_lock:
+            return self._runtime_active or (self.runtime_worker is not None and self.runtime_worker.is_alive())
 
     def _framework_progress(self) -> dict[str, object] | None:
-        transfer = self.manager.installer.transfer
+        installer = self.manager.installer
+        transfer = installer.transfer_for(self._runtime_cancel)
+        if transfer is None and self.runtime_installing:
+            transfer = installer.transfer_for(None)
         if transfer is not None:
             return transfer.snapshot or {'phase': 'downloading_package'}
         if self.runtime_stage == 'environment':
             return {'phase': 'checking_environment'}
         if self.runtime_stage == 'source':
             return {'phase': 'downloading_package'}
-        if self.installing and not self.manager.installer.runtime_ready():
+        if self.installing and not installer.runtime_ready():
             return self.progress()
         return None
 
@@ -516,33 +525,49 @@ class ComfyEngine:
         recipe = self.recipes()[0]
         if not recipe.platform_supported:
             raise local_error('local_model_platform')
-        if self.manager.installer.runtime_ready():
-            return next((item for item in self.frameworks() if item['id'] == framework_id), None)
-        if self.runtime_installing:
-            return next((item for item in self.frameworks() if item['id'] == framework_id), None)
-        if self.installing:
-            raise local_error('local_framework_busy')
-        self.runtime_failure = None
-        self.runtime_stage = 'source'
+        with self._state_lock:
+            if self.runtime_installing:
+                return next((item for item in self.frameworks() if item['id'] == framework_id), None)
+            if self.installing:
+                raise local_error('local_framework_busy')
+            if self.manager.installer.runtime_ready():
+                return next((item for item in self.frameworks() if item['id'] == framework_id), None)
+            runtime_cancel = threading.Event()
+            self._runtime_cancel = runtime_cancel
+            self._runtime_active = True
+            self.runtime_failure = None
+            self.runtime_stage = 'source'
 
-        def run() -> None:
+            def run() -> None:
+                try:
+                    with self.manager.installer._using_cancel(runtime_cancel):
+                        self.manager.installer.ensure_runtime(
+                            progress=lambda step: setattr(self, 'runtime_stage', step))
+                except Exception as error:
+                    logger.exception('ComfyUI framework installation failed')
+                    code = error.code if isinstance(error, LocalH3Error) else type(error).__name__
+                    self.runtime_failure = {
+                        'local_h3_download': 'local_model_download',
+                        'local_h3_source': 'local_model_runtime',
+                        'local_h3_python': 'local_model_runtime',
+                        'local_h3_space': 'local_model_disk',
+                    }.get(code, code)
+                finally:
+                    with self._state_lock:
+                        self.runtime_stage = None
+                        self._runtime_active = False
+                        if self._runtime_cancel is runtime_cancel:
+                            self._runtime_cancel = None
+
+            worker = threading.Thread(target=run, name='local-comfy-runtime', daemon=True)
+            self.runtime_worker = worker
             try:
-                self.manager.installer.ensure_runtime(
-                    progress=lambda step: setattr(self, 'runtime_stage', step))
+                worker.start()
+            except BaseException:
+                self._runtime_active = False
+                self._runtime_cancel = None
                 self.runtime_stage = None
-            except Exception as error:
-                logger.exception('ComfyUI framework installation failed')
-                code = error.code if isinstance(error, LocalH3Error) else type(error).__name__
-                self.runtime_failure = {
-                    'local_h3_download': 'local_model_download',
-                    'local_h3_source': 'local_model_runtime',
-                    'local_h3_python': 'local_model_runtime',
-                    'local_h3_space': 'local_model_disk',
-                }.get(code, code)
-                self.runtime_stage = None
-
-        self.runtime_worker = threading.Thread(target=run, name='local-comfy-runtime', daemon=True)
-        self.runtime_worker.start()
+                raise
         return next((item for item in self.frameworks() if item['id'] == framework_id), None)
 
     def remove_framework(self, framework_id: str) -> dict[str, object] | None:
@@ -577,16 +602,18 @@ class ComfyEngine:
         return next((item for item in self.frameworks() if item['id'] == framework_id), None)
 
     def progress(self) -> dict[str, object] | None:
-        transfer = self.manager.installer.transfer
+        installer = self.manager.installer
+        owner = self.cancel_event if self.installing else None
+        transfer = installer.transfer_for(owner)
         if transfer is not None:
             return dict(transfer.snapshot) if transfer.snapshot else {'step': 'dependencies', 'phase': 'installing_dependencies',
                                          'sourceHost': transfer.index}
         try:
-            value = json.loads(self.manager.installer.layout.state.read_text(encoding='utf-8'))
+            value = json.loads(installer.layout.state.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             return None
         progress = {key: value[key] for key in ('step', 'artifact', 'downloaded', 'total', 'percent') if key in value}
-        if host := self.manager.installer.source_host:
+        if host := installer.source_host_for(owner):
             progress['sourceHost'] = host
         return progress
 
@@ -689,6 +716,16 @@ class ComfyEngine:
             self.logs.append_runtime_line(f'ERROR [{code}]')
             raise
 
+    def _reserve_deployment(self) -> None:
+        with self._state_lock:
+            if self.installing:
+                raise local_error('local_model_busy')
+            self._deployment_active = True
+
+    def _release_deployment(self) -> None:
+        with self._state_lock:
+            self._deployment_active = False
+
     def _new_cancel_event(self) -> threading.Event:
         event = threading.Event()
         self.cancel_event = event
@@ -708,34 +745,40 @@ class ComfyEngine:
             raise ProjectError(str(error), 409, code=error.code)
         if not set(capabilities).issubset(catalog.CAPABILITY_IDS):
             raise local_error('local_model_recipe', 422)
-        self.failure = None
-        event = self._new_cancel_event()
+        self._reserve_deployment()
+        try:
+            self.failure = None
+            event = self._new_cancel_event()
 
-        def run() -> None:
-            try:
-                self.install_runtime(capabilities or None, cancel=event)
-                if event.is_set():
-                    raise LocalH3Cancelled()
-                self.register_connection(None, True)
-                self._mark_success()
-                self.logs.mark('stopped')
-            except LocalH3Cancelled:
-                self._mark_cancelled()
-            except Exception as error:
-                logger.exception('H3 installation or registration failed')
-                if isinstance(error, LocalH3Error) and error.code == 'local_model_cancel':
-                    self._mark_failure('local_model_cancel', 'local_model_cancel')
-                elif getattr(error, 'code', None) == 'local_runtime_in_use':
-                    self._mark_failure('local_runtime_in_use', 'local_runtime_in_use')
-                else:
-                    self._mark_failure(str(error), 'local_model_download')
-            finally:
-                self._cancelling = False
-                if self.manager.installer.cancel_event is event:
-                    self.manager.installer.cancel_event = None
+            def run() -> None:
+                try:
+                    self.install_runtime(capabilities or None, cancel=event)
+                    if event.is_set():
+                        raise LocalH3Cancelled()
+                    self.register_connection(None, True)
+                    self._mark_success()
+                    self.logs.mark('stopped')
+                except LocalH3Cancelled:
+                    self._mark_cancelled()
+                except Exception as error:
+                    logger.exception('H3 installation or registration failed')
+                    if isinstance(error, LocalH3Error) and error.code == 'local_model_cancel':
+                        self._mark_failure('local_model_cancel', 'local_model_cancel')
+                    elif getattr(error, 'code', None) == 'local_runtime_in_use':
+                        self._mark_failure('local_runtime_in_use', 'local_runtime_in_use')
+                    else:
+                        self._mark_failure(str(error), 'local_model_download')
+                finally:
+                    self._cancelling = False
+                    if self.manager.installer.cancel_event is event:
+                        self.manager.installer.cancel_event = None
+                    self._release_deployment()
 
-        self.worker = threading.Thread(target=run, name='local-h3-install', daemon=True)
-        self.worker.start()
+            self.worker = threading.Thread(target=run, name='local-h3-install', daemon=True)
+            self.worker.start()
+        except BaseException:
+            self._release_deployment()
+            raise
         return {'started': True}
 
     async def connect(self, capabilities: list[str] | None, allow_stopped: bool) -> dict[str, object]:
@@ -767,7 +810,8 @@ class ComfyEngine:
         if event is not None:
             event.set()
         try:
-            await asyncio.to_thread(self.manager.installer.terminate_active)
+            if event is not None:
+                await asyncio.to_thread(self.manager.installer.terminate_active, event)
         except Exception:
             logger.warning('Unable to terminate the active local model installer process', exc_info=True)
         if worker is not None:
@@ -926,6 +970,8 @@ class ComfyImageEngine(ComfyEngine):
 
     def install(self, accelerated: bool, cancel: threading.Event | None = None) -> None:
         cancel = cancel if cancel is not None else self.cancel_event
+        with self._state_lock:
+            self._deployment_active = True
         try:
             capabilities = list(self.recipes()[0].capabilities)
             if accelerated:
@@ -951,6 +997,7 @@ class ComfyImageEngine(ComfyEngine):
             self._cancelling = False
             if cancel is not None and self.manager.installer.cancel_event is cancel:
                 self.manager.installer.cancel_event = None
+            self._release_deployment()
 
     def start_and_connect(self, accelerated: bool | None,
                           cancel: threading.Event | None = None) -> None:
@@ -999,20 +1046,25 @@ class ComfyImageEngine(ComfyEngine):
                 self._clear_cancelled()
                 return
             if command.action == 'deploy':
-                if await asyncio.to_thread(self.manager.supervisor.running):
-                    raise local_error('local_model_busy')
-                await asyncio.to_thread(self.manager.installer.select_profile)
-                self.failure = None
-                event = self._new_cancel_event()
-                self.install_accelerated = bool(recipe.acceleration) and command.accelerated is not False
-                if bool(recipe.acceleration):
-                    try:
-                        await asyncio.to_thread(self.manager.set_accelerated, self.install_accelerated)
-                    except OSError as error:
-                        raise local_error('local_model_state') from error
-                self.worker = threading.Thread(target=self.install, args=(self.install_accelerated, event),
-                                               name=f'{recipe.id}-install', daemon=True)
-                self.worker.start()
+                self._reserve_deployment()
+                try:
+                    if await asyncio.to_thread(self.manager.supervisor.running):
+                        raise local_error('local_model_busy')
+                    await asyncio.to_thread(self.manager.installer.select_profile)
+                    self.failure = None
+                    event = self._new_cancel_event()
+                    self.install_accelerated = bool(recipe.acceleration) and command.accelerated is not False
+                    if bool(recipe.acceleration):
+                        try:
+                            await asyncio.to_thread(self.manager.set_accelerated, self.install_accelerated)
+                        except OSError as error:
+                            raise local_error('local_model_state') from error
+                    self.worker = threading.Thread(target=self.install, args=(self.install_accelerated, event),
+                                                   name=f'{recipe.id}-install', daemon=True)
+                    self.worker.start()
+                except BaseException:
+                    self._release_deployment()
+                    raise
                 return
             if command.action == 'restart':
                 await asyncio.to_thread(self.manager.stop)

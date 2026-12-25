@@ -245,15 +245,30 @@ class Installer:
         self._client = client
         self.on_output: Callable[[str], None] | None = None
         self.transfer: DownloadTransfer | None = None
+        self.transfer_owner: object | None = None
         self.source_host = ''
-        self.cancel_event: threading.Event | None = None
+        self.source_host_owner: object | None = None
+        self._operation_lock = threading.Lock()
+        self._cancel_event: threading.Event | None = None
+        self._cancel_local = threading.local()
         self._runtime_owner_failed = False
         self._process_lock = threading.Lock()
         self._termination_lock = threading.Lock()
         self._active_process: subprocess.Popen | None = None
         self._active_job = None
         self._active_pgid: int | None = None
+        self._active_cancel: threading.Event | None = None
         self._cancel_cleanup_failed = False
+
+    @property
+    def cancel_event(self) -> threading.Event | None:
+        if hasattr(self._cancel_local, 'override'):
+            return self._cancel_local.override
+        return self._cancel_event
+
+    @cancel_event.setter
+    def cancel_event(self, value: threading.Event | None) -> None:
+        self._cancel_event = value
 
     @property
     def platform_ok(self) -> bool:
@@ -269,15 +284,49 @@ class Installer:
 
     @contextmanager
     def _using_cancel(self, cancel: threading.Event | None):
-        if cancel is None or cancel is self.cancel_event:
+        if cancel is None:
             yield self.cancel_event
             return
-        previous = self.cancel_event
-        self.cancel_event = cancel
+        had_previous = hasattr(self._cancel_local, 'override')
+        previous = self._cancel_local.override if had_previous else None
+        self._cancel_local.override = cancel
         try:
             yield cancel
         finally:
-            self.cancel_event = previous
+            if had_previous:
+                self._cancel_local.override = previous
+            else:
+                delattr(self._cancel_local, 'override')
+
+    def _set_transfer(self, transfer: DownloadTransfer, owner: threading.Event | None) -> None:
+        with self._operation_lock:
+            self.transfer = transfer
+            self.transfer_owner = owner
+
+    def _clear_transfer(self, transfer: DownloadTransfer) -> None:
+        with self._operation_lock:
+            if self.transfer is transfer:
+                self.transfer = None
+                self.transfer_owner = None
+
+    def transfer_for(self, owner: threading.Event | None) -> DownloadTransfer | None:
+        with self._operation_lock:
+            return self.transfer if self.transfer is not None and self.transfer_owner is owner else None
+
+    def _set_source_host(self, host: str, owner: threading.Event | None) -> None:
+        with self._operation_lock:
+            self.source_host = host
+            self.source_host_owner = owner
+
+    def _clear_source_host(self, owner: threading.Event | None) -> None:
+        with self._operation_lock:
+            if self.source_host_owner is owner:
+                self.source_host = ''
+                self.source_host_owner = None
+
+    def source_host_for(self, owner: threading.Event | None) -> str:
+        with self._operation_lock:
+            return self.source_host if self.source_host_owner is owner else ''
 
     @staticmethod
     def _terminate_process(process: subprocess.Popen, job=None, pgid: int | None = None) -> bool:
@@ -378,12 +427,15 @@ class Installer:
                 self._cancel_cleanup_failed = True
             return confirmed
 
-    def terminate_active(self) -> bool:
+    def terminate_active(self, cancel: threading.Event | None = None) -> bool:
         with self._process_lock:
             process = self._active_process
             job = self._active_job
             pgid = self._active_pgid
+            owner = self._active_cancel
         if process is None:
+            return True
+        if cancel is not None and owner is not cancel:
             return True
         return self._terminate_record(process, job, pgid)
 
@@ -404,6 +456,7 @@ class Installer:
                 self._active_process = process
                 self._active_job = job
                 self._active_pgid = pgid
+                self._active_cancel = cancel
             stop_watch = threading.Event()
 
             def watch() -> None:
@@ -472,6 +525,7 @@ class Installer:
                         self._active_process = None
                         self._active_job = None
                         self._active_pgid = None
+                        self._active_cancel = None
                 if job:
                     from opendirector.local_h3 import process_tree
                     process_tree.close_job(job)
@@ -494,11 +548,12 @@ class Installer:
             selected = route.select(cancel) if cancel is not None else route.select()
             endpoint = asyncio.run(selected)
             self._check_cancel(cancel)
-            self.source_host = source_host(endpoint)
+            host = source_host(endpoint)
+            self._set_source_host(host, cancel)
             try:
-                if self.on_output and self.source_host:
+                if self.on_output and host:
                     label = getattr(route, 'current_name', '') or getattr(route, 'name', '')
-                    self.on_output(f'{label} · {self.source_host}')
+                    self.on_output(f'{label} · {host}')
                 return transfer(endpoint)
             except LocalH3Cancelled:
                 raise
@@ -508,20 +563,21 @@ class Installer:
                     continue
                 raise
             finally:
-                self.source_host = ''
+                self._clear_source_host(cancel)
 
     def _package(self, client, prefix, artifact, directory, cancel: threading.Event | None = None):
         cancel = self._cancel(cancel)
         self._check_cancel(cancel)
         url = prefix + artifact.path
         target = directory / artifact.filename
-        self.transfer = DownloadTransfer(url)
+        transfer = DownloadTransfer(url)
+        self._set_transfer(transfer, cancel)
         options = {'cancel': cancel} if cancel is not None else {}
         try:
             modelscope.download(client, url, target, size=artifact.size, sha256=artifact.sha256,
-                                progress=self.transfer.update, **options)
+                                progress=transfer.update, **options)
         finally:
-            self.transfer = None
+            self._clear_transfer(transfer)
         return target
 
     def ensure_source(self, cancel: threading.Event | None = None) -> str:
@@ -585,35 +641,37 @@ class Installer:
         except (OSError, httpx.HTTPError) as error:
             raise LocalH3Error('local_h3_source', detail=type(error).__name__) from error
 
-    def ensure_runtime(self, progress: Callable[[str], None] | None = None) -> str:
-        runtime = self.layout.runtime
-        runtime.parent.mkdir(parents=True, exist_ok=True)
-        with FileLock(str(runtime_lock_path(self.layout)), timeout=900, thread_local=False):
-            runtime.mkdir(parents=True, exist_ok=True)
-            if self.layout.shared:
-                self._clear_runtime_owner()
-            if self.runtime_ready():
+    def ensure_runtime(self, progress: Callable[[str], None] | None = None, *,
+                       cancel: threading.Event | None = None) -> str:
+        with self._using_cancel(cancel):
+            runtime = self.layout.runtime
+            runtime.parent.mkdir(parents=True, exist_ok=True)
+            with FileLock(str(runtime_lock_path(self.layout)), timeout=900, thread_local=False):
+                runtime.mkdir(parents=True, exist_ok=True)
+                if self.layout.shared:
+                    self._clear_runtime_owner()
+                if self.runtime_ready():
+                    if progress:
+                        progress('installed')
+                    return self._version()
+                if progress:
+                    progress('source')
+                if self.layout.shared and self.layout.portable.exists():
+                    from opendirector.local_h3.supervisor import Supervisor
+                    if Supervisor.pids_in(self.layout.portable) != []:
+                        raise local_error('local_runtime_in_use')
+                version = self.ensure_source()
+                if version != catalog.COMFYUI_VERSION:
+                    raise LocalH3Error('local_h3_source', detail=f'ComfyUI {version} != {catalog.COMFYUI_VERSION}')
+                if progress:
+                    progress('environment')
+                if not self.env_ready():
+                    self.ensure_env()
+                if not self.runtime_ready():
+                    raise LocalH3Error('local_h3_python', detail='runtime readiness check failed')
                 if progress:
                     progress('installed')
-                return self._version()
-            if progress:
-                progress('source')
-            if self.layout.shared and self.layout.portable.exists():
-                from opendirector.local_h3.supervisor import Supervisor
-                if Supervisor.pids_in(self.layout.portable) != []:
-                    raise local_error('local_runtime_in_use')
-            version = self.ensure_source()
-            if version != catalog.COMFYUI_VERSION:
-                raise LocalH3Error('local_h3_source', detail=f'ComfyUI {version} != {catalog.COMFYUI_VERSION}')
-            if progress:
-                progress('environment')
-            if not self.env_ready():
-                self.ensure_env()
-            if not self.runtime_ready():
-                raise LocalH3Error('local_h3_python', detail='runtime readiness check failed')
-            if progress:
-                progress('installed')
-            return version
+                return version
 
     def _version(self) -> str:
         path = self.layout.source / 'comfyui_version.py'
@@ -707,7 +765,7 @@ class Installer:
 
                             def update(done, size):
                                 meter.update(offset + done, total)
-                                self.transfer = meter
+                                self._set_transfer(meter, active)
                                 report(done, size)
 
                             options = {'cancel': active} if active is not None else {}
@@ -716,7 +774,7 @@ class Installer:
                                     client, url, destination, size=artifact.size,
                                     sha256=artifact.sha256, progress=update, **options)
                             finally:
-                                self.transfer = None
+                                self._clear_transfer(meter)
                         results[artifact.path] = self._from_source(route, transfer, cancel)
                         self._check_cancel(cancel)
                         remember_verified_weight(destination, artifact)
@@ -737,7 +795,7 @@ class Installer:
 
                         def update(done, size):
                             meter.update(offset + done, total)
-                            self.transfer = meter
+                            self._set_transfer(meter, active)
                             report(done, size)
 
                         options = {'cancel': active} if active is not None else {}
@@ -746,7 +804,7 @@ class Installer:
                                                        size=artifact.size, sha256=artifact.sha256,
                                                        progress=update, **options)
                         finally:
-                            self.transfer = None
+                            self._clear_transfer(meter)
 
                     results[artifact.path] = self._from_source(routes[name], transfer, cancel)
                     self._check_cancel(cancel)
