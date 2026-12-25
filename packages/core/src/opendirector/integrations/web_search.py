@@ -481,6 +481,35 @@ async def _search_brave(
     return {"ok": True, "query": query, "provider": "brave", "summary": "", "results": results}
 
 
+async def _search_keenable(
+    client: httpx.AsyncClient,
+    api_key: str,
+    query: str,
+    max_results: int,
+    warnings: list[str],
+) -> dict[str, Any] | None:
+    resp = await client.post(
+        "https://api.keenable.ai/v1/search",
+        json={"query": query, "max_results": max_results},
+        headers={"X-API-Key": api_key, "Content-Type": "application/json"},
+        timeout=15.0,
+    )
+    if resp.status_code != 200:
+        warnings.append(f"keenable:http_{resp.status_code}")
+        return None
+    data = resp.json()
+    results: list[dict[str, str]] = []
+    for item in data.get("results") or []:
+        url = _safe_http_url(item.get("url"))
+        title = _clean_text(item.get("title"), 160)
+        snippet = _clean_text(item.get("snippet"), 420)
+        if title or snippet:
+            results.append({"title": title, "url": url, "snippet": snippet, "source": "keenable"})
+    if not results:
+        return None
+    return {"ok": True, "query": query, "provider": "keenable", "summary": "", "results": results[:max_results]}
+
+
 async def _search_deepseek(
     client: httpx.AsyncClient,
     deepseek_config: dict[str, Any],
@@ -915,6 +944,7 @@ async def run_web_search(
             ("BOCHA_API_KEY", "bocha", lambda k: _search_bocha(client, k, clean_q, limit, warnings)),
             ("SERPER_API_KEY", "serper", lambda k: _search_serper(client, k, clean_q, language, limit, warnings)),
             ("BRAVE_SEARCH_API_KEY", "brave", lambda k: _search_brave(client, k, clean_q, limit, warnings)),
+            ("KEENABLE_API_KEY", "keenable", lambda k: _search_keenable(client, k, clean_q, limit, warnings)),
         ):
             val = (os.environ.get(env_key) or "").strip()
             if not val:
