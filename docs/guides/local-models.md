@@ -397,7 +397,7 @@ Setup selects the diffusion model by GPU memory. A 16 GB or larger card uses BF1
 A 12 GB card uses INT8. On 6 GB and 8 GB cards, ComfyUI also offloads weights to system memory.
 These low-memory settings are experimental. The **Turbo LoRA** switch controls sampling independently.
 Select **Download and start** to prepare managed ComfyUI and download the selected model, text encoder
-and VAE from Hugging Face. OpenDirector verifies the weights and stores them in the local model cache. The runtime uses the managed `local-moss-sft` subfolder, separate from H3. ComfyUI loads the model
+and VAE from Hugging Face. OpenDirector verifies the weights and stores them in the local model cache. MOSS keeps its deployment state in `local-moss-sft` and shares the portable runtime with compatible H3 deployments. ComfyUI loads the model
 on the first request, so startup alone cannot confirm that enough GPU memory is available.
 
 **Turbo LoRA** defaults to on. First use downloads lvladikov’s rank-64 adapter for ComfyUI.
@@ -428,3 +428,9 @@ block accelerated startup. Check the log for 252 active projections.
 Four-step generation uses CFG 1 and flow shift 5. Image details can change.
 The CPU prompt encoder loads for each prompt and releases memory before denoising.
 Startup and encoding can take minutes. Queued jobs stop for review if the adapter changes.
+
+## MiniMax-H3-Image on Windows
+
+Select **MiniMax-H3-Image** under **Local models**, check available space on each drive and choose **Download and start**. A first installation needs about 38.1 GiB of weights plus space to download and extract portable ComfyUI. Compatible shared installations are reused. System Git and Python are optional.
+
+Choose the local model in an image node or the assistant. Use a prompt alone to generate an image. To edit, put the image to change first in the references and describe the change. The first request loads the weights.

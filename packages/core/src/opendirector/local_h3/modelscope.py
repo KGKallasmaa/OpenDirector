@@ -122,7 +122,8 @@ def _range_target(client: httpx.Client, url: str, size: int) -> str:
         return str(response.url)
 
 
-def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Path) -> int:
+def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Path,
+                 received: Callable[[int], None] | None = None) -> int:
     last_error: Exception | None = None
     expected = end - start + 1
     for attempt in range(RETRIES):
@@ -134,9 +135,11 @@ def _fetch_range(client: httpx.Client, url: str, start: int, end: int, part: Pat
                 written = 0
                 with part.open('r+b') as handle:
                     handle.seek(start)
-                    for block in response.iter_bytes(1024 * 1024):
+                    for block in response.iter_bytes(256 * 1024):
                         handle.write(block)
                         written += len(block)
+                        if received and written < expected:
+                            received(written)
                 if written != expected:
                     raise OSError(f'short range body: {written} != {expected}')
                 return written
@@ -172,17 +175,31 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
     if progress:
         progress(transferred, size)
 
+    inflight: dict[int, int] = {}
+    last_sample = 0.0
+
     def work(chunk: tuple[int, int, int]) -> None:
         nonlocal transferred
         index, start, end = chunk
-        written = _fetch_range(client, final_url, start, end, part)
+
+        def received(count: int) -> None:
+            nonlocal last_sample
+            with lock:
+                inflight[index] = max(count, inflight.get(index, 0))
+                now = time.monotonic()
+                if progress and now - last_sample >= 0.5:
+                    progress(transferred + sum(inflight.values()), size)
+                    last_sample = now
+
+        written = _fetch_range(client, final_url, start, end, part, received if progress else None)
         with lock:
             done.append([index, start, end])
             done.sort()
             _write_meta(part, size, sha256, done)
+            inflight.pop(index, None)
             transferred += written
             if progress:
-                progress(min(transferred, size), size)
+                progress(min(transferred + sum(inflight.values()), size), size)
 
     limit = max(1, workers)
     with ThreadPoolExecutor(max_workers=limit) as pool:

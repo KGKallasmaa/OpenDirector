@@ -1,4 +1,5 @@
 import type { CanvasNode, CanvasNodeKind } from "../providers/model";
+import { hasWebMotionContent } from "../motion/motionWebDoc.ts";
 import type { GroupLayout } from "./operations";
 import type { CanvasToolId } from "../media-tools/toolCatalog";
 import type { ToolGlyphName } from "../media-tools/toolGlyphs";
@@ -752,6 +753,47 @@ export function buildSelectionToolbarModel(
       });
     }
     pushMoreMenu(buildStandardMoreOptions(true));
+  } else if (node.type === "motion") {
+    const hasMotionWeb = hasWebMotionContent(node.data.motion?.web);
+    if (onEdit) {
+      primary.push({
+        id: "edit",
+        label: t("canvas.selection.edit.motion"),
+        icon: "motion",
+        run: () => onEdit("default"),
+        disabled: locked,
+        lockedDisabled: locked,
+      });
+    }
+    if (onOutput) {
+      primary.push({
+        id: "output",
+        label: t("motion.toolbar.exportVideo"),
+        icon: "arrowUp",
+        run: onOutput,
+        disabled: locked || outputBusy || !hasMotionWeb,
+        lockedDisabled: Boolean(!outputBusy && hasMotionWeb && locked),
+      });
+    }
+    if (onAssistant) {
+      primary.push({
+        id: "assistant",
+        label: t("canvas.selection.assistant"),
+        icon: "sparkle",
+        glyph: "assistant",
+        run: onAssistant,
+      });
+    }
+    if (onPreview && (hasMotionWeb || hasMedia)) {
+      outputs.push({
+        id: "preview",
+        label: t("canvas.selection.previewFullscreen"),
+        icon: "fullscreen",
+        run: onPreview,
+        iconOnly: true,
+      });
+    }
+    pushMoreMenu(buildStandardMoreOptions((hasMotionWeb || hasMedia) && !outputBusy));
   } else {
     if (node.type === "timeline" && onOutput) {
       primary.push({

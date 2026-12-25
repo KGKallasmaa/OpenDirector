@@ -19,7 +19,7 @@ from .creation.harness_sources import HARNESS_PROTOCOL
 VideoMode = Literal['first_frame', 'reference', 'continuation', 'edit', 'extend']
 H3_KEYFRAMES = 8
 H3_REFERENCE_IMAGE_EDGES = {'min': 256, 'max': 5760}
-H3_IMAGE_PROFILES = frozenset({'minimax-h3-image', 'vllm-omni-minimax-h3-image'})
+H3_IMAGE_PROFILES = frozenset({'minimax-h3-image', 'vllm-omni-minimax-h3-image', 'comfyui-h3-image'})
 
 
 def _adapter_rules(config):
@@ -116,6 +116,9 @@ def _adapter_rules(config):
         rules.update(profile='vllm-omni-moss-image', allowedKinds=['text'], maxImages=0)
         return rules
     if kind == 'image' and config.get('protocol') == 'comfyui':
+        if model == 'MiniMaxAI/MiniMax-H3-Image' and host == '127.0.0.1' and config.get('connectionType') == 'self_hosted':
+            rules.update(profile='comfyui-h3-image')
+            return rules
         if model != 'OpenMOSS-Team/MOSS-Image-SFT' or host != '127.0.0.1' or config.get('connectionType') != 'self_hosted':
             from .providers.local_models import local_error
             raise local_error('local_model_recipe')

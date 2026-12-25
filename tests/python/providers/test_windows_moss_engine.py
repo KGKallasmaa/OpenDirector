@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from opendirector import local_download_sources, local_hardware
-from opendirector.application.providers.local_engines import ComfyEngine, LocalAction, LocalEngines, MossEngine
+from opendirector.application.providers.local_engines import ComfyEngine, H3ImageEngine, LocalAction, LocalEngines, MossEngine
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.providers.local_catalog import model_library
 from opendirector.domain.providers.local_models import ERRORS, local_error
@@ -19,7 +19,7 @@ from opendirector.local_h3 import catalog, moss
 from opendirector.local_h3.errors import LocalH3Error
 from opendirector.local_h3.installer import Installer
 from opendirector.local_h3.manager import LocalH3Manager
-from opendirector.local_h3.moss_runtime import MossInstaller, MossManager
+from opendirector.local_h3.moss_runtime import H3ImageManager, MossInstaller, MossManager
 from opendirector.local_h3.supervisor import Running
 
 
@@ -170,6 +170,13 @@ def test_moss_lifecycle_with_range_download_and_persisted_modes(tmp_path, monkey
         assert request.url.host == ('hf-mirror.com' if mirror_available else 'huggingface.co')
         if request.headers['range'] == 'bytes=0-0':
             return httpx.Response(206, headers={'content-range': 'bytes 0-0/6'}, content=content[:1])
+        progress = engine.progress()
+        assert progress['phase'] == 'downloading_weights'
+        if request.url.path.endswith(moss.LORA.filename):
+            assert (progress['completedBytes'], progress['totalBytes']) == (0, 6)
+        else:
+            assert progress['totalBytes'] == 6 * (len(files) - 1)
+            assert progress['completedBytes'] == 6 * len(requests)
         requests.append(request.url.path)
         assert request.headers['range'] == 'bytes=0-5'
         return httpx.Response(206, content=content)
@@ -569,6 +576,35 @@ def test_moss_install_failures_map_persist_and_survive_reopen(tmp_path, monkeypa
     record = asyncio.run(reopened.deployment(moss.RECIPE_ID))
     assert (record['state'], record['errorCode']) == ('failed', expected)
     assert_failure_logs(reopened, moss.RECIPE_ID, expected, raw)
+
+
+def image_engine_for(tmp_path):
+    host = SimpleNamespace(device={'platform': 'Windows', 'arch': 'AMD64'},
+                           configs=ModelConfigs(tmp_path), busy=lambda _: False)
+    return H3ImageEngine(H3ImageManager(tmp_path / 'image'), host)
+
+
+@pytest.mark.parametrize(('raw', 'expected'), PHASE_FAILURES)
+def test_h3_image_install_failures_map_persist_and_survive_reopen(tmp_path, monkeypatch, raw, expected):
+    engine = image_engine_for(tmp_path)
+    recipe = engine.recipes()[0].id
+
+    def fail(self, **kwargs):
+        raise local_h3_failure(raw)
+
+    monkeypatch.setattr(Installer, 'install', fail)
+    engine.install(False)
+    assert engine.failure == expected
+    state = json.loads(engine.manager.layout.state.read_text(encoding='utf-8'))
+    assert state['failureCode'] == expected
+    assert_failure_logs(engine, recipe, expected, raw)
+    record = asyncio.run(engine.deployment(recipe))
+    assert (record['state'], record['errorCode']) == ('failed', expected)
+
+    reopened = image_engine_for(tmp_path)
+    record = asyncio.run(reopened.deployment(recipe))
+    assert (record['state'], record['errorCode']) == ('failed', expected)
+    assert_failure_logs(reopened, recipe, expected, raw)
 
 
 @pytest.mark.parametrize(('error', 'raw'), [
@@ -1207,7 +1243,7 @@ def test_moss_space_plan_accelerated_toggle_and_api_shape(tmp_path, monkeypatch)
     class Engines:
         @staticmethod
         def resolve(recipe_id):
-            return windows, None
+            return windows, SimpleNamespace(capabilities=('t2i',), acceleration='available')
 
     app = FastAPI()
     app.include_router(local_model_routes(None, Engines(), windows))

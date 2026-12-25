@@ -550,7 +550,14 @@ try {
     const vram = dialog.getByRole("meter", { name: zh ? /显存/ : /VRAM/ });
     await vram.waitFor();
     assert.equal(await vram.getAttribute("aria-valuenow"), "50");
-    assert.equal(await cards.count(), 2);
+    assert.equal(await cards.count(), 3);
+    const h3Image = cards.filter({ hasText: "MiniMax-H3-Image" });
+    await h3Image.getByRole("button", { name: zh ? "部署模型" : "Set up model", exact: true }).click();
+    await dialog.getByText(zh ? /第一张参考图是待编辑的图片/ : /first reference is the image to edit/).waitFor();
+    assert.equal(await dialog.getByRole("switch").count(), 0);
+    await dialog.locator(".cw-local-space").getByText(/40\.0 GiB/).first().waitFor();
+    if (evidence) await page.screenshot({ path: evidence + "/h3-image-" + locale + ".png" });
+    await dialog.locator(".cw-local-back").click();
     await windowsMoss.getByRole("button", { name: zh ? "部署模型" : "Set up model", exact: true }).click();
     await dialog.getByText(zh ? /首次开启加速时下载/ : /downloads the adapter on first use/).waitFor();
     const windowsTurbo = dialog.getByRole("switch", { name: "Turbo LoRA", exact: true });
@@ -1048,7 +1055,7 @@ try {
     await page.getByRole("tab", { name: zh ? "本地模型" : "Local models", exact: true }).click();
     const video = page.locator(".cw-local-card").filter({hasText: "MiniMax H3 Lite"});
     await video.waitFor();
-    assert.equal(await page.locator(".cw-local-card").count(), 2);
+    assert.equal(await page.locator(".cw-local-card").count(), 3);
     await video.getByRole("button", {name: zh ? "部署模型" : "Set up model", exact: true}).click();
     await page.locator(".cw-local-dialog .cw-local-hardware table tbody tr").first().waitFor();
     const weights = page.locator(".cw-local-dialog").getByText("MiniMaxAI/MiniMax-H3", { exact: true });

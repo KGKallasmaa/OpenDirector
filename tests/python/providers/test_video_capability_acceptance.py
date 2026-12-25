@@ -314,11 +314,12 @@ def check_video_edits_check_actual_uploads_before_acceptance(project, clip, entr
             if pause_publication:
                 publish = type(store)._publish_intent
 
-                def pause(projects, intent, *, validated_history):
+                def pause(projects, intent, *, validated_history, prior_records=None):
                     if intent.record.event and intent.record.event.source == 'background':
                         publishing.set()
                         assert resume.wait(10)
-                    return publish(projects, intent, validated_history=validated_history)
+                    return publish(projects, intent, validated_history=validated_history,
+                                   prior_records=prior_records)
 
                 monkeypatch.setattr(type(store), '_publish_intent', pause)
             with TestClient(create_app(store.local, capability_probe=probe), headers={'X-OpenDirector-Request': '1',

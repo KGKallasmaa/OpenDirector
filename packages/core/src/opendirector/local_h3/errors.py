@@ -4,6 +4,8 @@ from __future__ import annotations
 from opendirector.domain.providers.local_models import ERRORS
 
 LOCAL_H3_MESSAGES_ZH = {
+    'local_image_mode': '本地图片模型配置已变化，请复核任务后重试。',
+    'local_image_generation': '本地 ComfyUI 图片生成失败。',
     'local_moss_generation': '本地 MOSS 图片生成失败。',
     'local_moss_output': 'ComfyUI 未返回符合要求的 PNG 图片。',
     'local_moss_mode': 'MOSS 显存配置或加速模式已变化，请复核任务后重试。',
@@ -24,6 +26,8 @@ LOCAL_H3_MESSAGES_ZH = {
 }
 
 LOCAL_H3_MESSAGES_EN = {
+    'local_image_mode': 'The local image model configuration changed. Review the task before retrying.',
+    'local_image_generation': 'Local ComfyUI image generation failed.',
     'local_moss_generation': 'Local MOSS image generation failed.',
     'local_moss_output': 'ComfyUI did not return the requested PNG image.',
     'local_moss_mode': 'The MOSS memory profile or acceleration mode changed. Review the task before retrying.',

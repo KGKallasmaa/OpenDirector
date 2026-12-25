@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { LinkedMediaResult } from "../canvas/linkedResults.ts";
 import type { CanvasNode } from "../providers/model.ts";
 import { displayNodeTitle } from "../canvas/nodeTitle.ts";
+import { CanvasIcon } from "../canvas/CanvasIcon.tsx";
+import { TooltipButton } from "../canvas/TooltipButton.tsx";
 import { loadLocalSystemFonts } from "./localFonts.ts";
 import {
   compileMotionPreviewAudioPlan,
@@ -42,20 +44,25 @@ import {
   type MotionWebMediaBinding,
 } from "./motionWebDoc.ts";
 import { MotionWebStage } from "./MotionWebStage.tsx";
-import { MotionDirectorMessageCard } from "./MotionDirectorChat.tsx";
-import {
-  MotionTimelinePanel,
-  type MotionTimelineSegment,
-} from "./MotionTimelinePanel.tsx";
-import {
-  pickPrimaryUnlockedClipForSegment,
-  toPackedClip,
-} from "./motionTimelineLayout.ts";
+import { MotionClipTrackPanel } from "./MotionClipTrackPanel.tsx";
 import {
   MOTION_STYLE_PRESETS,
-  MotionInspectorPanel,
   type MotionStylePresetKey,
-} from "./MotionInspectorPanel.tsx";
+} from "./motionPresets.ts";
+import {
+  applyMotionCanvasDimensions,
+  applyMotionTransparentBackground,
+  loadSavedMotionModelId,
+  loadSavedMotionThinking,
+  saveMotionModelId,
+  saveMotionThinking,
+} from "./motionCanvasHelpers.ts";
+import { MotionGenerationForm } from "./MotionGenerationForm.tsx";
+import { MotionClipInspector } from "./MotionClipInspector.tsx";
+import {
+  MotionAdvancedDrawer,
+  type MotionAdvancedTab,
+} from "./MotionAdvancedDrawer.tsx";
 import {
   attachMotionRun,
   buildPersistableMotionData,
@@ -83,38 +90,11 @@ import {
 } from "./motionRunStore.ts";
 import { captureReferenceMediaAsJpeg } from "./referenceMedia.ts";
 import "./motion-editor.css";
-
-const STUDIO_RATIO_PRESETS = [
-  { key: "1920x1080", label: "16:9 1080P", w: 1920, h: 1080 },
-  { key: "1280x720", label: "16:9 720P", w: 1280, h: 720 },
-  { key: "1080x1920", label: "9:16 1080P", w: 1080, h: 1920 },
-  { key: "1080x1080", label: "1:1 1080P", w: 1080, h: 1080 },
-  { key: "2560x1440", label: "16:9 2K", w: 2560, h: 1440 },
-] as const;
+import "./motion-studio-3pane.css";
 
 const MAX_CHAT_REFERENCE_IMAGES = 6;
 
-type HeaderMenu = "templates" | null;
-
-const MOTION_THINKING_STORAGE_KEY = "opendirector.motion.thinking.v1";
-const MOTION_MODEL_STORAGE_KEY = "opendirector.motion.modelId.v1";
 const MOTION_TIMELINE_HEIGHT_KEY = "opendirector.motion.timelineHeight.v1";
-const MOTION_PROMPT_HEIGHT_KEY = "opendirector.motion.promptHeight.v1";
-const MOTION_THINKING_OPTIONS: readonly MotionThinkingEffort[] = [
-  "auto",
-  "off",
-  "low",
-  "medium",
-  "high",
-];
-
-function loadSavedMotionModelId(): string {
-  try {
-    return (localStorage.getItem(MOTION_MODEL_STORAGE_KEY) || "").trim();
-  } catch {
-    return "";
-  }
-}
 
 function loadSavedPaneHeight(key: string, min: number, max: number): number | null {
   try {
@@ -125,29 +105,6 @@ function loadSavedPaneHeight(key: string, min: number, max: number): number | nu
   } catch {
   }
   return null;
-}
-
-function loadSavedMotionThinking(): MotionThinkingEffort {
-  try {
-    const raw = localStorage.getItem(MOTION_THINKING_STORAGE_KEY);
-    if (raw && (MOTION_THINKING_OPTIONS as readonly string[]).includes(raw)) {
-      return raw as MotionThinkingEffort;
-    }
-  } catch {
-  }
-  return "auto";
-}
-
-function pickInitialTimeForDraft(spec: MotionData): number {
-  const dur = Number.isFinite(spec.duration) && spec.duration > 0 ? spec.duration : 6;
-  const clips = parseWebDocClips(spec.web, dur);
-  if (clips.length > 0) {
-    const hasEarlyBeat = clips.some((c) => c.hasExplicitEnd && c.end < 4.5);
-    if (hasEarlyBeat) {
-      return Math.max(0, Math.min(1.6, dur * 0.22));
-    }
-  }
-  return Math.max(0, Math.min(2.4, dur * 0.4));
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -225,7 +182,7 @@ export function MotionEditor({
     });
   };
 
-  const [time, setTime] = useState(() => pickInitialTimeForDraft(runSnap.draft));
+  const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const timeRef = useRef(time);
   timeRef.current = time;
@@ -236,8 +193,8 @@ export function MotionEditor({
   generatingRef.current = generating;
   const queuedTurns = runSnap.queuedTurns;
 
-  const [chatOpen, setChatOpen] = useState(true);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advancedTab, setAdvancedTab] = useState<MotionAdvancedTab>("chat");
   const chatMessages = runSnap.chatMessages;
   const chatMessagesRef = useRef(chatMessages);
   chatMessagesRef.current = chatMessages;
@@ -245,7 +202,6 @@ export function MotionEditor({
     base: MotionData,
     messages = chatMessagesRef.current,
   ): MotionData => buildPersistableMotionData(base, messages);
-  const chatFeedRef = useRef<HTMLDivElement | null>(null);
   const [localFonts, setLocalFonts] = useState<string[]>([]);
 
   const aiPrompt = runSnap.aiPrompt;
@@ -272,8 +228,6 @@ export function MotionEditor({
   };
   const [attachingRef, setAttachingRef] = useState(false);
   const [attachError, setAttachError] = useState<string | null>(null);
-  const [refDragOver, setRefDragOver] = useState(false);
-  const attachFileInputRef = useRef<HTMLInputElement | null>(null);
   const attachRefsHandlerRef = useRef<((files: File[]) => Promise<void>) | null>(null);
   const [agentModels, setAgentModels] = useState<MotionAgentModelOption[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string>(() => loadSavedMotionModelId());
@@ -283,13 +237,11 @@ export function MotionEditor({
   const [resolvedTexts, setResolvedTexts] = useState<ResolvedMotionTextRef[]>([]);
   const [computedStyles, setComputedStyles] = useState<Record<string, MotionWebClipComputedStyle>>({});
   const [stageScriptError, setStageScriptError] = useState<string | null>(null);
-  const chatAutoScrollRef = useRef(true);
 
-  const [headerMenu, setHeaderMenu] = useState<HeaderMenu>(null);
   const [selectedElementIds, setSelectedElementIds] = useState<string[]>([]);
-  const [selectedSegment, setSelectedSegment] = useState<MotionTimelineSegment | null>(null);
   const [hoveredElementId, setHoveredElementId] = useState<string | null>(null);
   const [inlineEditing, setInlineEditing] = useState(false);
+  const [editorParamsOpen, setEditorParamsOpen] = useState(false);
 
   const renderProgress = runSnap.renderProgress;
   const renderMode = runSnap.renderMode;
@@ -306,19 +258,13 @@ export function MotionEditor({
   };
   const savedSig = runSnap.savedSig;
 
-  const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const mainPaneRef = useRef<HTMLDivElement | null>(null);
-  const chatPaneRef = useRef<HTMLElement | null>(null);
   const timelineDockRef = useRef<HTMLElement | null>(null);
   const [timelineHeight, setTimelineHeight] = useState<number | null>(() =>
     loadSavedPaneHeight(MOTION_TIMELINE_HEIGHT_KEY, 148, 720),
   );
-  const [promptHeight, setPromptHeight] = useState<number | null>(() =>
-    loadSavedPaneHeight(MOTION_PROMPT_HEIGHT_KEY, 76, 520),
-  );
-  const [resizingSplit, setResizingSplit] = useState<"timeline" | "prompt" | null>(null);
+  const [resizingSplit, setResizingSplit] = useState<"timeline" | null>(null);
   const splitDragRef = useRef<{
-    kind: "timeline" | "prompt";
     startY: number;
     startHeight: number;
     min: number;
@@ -460,18 +406,11 @@ export function MotionEditor({
     const idSet = new Set(selectedElementIds);
     return webClips.filter((c) => idSet.has(c.id));
   }, [webClips, selectedElementIds]);
-  const selectedClip = selectedClips.length === 1 ? selectedClips[0] : null;
-  const isMultiSelect = selectedClips.length > 1;
 
   const handleSelectElementIds = (ids: string[], autoSeekIfOffPlayhead = false) => {
     setSelectedElementIds(ids);
-    setHeaderMenu(null);
-    if (ids.length === 0) {
-      setSelectedSegment(null);
-    } else {
-      setSelectedSegment((prev) =>
-        prev && ids.every((id) => prev.elementIds.includes(id)) ? prev : null,
-      );
+    if (ids.length > 0) {
+      setEditorParamsOpen(false);
       if (autoSeekIfOffPlayhead && ids.length === 1) {
         const target = webClips.find((c) => c.id === ids[0]);
         if (target && (timeRef.current < target.start - 0.02 || timeRef.current > target.end + 0.02)) {
@@ -513,7 +452,6 @@ export function MotionEditor({
     });
     const prevIds = new Set(parseWebDocClips(previous.web, prevDur).map((c) => c.id));
     setSelectedElementIds((ids) => ids.filter((id) => prevIds.has(id)));
-    setSelectedSegment(null);
   };
 
   const handleRedo = () => {
@@ -540,7 +478,6 @@ export function MotionEditor({
     });
     const nextIds = new Set(parseWebDocClips(next.web, nextDur).map((c) => c.id));
     setSelectedElementIds((ids) => ids.filter((id) => nextIds.has(id)));
-    setSelectedSegment(null);
   };
 
   useEffect(() => {
@@ -574,12 +511,6 @@ export function MotionEditor({
       active = false;
     };
   }, []);
-
-  useEffect(() => {
-    const el = chatFeedRef.current;
-    if (!el || !chatAutoScrollRef.current) return;
-    el.scrollTop = el.scrollHeight;
-  }, [chatMessages]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -620,9 +551,6 @@ export function MotionEditor({
     if (!connectedPromptText || connectedPromptText === lastAutoPromptRef.current) return;
     lastAutoPromptRef.current = connectedPromptText;
     setAiPrompt(connectedPromptText);
-    requestAnimationFrame(() => {
-      if (promptInputRef.current) promptInputRef.current.scrollTop = 0;
-    });
   }, [connectedPromptText, chatMessages.length]);
 
   useEffect(() => {
@@ -740,23 +668,6 @@ export function MotionEditor({
     }, coalesceTag ?? `clips:${patches.map((p) => p.id).sort().join(",")}`);
   };
 
-  const handleMoveClipWithDuration = (
-    clipId: string,
-    patch: Partial<MotionWebClipOverride>,
-    nextDuration: number,
-    coalesceTag: string,
-  ) => {
-    const clampedDur = Math.max(1, Math.min(300, Math.round(nextDuration * 10) / 10));
-    commitDraft(
-      (prev) => ({
-        ...prev,
-        duration: clampedDur,
-        web: patchClipOverride(ensureWebDoc(prev), clipId, patch),
-      }),
-      coalesceTag,
-    );
-  };
-
   const handleResetClipOverrides = (id: string) => {
     commitDraft((prev) => {
       if (!prev.web?.overrides?.[id]) return prev;
@@ -856,10 +767,6 @@ export function MotionEditor({
     );
   };
 
-  const handleDeleteSelected = () => {
-    handleDeleteClips(selectedElementIds);
-  };
-
   const handleSplitSelected = () => {
     if (editLocked || !draftRef.current.web || selectedElementIds.length !== 1) return;
     const res = splitClipInWebDoc(
@@ -913,8 +820,8 @@ export function MotionEditor({
           setConfirmCloseOpen(false);
           return;
         }
-        if (headerMenu) {
-          setHeaderMenu(null);
+        if (advancedOpen) {
+          setAdvancedOpen(false);
           return;
         }
         if (typing) {
@@ -925,12 +832,12 @@ export function MotionEditor({
           }
           return;
         }
-        if (selectedElementIds.length > 0) {
-          setSelectedElementIds([]);
+        if (editorParamsOpen) {
+          setEditorParamsOpen(false);
           return;
         }
-        if (selectedSegment) {
-          setSelectedSegment(null);
+        if (selectedElementIds.length > 0) {
+          setSelectedElementIds([]);
           return;
         }
         if (!saving) {
@@ -1024,9 +931,9 @@ export function MotionEditor({
     editLocked,
     hasContent,
     inlineEditing,
-    headerMenu,
+    advancedOpen,
+    editorParamsOpen,
     selectedElementIds,
-    selectedSegment,
     webClips,
     playing,
     onClose,
@@ -1072,15 +979,14 @@ export function MotionEditor({
       const target = event.target as HTMLElement | null;
       const active = document.activeElement as HTMLElement | null;
       const isPromptInput = Boolean(
-        promptInputRef.current &&
-          (target === promptInputRef.current || active === promptInputRef.current),
+        target?.closest?.(".cw-m2-gen-prompt, .cw-motion-ai-dock-input") ||
+          active?.closest?.(".cw-m2-gen-prompt, .cw-motion-ai-dock-input"),
       );
       if (!isPromptInput && (isEditableElement(target) || isEditableElement(active))) return;
       const files = pickMediaFiles(event.clipboardData);
       if (files.length === 0) return;
       event.preventDefault();
       event.stopPropagation();
-      setChatOpen(true);
       void attachRefsHandlerRef.current?.(files);
     };
     window.addEventListener("paste", onPaste);
@@ -1158,17 +1064,17 @@ export function MotionEditor({
     const next = preset.build();
     commitDraft((prev) => ({
       ...next,
+      ...(next.web && prev.web?.transparentBackground
+        ? { web: { ...next.web, transparentBackground: true } }
+        : {}),
       ...(prev.audioVolume !== undefined ? { audioVolume: prev.audioVolume } : {}),
       ...(prev.videoAudioVolume !== undefined ? { videoAudioVolume: prev.videoAudioVolume } : {}),
       ...(prev.inputs?.length ? { inputs: prev.inputs } : {}),
     }));
     setSelectedElementIds([]);
-    setSelectedSegment(null);
-    setHeaderMenu(null);
     setActionError(null);
-    const nextT = pickInitialTimeForDraft(next);
-    timeRef.current = nextT;
-    setTime(nextT);
+    timeRef.current = 0;
+    setTime(0);
     setPlaying(false);
     setStatus(t("motion.editor.presetApplied"));
   };
@@ -1210,7 +1116,6 @@ export function MotionEditor({
       onClose();
       return;
     }
-    setHeaderMenu(null);
     setConfirmCloseOpen(true);
   };
 
@@ -1244,7 +1149,6 @@ export function MotionEditor({
 
   const handleExport = async (mode: "canvas" | "download") => {
     if (exporting || editLocked || !hasContent) return;
-    setHeaderMenu(null);
     const savedDraft = buildPersistableMotion(draftRef.current);
     draftRef.current = savedDraft;
     await startMotionExport(runKey, mode, savedDraft, buildExportEnv());
@@ -1281,9 +1185,6 @@ export function MotionEditor({
 
   const handleRunQueuedTurn = (turnId: string) => {
     if (saving || generatingRef.current) return;
-    setHeaderMenu(null);
-    setChatOpen(true);
-    chatAutoScrollRef.current = true;
     runQueuedMotionTurn(runKey, turnId, buildAiEnv());
   };
 
@@ -1326,9 +1227,6 @@ export function MotionEditor({
       attachedRefs: [],
     }));
     setAttachError(null);
-    setHeaderMenu(null);
-    setChatOpen(true);
-    chatAutoScrollRef.current = true;
     await startMotionAiTurn(runKey, turn, buildAiEnv());
   };
 
@@ -1362,26 +1260,19 @@ export function MotionEditor({
     [],
   );
 
-  const handleStartSplitResize = (
-    kind: "timeline" | "prompt",
-    e: React.PointerEvent<HTMLDivElement>,
-  ) => {
+  const handleStartTimelineResize = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     splitCleanupRef.current?.();
-    const targetEl = kind === "timeline" ? timelineDockRef.current : promptInputRef.current;
-    const containerEl = kind === "timeline" ? mainPaneRef.current : chatPaneRef.current;
+    const targetEl = timelineDockRef.current;
+    const containerEl = mainPaneRef.current;
     if (!targetEl || !containerEl) return;
     const startHeight = Math.round(targetEl.getBoundingClientRect().height);
     const containerH = Math.round(containerEl.getBoundingClientRect().height);
-    const min = kind === "timeline" ? 148 : 76;
-    const max =
-      kind === "timeline"
-        ? Math.max(240, Math.round(containerH * 0.72))
-        : Math.max(200, Math.round(containerH * 0.62));
+    const min = 148;
+    const max = Math.max(240, Math.round(containerH * 0.72));
     const drag = {
-      kind,
       startY: e.clientY,
       startHeight,
       min,
@@ -1389,18 +1280,14 @@ export function MotionEditor({
       lastHeight: startHeight,
     };
     splitDragRef.current = drag;
-    setResizingSplit(kind);
+    setResizingSplit("timeline");
 
     const onMove = (ev: PointerEvent) => {
       const deltaY = drag.startY - ev.clientY;
       const next = Math.round(clamp(drag.startHeight + deltaY, drag.min, drag.max));
       if (next === drag.lastHeight) return;
       drag.lastHeight = next;
-      if (drag.kind === "timeline") {
-        setTimelineHeight(next);
-      } else {
-        setPromptHeight(next);
-      }
+      setTimelineHeight(next);
     };
 
     const finish = () => {
@@ -1409,9 +1296,7 @@ export function MotionEditor({
       splitDragRef.current = null;
       setResizingSplit(null);
       try {
-        const storageKey =
-          drag.kind === "timeline" ? MOTION_TIMELINE_HEIGHT_KEY : MOTION_PROMPT_HEIGHT_KEY;
-        localStorage.setItem(storageKey, String(drag.lastHeight));
+        localStorage.setItem(MOTION_TIMELINE_HEIGHT_KEY, String(drag.lastHeight));
       } catch {
       }
     };
@@ -1431,846 +1316,482 @@ export function MotionEditor({
     window.addEventListener("blur", finish);
   };
 
-  const handleResetSplitResize = (kind: "timeline" | "prompt") => {
-    if (kind === "timeline") {
-      setTimelineHeight(null);
-    } else {
-      setPromptHeight(null);
-    }
+  const handleResetTimelineResize = () => {
+    setTimelineHeight(null);
     try {
-      localStorage.removeItem(
-        kind === "timeline" ? MOTION_TIMELINE_HEIGHT_KEY : MOTION_PROMPT_HEIGHT_KEY,
-      );
+      localStorage.removeItem(MOTION_TIMELINE_HEIGHT_KEY);
     } catch {
     }
   };
 
-  const currentRatioKey = `${draft.width}x${draft.height}`;
-  const isCustomRatio = !STUDIO_RATIO_PRESETS.some((p) => p.key === currentRatioKey);
+  const handleApplySource = (source: { html: string; css: string; script: string }) => {
+    commitDraft((prev) => {
+      const base = ensureWebDoc(prev);
+      const nextWeb = copyMotionWebDoc({
+        ...base,
+        html: source.html,
+        css: source.css,
+        script: source.script.trim() ? source.script : undefined,
+      });
+      return {
+        ...prev,
+        presetId: undefined,
+        web: nextWeb,
+      };
+    });
+    setStatus(t("motion.advanced.sourceApplied"));
+  };
+
+  const handleSelectModelId = (nextId: string) => {
+    setSelectedModelId(nextId);
+    saveMotionModelId(nextId);
+  };
+
+  const handleSelectThinking = (next: MotionThinkingEffort) => {
+    setSelectedThinking(next);
+    saveMotionThinking(next);
+  };
+
+  const safeFps = draft.fps || 30;
+  const frameStep = 1 / safeFps;
+  const progressPct = safeDuration > 0 ? clamp((time / safeDuration) * 100, 0, 100) : 0;
+  const hasAdvancedActivity =
+    chatMessages.length > 0 || generating || queuedTurns.length > 0;
+  const headerStatusText =
+    renderProgress !== null
+      ? t("motion.editor.rendering", { percent: renderProgress })
+      : generating
+        ? t("motion.card.aiGenerating")
+        : saving
+          ? t("motion.editor.saving")
+          : status
+            ? status
+            : isDirty
+              ? t("motion.studio.statusDirty")
+              : t("motion.studio.statusSaved");
+
+  const handleChangeThemeColor = (
+    key: "background" | "backgroundGradientTo" | "accentColor" | "textColor",
+    value: string,
+  ) => {
+    commitDraft(
+      (prev) => {
+        const web = ensureWebDoc(prev);
+        return {
+          ...prev,
+          web: copyMotionWebDoc({
+            ...web,
+            theme: { ...web.theme, [key]: value },
+          }),
+        };
+      },
+      `theme-${key}`,
+    );
+  };
+
+  const handleChangeAudioMix = (patch: {
+    audioVolume?: number;
+    videoAudioVolume?: number;
+  }) => {
+    commitDraft((prev) => ({ ...prev, ...patch }), "audio-mix");
+  };
 
   return (
     <div
-      className="cw-motion-overlay is-timeline-studio-overlay"
+      className="cw-motion-overlay is-m2-shell"
       role="dialog"
       aria-modal="true"
       aria-label={t("motion.editor.title")}
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget && !saving) {
-          requestClose();
-        }
+      onClick={() => {
+        if (editorParamsOpen) setEditorParamsOpen(false);
       }}
     >
       <div
-        className={`cw-motion-modal is-timeline-studio${resizingSplit ? " is-resizing-pane" : ""}`}
-        onClick={() => {
-          if (headerMenu) setHeaderMenu(null);
-        }}
+        ref={mainPaneRef}
+        className={`cw-m2-shell-inner${resizingSplit ? " is-resizing-pane" : ""}`}
       >
-
-        {chatOpen && (
-          <aside
-            ref={chatPaneRef}
-            className="cw-motion-chat-pane"
-            data-motion-chat-pane="true"
-            onClick={(e) => {
-              e.stopPropagation();
-            }}
-          >
-            <div className="cw-motion-chat-header">
-              <div className="cw-motion-chat-brand">
-                <svg
-                  className="cw-motion-brand-icon"
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3Z" />
-                  <path d="m6.2 5.3 3.1 3.9" />
-                  <path d="m12.4 3.4 3.1 4" />
-                  <path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-                </svg>
-                <span>{t("motion.chat.directorTitle")}</span>
-              </div>
-              <div className="cw-motion-chat-header-actions">
-                <button
-                  type="button"
-                  className="cw-md-new-chat-btn"
-                  data-motion-new-chat="true"
-                  disabled={editLocked || (chatMessages.length === 0 && queuedTurns.length === 0)}
-                  onClick={() => void handleNewChat()}
-                >
-                  + {t("motion.chat.newChat")}
-                </button>
-                <button
-                  type="button"
-                  className="cw-motion-icon-btn"
-                  data-toggle-chat="true"
-                  title={t("motion.studio.toggleChat")}
-                  aria-label={t("motion.studio.toggleChat")}
-                  onClick={() => setChatOpen(false)}
-                >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <rect width="18" height="18" x="3" y="3" rx="2" />
-                    <path d="M9 3v18" />
-                  </svg>
-                </button>
-              </div>
-            </div>
-
-            <div
-              ref={chatFeedRef}
-              className="cw-motion-chat-feed"
-              data-motion-chat-feed="true"
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                chatAutoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-              }}
-            >
-              {chatMessages.length === 0 ? (
-                <div className="cw-motion-chat-welcome">
-                  <strong>{t("motion.chat.welcomeTitle")}</strong>
-                  <p>{t("motion.chat.welcome")}</p>
-                  {connectedInputs.length > 0 && (
-                    <div className="cw-md-welcome-badges">
-                      <span className="cw-motion-badge">
-                        {t("motion.ai.upstreamStats", {
-                          texts: connectedTexts.length,
-                          images: connectedImages.length,
-                          videos: connectedVideos.length,
-                          audios: connectedAudios.length,
-                        })}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                chatMessages.map((msg) => (
-                  <MotionDirectorMessageCard key={msg.id} message={msg} />
-                ))
-              )}
-            </div>
-
-            <div className="cw-motion-chat-composer-wrap">
-              <div
-                className={`cw-motion-prompt-resizer${resizingSplit === "prompt" ? " is-dragging" : ""}`}
-                role="separator"
-                aria-orientation="horizontal"
-                aria-label={t("motion.studio.resizePrompt")}
-                title={t("motion.studio.resizePrompt")}
-                data-prompt-resizer="true"
-                onPointerDown={(e) => handleStartSplitResize("prompt", e)}
-                onDoubleClick={() => handleResetSplitResize("prompt")}
-              />
-              <div
-                className={`cw-motion-ai-dock${refDragOver ? " is-drag-over" : ""}`}
-                onDragOver={(e) => {
-                  if (saving || attachingRef) return;
-                  if (e.dataTransfer?.types?.includes("Files")) {
-                    e.preventDefault();
-                    if (!refDragOver) setRefDragOver(true);
-                  }
-                }}
-                onDragLeave={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                    setRefDragOver(false);
-                  }
-                }}
-                onDrop={(e) => {
-                  setRefDragOver(false);
-                  if (saving || attachingRef) return;
-                  const files = Array.from(e.dataTransfer?.files ?? []).filter(
-                    (f) => f.type.startsWith("image/") || f.type.startsWith("video/") || /\.svg$/i.test(f.name || ""),
-                  );
-                  if (files.length === 0) return;
-                  e.preventDefault();
-                  void handleAttachReferences(files);
-                }}
-              >
-                <input
-                  ref={attachFileInputRef}
-                  type="file"
-                  multiple
-                  accept="image/*,.svg,video/*"
-                  style={{ display: "none" }}
-                  data-chat-attach-file-input="true"
-                  onChange={(e) => {
-                    const files = Array.from(e.target.files ?? []);
-                    e.target.value = "";
-                    if (files.length === 0) return;
-                    void handleAttachReferences(files);
-                  }}
-                />
-
-                {(isMultiSelect || selectedClip || activeStylePreset) && (
-                  <div className="cw-motion-ai-dock-scope">
-                    {isMultiSelect ? (
-                      <span
-                        className="cw-motion-scope-pill is-element"
-                        title={selectedClips.map((c) => c.name).join(", ")}
-                      >
-                        ◎ {t("motion.chat.contextSelectedMulti", { count: selectedClips.length })}
-                        <button
-                          type="button"
-                          aria-label={t("motion.region.clear")}
-                          onClick={() => setSelectedElementIds([])}
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ) : selectedClip ? (
-                      <span className="cw-motion-scope-pill is-element">
-                        ◎ {t("motion.chat.contextSelected", { name: selectedClip.name })}
-                        <button
-                          type="button"
-                          aria-label={t("motion.region.clear")}
-                          onClick={() => setSelectedElementIds([])}
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ) : null}
-                    {activeStylePreset && (
-                      <span className="cw-motion-scope-pill is-style">
-                        ✦ {t(activeStylePreset.labelKey)}
-                        <button
-                          type="button"
-                          aria-label={t("motion.ai.styleClear")}
-                          onClick={() => setSelectedStyleKey(null)}
-                        >
-                          ×
-                        </button>
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {(attachedRefs.length > 0 || attachError) && (
-                  <div className="cw-motion-dock-ref-strip" data-dock-ref-strip="true">
-                    {attachError && (
-                      <div className="cw-motion-dock-ref-error">
-                        <span>{attachError}</span>
-                        <button
-                          type="button"
-                          className="cw-motion-dock-ref-close"
-                          aria-label={t("motion.region.clear")}
-                          onClick={() => setAttachError(null)}
-                        >
-                          ×
-                        </button>
-                      </div>
-                    )}
-                    {attachedRefs.length > 0 && (
-                      <div className="cw-motion-dock-ref-list" data-dock-ref-list="true">
-                        {attachedRefs.map((refItem, idx) => (
-                          <div
-                            key={refItem.id}
-                            className="cw-motion-dock-ref-card"
-                            data-dock-ref-item={idx}
-                          >
-                            <div className="cw-motion-dock-ref-main is-static">
-                              <span className="cw-motion-dock-ref-idx">#{idx + 1}</span>
-                              <img
-                                src={refItem.thumbDataUrl}
-                                alt={refItem.name}
-                                className="cw-motion-kit-ref-thumb"
-                              />
-                              <span className="cw-motion-dock-ref-name" title={refItem.name}>
-                                {refItem.name}
-                              </span>
-                            </div>
-                            <div className="cw-motion-dock-ref-actions">
-                              <button
-                                type="button"
-                                className="cw-motion-dock-ref-close"
-                                aria-label={t("motion.region.clear")}
-                                onClick={() => {
-                                  setAttachError(null);
-                                  setAttachedRefs((prev) => {
-                                    const next = prev.filter((item) => item.id !== refItem.id);
-                                    attachedRefsRef.current = next;
-                                    return next;
-                                  });
-                                }}
-                              >
-                                ×
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {queuedTurns.length > 0 && (
-                  <div className="cw-motion-chat-queue" data-motion-chat-queue="true">
-                    {queuedTurns.map((item, idx) => {
-                      const label =
-                        item.prompt ||
-                        item.refs.map((r) => r.name).join(", ") ||
-                        t("motion.chat.promptAuto");
-                      return (
-                        <div
-                          key={item.id}
-                          className="cw-motion-chat-queue-item"
-                          data-motion-chat-queue-item={idx}
-                        >
-                          <span className="cw-motion-chat-queue-badge">
-                            {t("motion.chat.queuedBadge")}
-                            {queuedTurns.length > 1 ? ` #${idx + 1}` : ""}
-                          </span>
-                          <span className="cw-motion-chat-queue-text" title={label}>
-                            {label}
-                          </span>
-                          {item.refs.length > 0 && (
-                            <span className="cw-motion-chat-queue-refs">
-                              +{item.refs.length}
-                            </span>
-                          )}
-                          {!generating && !saving && (
-                            <button
-                              type="button"
-                              className="cw-motion-chat-queue-btn is-run"
-                              data-motion-queue-run={item.id}
-                              title={t("motion.chat.queueSendNow")}
-                              aria-label={t("motion.chat.queueSendNow")}
-                              onClick={() => handleRunQueuedTurn(item.id)}
-                            >
-                              ▶
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="cw-motion-chat-queue-btn"
-                            data-motion-queue-remove={item.id}
-                            title={t("motion.chat.queueRemove")}
-                            aria-label={t("motion.chat.queueRemove")}
-                            onClick={() => handleRemoveQueuedTurn(item.id)}
-                          >
-                            ×
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <textarea
-                  ref={promptInputRef}
-                  className="cw-motion-ai-dock-input"
-                  rows={4}
-                  disabled={saving}
-                  style={
-                    promptHeight !== null
-                      ? { height: `${promptHeight}px`, maxHeight: "60vh" }
-                      : undefined
-                  }
-                  placeholder={
-                    generating
-                      ? t("motion.chat.placeholderGenerating")
-                      : t("motion.chat.placeholder")
-                  }
-                  value={aiPrompt}
-                  onChange={(e) => {
-                    userEditedPromptRef.current = true;
-                    setAiPrompt(e.target.value);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape" && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      if (headerMenu) {
-                        setHeaderMenu(null);
-                      }
-                      e.currentTarget.blur();
-                      return;
-                    }
-                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      if (generating ? canQueueAi : canSubmitAi) {
-                        void handleUnifiedAiSubmit();
-                      }
-                    }
-                  }}
-                />
-
-                {agentModels.length > 0 && (
-                  <div className="cw-motion-ai-dock-tools" onClick={(e) => e.stopPropagation()}>
-                    <select
-                      className="cw-motion-dock-select is-thinking"
-                      aria-label={t("motion.ai.thinkingLabel")}
-                      title={t("motion.ai.thinkingLabel")}
-                      value={selectedThinking}
-                      disabled={saving}
-                      onChange={(e) => {
-                        const next = e.target.value as MotionThinkingEffort;
-                        setSelectedThinking(next);
-                        try {
-                          localStorage.setItem(MOTION_THINKING_STORAGE_KEY, next);
-                        } catch {
-                        }
-                      }}
-                    >
-                      <option value="auto">{t("motion.ai.thinking.auto")}</option>
-                      <option value="off">{t("motion.ai.thinking.off")}</option>
-                      <option value="low">{t("motion.ai.thinking.low")}</option>
-                      <option value="medium">{t("motion.ai.thinking.medium")}</option>
-                      <option value="high">{t("motion.ai.thinking.high")}</option>
-                    </select>
-                  </div>
-                )}
-
-                <div className="cw-motion-ai-dock-input-row">
-                  <button
-                    type="button"
-                    className={`cw-motion-dock-attach-btn${attachedRefs.length > 0 ? " is-active" : ""}`}
-                    disabled={saving || attachingRef || attachedRefs.length >= MAX_CHAT_REFERENCE_IMAGES}
-                    data-dock-attach-ref="true"
-                    aria-label={t("motion.chat.attachRefTip")}
-                    title={t("motion.chat.attachRefTip")}
-                    onClick={() => {
-                      setHeaderMenu(null);
-                      setAttachError(null);
-                      attachFileInputRef.current?.click();
-                    }}
-                  >
-                    {attachingRef ? <span className="cw-motion-ai-spinner" /> : "+"}
-                    {attachedRefs.length > 0 && (
-                      <span className="cw-motion-dock-attach-count">{attachedRefs.length}</span>
-                    )}
-                  </button>
-                  {agentModels.length > 0 && (
-                    <select
-                      className="cw-motion-dock-select is-model"
-                      aria-label={t("motion.ai.modelLabel")}
-                      value={selectedModelId}
-                      disabled={saving}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        setSelectedModelId(nextId);
-                        try {
-                          localStorage.setItem(MOTION_MODEL_STORAGE_KEY, nextId);
-                        } catch {
-                        }
-                      }}
-                    >
-                      {agentModels.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.modelId}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  {generating ? (
-                    <div className="cw-motion-dock-submit-group">
-                      <button
-                        type="button"
-                        className="cw-motion-generate-btn cw-motion-dock-submit is-queue"
-                        data-motion-chat-queue-btn="true"
-                        disabled={!canQueueAi}
-                        title={t("motion.chat.queueTip")}
-                        onClick={() => void handleUnifiedAiSubmit()}
-                      >
-                        {t("motion.chat.queue")}
-                      </button>
-                      <button
-                        type="button"
-                        className="cw-motion-generate-btn cw-motion-dock-submit is-stop"
-                        data-motion-chat-stop="true"
-                        title={t("motion.chat.stop")}
-                        onClick={handleStopChat}
-                      >
-                        ■ {t("motion.chat.stop")}
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      className="cw-motion-generate-btn cw-motion-dock-submit"
-                      data-motion-chat-send="true"
-                      disabled={!canSubmitAi}
-                      title={t("motion.chat.send")}
-                      onClick={() => void handleUnifiedAiSubmit()}
-                    >
-                      {t("motion.chat.send")}
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          </aside>
-        )}
-
-        <div ref={mainPaneRef} className="cw-motion-main-pane">
-          <header className="cw-motion-header">
-            <div className="cw-motion-title">
-              {!chatOpen && (
-                <button
-                  type="button"
-                  className="cw-motion-icon-btn"
-                  data-toggle-chat="true"
-                  title={t("motion.studio.toggleChat")}
-                  aria-label={t("motion.studio.toggleChat")}
-                  onClick={() => setChatOpen(true)}
-                >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <rect width="18" height="18" x="3" y="3" rx="2" />
-                    <path d="M9 3v18" />
-                  </svg>
-                </button>
-              )}
-              <span className="cw-motion-title-text">
-                {displayNodeTitle("motion", node.data.title, locale) || t("motion.editor.title")}
-              </span>
-              <span className="cw-motion-badge">
-                {draft.width}×{draft.height} · {safeDuration.toFixed(1)}s
-              </span>
-              {status && <span className="cw-motion-badge is-status">{status}</span>}
-            </div>
-
-            <div className="cw-motion-actions" onClick={(e) => e.stopPropagation()}>
-              <div className="cw-motion-menu-anchor">
-                <button
-                  type="button"
-                  className={`cw-motion-header-pill${headerMenu === "templates" ? " is-active" : ""}`}
-                  data-templates-trigger="true"
-                  disabled={editLocked}
-                  onClick={() => {
-                    setHeaderMenu((m) => (m === "templates" ? null : "templates"));
-                  }}
-                >
-                  {t("motion.studio.templates")} ▾
-                </button>
-                {headerMenu === "templates" && (
-                  <div className="cw-motion-header-popover is-templates">
-                    <div className="cw-motion-popover-scroll">
-                      {MOTION_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          className={`cw-motion-preset-card${draft.presetId === preset.id ? " is-selected" : ""}`}
-                          data-preset-id={preset.id}
-                          onClick={() => {
-                            const next = preset.build();
-                            commitDraft((prev) => ({
-                              ...next,
-                              ...(prev.audioVolume !== undefined ? { audioVolume: prev.audioVolume } : {}),
-                              ...(prev.videoAudioVolume !== undefined ? { videoAudioVolume: prev.videoAudioVolume } : {}),
-                              ...(prev.inputs?.length ? { inputs: prev.inputs } : {}),
-                            }));
-                            setSelectedElementIds([]);
-                            setSelectedSegment(null);
-                            setHeaderMenu(null);
-                            setActionError(null);
-                            setPlaying(false);
-                            const nextT = pickInitialTimeForDraft(next);
-                            timeRef.current = nextT;
-                            setTime(nextT);
-                            setStatus(t("motion.editor.presetApplied"));
-                          }}
-                        >
-                          <strong>{t(preset.nameKey)}</strong>
-                          <span>{t(preset.descKey)}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <label className="cw-motion-ratio-select-wrap" title={t("motion.studio.ratio")}>
-                <span className="cw-motion-ratio-prefix">{t("motion.studio.ratioLabel")}:</span>
-                <select
-                  className="cw-motion-header-select"
-                  aria-label={t("motion.studio.ratio")}
-                  data-ratio-select="true"
-                  disabled={editLocked}
-                  value={currentRatioKey}
-                  onChange={(e) => {
-                    const found = STUDIO_RATIO_PRESETS.find((p) => p.key === e.target.value);
-                    if (!found) return;
-                    commitDraft((prev) => ({
-                      ...prev,
-                      width: found.w,
-                      height: found.h,
-                    }));
-                  }}
-                >
-                  {STUDIO_RATIO_PRESETS.map((preset) => (
-                    <option key={preset.key} value={preset.key}>
-                      {preset.label}
-                    </option>
-                  ))}
-                  {isCustomRatio && (
-                    <option value={currentRatioKey}>
-                      {draft.width}×{draft.height}
-                    </option>
-                  )}
-                </select>
-              </label>
-
-              <button
-                type="button"
-                data-motion-download-mp4="true"
-                disabled={editLocked || exporting || !hasContent}
-                onClick={() => void handleExport("download")}
-              >
-                {renderProgress !== null && renderMode === "download"
-                  ? t("motion.editor.rendering", { percent: renderProgress })
-                  : t("motion.editor.downloadMp4")}
-              </button>
-              <button
-                type="button"
-                className="is-primary"
-                data-motion-export-canvas="true"
-                disabled={editLocked || exporting || !hasContent}
-                onClick={() => void handleExport("canvas")}
-              >
-                {renderProgress !== null && renderMode === "canvas"
-                  ? t("motion.editor.rendering", { percent: renderProgress })
-                  : t("motion.editor.exportCanvas")}
-              </button>
-              {renderProgress !== null && (
-                <button
-                  type="button"
-                  className="cw-motion-cancel-render-btn"
-                  data-motion-cancel-render="true"
-                  onClick={handleCancelExport}
-                >
-                  {t("motion.editor.cancelRender")}
-                </button>
-              )}
-              <button
-                type="button"
-                className={isDirty ? "is-dirty-save" : undefined}
-                data-motion-save="true"
-                data-motion-dirty={isDirty ? "true" : "false"}
-                disabled={editLocked}
-                onClick={() => void handleSave(true)}
-              >
-                {isDirty && !saving && <span className="cw-motion-dirty-dot" aria-hidden="true" />}
-                {saving ? t("motion.editor.saving") : t("motion.editor.save")}
-              </button>
-              <button
-                type="button"
-                className={`cw-motion-icon-btn${inspectorOpen ? " is-active" : ""}`}
-                data-toggle-inspector="true"
-                title={t("motion.studio.toggleInspector")}
-                aria-label={t("motion.studio.toggleInspector")}
-                onClick={() => setInspectorOpen((v) => !v)}
-              >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect width="18" height="18" x="3" y="3" rx="2" />
-                  <path d="M15 3v18" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                className="cw-motion-icon-btn is-close"
-                data-motion-close="true"
-                disabled={saving}
-                aria-label={t("common.close")}
-                title={
-                  hasActiveBackgroundTask
-                    ? t("motion.editor.closeContinueBgTip")
-                    : t("common.close")
-                }
-                onClick={requestClose}
-              >
-                ×
-              </button>
-            </div>
-          </header>
-
-          <div className="cw-motion-middle-split">
-            <div className="cw-motion-studio-stage">
-              <div className="cw-motion-preview-wrap">
-                <div
-                  className="cw-motion-canvas-stage"
-                  style={
-                    {
-                      "--stage-aspect": `${draft.width / Math.max(1, draft.height)}`,
-                    } as React.CSSProperties
-                  }
-                >
-                  {hasContent && draft.web && (
-                    <MotionWebStage
-                      web={draft.web}
-                      duration={safeDuration}
-                      fps={draft.fps || 30}
-                      time={time}
-                      playing={playing}
-                      disabled={saving}
-                      readOnly={generating}
-                      clips={webClips}
-                      mediaBindings={mediaBindings}
-                      localFonts={localFonts}
-                      selectedIds={selectedElementIds}
-                      hoveredId={hoveredElementId}
-                      onSelectIds={(ids) => handleSelectElementIds(ids, false)}
-                      onHover={setHoveredElementId}
-                      onPatchClip={handlePatchClip}
-                      onPatchClips={handlePatchClips}
-                      onDuplicateClip={handleDuplicateClip}
-                      onDeleteClips={handleDeleteClips}
-                      onUpdateNestedText={handleUpdateNestedText}
-                      onComputedStylesChange={setComputedStyles}
-                      onInlineEditingChange={setInlineEditing}
-                      onScriptErrorChange={setStageScriptError}
-                    />
-                  )}
-                </div>
-
-                {!hasContent && (
-                  <div className="cw-motion-empty-stage">
-                    <strong>{t("motion.editor.emptyStageTitle")}</strong>
-                    <p>{t("motion.studio.emptyStageHint")}</p>
-                    <button
-                      type="button"
-                      className="cw-motion-empty-cta"
-                      onClick={loadInteractiveTemplate}
-                    >
-                      {t("motion.editor.loadInteractive")}
-                    </button>
-                  </div>
-                )}
-
-                {actionError && <div className="cw-motion-error">{actionError}</div>}
-              </div>
-            </div>
-
-            {inspectorOpen && (
-              <aside
-                className="cw-motion-inspector-pane"
-                data-motion-inspector-pane="true"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <MotionInspectorPanel
-                  draft={draft}
-                  clips={webClips}
-                  time={time}
-                  busy={editLocked}
-                  selectedClips={selectedClips}
-                  hoveredElementId={hoveredElementId}
-                  computedStyles={computedStyles}
-                  connectedImages={connectedImages}
-                  connectedVideos={connectedVideos}
-                  connectedAudios={connectedAudios}
-                  selectedStyleKey={selectedStyleKey}
-                  onSelectStyleKey={setSelectedStyleKey}
-                  onUpdateDraft={commitDraft}
-                  onPatchClip={handlePatchClip}
-                  onResetClip={handleResetClipOverrides}
-                  onInsertText={handleInsertText}
-                  onInsertMedia={handleInsertMedia}
-                  onSelectIds={handleSelectElementIds}
-                  onHoverElement={setHoveredElementId}
-                />
-              </aside>
-            )}
+        <header className="cw-m2-header">
+          <div className="cw-m2-header-title">
+            <strong className="cw-motion-title-text">
+              {displayNodeTitle("motion", node.data.title, locale) || t("motion.editor.title")}
+            </strong>
           </div>
 
-          <div
-            className={`cw-motion-timeline-resizer${resizingSplit === "timeline" ? " is-dragging" : ""}`}
-            role="separator"
-            aria-orientation="horizontal"
-            aria-label={t("motion.studio.resizeTimeline")}
-            title={t("motion.studio.resizeTimeline")}
-            data-timeline-resizer="true"
-            onPointerDown={(e) => handleStartSplitResize("timeline", e)}
-            onDoubleClick={() => handleResetSplitResize("timeline")}
-          />
+          <div className="cw-m2-header-actions" onClick={(e) => e.stopPropagation()}>
+            <small
+              role="status"
+              className={`cw-m2-header-status${isDirty ? " is-dirty" : ""}`}
+            >
+              {headerStatusText}
+            </small>
 
-          <section
-            ref={timelineDockRef}
-            className="cw-motion-timeline-dock"
-            data-motion-timeline-dock="true"
-            style={timelineHeight !== null ? { height: `${timelineHeight}px` } : undefined}
+            {renderProgress !== null && (
+              <button
+                type="button"
+                className="cw-m2-header-cancel"
+                data-motion-cancel-render="true"
+                onClick={handleCancelExport}
+              >
+                {t("motion.editor.cancelRender")}
+              </button>
+            )}
+
+            <TooltipButton
+              type="button"
+              className={`cw-m2-header-btn${advancedOpen ? " is-active" : ""}`}
+              data-motion-advanced-toggle="true"
+              aria-expanded={advancedOpen}
+              aria-label={t("motion.studio.advancedToggle")}
+              label={t("motion.studio.advancedToggle")}
+              onClick={() => setAdvancedOpen((v) => !v)}
+            >
+              <CanvasIcon name="sparkle" size={16} />
+              {hasAdvancedActivity && <span className="cw-m2-header-dot" aria-hidden="true" />}
+            </TooltipButton>
+
+            <TooltipButton
+              type="button"
+              className="cw-m2-header-btn"
+              data-motion-export-canvas="true"
+              disabled={editLocked || exporting || !hasContent}
+              aria-label={t("motion.editor.exportCanvas")}
+              label={t("motion.editor.exportCanvas")}
+              onClick={() => void handleExport("canvas")}
+            >
+              <CanvasIcon name="video" size={16} />
+            </TooltipButton>
+
+            <TooltipButton
+              type="button"
+              className="cw-m2-header-btn"
+              data-motion-download-mp4="true"
+              disabled={editLocked || exporting || !hasContent}
+              aria-label={t("motion.editor.downloadMp4")}
+              label={t("motion.editor.downloadMp4")}
+              onClick={() => void handleExport("download")}
+            >
+              <CanvasIcon name="download" size={16} />
+            </TooltipButton>
+
+            <TooltipButton
+              type="button"
+              className={`cw-m2-header-btn${isDirty ? " is-active" : ""}`}
+              data-motion-save="true"
+              data-motion-dirty={isDirty ? "true" : "false"}
+              disabled={editLocked}
+              aria-label={t("motion.editor.save")}
+              label={saving ? t("motion.editor.saving") : t("motion.editor.save")}
+              onClick={() => void handleSave(true)}
+            >
+              <CanvasIcon name="check" size={16} />
+              {isDirty && !saving && <span className="cw-m2-header-dot" aria-hidden="true" />}
+            </TooltipButton>
+
+            <TooltipButton
+              type="button"
+              className="cw-m2-header-btn"
+              data-motion-close="true"
+              disabled={saving}
+              aria-label={t("common.close")}
+              label={
+                hasActiveBackgroundTask
+                  ? t("motion.editor.closeContinueBgTip")
+                  : t("common.close")
+              }
+              onClick={requestClose}
+            >
+              <CanvasIcon name="close" size={16} />
+            </TooltipButton>
+          </div>
+        </header>
+
+        <div className="cw-m2-top">
+          <aside
+            className="cw-m2-card cw-m2-left-card"
+            data-motion-left-pane="true"
             onClick={(e) => e.stopPropagation()}
           >
-            <MotionTimelinePanel
-              draft={draft}
-              clips={webClips}
-              time={time}
-              playing={playing}
-              busy={editLocked}
-              selectedElementIds={selectedElementIds}
-              selectedSegmentId={selectedSegment?.id ?? null}
-              hoveredElementId={hoveredElementId}
-              canUndo={historyMeta.canUndo}
-              canRedo={historyMeta.canRedo}
-              connectedAudios={connectedAudios}
-              connectedVideos={connectedVideos}
-              onTogglePlay={handleTogglePlay}
-              onSeek={handleSeek}
-              onUndo={handleUndo}
-              onRedo={handleRedo}
-              onSelectIds={handleSelectElementIds}
-              onSelectSegment={(seg) => {
-                if (seg) {
-                  const segClipIds = new Set(seg.elementIds);
-                  const segPacked = webClips
-                    .filter((c) => segClipIds.has(c.id))
-                    .map(toPackedClip);
-                  const primary = pickPrimaryUnlockedClipForSegment(
-                    { clips: segPacked },
-                    safeDuration,
-                  );
-                  if (primary) {
-                    handleSelectElementIds([primary.id], true);
-                    return;
-                  }
+            {selectedClips.length > 0 ? (
+              <MotionClipInspector
+                draft={draft}
+                busy={editLocked}
+                selectedClips={selectedClips}
+                computedStyles={computedStyles}
+                connectedImages={connectedImages}
+                connectedVideos={connectedVideos}
+                onBackToGenerate={() => setSelectedElementIds([])}
+                onPatchClip={handlePatchClip}
+                onResetClip={handleResetClipOverrides}
+                onDuplicateClip={handleDuplicateClip}
+                onDeleteClips={handleDeleteClips}
+                onSelectIds={handleSelectElementIds}
+              />
+            ) : (
+              <MotionGenerationForm
+                variant="editor"
+                paramsOpen={editorParamsOpen}
+                onParamsOpenChange={setEditorParamsOpen}
+                draft={draft}
+                prompt={aiPrompt}
+                onChangePrompt={(val) => {
+                  userEditedPromptRef.current = true;
+                  setAiPrompt(val);
+                }}
+                generating={generating}
+                queuedCount={queuedTurns.length}
+                exporting={exporting}
+                renderProgress={renderProgress}
+                status={status}
+                actionError={actionError}
+                hasContent={hasContent}
+                isDirty={isDirty}
+                agentModels={agentModels}
+                selectedModelId={selectedModelId}
+                onSelectModelId={handleSelectModelId}
+                selectedThinking={selectedThinking}
+                onSelectThinking={handleSelectThinking}
+                selectedStyleKey={selectedStyleKey}
+                onSelectStyleKey={setSelectedStyleKey}
+                connectedInputs={connectedInputs}
+                attachedRefs={attachedRefs}
+                attachingRef={attachingRef}
+                attachError={attachError}
+                onClearAttachError={() => setAttachError(null)}
+                onClearActionError={() => setActionError(null)}
+                onAttachFiles={(files) => void handleAttachReferences(files)}
+                onRemoveRef={(id) => {
+                  setAttachError(null);
+                  setAttachedRefs((prev) => {
+                    const next = prev.filter((item) => item.id !== id);
+                    attachedRefsRef.current = next;
+                    return next;
+                  });
+                }}
+                onChangeDimensions={(w, h) =>
+                  commitDraft((prev) => applyMotionCanvasDimensions(prev, w, h))
                 }
-                setSelectedSegment(seg);
-                setSelectedElementIds([]);
-                setHeaderMenu(null);
-              }}
-              onHover={setHoveredElementId}
-              onPatchClip={handlePatchClip}
-              onPatchClips={handlePatchClips}
-              onMoveClipWithDuration={handleMoveClipWithDuration}
-              onSplitSelected={handleSplitSelected}
-              onDeleteSelected={handleDeleteSelected}
-              onChangeDuration={handleChangeDuration}
-            />
-          </section>
+                onChangeDuration={handleChangeDuration}
+                onToggleTransparent={(next) =>
+                  commitDraft((prev) => applyMotionTransparentBackground(prev, next))
+                }
+                onChangeThemeColor={handleChangeThemeColor}
+                onChangeAudioMix={handleChangeAudioMix}
+                onSubmit={() => void handleUnifiedAiSubmit()}
+                onStop={handleStopChat}
+                readOnly={saving}
+              />
+            )}
+          </aside>
+
+          <div className="cw-m2-card cw-m2-preview-card">
+            <div className="cw-m2-stage-viewport">
+              <div
+                className="cw-motion-canvas-stage"
+                style={
+                  {
+                    "--stage-aspect": `${draft.width / Math.max(1, draft.height)}`,
+                  } as CSSProperties
+                }
+              >
+                {hasContent && draft.web && (
+                  <MotionWebStage
+                    web={draft.web}
+                    duration={safeDuration}
+                    fps={safeFps}
+                    time={time}
+                    playing={playing}
+                    disabled={saving}
+                    readOnly={generating}
+                    clips={webClips}
+                    mediaBindings={mediaBindings}
+                    localFonts={localFonts}
+                    selectedIds={selectedElementIds}
+                    hoveredId={hoveredElementId}
+                    onSelectIds={(ids) => handleSelectElementIds(ids, false)}
+                    onHover={setHoveredElementId}
+                    onPatchClip={handlePatchClip}
+                    onPatchClips={handlePatchClips}
+                    onDuplicateClip={handleDuplicateClip}
+                    onDeleteClips={handleDeleteClips}
+                    onUpdateNestedText={handleUpdateNestedText}
+                    onComputedStylesChange={setComputedStyles}
+                    onInlineEditingChange={setInlineEditing}
+                    onScriptErrorChange={setStageScriptError}
+                  />
+                )}
+              </div>
+
+              {!hasContent && (
+                <div className="cw-motion-empty-stage">
+                  <strong>{t("motion.editor.emptyStageTitle")}</strong>
+                  <p>{t("motion.studio.emptyStageHint")}</p>
+                  <button
+                    type="button"
+                    className="cw-motion-empty-cta"
+                    onClick={loadInteractiveTemplate}
+                  >
+                    {t("motion.editor.loadInteractive")}
+                  </button>
+                </div>
+              )}
+
+              {actionError && <div className="cw-motion-error">{actionError}</div>}
+            </div>
+
+            <div className="cw-m2-player-controls">
+              <TooltipButton
+                type="button"
+                className="cw-m2-player-btn"
+                disabled={!hasContent || saving}
+                aria-label={playing ? t("motion.editor.pause") : t("motion.editor.play")}
+                label={playing ? t("motion.editor.pause") : t("motion.editor.play")}
+                onClick={handleTogglePlay}
+              >
+                <CanvasIcon name={playing ? "pause" : "play"} size={14} />
+              </TooltipButton>
+
+              <TooltipButton
+                type="button"
+                className="cw-m2-player-btn"
+                disabled={!hasContent || saving || time <= 0.001}
+                aria-label={t("motion.studio.prevFrame")}
+                label={t("motion.studio.prevFrame")}
+                onClick={() => handleSeek(time - frameStep)}
+              >
+                <CanvasIcon name="chevronLeft" size={14} />
+              </TooltipButton>
+
+              <span className="cw-m2-player-time">
+                <strong>{time.toFixed(2)}</strong>
+                <span>
+                  {" "}
+                  / {safeDuration.toFixed(2)} {t("motion.studio.secondsUnit")}
+                </span>
+              </span>
+
+              <TooltipButton
+                type="button"
+                className="cw-m2-player-btn"
+                disabled={!hasContent || saving || time >= safeDuration - 0.001}
+                aria-label={t("motion.studio.nextFrame")}
+                label={t("motion.studio.nextFrame")}
+                onClick={() => handleSeek(time + frameStep)}
+              >
+                <CanvasIcon name="chevronRight" size={14} />
+              </TooltipButton>
+
+              <input
+                type="range"
+                className="cw-m2-white-range"
+                aria-label={t("motion.studio.progressLabel")}
+                min={0}
+                max={safeDuration}
+                step={Number(frameStep.toFixed(4))}
+                value={clamp(time, 0, safeDuration)}
+                disabled={!hasContent || saving}
+                style={{ "--range-progress": `${progressPct}%` } as CSSProperties}
+                onChange={(e) => handleSeek(Number(e.target.value))}
+              />
+            </div>
+          </div>
         </div>
+
+        <div
+          className={`cw-m2-split-resizer${resizingSplit === "timeline" ? " is-dragging" : ""}`}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={t("motion.studio.resizeTimeline")}
+          title={t("motion.studio.resizeTimeline")}
+          data-timeline-resizer="true"
+          onPointerDown={handleStartTimelineResize}
+          onDoubleClick={handleResetTimelineResize}
+        />
+
+        <div
+          ref={(el) => {
+            timelineDockRef.current = el;
+          }}
+          style={timelineHeight !== null ? { height: `${timelineHeight}px`, flex: "none", display: "flex", flexDirection: "column" } : { display: "flex", flexDirection: "column", flex: "none" }}
+        >
+          <MotionClipTrackPanel
+            draft={draft}
+            clips={webClips}
+            time={time}
+            busy={editLocked}
+            selectedElementIds={selectedElementIds}
+            hoveredElementId={hoveredElementId}
+            computedStyles={computedStyles}
+            canUndo={historyMeta.canUndo}
+            canRedo={historyMeta.canRedo}
+            connectedImages={connectedImages}
+            connectedVideos={connectedVideos}
+            onSeek={handleSeek}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onSelectIds={handleSelectElementIds}
+            onHover={setHoveredElementId}
+            onPatchClip={handlePatchClip}
+            onSplitSelected={handleSplitSelected}
+            onInsertText={handleInsertText}
+            onInsertMedia={handleInsertMedia}
+            onChangeDuration={handleChangeDuration}
+          />
+        </div>
+
+        <MotionAdvancedDrawer
+          open={advancedOpen}
+          activeTab={advancedTab}
+          onChangeTab={setAdvancedTab}
+          onClose={() => setAdvancedOpen(false)}
+          draft={draft}
+          busy={editLocked}
+          saving={saving}
+          generating={generating}
+          chatMessages={chatMessages}
+          queuedTurns={queuedTurns}
+          aiPrompt={aiPrompt}
+          onChangePrompt={(val) => {
+            userEditedPromptRef.current = true;
+            setAiPrompt(val);
+          }}
+          selectedClips={selectedClips}
+          onClearSelectedClips={() => setSelectedElementIds([])}
+          selectedStyleKey={selectedStyleKey}
+          activeStyleLabel={activeStylePreset ? t(activeStylePreset.labelKey) : null}
+          onClearStyle={() => setSelectedStyleKey(null)}
+          connectedInputs={connectedInputs}
+          connectedTextsCount={connectedTexts.length}
+          connectedImagesCount={connectedImages.length}
+          connectedVideosCount={connectedVideos.length}
+          connectedAudiosCount={connectedAudios.length}
+          attachedRefs={attachedRefs}
+          attachingRef={attachingRef}
+          attachError={attachError}
+          onClearAttachError={() => setAttachError(null)}
+          onAttachFiles={(files) => void handleAttachReferences(files)}
+          onRemoveRef={(id) => {
+            setAttachError(null);
+            setAttachedRefs((prev) => {
+              const next = prev.filter((item) => item.id !== id);
+              attachedRefsRef.current = next;
+              return next;
+            });
+          }}
+          agentModels={agentModels}
+          selectedModelId={selectedModelId}
+          onSelectModelId={handleSelectModelId}
+          selectedThinking={selectedThinking}
+          onSelectThinking={handleSelectThinking}
+          canSubmitAi={canSubmitAi}
+          canQueueAi={canQueueAi}
+          onSubmitAi={() => void handleUnifiedAiSubmit()}
+          onStopAi={handleStopChat}
+          onNewChat={() => void handleNewChat()}
+          onRunQueuedTurn={handleRunQueuedTurn}
+          onRemoveQueuedTurn={handleRemoveQueuedTurn}
+          onApplySource={handleApplySource}
+        />
+
         {confirmCloseOpen && (
           <div
             className="cw-motion-confirm-backdrop"

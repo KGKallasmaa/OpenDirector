@@ -1,6 +1,10 @@
 # 本地 H3 运行时
 
-Windows 版 H3 和 MOSS 各自在独立目录安装官方 ComfyUI 0.49.0 NVIDIA 便携包。包内含 Python 3.13 和 PyTorch 2.14.1+cu130，无需系统 Git、Python 或 pip。H3 权重来自 ModelScope。
+Windows 新部署的 MiniMax H3 Lite、MOSS-Image-SFT 与 MiniMax-H3-Image 共享官方 ComfyUI 0.49.0 NVIDIA 便携包。包内含 Python 3.13 和 PyTorch 2.14.1+cu130，无需系统 Git、Python 或 pip。
+
+引擎目录按版本和便携包摘要区分。跨进程文件锁保护安装和校验，下载模型权重时释放锁。各模型保留独立的进程、端口、输入输出、用户配置和日志。已有独立运行时继续使用原目录。
+
+[#856](https://github.com/ThinkFlowLab/OpenDirector/issues/856) · [#933](https://github.com/ThinkFlowLab/OpenDirector/issues/933) · [#714](https://github.com/ThinkFlowLab/OpenDirector/issues/714)
 
 ## 安装内容
 
@@ -133,9 +137,7 @@ DynamicVRAM 流式加载会在 H3 采样阶段崩溃，估算路径可以完成�
 删除（文生视频/图生视频/首尾帧共用 fl2va 扩散模型），最后一个使用它的能力被卸载时
 才删除；文本编码器与 VAE 等公共权重会保留，供以后重新安装使用。
 
-模型卡片的「移除」提供两个独立选项：卸载推理框架（ComfyUI 源码与虚拟环境，保留
-权重）或卸载全部模型权重（四个能力，保留框架）；全选即全部删除。当不再有任何可用
-能力时，已保存的本地视频连接也会被删除，视频节点不再显示该模型。
+移除部署会停止该服务并清除其能力绑定，保留共享引擎。旧版独立运行时会随部署移除。删除模型权重是独立选项。
 
 ## 端口冲突
 
