@@ -259,7 +259,7 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
     kind = task['kind']
     rules = input_rules({**config, 'kind': 'agent' if kind == 'text' else kind})
     mode = task.get('videoMode', 'first_frame')
-    h3_image = rules['profile'] == 'vllm-omni-minimax-h3-image'
+    h3_image = rules['profile'] in {'vllm-omni-minimax-h3-image', 'comfyui-h3-image'}
     content = task.get('promptContent')
     prompt = project_content(content, speech=kind == 'audio')[0] if content is not None and not h3_image else task['prompt']
     result = {'prompt': prompt, 'images': [], 'imageRoles': [], 'audios': [], 'videos': [], 'videoUrls': [], 'manifest': [], 'subtitle': None, 'rules': rules, 'adjustments': [], 'uploads': [], 'continueFrom': None, 'continueSize': None, 'control': None, 'guides': [], 'videoDurationMs': None}
@@ -439,7 +439,8 @@ def generation_references(store, task, config, *, complete=True, overrides=None)
                 result['imageRoles'].append(role)
                 number = len(result['images'])
                 if h3_image:
-                    image_labels[str(meta['id'])] = f'第{number}张参考图'
+                    image_labels[str(meta['id'])] = (f'<Picture {number}>' if rules['profile'] == 'comfyui-h3-image'
+                                                     else f'第{number}张参考图')
                 elif not dual_frames:
                     result['prompt'] += f'\n参考{index}：{meta["name"]}，对应第{number}张参考图片（图片{number}，<Picture {number}>）。'
                 result['manifest'].append({**entry, 'role': role, 'number': number})

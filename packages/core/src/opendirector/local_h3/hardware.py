@@ -196,8 +196,8 @@ def _directory_size(path: Path) -> int:
     return total
 
 
-def runtime_space(root: Path, runtime_ready: bool) -> dict[str, object]:
-    runtime_dir = root / 'runtime'
+def runtime_space(root: Path, runtime_ready: bool, runtime_dir: Path | None = None) -> dict[str, object]:
+    runtime_dir = runtime_dir or root / 'runtime'
     if runtime_ready:
         occupied = _directory_size(runtime_dir / f'portable-{catalog.COMFYUI_VERSION}')
         return {'ready': True, 'state': 'ready', 'cachedBytes': occupied,
@@ -232,17 +232,17 @@ def _volume_requirements(root: Path, models: Path, runtime_ready: bool, *,
 
 def space_requirements(root: Path, models: Path, files: Iterable[catalog.Artifact],
                        runtime_ready: bool, *, verify: bool = False,
-                       runtime_cached: int = 0) -> list[tuple[Path, int, int, int]]:
+                       runtime_cached: int = 0, runtime_dir: Path | None = None) -> list[tuple[Path, int, int, int]]:
     weights = sum(int(row['remaining']) for row in _weight_usage(root, models, files, verify=verify))
-    return _volume_requirements(root, models, runtime_ready, runtime_cached=runtime_cached,
+    return _volume_requirements(runtime_dir or root, models, runtime_ready, runtime_cached=runtime_cached,
                                 weights=weights)
 
 
 def installation_space(root: Path, models: Path, files: Iterable[catalog.Artifact],
                        runtime_ready: bool, *, verify: bool = False,
-                       runtime_cached: int = 0) -> tuple[Path, int, int]:
+                       runtime_cached: int = 0, runtime_dir: Path | None = None) -> tuple[Path, int, int]:
     volumes = space_requirements(root, models, files, runtime_ready, verify=verify,
-                                 runtime_cached=runtime_cached)
+                                 runtime_cached=runtime_cached, runtime_dir=runtime_dir)
     return min(((path, free, runtime + weights) for path, free, runtime, weights in volumes),
                key=lambda entry: entry[1] - entry[2])
 
@@ -261,21 +261,22 @@ def artifact_space_plan(root: Path, models: Path, selected: Iterable[catalog.Art
                         retained: Iterable[catalog.Artifact] | None = None,
                         runtime_ready: bool = False, verify: bool = False,
                         capabilities: Iterable[str] = (),
-                        installed_capabilities: Iterable[str] = ()) -> dict[str, object]:
+                        installed_capabilities: Iterable[str] = (), runtime_dir: Path | None = None) -> dict[str, object]:
     selected_files = _unique_artifacts(selected)
     retained_files = _unique_artifacts(
         (*selected_files, *(selected_files if retained is None else retained)))
     usage_rows = _weight_usage(root, models, retained_files, verify=verify)
     usage = {row['artifact'].path: row for row in usage_rows}
-    runtime = runtime_space(root, runtime_ready)
+    runtime = runtime_space(root, runtime_ready, runtime_dir)
+    runtime_root = runtime_dir or root
     runtime_cached = int(runtime['cachedBytes'])
     has_selection = bool(selected_files)
     if has_selection:
         selected_remaining = sum(int(usage[item.path]['remaining']) for item in selected_files)
-        requirements = _volume_requirements(root, models, runtime_ready,
+        requirements = _volume_requirements(runtime_root, models, runtime_ready,
                                             runtime_cached=runtime_cached, weights=selected_remaining)
     else:
-        requirements = _volume_requirements(root, models, True, runtime_cached=0, weights=0)
+        requirements = _volume_requirements(runtime_root, models, True, runtime_cached=0, weights=0)
     volumes = [{
         'volume': volume_label(path),
         'freeBytes': free,
@@ -285,7 +286,7 @@ def artifact_space_plan(root: Path, models: Path, selected: Iterable[catalog.Art
         'cachedBytes': 0,
         'deficitBytes': 0,
     } for path, free, runtime_needed, weights_remaining in requirements]
-    root_index = next((index for index, (path, *_rest) in enumerate(requirements) if path == root), 0)
+    root_index = next((index for index, (path, *_rest) in enumerate(requirements) if path == runtime_root), 0)
     models_index = next((index for index, (path, *_rest) in enumerate(requirements) if path == models),
                         root_index)
     for item in selected_files:
@@ -320,14 +321,14 @@ def artifact_space_plan(root: Path, models: Path, selected: Iterable[catalog.Art
 
 
 def space_plan(root: Path, models: Path, capabilities=None, *, runtime_ready: bool = False,
-               installed: Iterable[str] = (), verify: bool = False) -> dict[str, object]:
+               installed: Iterable[str] = (), verify: bool = False, runtime_dir: Path | None = None) -> dict[str, object]:
     selected_ids = catalog.selected_capabilities(capabilities)
     installed_ids = catalog.selected_capabilities(tuple(installed))
     retained_ids = tuple(dict.fromkeys((*selected_ids, *installed_ids)))
     return artifact_space_plan(
         root, models, catalog.artifacts_for(selected_ids),
         retained=catalog.artifacts_for(retained_ids), runtime_ready=runtime_ready,
-        verify=verify, capabilities=selected_ids, installed_capabilities=installed_ids)
+        verify=verify, capabilities=selected_ids, installed_capabilities=installed_ids, runtime_dir=runtime_dir)
 
 
 def require_space(target: Path, free: int, needed: int) -> None:
@@ -338,7 +339,7 @@ def require_space(target: Path, free: int, needed: int) -> None:
 
 def checks(capabilities: list[str] | tuple[str, ...] | None, root: Path,
            models: Path | None = None, *, runtime_ready: bool = False,
-           installed: Iterable[str] = (), verify: bool = False) -> dict[str, object]:
+           installed: Iterable[str] = (), verify: bool = False, runtime_dir: Path | None = None) -> dict[str, object]:
     """Detected values plus pass/fail rows for the selected capabilities."""
     devices = local_hardware.nvidia_gpus()
     detected_gpu = largest_gpu(devices or ())
@@ -348,7 +349,7 @@ def checks(capabilities: list[str] | tuple[str, ...] | None, root: Path,
     models_path = models or root
     try:
         plan = space_plan(root, models_path, capabilities, runtime_ready=runtime_ready,
-                          installed=installed, verify=verify)
+                          installed=installed, verify=verify, runtime_dir=runtime_dir)
     except OSError:
         selected_ids = catalog.selected_capabilities(capabilities)
         installed_ids = catalog.selected_capabilities(tuple(installed))
@@ -357,7 +358,7 @@ def checks(capabilities: list[str] | tuple[str, ...] | None, root: Path,
         retained_files = catalog.artifacts_for(retained_ids)
         selected_weights = sum(item.size for item in selected_files)
         retained_weights = sum(item.size for item in retained_files)
-        runtime = runtime_space(root, runtime_ready)
+        runtime = runtime_space(root, runtime_ready, runtime_dir)
         has_selection = bool(selected_files)
         new_download = selected_weights + (
             int(runtime['remainingDownloadBytes']) if has_selection else 0)

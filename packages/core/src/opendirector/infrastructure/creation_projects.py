@@ -83,15 +83,19 @@ class CreationProjects(ProjectCatalog, CommitLog, CommitPublication):
         self._records_cache = OrderedDict()
         self._history_facts_cache = OrderedDict()
         self._records_cache_bytes = 0
+        self._history_collector = threading.local()
         # Windows ctime is creation time. Verify bytes there before reusing a
         # parsed record, including when an external writer restores its mtime.
         self._verify_record_bytes = os.name == 'nt'
         # (path, head, file signature) -> (record, chain validated). A head
         # served by the fast path is validated when history is next replayed.
         self._current_cache: "OrderedDict[tuple, tuple[CommitRecord, bool]]" = OrderedDict()
+        self._history_index_cache: "OrderedDict[tuple, object]" = OrderedDict()
+        self._history_signatures: "OrderedDict[str, tuple]" = OrderedDict()
         # Reads arrive on several threads; both caches are only touched here.
         self._cache_lock = threading.Lock()
         self._warm_lock = threading.Lock()
+        self._index_lock = threading.Lock()
         # (project id, head) -> Event. A save waits only for the head it will read.
         self._warming = {}
         # (path, head) -> Event. Concurrent cold history reads coalesce instead of

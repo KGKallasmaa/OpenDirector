@@ -581,7 +581,7 @@ export function LocalModelsPanel({
   useEffect(() => {
     if (!resume || !snapshot?.library) return;
     for (const model of snapshot.library) {
-      const recipe = model.recipes.find(item => item.id === resume.recipe && item.memoryProfile);
+      const recipe = model.recipes.find(item => item.id === resume.recipe && item.engine === "comfyui" && model.kind === "image");
       if (recipe) {
         setWizard(selection(model, recipe));
         if (resume.accelerated !== undefined) setAcceleration({ [recipe.id]: resume.accelerated });
@@ -592,7 +592,7 @@ export function LocalModelsPanel({
     setResume(undefined);
   }, [snapshot?.library, resume]);
   const target = wizard ? snapshot?.deployments.find(item => item.recipeId === wizard.id) : undefined;
-  const checkSpace = wizard?.memoryProfile && !target?.installed && !(target && deploymentBusy(target.state));
+  const checkSpace = wizard?.engine === "comfyui" && wizard.kind === "image" && !target?.installed && !(target && deploymentBusy(target.state));
   const space = useInstallationSpace(checkSpace ? wizard.id : undefined,
     (wizard && acceleration[wizard.id]) ?? target?.accelerated ?? true);
   const operate = async (id: string, run: () => Promise<void>) => {
@@ -913,7 +913,10 @@ export function LocalModelsPanel({
             {loraSwitch(wizard)}
           </header>
           {deviceSummary()}
-          {wizard.engine === "comfyui" && wizard.kind === "image" && (
+          {wizard.id === "comfyui-h3-image" && (
+            <p className="cw-local-note">{t("localModels.h3ImageWindows")}</p>
+          )}
+          {wizard.id === "moss-image-sft-comfyui" && (
             <p className="cw-local-note">{t("localModels.mossWindows")}</p>
           )}
           <dl className="cw-local-facts">

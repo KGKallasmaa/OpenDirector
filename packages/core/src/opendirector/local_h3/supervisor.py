@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+from filelock import FileLock
 
 from opendirector import local_hardware
 from opendirector.local_model_paths import huggingface_paths
@@ -195,7 +196,7 @@ class Running:
 
 class Supervisor:
     def __init__(self, installer: Installer, *, vram_headroom_gb: float = 0.8, fast_disk: bool = True,
-                 port: int | None = None, extra_args_env: str = "OPENDIRECTOR_LOCAL_H3_ARGS"):
+                 port: int | None = None, extra_args_env: str | None = "OPENDIRECTOR_LOCAL_H3_ARGS"):
         self.installer = installer
         self.layout: Layout = installer.layout
         self.vram_headroom_gb = vram_headroom_gb
@@ -216,7 +217,9 @@ class Supervisor:
                 running = Running(int(value['pid']), int(value['port']),
                                   int(value.get('startedAt') or 0), str(value.get('token') or ''))
                 cache = value.get('models')
-                matches = self._ours(running.port) if cache is None else Path(cache) == self.layout.models
+                matches = (cache is None or Path(cache) == self.layout.models)
+                if matches and (cache is None or self.layout.shared):
+                    matches = self._ours(running.port)
                 if matches and self.healthy(running.port):
                     owner = _pid_on_port(running.port)
                     if owner and owner != running.pid:
@@ -240,9 +243,11 @@ class Supervisor:
         try:
             folder.mkdir(parents=True, exist_ok=True)
             if not path.is_file() or path.read_text(encoding='utf-8') != _AUTH_NODE:
-                path.write_text(_AUTH_NODE, encoding='utf-8')
-        except OSError:
-            pass
+                temporary = path.with_suffix(f'.{secrets.token_hex(8)}.tmp')
+                temporary.write_text(_AUTH_NODE, encoding='utf-8')
+                temporary.replace(path)
+        except OSError as error:
+            raise LocalH3Error('local_h3_start', detail=str(error)) from error
 
     def _remember(self, running: Running) -> None:
         try:
@@ -265,6 +270,12 @@ class Supervisor:
                 return False
             argv = ' '.join(args).lower()
             root = str(self.layout.root).lower()
+            if self.layout.shared:
+                if '--user-directory' not in args:
+                    return False
+                index = args.index('--user-directory') + 1
+                if index >= len(args) or Path(args[index]) != self.layout.user:
+                    return False
             return root in argv and 'comfyui' in argv
         except (httpx.HTTPError, ValueError, AttributeError):
             return False
@@ -280,6 +291,14 @@ class Supervisor:
               vram_args: tuple[str, ...] | None = None) -> Running:
         if not self.installer.platform_ok:
             raise LocalH3Error('local_h3_platform')
+        if self.layout.shared:
+            if not self.layout.runtime.is_dir():
+                raise LocalH3Error('local_h3_not_installed')
+            with FileLock(str(self.layout.runtime / 'prepare.lock')):
+                return self._start(timeout, cuda_uuid, vram_args)
+        return self._start(timeout, cuda_uuid, vram_args)
+
+    def _start(self, timeout: float, cuda_uuid: str | None, vram_args: tuple[str, ...] | None) -> Running:
         if not self.installer.status().installed:
             raise LocalH3Error('local_h3_not_installed')
         current = self.running()
@@ -319,7 +338,8 @@ class Supervisor:
             args.append('--fast-disk')
         args.extend(low_memory_args())
         args.extend(low_vram_args() if vram_args is None else vram_args)
-        args.extend(os.environ.get(self.extra_args_env, '').split())
+        if self.extra_args_env:
+            args.extend(os.environ.get(self.extra_args_env, '').split())
         environment = {key: value for key, value in os.environ.items()
                        if key not in {'PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'}}
         environment.update(self.layout.temporary_env())
@@ -398,8 +418,12 @@ class Supervisor:
 
     def runtime_pids(self) -> list[int] | None:
         """Process ids whose command line points at this root's ComfyUI entry."""
+        return self.pids_in(self.layout.root)
+
+    @staticmethod
+    def pids_in(root: Path) -> list[int] | None:
         if os.name != 'nt':
-            output = _command_output(['pgrep', '-f', f'{self.layout.root}.*main.py'], timeout=10)
+            output = _command_output(['pgrep', '-f', f'{root}.*main.py'], timeout=10)
             return [int(value) for value in output.split() if value.isdigit()]
         script = ("$ErrorActionPreference = 'Stop'; $root = $env:OPENDIRECTOR_H3_ROOT; $ids = @("
                   "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
@@ -408,7 +432,7 @@ class Supervisor:
                   "$_.CommandLine -like '*main.py*' } | "
                   "Select-Object -ExpandProperty ProcessId); ConvertTo-Json -InputObject $ids -Compress")
         output = _command_output(['powershell', '-NoProfile', '-Command', script], timeout=20,
-                                 env={**os.environ, 'OPENDIRECTOR_H3_ROOT': str(self.layout.root)})
+                                 env={**os.environ, 'OPENDIRECTOR_H3_ROOT': str(root)})
         try:
             pids = json.loads(output)
         except json.JSONDecodeError:

@@ -61,9 +61,11 @@ def test_download_verifies_and_reports(tmp_path, range_server):
     with httpx.Client() as client:
         status = modelscope.download(client, f'{range_server}/model', destination, size=len(PAYLOAD),
                                      sha256=hashlib.sha256(PAYLOAD).hexdigest(), workers=2,
-                                     chunk_bytes=256 * 1024, progress=lambda done, total: events.append((done, total)))
+                                     chunk_bytes=512 * 1024, progress=lambda done, total: events.append((done, total)))
     assert status == 'downloaded'
     assert destination.read_bytes() == PAYLOAD
+    assert events[1] == (256 * 1024, len(PAYLOAD))
+    assert events == sorted(events)
     assert events[-1] == (len(PAYLOAD), len(PAYLOAD))
     assert not destination.with_name(destination.name + '.part').exists()
 

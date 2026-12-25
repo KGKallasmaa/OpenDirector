@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import { delimiter, dirname, join } from "node:path";
-import { mkdtempSync, rmSync, realpathSync } from "node:fs";
+import { mkdtempSync, rmSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { once, EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
@@ -67,6 +67,12 @@ async function assertExited(pid: number) {
   }
 }
 
+function createVenv(root: string, python: string, name: string) {
+  const venv = join(root, name);
+  execFileSync(python, ["-m", "venv", "--without-pip", venv], { timeout: 15000 });
+  return join(venv, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+}
+
 test("Browser Host — pythonExecutable", () => {
   // Python discovery supports PATH-only installs and preserves explicit and venv selection
   {
@@ -111,38 +117,49 @@ test("Browser Host — pythonExecutable", () => {
   }
   // installed server env removes source imports, ambient Node PATH and agent credentials
   {
-    const python = pythonExecutable();
-    const env = installedServerEnv(python, "isolated-root", {
-      ...process.env,
-      PythonPath: "untrusted-source",
-      PYTHONHOME: "foreign-home",
-      OPENDIRECTOR_AGENT_TOKEN: "fixture-token",
-      OPENDIRECTOR_AGENT_SOCKET: "fixture-socket",
-      PATH: dirname(process.execPath),
-    });
-    assert(
-      !Object.keys(env).some((key) =>
-        ["PYTHONPATH", "PYTHONHOME"].includes(key.toUpperCase()),
-      ),
-    );
-    assert(
-      !Object.keys(env).some((key) => key.startsWith("OPENDIRECTOR_AGENT_")),
-    );
-    const probe = execFileSync(
-      python,
-      ["-c", "import json,shutil; print(json.dumps(shutil.which('node')))"],
-      { env, encoding: "utf8" },
-    );
-    assert.equal(JSON.parse(probe), null);
-    if (process.platform === "win32") {
-      const shell = execFileSync(
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "browser installed env ")));
+    try {
+      const hostPython = createVenv(root, pythonExecutable(), "host");
+      writeFileSync(
+        join(dirname(hostPython), process.platform === "win32" ? "node.exe" : "node"),
+        "",
+        { mode: 0o755 },
+      );
+      const python = createVenv(root, hostPython, "probe");
+      const env = installedServerEnv(python, "isolated-root", {
+        ...process.env,
+        PythonPath: "untrusted-source",
+        PYTHONHOME: "foreign-home",
+        OPENDIRECTOR_AGENT_TOKEN: "fixture-token",
+        OPENDIRECTOR_AGENT_SOCKET: "fixture-socket",
+        PATH: dirname(process.execPath),
+      });
+      assert(
+        !Object.keys(env).some((key) =>
+          ["PYTHONPATH", "PYTHONHOME"].includes(key.toUpperCase()),
+        ),
+      );
+      assert(
+        !Object.keys(env).some((key) => key.startsWith("OPENDIRECTOR_AGENT_")),
+      );
+      const probe = execFileSync(
         python,
-        ["-c", "import shutil; assert shutil.which('powershell.exe')"],
+        ["-c", "import json,shutil; print(json.dumps(shutil.which('node')))"],
         { env, encoding: "utf8" },
       );
-      assert.equal(shell, "");
+      assert.equal(JSON.parse(probe), null);
+      if (process.platform === "win32") {
+        const shell = execFileSync(
+          python,
+          ["-c", "import shutil; assert shutil.which('powershell.exe')"],
+          { env, encoding: "utf8" },
+        );
+        assert.equal(shell, "");
+      }
+      assert.equal(env.OPENDIRECTOR_ROOT, "isolated-root");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
-    assert.equal(env.OPENDIRECTOR_ROOT, "isolated-root");
   }
 });
 

@@ -1,14 +1,17 @@
 """Scoped user history, immutable configuration versions and dependency queries."""
+from collections import OrderedDict
 from copy import deepcopy
+import threading
 from uuid import UUID, uuid5
 
 from pydantic import Field
 
 from opendirector.application.creation.creation_canvas import (
-    CreationCanvas, current_asset, resolve_reference, validate_agent_source_change,
+    CreationCanvas, current_asset, owned_assets, resolve_reference, validate_agent_source_change,
     validate_frame_reference_limit, visible_item_ids,
 )
 from opendirector.domain.creation.base import Contract, digest
+from opendirector.domain.creation.history import EDITABLE, UNDOABLE, entry_states, undo_dependencies
 from opendirector.domain.creation.project import ProjectSnapshot, asset_references
 from opendirector.domain.creation.validation import ContractError
 from opendirector.domain.projects import ProjectError
@@ -16,11 +19,8 @@ from opendirector.ports.files import AssetFileDelete
 from opendirector.ports.gateway import gateway
 
 RESTORE_COMMANDS = {'history.undo', 'history.redo', 'generationSpec.restore', 'canvas.applyVersion'}
-EDITABLE = {'canvasItems', 'generationSpecs', 'references', 'editorDocuments', 'results'}
+HISTORY_INDEX_ENTRIES = 32
 ABSENT = object()
-UNDOABLE = {'canvas.createGeneration', 'timeline.create', 'creation.batch', 'canvas.show', 'canvas.hide', 'canvas.move', 'canvas.update', 'canvas.layoutRuns', 'canvas.layoutPipelines', 'canvas.configure',
-    'canvas.materialize', 'canvas.applyEdit', 'timeline.publishRender', 'canvas.publishMedia', 'canvas.applyVersion', 'canvas.exportVersion', 'canvas.attachEditor', 'canvas.detachEditor', 'generationSpec.update', 'generationSpec.restore',
-    'reference.add', 'reference.update', 'reference.restore', 'reference.remove', 'result.select', 'result.reject', 'editor.save', 'generationSpec.setPrompt'}
 
 
 class Preview(Contract):
@@ -66,6 +66,87 @@ class CreationHistory:
         from opendirector.application.library.creation_assets import CreationAssets
         self.projects = projects
         self.assets = assets or CreationAssets(projects)
+        self._history_indexes = OrderedDict()
+        self._history_index_lock = threading.Lock()
+
+    def _history_index(self, records, version):
+        head = records[0]
+        project_id = str(head.snapshot.project.id)
+        digest, loaded_at = version
+
+        def compute():
+            historical = set()
+            pins = {}
+            for record in records:
+                historical.update(asset.id for _, asset in owned_assets(record.snapshot))
+                for doc in record.snapshot.editorDocuments:
+                    if doc.kind == 'subject':
+                        historical.update(ref.assetId for ref in asset_references(doc))
+                for ref in record.snapshot.references:
+                    if ref.binding == 'pinned':
+                        pins.setdefault(ref.source.assetId, set()).add(ref.id)
+            states = self._states(records)
+            by_id = {record.command.commandId: record for record in records}
+            undo = {}
+            for record in records:
+                if record.command.commandId in states and record.command.type in UNDOABLE:
+                    references = list(asset_references(record.command.payload))
+                    prior = by_id.get(record.previousHead)
+                    for collection in EDITABLE:
+                        previous = {o.id: o for o in getattr(prior.snapshot, collection)} if prior else {}
+                        for obj in getattr(record.snapshot, collection):
+                            prior_obj = previous.get(obj.id)
+                            if prior_obj is not None and prior_obj.revision == obj.revision:
+                                continue
+                            if prior_obj != obj:
+                                references.extend(asset_references(obj))
+                                if prior_obj is not None:
+                                    references.extend(asset_references(prior_obj))
+                    for asset_id in {ref.assetId for ref in references}:
+                        undo.setdefault(asset_id, []).append(str(record.command.commandId))
+            return (frozenset(historical),
+                    {key: frozenset(value) for key, value in pins.items()},
+                    {key: tuple(value) for key, value in undo.items()})
+        return self._store_history_index(project_id, head, digest, loaded_at, compute)
+
+    def _store_history_index(self, project_id, head, digest, loaded_at, compute):
+        key = project_id
+        with self._history_index_lock:
+            cached = self._history_indexes.get(key)
+            if cached is not None and cached[0] == digest and cached[1] is head:
+                self._history_indexes.move_to_end(key)
+                return cached[2]
+        summary = compute()
+        with self._history_index_lock:
+            current = self._history_indexes.get(key)
+            if current is None or current[0] == digest or current[3] < loaded_at:
+                stamp = max(loaded_at, current[3]) if current is not None else loaded_at
+                self._history_indexes[key] = (digest, head, summary, stamp)
+                self._history_indexes.move_to_end(key)
+                while len(self._history_indexes) > HISTORY_INDEX_ENTRIES:
+                    self._history_indexes.popitem(last=False)
+        return summary
+
+    def _history_index_entries(self, head, index, version):
+        project_id = str(head.snapshot.project.id)
+        digest, loaded_at = version
+
+        def compute():
+            entries = index.entries
+            states = self._entry_states(head.snapshot.undoClearedThrough, [
+                dict(commandId=entry.command_id, type=entry.command_type, cursor=entry.cursor,
+                     source=entry.source, targetCommandId=entry.target_command_id)
+                for entry in entries if entry.visible
+            ])
+            return (frozenset(index.historical),
+                    {key: frozenset(value) for key, value in index.pins.items()},
+                    undo_dependencies(entries, states))
+        return self._store_history_index(project_id, head, digest, loaded_at, compute)
+
+    def _history_summary(self, basis):
+        if basis.index is not None:
+            return self._history_index_entries(basis.head, basis.index, basis.version)
+        return self._history_index(basis.records, basis.version)
 
     def states(self, project_id):
         cleared, entries = self.projects.history_index(project_id)
@@ -78,34 +159,7 @@ class CreationHistory:
 
     @staticmethod
     def _entry_states(cleared, entries):
-        states = {}
-        future = set()
-        known = set()
-        for entry in reversed(entries):
-            if entry['cursor'] <= cleared:
-                continue
-            kind = entry['type']
-            if kind in UNDOABLE and entry['source'] in {'ui', 'agent', 'external'}:
-                # A fresh edit starts a new branch; undone edits are no longer
-                # redo candidates. Background execution facts do not clear it.
-                for key in future:
-                    states.pop(key, None)
-                future.clear()
-                states[entry['commandId']] = 'applied'
-                known.add(entry['commandId'])
-            elif kind in {'history.undo', 'history.redo'}:
-                target = entry['targetCommandId']
-                if target in known:
-                    # The latest transition owns the next undo/redo position.
-                    # Accepted replay events remain facts even when a new
-                    # replay of that target would no longer be offered.
-                    states.pop(target, None)
-                    states[target] = 'undone' if kind == 'history.undo' else 'applied'
-                    if kind == 'history.undo':
-                        future.add(target)
-                    else:
-                        future.discard(target)
-        return states
+        return entry_states(cleared, entries)
 
     def reference_catalog(self, project_id, node_ids=None):
         """Every referable asset, or with ``node_ids`` only the media those nodes own.
@@ -114,19 +168,19 @@ class CreationHistory:
         node-scoped read needs neither the commit history nor the other files.
         """
         if node_ids is None:
-            records, path = self.projects.records_with_path(project_id)
-            snapshot = records[0].snapshot
-            current, _, historical = self._inventory(snapshot, records=records)
+            basis = self.projects.history_basis(project_id)
+            snapshot, path = basis.head.snapshot, basis.path
+            current, _, historical = self._inventory(snapshot, history_summary=self._history_summary(basis))
             listed = {a.id for a in snapshot.assets if a.id not in historical or a.id in current}
         else:
             snapshot, path, listed = self.projects.snapshot(project_id), None, set()
             node_ids = {UUID(str(value)) for value in node_ids}
         owners = {}
+        owned = {item.id: asset for item, asset in owned_assets(snapshot)}
         for item in snapshot.canvasItems:
             if node_ids is not None and item.id not in node_ids:
                 continue
-            asset = current_asset(snapshot, item)
-            if asset:
+            if asset := owned.get(item.id):
                 owners.setdefault(asset.id, []).append(dict(nodeId=str(item.id), nodeTitle=item.title))
             if item.kind == 'subject' and item.binding.role == 'editor':
                 doc = next(doc for doc in snapshot.editorDocuments if doc.id == item.binding.objectRef.id)
@@ -419,7 +473,7 @@ class CreationHistory:
         asset_id = UUID(str(asset_id))
         return self._usage_many(snapshot, [asset_id], include_history=include_history)[asset_id]
 
-    def _usage_many(self, snapshot, asset_ids, *, include_history=True, records=None):
+    def _usage_many(self, snapshot, asset_ids, *, include_history=True, records=None, records_version=None, history_summary=None):
         """Build dependencies once per query; never cache mutable usage across requests."""
         statuses = {key: dict(assetId=str(key), used=False, reasons=[], hiddenItemIds=[]) for key in asset_ids}
         if not statuses:
@@ -471,46 +525,38 @@ class CreationHistory:
                            *(output['id'] for output in task.get('outputs', []))}
                     for key in ids & asset_keys.keys():
                         statuses[asset_keys[key]]['reasons'].append(dict(type='tool_task', id=task['id']))
-        records = self.projects.records(snapshot.project.id) if records is None else records
-        historical_pins = {}
-        for record in records:
-            for ref in record.snapshot.references:
-                if ref.binding == 'pinned' and ref.source.assetId in statuses:
-                    historical_pins.setdefault(ref.source.assetId, set()).add(ref.id)
+        if history_summary is None:
+            if records is None:
+                history_summary = self._history_summary(self.projects.history_basis(snapshot.project.id))
+            else:
+                history_summary = self._history_index(records, records_version)
+        _, historical_pins, undo_history = history_summary
         current_pins = {(ref.id, ref.source.assetId) for ref in snapshot.references if ref.binding == 'pinned'}
         for key, ref_ids in historical_pins.items():
+            if key not in statuses:
+                continue
             for ref_id in ref_ids:
                 if (ref_id, key) not in current_pins:
                     statuses[key]['reasons'].append(dict(type='configuration_history', id=str(ref_id)))
         if include_history:
-            states = self._states(records)
-            by_id = {record.command.commandId: record for record in records}
-            for record in records:
-                if record.command.commandId in states and record.command.type in UNDOABLE:
-                    references = list(asset_references(record.command.payload))
-                    prior = by_id.get(record.previousHead)
-                    for collection in EDITABLE:
-                        previous = {o.id: o for o in getattr(prior.snapshot, collection)} if prior else {}
-                        for obj in getattr(record.snapshot, collection):
-                            if previous.get(obj.id) != obj:
-                                references.extend(asset_references(obj))
-                                if obj.id in previous:
-                                    references.extend(asset_references(previous[obj.id]))
-                    for key in {ref.assetId for ref in references} & statuses.keys():
-                        statuses[key]['reasons'].append(dict(type='undo_history', id=str(record.command.commandId)))
+            for key in statuses.keys() & undo_history.keys():
+                for command_id in undo_history[key]:
+                    statuses[key]['reasons'].append(dict(type='undo_history', id=command_id))
         for status in statuses.values():
             status['used'] = bool(status['reasons'])
         return statuses
 
     def delete_preview(self, project_id, asset_ids, clear_history=False):
-        snapshot = self.projects.snapshot(project_id)
+        records, _, version = self.projects.records_snapshot(project_id)
+        snapshot = records[0].snapshot
         ids = tuple(UUID(str(value)) for value in asset_ids)
         if not ids or len(ids) > 100 or len(set(ids)) != len(ids):
             raise ContractError('invalid_input', '删除选择必须为 1 至 100 个不同资产。')
         for asset_id in ids:
             if not any(a.id == asset_id for a in snapshot.assets):
                 raise ContractError('missing_object', '素材已不存在。', asset_id)
-        statuses = self._usage_many(snapshot, ids, include_history=not clear_history)
+        statuses = self._usage_many(snapshot, ids, include_history=not clear_history,
+                                    records=records, records_version=version)
         usage = [statuses[key] for key in ids]
         fingerprint = digest(Preview(snapshot=snapshot, assetIds=ids, clearHistory=clear_history))
         return dict(fingerprint=fingerprint, usage=usage, canDelete=not any(item['used'] for item in usage),
@@ -547,19 +593,20 @@ class CreationHistory:
         with self.projects._tool_lock(command.projectId):
             return self.projects.commit(command, apply, session=session, source=source, deletes=files)
 
-    def _inventory(self, snapshot, *, records=None):
-        current = {asset.id for item in snapshot.canvasItems if (asset := current_asset(snapshot, item)) is not None}
+    def _inventory(self, snapshot, *, records=None, records_version=None, history_summary=None):
+        current = {asset.id for _, asset in owned_assets(snapshot)}
         current_results = {result.asset.assetId: spec.id for spec in snapshot.generationSpecs for result in snapshot.results if spec.currentResultId == result.id}
         current.update(current_results)
         historical = {r.asset.assetId for r in snapshot.results}
         historical.update(source.assetId for asset in snapshot.assets for source in asset.provenance.sources)
         # Every adopted manual/uploaded sibling is a version, including a newer
         # sibling after applying an older version. Hidden current owners stay live.
-        for record in self.projects.records(snapshot.project.id) if records is None else records:
-            historical.update(asset.id for item in record.snapshot.canvasItems if (asset := current_asset(record.snapshot, item)) is not None)
-            for doc in record.snapshot.editorDocuments:
-                if doc.kind == 'subject':
-                    historical.update(ref.assetId for ref in asset_references(doc))
+        if history_summary is None:
+            if records is None:
+                history_summary = self._history_summary(self.projects.history_basis(snapshot.project.id))
+            else:
+                history_summary = self._history_index(records, records_version)
+        historical.update(history_summary[0])
         for doc in snapshot.editorDocuments:
             if doc.kind == 'subject':
                 current.update(ref.assetId for ref in asset_references(doc))
@@ -569,21 +616,20 @@ class CreationHistory:
         return current, current_results, historical
 
     def asset_list(self, project_id, *, text='', usage='all', visibility='all', category='all', offset=0, limit=100):
-        records = self.projects.records(project_id)
-        snapshot = records[0].snapshot
-        current, current_results, historical = self._inventory(snapshot, records=records)
+        basis = self.projects.history_basis(project_id)
+        snapshot = basis.head.snapshot
+        summary = self._history_summary(basis)
+        current, current_results, historical = self._inventory(snapshot, history_summary=summary)
         visible = visible_item_ids(snapshot)
         owners = {}
-        for item in snapshot.canvasItems:
-            asset = current_asset(snapshot, item)
-            if asset:
-                owners.setdefault(asset.id, []).append(dict(itemId=item.id, title=item.title, visible=item.id in visible))
+        for item, asset in owned_assets(snapshot):
+            owners.setdefault(asset.id, []).append(dict(itemId=item.id, title=item.title, visible=item.id in visible))
         query = text.casefold()
         candidates = [(order, asset) for order, asset in enumerate(snapshot.assets)
                       if (asset.id not in historical or asset.id in current)
                       and (visibility == 'all' or any(owner['visible'] for owner in owners.get(asset.id, [])) == (visibility == 'visible'))
                       and (query in asset.name.casefold() or any(query in owner['title'].casefold() for owner in owners.get(asset.id, [])))]
-        statuses = self._usage_many(snapshot, [asset.id for _, asset in candidates], records=records)
+        statuses = self._usage_many(snapshot, [asset.id for _, asset in candidates], history_summary=summary)
         listed = []
         for order, asset in candidates:
             status = statuses[asset.id]

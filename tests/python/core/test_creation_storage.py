@@ -85,6 +85,28 @@ def restarted(projects):
     return CreationProjects(LocalProjects(projects.local.repository))
 
 
+def drop_history_index(store, project_id):
+    from opendirector.infrastructure.creation_commit_log import HISTORY_INDEX_NAME
+    (project_dir(store, project_id) / HISTORY_INDEX_NAME).unlink(missing_ok=True)
+
+
+def history_index_payload(index_path):
+    lines = [json.loads(line) for line in index_path.read_text().splitlines()]
+    records, historical, pins = [], set(), {}
+    for line in lines:
+        records.append(line['entry'])
+        historical.update(line['historical'])
+        for asset, refs in line['pins'].items():
+            pins.setdefault(asset, set()).update(refs)
+    last = lines[-1]
+    return dict(
+        format=last['format'], version=last['version'], projectId=last['projectId'],
+        name=last['name'], head=last['head'], historical=sorted(historical),
+        pins={asset: sorted(refs) for asset, refs in pins.items()},
+        records=list(reversed(records)), checksum=last['checksum'], lines=lines,
+    )
+
+
 def assert_committed(store, command, *, name, cursor):
     snapshot = store.snapshot(command.projectId)
     receipt = store.receipt(command.projectId, command.commandId)
@@ -124,6 +146,9 @@ def test_creation_recovers_from_each_file_commit_checkpoint(projects, stage):
         projects.execute(command)
     restored = restarted(projects)
     receipt = assert_committed(restored, command, name='Recover me', cursor=1)
+    index = history_index_payload(project_dir(restored, command.projectId) / '.opendirector-history-index.jsonl')
+    assert index['head'] == str(command.commandId)
+    assert [entry['commandId'] for entry in index['records']] == [str(command.commandId)]
     assert restored.execute(command) == receipt
     assert len(restored.list_projects()['projects']) == 1
     assert list(restored.intents.glob('*.json')) == []
@@ -144,6 +169,10 @@ def test_rename_recovers_with_snapshot_receipt_and_outbox_together(tmp_path_fact
                 projects.execute(command)
             restored = restarted(projects)
             receipt = assert_committed(restored, command, name=name, cursor=2)
+            index = history_index_payload(project_dir(restored, original.projectId) / '.opendirector-history-index.jsonl')
+            assert index['name'] == name and index['head'] == str(command.commandId)
+            assert [entry['commandId'] for entry in index['records']] == [
+                str(command.commandId), str(original.commandId)]
             assert restored.execute(command) == receipt
             assert restored.receipt(original.projectId, original.commandId).eventCursor == 1
             assert (project_dir(restored, original.projectId) / 'keep.txt').read_text() == 'user-owned data'
@@ -1443,8 +1472,270 @@ def check_first_autosave_after_a_cold_open_reuses_the_warmed_chain(projects, mon
 
 
 @pytest.mark.cpu
+def test_history_sidecar_tracks_commits_renames_and_rejections(projects):
+    from opendirector.infrastructure.creation_commit_log import HISTORY_INDEX_NAME
+    created = create(projects)
+    index_path = project_dir(projects, created.projectId) / HISTORY_INDEX_NAME
+    payload = history_index_payload(index_path)
+    assert payload['format'] == 'opendirector-history-index'
+    assert payload['version'] == 2
+    assert payload['projectId'] == str(created.projectId)
+    assert payload['name'] == 'Example' and payload['head'] == str(created.commandId)
+    assert [entry['commandId'] for entry in payload['records']] == [str(created.commandId)]
+    renamed = rename(created, 'Renamed')
+    assert projects.execute(renamed).status == 'applied'
+    payload = history_index_payload(index_path)
+    assert payload['name'] == 'Renamed' and payload['head'] == str(renamed.commandId)
+    assert [entry['commandId'] for entry in payload['records']] == [
+        str(renamed.commandId), str(created.commandId)]
+    assert payload['records'][0]['previousHead'] == str(created.commandId)
+    assert [entry['cursor'] for entry in payload['records']] == [2, 1]
+    rejected = projects.execute(rename(created, 'Rejected', revision=99))
+    assert rejected.status == 'rejected'
+    payload = history_index_payload(index_path)
+    assert payload['name'] == 'Renamed' and payload['head'] == str(rejected.commandId)
+    assert payload['records'][0]['commandId'] == str(rejected.commandId)
+    assert payload['records'][0]['visible'] is False
+    assert payload['records'][0]['cursor'] == 2
+    assert payload['records'][0]['previousHead'] == str(renamed.commandId)
+    final = projects.execute(rename(created, 'Final', revision=2))
+    assert final.status == 'applied'
+    payload = history_index_payload(index_path)
+    assert payload['name'] == 'Final' and payload['head'] == str(final.commandId)
+    assert [entry['cursor'] for entry in payload['records'][:3]] == [3, 2, 2]
+
+
+@pytest.mark.cpu
+def test_history_sidecar_rebuilds_for_legacy_histories_and_skips_stale_writes(projects, monkeypatch):
+    from opendirector.infrastructure.creation_commit_log import HISTORY_INDEX_NAME
+    created = create(projects)
+    for revision in range(1, 4):
+        assert projects.execute(rename(created, f'Renamed {revision}', revision)).status == 'applied'
+    index_path = project_dir(projects, created.projectId) / HISTORY_INDEX_NAME
+    payload = history_index_payload(index_path)
+    assert len(payload['records']) == 4
+    index_path.unlink()
+    cold = restarted(projects)
+    scanned = []
+    original = cold._history
+    monkeypatch.setattr(cold, '_history', lambda *args: (scanned.append(1), original(*args))[1])
+    basis = cold.history_basis(created.projectId)
+    assert basis.index is None and len(basis.records) == 4
+    assert scanned == [1]
+    rebuilt = history_index_payload(index_path)
+    assert rebuilt['head'] == payload['head']
+    assert len(rebuilt['records']) == 4
+    assert len(cold.history_basis(created.projectId).index.entries) == 4
+    assert scanned == [1]
+    full = cold.records(created.projectId)
+    assert scanned == [1, 1]
+    index_path.unlink()
+    cold._rebuild_history_index(project_dir(cold, created.projectId), full)
+    assert index_path.exists()
+    assert cold.history_basis(created.projectId).index is not None
+    assert scanned == [1, 1]
+    final = projects.execute(rename(created, 'Final', 4))
+    assert final.status == 'applied'
+    current = history_index_payload(index_path)
+    assert current['head'] == str(cold.head(created.projectId)) == str(final.commandId)
+    cold._rebuild_history_index(project_dir(cold, created.projectId), full)
+    assert history_index_payload(index_path)['head'] == current['head']
+    assert len(history_index_payload(index_path)['records']) == 5
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize('verify', [False, True])
+def test_history_sidecar_commit_verifies_ancestry_and_appends_without_replaying(projects, monkeypatch, verify):
+    from opendirector.infrastructure import creation_commit_log as module
+    created = create(projects)
+    for revision in range(1, 5):
+        assert projects.execute(rename(created, f'Renamed {revision}', revision)).status == 'applied'
+    cold = restarted(projects)
+    cold._verify_record_bytes = verify
+    assert cold.history_basis(created.projectId).index is not None
+    index_path = project_dir(cold, created.projectId) / module.HISTORY_INDEX_NAME
+    before = index_path.read_bytes()
+    previous_head = str(cold.head(created.projectId))
+    command = rename(created, 'Final', revision=5)
+    touched = []
+    original_signature = module._file_signature
+
+    def signature(file):
+        if file.parent.name == 'commits':
+            touched.append(file.name)
+        return original_signature(file)
+
+    monkeypatch.setattr(module, '_file_signature', signature)
+    monkeypatch.setattr(cold, '_history', lambda *arguments: pytest.fail('history replayed'))
+    monkeypatch.setattr(module, '_write_history_index_file', lambda *arguments: pytest.fail('sidecar rewritten'))
+    monkeypatch.setattr(cold, '_rebuild_history_index', lambda *arguments, **keywords: pytest.fail('sidecar rebuilt'))
+    assert cold.execute(command).status == 'applied'
+    after = index_path.read_bytes()
+    assert after.startswith(before)
+    assert len(after.splitlines()) == len(before.splitlines()) + 1
+    assert {f'{previous_head}.json', f'{created.commandId}.json'} <= set(touched)
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize('verify', [False, True])
+def test_repeated_snapshots_after_restart_touch_only_the_head_commit(projects, monkeypatch, verify):
+    from opendirector.infrastructure import creation_commit_log as module
+    created = create(projects)
+    for revision in range(1, 8):
+        assert projects.execute(rename(created, f'Renamed {revision}', revision)).status == 'applied'
+    head = str(projects.head(created.projectId))
+    cold = restarted(projects)
+    cold._verify_record_bytes = verify
+    touched = []
+    decoded = []
+    original_signature = module._file_signature
+    original_json = creation_projects.CommitRecord.model_validate_json
+
+    def signature(file):
+        if file.parent.name == 'commits':
+            touched.append(file.name)
+        return original_signature(file)
+
+    def decode(raw, **kwargs):
+        decoded.append(1)
+        return original_json(raw, **kwargs)
+
+    monkeypatch.setattr(module, '_file_signature', signature)
+    monkeypatch.setattr(creation_projects.CommitRecord, 'model_validate_json', decode)
+    for _ in range(4):
+        assert cold.snapshot(created.projectId).project.name == 'Renamed 7'
+    assert decoded == [1]
+    assert set(touched) == {f'{head}.json'}
+
+
+@pytest.mark.cpu
+def test_repeated_opens_after_restart_touch_only_the_head_commit(projects, monkeypatch):
+    from opendirector.infrastructure import creation_commit_log as module
+    created = create(projects)
+    for revision in range(1, 5):
+        assert projects.execute(rename(created, f'Renamed {revision}', revision)).status == 'applied'
+    head = str(projects.head(created.projectId))
+    cold = restarted(projects)
+    cold._verify_record_bytes = True
+    session = str(uuid4())
+    cold.open(created.projectId, session)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with cold._warm_lock:
+            pending = list(cold._warming.values())
+        if not pending:
+            break
+        for event in pending:
+            event.wait(0.05)
+    else:
+        raise AssertionError('background history validation did not finish')
+    touched = []
+    decoded = []
+    original_signature = module._file_signature
+    original_json = creation_projects.CommitRecord.model_validate_json
+
+    def signature(file):
+        if file.parent.name == 'commits':
+            touched.append(file.name)
+        return original_signature(file)
+
+    def decode(raw, **kwargs):
+        decoded.append(1)
+        return original_json(raw, **kwargs)
+
+    monkeypatch.setattr(module, '_file_signature', signature)
+    monkeypatch.setattr(creation_projects.CommitRecord, 'model_validate_json', decode)
+    for _ in range(3):
+        cold.open(created.projectId, session)
+        cold.snapshot(created.projectId)
+    assert decoded == []
+    assert set(touched) == {f'{head}.json'}
+
+
+@pytest.mark.cpu
+def test_history_sidecar_recovers_torn_tail_and_skips_duplicate_append(projects):
+    from opendirector.infrastructure.creation_commit_log import HISTORY_INDEX_NAME
+    created = create(projects)
+    for revision in range(1, 4):
+        assert projects.execute(rename(created, f'Renamed {revision}', revision)).status == 'applied'
+    index_path = project_dir(projects, created.projectId) / HISTORY_INDEX_NAME
+    full = index_path.read_bytes()
+    index_path.write_bytes(full[:-17])
+    cold = restarted(projects)
+    rebuilt = cold.history_basis(created.projectId)
+    assert rebuilt.index is None and len(rebuilt.records) == 4
+    assert index_path.read_bytes().endswith(b'\n')
+    assert len(index_path.read_text().splitlines()) == 4
+    assert cold.history_basis(created.projectId).index is not None
+    lines = index_path.read_text().splitlines()
+    records = cold.records(created.projectId)
+    cold._update_history_index(project_dir(cold, created.projectId), records[0], records[1])
+    assert index_path.read_text().splitlines() == lines
+    index_path.write_text('\n'.join(lines[:-1]) + '\n')
+    cold._update_history_index(project_dir(cold, created.projectId), records[0], records[1])
+    assert index_path.read_text().splitlines() == lines
+
+
+@pytest.mark.cpu
+def test_legacy_commit_materializes_sidecar_once(projects, monkeypatch):
+    from opendirector.infrastructure import creation_commit_log as module
+    from opendirector.infrastructure.creation_commit_log import HISTORY_INDEX_NAME
+    created = create(projects)
+    for revision in range(1, 4):
+        assert projects.execute(rename(created, f'Renamed {revision}', revision)).status == 'applied'
+    index_path = project_dir(projects, created.projectId) / HISTORY_INDEX_NAME
+    index_path.unlink()
+    cold = restarted(projects)
+    writes = []
+    original = module._write_history_index_file
+    monkeypatch.setattr(module, '_write_history_index_file',
+                        lambda path, lines: (writes.append(1), original(path, lines))[1])
+    assert cold.execute(rename(created, 'Final', 4)).status == 'applied'
+    payload = history_index_payload(index_path)
+    assert payload['head'] == str(cold.head(created.projectId))
+    assert len(payload['records']) == 5
+    assert payload['lines'][-1]['entry']['previousHead'] == payload['lines'][-2]['head']
+    assert writes == [1]
+    assert cold.execute(rename(created, 'Final 2', 5)).status == 'applied'
+    assert writes == [1]
+    assert len(history_index_payload(index_path)['lines']) == 6
+
+
+@pytest.mark.cpu
+def test_history_basis_waits_for_published_sidecar_append(projects, monkeypatch):
+    from opendirector.infrastructure import creation_commit_log as module
+    created = create(projects)
+    reader = restarted(projects)
+    assert reader.history_basis(created.projectId).index is not None
+    append_started, release_append = Event(), Event()
+    original = module._append_history_index_file
+
+    def delayed(path, line):
+        append_started.set()
+        assert release_append.wait(5)
+        return original(path, line)
+
+    monkeypatch.setattr(module, '_append_history_index_file', delayed)
+    monkeypatch.setattr(reader, '_read_history_with_path',
+                        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError('full replay')))
+    with ThreadPoolExecutor(max_workers=1) as writers:
+        written = writers.submit(projects.execute, rename(created, 'Concurrent', 1))
+        assert append_started.wait(5)
+        with ThreadPoolExecutor(max_workers=1) as readers:
+            reading = readers.submit(reader.history_basis, created.projectId)
+            time.sleep(0.05)
+            assert not reading.done()
+            release_append.set()
+            basis = reading.result(timeout=5)
+        assert written.result(timeout=5).status == 'applied'
+    assert basis.index is not None
+    assert basis.head.snapshot.project.name == 'Concurrent'
+
+
+@pytest.mark.cpu
 def test_write_replays_outside_catalog_lock_and_rechecks_changed_head(projects, monkeypatch):
     created = create(projects)
+    drop_history_index(projects, created.projectId)
     planned = rename(created, 'Final', revision=2)
     intervening = rename(created, 'Intervening', revision=1)
     history = projects._history
@@ -1456,6 +1747,7 @@ def test_write_replays_outside_catalog_lock_and_rechecks_changed_head(projects, 
         scanned.append(manifest.head)
         if len(scanned) == 1:
             assert projects.execute(intervening).status == 'applied'
+            drop_history_index(projects, created.projectId)
         return records
 
     monkeypatch.setattr(projects, '_history', advance)
@@ -1543,6 +1835,7 @@ def check_caught_up_changes_joins_the_open_warm(projects, monkeypatch):
     created = create(projects)
     for revision in range(1, 12):
         assert projects.execute(rename(created, f'Renamed {revision}', revision)).status == 'applied'
+    drop_history_index(projects, created.projectId)
     cold = restarted(projects)
     started, release, waited = threading.Event(), threading.Event(), threading.Event()
     calls = []
@@ -1600,6 +1893,7 @@ def check_failed_warm_is_retried_and_a_start_failure_does_not_stick(projects, mo
     import threading
     created = create(projects)
     assert projects.execute(rename(created)).status == 'applied'
+    drop_history_index(projects, created.projectId)
     cold = restarted(projects)
     head = str(cold.head(created.projectId))
     key = (str(created.projectId), head)
@@ -1684,6 +1978,7 @@ def check_autosave_racing_the_warm_joins_it_instead_of_replaying_in_parallel(pro
     created = create(projects)
     for revision in range(1, 25):
         assert projects.execute(rename(created, f'Renamed {revision}', revision)).status == 'applied'
+    drop_history_index(projects, created.projectId)
     cold = restarted(projects)
     started, release = threading.Event(), threading.Event()
     replay_after_release = []
@@ -1706,9 +2001,49 @@ def check_autosave_racing_the_warm_joins_it_instead_of_replaying_in_parallel(pro
         assert not save.done()  # It waits for the warm instead of replaying the chain itself.
         release.set()
         assert save.result(timeout=10).status == 'applied'
-    # First replay is the warm; the save only replays after it was released and
-    # therefore hits the warmed record cache.
-    assert replay_after_release == [False, True]
+    assert replay_after_release == [False]
+
+
+@pytest.mark.cpu
+@pytest.mark.parametrize('verify', [False, True])
+def test_warm_history_index_rejects_corrupt_ancestor_before_update(projects, verify):
+    from opendirector.application.creation.creation_history import CreationHistory
+    created = create(projects)
+    projects.execute(rename(created))
+    cold = restarted(projects)
+    cold._verify_record_bytes = verify
+    CreationHistory(cold).reference_catalog(created.projectId)
+    directory = project_dir(cold, created.projectId)
+    ancestor = directory / 'commits' / f'{created.commandId}.json'
+    ancestor.write_bytes(b'{')
+    manifest_before = (directory / 'project.json').read_bytes()
+    with pytest.raises(ProjectError) as blocked:
+        cold.execute(rename(created, 'Saved', revision=2))
+    assert blocked.value.code == 'storage_unavailable'
+    assert (directory / 'project.json').read_bytes() == manifest_before
+
+
+@pytest.mark.cpu
+def test_warm_verified_history_index_rejects_same_signature_ancestor_rewrite(projects, monkeypatch):
+    from opendirector.application.creation.creation_history import CreationHistory
+    from opendirector.infrastructure import creation_commit_log
+    created = create(projects)
+    projects.execute(rename(created))
+    cold = restarted(projects)
+    cold._verify_record_bytes = True
+    CreationHistory(cold).reference_catalog(created.projectId)
+    directory = project_dir(cold, created.projectId)
+    ancestor = directory / 'commits' / f'{created.commandId}.json'
+    original_signature = creation_commit_log._file_signature
+    fixed = original_signature(ancestor)
+    monkeypatch.setattr(creation_commit_log, '_file_signature',
+                        lambda path: fixed if path == ancestor else original_signature(path))
+    ancestor.write_bytes(b'!' * ancestor.stat().st_size)
+    manifest_before = (directory / 'project.json').read_bytes()
+    with pytest.raises(ProjectError) as blocked:
+        cold.execute(rename(created, 'Saved', revision=2))
+    assert blocked.value.code == 'storage_unavailable'
+    assert (directory / 'project.json').read_bytes() == manifest_before
 
 
 @pytest.mark.cpu

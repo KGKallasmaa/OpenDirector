@@ -6,6 +6,8 @@ import { useT } from "../../../i18n/I18nProvider.tsx";
 import { downloadFile, downloadFilename } from "../../library/assets.ts";
 import type { CanvasNode } from "../../providers/model.ts";
 import { AssetMedia } from "../../library/useAssetMedia.tsx";
+import { MotionCardPreview } from "../../motion/MotionCardPreview.tsx";
+import { hasWebMotionContent } from "../../motion/motionWebDoc.ts";
 import { IconButton } from "./workspaceChrome.tsx";
 
 export function WorkspacePreview({ preview, onClose, onDownloadNode }: {
@@ -56,6 +58,17 @@ export function WorkspacePreview({ preview, onClose, onDownloadNode }: {
   else if (kind === "image" && src) body = <AssetMedia as="img" src={src} alt={title} onError={unavailable} />;
   else if (kind === "video" && src) body = <AssetMedia as="video" src={src} controls onError={unavailable} />;
   else if (kind === "audio" && src) body = <AssetMedia as="audio" src={src} controls onError={unavailable} />;
+  else if (isNode && kind === "motion" && preview.data.motion && hasWebMotionContent(preview.data.motion.web)) {
+    const motion = preview.data.motion;
+    body = (
+      <div
+        className="cw-preview-motion-frame"
+        style={{ aspectRatio: `${motion.width || 1920} / ${motion.height || 1080}` }}
+      >
+        <MotionCardPreview motion={motion} />
+      </div>
+    );
+  }
   else if (text) body = <pre>{text}</pre>;
   else body = <p>{src || kind === "file" ? t("canvas.workspace.preview.fileHint") : t("canvas.workspace.preview.emptyHint")}</p>;
   return (

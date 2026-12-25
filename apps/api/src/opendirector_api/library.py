@@ -3,11 +3,12 @@
 Browsing reads saved project state without taking an editing lease; source
 preparation verifies bytes and preserves node identity until confirmation.
 """
+from types import SimpleNamespace
 from uuid import UUID
 from typing import Literal
 
 from fastapi import APIRouter, Header, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -15,7 +16,8 @@ from opendirector.application.library.library import Library
 from opendirector.application.library.subject_library import SubjectLibrary
 from opendirector.application.creation.canvas_sources import CanvasSources
 from opendirector.media import thumbnails
-from opendirector_api.creation import media_response
+from opendirector_api.localization import localized_error
+from opendirector_api.media_responses import media_response
 
 # Node revisions cover the asset fingerprint, so a revision-addressed URL never
 # changes content and browsers may keep it instead of refetching megabytes.
@@ -93,7 +95,8 @@ def library_routes(projects):
         return sources.prepare(project_id, value.nodeId, value.revision, value.slot, value.subject)
 
     @router.get('/canvases/{project_id}/nodes/{node_id}/media/{slot}')
-    def canvas_source_media(project_id: UUID, node_id: str, slot: str, revision: str = Query(pattern=r'^[0-9a-f]{64}$'),
+    def canvas_source_media(project_id: UUID, node_id: str, slot: str, request: Request,
+                            revision: str = Query(pattern=r'^[0-9a-f]{64}$'),
                             size: str = Query(default='', pattern=r'^(|thumb)$'),
                             range_header: str | None = Header(default=None, alias='Range')):
         preview_key = f'{node_id}:{revision}:{slot}'
@@ -103,17 +106,33 @@ def library_routes(projects):
             known = thumbnails.lookup(preview_key)
             if known is not None:
                 return Response(known, media_type='image/jpeg', headers={'Cache-Control': MEDIA_CACHE})
-            data, value = sources.media(project_id, node_id, revision, slot, thumbnail=True)
-            rendered = thumbnails.preview(preview_key, data, value.get('kind') or '')
+        stream, asset, value = sources.open_media(project_id, node_id, revision, slot)
+        src = value.get('src', '')
+        mime = value.get('mimeType') or (src[5:].split(';', 1)[0] if src.startswith('data:') else 'application/octet-stream')
+        if size == 'thumb':
+            try:
+                rendered = thumbnails.preview_stream(
+                    preview_key, stream, value.get('kind') or '', mime_type=mime)
+            finally:
+                stream.close()
             if rendered:
                 return Response(rendered, media_type='image/jpeg', headers={'Cache-Control': MEDIA_CACHE})
-            src = value.get('src', '')
-            mime = value.get('mimeType') or (src[5:].split(';', 1)[0] if src.startswith('data:') else 'application/octet-stream')
-            return Response(data, media_type=mime, headers={'Cache-Control': MEDIA_CACHE})
-        stream, asset, _ = sources.open_media(project_id, node_id, revision, slot)
+            return JSONResponse(
+                {
+                    'code': 'thumbnail_unavailable',
+                    'detail': localized_error(
+                        request,
+                        chinese='暂时无法生成该素材的预览图。',
+                        status=404,
+                        code='thumbnail_unavailable',
+                    ),
+                },
+                status_code=404,
+                headers={'Cache-Control': 'no-store'},
+            )
         return media_response(
             stream, asset.metadata,
-            {'Cache-Control': MEDIA_CACHE, 'Accept-Ranges': 'bytes'},
+            {'Accept-Ranges': 'bytes', 'Cache-Control': MEDIA_CACHE},
             range_header, close=stream.close,
         )
 
@@ -152,15 +171,29 @@ def library_routes(projects):
         return library.get(item_id)
 
     @router.get('/items/{item_id}/content')
-    def item_content(item_id: UUID):
-        data, item = library.content(item_id)
-        return Response(content=data, media_type=item.metadata.mimeType if item.metadata else 'application/octet-stream')
+    def item_content(item_id: UUID, range_header: str | None = Header(default=None, alias='Range')):
+        stream, item = library.open_content(item_id)
+        metadata = item.metadata
+        if metadata is None:
+            stream.seek(0, 2)
+            metadata = SimpleNamespace(size=stream.tell(), mimeType='application/octet-stream')
+            stream.seek(0)
+        return media_response(
+            stream, metadata,
+            {'Accept-Ranges': 'bytes'},
+            range_header, close=stream.close,
+        )
 
     @router.post('/items/upload')
     async def upload(request: Request, name: str = Query(min_length=1, max_length=255)):
-        data = await request.body()
         mime = request.headers.get('content-type') or 'application/octet-stream'
-        return await run_in_threadpool(library.upload, data, name, mime)
+        writer = await run_in_threadpool(library.begin_upload, name, mime)
+        try:
+            async for chunk in request.stream():
+                await run_in_threadpool(writer.write, chunk)
+            return await run_in_threadpool(writer.finish)
+        finally:
+            writer.abort()
 
     @router.post('/items/from-canvas-inline')
     async def from_canvas_inline(
@@ -176,15 +209,20 @@ def library_routes(projects):
         holds those bytes; this stores them as a library blob (invariant L1).
         """
         from opendirector.domain.creation.library import LibraryOrigin
-        data = await request.body()
         mime = request.headers.get('content-type') or 'application/octet-stream'
         # A canvas origin must name its project; without one the entry is
         # simply recorded as an upload instead of failing validation later.
         origin = LibraryOrigin(
             type='canvas', projectId=project_id, assetId=asset_id,
         ) if project_id else None
-        return await run_in_threadpool(
-            lambda: library.upload(data, name, mime, origin=origin))
+        writer = await run_in_threadpool(
+            lambda: library.begin_upload(name, mime, origin=origin))
+        try:
+            async for chunk in request.stream():
+                await run_in_threadpool(writer.write, chunk)
+            return await run_in_threadpool(writer.finish)
+        finally:
+            writer.abort()
 
     @router.post('/items/from-canvas')
     async def from_canvas(value: CanvasImport):

@@ -272,3 +272,93 @@ def test_trash_writes_nothing_inside_projects(client, tmp_path, store):
 
     after = {p.name: p.stat().st_mtime_ns for p in directory.rglob('*') if p.is_file()}
     assert before == after
+
+
+def test_item_content_supports_byte_ranges(client):
+    payload = png('navy')
+    item = upload(client, payload, 'range.png').json()
+    url = f"/api/library/items/{item['id']}/content"
+
+    full = client.get(url)
+    assert full.status_code == 200 and full.content == payload
+    assert full.headers['accept-ranges'] == 'bytes'
+
+    partial = client.get(url, headers={'Range': 'bytes=2-9'})
+    assert partial.status_code == 206 and partial.content == payload[2:10]
+    assert partial.headers['content-range'] == f'bytes 2-9/{len(payload)}'
+    assert partial.headers['content-length'] == '8'
+    assert partial.headers['accept-ranges'] == 'bytes'
+    assert client.get(url, headers={'Range': 'bytes=-8'}).content == payload[-8:]
+    assert client.get(url, headers={'Range': 'bytes=8-'}).content == payload[8:]
+    for invalid in ['bytes=900000-', 'bytes=9-1', 'bytes=-0', 'bytes=0-1,3-4', 'not-a-range']:
+        rejected = client.get(url, headers={'Range': invalid})
+        assert rejected.status_code == 416
+        assert rejected.headers['content-range'] == f'bytes */{len(payload)}'
+
+
+def test_upload_streams_and_stops_at_size_limit(app, client, monkeypatch):
+    """Over-limit bodies are rejected while streaming, without consuming the rest."""
+    import asyncio
+    import httpx
+    from opendirector.application.library import library as library_module
+
+    tmp_path, application = app
+    monkeypatch.setattr(library_module, 'MAX_LIBRARY_BYTES', 8)
+
+    for path in ['/api/library/items/upload?name=big.bin',
+                 '/api/library/items/from-canvas-inline?name=big.bin']:
+        consumed = []
+
+        async def chunks():
+            for index in range(20):
+                consumed.append(index)
+                yield b'x' * 4
+
+        async def run():
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=application),
+                base_url='http://testserver',
+                headers={'X-OpenDirector-Request': '1'},
+            ) as streaming:
+                return await streaming.post(
+                    path, content=chunks(),
+                    headers={'content-type': 'application/octet-stream'})
+
+        response = asyncio.run(run())
+        assert response.status_code == 413, response.text
+        assert len(consumed) == 3
+        assert client.get('/api/library/items').json() == []
+        assert list((tmp_path / '.opendirector' / 'library' / 'blobs').iterdir()) == []
+
+
+def test_upload_at_exact_limit_succeeds(client, monkeypatch):
+    from opendirector.application.library import library as library_module
+
+    monkeypatch.setattr(library_module, 'MAX_LIBRARY_BYTES', 8)
+    response = upload(client, b'12345678', name='exact.bin', mime='application/octet-stream')
+    assert response.status_code == 200, response.text
+    item = response.json()
+    assert item['metadata']['size'] == 8
+    assert client.get(f"/api/library/items/{item['id']}/content").content == b'12345678'
+
+
+def test_canvas_import_reuses_library_size_limit(app, client, store, monkeypatch):
+    from opendirector.application.library import library as library_module
+
+    tmp_path, _ = app
+    payload = png('olive')
+    project_id, asset_id = seed_canvas_asset(store, data=payload)
+    body = {'projectId': str(project_id), 'assetId': str(asset_id), 'name': 'canvas.png'}
+
+    monkeypatch.setattr(library_module, 'MAX_LIBRARY_BYTES', len(payload) - 1)
+    rejected = client.post('/api/library/items/from-canvas', json=body)
+    assert rejected.status_code == 413, rejected.text
+    assert client.get('/api/library/items').json() == []
+    assert list((tmp_path / '.opendirector' / 'library' / 'blobs').iterdir()) == []
+
+    monkeypatch.setattr(library_module, 'MAX_LIBRARY_BYTES', len(payload))
+    accepted = client.post('/api/library/items/from-canvas', json=body)
+    assert accepted.status_code == 200, accepted.text
+    item = accepted.json()
+    assert item['metadata']['size'] == len(payload)
+    assert client.get(f"/api/library/items/{item['id']}/content").content == payload
