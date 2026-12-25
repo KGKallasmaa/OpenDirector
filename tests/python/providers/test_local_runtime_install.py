@@ -704,6 +704,92 @@ def test_explicit_hub_succeeds_before_any_probe(tmp_path, monkeypatch):
     assert asyncio.run(route.select()) == 'https://preferred.example'
 
 
+def test_artifact_route_races_sources_and_falls_back(tmp_path, monkeypatch):
+    policy = sources.policy_for(tmp_path)
+    candidates = [
+        sources.ArtifactSource('modelscope', 'https://modelscope.cn/model.bin'),
+        sources.ArtifactSource('huggingface', 'https://huggingface.co/model.bin'),
+        sources.ArtifactSource('huggingface', 'https://hf-mirror.com/model.bin', mirror=True),
+    ]
+    timings = {
+        candidates[0].url: 200,
+        candidates[1].url: 300,
+        candidates[2].url: 100,
+    }
+
+    async def probe(client, url, size, timeout):
+        assert size == 123
+        return timings[url]
+
+    monkeypatch.setattr(sources, 'artifact_probe', probe)
+    route = sources.ArtifactRoute(tmp_path, candidates, 123, policy=policy, error_path='model.bin')
+    assert asyncio.run(route.select()) == candidates[1].url
+    assert route.current_name == 'huggingface'
+    assert route.retry
+    route.failed()
+    assert candidates[1].url in sources.read_health(tmp_path / 'source-health.json')[0]
+    assert asyncio.run(route.select()) == candidates[0].url
+    route.failed()
+    assert asyncio.run(route.select()) == candidates[2].url
+    route.failed()
+    assert not route.retry
+
+
+def test_artifact_route_skips_failed_probe_and_records_cooldown(tmp_path, monkeypatch):
+    policy = sources.policy_for(tmp_path)
+    candidates = [
+        sources.ArtifactSource('modelscope', 'https://modelscope.cn/model.bin'),
+        sources.ArtifactSource('huggingface', 'https://huggingface.co/model.bin'),
+    ]
+
+    async def probe(client, url, size, timeout):
+        return None if 'huggingface.co' in url else 200
+
+    monkeypatch.setattr(sources, 'artifact_probe', probe)
+    route = sources.ArtifactRoute(tmp_path, candidates, 123, policy=policy, error_path='model.bin')
+    assert asyncio.run(route.select()) == candidates[0].url
+    assert candidates[1].url in sources.read_health(tmp_path / 'source-health.json')[0]
+    route.failed()
+    assert route.retry
+    assert asyncio.run(route.select()) == candidates[1].url
+    route.failed()
+    assert not route.retry
+    with pytest.raises(Exception) as error:
+        asyncio.run(route.select())
+    assert getattr(error.value, 'code', None) == 'local_h3_download'
+
+
+def test_moss_artifact_route_includes_modelscope_and_huggingface(tmp_path, monkeypatch):
+    from opendirector.local_h3 import moss
+    from opendirector.local_h3.moss_runtime import MossInstaller
+
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
+    monkeypatch.delenv('HF_ENDPOINT', raising=False)
+    monkeypatch.delenv('HF_HUB_OFFLINE', raising=False)
+    (tmp_path / 'download-sources.toml').write_text('[policy]\nmode="official-only"', encoding='utf-8')
+    installer = MossInstaller(tmp_path / 'moss')
+    route = installer.artifact_route(moss.VAE)
+    urls = {item.name: item.url for item in route.candidates}
+    assert urls['modelscope'] == (
+        'https://modelscope.cn/models/Comfy-Org/MOSS-Image/resolve/master/'
+        'vae/flux2-vae_small.safetensors'
+    )
+    assert urls['huggingface'] == moss.url(moss.VAE)
+    lora = installer.artifact_route(moss.LORA)
+    assert any(
+        item.name == 'modelscope' and item.url.endswith(
+            '/models/lvladikov/MOSS-SFT-Distill-4step-LoRA/resolve/master/_archive/checkpoints/'
+            'moss_sft_4step_rank_64_lora_chk00060000_comfyui.safetensors'
+        )
+        for item in lora.candidates
+    )
+    for source in ('huggingface', 'modelscope'):
+        assert installer.artifact_route(moss.INT8).candidates
+
+    monkeypatch.setenv('HF_ENDPOINT', 'https://preferred.example')
+    assert installer.artifact_route(moss.VAE) is None
+
+
 def test_platform_miss_beats_first_locked_wheel_and_failed_probes_are_bounded(tmp_path, monkeypatch):
     origin = sources.ORIGINS['pypi']
     urls = [origin + name for name in ('win_amd64.whl', 'common-py3-none-any.whl', 'macosx_arm64.whl')]

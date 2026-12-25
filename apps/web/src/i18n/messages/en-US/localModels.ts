@@ -280,4 +280,11 @@ export const localModels = {
   "localLogs.previous": "Previous attempt failed",
   "localLogs.device": "Device",
   "localLogs.new": "{count} new lines",
+  "localModels.frameworkDownload": "Download",
+  "localModels.frameworkDelete": "Delete",
+  "localModels.frameworkInstalledHint": "Installed models can be deployed directly without downloading again.",
+  "localModels.frameworkNotInstalledHint": "Downloaded automatically when you deploy a supported model, or you can download it separately here.",
+  "localModels.frameworkUnavailableHint": "Installation and use are available only on the supported platform and device.",
+  "localModels.frameworkInUse": "The inference environment is in use. Stop the related models first.",
+  "localModels.error.frameworkBusy": "The inference environment is in use by a model or deployment. Stop the model or wait for setup to finish, then try again.",
 } as const;

@@ -549,3 +549,24 @@ def test_cold_hf_cache_on_independent_mount_checks_the_actual_weight_volume(
         if attached:
             subprocess.run(['hdiutil', 'detach', '-quiet', str(mount)],
                            check=True, capture_output=True, timeout=30)
+
+
+def test_os_name_reports_windows_release_from_build(monkeypatch):
+    monkeypatch.setattr(local_hardware.platform, 'system', lambda: 'Windows')
+    for release, version, expected in [
+        ('11', '10.0.26300', 'Windows 11'),
+        ('10', '10.0.22631', 'Windows 11'),
+        ('10', '10.0.19045', 'Windows 10'),
+    ]:
+        monkeypatch.setattr(local_hardware.platform, 'release', lambda release=release: release)
+        monkeypatch.setattr(local_hardware.platform, 'version', lambda version=version: version)
+        assert local_hardware.os_name() == expected
+    monkeypatch.setattr(local_hardware.platform, 'release', lambda: '')
+    monkeypatch.setattr(local_hardware.platform, 'version', lambda: '')
+    assert local_hardware.os_name() == 'Windows'
+
+
+def test_os_name_reports_macos_major_version(monkeypatch):
+    monkeypatch.setattr(local_hardware.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(local_hardware.platform, 'mac_ver', lambda: ('15.5.0', (), 'arm64'))
+    assert local_hardware.os_name() == 'macOS 15'
