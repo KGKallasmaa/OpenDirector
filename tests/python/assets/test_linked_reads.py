@@ -1,5 +1,6 @@
 """Published media reads and cross-project staging."""
 from io import BytesIO
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -251,6 +252,72 @@ def test_workshop_local_copy_and_library_use_verified_source(published, tmp_path
     item = library.add_from_canvas(asset.projectId, asset.id)
     assert library.content(item.id)[0] == source.read_bytes()
     assert not (side.parent / asset.path).exists()
+
+
+def test_library_import_rejects_changed_same_size_linked_original(published, tmp_path):
+    from fastapi.testclient import TestClient
+    from opendirector_api.main import create_app
+
+    service, _, asset, source, _ = published
+    original = source.read_bytes()
+    source.write_bytes(b'!' + original[1:])
+    app = create_app(service.projects.local, desktop_media=(tmp_path / 'profile', 'b' * 64))
+    blobs = service.projects.library_state_dir / 'library' / 'blobs'
+    with TestClient(app, headers={'X-OpenDirector-Request': '1'}) as client:
+        response = client.post('/api/library/items/from-canvas', json={
+            'projectId': str(asset.projectId), 'assetId': str(asset.id), 'name': 'changed.png'})
+        assert response.status_code == 409, response.text
+        assert response.json()['code'] == 'content_changed'
+        assert client.get('/api/library/items').json() == []
+        assert list(blobs.iterdir()) == []
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg'), reason='requires FFmpeg')
+def test_canvas_source_thumbnail_rejects_linked_original_changed_during_render(published, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from opendirector.application.creation.canvas_sources import CanvasSources
+    from opendirector.application.creation.creation_canvas import asset_ref
+    from opendirector.media import thumbnails
+    from opendirector_api.main import create_app
+
+    service, session, asset, source, _ = published
+    pid = asset.projectId
+    node = uuid4()
+    show = command(
+        pid, 'canvas.show',
+        item=dict(id=node, projectId=pid, kind='image', binding=dict(role='material', objectRef=asset_ref(asset))),
+    )
+    assert service.projects.execute(show, session=session).status == 'applied'
+    row, = CanvasSources(service.projects).list(pid)
+    url = f'/api/library/canvases/{pid}/nodes/{node}/media/main'
+    preview_key = f'{node}:{row["revision"]}:main'
+    original = source.read_bytes()
+    real_render = thumbnails._render_stream
+
+    def render_and_change(stream, kind, mime_type):
+        rendered = real_render(stream, kind, mime_type)
+        before = source.stat()
+        source.write_bytes(b'!' + original[1:])
+        os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns + 5_000_000_000))
+        return rendered
+
+    monkeypatch.setattr(thumbnails, '_render_stream', render_and_change)
+    app = create_app(service.projects.local, desktop_media=(tmp_path / 'profile', 'b' * 64))
+    with TestClient(app, headers={'X-OpenDirector-Request': '1'}) as client:
+        before = client.get(url, params={'revision': row['revision']}, headers={'Range': 'bytes=0-7'})
+        assert before.status_code == 206 and before.content == original[:8]
+        failed = client.get(url, params={'revision': row['revision'], 'size': 'thumb'},
+                            headers={'Accept-Language': 'en-US'})
+        assert failed.status_code == 404, failed.text
+        assert failed.headers['content-type'].startswith('application/json')
+        assert failed.headers['cache-control'] == 'no-store'
+        assert failed.json()['code'] == 'thumbnail_unavailable'
+        assert original not in failed.content
+        assert thumbnails.lookup(preview_key) is None
+        explicit = client.get(url, params={'revision': row['revision']}, headers={'Range': 'bytes=0-7'})
+        assert explicit.status_code == 409, explicit.text
+        assert explicit.json()['code'] == 'content_changed'
+        assert original[:8] not in explicit.content
 
 
 @pytest.mark.parametrize('existing', [False, True])

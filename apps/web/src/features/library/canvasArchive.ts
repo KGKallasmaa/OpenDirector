@@ -1,5 +1,9 @@
 import { dataUrlToBlob, downloadFilename } from "./downloadAssets.ts";
-import type { CanvasDocument, TimelineTextSourceView } from "../providers/model.ts";
+import type {
+  CanvasDocument,
+  CanvasNode,
+  TimelineTextSourceView,
+} from "../providers/model.ts";
 import {
   TIMELINE_TEXT_CAPABILITY,
   timelineHasTextResources,
@@ -22,6 +26,46 @@ export const CANVAS_ASSET_DIRECTORY = "assets";
 const UNSAFE_FILE_NAME = /[\\/:*?"<>|\u0000-\u001f\u007f]/g;
 /** Field names that hold media: node sources, palettes and adopted outputs. */
 export const MEDIA_FIELDS = new Set(["src", "sourceImageUri", "output"]);
+
+function isMediaField(
+  key: string,
+  nodeType?: CanvasNode["type"],
+): boolean {
+  return MEDIA_FIELDS.has(key) && !(key === "output" && nodeType === "text");
+}
+
+function hasTransientBlob(
+  value: unknown,
+  path = "",
+  nodeType?: CanvasNode["type"],
+): boolean {
+  if (typeof value === "string") {
+    if (
+      nodeType === "text" &&
+      (path === "data.text" || path === "data.generationEvidence.output")
+    )
+      return false;
+    return /^blob:/i.test(value);
+  }
+  if (!value || typeof value !== "object") return false;
+  return Object.entries(value as Record<string, unknown>).some(([key, entry]) =>
+    hasTransientBlob(entry, path ? `${path}.${key}` : key, nodeType),
+  );
+}
+
+function documentHasTransientBlob(document: CanvasDocument): boolean {
+  if (
+    [...document.nodes, ...(document.hiddenNodes ?? [])].some((node) =>
+      hasTransientBlob(node, "", node.type),
+    )
+  )
+    return true;
+  for (const [key, value] of Object.entries(document)) {
+    if (key === "nodes" || key === "hiddenNodes") continue;
+    if (hasTransientBlob(value, key)) return true;
+  }
+  return false;
+}
 
 function textResources(document: CanvasDocument) {
   return [...document.nodes, ...(document.hiddenNodes ?? [])].flatMap(
@@ -54,6 +98,12 @@ function hasText(document: CanvasDocument): boolean {
   );
 }
 
+function hasTextNodes(document: CanvasDocument): boolean {
+  return [...document.nodes, ...(document.hiddenNodes ?? [])].some(
+    (node) => node.type === "text",
+  );
+}
+
 export interface CanvasArchive {
   blob: Blob;
   filename: string;
@@ -74,13 +124,26 @@ async function readMedia(src: string): Promise<Blob> {
   return response.blob();
 }
 
+function codePoints(value: string): string[] {
+  const points: string[] = [];
+  for (const point of value) {
+    const code = point.charCodeAt(0);
+    points.push(
+      point.length === 1 && code >= 0xd800 && code <= 0xdfff
+        ? "\uFFFD"
+        : point,
+    );
+  }
+  return points;
+}
+
 function fileName(value: string, fallback: string): string {
   const cleaned = value
     .replace(UNSAFE_FILE_NAME, "_")
     .replace(/\s+/g, "_")
     .replace(/_+/g, "_")
     .replace(/^[._]+|[._]+$/g, "");
-  return cleaned.slice(0, 80) || fallback;
+  return codePoints(cleaned).slice(0, 80).join("") || fallback;
 }
 
 function uniquePath(
@@ -211,7 +274,8 @@ export async function buildCanvasArchive(
     value: unknown,
     title: string,
     mimeType: string,
-    provenance?: ArchiveProvenance,
+    provenance: ArchiveProvenance | undefined,
+    nodeType: CanvasNode["type"],
   ): Promise<void> => {
     if (!value || typeof value !== "object") return;
     const record = value as Record<string, unknown>;
@@ -223,7 +287,7 @@ export async function buildCanvasArchive(
       asProvenance(record.generationProvenance) ?? provenance;
     for (const [key, entry] of Object.entries(record)) {
       if (
-        MEDIA_FIELDS.has(key) &&
+        isMediaField(key, nodeType) &&
         typeof entry === "string" &&
         (/^(data|blob):/i.test(entry) ||
           parseAssetSource(entry) ||
@@ -233,7 +297,7 @@ export async function buildCanvasArchive(
       )
         record[key] = await register(entry, ownTitle, ownType, ownProvenance);
       else if (typeof entry === "object")
-        await visit(entry, ownTitle, ownType, ownProvenance);
+        await visit(entry, ownTitle, ownType, ownProvenance, nodeType);
     }
   };
 
@@ -246,7 +310,8 @@ export async function buildCanvasArchive(
       );
     view.src = await register(view.src, view.title, view.mimeType);
   }
-  await visit(copy, document.title, "");
+  for (const node of [...copy.nodes, ...(copy.hiddenNodes ?? [])])
+    await visit(node, document.title, "", undefined, node.type);
   if (paths.size > 0) {
     const exportMap = new Map<string, string>();
     for (const [origSrc, pendingPath] of paths) {
@@ -287,9 +352,9 @@ export async function buildCanvasArchive(
     }
   }
 
-  const canvasJson = `${JSON.stringify(copy, null, 2)}\n`;
-  if (/:\s*"blob:/i.test(canvasJson))
+  if (documentHasTransientBlob(copy))
     throw new Error(tNow("errors.archive.transientMedia"));
+  const canvasJson = `${JSON.stringify(copy, null, 2)}\n`;
 
   const manifest = {
     magic: CANVAS_ARCHIVE_MAGIC,
@@ -297,6 +362,7 @@ export async function buildCanvasArchive(
     ...(hasText(copy)
       ? { requiredCapabilities: [TIMELINE_TEXT_CAPABILITY] }
       : {}),
+    ...(hasTextNodes(copy) ? { textEvidence: "literal" } : {}),
     name: document.title,
     exportedAt: (options.now ?? new Date()).toISOString(),
     document: CANVAS_DOCUMENT_ENTRY,
@@ -342,6 +408,7 @@ interface ArchiveManifest {
   formatVersion?: unknown;
   document?: unknown;
   requiredCapabilities?: unknown;
+  textEvidence?: unknown;
   assets?: {
     path?: unknown;
     mimeType?: unknown;
@@ -431,6 +498,9 @@ export async function readCanvasArchive(
     (version === 3 && !capabilities.includes(TIMELINE_TEXT_CAPABILITY))
   )
     throw new Error(tNow("errors.timeline.capabilityUnsupported"));
+  const legacyTextEvidence = manifest.textEvidence === undefined;
+  if (!legacyTextEvidence && manifest.textEvidence !== "literal")
+    throw new Error(tNow("errors.archive.manifestInvalid"));
   const documentPath =
     typeof manifest.document === "string" && manifest.document
       ? manifest.document
@@ -478,35 +548,54 @@ export async function readCanvasArchive(
   const restoredUrls = new Map<string, string>();
   // Keyed by the inline data URL the document ends up holding.
   const provenance = new Map<string, ArchiveProvenance>();
-  const visit = (value: unknown): void => {
+  const restoreMedia = (entry: string): string => {
+    const bytes = files.get(entry);
+    if (!bytes)
+      throw new Error(tNow("errors.archive.missingMedia", { entry }));
+    const type = mimeTypes.get(entry) || "application/octet-stream";
+    const url = `data:${type};base64,${base64(bytes)}`;
+    restored.add(entry);
+    restoredUrls.set(entry, url);
+    const known = provenances.get(entry);
+    if (known) provenance.set(url, known);
+    return url;
+  };
+  const visit = (value: unknown, nodeType: CanvasNode["type"]): void => {
     if (!value || typeof value !== "object") return;
     const record = value as Record<string, unknown>;
     for (const [key, entry] of Object.entries(record)) {
       if (typeof entry === "object") {
-        visit(entry);
+        visit(entry, nodeType);
         continue;
       }
-      if (!MEDIA_FIELDS.has(key) || typeof entry !== "string") continue;
+      if (!isMediaField(key, nodeType) || typeof entry !== "string") continue;
       if (/^data:/i.test(entry)) continue;
       if (/^blob:/i.test(entry))
         throw new Error(tNow("errors.archive.transientReference"));
-      const bytes = files.get(entry);
-      if (!bytes)
-        throw new Error(tNow("errors.archive.missingMedia", { entry }));
-      const type = mimeTypes.get(entry) || "application/octet-stream";
-      const url = `data:${type};base64,${base64(bytes)}`;
-      record[key] = url;
-      restored.add(entry);
-      restoredUrls.set(entry, url);
-      const known = provenances.get(entry);
-      if (known) provenance.set(url, known);
+      record[key] = restoreMedia(entry);
     }
   };
   const bundledViews = textResources(document).filter(
     ({ view }) =>
       view.src?.startsWith(`${CANVAS_ASSET_DIRECTORY}/`) && files.has(view.src),
   );
-  visit(document);
+  for (const node of [...document.nodes, ...(document.hiddenNodes ?? [])]) {
+    if (node.type === "text") {
+      const body = node.data.text;
+      const evidence = node.data.generationEvidence;
+      if (evidence && typeof evidence.output === "string") {
+        const output = evidence.output;
+        if (
+          legacyTextEvidence &&
+          output !== body &&
+          !/^(data|blob):/i.test(output) &&
+          mimeTypes.has(output)
+        )
+          evidence.output = restoreMedia(output);
+      }
+    }
+    visit(node, node.type);
+  }
   if (restoredUrls.size > 0) {
     const rewriteRestored = (s: string) => {
       let cur = s;

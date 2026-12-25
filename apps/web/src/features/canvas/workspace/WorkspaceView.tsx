@@ -96,6 +96,10 @@ import { alignNodes, type Alignment } from "../snapping";
 
 import "../themes.css";
 import { TimelineOutputShortcut, useTimelineOutput } from "../../timeline/TimelineOutput";
+import { MotionNodeComposer } from "../../motion/MotionNodeComposer";
+import { runCanvasMotionExport } from "../../motion/motionCanvasHelpers";
+import { useMotionNodeBackgroundStatus } from "../../motion/motionRunStore";
+import { hasWebMotionContent } from "../../motion/motionWebDoc";
 import { createCanvasToolTask, transcriptionSelection } from "../../media-tools/toolCatalog";
 
 import { translateToolText } from "../../media-tools/toolText.ts";
@@ -313,6 +317,24 @@ export function WorkspaceView({ rt, editingState, editSession }: {
   } = rt;
 
   const [focusVideoLimit, setFocusVideoLimit] = useState(false);
+  const singleMotionBg = useMotionNodeBackgroundStatus(
+    single?.id ?? "",
+    single?.type === "motion",
+  );
+  const exportMotionNode = useCallback(
+    (node: CanvasNode, mode: "canvas" | "download") => {
+      void runCanvasMotionExport({
+        projectId: doc.id,
+        node,
+        mode,
+        t,
+        commitNodeMotion: rt.commitNodeMotion,
+        publishNodeMotionResult: rt.publishNodeMotionResult,
+        onError: notify,
+      });
+    },
+    [doc.id, notify, rt, t],
+  );
   const canvasEntry = useRef<((ready: boolean) => void) | null>(null);
   const historyLabel = (action: "undo" | "redo", source?: string) =>
     source === "external" || source === "agent"
@@ -1839,8 +1861,26 @@ export function WorkspaceView({ rt, editingState, editSession }: {
             node={single}
             locked={readOnly || lockedIds.has(single.id)}
             style={{ maxWidth: selectionPresentation.toolbarMaxWidth }}
-            onOutput={!readOnly && single.type === "timeline" ? () => void timelineOutput.run(single, () => persist(doc, false)) : undefined}
-            outputBusy={timelineOutput.busy || !!(timelineOutput.blockedItemId && timelineOutput.blockedItemId !== single.id)}
+            onOutput={
+              !readOnly && single.type === "timeline"
+                ? () => void timelineOutput.run(single, () => persist(doc, false))
+                : !readOnly && single.type === "motion"
+                  ? () => exportMotionNode(single, "canvas")
+                  : undefined
+            }
+            outputBusy={
+              single.type === "motion"
+                ? Boolean(
+                    singleMotionBg &&
+                      (singleMotionBg.generating ||
+                        singleMotionBg.renderProgress !== null),
+                  )
+                : timelineOutput.busy ||
+                  !!(
+                    timelineOutput.blockedItemId &&
+                    timelineOutput.blockedItemId !== single.id
+                  )
+            }
             maskAction={videoContext?.mask
               ? videoContext.apply && !lockedIds.has(videoContext.apply.content.id) ? "original" : "mask-only"
               : videoContext?.apply ? "apply" : undefined}
@@ -1913,7 +1953,12 @@ export function WorkspaceView({ rt, editingState, editSession }: {
             }}
             onPreview={() => setPreview(single)}
             onDownload={() =>
-              single.type === "group" ? void downloadGroup(single) : downloadNode(single)
+              single.type === "group"
+                ? void downloadGroup(single)
+                : single.type === "motion" &&
+                    hasWebMotionContent(single.data.motion?.web)
+                  ? exportMotionNode(single, "download")
+                  : downloadNode(single)
             }
             onRunWorkflow={runPrimaryAction}
             workflowRunning={workflowGroups.has(single.id) || groupPipelineActive}
@@ -2003,6 +2048,18 @@ export function WorkspaceView({ rt, editingState, editSession }: {
         onOpenModelSettings={openModelSettings}
         onFinalizeDraft={finalizeDraft}
         onSetFramePicker={setFramePicker}
+        renderKindComposer={{
+          motion: ({ node, rt: runtimeArg, readOnly: isReadOnly, expanded }) => (
+            <MotionNodeComposer
+              key={`${node.id}:${toolRevision}`}
+              node={node}
+              rt={runtimeArg}
+              readOnly={isReadOnly}
+              expanded={expanded}
+              onOpenModelSettings={openModelSettings}
+            />
+          ),
+        }}
       />
 
       {menu && !menu.nodeId && !menu.connected && (
@@ -2365,8 +2422,16 @@ export function WorkspaceView({ rt, editingState, editSession }: {
         onFinalizeDraft={(id, unknown) => void finalizeDraft(id, unknown)}
       />
       {preview && (
-        <WorkspacePreview key={preview.id} preview={preview}
-          onDownloadNode={downloadNode} onClose={() => setPreview(null)} />
+        <WorkspacePreview
+          key={preview.id}
+          preview={preview}
+          onDownloadNode={(node) =>
+            node.type === "motion" && hasWebMotionContent(node.data.motion?.web)
+              ? exportMotionNode(node, "download")
+              : downloadNode(node)
+          }
+          onClose={() => setPreview(null)}
+        />
       )}
       <EditorHost
         rt={rt}

@@ -1,4 +1,4 @@
-"""Windows MOSS deployment using the managed ComfyUI installer and supervisor."""
+"""Windows image deployments using the managed ComfyUI installer and supervisor."""
 import json
 from functools import cached_property
 from pathlib import Path
@@ -7,7 +7,7 @@ import httpx
 
 from opendirector import local_hardware
 from opendirector.domain.providers.local_models import local_error
-from opendirector.local_h3 import catalog, hardware, moss
+from opendirector.local_h3 import catalog, hardware, h3_image, moss
 from opendirector.local_h3.client import ComfyUIClient
 from opendirector.local_h3.errors import LocalH3Error
 from opendirector.local_h3.installer import Installer, _read_json, managed_runtime_root
@@ -15,10 +15,9 @@ from opendirector.local_h3.manager import LocalH3Manager
 from opendirector.local_h3.supervisor import Running, Supervisor
 
 
-class MossInstaller(Installer):
+class ComfyImageInstaller(Installer):
     common = ()
     verify_space_cache = True
-    artifact_url = staticmethod(moss.url)
 
     @staticmethod
     def _device() -> local_hardware.NvidiaGpu | None:
@@ -27,6 +26,16 @@ class MossInstaller(Installer):
             gpu for gpu in devices
             if gpu.vram_mb > 0 and hardware._driver_major(gpu.driver) >= hardware.MIN_DRIVER_MAJOR
         ))
+
+    def check_device(self) -> local_hardware.NvidiaGpu:
+        device = self._device() if self.platform_ok else None
+        if not device:
+            raise local_error('local_moss_cuda')
+        return device
+
+
+class MossInstaller(ComfyImageInstaller):
+    artifact_url = staticmethod(moss.url)
 
     @cached_property
     def profile(self) -> moss.MemoryProfile:
@@ -77,25 +86,40 @@ class MossInstaller(Installer):
             retained.append(moss.LORA)
         return hardware.artifact_space_plan(
             self.layout.root, self.layout.models, selected, retained=retained,
-            runtime_ready=self.runtime_ready(), verify=self.verify_space_cache,
+            runtime_ready=self.runtime_ready(), runtime_dir=self.layout.shared, verify=self.verify_space_cache,
             capabilities=capabilities, installed_capabilities=installed)
-
-    def check_device(self) -> local_hardware.NvidiaGpu:
-        device = self._device() if self.platform_ok else None
-        if not device:
-            raise local_error('local_moss_cuda')
-        return device
 
     def select_profile(self) -> None:
         self.profile = moss.MemoryProfile.for_device(self.check_device().vram_mb)
 
 
-class MossManager(LocalH3Manager):
-    installer: MossInstaller
+class H3ImageInstaller(ComfyImageInstaller):
+    artifact_url = staticmethod(h3_image.url)
+    all_files = h3_image.ARTIFACTS
+    capabilities = tuple(catalog.Capability(key, h3_image.ARTIFACTS) for key in h3_image.CAPABILITIES)
+
+    def model_files(self, capabilities=None, reference=False):
+        return list(self.all_files)
+
+    def space_plan(self, files, *, capabilities=None):
+        installed = self._enabled_capabilities() if all(self.layout.has_weight(f) for f in files) else set()
+        return hardware.artifact_space_plan(
+            self.layout.root, self.layout.models, files, retained=files,
+            runtime_ready=self.runtime_ready(), runtime_dir=self.layout.shared, verify=True,
+            capabilities=capabilities or h3_image.CAPABILITIES, installed_capabilities=sorted(installed))
+
+    def select_profile(self):
+        self.check_device()
+
+
+class ComfyImageManager(LocalH3Manager):
+    installer: ComfyImageInstaller
 
     def __init__(self, root: Path | None = None):
-        installer = MossInstaller(root or managed_runtime_root('local-moss-sft'))
-        supervisor = Supervisor(installer, port=18288, extra_args_env='OPENDIRECTOR_LOCAL_MOSS_ARGS')
+        installer = self.installer_type(root or managed_runtime_root(self.folder))
+        if root is None:
+            installer.layout.select_runtime()
+        supervisor = Supervisor(installer, port=self.port, extra_args_env=self.extra_args_env)
         super().__init__(installer=installer, supervisor=supervisor)
 
     @property
@@ -138,26 +162,24 @@ class MossManager(LocalH3Manager):
     def start(self, accelerated: bool | None = None) -> Running:
         mode = self.accelerated if accelerated is None else accelerated
         gpu = self.installer.check_device()
-        profile = self.installer.profile
-        if moss.MemoryProfile.for_device(gpu.vram_mb) != profile:
-            raise local_error('local_model_runtime')
+        vram_args = self.launch_args(gpu)
         if not self.installer.status().installed:
             raise local_error('local_model_runtime')
         if self.supervisor.running():
             if mode != self.accelerated:
                 raise local_error('local_model_busy')
-            return self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=profile.vram_args)
+            return self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=vram_args)
         self.check_cuda()
         if mode:
             try:
                 self.installer.ensure_models(capabilities=['accelerated'])
             except (LocalH3Error, OSError, httpx.HTTPError) as error:
                 raise local_error('local_model_download') from error
-        running = self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=profile.vram_args)
+        running = self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=vram_args)
         try:
             state = _read_json(self.layout.state)
             state['accelerated'] = mode
-            state['memoryProfile'] = profile.value
+            state['memoryProfile'] = self.memory_profile
             temporary = self.layout.state.with_suffix('.tmp')
             temporary.write_text(json.dumps(state), encoding='utf-8')
             temporary.replace(self.layout.state)
@@ -170,5 +192,38 @@ class MossManager(LocalH3Manager):
         running = self.supervisor.running()
         if not running:
             raise local_error('local_model_stopped')
-        return {'kind': 'image', 'url': f'http://127.0.0.1:{running.port}', 'modelId': moss.MODEL_ID,
-                'localCapabilities': moss.capabilities(self.accelerated, self.memory_profile)}
+        return {'kind': 'image', 'url': f'http://127.0.0.1:{running.port}', 'modelId': self.model.MODEL_ID,
+                'localCapabilities': self.local_capabilities()}
+
+
+class MossManager(ComfyImageManager):
+    model = moss
+    installer_type = MossInstaller
+    folder = 'local-moss-sft'
+    port = 18288
+    extra_args_env = 'OPENDIRECTOR_LOCAL_MOSS_ARGS'
+
+    def launch_args(self, gpu):
+        profile = self.installer.profile
+        if moss.MemoryProfile.for_device(gpu.vram_mb) != profile:
+            raise local_error('local_model_runtime')
+        return profile.vram_args
+
+    def local_capabilities(self):
+        return moss.capabilities(self.accelerated, self.memory_profile)
+
+
+class H3ImageManager(ComfyImageManager):
+    model = h3_image
+    installer_type = H3ImageInstaller
+    folder = 'local-minimax-image'
+    port = 18388
+    extra_args_env = None
+    accelerated = False
+    memory_profile = 'w4a8-int8'
+
+    def launch_args(self, gpu):
+        return ('--lowvram', '--disable-smart-memory')
+
+    def local_capabilities(self):
+        return list(h3_image.CAPABILITIES)

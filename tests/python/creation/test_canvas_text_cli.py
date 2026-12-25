@@ -476,7 +476,8 @@ def test_storyboard_revision_requires_fresh_clarification_and_respects_batch_loc
 def canvas_source(store, kind='image', payload=None):
     projects, owner, session = new_project(store.repository, 'Canvas source')
     assets = CreationToolAssets(projects)
-    record = assets.import_file(owner, uuid4(), 'Source.png' if kind == 'image' else 'Source.wav', payload or png('red'), session)
+    name = {'image': 'Source.png', 'video': 'Source.mp4', 'audio': 'Source.wav'}[kind]
+    record = assets.import_file(owner, uuid4(), name, payload or png('red'), session)
     asset = assets.assets.get(owner, record['id'])
     node_id = uuid4()
     assert send(projects, owner, 'canvas.show', session=session, item=dict(id=node_id, projectId=owner,
@@ -641,6 +642,199 @@ def test_canvas_source_preview_is_a_small_immutable_jpeg(client, store):
     # The preview is cached by revision, so a second view is the same bytes.
     again = client.get(url, params=dict(revision=revision, size='thumb'))
     assert again.content == preview.content
+    projects.heartbeat(session, owner)
+
+
+def test_canvas_source_media_supports_byte_ranges(client, store):
+    payload = png('red')
+    owner, session, node_id, projects, _ = canvas_source(store, payload=payload)
+    revision = CanvasSources(projects).list(owner)[0]['revision']
+    url = f'/api/library/canvases/{owner}/nodes/{node_id}/media/main'
+
+    full = client.get(url, params=dict(revision=revision))
+    assert full.status_code == 200 and full.content == payload
+    assert full.headers['accept-ranges'] == 'bytes'
+
+    partial = client.get(url, params=dict(revision=revision), headers={'Range': 'bytes=2-9'})
+    assert partial.status_code == 206 and partial.content == payload[2:10]
+    assert partial.headers['content-range'] == f'bytes 2-9/{len(payload)}'
+    assert partial.headers['accept-ranges'] == 'bytes'
+    assert 'immutable' in partial.headers['cache-control']
+    assert client.get(url, params=dict(revision=revision), headers={'Range': 'bytes=-8'}).content == payload[-8:]
+    for invalid in ['bytes=900000-', 'bytes=9-1', 'bytes=-0', 'bytes=0-1,3-4', 'not-a-range']:
+        rejected = client.get(url, params=dict(revision=revision), headers={'Range': invalid})
+        assert rejected.status_code == 416
+        assert rejected.headers['content-range'] == f'bytes */{len(payload)}'
+    projects.heartbeat(session, owner)
+
+
+class _BoundedReadStream:
+    def __init__(self, inner):
+        self._inner = inner
+        self.read_sizes = []
+        self.closed = False
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            raise AssertionError('thumbnail rendering must not read the whole source into memory')
+        self.read_sizes.append(size)
+        return self._inner.read(size)
+
+    def close(self):
+        self.closed = True
+        return self._inner.close()
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _wrap_open_media_bounded(monkeypatch):
+    original = CanvasSources.open_media
+    streams = []
+
+    def wrapped(self, *args, **kwargs):
+        stream, asset, value = original(self, *args, **kwargs)
+        bounded = _BoundedReadStream(stream)
+        streams.append(bounded)
+        return bounded, asset, value
+
+    monkeypatch.setattr(CanvasSources, 'open_media', wrapped)
+    return streams
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg'), reason='requires local FFmpeg')
+def test_canvas_source_thumbnail_renders_from_bounded_file_input(client, store, monkeypatch):
+    _wrap_open_media_bounded(monkeypatch)
+    payload = png('red', (1600, 1200))
+    owner, session, node_id, projects, _ = canvas_source(store, payload=payload)
+    revision = CanvasSources(projects).list(owner)[0]['revision']
+    url = f'/api/library/canvases/{owner}/nodes/{node_id}/media/main'
+
+    preview = client.get(url, params=dict(revision=revision, size='thumb'))
+    assert preview.status_code == 200, preview.text
+    assert preview.headers['content-type'] == 'image/jpeg'
+    assert preview.content[:3] == b'\xff\xd8\xff'
+    assert len(preview.content) < len(payload)
+    projects.heartbeat(session, owner)
+
+
+@pytest.mark.skipif(not (shutil.which('ffmpeg') and shutil.which('ffprobe')), reason='requires local FFmpeg')
+def test_canvas_source_video_thumbnail_renders_from_bounded_file_input(client, store, monkeypatch):
+    _wrap_open_media_bounded(monkeypatch)
+    payload = subprocess.check_output([
+        'ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=64x48:r=10',
+        '-t', '1', '-c:v', 'libx264', '-threads', '1', '-pix_fmt', 'yuv420p',
+        '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1',
+    ])
+    owner, session, node_id, projects, _ = canvas_source(store, kind='video', payload=payload)
+    revision = CanvasSources(projects).list(owner)[0]['revision']
+    url = f'/api/library/canvases/{owner}/nodes/{node_id}/media/main'
+
+    preview = client.get(url, params=dict(revision=revision, size='thumb'))
+    assert preview.status_code == 200, preview.text
+    assert preview.headers['content-type'] == 'image/jpeg'
+    assert preview.content[:3] == b'\xff\xd8\xff'
+    projects.heartbeat(session, owner)
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg'), reason='requires local FFmpeg')
+def test_canvas_source_thumbnail_falls_back_to_bounded_temp_copy(client, store, monkeypatch):
+    import subprocess as subprocess_module
+    import tempfile
+    from types import SimpleNamespace
+    from opendirector.media import thumbnails
+
+    real_run = subprocess_module.run
+    calls = []
+
+    def run_fd_failure(command, *args, **kwargs):
+        calls.append(list(command))
+        if 'fd:' in command:
+            return subprocess_module.CompletedProcess(command, 1, b'', b'fd unavailable')
+        return real_run(command, *args, **kwargs)
+
+    created = []
+    real_tempdir = tempfile.TemporaryDirectory
+
+    class TrackedTempDir:
+        def __init__(self, *args, **kwargs):
+            self._inner = real_tempdir(*args, **kwargs)
+
+        def __enter__(self):
+            path = self._inner.__enter__()
+            created.append(path)
+            return path
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+    monkeypatch.setattr(thumbnails, 'os', SimpleNamespace(
+        name='nt', fstat=lambda fd: SimpleNamespace(st_size=16 * 1024 * 1024 + 1)))
+    monkeypatch.setattr(thumbnails, 'subprocess', SimpleNamespace(
+        run=run_fd_failure, SubprocessError=subprocess_module.SubprocessError))
+    monkeypatch.setattr(thumbnails, 'tempfile', SimpleNamespace(TemporaryDirectory=TrackedTempDir))
+
+    streams = []
+    original_open = CanvasSources.open_media
+
+    def wrapped(self, *args, **kwargs):
+        stream, asset, value = original_open(self, *args, **kwargs)
+        bounded = _BoundedReadStream(stream)
+        streams.append(bounded)
+        return bounded, asset, value
+
+    monkeypatch.setattr(CanvasSources, 'open_media', wrapped)
+    payload = png('red', (1600, 1200))
+    owner, session, node_id, projects, _ = canvas_source(store, payload=payload)
+    revision = CanvasSources(projects).list(owner)[0]['revision']
+    url = f'/api/library/canvases/{owner}/nodes/{node_id}/media/main'
+
+    preview = client.get(url, params=dict(revision=revision, size='thumb'))
+    assert preview.status_code == 200, preview.text
+    assert preview.headers['content-type'] == 'image/jpeg'
+    assert preview.content[:3] == b'\xff\xd8\xff'
+    assert any('fd:' in command for command in calls)
+    assert any('file' in command for command in calls)
+    assert streams and streams[-1].read_sizes
+    assert all(0 < size <= 1024 * 1024 for size in streams[-1].read_sizes)
+    assert created and all(not Path(path).exists() for path in created)
+    projects.heartbeat(session, owner)
+
+
+@pytest.mark.parametrize('locale, detail', [
+    ('zh-CN', '暂时无法生成该素材的预览图。'),
+    ('en-US', 'A preview of this media could not be generated.'),
+])
+def test_canvas_source_thumbnail_failure_returns_404_without_original_bytes(
+        client, store, monkeypatch, locale, detail):
+    from opendirector.media import thumbnails
+
+    streams = _wrap_open_media_bounded(monkeypatch)
+    monkeypatch.setattr(thumbnails, 'preview_stream', lambda *args, **kwargs: None)
+    payload = png('red', (1600, 1200))
+    owner, session, node_id, projects, _ = canvas_source(store, payload=payload)
+    revision = CanvasSources(projects).list(owner)[0]['revision']
+    url = f'/api/library/canvases/{owner}/nodes/{node_id}/media/main'
+
+    failed = client.get(url, params=dict(revision=revision, size='thumb'),
+                        headers={'Accept-Language': locale})
+    assert failed.status_code == 404
+    assert failed.headers['content-type'].startswith('application/json')
+    assert failed.headers['cache-control'] == 'no-store'
+    assert payload not in failed.content
+    assert failed.json() == {'code': 'thumbnail_unavailable', 'detail': detail}
+    assert streams and streams[-1].closed
+
+    full = client.get(url, params=dict(revision=revision))
+    assert full.status_code == 200 and full.content == payload
+    assert full.headers['accept-ranges'] == 'bytes'
+    assert 'immutable' in full.headers['cache-control']
+    partial = client.get(url, params=dict(revision=revision), headers={'Range': 'bytes=2-9'})
+    assert partial.status_code == 206 and partial.content == payload[2:10]
+    assert partial.headers['content-range'] == f'bytes 2-9/{len(payload)}'
+    rejected = client.get(url, params=dict(revision=revision), headers={'Range': 'bytes=999999-'})
+    assert rejected.status_code == 416
+    assert rejected.headers['content-range'] == f'bytes */{len(payload)}'
     projects.heartbeat(session, owner)
 
 

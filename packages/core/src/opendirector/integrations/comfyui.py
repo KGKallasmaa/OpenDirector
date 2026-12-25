@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import secrets
 from io import BytesIO
 
 import httpx
@@ -11,8 +12,8 @@ from PIL import Image
 from opendirector.domain.projects import ProjectError
 from opendirector.domain.providers.local_models import local_error
 from opendirector.integrations.reference_inputs import generation_references
-from opendirector.local_h3 import moss
-from opendirector.local_h3.moss_runtime import MossManager
+from opendirector.local_h3 import h3_image, moss
+from opendirector.local_h3.moss_runtime import H3ImageManager, MossManager
 from opendirector.local_h3.client import ComfyUIClient
 from opendirector.local_h3.errors import LocalH3Error
 from opendirector.local_h3.manager import LocalH3Manager
@@ -124,18 +125,20 @@ class ComfyLocalGeneration(_ComfyGeneration):
             return 'not-ready'
 
 
-def moss_sampling(config):
+def comfy_image_sampling(config):
+    if config['modelId'] == h3_image.MODEL_ID:
+        return h3_image.sampling()
     capabilities = config['localCapabilities']
     profile = next((name for name in moss.PROFILES if name in capabilities), 'bf16')
     return moss.sampling('accelerated' in capabilities, profile)
 
 
-def moss_sampling_matches(config, parameters):
+def comfy_image_sampling_matches(config, parameters):
     frozen = {key: value for key, value in parameters.items() if key not in {'size', 'seed'}}
-    return frozen == moss_sampling(config)
+    return frozen == comfy_image_sampling(config)
 
 
-def _moss_error(code, status=409):
+def _image_error(code, status=409):
     return ProjectError(str(LocalH3Error(code)), status, code=code)
 
 
@@ -143,59 +146,63 @@ def _verify_png(data, size):
     try:
         with Image.open(BytesIO(data), formats=['PNG']) as image:
             if image.size != size:
-                raise _moss_error('local_moss_output', 502)
+                raise _image_error('local_moss_output', 502)
             image.verify()
     except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
-        raise _moss_error('local_moss_output', 502) from None
+        raise _image_error('local_moss_output', 502) from None
 
 
-class ComfyMossGeneration(_ComfyGeneration):
+class _ComfyImageGeneration(_ComfyGeneration):
+    manager_type: type
+    model_id: str
+    mode_error: str
+    generation_error: str
+
     def __init__(self, store, poll_interval=3):
         self.store = store
         self.poll_interval = poll_interval
-        self.manager = MossManager()
+        self.manager = self.manager_type()
 
     def _client(self, config):
         try:
             client = self.manager.client()
         except LookupError:
             raise local_error('local_model_stopped') from None
-        capabilities = moss.capabilities(self.manager.accelerated, self.manager.memory_profile)
+        capabilities = self._capabilities()
         if client.base_url != config['url'] or capabilities != config['localCapabilities']:
-            raise _moss_error('local_moss_mode')
+            raise _image_error(self.mode_error)
         return client
 
     def validate(self, kind, config):
-        if kind != 'image' or config['modelId'] != moss.MODEL_ID or 't2i' not in config.get('localCapabilities', []):
+        if kind != 'image' or config['modelId'] != self.model_id or 't2i' not in config.get('localCapabilities', []):
             raise local_error('local_model_recipe')
         self._client(config)
 
     async def generate(self, config, task, submitted, *, result_ready=None):
         params = task['parameters']
-        if not moss_sampling_matches(config, params):
-            raise _moss_error('local_moss_mode')
+        if not comfy_image_sampling_matches(config, params):
+            raise _image_error(self.mode_error)
         width, height = map(int, params['size'].split('x'))
         prompt_id = task.get('externalTaskId')
         client = await asyncio.to_thread(self._client, config)
         try:
             if not prompt_id:
                 prepared = await asyncio.to_thread(generation_references, self.store, task, config)
-                graph = moss.workflow(prepared['prompt'], width, height, params['seed'],
-                                      'imageAdapterId' in params, params['memoryProfile'])
+                graph = await self._graph(client, prepared, width, height, params)
                 prompt_id = await client.queue_prompt(graph, task['id'])
                 await submitted(prompt_id)
             entry = await client.wait(prompt_id, poll=self.poll_interval)
             images = [image for output in entry['outputs'].values() for image in output.get('images', [])
                       if image.get('type') == 'output']
             if len(images) != 1:
-                raise _moss_error('local_moss_output', 502)
+                raise _image_error('local_moss_output', 502)
             data = await client.view(images[0]['filename'], images[0].get('subfolder', ''))
         except LocalH3Error as error:
             if error.code == 'local_h3_prompt':
                 raise ProjectError(str(error), 502, code=error.code) from None
-            raise _moss_error('local_moss_generation', 502) from error
+            raise _image_error(self.generation_error, 502) from error
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as error:
-            raise _moss_error('local_moss_generation', 502) from error
+            raise _image_error(self.generation_error, 502) from error
         await asyncio.to_thread(_verify_png, data, (width, height))
         return 'png', data
 
@@ -207,3 +214,35 @@ class ComfyMossGeneration(_ComfyGeneration):
             return 'accepted' if await client.cancel(external_id) else 'not-ready'
         except (LocalH3Error, ProjectError, httpx.HTTPError):
             return 'not-ready'
+
+
+class ComfyMossGeneration(_ComfyImageGeneration):
+    manager_type = MossManager
+    model_id = moss.MODEL_ID
+    mode_error = 'local_moss_mode'
+    generation_error = 'local_moss_generation'
+
+    def _capabilities(self):
+        return moss.capabilities(self.manager.accelerated, self.manager.memory_profile)
+
+    async def _graph(self, client, prepared, width, height, params):
+        return moss.workflow(prepared['prompt'], width, height, params['seed'],
+                             'imageAdapterId' in params, params['memoryProfile'])
+
+
+class ComfyH3ImageGeneration(_ComfyImageGeneration):
+    mode_error = 'local_image_mode'
+    generation_error = 'local_image_generation'
+    manager_type = H3ImageManager
+    model_id = h3_image.MODEL_ID
+
+    def _capabilities(self):
+        return list(h3_image.CAPABILITIES)
+
+    async def _graph(self, client, prepared, width, height, params):
+        images = []
+        prefix = secrets.token_hex(16)
+        for index, uri in enumerate(prepared['images'], 1):
+            name, data = _decode_frame(uri, index)
+            images.append(await client.upload_image(f'{prefix}_{name}', data))
+        return h3_image.workflow(prepared['prompt'], width, height, params['seed'], images)

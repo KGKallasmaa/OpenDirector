@@ -4,11 +4,10 @@ from uuid import UUID
 from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from opendirector.application.providers.local_engines import DeploymentControl, LocalAction, LocalEngines, MossEngine
+from opendirector.application.providers.local_engines import DeploymentControl, LocalAction, LocalEngines, ComfyImageEngine
 from opendirector.application.providers.local_models import LocalModels
 from opendirector.domain.providers.local_catalog import ActionName
 from opendirector.domain.providers.local_models import CachedWeight, local_error
-from opendirector.local_h3 import moss
 
 
 class ActionInput(BaseModel):
@@ -34,7 +33,7 @@ class DeploymentInput(BaseModel):
     recipeId: str = Field(min_length=1, max_length=100)
 
 
-def local_model_routes(service: LocalModels, engines: LocalEngines, windows: MossEngine) -> APIRouter:
+def local_model_routes(service: LocalModels, engines: LocalEngines, *images: ComfyImageEngine) -> APIRouter:
     router = APIRouter(prefix='/api/local-models')
 
     @router.get('/memory')
@@ -44,18 +43,20 @@ def local_model_routes(service: LocalModels, engines: LocalEngines, windows: Mos
     @router.get('/weights')
     async def weights() -> list[CachedWeight]:
         result = await service.weights()
-        if weight := await asyncio.to_thread(windows.cached_weight):
-            result.append(weight)
+        for engine in images:
+            if weight := await asyncio.to_thread(engine.cached_weight):
+                result.append(weight)
         return result
 
     @router.post('/weights/remove', status_code=204)
     async def remove_weights(value: WeightRemoval) -> None:
         if not value.confirm:
             raise local_error('local_weights_changed', 422)
-        if (value.modelId, value.revision) == (moss.MODEL_ID, moss.REVISION) and windows.recipes():
-            await windows.remove_cached_weight()
-        else:
-            await service.remove_weights(value.modelId, value.revision)
+        for engine in images:
+            if (value.modelId, value.revision) == (engine.model.MODEL_ID, engine.model.REVISION) and engine.recipes():
+                await engine.remove_cached_weight()
+                return
+        await service.remove_weights(value.modelId, value.revision)
 
     @router.get('/inventory')
     async def inventory() -> dict[str, object]:
@@ -71,11 +72,13 @@ def local_model_routes(service: LocalModels, engines: LocalEngines, windows: Mos
 
     @router.get('/recipes/{recipe_id}/space')
     async def space(recipe_id: str, accelerated: bool = True):
-        engine, _ = engines.resolve(recipe_id)
-        if engine is not windows:
+        engine, recipe = engines.resolve(recipe_id)
+        if engine not in images:
             raise local_error('local_model_recipe')
-        installer = windows.manager.installer
-        capabilities = ['t2i', 'accelerated'] if accelerated else ['t2i']
+        installer = engine.manager.installer
+        capabilities = list(recipe.capabilities)
+        if accelerated and recipe.acceleration:
+            capabilities.append('accelerated')
         files = installer.model_files(capabilities)
         return await asyncio.to_thread(installer.space_plan, files, capabilities=capabilities)
 

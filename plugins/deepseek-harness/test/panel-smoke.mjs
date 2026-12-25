@@ -66,16 +66,9 @@ try {
       desktopState: 'desktopStopped',
       desktopControl: { ...desktop, state: 'stopped' },
     })
-    const plugin = page.locator('.odc-plugin')
+    const plugin = page.locator('.odc header .odc-plugin')
     await plugin.waitFor()
-    const pluginVersion = zh ? 'DSH 插件 v0.2.5' : 'DSH plugin v0.2.5'
-    const pluginScope = zh
-      ? 'DSH 插件更新只更新插件本身；桌面应用和后台服务需从服务菜单单独更新。'
-      : 'A DSH plugin update only updates this plugin. Update the Desktop app and background service separately from the Services menu.'
-    assert.equal((await plugin.locator('strong').innerText()).trim(), pluginVersion)
-    const scopeText = (await plugin.locator('span').last().innerText()).trim()
-    assert.equal(scopeText, pluginScope)
-    if (zh) assert(!/\b(?:plugin|Desktop|background service|Updating|Services menu)\b/.test(await plugin.innerText()))
+    assert.equal(await plugin.innerText(), 'dsh-opendirector v0.2.5')
     await page.locator('.odc-trigger').click()
     const labels = zh ? ['桌面应用', '后台服务', '远程服务'] : ['Desktop app', 'Background service', 'Remote service']
     const items = page.getByRole('menuitemradio')
@@ -86,7 +79,11 @@ try {
     await page.getByText(zh ? '卸载桌面应用' : 'Uninstall desktop app', { exact: true }).waitFor()
     await click(zh ? '连接后台服务' : 'Connect to background service')
     assert.deepEqual(await sent(), { action: 'connectLocal', input: running.url, revision: 7 })
-    await mount(lang, { installed: true, running })
+    await page.setViewportSize({ width: 420, height: 540 })
+    await mount(lang, { installed: true, running, pluginVersion: '0.3.1' })
+    assert.equal(await plugin.innerText(), 'dsh-opendirector v0.3.1')
+    assert(await page.locator('.odc header').evaluate((header) => header.scrollWidth <= header.clientWidth))
+    await page.setViewportSize({ width: 800, height: 540 })
     await power.click()
     await click(restart)
     assert.deepEqual(await sent(), { action: 'restart', input: running, revision: 7 })

@@ -3,17 +3,22 @@
 Opening a project serves the head commit. Ancestry is proved by history reads
 and by a bounded background warm, never by trusting a bare timestamp.
 """
+import json
+import os
+import stat
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
+from pathlib import Path
 from uuid import UUID
 
+from opendirector.domain.creation.history import HistoryIndexEntry, snapshot_history_contributions, undo_asset_ids
 from opendirector.domain.projects import ProjectError
-from opendirector.infrastructure.creation_records import CommitRecord
+from opendirector.infrastructure.creation_records import CommitRecord, Manifest
 from opendirector.infrastructure.directories import directory
-from opendirector.infrastructure.local_projects import child, read_json
+from opendirector.infrastructure.local_projects import child, read_json, write_jsonl
 
 
 # Every history read validates the whole commit chain, and each record holds a
@@ -30,6 +35,173 @@ CURRENT_CACHE_ENTRIES = 16
 # couple of warms run at once; more projects simply keep the lazy path.
 WARM_CONCURRENCY = 2
 WARM_ATTEMPTS = 64
+HISTORY_INDEX_NAME = '.opendirector-history-index.jsonl'
+HISTORY_INDEX_FORMAT = 'opendirector-history-index'
+HISTORY_INDEX_VERSION = 2
+HISTORY_INDEX_MAX_BYTES = 16 * 1024 * 1024
+HISTORY_INDEX_CACHE_ENTRIES = 16
+HISTORY_SIGNATURE_ENTRIES = 16
+HEX_DIGITS = frozenset('0123456789abcdef')
+EVENT_SOURCES = {'ui', 'agent', 'background', 'external'}
+HISTORY_INDEX_LINE_FIELDS = {'format', 'version', 'projectId', 'name', 'head', 'entry', 'historical', 'pins', 'checksum'}
+HISTORY_ENTRY_FIELDS = {
+    'commandId', 'previousHead', 'cursor', 'commandType', 'source', 'targetCommandId',
+    'visible', 'undoAssets', 'signature', 'content',
+}
+
+
+def _history_index_checksum(value):
+    body = {key: item for key, item in value.items() if key != 'checksum'}
+    encoded = json.dumps(body, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    return sha256(encoded).hexdigest()
+
+
+def _canonical_uuid(value):
+    if not isinstance(value, str) or len(value) != 36:
+        raise ValueError('Invalid UUID')
+    parsed = UUID(value)
+    if str(parsed) != value:
+        raise ValueError('Invalid UUID')
+    return parsed
+
+
+def _history_index_entry(record, prior_snapshot, signature, content):
+    target = getattr(record.command.payload, 'targetCommandId', None)
+    return {
+        'commandId': str(record.command.commandId),
+        'previousHead': str(record.previousHead) if record.previousHead is not None else None,
+        'cursor': record.snapshot.eventCursor,
+        'commandType': record.command.type,
+        'source': record.event.source if record.event is not None else None,
+        'targetCommandId': str(target) if target is not None else None,
+        'visible': record.history_entry() is not None,
+        'undoAssets': [str(asset_id) for asset_id in undo_asset_ids(record.command, record.snapshot, prior_snapshot)],
+        'signature': list(signature),
+        'content': content,
+    }
+
+
+def _history_index_line(project_id, name, head, entry, historical, pins):
+    value = {
+        'format': HISTORY_INDEX_FORMAT,
+        'version': HISTORY_INDEX_VERSION,
+        'projectId': str(project_id),
+        'name': name,
+        'head': str(head),
+        'entry': entry,
+        'historical': sorted(historical),
+        'pins': {asset: sorted(refs) for asset, refs in sorted(pins.items()) if refs},
+    }
+    value['checksum'] = _history_index_checksum(value)
+    return value
+
+
+def _history_index_delta(historical, pins, prior_historical, prior_pins):
+    changed = sorted(str(item) for item in historical - prior_historical)
+    added_pins = {}
+    for asset, refs in pins.items():
+        new = refs - prior_pins.get(asset, set())
+        if new:
+            added_pins[str(asset)] = sorted(str(ref) for ref in new)
+    return changed, added_pins
+
+
+def _read_history_index_file(path):
+    try:
+        target = child(path, HISTORY_INDEX_NAME)
+        info = target.lstat()
+    except (OSError, ProjectError):
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > HISTORY_INDEX_MAX_BYTES:
+        return None
+    descriptor = -1
+    try:
+        descriptor = os.open(target, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+        opened = os.fstat(descriptor)
+        if ((opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino)
+                or not stat.S_ISREG(opened.st_mode) or opened.st_size > HISTORY_INDEX_MAX_BYTES):
+            return None
+        with os.fdopen(descriptor, 'rb') as stream:
+            descriptor = -1
+            raw = stream.read(HISTORY_INDEX_MAX_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+    if not raw or len(raw) > HISTORY_INDEX_MAX_BYTES or not raw.endswith(b'\n'):
+        return None
+    try:
+        lines = []
+        for chunk in raw.splitlines():
+            if not chunk.strip():
+                return None
+            lines.append(json.loads(chunk.decode('utf-8')))
+        return lines or None
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+
+
+def _write_history_index_file(path, lines):
+    encoded = b''.join((json.dumps(line, ensure_ascii=False) + '\n').encode('utf-8') for line in lines)
+    if len(encoded) > HISTORY_INDEX_MAX_BYTES:
+        return False
+    write_jsonl(child(path, HISTORY_INDEX_NAME), lines)
+    return True
+
+
+def _append_history_index_file(path, line):
+    encoded = (json.dumps(line, ensure_ascii=False) + '\n').encode('utf-8')
+    target = child(path, HISTORY_INDEX_NAME)
+    flags = os.O_RDWR | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        descriptor = os.open(target, flags)
+    except OSError:
+        return False
+    try:
+        info = os.fstat(descriptor)
+        if (not stat.S_ISREG(info.st_mode)
+                or info.st_size + len(encoded) > HISTORY_INDEX_MAX_BYTES):
+            return False
+        if info.st_size:
+            os.lseek(descriptor, -1, os.SEEK_END)
+            if os.read(descriptor, 1) != b'\n':
+                return False
+        view = memoryview(encoded)
+        while view:
+            written = os.write(descriptor, view)
+            if written <= 0:
+                return False
+            view = view[written:]
+        os.fsync(descriptor)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(descriptor)
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryIndex:
+    project_id: UUID
+    name: str
+    head: UUID
+    historical: frozenset
+    pins: dict
+    entries: tuple
+    raw_records: tuple
+    command_ids: frozenset
+    checksum: str
+    version: tuple
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryBasis:
+    head: CommitRecord
+    path: Path
+    index: HistoryIndex | None
+    records: tuple | None
+    version: tuple
 
 
 def _file_signature(file):
@@ -135,6 +307,9 @@ class CommitLog:
                     if self._verify_record_bytes and signature is not None and known[0][:-1] == signature[:-1]:
                         raise ValueError('Commit content changed')
             before = _file_signature(file)
+            signatures = getattr(self._history_collector, 'signatures', None)
+            if signatures is not None and not self._verify_record_bytes:
+                signatures.append((str(head), before))
             with self._cache_lock:
                 cached = self._records_cache.get(file)
                 if cached is not None:
@@ -151,8 +326,11 @@ class CommitLog:
                 return self._remember_history_fact(file, before, cached[1]) if facts_only else cached[1]
             raw = file.read_bytes()
             content = sha256(raw).digest() if self._verify_record_bytes else None
-            if self._verify_record_bytes and _file_signature(file) != before:
-                raise ValueError('Commit changed during read')
+            if self._verify_record_bytes:
+                if _file_signature(file) != before:
+                    raise ValueError('Commit changed during read')
+                if signatures is not None:
+                    signatures.append((str(head), before, content))
             if cached and cached[0] == before and cached[2] is not None:
                 if content != cached[2]:
                     raise ValueError('Commit content changed')
@@ -313,11 +491,27 @@ class CommitLog:
             return
         self._await_warm(project_id, head, timeout)
 
+    def _history_with_signatures(self, path, manifest):
+        signatures = []
+        previous = getattr(self._history_collector, 'signatures', None)
+        self._history_collector.signatures = signatures
+        try:
+            records = self._history(path, manifest)
+        finally:
+            self._history_collector.signatures = previous
+        return records, signatures
+
     def _warm(self, path, manifest, key, event):
         validated = False
         try:
-            self._history(path, manifest)
-            validated = True
+            head = self._record(path, manifest.head)
+            if self._validated_history_index(path, manifest, head) is not None:
+                self._mark_validated(path, manifest.head)
+                validated = True
+            else:
+                records, signatures = self._history_with_signatures(path, manifest)
+                self._rebuild_history_index(path, records, signatures)
+                validated = True
         except BaseException:
             # Reads stay correct: every path that needs the chain replays it
             # itself and reports the integrity failure there. Leaving the key
@@ -334,42 +528,496 @@ class CommitLog:
                         self._warmed.popitem(last=False)
             event.set()
 
-    def _current_record(self, db, project_id, path, manifest):
-        """The head commit and whether its ancestry has been replayed.
+    def _history_index_cache_key(self, path):
+        try:
+            info = child(path, HISTORY_INDEX_NAME).lstat()
+        except (OSError, ProjectError):
+            return None
+        if not stat.S_ISREG(info.st_mode) or info.st_size > HISTORY_INDEX_MAX_BYTES:
+            return None
+        return (str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
-        Opening a canvas must not parse every historical snapshot: a commit
-        leaves the old files alone (a commit file is immutable) and rewrites the
-        manifest, so the head file signature plus the manifest decides whether
-        the cached head is still current. Missing, corrupt or rewritten heads
-        still fail here; ancestors are proven by commit/history/receipt/changes
-        reads and by the background warm an open read schedules.
-        """
-        signature = _head_signature(path, manifest.head, self._verify_record_bytes)
+    def _store_history_index_cache(self, key, index):
+        if key is None:
+            return
+        with self._cache_lock:
+            self._history_index_cache[key] = index
+            self._history_index_cache.move_to_end(key)
+            while len(self._history_index_cache) > HISTORY_INDEX_CACHE_ENTRIES:
+                self._history_index_cache.popitem(last=False)
+
+    def _validated_history_index(self, path, manifest, head_record, *, recheck=True):
+        loaded_at = time.monotonic_ns()
+        key = self._history_index_cache_key(path)
+        cached = None
+        if key is not None:
+            with self._cache_lock:
+                cached = self._history_index_cache.get(key)
+                if cached is not None:
+                    self._history_index_cache.move_to_end(key)
+        if cached is not None:
+            try:
+                matches = (self._cached_history_index_matches(path, manifest, head_record, cached) if recheck
+                           else self._history_index_identity_matches(cached, manifest, head_record))
+            except (OSError, ProjectError, ValueError, TypeError, KeyError):
+                matches = False
+            if matches:
+                return HistoryIndex(
+                    cached.project_id, cached.name, cached.head, cached.historical, cached.pins,
+                    cached.entries, cached.raw_records, cached.command_ids, cached.checksum,
+                    (cached.checksum, loaded_at),
+                )
+            with self._cache_lock:
+                if self._history_index_cache.get(key) is cached:
+                    del self._history_index_cache[key]
+        with self._index_lock:
+            value = _read_history_index_file(path)
+            key = self._history_index_cache_key(path)
+        if value is None:
+            return None
+        try:
+            if not isinstance(value, list) or not value:
+                return None
+            if (head_record.command.commandId != manifest.head or head_record.snapshot.project.id != manifest.id
+                    or head_record.snapshot.project.name != manifest.name):
+                return None
+            entries = []
+            raw_entries = []
+            command_ids = set()
+            historical = set()
+            pins = {}
+            previous_entry = None
+            name = None
+            checksum = None
+            for line in value:
+                if not isinstance(line, dict) or set(line) != HISTORY_INDEX_LINE_FIELDS:
+                    return None
+                if line['format'] != HISTORY_INDEX_FORMAT or line['version'] != HISTORY_INDEX_VERSION:
+                    return None
+                project_id = _canonical_uuid(line['projectId'])
+                head = _canonical_uuid(line['head'])
+                line_name = line['name']
+                line_checksum = line['checksum']
+                if (project_id != manifest.id or not isinstance(line_name, str) or not line_name
+                        or not isinstance(line_checksum, str) or len(line_checksum) != 64
+                        or any(character not in HEX_DIGITS for character in line_checksum)):
+                    return None
+                if _history_index_checksum(line) != line_checksum:
+                    return None
+                raw_item = line['entry']
+                if not isinstance(raw_item, dict) or set(raw_item) != HISTORY_ENTRY_FIELDS:
+                    return None
+                command_id = _canonical_uuid(raw_item['commandId'])
+                previous_head = None if raw_item['previousHead'] is None else _canonical_uuid(raw_item['previousHead'])
+                cursor = raw_item['cursor']
+                command_type = raw_item['commandType']
+                source = raw_item['source']
+                target = None if raw_item['targetCommandId'] is None else _canonical_uuid(raw_item['targetCommandId'])
+                visible = raw_item['visible']
+                raw_undo = raw_item['undoAssets']
+                signature = raw_item['signature']
+                content = raw_item['content']
+                if (head != command_id or type(cursor) is not int or cursor < 1
+                        or not isinstance(command_type, str) or not command_type
+                        or not (source is None or source in EVENT_SOURCES)
+                        or type(visible) is not bool
+                        or not isinstance(raw_undo, list)
+                        or not isinstance(signature, list) or len(signature) != 5
+                        or any(type(part) is not int for part in signature)
+                        or not isinstance(content, str) or len(content) != 64
+                        or any(character not in HEX_DIGITS for character in content)
+                        or command_id in command_ids):
+                    return None
+                undo_assets = tuple(_canonical_uuid(asset) for asset in raw_undo)
+                if len(set(undo_assets)) != len(undo_assets):
+                    return None
+                entry = HistoryIndexEntry(
+                    command_id, previous_head, cursor, command_type, source, target, visible, undo_assets,
+                )
+                if previous_entry is None:
+                    if previous_head is not None or command_type != 'project.create' or cursor != 1:
+                        return None
+                elif (previous_head != previous_entry.command_id
+                        or cursor != previous_entry.cursor + bool(source)):
+                    return None
+                raw_historical = line['historical']
+                if not isinstance(raw_historical, list):
+                    return None
+                line_historical = [_canonical_uuid(item) for item in raw_historical]
+                if len(set(line_historical)) != len(line_historical):
+                    return None
+                raw_pins = line['pins']
+                if not isinstance(raw_pins, dict):
+                    return None
+                line_pins = {}
+                for asset_key, ref_keys in raw_pins.items():
+                    asset_id = _canonical_uuid(asset_key)
+                    if not isinstance(ref_keys, list) or asset_id in line_pins:
+                        return None
+                    ref_ids = [_canonical_uuid(item) for item in ref_keys]
+                    if len(set(ref_ids)) != len(ref_ids):
+                        return None
+                    line_pins[asset_id] = ref_ids
+                historical.update(line_historical)
+                for asset_id, ref_ids in line_pins.items():
+                    pins.setdefault(asset_id, set()).update(ref_ids)
+                entries.append(entry)
+                raw_entries.append(raw_item)
+                command_ids.add(command_id)
+                previous_entry = entry
+                name = line_name
+                checksum = line_checksum
+            if name != manifest.name or not self._history_index_head_matches(head_record, entries[-1]):
+                return None
+            commits = directory(child(path, 'commits'))
+            for raw_item, entry in zip(raw_entries, entries):
+                file = commits / f'{entry.command_id}.json'
+                if self._verify_record_bytes:
+                    signature_value = _commit_signature(file, True)
+                    if (signature_value is None or tuple(raw_item['signature']) != signature_value[:5]
+                            or signature_value[5].hex() != raw_item['content']):
+                        return None
+                else:
+                    try:
+                        signature_value = _file_signature(file)
+                    except OSError:
+                        return None
+                    if tuple(raw_item['signature']) != signature_value:
+                        return None
+            result = HistoryIndex(
+                manifest.id, name, manifest.head, frozenset(historical),
+                {asset: frozenset(refs) for asset, refs in pins.items()},
+                tuple(reversed(entries)), tuple(reversed(raw_entries)), frozenset(command_ids),
+                checksum, (checksum, loaded_at),
+            )
+            self._store_history_index_cache(key, result)
+            return result
+        except (ValueError, TypeError, KeyError, ProjectError, OSError, RecursionError, AttributeError):
+            return None
+
+    def _history_index_identity_matches(self, cached, manifest, head_record):
+        return (cached.project_id == manifest.id and cached.name == manifest.name
+                and cached.head == manifest.head and bool(cached.entries)
+                and bool(cached.raw_records)
+                and self._history_index_head_matches(head_record, cached.entries[0]))
+
+    @staticmethod
+    def _history_index_head_matches(head_record, entry):
+        target = getattr(head_record.command.payload, 'targetCommandId', None)
+        return (entry.command_id == head_record.command.commandId
+                and entry.previous_head == head_record.previousHead
+                and entry.cursor == head_record.snapshot.eventCursor
+                and entry.command_type == head_record.command.type
+                and entry.source == (head_record.event.source if head_record.event is not None else None)
+                and entry.target_command_id == target
+                and entry.visible == (head_record.history_entry() is not None))
+
+    def _cached_history_index_matches(self, path, manifest, head_record, cached):
+        if (cached.project_id != manifest.id or cached.name != manifest.name or cached.head != manifest.head
+                or not cached.entries or not self._history_index_head_matches(head_record, cached.entries[0])):
+            return False
+        commits = directory(child(path, 'commits'))
+        for raw_item, entry in zip(cached.raw_records, cached.entries):
+            file = commits / f'{entry.command_id}.json'
+            if self._verify_record_bytes:
+                signature = _commit_signature(file, True)
+                if (signature is None or tuple(raw_item['signature']) != signature[:5]
+                        or signature[5].hex() != raw_item['content']):
+                    return False
+            else:
+                try:
+                    signature = _file_signature(file)
+                except OSError:
+                    return False
+                if tuple(raw_item['signature']) != signature:
+                    return False
+        return True
+
+    def _rebuild_history_index(self, path, records, expected_signatures=None, *, publication_locked=False):
+        try:
+            if not records:
+                return
+            expected = None
+            if expected_signatures is not None:
+                expected = {}
+                for item in expected_signatures:
+                    if len(item) not in (2, 3):
+                        return
+                    head_id = item[0]
+                    signature = tuple(item[1])
+                    if head_id in expected:
+                        return
+                    expected[head_id] = (signature, item[2] if len(item) == 3 else None)
+                if len(expected) != len(records):
+                    return
+            commits = directory(child(path, 'commits'))
+            lines = []
+            entries = []
+            raw_entries = []
+            command_ids = set()
+            historical = set()
+            pins = {}
+            prior_historical = set()
+            prior_pins = {}
+            prior_snapshot = None
+            for record in reversed(records):
+                file = commits / f'{record.command.commandId}.json'
+                before = _file_signature(file)
+                want = expected.get(str(record.command.commandId)) if expected is not None else None
+                if expected is not None and (want is None or want[0] != before):
+                    return
+                raw = file.read_bytes()
+                if _file_signature(file) != before:
+                    return
+                content = sha256(raw).digest()
+                if want is not None and want[1] is not None and content != want[1]:
+                    return
+                entry = _history_index_entry(record, prior_snapshot, before, content.hex())
+                contributions, new_pins = snapshot_history_contributions(record.snapshot)
+                changed, added_pins = _history_index_delta(contributions, new_pins, prior_historical, prior_pins)
+                lines.append(_history_index_line(
+                    record.snapshot.project.id, record.snapshot.project.name, record.command.commandId,
+                    entry, changed, added_pins,
+                ))
+                target = getattr(record.command.payload, 'targetCommandId', None)
+                entries.append(HistoryIndexEntry(
+                    record.command.commandId, record.previousHead, record.snapshot.eventCursor,
+                    record.command.type, record.event.source if record.event is not None else None,
+                    target, record.history_entry() is not None,
+                    tuple(UUID(item) for item in entry['undoAssets']),
+                ))
+                raw_entries.append(entry)
+                command_ids.add(record.command.commandId)
+                historical.update(contributions)
+                for key, values in new_pins.items():
+                    pins.setdefault(key, set()).update(values)
+                prior_historical = set(contributions)
+                prior_pins = {key: set(values) for key, values in new_pins.items()}
+                prior_snapshot = record.snapshot
+            head = records[0]
+            publication_lock = (nullcontext() if publication_locked
+                                else self._publication_lock(head.snapshot.project.id))
+            with publication_lock, self._index_lock:
+                current = Manifest.model_validate(read_json(child(path, 'project.json')))
+                if (current.id != head.snapshot.project.id or current.name != head.snapshot.project.name
+                        or current.head != head.command.commandId):
+                    return
+                if not _write_history_index_file(path, lines):
+                    return
+                key = self._history_index_cache_key(path)
+            checksum = lines[-1]['checksum']
+            self._store_history_index_cache(key, HistoryIndex(
+                head.snapshot.project.id, head.snapshot.project.name, head.command.commandId,
+                frozenset(historical), {key: frozenset(value) for key, value in pins.items()},
+                tuple(reversed(entries)), tuple(reversed(raw_entries)), frozenset(command_ids),
+                checksum, (checksum, time.monotonic_ns()),
+            ))
+        except (OSError, ProjectError, ValueError, TypeError):
+            return
+
+    def _update_history_index(self, path, record, previous=None, *, prior_records=None):
+        try:
+            project_id = record.snapshot.project.id
+            if prior_records and record.previousHead is not None and not child(path, HISTORY_INDEX_NAME).exists():
+                self._rebuild_history_index(path, (record, *prior_records), publication_locked=True)
+                return
+            file = child(directory(child(path, 'commits')), f'{record.command.commandId}.json')
+            before = _file_signature(file)
+            raw = file.read_bytes()
+            if _file_signature(file) != before:
+                return
+            contributions, new_pins = snapshot_history_contributions(record.snapshot)
+            if record.previousHead is None:
+                changed, added_pins = _history_index_delta(contributions, new_pins, set(), {})
+                entry = _history_index_entry(record, None, before, sha256(raw).hexdigest())
+                line = _history_index_line(
+                    project_id, record.snapshot.project.name, record.command.commandId,
+                    entry, changed, added_pins,
+                )
+                with self._index_lock:
+                    current = Manifest.model_validate(read_json(child(path, 'project.json')))
+                    if (current.id != project_id or current.name != record.snapshot.project.name
+                            or current.head != record.command.commandId):
+                        return
+                    if not _write_history_index_file(path, [line]):
+                        return
+                    key = self._history_index_cache_key(path)
+                target = getattr(record.command.payload, 'targetCommandId', None)
+                self._store_history_index_cache(key, HistoryIndex(
+                    project_id, record.snapshot.project.name, record.command.commandId,
+                    frozenset(contributions), {asset: frozenset(refs) for asset, refs in new_pins.items()},
+                    (HistoryIndexEntry(
+                        record.command.commandId, None, record.snapshot.eventCursor, record.command.type,
+                        record.event.source if record.event is not None else None, target,
+                        record.history_entry() is not None,
+                        tuple(UUID(item) for item in entry['undoAssets']),
+                    ),), (entry,), frozenset((record.command.commandId,)), line['checksum'],
+                    (line['checksum'], time.monotonic_ns()),
+                ))
+                return
+            if previous is None:
+                previous = self._record(path, record.previousHead)
+            prior_manifest = Manifest(
+                id=project_id, name=previous.snapshot.project.name, head=record.previousHead,
+            )
+            prior = None
+            key = self._history_index_cache_key(path)
+            if key is not None:
+                with self._cache_lock:
+                    cached = self._history_index_cache.get(key)
+                    if cached is not None:
+                        self._history_index_cache.move_to_end(key)
+                if cached is not None and self._history_index_identity_matches(cached, prior_manifest, previous):
+                    loaded_at = time.monotonic_ns()
+                    prior = HistoryIndex(
+                        cached.project_id, cached.name, cached.head, cached.historical, cached.pins,
+                        cached.entries, cached.raw_records, cached.command_ids, cached.checksum,
+                        (cached.checksum, loaded_at),
+                    )
+            prior_historical, prior_pins = snapshot_history_contributions(previous.snapshot)
+            changed, added_pins = _history_index_delta(contributions, new_pins, prior_historical, prior_pins)
+            entry = _history_index_entry(record, previous.snapshot, before, sha256(raw).hexdigest())
+            line = _history_index_line(
+                project_id, record.snapshot.project.name, record.command.commandId,
+                entry, changed, added_pins,
+            )
+            with self._index_lock:
+                if prior is None:
+                    lines = _read_history_index_file(path)
+                    if not isinstance(lines, list) or not lines:
+                        return
+                    last = lines[-1]
+                    if (not isinstance(last, dict) or last.get('format') != HISTORY_INDEX_FORMAT
+                            or last.get('version') != HISTORY_INDEX_VERSION
+                            or last.get('projectId') != str(project_id)
+                            or _history_index_checksum(last) != last.get('checksum')):
+                        return
+                    try:
+                        last_head = _canonical_uuid(last.get('head'))
+                    except (ValueError, TypeError):
+                        return
+                    if last_head == record.command.commandId:
+                        return
+                    if last_head != record.previousHead:
+                        return
+                current = Manifest.model_validate(read_json(child(path, 'project.json')))
+                if (current.id != project_id or current.name != record.snapshot.project.name
+                        or current.head != record.command.commandId):
+                    return
+                if not _append_history_index_file(path, line):
+                    return
+                new_key = self._history_index_cache_key(path)
+            if prior is None:
+                return
+            target = getattr(record.command.payload, 'targetCommandId', None)
+            entry_object = HistoryIndexEntry(
+                record.command.commandId, record.previousHead, record.snapshot.eventCursor,
+                record.command.type, record.event.source if record.event is not None else None,
+                target, record.history_entry() is not None,
+                tuple(UUID(item) for item in entry['undoAssets']),
+            )
+            historical = set(prior.historical) | set(contributions)
+            pins = {asset: set(refs) for asset, refs in prior.pins.items()}
+            for asset, refs in new_pins.items():
+                pins.setdefault(asset, set()).update(refs)
+            checksum = line['checksum']
+            self._store_history_index_cache(new_key, HistoryIndex(
+                project_id, record.snapshot.project.name, record.command.commandId,
+                frozenset(historical), {asset: frozenset(refs) for asset, refs in pins.items()},
+                (entry_object, *prior.entries), (entry, *prior.raw_records),
+                prior.command_ids | {record.command.commandId}, checksum, (checksum, time.monotonic_ns()),
+            ))
+        except (OSError, ProjectError, ValueError, TypeError):
+            return
+
+    def _current_record_detail(self, db, project_id, path, manifest, *, want_index=False,
+                               recheck=True, signature=None):
+        if signature is None:
+            signature = _head_signature(path, manifest.head, self._verify_record_bytes)
         key = (str(path), str(manifest.head), signature)
+        cached = None
         if signature is not None:
             with self._cache_lock:
                 cached = self._current_cache.get(key)
                 if cached is not None:
                     self._current_cache.move_to_end(key)
-                    return cached
+        if cached is not None:
+            record, validated = cached
+            if not want_index:
+                return record, validated, None
+            index = self._validated_history_index(path, manifest, record, recheck=recheck)
+            if index is not None:
+                if not validated:
+                    with self._cache_lock:
+                        existing = self._current_cache.get(key)
+                        if existing is not None:
+                            self._current_cache[key] = (existing[0], True)
+                return record, True, index
+            return record, validated, None
         record = self._record(path, manifest.head)
         if (record.command.commandId != manifest.head or record.snapshot.project.id != manifest.id
                 or record.snapshot.project.name != manifest.name):
             raise ProjectError('工程提交身份不一致，原文件已保留。', 409, code='storage_unavailable')
-        if record.previousHead is None:
-            # A single-commit project's whole history is this record; validate
-            # the creation invariants that a full replay would check.
-            if record.command.type != 'project.create' or record.snapshot.eventCursor != 1:
-                raise ProjectError('工程提交历史与清单不一致，原文件已保留。', 409, code='storage_unavailable')
-            validated = True
-        else:
-            validated = False
+        validated = record.previousHead is None
+        if validated and (record.command.type != 'project.create' or record.snapshot.eventCursor != 1):
+            raise ProjectError('工程提交历史与清单不一致，原文件已保留。', 409, code='storage_unavailable')
+        index = None
+        if want_index:
+            index = self._validated_history_index(path, manifest, record, recheck=recheck)
+            if index is not None:
+                validated = True
         if signature is not None:
             with self._cache_lock:
-                self._current_cache[key] = (record, validated)
+                existing = self._current_cache.get(key)
+                state = validated or (existing is not None and existing[1])
+                self._current_cache[key] = (record, state)
                 self._current_cache.move_to_end(key)
                 while len(self._current_cache) > CURRENT_CACHE_ENTRIES:
                     self._current_cache.popitem(last=False)
+            validated = state
+        return record, validated, index
+
+    def history_basis(self, project_id):
+        path, manifest = self._published_manifest(project_id)
+        retried = False
+        while True:
+            try:
+                self._await_warm(project_id, manifest.head)
+                before = self._history_index_cache_key(path)
+                head, _, index = self._current_record_detail(None, project_id, path, manifest, want_index=True)
+                if index is not None:
+                    return HistoryBasis(head, path, index, None, index.version)
+                current = self._published_manifest(project_id)
+                if current != (path, manifest):
+                    path, manifest = current
+                    retried = False
+                    continue
+                if not retried:
+                    retried = True
+                    with self._publication_lock(project_id):
+                        current = self._published_manifest(project_id)
+                        if current == (path, manifest) and self._history_index_cache_key(path) != before:
+                            head, _, index = self._current_record_detail(None, project_id, path, manifest, want_index=True)
+                    if index is not None:
+                        return HistoryBasis(head, path, index, None, index.version)
+                    if current != (path, manifest):
+                        path, manifest = current
+                        retried = False
+                        continue
+                records, actual_path, version = self._read_history_with_path(project_id, path, manifest)
+                with self._cache_lock:
+                    signatures = self._history_signatures.get(version[0])
+                self._rebuild_history_index(actual_path, records, signatures)
+                return HistoryBasis(records[0], actual_path, None, records, version)
+            except (OSError, ProjectError):
+                current = self._published_manifest(project_id)
+                if current == (path, manifest):
+                    raise
+                path, manifest = current
+                retried = False
+
+    def _current_record(self, db, project_id, path, manifest):
+        record, validated, _ = self._current_record_detail(db, project_id, path, manifest)
         return record, validated
 
     def _current(self, db, project_id, path, manifest):
@@ -422,17 +1070,44 @@ class CommitLog:
             self._recover()
             return self._find(db, project_id)
 
+    def _prime_history_index(self, project_id):
+        try:
+            path, manifest = self._published_manifest(project_id)
+            signature = _head_signature(path, manifest.head, self._verify_record_bytes)
+            if signature is None:
+                return
+            self._current_record_detail(None, project_id, path, manifest, want_index=True,
+                                        recheck=True, signature=signature)
+        except (OSError, ProjectError, ValueError, TypeError, KeyError):
+            pass
+
     def _load_write_basis(self, path, manifest, command_id, *, with_history):
         signature = _head_signature(path, manifest.head, self._verify_record_bytes)
-        if with_history != 'facts':
+        if with_history is False:
+            head, _, index = self._current_record_detail(
+                None, manifest.id, path, manifest, want_index=True, recheck=False, signature=signature,
+            )
+            if index is not None:
+                known = command_id
+                try:
+                    if not isinstance(known, UUID):
+                        known = UUID(str(known))
+                except (ValueError, TypeError):
+                    known = None
+                duplicate = self._record(path, command_id) if known in index.command_ids else None
+                return signature, head, (), duplicate
             records = self._history(path, manifest)
             head = records[0]
             duplicate = next((r for r in records if r.command.commandId == command_id), None)
-        else:
+        elif with_history == 'facts':
             head = self._record(path, manifest.head)
             facts = self._history_facts(path, manifest)
             records = facts
             duplicate = self._record(path, command_id) if any(f.command_id == command_id for f in facts) else None
+        else:
+            records = self._history(path, manifest)
+            head = records[0]
+            duplicate = next((r for r in records if r.command.commandId == command_id), None)
         return signature, head, records, duplicate
 
     def _assert_head_signature(self, path, manifest, signature):
@@ -444,14 +1119,12 @@ class CommitLog:
         if not catalog_lock:
             self._recover_project(project_id)
             path, manifest = self._find(None, project_id)
-            self._await_warm(project_id, manifest.head)
             signature, head, records, duplicate = self._load_write_basis(path, manifest, command_id, with_history=with_history)
             self._assert_head_signature(path, manifest, signature)
             yield None, path, manifest, head, records, duplicate
             return
         while True:
             path, manifest = self._read_manifest(project_id)
-            self._await_warm(project_id, manifest.head)
             try:
                 signature, head, records, duplicate = self._load_write_basis(path, manifest, command_id, with_history=with_history)
             except (OSError, ProjectError):
@@ -468,6 +1141,10 @@ class CommitLog:
 
     def records_with_path(self, project_id):
         """Private commit records plus the resolved project directory for read-only scans."""
+        records, path, _ = self.records_snapshot(project_id)
+        return records, path
+
+    def records_snapshot(self, project_id):
         path, manifest = self._published_manifest(project_id)
         return self._read_history_with_path(project_id, path, manifest)
 
@@ -494,7 +1171,22 @@ class CommitLog:
             if not leader:
                 inflight.wait(30)
             try:
-                return tuple(self._history(path, manifest)), path
+                signatures = []
+                previous = getattr(self._history_collector, 'signatures', None)
+                self._history_collector.signatures = signatures
+                loaded_at = time.monotonic_ns()
+                try:
+                    records = tuple(self._history(path, manifest))
+                finally:
+                    self._history_collector.signatures = previous
+                digest = sha256(repr(signatures).encode()).hexdigest()
+                with self._cache_lock:
+                    self._history_signatures[digest] = tuple(signatures)
+                    self._history_signatures.move_to_end(digest)
+                    while len(self._history_signatures) > HISTORY_SIGNATURE_ENTRIES:
+                        self._history_signatures.popitem(last=False)
+                version = (digest, loaded_at)
+                return records, path, version
             except (OSError, ProjectError):
                 # The immutable files can move together when a project is renamed.
                 current = self._published_manifest(project_id)
@@ -535,11 +1227,18 @@ class CommitLog:
 
     def history_index(self, project_id):
         """Small detached event metadata; toolbar queries need no snapshots."""
-        snapshot, records, _ = self.snapshot_with_history_facts(project_id)
-        return snapshot.undoClearedThrough, tuple(dict(
-            commandId=r.command_id, type=r.command_type, cursor=r.cursor,
-            source=r.event_source, targetCommandId=r.target_command_id,
-        ) for r in records if r.visible_in_history)
+        basis = self.history_basis(project_id)
+        if basis.index is not None:
+            return basis.head.snapshot.undoClearedThrough, tuple(dict(
+                commandId=entry.command_id, type=entry.command_type, cursor=entry.cursor,
+                source=entry.source, targetCommandId=entry.target_command_id,
+            ) for entry in basis.index.entries if entry.visible)
+        records = basis.records
+        return basis.head.snapshot.undoClearedThrough, tuple(dict(
+            commandId=r.command.commandId, type=r.command.type, cursor=r.snapshot.eventCursor,
+            source=r.event.source if r.event is not None else None,
+            targetCommandId=getattr(r.command.payload, 'targetCommandId', None),
+        ) for r in records if r.history_entry() is not None)
 
     def receipt(self, project_id, command_id):
         return self.receipt_any(project_id, (command_id,))
