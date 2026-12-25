@@ -6,6 +6,7 @@ export const localModelErrorKeys: Record<string, MessageKey> = {
   local_model_platform: "localModels.error.platform",
   local_runtime_in_use: "localModels.error.runtimeInUse",
   local_model_busy: "localModels.error.busy",
+  local_framework_busy: "localModels.error.frameworkBusy",
   local_model_disk: "localModels.error.disk",
   local_model_runtime: "localModels.error.runtime",
   local_model_download: "localModels.error.download",

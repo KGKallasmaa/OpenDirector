@@ -63,6 +63,39 @@ def host() -> Host:
     return Host(system=system, arch=platform.machine(), memory_bytes=memory)
 
 
+def os_name(system: str | None = None) -> str:
+    """Return the visible OS version, separate from the compatibility platform key."""
+    system = system or platform.system()
+    if system == 'Windows':
+        release = platform.release().strip()
+        try:
+            build = int(platform.version().split('.')[2])
+        except (ValueError, IndexError):
+            build = 0
+        if release == '11' or (release == '10' and build >= 22000):
+            return 'Windows 11'
+        if release and release.isdigit():
+            return f'Windows {release}'
+        return 'Windows'
+    if system == 'Darwin':
+        version = platform.mac_ver()[0]
+        return f'macOS {version.split(".")[0]}' if version else 'macOS'
+    if system == 'Linux':
+        try:
+            fields = {}
+            for line in Path('/etc/os-release').read_text(encoding='utf-8').splitlines():
+                if '=' in line:
+                    key, value = line.split('=', 1)
+                    fields[key] = value.strip().strip('"').strip("'")
+            label = ' '.join(part for part in (fields.get('NAME'), fields.get('VERSION_ID')) if part)
+            if label:
+                return label
+        except OSError:
+            pass
+        return 'Linux'
+    return system or 'Unknown'
+
+
 def nvidia_gpus(*, usage: bool = False) -> tuple[NvidiaGpu, ...] | None:
     """None means the probe failed. An empty tuple means no GPUs were reported."""
     fields = 'uuid,name,memory.total,driver_version' + (',memory.used' if usage else '')

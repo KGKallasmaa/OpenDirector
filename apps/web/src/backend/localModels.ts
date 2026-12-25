@@ -72,6 +72,21 @@ export interface LocalDeployment {
     unit?: string;
   } | null;
 }
+export interface LocalFramework {
+  id: string;
+  engine: string;
+  backend: string;
+  name: string;
+  version?: string | null;
+  requirement: string;
+  supported: boolean;
+  installed: boolean;
+  installing: boolean;
+  state: string;
+  progress?: LocalDeployment["progress"];
+  error?: string | null;
+  directory?: string | null;
+}
 interface DeviceMemory {
   gpuName: string | null;
   totalBytes: number;
@@ -121,6 +136,7 @@ export interface LocalModelsSnapshot {
     supported: boolean;
     platform: string;
     arch: string;
+    os?: string;
     memoryBytes: number | null;
     gpuName?: string;
     vramBytes?: number;
@@ -129,7 +145,14 @@ export interface LocalModelsSnapshot {
   };
   directory: string;
   modelCacheDirectory: string;
-  runtime: { id: string; state: string; shared: boolean };
+  runtime: {
+    id: string;
+    state: string;
+    shared: boolean;
+    progress?: LocalDeployment["progress"];
+    error?: string | null;
+    directory?: string | null;
+  };
   library?: LibraryModel[];
   directories?: Record<
     string,
@@ -137,6 +160,7 @@ export interface LocalModelsSnapshot {
   >;
   recipes: LocalRecipe[];
   deployments: LocalDeployment[];
+  frameworks?: LocalFramework[];
 }
 export function deploymentBusy(state: DeploymentState) {
   return ["preparing", "downloading", "starting", "stopping"].includes(state);
@@ -180,7 +204,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
           poll,
           current.current?.deployments.some((item) =>
             deploymentBusy(item.state),
-          )
+          ) || current.current?.frameworks?.some((item) => item.installing)
             ? 1000
             : 5000,
         );
@@ -227,6 +251,14 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
     error,
     refresh,
     start: (id: string) => act(`/local-models/${id}/start`, { method: "POST" }),
+    installFramework: (id: string) =>
+      act(`/local-models/frameworks/${encodeURIComponent(id)}/install`, {
+        method: "POST",
+      }),
+    removeFramework: (id: string) =>
+      act(`/local-models/frameworks/${encodeURIComponent(id)}/remove`, {
+        method: "POST",
+      }),
   };
 }
 

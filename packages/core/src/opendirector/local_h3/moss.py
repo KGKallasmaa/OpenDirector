@@ -9,6 +9,14 @@ MODEL_ID = 'OpenMOSS-Team/MOSS-Image-SFT'
 RECIPE_ID = 'moss-image-sft-comfyui'
 
 REVISION = '2929efe3cdd506c0a430bcfca70a9a8d805cc095'
+MODELSCOPE_REVISION = 'master'
+HF_REPO = 'Comfy-Org/MOSS-Image'
+HF_LORA_REPO = 'lvladikov/MOSS-SFT-Distill-4step-LoRA'
+HF_LORA_REVISION = 'a4d7d0e0fdb301ff373ef5db0dc3a51294d6a18c'
+# The published ModelScope archive keeps the same bytes under this archival path.
+MODELSCOPE_LORA_PATH = (
+    '_archive/checkpoints/moss_sft_4step_rank_64_lora_chk00060000_comfyui.safetensors'
+)
 
 DIFFUSION = Artifact('diffusion_models/moss_image_sft_bf16.safetensors',
                      10_164_655_808, 'f96738d8116d78b7316b57c663d8c98591ddafab7488f48e3099b7655e34ab6f')
@@ -59,12 +67,21 @@ def capabilities(accelerated: bool, memory_profile: str) -> list[str]:
     return result
 
 
-def url(artifact: Artifact) -> str:
-    endpoint = ORIGINS['huggingface']
+def source_paths(artifact: Artifact) -> dict[str, str]:
+    """Relative URLs on each source; artifacts share sizes and SHA-256 across both."""
     if artifact == LORA:
-        return (f'{endpoint}/lvladikov/MOSS-SFT-Distill-4step-LoRA/resolve/'
-                f'a4d7d0e0fdb301ff373ef5db0dc3a51294d6a18c/{artifact.filename}')
-    return f'{endpoint}/Comfy-Org/MOSS-Image/resolve/{REVISION}/{artifact.path}'
+        return {
+            'huggingface': f'/{HF_LORA_REPO}/resolve/{HF_LORA_REVISION}/{artifact.filename}',
+            'modelscope': f'/models/{HF_LORA_REPO}/resolve/{MODELSCOPE_REVISION}/{MODELSCOPE_LORA_PATH}',
+        }
+    return {
+        'huggingface': f'/{HF_REPO}/resolve/{REVISION}/{artifact.path}',
+        'modelscope': f'/models/{HF_REPO}/resolve/{MODELSCOPE_REVISION}/{artifact.path}',
+    }
+
+
+def url(artifact: Artifact) -> str:
+    return ORIGINS['huggingface'] + source_paths(artifact)['huggingface']
 
 
 def sampling(accelerated: bool, memory_profile: str = 'bf16') -> dict:

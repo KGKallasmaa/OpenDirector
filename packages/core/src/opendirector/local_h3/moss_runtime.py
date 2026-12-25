@@ -7,6 +7,9 @@ import httpx
 
 from opendirector import local_hardware
 from opendirector.domain.providers.local_models import local_error
+from opendirector.local_download_sources import (
+    ORIGINS, ArtifactRoute, ArtifactSource, config_root, hf_override, hub_offline, load_policy,
+)
 from opendirector.local_h3 import catalog, hardware, h3_image, moss
 from opendirector.local_h3.client import ComfyUIClient
 from opendirector.local_h3.errors import LocalH3Error
@@ -88,6 +91,30 @@ class MossInstaller(ComfyImageInstaller):
             self.layout.root, self.layout.models, selected, retained=retained,
             runtime_ready=self.runtime_ready(), runtime_dir=self.layout.shared, verify=self.verify_space_cache,
             capabilities=capabilities, installed_capabilities=installed)
+
+    def artifact_route(self, artifact):
+        if hf_override() is not None:
+            return None
+        root = config_root()
+        policy = load_policy(root)
+        paths = moss.source_paths(artifact)
+        sources = ('modelscope',) if hub_offline() else ('modelscope', 'huggingface')
+        candidates = []
+        seen = set()
+        for name in sources:
+            for index, endpoint in enumerate((ORIGINS[name], *policy.mirrors.get(name, ()))):
+                url = endpoint.rstrip('/') + paths[name]
+                if url in seen:
+                    continue
+                seen.add(url)
+                candidates.append(ArtifactSource(name, url, mirror=index > 0))
+        return ArtifactRoute(root, candidates, artifact.size, policy=policy, error_path=artifact.path)
+
+    def check_device(self) -> local_hardware.NvidiaGpu:
+        device = self._device() if self.platform_ok else None
+        if not device:
+            raise local_error('local_moss_cuda')
+        return device
 
     def select_profile(self) -> None:
         self.profile = moss.MemoryProfile.for_device(self.check_device().vram_mb)

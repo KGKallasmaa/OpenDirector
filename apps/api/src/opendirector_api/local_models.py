@@ -70,6 +70,18 @@ def local_model_routes(service: LocalModels, engines: LocalEngines, *images: Com
     async def catalog() -> dict[str, object]:
         return engines.library()
 
+    @router.get('/frameworks')
+    async def frameworks() -> dict[str, object]:
+        return {'frameworks': engines.frameworks()}
+
+    @router.post('/frameworks/{framework_id}/install', status_code=202)
+    async def install_framework(framework_id: str) -> dict[str, object]:
+        return await engines.install_framework(framework_id)
+
+    @router.post('/frameworks/{framework_id}/remove')
+    async def remove_framework(framework_id: str) -> dict[str, object]:
+        return await engines.remove_framework(framework_id)
+
     @router.get('/recipes/{recipe_id}/space')
     async def space(recipe_id: str, accelerated: bool = True):
         engine, recipe = engines.resolve(recipe_id)
