@@ -858,11 +858,15 @@ class Installer:
             except Timeout:
                 continue
         try:
+            if self.layout.shared and self.runtime_ready():
+                self._clear_runtime_owner()
             if not self.runtime_ready():
                 if self.layout.shared and self.layout.portable.exists():
                     from opendirector.local_h3.supervisor import Supervisor
                     if Supervisor.pids_in(self.layout.portable) != []:
                         raise local_error('local_runtime_in_use')
+                if self.layout.shared:
+                    self._write_runtime_owner()
                 version = self.ensure_source()
                 if version != catalog.COMFYUI_VERSION:
                     raise LocalH3Error('local_h3_source', detail=f'ComfyUI {version} != {catalog.COMFYUI_VERSION}')
@@ -870,6 +874,8 @@ class Installer:
                 emit('environment')
                 self.ensure_env()
                 self._check_cancel(cancel)
+            if self.layout.shared and self.runtime_ready():
+                self._clear_runtime_owner()
         finally:
             lock.release()
         emit('weights', total=total, artifact='', downloaded=0, percent=0)
@@ -886,11 +892,48 @@ class Installer:
             progress({'step': 'installed'})
         return self.status(capabilities=capabilities, reference=reference)
 
+    @property
+    def _runtime_owner_path(self) -> Path:
+        return self.layout.runtime / 'runtime-owner.json'
+
+    def _write_runtime_owner(self) -> None:
+        if not self.layout.shared:
+            return
+        path = self._runtime_owner_path
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + '.tmp')
+            temporary.write_text(json.dumps({'root': str(self.layout.root)}, ensure_ascii=False),
+                                 encoding='utf-8')
+            temporary.replace(path)
+        except OSError:
+            pass
+
+    def _clear_runtime_owner(self) -> None:
+        if not self.layout.shared:
+            return
+        try:
+            self._runtime_owner_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _owns_runtime_partial(self, state: dict) -> bool:
+        if not self.layout.shared:
+            return True
+        owner = _read_json(self._runtime_owner_path).get('root')
+        if isinstance(owner, str) and owner:
+            try:
+                return Path(owner).resolve() == self.layout.root.resolve()
+            except OSError:
+                return Path(owner) == self.layout.root
+        return state.get('interrupted') is True and state.get('enabledCapabilities') != []
+
     def clear_interrupted(self) -> None:
         state = _read_json(self.layout.state)
-        if 'interrupted' in state or 'interruptedProgress' in state:
-            state.pop('interrupted', None)
-            state.pop('interruptedProgress', None)
+        keys = ('interrupted', 'interruptedProgress', 'step', 'artifact', 'downloaded', 'total', 'percent')
+        if any(key in state for key in keys):
+            for key in keys:
+                state.pop(key, None)
             try:
                 self.layout.state.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
             except OSError:
@@ -945,7 +988,9 @@ class Installer:
             if progress:
                 return progress
         state = _read_json(layout.state)
-        if not self.runtime_ready() and (state.get('interrupted') is True or state.get('step') == 'source'):
+        runtime_signal = state.get('interrupted') is True or state.get('step') == 'source'
+        if (not self.runtime_ready() and runtime_signal
+                and self._owns_runtime_partial(state)):
             directory = layout.portable.parent
             for artifact in (EXTRACTOR, PORTABLE, MSVC):
                 progress = self._partial_progress(directory / artifact.filename, artifact,

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import threading
 import time
@@ -16,7 +17,7 @@ from test_creation_canvas_service import image_material
 from test_creation_generation_service import anyio_backend  # noqa: F401
 from opendirector.agent.tools import AgentTools
 from opendirector.application.creation.creation_generation import CreationGeneration
-from opendirector.application.providers.local_engines import H3ImageEngine, LocalEngines
+from opendirector.application.providers.local_engines import ComfyEngine, H3ImageEngine, LocalEngines, MossEngine
 from opendirector.infrastructure.model_configs import ModelConfigs
 from opendirector.local_h3 import catalog, h3_image
 from opendirector.local_h3.client import ComfyUIClient
@@ -382,3 +383,70 @@ def test_shared_start_checks_cancel_before_spawn(tmp_path, monkeypatch):
     with pytest.raises(LocalH3Cancelled):
         manager.supervisor.start(timeout=1, cancel=cancel)
     assert spawned == []
+
+
+def test_removed_and_peer_engines_ignore_peer_shared_runtime_partial(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'video'))
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'weights'))
+    monkeypatch.setattr(Installer, 'platform_ok', True)
+    monkeypatch.setattr('opendirector.local_h3.installer.require_space', lambda *args: None)
+    downloading = MossManager()
+    peer_h3 = LocalH3Manager()
+    peer_image = H3ImageManager()
+    assert downloading.layout.shared == peer_h3.layout.shared == peer_image.layout.shared is not None
+    for manager in (peer_h3, peer_image):
+        manager.layout.ensure()
+    peer_h3.layout.state.write_text(json.dumps({'step': 'source', 'artifact': 'stale'}), encoding='utf-8')
+    peer_image.layout.state.write_text(json.dumps({
+        'step': 'source', 'artifact': 'stale', 'enabledCapabilities': []}), encoding='utf-8')
+    artifact = catalog.RUNTIME_ARTIFACTS[0]
+    partial = downloading.layout.runtime / (artifact.filename + '.part')
+    sidecar = partial.with_name(partial.name + '.json')
+    started = threading.Event()
+    release = threading.Event()
+    result = {}
+    host = SimpleNamespace(device={'platform': 'Windows', 'arch': 'AMD64'},
+                           configs=ModelConfigs(tmp_path / 'configs'), busy=lambda _: False)
+
+    def source(self):
+        partial.parent.mkdir(parents=True, exist_ok=True)
+        partial.write_bytes(b'shared-runtime-partial')
+        sidecar.write_text(json.dumps({
+            'size': artifact.size, 'sha256': artifact.sha256, 'done': []}), encoding='utf-8')
+        started.set()
+        while not release.is_set():
+            time.sleep(0.01)
+        raise LocalH3Cancelled()
+
+    monkeypatch.setattr(Installer, 'ensure_source', source)
+
+    def download():
+        try:
+            downloading.installer.install(accept_license=True, capabilities=['t2i'])
+        except BaseException as error:
+            result['error'] = error
+
+    worker = threading.Thread(target=download, daemon=True)
+    worker.start()
+    try:
+        assert started.wait(2)
+        own = downloading.installer.interrupted_progress()
+        assert own and own['step'] == 'package' and own['artifact'] == artifact.filename
+        assert peer_h3.installer.interrupted_progress() is None
+        assert peer_image.installer.interrupted_progress() is None
+        assert asyncio.run(ComfyEngine(peer_h3, host).deployment('comfyui-h3-lite')) is None
+        assert asyncio.run(H3ImageEngine(peer_image, host).deployment(h3_image.RECIPE_ID)) is None
+        peer_h3.installer.clear_interrupted()
+        cleared = json.loads(peer_h3.layout.state.read_text(encoding='utf-8'))
+        assert not {'step', 'artifact', 'downloaded', 'total', 'percent'} & set(cleared)
+        assert peer_h3.installer.interrupted_progress() is None
+    finally:
+        release.set()
+        worker.join(5)
+    assert isinstance(result.get('error'), LocalH3Cancelled)
+    assert partial.is_file() and sidecar.is_file()
+    downloading.installer.uninstall(framework=True)
+    assert partial.is_file() and sidecar.is_file()
+    assert downloading.installer.interrupted_progress() is None
+    assert asyncio.run(MossEngine(downloading, host).deployment('moss-image-sft-comfyui')) is None
