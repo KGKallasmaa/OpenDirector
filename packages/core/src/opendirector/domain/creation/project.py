@@ -25,8 +25,8 @@ def asset_references(value):
     if isinstance(value, AssetRef):
         yield value
     elif isinstance(value, BaseModel):
-        for name in type(value).model_fields:
-            yield from asset_references(getattr(value, name))
+        for item in value.__dict__.values():
+            yield from asset_references(item)
     elif isinstance(value, (tuple, list)):
         for item in value:
             yield from asset_references(item)

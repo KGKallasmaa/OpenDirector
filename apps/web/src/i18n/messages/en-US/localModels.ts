@@ -5,6 +5,7 @@ export const localModels = {
   "localModels.profile.bf16": "BF16",
   "localModels.profile.int8": "INT8",
   "localModels.profile.lowVram": "INT8 · Low VRAM (experimental)",
+  "localModels.h3ImageWindows": "Generate or edit images on Windows with NVIDIA CUDA. Setup reuses a compatible ComfyUI environment and downloads W4A8 model weights and an INT8 text encoder from Hugging Face. The first reference is the image to edit.",
   "localModels.mossWindows": "Text to image on Windows x64 with NVIDIA CUDA. Setup downloads the weights from Hugging Face. Enabling Turbo LoRA downloads the adapter on first use.",
   "localModels.filterLora": "Supports LoRA acceleration",
   "localModels.lora": "Turbo LoRA",

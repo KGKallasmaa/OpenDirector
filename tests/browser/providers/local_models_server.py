@@ -178,7 +178,7 @@ async def free_space():
 async def moss_runtime(state: str = 'missing') -> dict[str, object]:
     engine = next(engine for engine in app.state.local_engines.engines
                   if getattr(engine, 'directory_key', None) == 'moss-image-sft-comfyui')
-    runtime_dir = engine.manager.installer.layout.root / 'runtime'
+    runtime_dir = engine.manager.installer.layout.runtime
     if runtime_dir.exists():
         shutil.rmtree(runtime_dir)
     sparse_runtime_files.clear()

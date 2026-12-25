@@ -47,7 +47,7 @@ class LocalH3Manager:
                      in self.installer.status().capabilities.items() if ready]
         return hardware.checks(capabilities, self.layout.root, self.layout.models,
                                runtime_ready=self.installer.runtime_ready(), installed=installed,
-                               verify=self.installer.verify_space_cache)
+                               verify=self.installer.verify_space_cache, runtime_dir=self.layout.shared)
 
     @property
     def layout(self):
@@ -92,6 +92,7 @@ class LocalH3Manager:
         target.mkdir(parents=True, exist_ok=True)
         save_root(target)
         self.installer = Installer(target)
+        self.installer.layout.select_runtime()
         self.supervisor = Supervisor(self.installer)
         return self.status()
 

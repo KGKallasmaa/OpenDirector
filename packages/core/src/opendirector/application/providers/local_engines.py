@@ -13,10 +13,10 @@ from opendirector.application.providers.local_models import LocalModels
 from opendirector.domain.providers.local_catalog import ActionName, Recipe, model_library
 from opendirector.domain.providers.local_models import CachedWeight, local_error
 from opendirector.domain.projects import ProjectError
-from opendirector.local_h3 import catalog, moss
+from opendirector.local_h3 import catalog, h3_image, moss
 from opendirector.local_h3.errors import LocalH3Cancelled, LocalH3Error
 from opendirector.local_h3.manager import LocalH3Manager
-from opendirector.local_h3.moss_runtime import MossManager
+from opendirector.local_h3.moss_runtime import ComfyImageManager
 
 
 logger = logging.getLogger(__name__)
@@ -230,7 +230,7 @@ class ComfyEngine:
         self.lock = asyncio.Lock()
 
     def directories(self) -> dict[str, str]:
-        return {'runtime': str(self.manager.root / 'runtime'), 'weights': str(self.manager.layout.models),
+        return {'runtime': str(self.manager.layout.runtime), 'weights': str(self.manager.layout.models),
                 'logs': str(self.manager.layout.logs)}
 
     def recipes(self) -> list[Recipe]:
@@ -260,18 +260,22 @@ class ComfyEngine:
             state = 'cancelled'
             if not self._cancelled:
                 progress = interrupted
-        elif not capabilities and not status['env_ready'] and not status['weights_bytes']:
+        elif not capabilities and (self.manager.layout.shared or not status['env_ready']) and not status['weights_bytes']:
             return None
         else:
             state = 'stopped'
         record = {'id': recipe_id, 'recipeId': recipe_id, 'installed': status['installed'],
-                  'state': state,
-                  'errorCode': (self.failure if self.failure == 'local_model_cancel'
-                                else 'local_model_download') if self.failure else None,
+                  'state': state, 'errorCode': self.failure_code,
                   'capabilities': capabilities, 'totalBytes': status['weights_bytes']}
         if progress:
             record['progress'] = progress
         return record
+
+    @property
+    def failure_code(self) -> str | None:
+        if self.failure in ('local_runtime_in_use', 'local_model_cancel'):
+            return self.failure
+        return 'local_model_download' if self.failure else None
 
     @property
     def installing(self) -> bool:
@@ -302,7 +306,7 @@ class ComfyEngine:
     def progress(self) -> dict[str, object] | None:
         transfer = self.manager.installer.transfer
         if transfer is not None:
-            return transfer.snapshot or {'step': 'dependencies', 'phase': 'installing_dependencies',
+            return dict(transfer.snapshot) if transfer.snapshot else {'step': 'dependencies', 'phase': 'installing_dependencies',
                                          'sourceHost': transfer.index}
         try:
             value = json.loads(self.manager.installer.layout.state.read_text(encoding='utf-8'))
@@ -371,6 +375,7 @@ class ComfyEngine:
         return any(
             self.busy(item['id']) for item in self.configs.list()
             if item['protocol'] == 'comfyui' and item['kind'] == self.kind
+            and (self.kind == 'video' or not item.get('modelId') or item['modelId'] == self.model.MODEL_ID)
         )
 
     def check_idle(self) -> None:
@@ -447,6 +452,8 @@ class ComfyEngine:
                 logger.exception('H3 installation or registration failed')
                 if isinstance(error, LocalH3Error) and error.code == 'local_model_cancel':
                     self._mark_failure('local_model_cancel', 'local_model_cancel')
+                elif getattr(error, 'code', None) == 'local_runtime_in_use':
+                    self._mark_failure('local_runtime_in_use', 'local_runtime_in_use')
                 else:
                     self._mark_failure(str(error), 'local_model_download')
             finally:
@@ -470,7 +477,7 @@ class ComfyEngine:
             raise ProjectError(str(error), 409, code=error.code) from None
         if not value['localCapabilities']:
             error = LocalH3Error('local_h3_not_installed')
-            raise ProjectError(str(error), 409, code=error.code) from None
+            raise ProjectError(str(error), 409, code=error.code)
         existing = next(iter(self.connections()), None)
         saved = self.configs.save(value['kind'], value['url'], value['modelId'], '',
                                  existing['id'] if existing else None, connection_type='self_hosted',
@@ -567,10 +574,9 @@ class ComfyEngine:
         await self.perform(command)
 
 
-class MossEngine(ComfyEngine):
+class ComfyImageEngine(ComfyEngine):
     kind = 'image'
-    manager: MossManager
-    directory_key = moss.RECIPE_ID
+    manager: ComfyImageManager
     install_accelerated = True
 
     def cached_weight(self) -> CachedWeight | None:
@@ -579,9 +585,9 @@ class MossEngine(ComfyEngine):
         status = self.manager.installer.status()
         if not status.weights_bytes:
             return None
-        return CachedWeight(modelId=moss.MODEL_ID, revision=moss.REVISION,
+        return CachedWeight(modelId=self.model.MODEL_ID, revision=self.model.REVISION,
                             path=str(self.manager.layout.models), bytes=status.weights_bytes,
-                            complete=status.weights_ready, recipeIds=[moss.RECIPE_ID],
+                            complete=status.weights_ready, recipeIds=[self.directory_key],
                             inUse=self.installing or not self.manager.removed, cleanupAvailable=True)
 
     async def remove_cached_weight(self) -> None:
@@ -594,23 +600,11 @@ class MossEngine(ComfyEngine):
                 raise local_error('local_weights_busy')
             await asyncio.to_thread(self.manager.remove, models=True, framework=False)
 
-    def recipes(self) -> list[Recipe]:
-        if not catalog.supported_host(self.device['platform'], self.device['arch']):
-            return []
-        return [Recipe(
-            id=moss.RECIPE_ID, model_id=moss.MODEL_ID, name='MOSS-Image-SFT', kind='image',
-            engine='comfyui', backend='cuda', capabilities=('t2i',), acceleration='available',
-            actions=('deploy', 'start', 'stop', 'restart', 'remove'), platform_supported=True,
-            requirement='Windows x64 · NVIDIA CUDA', download_bytes=catalog.artifact_bytes(self.manager.installer.profile.artifacts),
-            memory_profile=self.manager.memory_profile,
-            adapter_bytes=moss.LORA.size,
-        )]
-
     def recipe_for_config(self, config: dict[str, object]) -> str | None:
         if (config.get('protocol') == 'comfyui' and config.get('kind') == 'image'
-                and config.get('modelId') == moss.MODEL_ID and 't2i' in (config.get('localCapabilities') or [])
+                and config.get('modelId') == self.model.MODEL_ID and 't2i' in (config.get('localCapabilities') or [])
                 and urlsplit(config['url']).hostname == '127.0.0.1' and self.recipes()):
-            return moss.RECIPE_ID
+            return self.directory_key
         return None
 
     def _normalize_progress(self, progress: dict[str, object]) -> dict[str, object]:
@@ -660,8 +654,9 @@ class MossEngine(ComfyEngine):
     def install(self, accelerated: bool, cancel: threading.Event | None = None) -> None:
         cancel = cancel if cancel is not None else self.cancel_event
         try:
-            self.manager.set_accelerated(accelerated)
-            capabilities = ['t2i', 'accelerated'] if accelerated else ['t2i']
+            capabilities = list(self.recipes()[0].capabilities)
+            if accelerated:
+                capabilities.append('accelerated')
             self.install_runtime(capabilities, cancel=cancel)
             if cancel is not None and cancel.is_set():
                 raise LocalH3Cancelled()
@@ -670,7 +665,7 @@ class MossEngine(ComfyEngine):
         except LocalH3Cancelled:
             self._mark_cancelled()
         except Exception as error:
-            logger.exception('MOSS installation or startup failed')
+            logger.exception('%s installation or startup failed', self.directory_key)
             if isinstance(error, ProjectError):
                 failure = error.code
             elif getattr(error, 'code', None) == 'local_model_cancel':
@@ -735,13 +730,14 @@ class MossEngine(ComfyEngine):
                 await asyncio.to_thread(self.manager.installer.select_profile)
                 self.failure = None
                 event = self._new_cancel_event()
-                self.install_accelerated = command.accelerated is not False
-                try:
-                    await asyncio.to_thread(self.manager.set_accelerated, self.install_accelerated)
-                except OSError as error:
-                    raise local_error('local_model_state') from error
+                self.install_accelerated = bool(recipe.acceleration) and command.accelerated is not False
+                if bool(recipe.acceleration):
+                    try:
+                        await asyncio.to_thread(self.manager.set_accelerated, self.install_accelerated)
+                    except OSError as error:
+                        raise local_error('local_model_state') from error
                 self.worker = threading.Thread(target=self.install, args=(self.install_accelerated, event),
-                                               name='local-moss-install', daemon=True)
+                                               name=f'{recipe.id}-install', daemon=True)
                 self.worker.start()
                 return
             if command.action == 'restart':
@@ -752,3 +748,36 @@ class MossEngine(ComfyEngine):
             except Exception:
                 self.logs.mark('failed', error='local_model_start')
                 raise
+
+
+class MossEngine(ComfyImageEngine):
+    model = moss
+    directory_key = moss.RECIPE_ID
+
+    def recipes(self) -> list[Recipe]:
+        if not catalog.supported_host(self.device['platform'], self.device['arch']):
+            return []
+        return [Recipe(
+            id=moss.RECIPE_ID, model_id=moss.MODEL_ID, name='MOSS-Image-SFT', kind='image',
+            engine='comfyui', backend='cuda', capabilities=('t2i',), acceleration='available',
+            actions=('deploy', 'start', 'stop', 'restart', 'remove'), platform_supported=True,
+            requirement='Windows x64 · NVIDIA CUDA', download_bytes=catalog.artifact_bytes(self.manager.installer.profile.artifacts),
+            memory_profile=self.manager.memory_profile,
+            adapter_bytes=moss.LORA.size,
+        )]
+
+
+class H3ImageEngine(ComfyImageEngine):
+    model = h3_image
+    directory_key = h3_image.RECIPE_ID
+
+    def recipes(self) -> list[Recipe]:
+        if not catalog.supported_host(self.device['platform'], self.device['arch']):
+            return []
+        return [Recipe(
+            id=self.directory_key, model_id=self.model.MODEL_ID, name='MiniMax-H3-Image', kind='image',
+            engine='comfyui', backend='cuda', capabilities=h3_image.CAPABILITIES,
+            actions=('deploy', 'start', 'stop', 'restart', 'remove'), platform_supported=True,
+            requirement='Windows x64 · NVIDIA CUDA', download_bytes=catalog.artifact_bytes(h3_image.ARTIFACTS),
+            experimental=True,
+        )]
