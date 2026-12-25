@@ -2,17 +2,27 @@ import asyncio
 from contextlib import AsyncExitStack
 from copy import copy
 import logging
+import os
 import secrets
+import shutil
+import stat
 import time
 from uuid import UUID, uuid4, uuid5
 
 from .deployment_logs import DeploymentLogs
+from opendirector import local_hardware
 from opendirector.local_download_sources import download_session
 from opendirector.domain.projects import ProjectError, identifier
 from opendirector.domain.providers.local_models import BUSY, CachedWeight, ProgressEvent, local_error
+from opendirector.workspace_directories import is_reparse_or_link
 
 
 logger = logging.getLogger(__name__)
+
+
+def _remove_readonly(func, target, _):
+    os.chmod(target, stat.S_IWRITE)
+    func(target)
 
 
 class LocalModels:
@@ -26,6 +36,9 @@ class LocalModels:
         self.requests = {}
         self.token = secrets.token_hex(32)
         self.runtime_state = 'not_installed'
+        self.runtime_progress = None
+        self.runtime_error = None
+        self.runtime_task = None
         self.runtime_lock = asyncio.Lock()
         self.lifecycle_locks = {recipe_id: asyncio.Lock() for recipe_id in self.recipes}
         self.revision = self.catalog_revision = 0
@@ -41,6 +54,8 @@ class LocalModels:
         values = await asyncio.to_thread(self.backend.open)
         try:
             seen = set()
+            self.runtime_state = ('ready' if await asyncio.to_thread(self.backend.runtime_intact)
+                                  else 'not_installed')
             configured = {item['id'] for item in self.configs.list()}
             for value in values:
                 identifier(value['id'])
@@ -88,9 +103,12 @@ class LocalModels:
 
     def status(self):
         return {'revision': self.revision, 'catalogRevision': self.catalog_revision,
-                'device': {**self.device, **self.backend.disk_space()},
+                'device': {**self.device, **self.backend.disk_space(),
+                           'os': local_hardware.os_name(self.device.get('platform'))},
                 'directory': str(self.backend.root), 'modelCacheDirectory': str(self.backend.cache),
-                'runtime': {'id': self.catalog['runtime']['id'], 'state': self.runtime_state, 'shared': True},
+                'runtime': {'id': self.catalog['runtime']['id'], 'state': self.runtime_state, 'shared': True,
+                            'progress': self.runtime_progress, 'error': self.runtime_error,
+                            'directory': str(self.backend.runtime)},
                 'recipes': [{key: item[key] for key in ('id', 'name', 'modelId', 'kind', 'operation',
                             'downloadBytes', 'experimental', 'referenceAudio')} for item in self.recipes.values()],
                 'deployments': self.deployments()}
@@ -179,24 +197,102 @@ class LocalModels:
 
     async def _ensure_runtime(self, record, logs):
         self._progress(record, {'phase': 'waiting_runtime'})
+        if self.runtime_task is not None:
+            await asyncio.shield(self.runtime_task)
         async with self.runtime_lock:
             if self.runtime_state == 'ready' and self.backend.runtime_intact():
                 return
             logs.mark('environment')
             if self.processes or any(other['state'] in ('downloading', 'starting') for other in self.records.values()):
                 self.runtime_state = 'failed'
+                self.runtime_error = 'local_runtime_in_use'
                 raise local_error('local_runtime_in_use')
             self.runtime_state = 'preparing'
+            self.runtime_error = None
+            self.runtime_progress = {'phase': 'installing_dependencies'}
+
+            def on_progress(value):
+                self.runtime_progress = value
+                self._progress(record, value)
+
             try:
-                await self.backend.prepare(self.catalog['runtime'],
-                    on_progress=lambda value: self._progress(record, value))
+                await self.backend.prepare(self.catalog['runtime'], on_progress=on_progress)
             except asyncio.CancelledError:
                 self.runtime_state = 'not_installed'
+                self.runtime_progress = None
                 raise
-            except Exception:
+            except Exception as error:
                 self.runtime_state = 'failed'
+                self.runtime_progress = None
+                self.runtime_error = getattr(error, 'code', None) or 'local_model_runtime'
                 raise
             self.runtime_state = 'ready'
+            self.runtime_progress = None
+            self.runtime_error = None
+
+    def runtime_busy(self) -> bool:
+        return bool(
+            (self.runtime_task is not None and not self.runtime_task.done())
+            or self.processes or self.tasks
+            or any(record.get('state') in BUSY for record in self.records.values())
+        )
+
+    async def install_runtime(self):
+        """Prepare the shared inference runtime without requiring model weights."""
+        if self.runtime_state == 'ready' and await asyncio.to_thread(self.backend.runtime_intact):
+            return self.status()['runtime']
+        if self.runtime_task is not None and not self.runtime_task.done():
+            return self.status()['runtime']
+        if self.processes or self.tasks or any(record.get('state') in BUSY for record in self.records.values()):
+            raise local_error('local_framework_busy')
+        self.runtime_state = 'preparing'
+        self.runtime_progress = {'phase': 'installing_dependencies'}
+        self.runtime_error = None
+        self.runtime_task = asyncio.create_task(self._install_runtime())
+        return self.status()['runtime']
+
+    async def _install_runtime(self):
+        try:
+            async with self.runtime_lock:
+                def on_progress(value):
+                    self.runtime_progress = value
+
+                await self.backend.prepare(self.catalog['runtime'], on_progress=on_progress)
+            self.runtime_state = 'ready'
+            self.runtime_error = None
+            self.runtime_progress = None
+        except asyncio.CancelledError:
+            self.runtime_state = 'not_installed'
+            self.runtime_progress = None
+            raise
+        except Exception as error:
+            logger.exception('Local inference runtime preparation failed')
+            self.runtime_state = 'failed'
+            self.runtime_error = getattr(error, 'code', None) or 'local_model_runtime'
+            self.runtime_progress = None
+        finally:
+            self.runtime_task = None
+
+    async def remove_runtime(self):
+        """Delete the shared runtime, leaving model weights and records intact."""
+        if self.runtime_busy():
+            raise local_error('local_framework_busy')
+        async with self.runtime_lock:
+            if self.runtime_busy():
+                raise local_error('local_framework_busy')
+            target = self.backend.runtime
+            try:
+                if is_reparse_or_link(target) or (target.exists() and not target.is_dir()):
+                    raise OSError('runtime path is not a directory')
+                if target.exists():
+                    await asyncio.to_thread(shutil.rmtree, target, onerror=_remove_readonly)
+            except OSError as error:
+                logger.exception('Unable to remove local inference runtime')
+                raise local_error('local_model_runtime') from error
+            self.runtime_state = 'not_installed'
+            self.runtime_progress = None
+            self.runtime_error = None
+            return self.status()['runtime']
 
     async def _deploy(self, record):
         recipe = self.recipes[record['recipeId']]
@@ -390,6 +486,9 @@ class LocalModels:
 
     async def close(self):
         self.closed = True
+        if self.runtime_task is not None:
+            self.runtime_task.cancel()
+            await asyncio.gather(self.runtime_task, return_exceptions=True)
         if self.monitor:
             self.monitor.cancel()
             await asyncio.gather(self.monitor, return_exceptions=True)

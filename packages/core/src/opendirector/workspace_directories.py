@@ -20,6 +20,22 @@ def _check_link(path: Path) -> None:
         raise ValueError(path)
 
 
+def is_reparse_or_link(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, 'is_junction', None)
+    if callable(is_junction) and is_junction():
+        return True
+    if os.name == 'nt' and os.path.lexists(path):
+        try:
+            attrs = getattr(os.lstat(path), 'st_file_attributes', 0)
+            if attrs & 0x400:
+                return True
+        except OSError:
+            return True
+    return False
+
+
 def ensure_private(path: Path, *, preserve_posix_mode: bool = False) -> Path:
     """Create private application state. Never rewrite an existing Windows ACL."""
     _check_link(path)
