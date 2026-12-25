@@ -1,12 +1,17 @@
 import asyncio
+import inspect
 import json
 import logging
+import os
+import shutil
+import stat
 import threading
 from dataclasses import dataclass
 from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
+from filelock import FileLock, Timeout
 
 from .deployment_logs import DeploymentLogs
 from opendirector.application.providers.local_models import LocalModels
@@ -15,11 +20,18 @@ from opendirector.domain.providers.local_models import CachedWeight, local_error
 from opendirector.domain.projects import ProjectError
 from opendirector.local_h3 import catalog, h3_image, moss
 from opendirector.local_h3.errors import LocalH3Error
+from opendirector.local_h3.installer import runtime_lock_path
 from opendirector.local_h3.manager import LocalH3Manager
 from opendirector.local_h3.moss_runtime import ComfyImageManager
+from opendirector.workspace_directories import is_reparse_or_link
 
 
 logger = logging.getLogger(__name__)
+
+
+def _remove_readonly(func, target, _):
+    os.chmod(target, stat.S_IWRITE)
+    func(target)
 
 
 class DeploymentControl(BaseModel):
@@ -75,6 +87,94 @@ class LocalEngines:
     def library(self) -> dict[str, object]:
         return {'models': model_library(recipe for engine in self.engines for recipe in engine.recipes())}
 
+    def frameworks(self) -> list[dict[str, object]]:
+        merged = {}
+        for engine in self.engines:
+            statuses = getattr(engine, 'frameworks', None)
+            if not statuses:
+                continue
+            for item in statuses():
+                framework_id = item['id']
+                if framework_id not in merged:
+                    merged[framework_id] = dict(item)
+                    continue
+                current = merged[framework_id]
+                current['supported'] = bool(current.get('supported') or item.get('supported'))
+                if item.get('installed'):
+                    current.update(installed=True, installing=False, progress=None,
+                                   state='installed', error=None)
+                elif item.get('installing') and not current.get('installed'):
+                    current.update(installing=True, state=item.get('state'),
+                                   progress=item.get('progress') or current.get('progress'))
+                if not current.get('error') and item.get('error'):
+                    current['error'] = item.get('error')
+                if not current.get('directory') and item.get('directory'):
+                    current['directory'] = item.get('directory')
+                if not current.get('version') and item.get('version'):
+                    current['version'] = item.get('version')
+        return list(merged.values())
+
+    def _framework_engines(self, framework_id: str) -> list[object]:
+        found = []
+        for engine in self.engines:
+            statuses = getattr(engine, 'frameworks', None)
+            if statuses and any(item['id'] == framework_id for item in statuses()):
+                found.append(engine)
+        return found
+
+    def _framework_status(self, framework_id: str) -> dict[str, object] | None:
+        return next((item for item in self.frameworks() if item['id'] == framework_id), None)
+
+    def _framework_groups(self, framework_id: str) -> list[list[tuple[object, dict[str, object]]]]:
+        groups: dict[object, list[tuple[object, dict[str, object]]]] = {}
+        for engine in self._framework_engines(framework_id):
+            status = next(item for item in engine.frameworks() if item['id'] == framework_id)
+            directory = status.get('directory')
+            key = (os.path.normcase(os.path.abspath(str(directory)))
+                   if directory else f'engine:{id(engine)}')
+            groups.setdefault(key, []).append((engine, status))
+        return list(groups.values())
+
+    async def install_framework(self, framework_id: str) -> dict[str, object]:
+        groups = self._framework_groups(framework_id)
+        if not groups:
+            raise local_error('local_model_recipe', 404)
+        status = self._framework_status(framework_id)
+        if status is None or not status['supported']:
+            raise local_error('local_model_platform')
+        engines = self._framework_engines(framework_id)
+        if any(getattr(engine, 'installing', False) for engine in engines):
+            raise local_error('local_framework_busy')
+        for group in groups:
+            if all(item['installed'] or item['installing'] for _, item in group):
+                continue
+            owner = next((engine for engine, _ in group if hasattr(engine, 'install_framework')), None)
+            if owner is None:
+                raise local_error('local_model_recipe', 404)
+            result = owner.install_framework(framework_id)
+            if inspect.isawaitable(result):
+                await result
+        return self._framework_status(framework_id) or status
+
+    async def remove_framework(self, framework_id: str) -> dict[str, object]:
+        groups = self._framework_groups(framework_id)
+        status = self._framework_status(framework_id)
+        if not groups or status is None:
+            raise local_error('local_model_recipe', 404)
+        if not status['supported']:
+            raise local_error('local_model_platform')
+        engines = self._framework_engines(framework_id)
+        if any(getattr(engine, 'framework_busy', lambda _: False)(framework_id) for engine in engines):
+            raise local_error('local_framework_busy')
+        for group in groups:
+            owner = next((engine for engine, _ in group if hasattr(engine, 'remove_framework')), None)
+            if owner is None:
+                raise local_error('local_model_recipe', 404)
+            result = owner.remove_framework(framework_id)
+            if inspect.isawaitable(result):
+                await result
+        return self._framework_status(framework_id) or status
+
     async def snapshot(self) -> dict[str, object]:
         recipes = []
         deployments = []
@@ -88,7 +188,8 @@ class LocalEngines:
                 record = await engine.deployment(recipe.id)
                 if record:
                     deployments.append(record)
-        return {'library': model_library(recipes), 'deployments': deployments, 'directories': directories}
+        return {'library': model_library(recipes), 'deployments': deployments, 'directories': directories,
+                'frameworks': self.frameworks()}
 
     @staticmethod
     def public_record(record: dict[str, object]) -> dict[str, object]:
@@ -182,8 +283,58 @@ class OmniEngine:
                    download_bytes=item['downloadBytes'] + adapter_bytes, adapter_bytes=adapter_bytes,
                    dependencies=tuple(dep['modelId'] for dep in item.get('dependencies', ())),
                    acceleration=acceleration,
-                   experimental=item['experimental'], reference_audio=item['referenceAudio']))
+                    experimental=item['experimental'], reference_audio=item['referenceAudio']))
         return recipes
+
+    def _host_backend(self) -> str:
+        first = next(iter(self.service.recipes.values()), {})
+        return first.get('backend', 'metal')
+
+    def frameworks(self) -> list[dict[str, object]]:
+        result = {}
+        runtime = self.service.catalog.get('runtime', {})
+        version = (runtime.get('versions') or {}).get('vllm-omni') or runtime.get('id')
+        for recipe in self.recipes():
+            framework_id = f'{recipe.engine}-{recipe.backend}'
+            if framework_id in result:
+                continue
+            host = recipe.backend == self._host_backend()
+            supported = host and bool(self.service.device.get('supported'))
+            state = self.service.runtime_state if supported else 'unavailable'
+            installed = supported and state == 'ready'
+            installing = supported and state == 'preparing'
+            result[framework_id] = {
+                'id': framework_id, 'engine': 'vllm-omni', 'backend': recipe.backend,
+                'name': 'vLLM-Omni', 'version': version,
+                'requirement': recipe.requirement, 'supported': supported,
+                'installed': installed, 'installing': installing, 'state': state,
+                'progress': self.service.runtime_progress if supported else None,
+                'error': self.service.runtime_error if supported else None,
+                'directory': str(self.service.backend.runtime) if supported else None,
+            }
+        return list(result.values())
+
+    def framework_busy(self, framework_id: str) -> bool:
+        status = next((item for item in self.frameworks() if item['id'] == framework_id), None)
+        return bool(status and status['supported'] and self.service.runtime_busy())
+
+    async def install_framework(self, framework_id: str) -> dict[str, object] | None:
+        status = next((item for item in self.frameworks() if item['id'] == framework_id), None)
+        if status is None:
+            raise local_error('local_model_recipe', 404)
+        if not status['supported']:
+            raise local_error('local_model_platform')
+        await self.service.install_runtime()
+        return next((item for item in self.frameworks() if item['id'] == framework_id), None)
+
+    async def remove_framework(self, framework_id: str) -> dict[str, object] | None:
+        status = next((item for item in self.frameworks() if item['id'] == framework_id), None)
+        if status is None:
+            raise local_error('local_model_recipe', 404)
+        if not status['supported']:
+            raise local_error('local_model_platform')
+        await self.service.remove_runtime()
+        return next((item for item in self.frameworks() if item['id'] == framework_id), None)
 
     async def deployment(self, recipe_id: str) -> dict[str, object] | None:
         return next((record for record in self.service.deployments()
@@ -222,6 +373,9 @@ class ComfyEngine:
         self.configs = host.configs
         self.busy = host.busy
         self.worker: threading.Thread | None = None
+        self.runtime_worker: threading.Thread | None = None
+        self.runtime_failure: str | None = None
+        self.runtime_stage: str | None = None
         self.failure: str | None = None
         self.lock = asyncio.Lock()
         self._transition: dict[str, object] | None = None
@@ -314,6 +468,125 @@ class ComfyEngine:
     @property
     def installing(self) -> bool:
         return self.worker is not None and self.worker.is_alive()
+
+    @property
+    def framework_id(self) -> str:
+        recipes = self.recipes()
+        return f'comfyui-{recipes[0].backend if recipes else "cuda"}'
+
+    @property
+    def runtime_installing(self) -> bool:
+        return self.runtime_worker is not None and self.runtime_worker.is_alive()
+
+    def _framework_progress(self) -> dict[str, object] | None:
+        transfer = self.manager.installer.transfer
+        if transfer is not None:
+            return transfer.snapshot or {'phase': 'downloading_package'}
+        if self.runtime_stage == 'environment':
+            return {'phase': 'checking_environment'}
+        if self.runtime_stage == 'source':
+            return {'phase': 'downloading_package'}
+        if self.installing and not self.manager.installer.runtime_ready():
+            return self.progress()
+        return None
+
+    def frameworks(self) -> list[dict[str, object]]:
+        recipes = self.recipes()
+        if not recipes:
+            return []
+        recipe = recipes[0]
+        installer = self.manager.installer
+        installed = installer.runtime_ready()
+        installing = bool(self.runtime_installing or (self.installing and not installed))
+        state = ('installed' if installed else 'failed' if self.runtime_failure else
+                 'preparing' if installing else 'not_installed')
+        return [{
+            'id': self.framework_id, 'engine': 'comfyui', 'backend': recipe.backend,
+            'name': 'ComfyUI', 'version': catalog.COMFYUI_VERSION,
+            'requirement': recipe.requirement, 'supported': recipe.platform_supported,
+            'installed': installed, 'installing': installing, 'state': state,
+            'progress': self._framework_progress() if installing else None,
+            'error': self.runtime_failure, 'directory': str(installer.layout.runtime),
+        }]
+
+    def framework_busy(self, framework_id: str) -> bool:
+        if framework_id != self.framework_id:
+            return False
+        if self.installing or self.runtime_installing:
+            return True
+        if self.manager.supervisor.running() is not None:
+            return True
+        pids = self.manager.supervisor.pids_in(self.manager.installer.layout.portable)
+        if pids is None or any(pid != os.getpid() for pid in pids):
+            return True
+        return any(self.busy(item['id']) for item in self.configs.list()
+                   if item.get('protocol') == 'comfyui' and item.get('kind') == self.kind)
+
+    def install_framework(self, framework_id: str) -> dict[str, object] | None:
+        if framework_id != self.framework_id:
+            raise local_error('local_model_recipe', 404)
+        recipe = self.recipes()[0]
+        if not recipe.platform_supported:
+            raise local_error('local_model_platform')
+        if self.manager.installer.runtime_ready():
+            return next((item for item in self.frameworks() if item['id'] == framework_id), None)
+        if self.runtime_installing:
+            return next((item for item in self.frameworks() if item['id'] == framework_id), None)
+        if self.installing:
+            raise local_error('local_framework_busy')
+        self.runtime_failure = None
+        self.runtime_stage = 'source'
+
+        def run() -> None:
+            try:
+                self.manager.installer.ensure_runtime(
+                    progress=lambda step: setattr(self, 'runtime_stage', step))
+                self.runtime_stage = None
+            except Exception as error:
+                logger.exception('ComfyUI framework installation failed')
+                code = error.code if isinstance(error, LocalH3Error) else type(error).__name__
+                self.runtime_failure = {
+                    'local_h3_download': 'local_model_download',
+                    'local_h3_source': 'local_model_runtime',
+                    'local_h3_python': 'local_model_runtime',
+                    'local_h3_space': 'local_model_disk',
+                }.get(code, code)
+                self.runtime_stage = None
+
+        self.runtime_worker = threading.Thread(target=run, name='local-comfy-runtime', daemon=True)
+        self.runtime_worker.start()
+        return next((item for item in self.frameworks() if item['id'] == framework_id), None)
+
+    def remove_framework(self, framework_id: str) -> dict[str, object] | None:
+        if framework_id != self.framework_id:
+            raise local_error('local_model_recipe', 404)
+        recipe = self.recipes()[0]
+        if not recipe.platform_supported:
+            raise local_error('local_model_platform')
+        if self.framework_busy(framework_id):
+            raise local_error('local_framework_busy')
+        runtime = self.manager.installer.layout.runtime
+        if runtime.exists() or runtime.is_symlink():
+            lock_path = runtime_lock_path(self.manager.installer.layout)
+            try:
+                lock = FileLock(str(lock_path), timeout=0, thread_local=False)
+                lock.acquire(timeout=0)
+            except Timeout:
+                raise local_error('local_framework_busy') from None
+            try:
+                if self.framework_busy(framework_id):
+                    raise local_error('local_framework_busy')
+                if is_reparse_or_link(runtime) or not runtime.is_dir():
+                    raise OSError('runtime path is not a directory')
+                shutil.rmtree(runtime, onerror=_remove_readonly)
+            except OSError as error:
+                logger.exception('Unable to remove shared ComfyUI framework')
+                raise local_error('local_model_runtime') from error
+            finally:
+                lock.release()
+        self.runtime_failure = None
+        self.runtime_stage = None
+        return next((item for item in self.frameworks() if item['id'] == framework_id), None)
 
     def progress(self) -> dict[str, object] | None:
         transfer = self.manager.installer.transfer

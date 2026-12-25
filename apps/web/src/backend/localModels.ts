@@ -85,6 +85,21 @@ export interface LocalDeployment {
     unit?: string;
   } | null;
 }
+export interface LocalFramework {
+  id: string;
+  engine: string;
+  backend: string;
+  name: string;
+  version?: string | null;
+  requirement: string;
+  supported: boolean;
+  installed: boolean;
+  installing: boolean;
+  state: string;
+  progress?: LocalDeployment["progress"];
+  error?: string | null;
+  directory?: string | null;
+}
 interface DeviceMemory {
   gpuName: string | null;
   totalBytes: number;
@@ -134,6 +149,7 @@ export interface LocalModelsSnapshot {
     supported: boolean;
     platform: string;
     arch: string;
+    os?: string;
     memoryBytes: number | null;
     gpuName?: string;
     vramBytes?: number;
@@ -142,7 +158,14 @@ export interface LocalModelsSnapshot {
   };
   directory: string;
   modelCacheDirectory: string;
-  runtime: { id: string; state: string; shared: boolean };
+  runtime: {
+    id: string;
+    state: string;
+    shared: boolean;
+    progress?: LocalDeployment["progress"];
+    error?: string | null;
+    directory?: string | null;
+  };
   library?: LibraryModel[];
   directories?: Record<
     string,
@@ -150,6 +173,7 @@ export interface LocalModelsSnapshot {
   >;
   recipes: LocalRecipe[];
   deployments: LocalDeployment[];
+  frameworks?: LocalFramework[];
 }
 export function deploymentBusy(state: DeploymentState) {
   return ["preparing", "downloading", "starting", "stopping"].includes(state);
@@ -449,7 +473,8 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
             deploymentBusy(item.state),
           ) ||
           Object.keys(submissions.current).length ||
-          Object.keys(receipts.current).length
+          Object.keys(receipts.current).length ||
+          current.current?.frameworks?.some((item) => item.installing)
             ? 1000
             : 5000,
         );
@@ -474,10 +499,10 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
   const act = async (
     path: string,
     options: RequestInit,
-    action: LocalAction,
+    action?: LocalAction,
     knownRecipe?: string,
   ) => {
-    if (knownRecipe && submissions.current[knownRecipe]) return;
+    if (knownRecipe && action && submissions.current[knownRecipe]) return;
     const operationId = String(++operationSerial.current);
     let trackedRecipe = knownRecipe;
     const previousSnapshot = current.current;
@@ -486,7 +511,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
           (item) => item.recipeId === knownRecipe,
         )
       : undefined;
-    if (knownRecipe) {
+    if (knownRecipe && action) {
       delete notices.current[knownRecipe];
       updateSubmission(knownRecipe, {
         operationId,
@@ -568,7 +593,7 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
           });
         }
       }
-      if (knownRecipe && knownRecipe !== recipe) {
+      if (action && knownRecipe && knownRecipe !== recipe) {
         const known = submissions.current[knownRecipe];
         if (known?.operationId === operationId)
           updateSubmission(knownRecipe, null);
@@ -685,6 +710,14 @@ export function useLocalModels(onCatalogChanged: () => Promise<void>) {
       )?.recipeId;
       return act(`/local-models/${id}/start`, { method: "POST" }, "start", recipe);
     },
+    installFramework: (id: string) =>
+      act(`/local-models/frameworks/${encodeURIComponent(id)}/install`, {
+        method: "POST",
+      }),
+    removeFramework: (id: string) =>
+      act(`/local-models/frameworks/${encodeURIComponent(id)}/remove`, {
+        method: "POST",
+      }),
   };
 }
 

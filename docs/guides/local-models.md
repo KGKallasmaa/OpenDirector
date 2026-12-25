@@ -397,7 +397,7 @@ Setup selects the diffusion model by GPU memory. A 16 GB or larger card uses BF1
 A 12 GB card uses INT8. On 6 GB and 8 GB cards, ComfyUI also offloads weights to system memory.
 These low-memory settings are experimental. The **Turbo LoRA** switch controls sampling independently.
 Select **Download and start** to prepare managed ComfyUI and download the selected model, text encoder
-and VAE from Hugging Face. OpenDirector verifies the weights and stores them in the local model cache. MOSS keeps its deployment state in `local-moss-sft` and shares the portable runtime with compatible H3 deployments. ComfyUI loads the model
+and VAE from Hugging Face or ModelScope. Before each file, OpenDirector measures both sources and picks the faster reachable one; if it fails, the other source resumes from the same partial file. OpenDirector verifies the weights and stores them in the local model cache. MOSS keeps its deployment state in `local-moss-sft` and shares the portable runtime with compatible H3 deployments. ComfyUI loads the model
 on the first request, so startup alone cannot confirm that enough GPU memory is available.
 
 **Turbo LoRA** defaults to on. First use downloads lvladikov’s rank-64 adapter for ComfyUI.

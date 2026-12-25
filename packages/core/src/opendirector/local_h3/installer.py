@@ -160,6 +160,10 @@ def shared_runtime() -> Path:
     return managed_runtime_root('engines') / f'comfyui-nvidia-{catalog.COMFYUI_VERSION}-{PORTABLE.sha256[:12]}'
 
 
+def runtime_lock_path(layout: Layout) -> Path:
+    return layout.runtime.parent / f'.comfyui-portable-{catalog.COMFYUI_VERSION}.lock'
+
+
 def default_root() -> Path:
     explicit = os.environ.get('OPENDIRECTOR_LOCAL_H3_ROOT')
     if explicit:
@@ -222,6 +226,9 @@ class Installer:
     def artifact_url(self, artifact: catalog.Artifact) -> str:
         return modelscope.resolve_url(catalog.MODELSCOPE_REPO, catalog.MODELSCOPE_REVISION, artifact.path)
 
+    def artifact_route(self, artifact: catalog.Artifact):
+        return None
+
     def __init__(self, root: Path | None = None, *, client: httpx.Client | None = None):
         self.layout = Layout(Path(root) if root else default_root())
         if root is None:
@@ -252,17 +259,21 @@ class Installer:
         return detail
 
     def _from_source(self, route, transfer):
-        endpoint = asyncio.run(route.select())
-        self.source_host = source_host(endpoint)
-        try:
-            if self.on_output and self.source_host:
-                self.on_output(f'{route.name} · {self.source_host}')
-            return transfer(endpoint)
-        except (LocalH3Error, httpx.HTTPError):
-            route.failed()
-            raise
-        finally:
-            self.source_host = ''
+        while True:
+            endpoint = asyncio.run(route.select())
+            self.source_host = source_host(endpoint)
+            try:
+                if self.on_output and self.source_host:
+                    label = getattr(route, 'current_name', '') or route.name
+                    self.on_output(f'{label} · {self.source_host}')
+                return transfer(endpoint)
+            except (LocalH3Error, httpx.HTTPError):
+                route.failed()
+                if getattr(route, 'retry', False):
+                    continue
+                raise
+            finally:
+                self.source_host = ''
 
     def _package(self, client, prefix, artifact, directory):
         url = prefix + artifact.path
@@ -323,6 +334,34 @@ class Installer:
             return self._version()
         except (OSError, httpx.HTTPError) as error:
             raise LocalH3Error('local_h3_source', detail=type(error).__name__) from error
+
+    def ensure_runtime(self, progress: Callable[[str], None] | None = None) -> str:
+        runtime = self.layout.runtime
+        runtime.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(runtime_lock_path(self.layout)), timeout=900, thread_local=False):
+            runtime.mkdir(parents=True, exist_ok=True)
+            if self.runtime_ready():
+                if progress:
+                    progress('installed')
+                return self._version()
+            if progress:
+                progress('source')
+            if self.layout.shared and self.layout.portable.exists():
+                from opendirector.local_h3.supervisor import Supervisor
+                if Supervisor.pids_in(self.layout.portable) != []:
+                    raise local_error('local_runtime_in_use')
+            version = self.ensure_source()
+            if version != catalog.COMFYUI_VERSION:
+                raise LocalH3Error('local_h3_source', detail=f'ComfyUI {version} != {catalog.COMFYUI_VERSION}')
+            if progress:
+                progress('environment')
+            if not self.env_ready():
+                self.ensure_env()
+            if not self.runtime_ready():
+                raise LocalH3Error('local_h3_python', detail='runtime readiness check failed')
+            if progress:
+                progress('installed')
+            return version
 
     def _version(self) -> str:
         path = self.layout.source / 'comfyui_version.py'
@@ -395,6 +434,26 @@ class Installer:
                 else:
                     remaining = modelscope.remaining_bytes(destination, artifact.size, artifact.sha256)
                     require_space(layout.models, local_hardware.disk_free_bytes(layout.models), remaining)
+                    route = self.artifact_route(artifact)
+                    if route is not None:
+                        def transfer(url):
+                            meter = DownloadTransfer(url, weight=artifact.path)
+
+                            def update(done, size):
+                                meter.update(offset + done, total)
+                                self.transfer = meter
+                                report(done, size)
+
+                            try:
+                                return modelscope.download(
+                                    client, url, destination, size=artifact.size,
+                                    sha256=artifact.sha256, progress=update)
+                            finally:
+                                self.transfer = None
+                        results[artifact.path] = self._from_source(route, transfer)
+                        remember_verified_weight(destination, artifact)
+                        finished += artifact.size
+                        continue
                     name = 'huggingface' if url.startswith(ORIGINS['huggingface'] + '/') else 'modelscope'
                     if name == 'huggingface' and hub_offline():
                         raise LocalH3Error('local_h3_download', path=artifact.path)
@@ -535,8 +594,9 @@ class Installer:
 
         emit('source')
         runtime = self.layout.runtime
-        runtime.mkdir(parents=True, exist_ok=True)
-        with FileLock(str(runtime / 'prepare.lock')):
+        runtime.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(runtime_lock_path(self.layout))):
+            runtime.mkdir(parents=True, exist_ok=True)
             if not self.runtime_ready():
                 if self.layout.shared and self.layout.portable.exists():
                     from opendirector.local_h3.supervisor import Supervisor

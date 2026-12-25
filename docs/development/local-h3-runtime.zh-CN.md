@@ -25,6 +25,24 @@ H3 依次使用 `OPENDIRECTOR_LOCAL_H3_ROOT`、安装弹窗保存的路径、
 工程数据目录下的 `.opendirector/local-inference/local-h3`。下载支持断点续传，完成后按固定
 SHA-256 校验，再去除 `.part` 后缀。
 
+MOSS-Image 的每个权重文件在下载前会比较 Hugging Face（及其已配置镜像）和
+ModelScope 的真实 Range 下载速度，选择更快的可用来源。传输失败会写入来源健康缓存，
+下一个来源继续使用同一个 `.part` 文件。ModelScope 提供校验值相同的
+`Comfy-Org/MOSS-Image` 权重和归档的 lvladikov LoRA 文件。
+
+## 推理框架
+
+**本地模型 → 推理引擎**页把每个推理框架独立于模型权重管理。本机支持的
+框架可以不部署模型就直接下载或删除。删除只移除运行时目录，模型权重、模型
+记录和私有数据都会保留。模型正在使用该框架、正在部署或有任务运行时禁止删除
+框架，运行时下载期间也不能并发删除。
+
+部署模型时会先检查对应的推理框架：已就绪就直接复用，不会重新下载；
+缺少或已删除的框架会在下载模型权重前自动下载。`GET /api/local-models` 返回
+`frameworks`，下载和删除动作分别是
+`POST /api/local-models/frameworks/{id}/install` 和
+`POST /api/local-models/frameworks/{id}/remove`。
+
 ## 环境要求
 
 - Windows x64 + NVIDIA 显卡。8 GB 显存可通过 ComfyUI 动态加载运行轻量档，
