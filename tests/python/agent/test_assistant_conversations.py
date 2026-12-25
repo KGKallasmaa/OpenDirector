@@ -25,6 +25,8 @@ from opendirector_api import agent
 
 pytestmark = pytest.mark.cpu
 runtime_stream = agent.AgentRuntimes.stream
+# Matches the bounded CLI teardown documented in docs/architecture/agent-runtime.md.
+CLI_STOP_CLEANUP_SECONDS = 5
 
 
 def conversation_dir(tmp_path):
@@ -1016,7 +1018,7 @@ def check_image_reference_reaches_runtime_with_media_metadata(assistant):
     assert contexts[-1][0]['content'].split('\nReferenced project assets: ', 1)[1].split('\n', 1)[0] == json.dumps(references, ensure_ascii=False)
 
 
-@pytest.mark.parametrize('failure', ['timeout', 'nonzero', 'still_running', 'bridge_open'])
+@pytest.mark.parametrize('failure', ['timeout', 'nonzero', 'still_running', 'bridge_open', 'bridge_stalled'])
 def test_windows_stop_bounds_failed_taskkill(assistant, monkeypatch, tmp_path, failure):
     import os
     import subprocess
@@ -1054,16 +1056,37 @@ time.sleep(6)
             raise subprocess.TimeoutExpired(args, kwargs['timeout'])
         if failure == 'still_running':
             time.sleep(0.2)
-        result = subprocess.CompletedProcess(args, 1 if failure == 'nonzero' else 0)
+        result = subprocess.CompletedProcess(args, 1 if failure in {'nonzero', 'bridge_stalled'} else 0)
         if kwargs.get('check'):
             result.check_returncode()
         return result
 
     def command(runtime, work, endpoint, *args, bridge_env, **kwargs):
         argv = [sys.executable, str(script)]
-        if failure == 'bridge_open':
+        if failure in {'bridge_open', 'bridge_stalled'}:
             argv.append(endpoint)
         return argv, {**os.environ, **(bridge_env or {})}
+
+    bridge_writers = []
+
+    async def stalled_wait_closed():
+        # A Windows Proactor close waiter can outlive the cancelled handler's
+        # client; keep it blocked long enough that an unbounded wait is visible.
+        await asyncio.sleep(8)
+
+    def capture_bridge(original):
+        async def start(callback, *args, **kwargs):
+            if failure == 'bridge_stalled' and getattr(callback, '__name__', '') == 'connection':
+                async def captured(reader, writer):
+                    bridge_writers.append(writer)
+                    writer.wait_closed = stalled_wait_closed
+                    await callback(reader, writer)
+                return await original(captured, *args, **kwargs)
+            return await original(callback, *args, **kwargs)
+        return start
+
+    original_start_server = asyncio.start_server
+    original_start_unix_server = getattr(asyncio, 'start_unix_server', None)
 
     with monkeypatch.context() as patch, ThreadPoolExecutor() as pool:
         patch.setattr(agent.AgentRuntimes, 'stream', runtime_stream)
@@ -1071,18 +1094,31 @@ time.sleep(6)
         patch.setattr(native, 'command', command)
         patch.setattr(process, 'WINDOWS', True)
         patch.setattr(subprocess, 'run', taskkill)
+        if failure == 'bridge_stalled':
+            patch.setattr(asyncio, 'start_server', capture_bridge(original_start_server))
+            if original_start_unix_server is not None:
+                patch.setattr(asyncio, 'start_unix_server', capture_bridge(original_start_unix_server))
         cid = client.get(path).json()['conversationId']
         turn_id = str(uuid4())
         pending = pool.submit(client.post, path + '/turns', headers={'Accept-Language': 'en-US'},
             json={'id': turn_id, 'runtime': 'claude', 'text': 'wait', 'conversationId': cid})
         assert started.wait(5)
+        if failure == 'bridge_stalled':
+            accepted = time.monotonic() + 2
+            while not bridge_writers and time.monotonic() < accepted:
+                time.sleep(0.01)
+            assert bridge_writers, 'cancelled partial bridge request was not accepted'
         before = time.monotonic()
+        deadline = before + CLI_STOP_CLEANUP_SECONDS
         stop = client.post(path + f'/turns/{turn_id}/stop?conversationId={cid}')
         assert stop.status_code == 200 and stop.json()['ok']
         assert time.monotonic() - before < 1.5
         if failure == 'still_running':
             assert stop.json()['pending']
-        end = frames(pending.result(timeout=3))[-1]
+        response = pending.result(timeout=max(0, deadline - time.monotonic()))
+        finished = time.monotonic()
+        assert finished - before <= CLI_STOP_CLEANUP_SECONDS
+        end = frames(response)[-1]
         assert end['type'] == 'end' and 'may still be running' in end['error']
         assert [('/T' in cmd, '/F' in cmd) for cmd in signals] == [(True, False), (True, True)]
     saved = client.get(path, headers={'Accept-Language': 'en-US'}).json()

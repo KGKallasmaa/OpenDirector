@@ -267,6 +267,7 @@ When work exposes a consequential risk or a recurring problem, add a lesson or u
 
 - **Evidence:** [PR #904](https://github.com/ThinkFlowLab/OpenDirector/pull/904#discussion_r4933392533) reproduced a stop that returned while an unbounded final wait kept the conversation busy after a failed Windows tree termination.
 - **Check:** Bound the wait after escalation too. Simulate a timeout, an error exit and a success with a live child. Test an incomplete CLI request too, since waiting for connections to close before cancelling readers can prevent process cleanup from starting. Verify the terminal stream event, persisted partial reply and cleanup error, and admission of a new turn in the same conversation.
+- **Bridge teardown follow-up:** [Issue #1364](https://github.com/ThinkFlowLab/OpenDirector/issues/1364) reproduced a Windows stop that missed its deadline while a cancelled partial bridge connection awaited its close waiter. Abort cancelled bridge connections and bound each post-cancel connection/server close and reader/pending gather to the documented teardown budget. Exercise a stalled close waiter with a simulated failed `taskkill` and verify bounded completion, partial reply persistence and cleanup error propagation in [the Windows stop regression](../../tests/python/agent/test_assistant_conversations.py).
 
 ## A process exit and ownership of its descendants are separate facts
 
