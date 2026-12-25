@@ -172,6 +172,13 @@ def test_moss_lifecycle_with_range_download_and_persisted_modes(tmp_path, monkey
         assert request.url.host == ('hf-mirror.com' if mirror_available else 'huggingface.co')
         if request.headers['range'] == 'bytes=0-0':
             return httpx.Response(206, headers={'content-range': 'bytes 0-0/6'}, content=content[:1])
+        progress = engine.progress()
+        assert progress['phase'] == 'downloading_weights'
+        if request.url.path.endswith(moss.LORA.filename):
+            assert (progress['completedBytes'], progress['totalBytes']) == (0, 6)
+        else:
+            assert progress['totalBytes'] == 6 * (len(files) - 1)
+            assert progress['completedBytes'] == 6 * len(requests)
         requests.append(request.url.path)
         assert request.headers['range'] == 'bytes=0-5'
         return httpx.Response(206, content=content)
@@ -1567,7 +1574,7 @@ def test_moss_space_plan_accelerated_toggle_and_api_shape(tmp_path, monkeypatch)
     class Engines:
         @staticmethod
         def resolve(recipe_id):
-            return windows, None
+            return windows, SimpleNamespace(capabilities=('t2i',), acceleration='available')
 
     app = FastAPI()
     app.include_router(local_model_routes(None, Engines(), windows))

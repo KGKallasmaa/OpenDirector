@@ -1,6 +1,10 @@
 # Local H3 runtime
 
-On Windows, H3 and MOSS each install the official ComfyUI 0.49.0 NVIDIA portable build in a separate directory. It includes Python 3.13 and PyTorch 2.14.1+cu130. No system Git, Python or pip is required. H3 weights come from ModelScope.
+New Windows deployments of MiniMax H3 Lite, MOSS-Image-SFT and MiniMax-H3-Image share the official ComfyUI 0.49.0 NVIDIA portable build. It includes Python 3.13 and PyTorch 2.14.1+cu130. No system Git, Python or pip is required.
+
+The version and portable package digest identify the engine directory. A cross-process file lock covers setup and verification and is released before downloading weights. Processes, ports, inputs, outputs, user settings and logs remain separate. Existing standalone installations keep their directories.
+
+[#856](https://github.com/ThinkFlowLab/OpenDirector/issues/856) · [#933](https://github.com/ThinkFlowLab/OpenDirector/issues/933) · [#714](https://github.com/ThinkFlowLab/OpenDirector/issues/714)
 
 ## What gets installed
 
@@ -169,11 +173,7 @@ stay while another enabled capability still needs them (t2v/i2v/flf2v share the
 fl2va diffusion model); uninstalling the last capability that needs a file
 deletes it, while the common text encoder and VAEs remain for future installs.
 
-The model card's **Remove** action offers two independent choices: uninstall the
-inference framework (ComfyUI source and virtual environment, keeping weights) or
-remove all model weights (all four capabilities, keeping the framework). Both
-together delete everything. When no capability remains, the saved local video
-connection is removed as well, so video nodes stop offering it.
+Removing a deployment stops its service and clears its enabled capabilities. Shared engines stay installed. A legacy private runtime is removed with its deployment. Weight deletion is optional.
 
 ## Port conflicts
 

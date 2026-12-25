@@ -30,6 +30,47 @@ def library_name(value: str) -> str:
     return text[:255]
 
 
+class LibraryUploadWriter:
+    """Write one library upload to a staging blob while enforcing its limit."""
+
+    def __init__(self, library, label, mime, origin):
+        self.library = library
+        self.label = label
+        self.mime = mime or 'application/octet-stream'
+        self.origin = origin or LibraryOrigin(type='upload')
+        self.blob = library.store.open_blob_writer()
+        self.size = 0
+
+    def write(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        total = self.size + len(chunk)
+        if total > MAX_LIBRARY_BYTES:
+            raise ProjectError('素材超过 500 MiB 上限。', 413)
+        self.blob.write(chunk)
+        self.size = total
+
+    def finish(self) -> LibraryItem:
+        if self.size == 0:
+            raise ProjectError('不能上传空文件。', 422)
+        try:
+            with self.library.store.transaction() as tx:
+                if len(tx.index.items) >= 100000:
+                    raise ProjectError('库条目已达上限。', 409)
+                blob = self.blob.commit()
+                item = self.library.store.new_asset(
+                    blob, self.label, self.mime, self.origin,
+                    LibraryMediaMetadata(mimeType=self.mime, size=self.size),
+                )
+                tx.index = self.library._with_item(tx.index, item)
+        finally:
+            self.abort()
+        return item
+
+    def abort(self) -> None:
+        self.blob.abort()
+
+
 class Library:
     def __init__(self, projects):
         self.projects = projects
@@ -58,31 +99,30 @@ class Library:
             raise ProjectError('库中找不到该素材。', 404)
         return item
 
-    def content(self, item_id) -> tuple[bytes, LibraryItem]:
+    def open_content(self, item_id):
         item = self.get(item_id)
         if item.kind == 'subject' or item.blob is None:
             raise ProjectError('主体条目没有可直接下载的素材。', 404)
-        return self.store.read_blob(item.blob), item
+        return self.store.open_blob(item.blob), item
+
+    def content(self, item_id) -> tuple[bytes, LibraryItem]:
+        stream, item = self.open_content(item_id)
+        with stream:
+            return stream.read(), item
 
     # -- writes ------------------------------------------------------------
 
-    def upload(self, data: bytes, name: str, mime: str, *, origin: LibraryOrigin | None = None) -> LibraryItem:
+    def begin_upload(self, name: str, mime: str, *, origin: LibraryOrigin | None = None) -> LibraryUploadWriter:
         label = library_name(name)
-        if not data:
-            raise ProjectError('不能上传空文件。', 422)
-        if len(data) > MAX_LIBRARY_BYTES:
-            raise ProjectError('素材超过 500 MiB 上限。', 413)
-        with self.store.transaction() as tx:
-            if len(tx.index.items) >= 100000:
-                raise ProjectError('库条目已达上限。', 409)
-            blob = self.store.put_blob(data)
-            item = self.store.new_asset(
-                blob, label, mime or 'application/octet-stream',
-                origin or LibraryOrigin(type='upload'),
-                LibraryMediaMetadata(mimeType=mime or 'application/octet-stream', size=len(data)),
-            )
-            tx.index = self._with_item(tx.index, item)
-        return item
+        return LibraryUploadWriter(self, label, mime, origin)
+
+    def upload(self, data: bytes, name: str, mime: str, *, origin: LibraryOrigin | None = None) -> LibraryItem:
+        writer = self.begin_upload(name, mime, origin=origin)
+        try:
+            writer.write(data)
+            return writer.finish()
+        finally:
+            writer.abort()
 
     def add_from_canvas(self, project_id, asset_id, name=None) -> LibraryItem:
         """Copy canvas bytes into the library (L1: a backup, never a reference).
@@ -92,19 +132,13 @@ class Library:
         """
         project = identifier(str(project_id))
         asset = identifier(str(asset_id))
+        service = CreationAssets(self.projects)
         try:
-            service = CreationAssets(self.projects)
             facts = service.get(project, asset)
-            if facts.metadata.size > MAX_LIBRARY_BYTES:
-                raise ProjectError('素材超过 500 MiB 上限。', 413)
-            data = service.read_input(project, asset)
         except ProjectError as error:
             if error.status != 404:
                 raise
             raise ProjectError('画布素材不存在，无法加入资产。', 404) from None
-        if not data:
-            raise ProjectError('画布素材内容为空，无法加入资产。', 422)
-        payload = bytes(data)
         if getattr(facts, 'kind', None) == 'subject':
             raise ProjectError('主体素材请通过「主体」入口加入。', 422)
         mime = getattr(getattr(facts, 'metadata', None), 'mimeType', None) or 'application/octet-stream'
@@ -113,15 +147,27 @@ class Library:
         if resolved not in ALLOWED_ASSET_KINDS:
             raise ProjectError('只能将图片、视频、音频、文档加入资产。', 422)
         label = library_name(name or fallback or '素材')
-        with self.store.transaction() as tx:
-            blob = self.store.put_blob(payload)
-            item = self.store.new_asset(
-                blob, label, mime,
-                LibraryOrigin(type='canvas', projectId=UUID(project), assetId=UUID(asset)),
-                LibraryMediaMetadata(mimeType=mime, size=len(payload)),
-            )
-            tx.index = self._with_item(tx.index, item)
-        return item
+        declared_size = getattr(getattr(facts, 'metadata', None), 'size', None)
+        if declared_size == 0:
+            raise ProjectError('画布素材内容为空，无法加入资产。', 422)
+        if declared_size is not None and declared_size > MAX_LIBRARY_BYTES:
+            raise ProjectError('素材超过 500 MiB 上限。', 413)
+        stream, opened = service.open_media(project, asset, purpose='copy')
+        with stream:
+            writer = self.begin_upload(label, mime,
+                origin=LibraryOrigin(type='canvas', projectId=UUID(project), assetId=UUID(asset)))
+            try:
+                try:
+                    service.copy_stream(stream, opened, writer)
+                except ProjectError as error:
+                    if error.code == 'asset_download_integrity':
+                        raise ProjectError('原件内容已变化，请确认替换。', 409, code='content_changed') from None
+                    raise
+                if writer.size == 0:
+                    raise ProjectError('画布素材内容为空，无法加入资产。', 422)
+                return writer.finish()
+            finally:
+                writer.abort()
 
     def add_subject(self, project_id, node_id, name, subject: LibrarySubjectSnapshot,
                     preview: str | None = None) -> LibraryItem:

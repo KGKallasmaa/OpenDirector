@@ -113,27 +113,26 @@ class LibraryStore:
         return self.blob_path(sha).exists()
 
     def put_blob(self, data: bytes) -> str:
-        sha = digest(data)
-        path = self.blob_path(sha)
-        if path.exists():
-            return sha
-        fd, temporary = tempfile.mkstemp(prefix='.library-', suffix='.tmp', dir=self.blobs)
+        writer = self.open_blob_writer()
         try:
-            with os.fdopen(fd, 'wb') as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, path)
+            writer.write(data)
+            return writer.commit()
         finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
-        return sha
+            writer.abort()
+
+    def open_blob_writer(self) -> 'BlobWriter':
+        """Stage bytes on disk so a stream never has to fit in memory."""
+        return BlobWriter(self)
 
     def read_blob(self, sha: str) -> bytes:
+        with self.open_blob(sha) as stream:
+            return stream.read()
+
+    def open_blob(self, sha: str):
         path = self.blob_path(sha)
         if not path.exists():
             raise ProjectError('库素材已丢失，请重新导入。', 410)
-        return path.read_bytes()
+        return path.open('rb')
 
     def drop_blob(self, sha: str) -> None:
         self.blob_path(sha).unlink(missing_ok=True)
@@ -170,3 +169,43 @@ class LibraryStore:
             id=uuid4(), kind='subject', name=name, createdAt=now(),
             subject=subject, preview=preview, origin=origin,
         )
+
+class BlobWriter:
+    """Hash and fsync one staged blob without holding its bytes in memory."""
+
+    def __init__(self, store: LibraryStore):
+        self.store = store
+        self.digest = hashlib.sha256()
+        self.size = 0
+        self.closed = False
+        fd, temporary = tempfile.mkstemp(prefix='.library-', suffix='.tmp', dir=store.blobs)
+        self.path = Path(temporary)
+        self.stream = os.fdopen(fd, 'wb')
+
+    def write(self, data: bytes) -> None:
+        if not data:
+            return
+        self.digest.update(data)
+        self.size += len(data)
+        self.stream.write(data)
+
+    def commit(self) -> str:
+        self.stream.flush()
+        os.fsync(self.stream.fileno())
+        self.stream.close()
+        self.closed = True
+        sha = self.digest.hexdigest()
+        path = self.store.blob_path(sha)
+        if path.exists():
+            self.path.unlink(missing_ok=True)
+        else:
+            os.replace(self.path, path)
+        return sha
+
+    def abort(self) -> None:
+        if not self.closed:
+            try:
+                self.stream.close()
+            finally:
+                self.closed = True
+        self.path.unlink(missing_ok=True)

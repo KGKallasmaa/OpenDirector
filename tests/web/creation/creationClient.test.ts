@@ -23,6 +23,7 @@ import {
 import { rebaseCanvasDocument } from "../../../apps/web/src/backend/canvasRebase.ts";
 import { CreationProjection } from "../../../apps/web/src/backend/creationProjection.ts";
 import { assembleNode } from "../../../apps/web/src/features/media-tools/editorAssembly.ts";
+import { deleteSelection } from "../../../apps/web/src/features/canvas/operations.ts";
 import {
   DEFAULT_SETTINGS,
   createDocument,
@@ -728,6 +729,38 @@ class CommandCapture extends CreationClient {
     };
   }
 }
+
+for (const locked of [false, true])
+test(`hiding a connected character never persists a dialogue unlink (locked: ${locked})`, async () => {
+  const fixture = structuredClone(projectFixture) as ProjectSnapshot;
+  const subject = fixture.canvasItems.find((item) => item.kind === "subject")!;
+  const original = fixture.canvasItems.find((item) => item.kind === "audio")!;
+  const spec = {
+    id: crypto.randomUUID(), projectId: fixture.project.id, revision: 1,
+    purpose: "generation", kind: "audio", modelConfigId: crypto.randomUUID(),
+    prompt: "Existing dialogue", promptContent: null, currentResultId: null,
+    parameters: { speechSubjectId: subject.id, voice: "Vivian", mode: "tts" },
+  } as AudioGenerationSpec;
+  const audio: CanvasItem = { ...original, locked, binding: {
+    role: "generation", objectRef: { objectType: "generation_spec", id: spec.id },
+    materialOverride: original.binding.role === "material" ? original.binding.objectRef : null,
+  } };
+  const snapshot: ProjectSnapshot = { ...fixture, canvasItems: [subject, audio], references: [],
+    editorDocuments: fixture.editorDocuments.filter((doc) => doc.kind === "subject"),
+    generationSpecs: [spec] };
+  const client = new CommandCapture(snapshot.project.id);
+  client.install(snapshot);
+  const projection = new CreationProjection(client);
+  const document = await projection.read(snapshot);
+  document.edges = [{ id: crypto.randomUUID(), source: subject.id, target: audio.id, intent: "generation_input" }];
+  projection.baseline = document;
+  projection.basis = snapshot;
+  const hidden = deleteSelection(document, [subject.id], []);
+  const prepared = await projection.prepare(hidden);
+  assert.ok(prepared.operations.some((op) => op.type === "canvas.hide"));
+  assert.equal(prepared.operations.some((op) => op.type === "generationSpec.update"), false);
+  assert.equal(hidden.nodes.find((node) => node.id === audio.id)?.data.settings?.speechSubjectId, subject.id);
+});
 
 test("edited projections retain their original revision basis and emit semantic operations only", async () => {
   const snapshot = empty(),
@@ -3158,4 +3191,44 @@ test("new generation attempts use the current assistant model", async (t) => {
     { type: "pipeline.retry", model: "new-pick", runtime: "codex" },
     { type: "pipeline.retry", model: undefined, runtime: "codex" },
   ]);
+});
+
+test("linked send consent gates replay of the same command without changing its v2 payload", async () => {
+  const snapshot = empty(), client = new CreationClient(snapshot.project.id);
+  client.install(snapshot);
+  const fetch = globalThis.fetch, original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const sent: string[] = [];
+  let approved = false;
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {
+    opendirectorDesktop: { confirmMedia: async ({ command }: { command: unknown }) => {
+      assert.deepEqual(command, JSON.parse(sent.at(-1)!));
+      return approved;
+    } },
+  } });
+  globalThis.fetch = async (url, options) => {
+    const path = String(url);
+    if (path.includes("/receipts/")) return Response.json({}, { status: 404 });
+    if (!path.endsWith("/commands")) return Response.json({ snapshot, edges: [] });
+    sent.push(String(options?.body));
+    if (sent.length < 3) {
+      return Response.json({ detail: "Consent", code: "media_consent_required" }, { status: 409 });
+    }
+    const body = JSON.parse(sent.at(-1)!);
+    return Response.json({ commandId: body.commandId, projectId: body.projectId, inputFingerprint: "a".repeat(64),
+      status: "noop", changed: [], jobIds: [], issues: [], eventCursor: 1 });
+  };
+  try {
+    const payload = { specId: crypto.randomUUID(), expectedSpecRevision: 1 };
+    await assert.rejects(client.command("generation.submit", payload));
+    assert.equal(sent.length, 1);
+    approved = true;
+    await client.command("generation.submit", payload);
+    assert.equal(sent.length, 3);
+    assert.equal(sent[1], sent[2]);
+    assert.deepEqual(JSON.parse(sent[2]).payload, payload);
+  } finally {
+    globalThis.fetch = fetch;
+    if (original) Object.defineProperty(globalThis, "window", original);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
 });

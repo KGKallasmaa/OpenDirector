@@ -1044,8 +1044,10 @@ def test_imported_assets_record_the_archive_source_they_came_from():
 
 
 def check_media_reads_replay_a_chain_once_and_keep_rejecting_a_damaged_ancestor(storage):
+    from opendirector.infrastructure.creation_commit_log import HISTORY_INDEX_NAME
     projects, project_id, _ = storage
     asset, *_ = import_asset(storage)
+    (project_dir(projects, project_id) / HISTORY_INDEX_NAME).unlink(missing_ok=True)
     replays = []
     fresh = CreationProjects(LocalProjects(projects.local.repository))
     fresh._schedule_warm = lambda *args: None

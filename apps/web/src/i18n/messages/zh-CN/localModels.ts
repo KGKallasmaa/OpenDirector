@@ -5,6 +5,7 @@ export const localModels = {
   "localModels.profile.bf16": "BF16",
   "localModels.profile.int8": "INT8",
   "localModels.profile.lowVram": "INT8 · 低显存（实验性）",
+  "localModels.h3ImageWindows": "在 Windows 上使用 NVIDIA CUDA 生成或编辑图片。部署时复用兼容的 ComfyUI 环境，从 Hugging Face 下载 W4A8 模型和 INT8 文本编码器。第一张参考图是待编辑的图片。",
   "localModels.mossWindows": "仅支持 Windows x64 上的 NVIDIA CUDA 文生图。部署时从 Hugging Face 下载权重，首次开启加速时下载 LoRA。",
   "localModels.filterLora": "支持加速 LoRA",
   "localModels.lora": "加速 LoRA",
