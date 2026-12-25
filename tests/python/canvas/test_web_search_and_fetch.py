@@ -666,7 +666,6 @@ def test_keenable_key_is_used_last_in_the_keyed_chain(monkeypatch: pytest.Monkey
     ]
     assert hosts == ["api.keenable.ai"]
 
-    # An existing keyed provider keeps priority over Keenable.
     monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "brave-test-key")
     hosts.clear()
 
@@ -684,3 +683,48 @@ def test_keenable_key_is_used_last_in_the_keyed_chain(monkeypatch: pytest.Monkey
     )
     assert res["provider"] == "brave"
     assert hosts == ["api.search.brave.com"]
+
+
+def test_keenable_http_error_warns_and_falls_through_to_exa_mcp(monkeypatch: pytest.MonkeyPatch) -> None:
+    keyed = ("TAVILY_API_KEY", "EXA_API_KEY", "BOCHA_API_KEY", "SERPER_API_KEY", "BRAVE_SEARCH_API_KEY")
+    for key in keyed:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("KEENABLE_API_KEY", "kn-test-key")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        u = str(request.url)
+        if u == "https://api.keenable.ai/v1/search":
+            return httpx.Response(503, json={"error": "service unavailable"})
+        if u == "https://mcp.exa.ai/mcp":
+            sse_payload = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": (
+                                "Title: Fallback Result\n"
+                                "URL: https://example.org/fallback\n"
+                                "Highlights:\n"
+                                "Recovered after Keenable failure.\n"
+                            ),
+                        }
+                    ]
+                },
+            }
+            body_str = f"event: message\ndata: {json.dumps(sse_payload)}\n\n"
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=body_str.encode("utf-8"),
+            )
+        return httpx.Response(404)
+
+    res = asyncio.run(
+        run_web_search("opendirector canvas", transport=httpx.MockTransport(handler))
+    )
+    assert res["ok"] is True
+    assert res["provider"] == "exa_mcp"
+    assert res["warnings"] == ["keenable:http_503"]
+    assert res["results"][0]["url"] == "https://example.org/fallback"
