@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -53,8 +54,11 @@ class LocalH3Manager:
     def layout(self):
         return self.installer.layout
 
-    def start(self) -> Running:
-        return self.supervisor.start()
+    def start(self, *, cancel: threading.Event | None = None) -> Running:
+        if cancel is None:
+            return self.supervisor.start()
+        with self.installer._using_cancel(cancel):
+            return self.supervisor.start()
 
     def stop(self) -> bool:
         return self.supervisor.stop()

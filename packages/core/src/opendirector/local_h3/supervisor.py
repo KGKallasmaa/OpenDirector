@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 from opendirector import local_hardware
 from opendirector.local_model_paths import huggingface_paths
@@ -232,26 +232,54 @@ class Supervisor:
         except (httpx.HTTPError, ValueError):
             return False
 
+    @staticmethod
+    def _check_cancel(cancel: threading.Event | None) -> None:
+        if cancel is not None and cancel.is_set():
+            raise LocalH3Cancelled()
+
     def start(self, *, timeout: float = 240.0, cuda_uuid: str | None = None,
-              vram_args: tuple[str, ...] | None = None) -> Running:
+              vram_args: tuple[str, ...] | None = None,
+              cancel: threading.Event | None = None) -> Running:
+        if cancel is None:
+            cancel = getattr(self.installer, 'cancel_event', None)
+        self._check_cancel(cancel)
         if not self.installer.platform_ok:
             raise LocalH3Error('local_h3_platform')
         if self.layout.shared:
             if not self.layout.runtime.is_dir():
                 raise LocalH3Error('local_h3_not_installed')
-            with FileLock(str(self.layout.runtime / 'prepare.lock')):
-                return self._start(timeout, cuda_uuid, vram_args)
-        return self._start(timeout, cuda_uuid, vram_args)
+            lock = FileLock(str(self.layout.runtime / 'prepare.lock'))
+            while True:
+                self._check_cancel(cancel)
+                try:
+                    lock.acquire(timeout=0.05)
+                    break
+                except Timeout:
+                    continue
+            try:
+                self._check_cancel(cancel)
+                return self._start(timeout, cuda_uuid, vram_args, cancel)
+            finally:
+                lock.release()
+        self._check_cancel(cancel)
+        return self._start(timeout, cuda_uuid, vram_args, cancel)
 
-    def _start(self, timeout: float, cuda_uuid: str | None, vram_args: tuple[str, ...] | None) -> Running:
+    def _start(self, timeout: float, cuda_uuid: str | None, vram_args: tuple[str, ...] | None,
+               cancel: threading.Event | None = None) -> Running:
+        if cancel is None:
+            cancel = getattr(self.installer, 'cancel_event', None)
+        self._check_cancel(cancel)
         if not self.installer.status().installed:
             raise LocalH3Error('local_h3_not_installed')
+        self._check_cancel(cancel)
         current = self.running()
         if current and self.healthy(current.port):
             return current
         self.layout.ensure()
+        self._check_cancel(cancel)
         token = secrets.token_urlsafe(32)
         self._write_auth_node()
+        self._check_cancel(cancel)
         port = self.port
         if not _port_available(port):
             if self.healthy(port) and self._ours(port):
@@ -293,6 +321,7 @@ class Supervisor:
                             'OPENDIRECTOR_H3_TOKEN': token})
         if cuda_uuid:
             environment['CUDA_VISIBLE_DEVICES'] = cuda_uuid
+        self._check_cancel(cancel)
         with self.log_path.open('ab') as log:
             self._process = subprocess.Popen(args, cwd=str(self.layout.source), env=environment,
                                              stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
@@ -301,7 +330,6 @@ class Supervisor:
         self._watch_exit(self._process)
         started = int(time.time())
         deadline = time.monotonic() + timeout
-        cancel = getattr(self.installer, 'cancel_event', None)
         while time.monotonic() < deadline:
             if cancel is not None and cancel.is_set():
                 self.stop()

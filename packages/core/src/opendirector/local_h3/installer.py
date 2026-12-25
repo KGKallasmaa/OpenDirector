@@ -707,7 +707,7 @@ class Installer:
             if weight_path.is_file():
                 weights_bytes += weight_path.stat().st_size
             partial_bytes += self._partial_size(weight_path)
-        runtime_partial_bytes = sum(
+        runtime_partial_bytes = 0 if self.layout.shared else sum(
             self._partial_size(self.layout.portable.parent / artifact.filename)
             for artifact in catalog.RUNTIME_ARTIFACTS)
         enabled = self._enabled_capabilities()
@@ -798,7 +798,7 @@ class Installer:
         if broad:
             for artifact in self.all_files:
                 self._remove_partial(layout.models / artifact.path)
-        if broad or framework:
+        if (broad or framework) and not layout.shared:
             for artifact in catalog.RUNTIME_ARTIFACTS:
                 self._remove_partial(layout.portable.parent / artifact.filename)
         self._write_enabled(enabled)

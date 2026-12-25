@@ -684,7 +684,8 @@ class ComfyImageEngine(ComfyEngine):
         if cancel is not None and cancel.is_set():
             raise LocalH3Cancelled()
         try:
-            self.manager.start(accelerated)
+            with self.manager.installer._using_cancel(cancel):
+                self.manager.start(accelerated)
             if cancel is not None and cancel.is_set():
                 self.manager.stop()
                 raise LocalH3Cancelled()

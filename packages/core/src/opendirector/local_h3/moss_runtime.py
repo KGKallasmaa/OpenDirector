@@ -1,5 +1,6 @@
 """Windows image deployments using the managed ComfyUI installer and supervisor."""
 import json
+import threading
 from functools import cached_property
 from pathlib import Path
 
@@ -173,59 +174,64 @@ class ComfyImageManager(LocalH3Manager):
             raise local_error('local_model_runtime')
         return super().client()
 
-    def check_cuda(self) -> None:
-        self.installer._check_cancel()
-        try:
-            self.installer._run([self.layout.python, '-s', '-c',
-                                 'import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)'])
-        except LocalH3Cancelled:
-            raise
-        except LocalH3Error as error:
-            if error.code == 'local_model_cancel':
-                raise
-            raise local_error('local_moss_cuda') from None
-        except OSError:
-            raise local_error('local_moss_cuda') from None
-
-    def start(self, accelerated: bool | None = None) -> Running:
-        self.installer._check_cancel()
-        mode = self.accelerated if accelerated is None else accelerated
-        gpu = self.installer.check_device()
-        self.installer._check_cancel()
-        vram_args = self.launch_args(gpu)
-        if not self.installer.status().installed:
-            raise local_error('local_model_runtime')
-        self.installer._check_cancel()
-        if self.supervisor.running():
-            if mode != self.accelerated:
-                raise local_error('local_model_busy')
-            return self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=vram_args)
-        self.check_cuda()
-        self.installer._check_cancel()
-        if mode:
+    def check_cuda(self, cancel: threading.Event | None = None) -> None:
+        with self.installer._using_cancel(cancel):
+            self.installer._check_cancel()
             try:
-                self.installer.ensure_models(capabilities=['accelerated'])
+                self.installer._run([self.layout.python, '-s', '-c',
+                                     'import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)'])
             except LocalH3Cancelled:
                 raise
             except LocalH3Error as error:
                 if error.code == 'local_model_cancel':
                     raise
-                raise local_error('local_model_download') from error
-            except (OSError, httpx.HTTPError) as error:
-                raise local_error('local_model_download') from error
-        self.installer._check_cancel()
-        running = self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=vram_args)
-        try:
-            state = _read_json(self.layout.state)
-            state['accelerated'] = mode
-            state['memoryProfile'] = self.memory_profile
-            temporary = self.layout.state.with_suffix('.tmp')
-            temporary.write_text(json.dumps(state), encoding='utf-8')
-            temporary.replace(self.layout.state)
-        except OSError:
-            self.stop()
-            raise local_error('local_model_state') from None
-        return running
+                raise local_error('local_moss_cuda') from None
+            except OSError:
+                raise local_error('local_moss_cuda') from None
+
+    def start(self, accelerated: bool | None = None, *,
+              cancel: threading.Event | None = None) -> Running:
+        if cancel is None:
+            cancel = self.installer.cancel_event
+        with self.installer._using_cancel(cancel):
+            self.installer._check_cancel()
+            mode = self.accelerated if accelerated is None else accelerated
+            gpu = self.installer.check_device()
+            self.installer._check_cancel()
+            vram_args = self.launch_args(gpu)
+            if not self.installer.status().installed:
+                raise local_error('local_model_runtime')
+            self.installer._check_cancel()
+            if self.supervisor.running():
+                if mode != self.accelerated:
+                    raise local_error('local_model_busy')
+                return self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=vram_args)
+            self.check_cuda()
+            self.installer._check_cancel()
+            if mode:
+                try:
+                    self.installer.ensure_models(capabilities=['accelerated'])
+                except LocalH3Cancelled:
+                    raise
+                except LocalH3Error as error:
+                    if error.code == 'local_model_cancel':
+                        raise
+                    raise local_error('local_model_download') from error
+                except (OSError, httpx.HTTPError) as error:
+                    raise local_error('local_model_download') from error
+            self.installer._check_cancel()
+            running = self.supervisor.start(cuda_uuid=gpu.uuid, vram_args=vram_args)
+            try:
+                state = _read_json(self.layout.state)
+                state['accelerated'] = mode
+                state['memoryProfile'] = self.memory_profile
+                temporary = self.layout.state.with_suffix('.tmp')
+                temporary.write_text(json.dumps(state), encoding='utf-8')
+                temporary.replace(self.layout.state)
+            except OSError:
+                self.stop()
+                raise local_error('local_model_state') from None
+            return running
 
     def connection(self, capabilities=None, *, require_running=True) -> dict:
         running = self.supervisor.running()

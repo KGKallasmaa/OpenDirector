@@ -181,7 +181,7 @@ stay while another enabled capability still needs them (t2v/i2v/flf2v share the
 fl2va diffusion model); uninstalling the last capability that needs a file
 deletes it, while the common text encoder and VAEs remain for future installs.
 
-Removing a deployment stops its service and clears its enabled capabilities. Shared engines stay installed. A legacy private runtime is removed with its deployment. Weight deletion is optional.
+Removing a deployment stops its service and clears its enabled capabilities. Shared engines stay installed. Per-deployment removal leaves shared runtime partial downloads in place. A legacy private runtime is removed with its deployment. Weight deletion is optional.
 
 ## Port conflicts
 

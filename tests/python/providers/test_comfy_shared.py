@@ -249,3 +249,136 @@ def test_shared_runtime_lock_wait_honors_cancel(tmp_path, monkeypatch):
         worker.join(2)
     assert isinstance(result.get('error'), LocalH3Cancelled)
     assert source_called == []
+
+
+def test_shared_runtime_partials_ignored_by_peer_status_and_removal(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'video'))
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'weights'))
+    monkeypatch.setattr(Installer, 'platform_ok', True)
+    monkeypatch.setattr('opendirector.local_h3.installer.require_space', lambda *args: None)
+    downloading = LocalH3Manager()
+    peer = MossManager()
+    assert downloading.layout.shared == peer.layout.shared is not None
+    runtime = downloading.layout.runtime
+    artifact = catalog.RUNTIME_ARTIFACTS[0]
+    partial = runtime / (artifact.filename + '.part')
+    sidecar = partial.with_name(partial.name + '.json')
+    started = threading.Event()
+    release = threading.Event()
+    result = {}
+
+    def source(self):
+        partial.parent.mkdir(parents=True, exist_ok=True)
+        partial.write_bytes(b'shared-runtime-partial')
+        sidecar.write_text(json.dumps({
+            'size': artifact.size, 'sha256': artifact.sha256, 'done': []}), encoding='utf-8')
+        started.set()
+        while not release.is_set():
+            time.sleep(0.01)
+        raise LocalH3Cancelled()
+
+    monkeypatch.setattr(Installer, 'ensure_source', source)
+
+    def download():
+        try:
+            downloading.installer.install(accept_license=True, capabilities=['t2v'])
+        except BaseException as error:
+            result['error'] = error
+
+    worker = threading.Thread(target=download, daemon=True)
+    worker.start()
+    try:
+        assert started.wait(2)
+        assert downloading.installer.status().runtime_partial_bytes == 0
+        assert peer.installer.status().runtime_partial_bytes == 0
+        peer.installer.uninstall(framework=True)
+        assert partial.read_bytes() == b'shared-runtime-partial' and sidecar.is_file()
+        peer.installer.uninstall()
+        assert partial.read_bytes() == b'shared-runtime-partial' and sidecar.is_file()
+    finally:
+        release.set()
+        worker.join(5)
+    assert isinstance(result.get('error'), LocalH3Cancelled)
+    assert partial.read_bytes() == b'shared-runtime-partial' and sidecar.is_file()
+
+    private = Installer(tmp_path / 'private')
+    private.layout.ensure()
+    private_partial = private.layout.runtime / (artifact.filename + '.part')
+    private_partial.parent.mkdir(parents=True, exist_ok=True)
+    private_partial.write_bytes(b'private-runtime-partial')
+    private_partial.with_name(private_partial.name + '.json').write_text('{}', encoding='utf-8')
+    assert private.status().runtime_partial_bytes == len(b'private-runtime-partial')
+    private.uninstall(framework=True)
+    assert not private_partial.exists()
+    assert not private_partial.with_name(private_partial.name + '.json').exists()
+
+
+def test_shared_start_lock_wait_honors_cancel(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'video'))
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'weights'))
+    monkeypatch.setattr(Installer, 'platform_ok', True)
+    manager = LocalH3Manager()
+    runtime = manager.layout.runtime
+    runtime.mkdir(parents=True, exist_ok=True)
+    starts = []
+    monkeypatch.setattr(manager.supervisor, '_start',
+                        lambda *args, **kwargs: starts.append((args, kwargs)))
+    preset = threading.Event()
+    preset.set()
+    with pytest.raises(LocalH3Cancelled):
+        manager.supervisor.start(cancel=preset)
+    manager.installer.cancel_event = preset
+    try:
+        with pytest.raises(LocalH3Cancelled):
+            manager.supervisor.start()
+    finally:
+        manager.installer.cancel_event = None
+    held = FileLock(str(runtime / 'prepare.lock'))
+    held.acquire()
+    cancel = threading.Event()
+    result = {}
+
+    def run():
+        try:
+            manager.supervisor.start(cancel=cancel)
+        except BaseException as error:
+            result['error'] = error
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    try:
+        time.sleep(0.15)
+        assert worker.is_alive()
+        cancel.set()
+        worker.join(2)
+        assert not worker.is_alive()
+    finally:
+        held.release()
+        worker.join(2)
+    assert isinstance(result.get('error'), LocalH3Cancelled)
+    assert starts == []
+
+
+def test_shared_start_checks_cancel_before_spawn(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'video'))
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'weights'))
+    monkeypatch.setattr(Installer, 'platform_ok', True)
+    manager = LocalH3Manager()
+    manager.layout.runtime.mkdir(parents=True, exist_ok=True)
+    cancel = threading.Event()
+    spawned = []
+
+    def status(*args, **kwargs):
+        cancel.set()
+        return SimpleNamespace(installed=True)
+
+    monkeypatch.setattr(manager.installer, 'status', status)
+    import opendirector.local_h3.supervisor as supervisor_module
+    monkeypatch.setattr(supervisor_module.subprocess, 'Popen',
+                        lambda *args, **kwargs: spawned.append((args, kwargs)))
+    with pytest.raises(LocalH3Cancelled):
+        manager.supervisor.start(timeout=1, cancel=cancel)
+    assert spawned == []
