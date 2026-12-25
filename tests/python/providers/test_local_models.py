@@ -877,7 +877,7 @@ def test_library_reports_platform_support_without_starting_deployments(
         response = client.get('/api/local-models/catalog')
         assert response.status_code == 200
         models = response.json()['models']
-        assert len(models) == 8
+        assert len(models) == 8 + int(h3_supported)
         cuda = [r for model in models for r in model['recipes']
                 if r['engine'] == 'vllm-omni' and r['backend'] == 'cuda']
         assert len(cuda) == 7
@@ -887,6 +887,9 @@ def test_library_reports_platform_support_without_starting_deployments(
         recipes = {recipe['id']: recipe for model in models for recipe in model['recipes']}
         assert ('moss-image-sft-comfyui' in recipes) is h3_supported
         if h3_supported:
+            image = recipes['comfyui-h3-image']
+            assert image['capabilities'] == ['t2i', 'i2i']
+            assert image['downloadBytes'] == 40_859_641_994
             windows = recipes['moss-image-sft-comfyui']
             assert windows['capabilities'] == ['t2i']
             assert windows['acceleration'] == 'available'
@@ -1137,6 +1140,7 @@ def test_comfy_preserves_files_when_the_runtime_stays_running(
 
 
 def test_reference_only_install_registers_without_a_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENDIRECTOR_LOCAL_MODELS_ROOT", str(tmp_path))
     monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'h3'))
     monkeypatch.setattr(Installer, 'env_ready', lambda self: True)
     monkeypatch.setattr(Installer, '_version', lambda self: catalog.COMFYUI_VERSION)
@@ -1605,3 +1609,103 @@ def test_interrupted_comfy_attempt_keeps_original_log_after_upgrade(tmp_path):
     assert logs.read()['parts'][0]['rows'] == [['info', 'new environment']]
     assert [part['rows'] for part in logs.read(previous)['parts']] == [
         [['info', 'old']], [['info', 'weights']]]
+
+
+def _local_framework(client, framework_id):
+    return next(item for item in client.get('/api/local-models?library=true').json()['frameworks']
+                if item['id'] == framework_id)
+
+
+def _wait_local_framework(client, framework_id, installed):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        framework = _local_framework(client, framework_id)
+        if framework['installed'] is installed:
+            return framework
+        time.sleep(0.01)
+    pytest.fail(f'Framework {framework_id} did not reach installed={installed}')
+
+
+def test_omni_framework_installs_before_models_and_is_reused(tmp_path):
+    with application(tmp_path) as (client, service, backend):
+        before = _local_framework(client, 'vllm-omni-metal')
+        assert before['supported'] and not before['installed'] and not before['installing']
+        response = client.post('/api/local-models/frameworks/vllm-omni-metal/install')
+        assert response.status_code == 202, response.text
+        _wait_local_framework(client, 'vllm-omni-metal', True)
+        assert backend.prepare_calls == 1 and backend.installs == 1
+        assert backend.downloads == []
+        assert client.post('/api/local-models/frameworks/vllm-omni-metal/install').status_code == 202
+        assert backend.prepare_calls == 1
+        deploy(client, 'moss-image-base')
+        assert backend.prepare_calls == 1
+
+
+def test_omni_framework_remove_blocks_running_model_and_keeps_weights(tmp_path):
+    with application(tmp_path) as (client, service, backend):
+        record = deploy(client, 'moss-tts-nano')
+        runtime = backend.runtime
+        runtime.mkdir(parents=True, exist_ok=True)
+        marker = runtime / 'runtime-marker'
+        marker.write_text('runtime', encoding='utf-8')
+        marker.chmod(0o444)
+        weights = backend.cache / 'keep-weights.bin'
+        weights.parent.mkdir(parents=True, exist_ok=True)
+        weights.write_bytes(b'weights')
+        blocked = client.post('/api/local-models/frameworks/vllm-omni-metal/remove')
+        assert blocked.status_code == 409
+        assert marker.exists()
+        assert client.post(f'/api/local-models/{record["id"]}/stop').status_code == 204
+        removed = client.post('/api/local-models/frameworks/vllm-omni-metal/remove')
+        assert removed.status_code == 200, removed.text
+        assert not marker.exists()
+        assert weights.read_bytes() == b'weights'
+        assert service.runtime_state == 'not_installed'
+        again = client.post('/api/local-models', json={'recipeId': 'moss-tts-nano'})
+        assert again.status_code == 202
+        wait_state(client, again.json()['id'], 'ready')
+        assert backend.prepare_calls == 2
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows junction regression')
+def test_omni_framework_remove_rejects_junction_runtime(tmp_path):
+    with application(tmp_path) as (client, service, backend):
+        runtime = backend.runtime
+        runtime.parent.mkdir(parents=True, exist_ok=True)
+        outside = tmp_path / 'outside'
+        outside.mkdir()
+        sentinel = outside / 'keep.txt'
+        sentinel.write_text('keep', encoding='utf-8')
+        subprocess.run(['cmd', '/c', 'mklink', '/J', str(runtime), str(outside)],
+                       check=True, capture_output=True)
+        try:
+            with pytest.raises(ProjectError) as blocked:
+                asyncio.run(service.remove_runtime())
+            assert blocked.value.code == 'local_model_runtime'
+            assert sentinel.read_text(encoding='utf-8') == 'keep'
+        finally:
+            subprocess.run(['cmd', '/c', 'rmdir', str(runtime)], capture_output=True)
+
+
+def test_omni_framework_reports_progress_and_blocks_removal_while_installing(tmp_path):
+    with application(tmp_path) as (client, service, backend):
+        backend.hold_prepare.clear()
+        try:
+            response = client.post('/api/local-models/frameworks/vllm-omni-metal/install')
+            assert response.status_code == 202, response.text
+            framework = _local_framework(client, 'vllm-omni-metal')
+            assert framework['installing'] and framework['progress'] is not None
+            assert client.post('/api/local-models/frameworks/vllm-omni-metal/remove').status_code == 409
+        finally:
+            backend.hold_prepare.set()
+        _wait_local_framework(client, 'vllm-omni-metal', True)
+        assert backend.prepare_calls == 1
+        assert client.post('/api/local-models/frameworks/vllm-omni-metal/install').status_code == 202
+        assert backend.prepare_calls == 1
+
+
+def test_device_snapshot_reports_os_label(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_hardware, 'os_name', lambda system=None: 'Windows 11')
+    with application(tmp_path) as (client, service, backend):
+        device = client.get('/api/local-models').json()['device']
+        assert device['os'] == 'Windows 11'

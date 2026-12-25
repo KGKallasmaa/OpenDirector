@@ -5,6 +5,7 @@ entire transaction once, including versions, receipt and outbox event.
 """
 import asyncio
 from functools import cache, partial
+import os
 from uuid import UUID, uuid4
 
 from pydantic import JsonValue
@@ -21,12 +22,14 @@ from opendirector.domain.creation.generation import FollowingSource, ResolvedRef
 from opendirector.domain.creation.harness_sources import HARNESS_CONFIG_KINDS
 from opendirector.domain.creation.canvas import CanvasReferenceSources, canvas_origin, FollowingReferenceSource, PinnedReferenceSource, media_card_size, node_capabilities, TimelineCanvasItem, VideoCanvasItem
 from opendirector.domain.creation.models import ModelConfigPublic
+from opendirector.domain.creation.history import owned_assets
 from opendirector.domain.creation.project import ProjectSnapshot, asset_references
 from opendirector.domain.creation.index import object_index
 from opendirector.domain.creation.validation import ContractError
 from opendirector.domain.input_rules import input_rules
 from opendirector.domain.rule_facts import FRAME_IMAGE_LIMIT
 from opendirector.domain.projects import ProjectError
+from opendirector.domain.voices import connection_matches, voice_incompatibility
 from opendirector.ports.gateway import gateway
 from opendirector.ports.execution import live_snapshot
 
@@ -348,7 +351,28 @@ class CreationCanvas:
 
     def execute(self, command, *, session=None, source='ui', preferred_image_model=None, assignment_models=None):
         service = self
+        render_key = None
         if self.projects.media_bindings is not None:
+            if command.type == 'timeline.publishRender':
+                replay = self.projects.replay(command)
+                if replay is not None:
+                    return replay
+                render_key = (command.projectId, session, command.commandId)
+                render = self.projects.media_bindings.renders.publication(render_key, command.payload)
+                if render is not None:
+                    service = CreationCanvas(self.projects)
+                    service.render = render
+                    service.assets._prepared.update(render.evidence)
+                else:
+                    snapshot = self.projects.snapshot(command.projectId)
+                    doc = next((d for d in snapshot.editorDocuments if d.id == command.payload.editorId), None)
+                    if doc is not None and doc.kind == 'timeline':
+                        from ..timeline.creation_timeline import timeline_source_refs
+                        path, _ = self.projects._published_manifest(command.projectId)
+                        for ref in timeline_source_refs(doc.data):
+                            asset = CreationAssets._reference(snapshot, ref)
+                            if not os.path.lexists(path / asset.path):
+                                raise ProjectError('时间线或输入已变化，请重新导出。', 409, code='render_stale')
             operations = command.payload.operations if command.type == 'creation.batch' else (command,)
             ids, references, editors = set(), [], set()
             shown_subjects = {}
@@ -398,7 +422,11 @@ class CreationCanvas:
                 service.assets.prepare_references(snapshot, ids)
         apply = partial(service.apply, command=command, source=source, preferred_image_model=preferred_image_model,
                         assignment_models=assignment_models)
-        return self.projects.commit(command, apply, session=session, source=source)
+        try:
+            return self.projects.commit(command, apply, session=session, source=source)
+        finally:
+            if render_key:
+                self.projects.media_bindings.renders.release(key=render_key)
 
     def apply(self, before, command, *, source='ui', preferred_image_model=None, assignment_models=None):
         data = before.model_dump(mode='json')
@@ -629,6 +657,8 @@ class CreationCanvas:
         doc = next((d for d in snapshot.editorDocuments if d.id == payload.editorId), None)
         if doc is None or doc.kind != 'timeline':
             raise ContractError('reference_invalid', '合成来源不是当前时间线。', payload.itemId)
+        if getattr(self, 'render', None) is not None:
+            self.render.validate(self.projects, snapshot)
         self._validate_timeline(doc, snapshot, staged=staged)
         output = self.assets._reference(snapshot, payload.asset)
         if output.kind != 'video' or output.provenance.source != 'upload' or any(r.assetId == output.id for r in asset_references(snapshot)):
@@ -735,6 +765,46 @@ class CreationCanvas:
         for value in resolve_reference(snapshot, reference):
             self._available(next(asset for asset in snapshot.assets if asset.id == value.asset.assetId))
 
+    def _inherit_character_voice(self, data, spec):
+        if spec['kind'] != 'audio':
+            return
+        parameters = spec['parameters']
+        subject_id = parameters.get('speechSubjectId')
+        if (not subject_id or parameters['creationType'] != 'audio' or parameters['mode'] != 'tts'
+                or parameters.get('voice') or parameters.get('voiceSelection')):
+            return
+        item = next((item for item in data['canvasItems'] if item['id'] == subject_id), None)
+        if not item or item['kind'] != 'subject' or item['binding']['role'] != 'editor':
+            return
+        document = self._get(data, 'editor_document', item['binding']['objectRef']['id'])
+        binding = document['data'].get('defaultSpeechVoice')
+        if not binding or binding['modelConfigId'] != spec['modelConfigId']:
+            return
+        models = gateway().models(self.projects.local.repository)
+        try:
+            config = models.resolve(spec['modelConfigId'], 'audio')
+            rules = input_rules(config)
+        except ProjectError:
+            return
+        if config['protocol'] not in {'openai', 'bailian_audio'} or rules.get('audioTasks'):
+            return
+
+        selection = binding.get('voiceSelection')
+        library = rules.get('voiceLibrary')
+        if bool(library) != bool(selection):
+            return
+        if selection and (
+            not connection_matches(library, selection['connectionId'], config)
+            or voice_incompatibility(
+                library, selection['hasReferenceAudio'], selection.get('refText'),
+                uploaded=selection['source'] == 'uploaded', embedding_dim=selection.get('embeddingDim'),
+            )
+        ):
+            return
+        parameters['voice'] = binding['voiceName']
+        if selection:
+            parameters['voiceSelection'] = selection
+
     def _mutate(self, data, kind, payload):
         value = payload.model_dump(mode='json', exclude_unset=True)
         if kind in {'editor.create', 'editor.save'} and payload.document.kind == 'timeline':
@@ -797,6 +867,8 @@ class CreationCanvas:
                 raise ContractError('invalid_input', '对象标识已存在。', UUID(obj['id']))
             if key == 'spec' and obj['currentResultId'] is not None:
                 raise ContractError('invalid_input', '新配置不能指定生成结果。')
+            if key == 'spec':
+                self._inherit_character_voice(data, obj)
             data[collection].append(obj)
         elif kind in {'generationSpec.update', 'editor.save'}:
             key, object_type = ('spec', 'generation_spec') if kind.startswith('generation') else ('document', 'editor_document')
@@ -806,6 +878,8 @@ class CreationCanvas:
             if any(obj[field] != old[field] for field in (*immutable, 'projectId')):
                 raise ContractError('role_restricted', '配置编辑不能修改对象角色或结果选择。', UUID(obj['id']))
             self.require_editable_owner(data, obj['id'])
+            if key == 'spec':
+                self._inherit_character_voice(data, obj)
             old.update(obj)
         elif kind in {'canvas.layoutRuns', 'canvas.layoutPipelines'}:
             pass  # The commit arranges the authoritative canvas after validating edits.

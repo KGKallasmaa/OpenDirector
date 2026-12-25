@@ -25,7 +25,7 @@ from opendirector.local_download_sources import ORIGINS
 from opendirector.local_h3.errors import LocalH3Error
 
 CHUNK_BYTES = 32 * 1024 ** 2
-PROGRESS_BLOCK_BYTES = 64 * 1024
+PROGRESS_BLOCK_BYTES = 256 * 1024
 WORKERS = 6
 RETRIES = 5
 
@@ -196,14 +196,20 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
     worker_states: dict[int, tuple[str, int | None, float | None, int | None]] = {}
     last_state: tuple[str, int | None, int | None] = ('transferring', None, None)
     reported = transferred
+    last_sample = 0.0
 
-    def publish_progress() -> None:
-        nonlocal reported
+    def publish_progress(force: bool = False) -> None:
+        nonlocal reported, last_sample
         current = min(size, transferred + sum(partial.values()))
-        if current > reported:
-            reported = current
-            if progress:
-                progress(current, size)
+        if current <= reported:
+            return
+        now = time.monotonic()
+        if not force and last_sample and now - last_sample < 0.5:
+            return
+        reported = current
+        last_sample = now
+        if progress:
+            progress(current, size)
 
     def publish_state() -> None:
         nonlocal last_state
@@ -234,6 +240,7 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
     def chunk_retry(index: int, attempt: int, delay: float) -> None:
         deadline = round((time.time() + delay) * 1000)
         with lock:
+            publish_progress(force=True)
             worker_states[index] = ('waiting_retry', attempt, delay, deadline)
             publish_state()
 
@@ -266,7 +273,7 @@ def download(client: httpx.Client, url: str, destination: Path, *, size: int, sh
             done.sort()
             _write_meta(part, size, sha256, done)
             transferred += written
-            publish_progress()
+            publish_progress(force=True)
             publish_state()
 
     limit = max(1, workers)

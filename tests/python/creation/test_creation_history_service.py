@@ -1,5 +1,6 @@
 from test_creation_canvas_service import make_project_case
 from uuid import uuid4
+import threading
 import pytest
 
 from opendirector.application.library.creation_assets import CreationAssets
@@ -380,6 +381,437 @@ def check_asset_list_uses_hidden_current_and_history_usage_is_authoritative(proj
     assert listing['items'][0]['usage']['used']
 
 
+def test_reference_catalog_and_asset_list_reuse_history_index_across_reads(project, monkeypatch):
+    from opendirector.application.creation import creation_history as module
+    store, pid, session = project
+    item, _ = text_material(project)
+    for x in range(1, 8):
+        latest = send(store, pid, 'canvas.move', session=session, versions=[ver('canvas_item', item)],
+            items=[dict(itemId=item.id, position=dict(x=x, y=0))])
+        assert latest.status == 'applied'
+        item = store.snapshot(pid).canvasItems[0]
+    records = store.records(pid)
+    head_snapshot_id = id(records[0].snapshot)
+    record_snapshots = {id(record.snapshot) for record in records} - {head_snapshot_id}
+    seen = []
+    original = module.owned_assets
+    def owned(snapshot):
+        seen.append(snapshot)
+        return original(snapshot)
+    monkeypatch.setattr(module, 'owned_assets', owned)
+    service = CreationHistory(store)
+    summaries = []
+    original_states = service._entry_states
+    monkeypatch.setattr(service, '_entry_states',
+                        lambda *args: (summaries.append(1), original_states(*args))[1])
+    catalog = service.reference_catalog(pid)
+    listing = service.asset_list(pid)
+    assert not any(id(snapshot) in record_snapshots for snapshot in seen)
+    assert len(summaries) == 1
+    seen.clear()
+    assert service.reference_catalog(pid) == catalog
+    assert service.asset_list(pid) == listing
+    assert not any(id(snapshot) in record_snapshots for snapshot in seen)
+    assert len(summaries) == 1
+    assert send(store, pid, 'canvas.update', session=session, versions=[ver('canvas_item', item)],
+                itemId=item.id, title='Renamed').status == 'applied'
+    renamed = service.asset_list(pid)
+    assert renamed['items'][0]['owners'][0]['title'] == 'Renamed'
+    assert service.reference_catalog(pid)[0]['nodeTitle'] == 'Renamed'
+    assert len(summaries) == 2
+
+
+def test_history_sidecar_serves_cold_reads_without_replaying_history(project, monkeypatch):
+    from opendirector.infrastructure.creation_commit_log import CommitRecord, HISTORY_INDEX_NAME
+    store, pid, session = project
+    item, _ = text_material(project)
+    for x in range(1, 5):
+        assert send(store, pid, 'canvas.move', session=session, versions=[ver('canvas_item', item)],
+                    items=[dict(itemId=item.id, position=dict(x=x, y=0))]).status == 'applied'
+        item = next(row for row in store.snapshot(pid).canvasItems if row.id == item.id)
+    service = CreationHistory(store)
+    expected = (service.reference_catalog(pid), service.asset_list(pid), service.operations(pid))
+    assert (project_dir(store, pid) / HISTORY_INDEX_NAME).is_file()
+    cold = CreationProjects(LocalProjects(store.local.repository))
+    replayed = []
+    original_history = cold._history
+    monkeypatch.setattr(cold, '_history',
+                        lambda *args: (replayed.append(1), original_history(*args))[1])
+    parsed = []
+    original_parse = CommitRecord.model_validate_json
+    monkeypatch.setattr(CommitRecord, 'model_validate_json',
+                        lambda raw, **kwargs: (parsed.append(1), original_parse(raw, **kwargs))[1])
+    cold_service = CreationHistory(cold)
+    assert (cold_service.reference_catalog(pid), cold_service.asset_list(pid),
+            cold_service.operations(pid)) == expected
+    cursor = cold.snapshot(pid).eventCursor
+    changed = cold.changes(pid, after=cursor)
+    assert changed['events'] == [] and changed['currentCursor'] == cursor
+    assert replayed == []
+    assert parsed == [1]
+
+
+def test_history_sidecar_summary_matches_full_replay(project):
+    from opendirector.application.creation.creation_canvas import asset_ref
+    from opendirector.infrastructure.creation_commit_log import HISTORY_INDEX_NAME
+    store, pid, session = project
+    item, first = text_material(project)
+    assert send(store, pid, 'asset.writeText', session=session, name='second.md', text='second').status == 'applied'
+    second = store.snapshot(pid).assets[-1]
+    materialized = send(store, pid, 'canvas.materialize', session=session, versions=[ver('canvas_item', item)],
+                        itemId=item.id, asset=asset_ref(second))
+    assert materialized.status == 'applied'
+    item = next(row for row in store.snapshot(pid).canvasItems if row.id == item.id)
+    assert send(store, pid, 'history.undo', session=session, versions=[ver('canvas_item', item)],
+                targetCommandId=materialized.commandId).status == 'applied'
+    item = next(row for row in store.snapshot(pid).canvasItems if row.id == item.id)
+    assert send(store, pid, 'history.redo', session=session, versions=[ver('canvas_item', item)],
+                targetCommandId=materialized.commandId).status == 'applied'
+    service = CreationHistory(store)
+    expected = (service.reference_catalog(pid), service.asset_list(pid), service.operations(pid),
+                service.delete_preview(pid, [first.id]), service.delete_preview(pid, [second.id]),
+                store.history_index(pid))
+    index = project_dir(store, pid) / HISTORY_INDEX_NAME
+    assert index.is_file()
+    index.unlink()
+    legacy = CreationProjects(LocalProjects(store.local.repository))
+    legacy_service = CreationHistory(legacy)
+    assert (legacy_service.reference_catalog(pid), legacy_service.asset_list(pid), legacy_service.operations(pid),
+            legacy_service.delete_preview(pid, [first.id]), legacy_service.delete_preview(pid, [second.id]),
+            legacy.history_index(pid)) == expected
+    assert index.is_file()
+
+
+def test_history_sidecar_rejects_invalid_files(project):
+    import json
+    from opendirector.infrastructure.creation_commit_log import HISTORY_INDEX_NAME, _history_index_checksum
+
+    def read_lines(path):
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    def encode(lines):
+        return ''.join(json.dumps(line, ensure_ascii=False) + '\n' for line in lines)
+
+    def resign(lines, position=-1):
+        lines[position]['checksum'] = _history_index_checksum(lines[position])
+
+    store, pid, session = project
+    item, _ = text_material(project)
+    assert send(store, pid, 'canvas.move', session=session, versions=[ver('canvas_item', item)],
+                items=[dict(itemId=item.id, position=dict(x=10, y=0))]).status == 'applied'
+    expected = CreationHistory(store).asset_list(pid)
+    path = project_dir(store, pid) / HISTORY_INDEX_NAME
+    raw = read_lines(path)
+    variants = []
+
+    lines = json.loads(json.dumps(raw))
+    lines[-1]['checksum'] = '0' * 64
+    variants.append(encode(lines))
+    lines = json.loads(json.dumps(raw))
+    lines[-1]['head'] = str(uuid4())
+    resign(lines)
+    variants.append(encode(lines))
+    lines = json.loads(json.dumps(raw))
+    lines[-1]['name'] = 'Other'
+    resign(lines)
+    variants.append(encode(lines))
+    lines = json.loads(json.dumps(raw))
+    del lines[-1]['entry']['content']
+    resign(lines)
+    variants.append(encode(lines))
+    lines = json.loads(json.dumps(raw))
+    lines[-1]['entry']['previousHead'] = str(uuid4())
+    resign(lines)
+    variants.append(encode(lines))
+    lines = json.loads(json.dumps(raw))
+    lines[-1]['entry']['cursor'] = 99
+    resign(lines)
+    variants.append(encode(lines))
+    lines = json.loads(json.dumps(raw))
+    lines[-1]['historical'].append(str(uuid4()))
+    variants.append(encode(lines))
+    variants.append(encode(raw).rstrip('\n'))
+    variants.append(encode(raw) + '{\n')
+    variants.append('{\n')
+    for variant in variants:
+        path.write_text(variant)
+        fresh = CreationProjects(LocalProjects(store.local.repository))
+        replayed = []
+        original = fresh._history
+        fresh._history = lambda *args: (replayed.append(1), original(*args))[1]
+        assert CreationHistory(fresh).asset_list(pid) == expected
+        assert replayed == [1]
+
+
+def test_history_sidecar_reuses_validated_index_while_files_are_unchanged(project, monkeypatch):
+    from opendirector.infrastructure import creation_commit_log as module
+    from opendirector.infrastructure.creation_commit_log import HISTORY_INDEX_NAME
+    store, pid, session = project
+    item, _ = text_material(project)
+    assert send(store, pid, 'canvas.move', session=session, versions=[ver('canvas_item', item)],
+                items=[dict(itemId=item.id, position=dict(x=10, y=0))]).status == 'applied'
+    expected = CreationHistory(store).asset_list(pid)
+    reads = []
+    original = module._read_history_index_file
+    monkeypatch.setattr(module, '_read_history_index_file', lambda path: (reads.append(1), original(path))[1])
+    fresh = CreationProjects(LocalProjects(store.local.repository))
+    service = CreationHistory(fresh)
+    assert service.reference_catalog(pid)
+    assert reads == [1]
+    assert service.reference_catalog(pid)
+    fresh.snapshot(pid)
+    assert reads == [1]
+    directory = project_dir(store, pid) / 'commits'
+    ancestor = next(path for path in directory.iterdir() if path.stem != str(fresh.head(pid)))
+    ancestor.write_bytes(ancestor.read_bytes())
+    assert service.asset_list(pid) == expected
+    assert reads == [1, 1]
+    assert (project_dir(store, pid) / HISTORY_INDEX_NAME).is_file()
+
+
+def test_forged_history_sidecar_cannot_authorize_asset_deletion(project):
+    import json
+    from opendirector.infrastructure.creation_commit_log import HISTORY_INDEX_NAME, _history_index_checksum
+    store, pid, session = project
+    item, asset = text_material(project)
+    assert send(store, pid, 'canvas.hide', session=session, versions=[ver('canvas_item', item)], itemId=item.id).status == 'applied'
+    path = project_dir(store, pid) / HISTORY_INDEX_NAME
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    for line in lines:
+        line['historical'] = []
+        line['pins'] = {}
+        line['entry']['undoAssets'] = []
+        line['checksum'] = _history_index_checksum(line)
+    path.write_text(''.join(json.dumps(line, ensure_ascii=False) + '\n' for line in lines))
+    fresh = CreationProjects(LocalProjects(store.local.repository))
+    history = CreationHistory(fresh)
+    assert not history.delete_preview(pid, [asset.id])['canDelete']
+    assert history.delete_preview(pid, [asset.id], True)['canDelete']
+
+
+def test_oversized_history_sidecar_is_not_rewritten(project, monkeypatch):
+    import json
+    from opendirector.infrastructure import creation_commit_log as module
+    from opendirector.infrastructure.creation_commit_log import HISTORY_INDEX_NAME
+    store, pid, session = project
+    item, _ = text_material(project)
+    assert send(store, pid, 'canvas.move', session=session, versions=[ver('canvas_item', item)],
+                items=[dict(itemId=item.id, position=dict(x=10, y=0))]).status == 'applied'
+    expected = CreationHistory(store).asset_list(pid)
+    path = project_dir(store, pid) / HISTORY_INDEX_NAME
+    size = path.stat().st_size
+    path.unlink()
+    monkeypatch.setattr(module, 'HISTORY_INDEX_MAX_BYTES', size - 1)
+    fresh = CreationProjects(LocalProjects(store.local.repository))
+    assert CreationHistory(fresh).asset_list(pid) == expected
+    assert not path.exists()
+    assert CreationHistory(fresh).asset_list(pid) == expected
+    assert not path.exists()
+
+
+def test_history_index_reuses_entry_after_head_record_is_reparsed(project, monkeypatch):
+    store, pid, session = project
+    item, _ = text_material(project)
+    service = CreationHistory(store)
+    service.asset_list(pid)
+    head_path = project_dir(store, pid) / 'commits' / f'{store.records(pid)[0].command.commandId}.json'
+    removed = store._records_cache.pop(head_path)
+    store._records_cache_bytes -= removed[0][2]
+    store._current_cache.clear()
+    calls = []
+    original = service._entry_states
+    monkeypatch.setattr(service, '_entry_states', lambda *args: (calls.append(1), original(*args))[1])
+    service.asset_list(pid)
+    service.asset_list(pid)
+    assert len(calls) == 1
+
+
+def _rewrite_ancestor_owners(store, pid, asset_id):
+    import json
+    head = store.records(pid)[0]
+    for record in store.records(pid):
+        if not any(canvas_item.binding.role == 'material' and canvas_item.binding.objectRef.assetId == asset_id
+                   for canvas_item in record.snapshot.canvasItems):
+            continue
+        path = project_dir(store, pid) / 'commits' / f'{record.command.commandId}.json'
+        value = json.loads(path.read_text())
+        value['snapshot']['canvasItems'] = []
+        path.write_text(json.dumps(value))
+    assert store.records(pid)[0] is head
+
+
+def test_history_index_survives_commit_in_another_project(project, monkeypatch):
+    from opendirector.application.creation import creation_history as module
+    store, pid, session = project
+    item, _ = text_material(project)
+    for x in range(1, 5):
+        assert send(store, pid, 'canvas.move', session=session, versions=[ver('canvas_item', item)],
+                    items=[dict(itemId=item.id, position=dict(x=x, y=0))]).status == 'applied'
+        item = store.snapshot(pid).canvasItems[0]
+    service = CreationHistory(store)
+    service.reference_catalog(pid)
+    records = store.records(pid)
+    head_id = id(records[0].snapshot)
+    record_snapshots = {id(record.snapshot) for record in records} - {head_id}
+    seen = []
+    original = module.owned_assets
+    monkeypatch.setattr(module, 'owned_assets', lambda snapshot: (seen.append(snapshot), original(snapshot))[1])
+    other = uuid4()
+    assert send(store, other, 'project.create', name='Other').status == 'applied'
+    other_session = str(uuid4())
+    store.open(other, other_session)
+    assert send(store, other, 'asset.writeText', session=other_session, name='other.md', text='other').status == 'applied'
+    assert service.reference_catalog(pid)
+    assert not any(id(snapshot) in record_snapshots for snapshot in seen)
+
+
+def test_history_index_recomputes_when_ancestor_record_is_rewritten(project):
+    from opendirector.application.creation.creation_canvas import asset_ref
+    store, pid, session = project
+    item, first = text_material(project)
+    assert send(store, pid, 'asset.writeText', session=session, name='second.md', text='second').status == 'applied'
+    second = store.snapshot(pid).assets[-1]
+    assert send(store, pid, 'canvas.materialize', session=session, versions=[ver('canvas_item', item)],
+                itemId=item.id, asset=asset_ref(second)).status == 'applied'
+    service = CreationHistory(store)
+    first_row = next(row for row in service.reference_catalog(pid) if row['id'] == str(first.id))
+    assert not first_row['available']
+    assert all(entry['asset'].id != first.id for entry in service.asset_list(pid)['items'])
+    _rewrite_ancestor_owners(store, pid, first.id)
+    first_row = next(row for row in service.reference_catalog(pid) if row['id'] == str(first.id))
+    assert first_row['available']
+    assert any(entry['asset'].id == first.id for entry in service.asset_list(pid)['items'])
+
+
+def test_history_index_keeps_newer_entry_when_older_snapshot_finishes_late(project, monkeypatch):
+    from opendirector.application.creation.creation_canvas import asset_ref
+    from opendirector.application.creation import creation_history as module
+    store, pid, session = project
+    item, first = text_material(project)
+    assert send(store, pid, 'asset.writeText', session=session, name='second.md', text='second').status == 'applied'
+    second = store.snapshot(pid).assets[-1]
+    assert send(store, pid, 'canvas.materialize', session=session, versions=[ver('canvas_item', item)],
+                itemId=item.id, asset=asset_ref(second)).status == 'applied'
+    from opendirector.infrastructure.creation_commit_log import HISTORY_INDEX_NAME
+    (project_dir(store, pid) / HISTORY_INDEX_NAME).unlink(missing_ok=True)
+    service = CreationHistory(store)
+    loaded, release = threading.Event(), threading.Event()
+    original = store._read_history_with_path
+    first_snapshot = []
+    def interleaved(project_id, path, manifest):
+        snapshot = original(project_id, path, manifest)
+        if not first_snapshot:
+            first_snapshot.append(snapshot)
+            loaded.set()
+            assert release.wait(timeout=5)
+        return snapshot
+    monkeypatch.setattr(store, '_read_history_with_path', interleaved)
+    worker = threading.Thread(target=lambda: service.reference_catalog(pid))
+    worker.start()
+    assert loaded.wait(timeout=5)
+    _rewrite_ancestor_owners(store, pid, first.id)
+    first_row = next(row for row in service.reference_catalog(pid) if row['id'] == str(first.id))
+    assert first_row['available']
+    release.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    records = store.records(pid)
+    head_id = id(records[0].snapshot)
+    record_snapshots = {id(record.snapshot) for record in records} - {head_id}
+    seen = []
+    original_owned = module.owned_assets
+    monkeypatch.setattr(module, 'owned_assets', lambda snapshot: (seen.append(snapshot), original_owned(snapshot))[1])
+    assert any(entry['asset'].id == first.id for entry in service.asset_list(pid)['items'])
+    assert not any(id(snapshot) in record_snapshots for snapshot in seen)
+
+
+def test_history_index_recomputes_for_evicted_verified_ancestor_with_same_signature(project, monkeypatch):
+    import json
+    from opendirector.application.creation.creation_canvas import asset_ref
+    from opendirector.infrastructure import creation_commit_log
+    store, pid, session = project
+    store._verify_record_bytes = True
+    item, first = text_material(project)
+    assert send(store, pid, 'asset.writeText', session=session, name='second.md', text='second').status == 'applied'
+    second = store.snapshot(pid).assets[-1]
+    assert send(store, pid, 'canvas.materialize', session=session, versions=[ver('canvas_item', item)],
+                itemId=item.id, asset=asset_ref(second)).status == 'applied'
+    service = CreationHistory(store)
+    first_row = next(row for row in service.reference_catalog(pid) if row['id'] == str(first.id))
+    assert not first_row['available']
+    records = store.records(pid)
+    head = records[0]
+    targets = [record for record in records
+               if any(canvas_item.binding.role == 'material' and canvas_item.binding.objectRef.assetId == first.id
+                      for canvas_item in record.snapshot.canvasItems)]
+    assert targets and all(record is not head for record in targets)
+    files = {project_dir(store, pid) / 'commits' / f'{record.command.commandId}.json': record for record in targets}
+    original_signature = creation_commit_log._file_signature
+    fixed_signatures = {path: original_signature(path) for path in files}
+    monkeypatch.setattr(creation_commit_log, '_file_signature',
+                        lambda path: fixed_signatures.get(path, original_signature(path)))
+    for record in records[1:]:
+        path = project_dir(store, pid) / 'commits' / f'{record.command.commandId}.json'
+        removed = store._records_cache.pop(path, None)
+        if removed is not None:
+            store._records_cache_bytes -= removed[0][2]
+    for path in files:
+        value = json.loads(path.read_text())
+        value['snapshot']['canvasItems'] = []
+        path.write_text(json.dumps(value))
+    first_row = next(row for row in service.reference_catalog(pid) if row['id'] == str(first.id))
+    assert first_row['available']
+    assert store.records(pid)[0] is head
+    assert any(entry['asset'].id == first.id for entry in service.asset_list(pid)['items'])
+
+
+def test_history_index_does_not_cache_stale_summary_after_interleaved_reparse(project, monkeypatch):
+    from opendirector.application.creation.creation_canvas import asset_ref
+    store, pid, session = project
+    item, first = text_material(project)
+    assert send(store, pid, 'asset.writeText', session=session, name='second.md', text='second').status == 'applied'
+    second = store.snapshot(pid).assets[-1]
+    assert send(store, pid, 'canvas.materialize', session=session, versions=[ver('canvas_item', item)],
+                itemId=item.id, asset=asset_ref(second)).status == 'applied'
+    from opendirector.infrastructure.creation_commit_log import HISTORY_INDEX_NAME
+    (project_dir(store, pid) / HISTORY_INDEX_NAME).unlink(missing_ok=True)
+    service = CreationHistory(store)
+    loaded, release = threading.Event(), threading.Event()
+    original = store._read_history_with_path
+    first_snapshot = []
+    def interleaved(project_id, path, manifest):
+        snapshot = original(project_id, path, manifest)
+        if not first_snapshot:
+            first_snapshot.append(snapshot)
+            loaded.set()
+            assert release.wait(timeout=5)
+        return snapshot
+    monkeypatch.setattr(store, '_read_history_with_path', interleaved)
+    worker = threading.Thread(target=lambda: service.reference_catalog(pid))
+    worker.start()
+    assert loaded.wait(timeout=5)
+    _rewrite_ancestor_owners(store, pid, first.id)
+    release.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    first_row = next(row for row in service.reference_catalog(pid) if row['id'] == str(first.id))
+    assert first_row['available']
+    assert any(entry['asset'].id == first.id for entry in service.asset_list(pid)['items'])
+
+
+def test_asset_usage_keeps_undo_dependency_for_replaced_material_binding(project):
+    from opendirector.application.creation.creation_canvas import asset_ref
+    store, pid, session = project
+    item, first = text_material(project)
+    assert send(store, pid, 'asset.writeText', session=session, name='second.md', text='second').status == 'applied'
+    second = store.snapshot(pid).assets[-1]
+    receipt = send(store, pid, 'canvas.materialize', session=session, versions=[ver('canvas_item', item)],
+                   itemId=item.id, asset=asset_ref(second))
+    assert receipt.status == 'applied'
+    usage = CreationHistory(store).usage(store.snapshot(pid), first.id)
+    assert any(reason == dict(type='undo_history', id=str(receipt.commandId)) for reason in usage['reasons'])
+
+
 def test_undo_material_binding_restores_empty_without_deleting_immutable_asset(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp('case')
     project = make_project_case(tmp_path)
@@ -459,18 +891,18 @@ def check_asset_list_batches_history_and_tool_dependencies_without_stale_usage(p
     ledger = folder / f'{task_id}.json'
     durable_json(ledger, dict(id=task_id, sourceAssetIds=[str(tool_input.id)], outputs=[]))
     loads, history_reads, ledger_reads = [], [], []
-    load, records_fn, read = store._load, store.records, gateway().read_json
+    load, basis_fn, read = store._load, store.history_basis, gateway().read_json
     def loading(*args, **kwargs):
         loads.append(1)
         return load(*args, **kwargs)
-    def records(*args, **kwargs):
+    def basis(*args, **kwargs):
         history_reads.append(1)
-        return records_fn(*args, **kwargs)
+        return basis_fn(*args, **kwargs)
     def reading(path):
         ledger_reads.append(path)
         return read(path)
     monkeypatch.setattr(store, '_load', loading)
-    monkeypatch.setattr(store, 'records', records)
+    monkeypatch.setattr(store, 'history_basis', basis)
     monkeypatch.setattr(gateway(), 'read_json', reading)
     service = CreationHistory(store)
     listing = service.asset_list(pid)

@@ -16,6 +16,7 @@ import {
   type LibraryModel,
   type LocalRecipe,
   type LocalDeployment,
+  type LocalFramework,
 } from "../../backend/localModels.ts";
 import {
   comfySetupStage,
@@ -105,6 +106,7 @@ const errorKeys: Record<string, MessageKey> = {
   local_model_platform: "localModels.error.platform",
   local_runtime_in_use: "localModels.error.runtimeInUse",
   local_model_busy: "localModels.error.busy",
+  local_framework_busy: "localModels.error.frameworkBusy",
   local_model_disk: "localModels.error.disk",
   local_model_runtime: "localModels.error.runtime",
   local_model_download: "localModels.error.download",
@@ -545,11 +547,13 @@ export function LocalModelsPanel({
   const [pending, setPending] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [failure, setFailure] = useState("");
+  const [frameworkPending, setFrameworkPending] = useState<string | null>(null);
+  const [frameworkError, setFrameworkError] = useState<{ id: string; message: string } | null>(null);
   const snapshot = client.snapshot;
   useEffect(() => {
     if (!resume || !snapshot?.library) return;
     for (const model of snapshot.library) {
-      const recipe = model.recipes.find(item => item.id === resume.recipe && item.memoryProfile);
+      const recipe = model.recipes.find(item => item.id === resume.recipe && item.engine === "comfyui" && model.kind === "image");
       if (recipe) {
         setWizard(selection(model, recipe));
         if (resume.accelerated !== undefined) setAcceleration({ [recipe.id]: resume.accelerated });
@@ -560,7 +564,7 @@ export function LocalModelsPanel({
     setResume(undefined);
   }, [snapshot?.library, resume]);
   const target = wizard ? snapshot?.deployments.find(item => item.recipeId === wizard.id) : undefined;
-  const checkSpace = wizard?.memoryProfile && !target?.installed && !(target && deploymentBusy(target.state));
+  const checkSpace = wizard?.engine === "comfyui" && wizard.kind === "image" && !target?.installed && !(target && deploymentBusy(target.state));
   const space = useInstallationSpace(checkSpace ? wizard.id : undefined,
     (wizard && acceleration[wizard.id]) ?? target?.accelerated ?? true);
   const operate = async (id: string, run: () => Promise<void>) => {
@@ -572,6 +576,18 @@ export function LocalModelsPanel({
       setFailure(errorMessage(error));
     } finally {
       setPending(null);
+    }
+  };
+  const operateFramework = async (id: string, run: () => Promise<void>) => {
+    setFrameworkPending(id);
+    setFrameworkError(null);
+    try {
+      await run();
+      await client.refresh();
+    } catch (error) {
+      setFrameworkError({ id, message: errorMessage(error) });
+    } finally {
+      setFrameworkPending(null);
     }
   };
   if (!snapshot?.library)
@@ -592,6 +608,23 @@ export function LocalModelsPanel({
   const supported = recipes.some((recipe) => recipe.platformSupported);
   const engineKey = (recipe: LibraryRecipe) => JSON.stringify([recipe.engine, recipe.backend]);
   const engines = [...new Map(recipes.map((r) => [engineKey(r), r])).values()];
+  const frameworks: LocalFramework[] = snapshot.frameworks?.length
+    ? snapshot.frameworks
+    : engines.map((engine) => ({
+        id: `${engine.engine}-${engine.backend}`,
+        engine: engine.engine,
+        backend: engine.backend,
+        name: engineName(engine).split(" · ")[0],
+        version: null,
+        requirement: engine.requirement,
+        supported: engine.platformSupported,
+        installed: false,
+        installing: false,
+        state: engine.platformSupported ? "not_installed" : "unavailable",
+        progress: null,
+        error: null,
+        directory: null,
+      }));
   const storageLabels = new Map<string, string>();
   for (const model of snapshot.library) {
     for (const recipe of model.recipes) {
@@ -724,16 +757,16 @@ export function LocalModelsPanel({
       int8: "localModels.profile.int8",
       "int8-lowvram": "localModels.profile.lowVram",
     } as const;
+    const osLabel =
+      snapshot!.device.os ??
+      (snapshot!.device.platform === "Darwin"
+        ? "macOS"
+        : snapshot!.device.platform);
     return (
       <dl className="cw-local-facts">
         <div>
           <dt>{t("localModels.device")}</dt>
-          <dd>
-            {snapshot!.device.platform === "Darwin"
-              ? "macOS"
-              : snapshot!.device.platform}{" "}
-            · {snapshot!.device.arch}
-          </dd>
+          <dd>{osLabel} · {snapshot!.device.arch}</dd>
         </div>
         <MemoryFacts key={snapshot!.device.platform} device={snapshot!.device} />
         {wizard?.engine !== "comfyui" && (
@@ -811,51 +844,158 @@ export function LocalModelsPanel({
       )}
       {view === "engines" ? (
         <div className="cw-engine-list">
-          {engines.map((engine) => (
-            <article key={engineKey(engine)}>
-              <header>
-                <CanvasIcon name="cube" size={20} />
-                <h4>{engineName(engine)}</h4>
-                <span data-supported={engine.platformSupported}>
-                  {t(
-                    engine.platformSupported
-                      ? "localModels.supported"
-                      : "localModels.otherPlatform",
-                  )}
-                </span>
-              </header>
-              <p>{engine.requirement}</p>
-              {engine.engine === "vllm-omni" && engine.platformSupported && (
-                <small>
-                  {t("localModels.runtimeVersion")} · {snapshot.runtime.id}
-                </small>
-              )}
-              <ul>
-                {snapshot
-                  .library!.filter((model) =>
-                    model.recipes.some((r) => engineKey(r) === engineKey(engine)),
-                  )
-                  .map((model) => (
-                    <li key={model.modelId}>
-                      <LocalModelIcon modelId={model.modelId} kind={model.kind} size={16} />
-                      {model.name}
-                    </li>
-                  ))}
-              </ul>
-              <button
-                className="cw-settings-button"
-                onClick={() => {
-                  setQuery(engineName(engine));
-                  setKind("all");
-                  setOnlyLora(false);
-                  setShowAll(!engine.platformSupported);
-                  setView("library");
-                }}
-              >
-                {t("localModels.viewModels")}
-              </button>
-            </article>
-          ))}
+          {frameworks.map((framework) => {
+            const label = engineName({
+              engine: framework.engine,
+              backend: framework.backend,
+            } as LibraryRecipe);
+            const fkey = JSON.stringify([framework.engine, framework.backend]);
+            const inUse = snapshot.deployments.some((deployment) => {
+              if (
+                !(
+                  deploymentBusy(deployment.state) ||
+                  deployment.state === "ready" ||
+                  deployment.state === "running"
+                )
+              )
+                return false;
+              return snapshot.library?.some((model) =>
+                model.recipes.some(
+                  (recipe) =>
+                    recipe.id === deployment.recipeId && engineKey(recipe) === fkey,
+                ),
+              );
+            });
+            const progressDeployment: LocalDeployment = {
+              id: framework.id,
+              recipeId: framework.id,
+              configId: null,
+              state:
+                framework.progress?.phase === "downloading_package"
+                  ? "downloading"
+                  : "preparing",
+              errorCode: null,
+              installed: false,
+              revision: null,
+              totalBytes: null,
+              progress: framework.progress ?? null,
+            };
+            const frameworkErrorKey = framework.error
+              ? errorKeys[framework.error]
+              : undefined;
+            return (
+              <article key={framework.id} data-installed={framework.installed}>
+                <header>
+                  <CanvasIcon name="cube" size={20} />
+                  <h4>{label}</h4>
+                  <span data-supported={framework.supported}>
+                    {t(
+                      framework.supported
+                        ? "localModels.supported"
+                        : "localModels.otherPlatform",
+                    )}
+                  </span>
+                </header>
+                <p>{framework.requirement}</p>
+                {framework.supported && framework.version && (
+                  <small>
+                    {t("localModels.runtimeVersion")} · {framework.version}
+                  </small>
+                )}
+                <ul>
+                  {snapshot
+                    .library!.filter((model) =>
+                      model.recipes.some((r) => engineKey(r) === fkey),
+                    )
+                    .map((model) => (
+                      <li key={model.modelId}>
+                        <LocalModelIcon modelId={model.modelId} kind={model.kind} size={16} />
+                        {model.name}
+                      </li>
+                    ))}
+                </ul>
+                {framework.supported ? (
+                  <>
+                    {framework.installed ? (
+                      <p>{t("localModels.frameworkInstalledHint")}</p>
+                    ) : framework.installing ? (
+                      <LocalDeploymentProgress deployment={progressDeployment} compact />
+                    ) : (
+                      <p>{t("localModels.frameworkNotInstalledHint")}</p>
+                    )}
+                    {framework.state === "failed" && framework.error && (
+                      <p className="cw-model-feedback" role="alert">
+                        {t(frameworkErrorKey ?? "localModels.error.generic")}
+                      </p>
+                    )}
+                    {frameworkError?.id === framework.id && (
+                      <p className="cw-model-feedback" role="alert">
+                        {frameworkError.message}
+                      </p>
+                    )}
+                    <div className="cw-local-actions">
+                      {framework.installed ? (
+                        <button
+                          className="cw-settings-button cw-settings-button-quiet cw-local-remove-action"
+                          disabled={frameworkPending !== null || inUse || framework.installing}
+                          title={inUse ? t("localModels.frameworkInUse") : undefined}
+                          onClick={() =>
+                            void operateFramework(framework.id, () =>
+                              client.removeFramework(framework.id),
+                            )
+                          }
+                        >
+                          {t("localModels.frameworkDelete")}
+                        </button>
+                      ) : !framework.installing ? (
+                        <button
+                          className="cw-settings-button cw-settings-button-primary"
+                          disabled={frameworkPending !== null}
+                          onClick={() =>
+                            void operateFramework(framework.id, () =>
+                              client.installFramework(framework.id),
+                            )
+                          }
+                        >
+                          {t("localModels.frameworkDownload")}
+                        </button>
+                      ) : null}
+                      <button
+                        className="cw-settings-button"
+                        onClick={() => {
+                          setQuery(label);
+                          setKind("all");
+                          setOnlyLora(false);
+                          setShowAll(!framework.supported);
+                          setView("library");
+                        }}
+                      >
+                        {t("localModels.viewModels")}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p>{t("localModels.frameworkUnavailableHint")}</p>
+                    <div className="cw-local-actions">
+                      <button
+                        className="cw-settings-button"
+                        onClick={() => {
+                          setQuery(label);
+                          setKind("all");
+                          setOnlyLora(false);
+                          setShowAll(true);
+                          setView("library");
+                        }}
+                      >
+                        {t("localModels.viewModels")}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </article>
+            );
+          })}
         </div>
       ) : view === "weightManager" ? (
         <WeightInventory
@@ -881,7 +1021,10 @@ export function LocalModelsPanel({
             {loraSwitch(wizard)}
           </header>
           {deviceSummary()}
-          {wizard.engine === "comfyui" && wizard.kind === "image" && (
+          {wizard.id === "comfyui-h3-image" && (
+            <p className="cw-local-note">{t("localModels.h3ImageWindows")}</p>
+          )}
+          {wizard.id === "moss-image-sft-comfyui" && (
             <p className="cw-local-note">{t("localModels.mossWindows")}</p>
           )}
           <dl className="cw-local-facts">

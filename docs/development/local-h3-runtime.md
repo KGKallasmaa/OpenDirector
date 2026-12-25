@@ -1,6 +1,10 @@
 # Local H3 runtime
 
-On Windows, H3 and MOSS each install the official ComfyUI 0.49.0 NVIDIA portable build in a separate directory. It includes Python 3.13 and PyTorch 2.14.1+cu130. No system Git, Python or pip is required. H3 weights come from ModelScope.
+New Windows deployments of MiniMax H3 Lite, MOSS-Image-SFT and MiniMax-H3-Image share the official ComfyUI 0.49.0 NVIDIA portable build. It includes Python 3.13 and PyTorch 2.14.1+cu130. No system Git, Python or pip is required.
+
+The version and portable package digest identify the engine directory. A cross-process file lock covers setup and verification and is released before downloading weights. Processes, ports, inputs, outputs, user settings and logs remain separate. Existing standalone installations keep their directories.
+
+[#856](https://github.com/ThinkFlowLab/OpenDirector/issues/856) · [#933](https://github.com/ThinkFlowLab/OpenDirector/issues/933) · [#714](https://github.com/ThinkFlowLab/OpenDirector/issues/714)
 
 ## What gets installed
 
@@ -20,6 +24,27 @@ H3 checks `OPENDIRECTOR_LOCAL_H3_ROOT`, the saved installer location, and
 `local-h3` under `OPENDIRECTOR_LOCAL_MODELS_ROOT` in that order. It falls back to
 the project data subfolder `.opendirector/local-inference/local-h3`. Downloads are resumable and verified against the
 pinned SHA-256 before a file is promoted out of its `.part` name.
+
+MOSS-Image downloads race Hugging Face (and its configured mirror) against
+ModelScope for each artifact using a real Range sample. The faster reachable
+source wins; a failed transfer is recorded in the source health cache and the
+next source resumes the same `.part` file. ModelScope serves the same pinned
+SHA-256 bytes from `Comfy-Org/MOSS-Image` and the archived lvladikov LoRA path.
+
+## Inference engines
+
+The **Local models → Engines** view manages each engine independently of model
+weights. On the current platform a supported engine can be downloaded or
+deleted without deploying a model. Deleting removes only the runtime directory;
+model weights, model records, and private data stay in place. Installation is
+blocked while a model using that engine is running, deploying, or active, and
+deletion cannot overlap a runtime download.
+
+Model deployment checks the matching engine first. A ready runtime is reused
+without downloading it again; a missing or deleted runtime is prepared
+automatically before weights are downloaded. `GET /api/local-models` exposes
+`frameworks`, and the actions are `POST /api/local-models/frameworks/{id}/install`
+and `POST /api/local-models/frameworks/{id}/remove`.
 
 ## Requirements
 
@@ -169,11 +194,7 @@ stay while another enabled capability still needs them (t2v/i2v/flf2v share the
 fl2va diffusion model); uninstalling the last capability that needs a file
 deletes it, while the common text encoder and VAEs remain for future installs.
 
-The model card's **Remove** action offers two independent choices: uninstall the
-inference framework (ComfyUI source and virtual environment, keeping weights) or
-remove all model weights (all four capabilities, keeping the framework). Both
-together delete everything. When no capability remains, the saved local video
-connection is removed as well, so video nodes stop offering it.
+Removing a deployment stops its service and clears its enabled capabilities. Shared engines stay installed. A legacy private runtime is removed with its deployment. Weight deletion is optional.
 
 ## Port conflicts
 

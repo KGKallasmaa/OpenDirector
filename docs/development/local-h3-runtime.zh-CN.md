@@ -1,6 +1,10 @@
 # 本地 H3 运行时
 
-Windows 版 H3 和 MOSS 各自在独立目录安装官方 ComfyUI 0.49.0 NVIDIA 便携包。包内含 Python 3.13 和 PyTorch 2.14.1+cu130，无需系统 Git、Python 或 pip。H3 权重来自 ModelScope。
+Windows 新部署的 MiniMax H3 Lite、MOSS-Image-SFT 与 MiniMax-H3-Image 共享官方 ComfyUI 0.49.0 NVIDIA 便携包。包内含 Python 3.13 和 PyTorch 2.14.1+cu130，无需系统 Git、Python 或 pip。
+
+引擎目录按版本和便携包摘要区分。跨进程文件锁保护安装和校验，下载模型权重时释放锁。各模型保留独立的进程、端口、输入输出、用户配置和日志。已有独立运行时继续使用原目录。
+
+[#856](https://github.com/ThinkFlowLab/OpenDirector/issues/856) · [#933](https://github.com/ThinkFlowLab/OpenDirector/issues/933) · [#714](https://github.com/ThinkFlowLab/OpenDirector/issues/714)
 
 ## 安装内容
 
@@ -20,6 +24,24 @@ H3 依次使用 `OPENDIRECTOR_LOCAL_H3_ROOT`、安装弹窗保存的路径、
 `OPENDIRECTOR_LOCAL_MODELS_ROOT` 下的 `local-h3`，最后回退到
 工程数据目录下的 `.opendirector/local-inference/local-h3`。下载支持断点续传，完成后按固定
 SHA-256 校验，再去除 `.part` 后缀。
+
+MOSS-Image 的每个权重文件在下载前会比较 Hugging Face（及其已配置镜像）和
+ModelScope 的真实 Range 下载速度，选择更快的可用来源。传输失败会写入来源健康缓存，
+下一个来源继续使用同一个 `.part` 文件。ModelScope 提供校验值相同的
+`Comfy-Org/MOSS-Image` 权重和归档的 lvladikov LoRA 文件。
+
+## 推理框架
+
+**本地模型 → 推理引擎**页把每个推理框架独立于模型权重管理。本机支持的
+框架可以不部署模型就直接下载或删除。删除只移除运行时目录，模型权重、模型
+记录和私有数据都会保留。模型正在使用该框架、正在部署或有任务运行时禁止删除
+框架，运行时下载期间也不能并发删除。
+
+部署模型时会先检查对应的推理框架：已就绪就直接复用，不会重新下载；
+缺少或已删除的框架会在下载模型权重前自动下载。`GET /api/local-models` 返回
+`frameworks`，下载和删除动作分别是
+`POST /api/local-models/frameworks/{id}/install` 和
+`POST /api/local-models/frameworks/{id}/remove`。
 
 ## 环境要求
 
@@ -133,9 +155,7 @@ DynamicVRAM 流式加载会在 H3 采样阶段崩溃，估算路径可以完成�
 删除（文生视频/图生视频/首尾帧共用 fl2va 扩散模型），最后一个使用它的能力被卸载时
 才删除；文本编码器与 VAE 等公共权重会保留，供以后重新安装使用。
 
-模型卡片的「移除」提供两个独立选项：卸载推理框架（ComfyUI 源码与虚拟环境，保留
-权重）或卸载全部模型权重（四个能力，保留框架）；全选即全部删除。当不再有任何可用
-能力时，已保存的本地视频连接也会被删除，视频节点不再显示该模型。
+移除部署会停止该服务并清除其能力绑定，保留共享引擎。旧版独立运行时会随部署移除。删除模型权重是独立选项。
 
 ## 端口冲突
 

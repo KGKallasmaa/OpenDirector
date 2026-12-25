@@ -186,6 +186,114 @@ async def select_source(name, target, policy, health):
     return origin
 
 
+@dataclass(frozen=True)
+class ArtifactSource:
+    """One complete URL for a model file, identified by its source family."""
+    name: str
+    url: str
+    mirror: bool = False
+
+
+ARTIFACT_PROBE_BYTES = 256 * 1024
+
+
+async def artifact_probe(client, url: str, size: int, timeout: float):
+    """Measure Range download speed and confirm the URL serves the expected file.
+
+    Returns bytes per second, or None when the source is unavailable or invalid.
+    """
+    sample = min(ARTIFACT_PROBE_BYTES, size)
+    start = time.monotonic()
+    try:
+        async with asyncio.timeout(timeout):
+            async with client.stream('GET', url, headers={'Range': f'bytes=0-{sample - 1}'},
+                                     follow_redirects=True) as response:
+                if response.status_code != 206 or response.url.scheme != 'https':
+                    return None
+                if 'text/html' in response.headers.get('content-type', ''):
+                    return None
+                _, separator, total = response.headers.get('content-range', '').rpartition('/')
+                if not separator or not total.strip().isdigit() or int(total.strip()) != size:
+                    return None
+                received = 0
+                async for block in response.aiter_bytes(64 * 1024):
+                    received += len(block)
+                    if received >= sample:
+                        break
+                elapsed = time.monotonic() - start
+                return received / elapsed if received >= sample and elapsed > 0 else None
+    except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return None
+
+
+class ArtifactRoute:
+    """Pick the fastest healthy source for one file, then fall back on failure."""
+
+    def __init__(self, root, candidates, size: int, *, policy=None, error_path=''):
+        self.root = Path(root)
+        self.candidates = tuple(candidates)
+        self.size = size
+        self.policy = policy or load_policy(self.root)
+        self.error_path = error_path
+        self.current = None
+        self.current_name = ''
+        self.retry = False
+        self._tried: set[str] = set()
+
+    def _fail(self):
+        from opendirector.local_h3.errors import LocalH3Error
+        raise LocalH3Error('local_h3_download', path=self.error_path)
+
+    async def select(self):
+        health_path = self.root / 'source-health.json'
+        health, _ = read_health(health_path)
+        available = [item for item in self.candidates
+                     if item.url not in self._tried and health.get(item.url, 0) <= time.time()]
+        if not available:
+            available = [item for item in self.candidates if item.url not in self._tried]
+        if not available:
+            self._fail()
+        # Redirecting to a signed CDN takes longer than a direct mirror probe.
+        probe_timeout = max(self.policy.timeout, 10.0)
+        async with httpx.AsyncClient(follow_redirects=True, limits=httpx.Limits(max_connections=6)) as client:
+            timings = await asyncio.gather(*(
+                artifact_probe(client, item.url, self.size, probe_timeout) for item in available
+            ))
+        failed = [item.url for item, delay in zip(available, timings) if delay is None]
+        if failed:
+            health, last = read_health(health_path)
+            for url in failed:
+                health[url] = time.time() + self.policy.cooldown
+            record_health(health_path, health, last)
+        reachable = [(speed, item) for item, speed in zip(available, timings) if speed is not None]
+        if not reachable:
+            chosen = available[0]
+        else:
+            if self.policy.mode == 'prefer-mirrors':
+                mirrors = [entry for entry in reachable if entry[1].mirror]
+                if mirrors:
+                    reachable = mirrors
+            _, chosen = max(
+                reachable,
+                key=lambda entry: (entry[0], -self.candidates.index(entry[1])),
+            )
+        self.current = chosen.url
+        self.current_name = chosen.name
+        self.retry = any(item.url not in self._tried for item in self.candidates)
+        return chosen.url
+
+    def failed(self):
+        if not self.current:
+            return
+        self._tried.add(self.current)
+        self.retry = any(item.url not in self._tried for item in self.candidates)
+        path = self.root / 'source-health.json'
+        health, last = read_health(path)
+        health[self.current] = time.time() + self.policy.cooldown
+        record_health(path, health, last)
+        self.current = None
+
+
 _selected_sources = ContextVar('selected_sources', default=None)
 
 
