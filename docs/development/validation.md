@@ -76,6 +76,16 @@ Browser lanes are owned only by [`tests/browser/manifest.json`](../../tests/brow
 | **测试分片独立 / Independent test shards.** 每个测试 job 在本 job 内准备输入、执行测试、核对结果。JUnit 和耗时报告供诊断，测试与汇总门禁均不以其他 job 的测试产物为输入。 / Prepare inputs, run tests and verify results within the owning job. JUnit and timing reports support diagnostics. Test jobs and the aggregate consume no test artifacts from other jobs. | 更改重跑逻辑时，用 GitHub Actions 的 `Re-run failed jobs` 验证已通过的 job 状态可复用，重跑通过后汇总也通过。 / When changing retry behavior, verify in GitHub Actions that `Re-run failed jobs` reuses successful job results and the aggregate passes after the failed job succeeds. |
 | **覆盖归属 / Coverage ownership.** 按[分片登记](#python-shard-registration)在同一个 job 内核对完整清单，确保每个测试模块恰好分配一次，代表用例仍在必测范围内。全量执行时，由各分片确认自己的代表用例通过。 / Follow [shard registration](#python-shard-registration) to audit the full inventory in one job. Assign each test module exactly once, keep required representatives in scope, and verify representatives in their owning shards in full runs. | 核对漏文件、重复文件和代表用例。文件归属与代表用例核对只能证明这两个范围；逐用例 ID 一致性需要对照实际分片的收集结果。 / Verify missing and duplicate file assignments and the required representatives. A claim of exact test ID parity requires comparing the actual shard collections. |
 
+## 预审优先试点 / Review-first pilot
+
+试点仅适用于目标为 `main`、源分支名以 `ci-review-first/` 开头的 PR。普通 PR、main、合并队列、手动和 Nightly 的原有门槛不变；CodeQL 和 DSH 也维持现有触发。试点 PR 的 Release checks 首次只运行静态检查及范围判定；纯文档仍按原有规则通过。对于需要重检查的变更，汇总明确显示等待预审并保持未通过（不把跳过的测试记为成功）。
+
+After the static job succeeds, an independent reviewer with repository write access submits a GitHub **Review** (not a conversation comment) with the first line `PRECHECK PASS <full head SHA>`. A separate read-only Review-first signal workflow wakes a trusted default-branch dispatcher; completion of the initial Release workflow also wakes it so a review arriving just before the static-only run finishes is not lost. The dispatcher verifies the current open, non-draft PR, head and synthetic merge SHA, review identity/permission and current static evidence, then requests one retry of the original Release workflow. No review event creates a second Release checks suite. A stale, superseded, malformed or conflicting verdict does not admit heavy jobs. Only a matching candidate's successful static marker is accepted. A preliminary verdict is not a final merge PASS. The two wake sources are serialized by an exact source repository ID, branch and head SHA identity using a digest so case-sensitive Git branch names remain distinct under GitHub’s case-insensitive concurrency groups; if the original run is not ready, its completion can wake the dispatcher again.
+
+合格预审只会请求重跑原 Release checks 的同一个 run ID（最多自动重跑一次）。重跑时在只读工作流中再次核对 live PR、候选 SHA、预审和先前静态证据，然后执行原静态、范围与全部适用测试。每个合并 SHA 的已启动标记仅用于减少重复触发；再次重跑需显式操作既有运行，不因重复 PASS 另开整套检查。未出现成功的最终 `checks / checks` 汇总结果之前不得视为全绿。候选变化时需重新静态验证、预审或更新分支后触发新检查。旧候选已启动的检查可能继续运行，其结果不可用于新候选。
+
+The pilot does **not** grant merge authorization, change branch rules, or replace the existing final reviewer PASS. Artifacts are diagnostic admission markers, not merge evidence or a trust boundary. Fork jobs use read-only permissions, no secrets or privileged runner. Only the default-branch dispatcher has Actions write permission for requesting the retry; it checks out trusted workflow-run SHA and never executes PR code or consumes artifact contents. GitHub requires the dispatcher file on the default branch. For the initial implementation PR, after a valid precheck a maintainer can explicitly re-run all jobs on the original Release run to validate admission and the stable aggregate; automatic dispatch is verified on a subsequent opted-in PR after deployment. Native GitHub fork-run approval policies still apply. Before wider rollout, measure heavy runner minutes and elapsed time to merge, verify actual review-triggered runs and the same-candidate aggregate, then decide separately on repository-enforced merge rules and a trusted automatic merge coordinator.
+
 ## PR 前轻量静态检查 / Lightweight checks before a PR
 
 静态工具独立安装，不需要安装应用、模型、ffmpeg 或浏览器。使用 Python 3.11+；Windows 可将下方 `python` 替换为 `.venv/Scripts/python.exe`。在仓库根目录执行：
@@ -120,11 +130,15 @@ main push、手动运行和 nightly 保持完整检查；`merge_group` 已接入
 
 Main pushes, manual runs and nightly retain full checks. Merge groups use the same full gate; Python ready selection remains disabled. When heavy checks are required, Python (imports, contracts, full pytest and bundled OpenCode), frontend/build/wheel and browser jobs run in parallel with browser fail-fast disabled; one failure does not cancel other journeys.
 
+Windows CLI 通过真实 MCP 管道验证中文和表情符号的写入、重放和读取，并核对大型动效文档保存后的完整源码。
+
 `windows-cli` 在 Windows 和 Python 3.14 上安装锁定依赖，运行 `python -m pytest tests/python/desktop/test_launcher.py -q`（限时 15 分钟）。它启动安装后的 `opendirector.exe serve`，检查首页和健康接口，并单独验证父进程管道打开时 API 能启动、管道关闭后能退出。同一任务还用真实子进程模拟 `taskkill` 超时、非零退出和未能终止进程，验证停止后可继续使用会话。还会在服务启动后安装一个模拟 ACP 协议的 dsh 命令，验证进程内重新检测、登录状态和移除命令。DSH 工作目录检查覆盖目录准备和进程启动被拒、模拟 ACP 工具报告访问被拒、手动重试、实际 Windows ACL 回滚及目录外权限不变。该检查独立于桌面安装包的路径筛选。
 
 On macOS, run the opt-in native DeepSeek workspace test with a new, dedicated pytest `--basetemp` outside the system temporary directory. DSH can allow writes to temporary storage, so a sibling file there cannot establish ordinary directory isolation. Never reuse a nonempty directory for this option.
 
 在 macOS 上手动验证 DeepSeek 工作目录时，请将 pytest 的 `--basetemp` 设为系统临时目录以外全新的专用测试目录。DSH 可能允许写入临时存储，该处的同级文件无法证明普通目录的隔离效果。切勿复用非空目录。
+
+The Windows CLI job verifies Unicode writes, replay and reads over MCP pipes, then compares a large Motion document with its persisted source.
 
 The `windows-cli` job installs locked dependencies on Windows with Python 3.14 and runs `python -m pytest tests/python/desktop/test_launcher.py -q` with a 15-minute job timeout. It launches the installed `opendirector.exe serve`, checks the home page and health endpoint, and separately verifies API readiness with the parent pipe open and shutdown on EOF. It also starts a real child and simulates a taskkill timeout, a nonzero exit and an ineffective success to verify that the conversation can resume. It also installs a test dsh executable speaking ACP after startup and checks rediscovery, authentication state and removal without restarting the service. DSH workspace checks cover interrupted setup, process launch denial, simulated ACP access denial and explicit retry, plus actual Windows ACL rollback and unchanged access outside the workspace. Desktop installer path filters do not affect this job.
 
@@ -407,9 +421,9 @@ Release checks runs the isolated browser workflows in three shards, each with it
 
 A workflow at zero-based position `p` belongs to shard `(p mod n) + 1`. For any fixed positive shard count `n`, the remainder is unique and lies in `[0, n-1]`, so a complete set of shards runs each position exactly once. Compare serial wall time with the slowest shard for the same list, and measure dependency installation, service startup and queue time separately.
 
-Ubuntu 浏览器任务使用固定版本的 Linux x64 FFmpeg 和 FFprobe 预编译归档。下载后按固定的 SHA-256 校验，只解压所需的两个程序，再检查 `libx264`。统计浏览器阶段墙钟时间和 runner 累计用时，并分开记录媒体工具下载和实际测试耗时。
+Ubuntu 浏览器任务复用 `.github/actions/linux-media` 通过 APT 安装 FFmpeg 和 FFprobe。该 action 按当前 APT 安装计划生成 SHA-256 清单并校验缓存归档，安装后检查 `ffmpeg`、`ffprobe` 版本与 `libx264`。统计浏览器阶段墙钟时间和 runner 累计用时，并分开记录媒体工具安装和实际测试耗时。
 
-Ubuntu browser jobs install FFmpeg and FFprobe from a pinned Linux x64 archive. The installer checks the SHA-256 digest, extracts the two tools, and verifies `libx264`. Compare the browser phase wall time and summed runner time, recording media setup and test execution separately.
+Ubuntu browser jobs reuse `.github/actions/linux-media` to install FFmpeg and FFprobe from APT packages. The action verifies cached archives against a SHA-256 manifest derived from the current APT installation plan, then checks the `ffmpeg` and `ffprobe` versions and `libx264`. Compare the browser phase wall time and summed runner time, recording media setup and test execution separately.
 
 页面语言也可以用 `addInitScript` 写入 `opendirector.locale.v1` 偏好：应用优先使用已保存的偏好，语言同样确定，`check:browser-locale` 认可这种写法。
 

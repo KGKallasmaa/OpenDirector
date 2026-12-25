@@ -27,7 +27,7 @@ from opendirector.application.creation.creation_generation import CreationGenera
 from opendirector.application.creation.creation_pipeline import PipelineExecutor
 from opendirector.application.providers.model_catalog import ModelCatalog
 from opendirector.application.providers.model_availability import ModelAvailability
-from opendirector.application.providers.local_engines import ComfyEngine, LocalEngines, MossEngine, OmniEngine
+from opendirector.application.providers.local_engines import ComfyEngine, LocalEngines, H3ImageEngine, MossEngine, OmniEngine
 from opendirector.application.providers.local_models import LocalModels
 from opendirector.application.preferences import Preferences
 from opendirector.application.prompt_optimization import PromptOptimization
@@ -50,7 +50,7 @@ from opendirector_api.library import library_routes
 from opendirector_api.voices import voice_routes
 from opendirector_api.local_h3 import local_h3_routes
 from opendirector.local_h3.manager import LocalH3Manager
-from opendirector.local_h3.moss_runtime import MossManager
+from opendirector.local_h3.moss_runtime import H3ImageManager, MossManager
 from opendirector.domain.providers.local_models import local_error
 from opendirector_api.lan import LanAccess
 from opendirector_api.local_models import local_model_routes
@@ -85,7 +85,22 @@ def entry_model_options(entry) -> dict:
 
 
 def create_app(store: LocalProjects | None = None, chat_provider=None, generation_provider=None, capability_probe=None,
-               *, local_inference_backend=None, desktop_updates=None, lan_access: LanAccess | None = None) -> FastAPI:
+               *, local_inference_backend=None, desktop_updates=None, desktop_media=None, pick_media=None,
+               lan_access: LanAccess | None = None) -> FastAPI:
+    from .live_folders import LiveFolders
+
+    def build(initial=None, backend=None):
+        return _build_app(initial, chat_provider, generation_provider, capability_probe,
+                          backend, desktop_updates, desktop_media, pick_media, lan_access)
+
+    app = build(store, local_inference_backend)
+    if app.state.project_store is not None:
+        LiveFolders(app, build)
+    return app
+
+
+def _build_app(store, chat_provider, generation_provider, capability_probe, local_inference_backend,
+               desktop_updates, desktop_media, pick_media, lan_access):
     configure_runtime()
     startup = startup_folders()
     if startup.unavailable:
@@ -99,6 +114,10 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     harness_configuration = asyncio.Lock()
     preferences = Preferences(store.repository)
     creation_projects = CreationProjects(store)
+    if desktop_media is not None:
+        from opendirector.infrastructure.linked_bindings import MediaBindings
+        creation_projects.media_bindings = MediaBindings(creation_projects, desktop_media[0])
+    linked_imports = None
     availability = ModelAvailability(model_configs, capability_probe)
     creation_generation = CreationGeneration(creation_projects, model_configs, generation_provider, availability=availability)
     pipelines = PipelineExecutor(creation_projects, creation_generation, model_configs)
@@ -117,12 +136,13 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
     catalog = ModelCatalog(model_configs, chat_provider or ChatCompletions(), availability)
     motion_generation = MotionGeneration(model_configs, chat_provider or ChatCompletions())
     local_h3 = LocalH3Manager()
+    local_image = creation_generation.provider.comfy_image.manager if generation_provider is None else H3ImageManager()
     local_moss = creation_generation.provider.comfy_moss.manager if generation_provider is None else MossManager()
 
     def local_runtime_state(item: dict) -> dict:
         if item.get('protocol') == 'comfyui':
             try:
-                runtime = local_moss if item['kind'] == 'image' else local_h3
+                runtime = image_managers.get(item['modelId'], local_h3)
                 port = urlparse(item['url']).port or runtime.supervisor.port
                 item['localRuntimeRunning'] = runtime.supervisor.healthy(port)
             except (ValueError, TypeError):
@@ -131,7 +151,7 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
 
     def require_unmanaged(config_id):
         local_models.unmanaged(config_id)
-        if moss.recipes() and any(item['id'] == config_id for item in moss.connections()):
+        if any(item['id'] == config_id for engine in images for item in engine.connections()):
             raise local_error('local_model_managed')
 
     def local_model_busy(config_id):
@@ -143,13 +163,17 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
 
     comfy = ComfyEngine(local_h3, local_models)
     moss = MossEngine(local_moss, local_models)
-    engines = LocalEngines(comfy, OmniEngine(local_models), moss)
+    images = (moss, H3ImageEngine(local_image, local_models))
+    image_managers = {engine.model.MODEL_ID: engine.manager for engine in images}
+    engines = LocalEngines(comfy, OmniEngine(local_models), *images)
     creation_generation.local_engines = engines
     active_agents = {}
     creation_projects.register_activity_checker(active_agents.__contains__)
 
     @asynccontextmanager
     async def lifespan(app):
+        if creation_projects.media_bindings is not None:
+            await asyncio.to_thread(creation_projects.media_bindings.recover)
         await local_models.start()
         try:
             await asyncio.to_thread(prune_all, store.root, store.state_dir / 'agent-work')
@@ -161,6 +185,8 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
             await pipelines.start()
             yield
         finally:
+            if linked_imports:
+                await asyncio.to_thread(linked_imports.close)
             agents = [entry.task for runs in list(active_agents.values()) for entry in list(runs.values()) if entry.task is not None]
             for agent in agents:
                 agent.cancel()
@@ -179,27 +205,36 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
                         await local_models.close()
                     finally:
                         await asyncio.to_thread(local_h3.shutdown)
-                        if moss.recipes():
-                            await asyncio.to_thread(local_moss.shutdown)
+                        for engine in images:
+                            if engine.recipes():
+                                await asyncio.to_thread(engine.manager.shutdown)
 
-    app = FastAPI(title="OpenDirector Local API", version="0.1.9", lifespan=lifespan)
+    app = FastAPI(title="OpenDirector Local API", version="0.1.10", lifespan=lifespan)
     event_hub = ProjectEventHub()
+    if desktop_media is not None:
+        from opendirector.application.library.linked_imports import LinkedImports
+        from opendirector_api.linked_media import linked_routes
+        linked_imports = LinkedImports(creation_projects, event_hub.publish_commit, pick=pick_media)
+        creation_generation.linked_imports = linked_imports
+        app.include_router(linked_routes(linked_imports, desktop_media[1], creation_generation))
     app.state.event_hub = event_hub
     creation_generation.publish_phase = event_hub.publish_job_phase
+    creation_generation.publish_activity = event_hub.publish_job_activity
     app.include_router(update_routes(store.state_dir, desktop_updates))
     app.include_router(creation_routes(creation_projects, creation_generation,
-        prompt_optimization, event_hub=event_hub, workshop=character_workshop))
+        prompt_optimization, event_hub=event_hub, workshop=character_workshop, linked_imports=linked_imports))
     app.include_router(agent_routes(creation_projects, creation_generation, model_configs, chat_provider, active=active_agents, event_hub=event_hub))
     app.include_router(memory_routes(creation_projects))
     app.include_router(motion_routes(motion_generation, projects=creation_projects))
     app.include_router(library_routes(creation_projects))
     app.include_router(voice_routes(creation_generation.voices))
     app.include_router(local_h3_routes(comfy))
-    app.include_router(local_model_routes(local_models, engines, moss))
+    app.include_router(local_model_routes(local_models, engines, *images))
     app.include_router(example_routes)
     app.state.desktop_activity = lambda: dict(
         agents=sum(map(len, active_agents.values())), generations=sum(not job.future.done() for job in creation_generation.jobs.values()),
-        tools=sum(not job.done() for job in creation_tools.jobs.values()) + motion_web_render_manager.active_job_count() + len(local_models.tasks) + int(comfy.installing) + int(moss.installing))
+        tools=sum(not job.done() for job in creation_tools.jobs.values()) + motion_web_render_manager.active_job_count() + len(local_models.tasks) + int(comfy.installing) + sum(engine.installing for engine in images),
+        **({'imports': linked_imports.preparing_count()} if linked_imports else {}))
     app.state.local_engines = engines
     app.state.local_models = local_models
 
@@ -390,6 +425,27 @@ def create_app(store: LocalProjects | None = None, chat_provider=None, generatio
             capability_auto_check=value.capabilityAutoCheck)
 
     folders = FolderSettings(startup)
+    app.state.folder_settings = folders
+
+    def check_runtimes():
+        from .live_folders import busy
+        for manager in (local_h3, *image_managers.values()):
+            if manager.supervisor.running():
+                raise busy()
+
+    def bind_cache(paths, updates):
+        local_models.bind_cache(paths.home.path, paths.hub.path, updates)
+        for engine in (comfy, *images):
+            engine.manager.layout.models = paths.hub.path
+            engine.catalog_revision += 1
+
+    app.state.folder_busy = lambda: bool(
+        creation_generation.accepting or creation_tools.accepting or pipelines.accepting or pipelines.workers
+        or local_models.processes or any(local_models.requests.values()) or local_models.runtime_lock.locked()
+        or any(lock.locked() for lock in local_models.lifecycle_locks.values())
+        or comfy.lock.locked() or any(engine.lock.locked() for engine in images))
+    app.state.check_runtimes = check_runtimes
+    app.state.bind_cache = bind_cache
 
     @app.get('/api/settings/folders')
     def get_folder_locations():
@@ -688,5 +744,8 @@ def register_folder_actions(app: FastAPI, settings: FolderSettings):
         return settings.browse(value)
 
     @app.put('/api/settings/folders')
-    def set_folder_location(value: FolderSelection, token: str | None = Header(None, alias='If-Match')):
-        return settings.save(value, token)
+    async def set_folder_location(request: Request, value: FolderSelection,
+                                  token: str | None = Header(None, alias='If-Match')):
+        if settings.startup.unavailable:
+            return await asyncio.to_thread(settings.save, value, token)
+        return await app.state.live_folders.apply(request, value)

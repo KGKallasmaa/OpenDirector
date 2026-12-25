@@ -17,24 +17,23 @@ from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 import httpx
+from filelock import FileLock
 
 from opendirector import local_hardware
+from opendirector.domain.providers.local_models import local_error
 from opendirector.local_download_sources import ORIGINS, SourceRoute, config_root, hub_offline
 from opendirector.local_h3 import catalog, modelscope
 from opendirector.local_h3.errors import LocalH3Error
 from opendirector.local_model_paths import huggingface_paths
-from opendirector.local_h3.hardware import installation_space, require_space, weight_path
+from opendirector.local_h3.hardware import (
+    application_data_dir, installation_space, remember_verified_weight,
+    require_space, runtime_space, weight_path,
+)
 
-MSVC = catalog.Artifact(
-    'c2/6e/7ba5696e9d8c1bcb01352f06e441497c308e84f75aba598400646ab31ca7/'
-    'msvc_runtime-14.51.36231-cp313-cp313-win_amd64.whl',
-    2052033, 'f3c3ac4f733a774f6ae209567e533bfde6f72dc1c10977733bfe09ce01e5b624')
-MSVC_LIBRARIES = ('msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140_threads.dll')
-EXTRACTOR = catalog.Artifact('ip7z/7zip/releases/download/26.06/7zr.exe', 600064,
-                             'e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc')
-PORTABLE = catalog.Artifact(
-    f'Comfy-Org/ComfyUI/releases/download/v{catalog.COMFYUI_VERSION}/ComfyUI_windows_portable_nvidia.7z',
-    2061674932, 'e9b0c0ca2cb171082f814489e106e377aaa20034aa3a9acb3ffd32667e95405d')
+MSVC = catalog.MSVC
+MSVC_LIBRARIES = catalog.MSVC_LIBRARIES
+EXTRACTOR = catalog.EXTRACTOR
+PORTABLE = catalog.PORTABLE
 
 
 @dataclass
@@ -42,15 +41,25 @@ class Layout:
     root: Path
     models: Path = field(default_factory=lambda: huggingface_paths()[1])
 
+    shared: Path | None = None
+
     @property
-    def portable(self) -> Path: return self.root / 'runtime' / f'portable-{catalog.COMFYUI_VERSION}'
+    def runtime(self) -> Path:
+        return self.shared or self.root / 'runtime'
+
+    @property
+    def portable(self) -> Path: return self.runtime / f'portable-{catalog.COMFYUI_VERSION}'
     @property
     def source(self) -> Path: return self.portable / 'ComfyUI'
     @property
     def python(self) -> Path: return self.portable / 'python_embeded' / 'python.exe'
 
+    def select_runtime(self) -> None:
+        if not self.portable.is_dir():
+            self.shared = shared_runtime()
+
     def temporary_env(self) -> dict[str, str]:
-        directory = (self.root / 'runtime' / 'tmp').absolute()
+        directory = (self.temp if self.shared else self.root / 'runtime' / 'tmp').absolute()
         directory.mkdir(parents=True, exist_ok=True)
         return dict.fromkeys(('TMPDIR', 'TEMP', 'TMP'), str(directory))
 
@@ -121,8 +130,7 @@ def _read_json(path: Path) -> dict:
 
 
 def _base_dir() -> Path:
-    local = os.environ.get('LOCALAPPDATA')
-    return (Path(local) if local else Path.home() / '.local' / 'share') / 'OpenDirector'
+    return application_data_dir()
 
 
 def root_config_path() -> Path:
@@ -148,6 +156,10 @@ def managed_runtime_root(name: str) -> Path:
     return config_root() / name
 
 
+def shared_runtime() -> Path:
+    return managed_runtime_root('engines') / f'comfyui-nvidia-{catalog.COMFYUI_VERSION}-{PORTABLE.sha256[:12]}'
+
+
 def default_root() -> Path:
     explicit = os.environ.get('OPENDIRECTOR_LOCAL_H3_ROOT')
     if explicit:
@@ -166,8 +178,9 @@ def source_host(url: str) -> str:
     return host if re.fullmatch(r'[a-z0-9.:-]{1,253}', host) else ''
 
 
-class PackageTransfer:
-    def __init__(self, url):
+class DownloadTransfer:
+    def __init__(self, url, *, weight=None):
+        self.weight = weight
         self.index = source_host(url)
         self.artifact = urlsplit(url).path.rsplit('/', 1)[-1]
         self.snapshot = None
@@ -179,15 +192,22 @@ class PackageTransfer:
         previous = self.previous
         speed = None
         started = stamp
+        if previous and previous[:2] == (done, total):
+            return
         if previous and done > previous[0] and previous[1] == total and now > previous[2]:
             speed = round((done - previous[0]) / (now - previous[2]))
             started = previous[3]
         self.previous = (done, total, now, started)
-        self.snapshot = dict(step='package', phase='downloading_package', artifact=self.artifact, sourceHost=self.index,
-                             fileHost=self.index,
-                             completedBytes=done, totalBytes=total, bytesPerSecond=speed,
-                             phaseStartedAt=started, sampledAt=stamp,
-                             percent=min(100, done * 100 // total) if total else 0)
+        snapshot = dict(completedBytes=done, totalBytes=total, sourceHost=self.index,
+                        bytesPerSecond=speed, phaseStartedAt=started, sampledAt=stamp,
+                        percent=min(100, done * 100 // total) if total else 0)
+        if self.weight:
+            snapshot.update(step='weights', phase='downloading_weights', artifact=self.weight,
+                            downloaded=done, total=total)
+        else:
+            snapshot.update(step='package', phase='downloading_package', artifact=self.artifact,
+                            fileHost=self.index)
+        self.snapshot = snapshot
 
 
 class Installer:
@@ -204,9 +224,11 @@ class Installer:
 
     def __init__(self, root: Path | None = None, *, client: httpx.Client | None = None):
         self.layout = Layout(Path(root) if root else default_root())
+        if root is None:
+            self.layout.select_runtime()
         self._client = client
         self.on_output: Callable[[str], None] | None = None
-        self.transfer: PackageTransfer | None = None
+        self.transfer: DownloadTransfer | None = None
         self.source_host = ''
 
     @property
@@ -245,7 +267,7 @@ class Installer:
     def _package(self, client, prefix, artifact, directory):
         url = prefix + artifact.path
         target = directory / artifact.filename
-        self.transfer = PackageTransfer(url)
+        self.transfer = DownloadTransfer(url)
         try:
             modelscope.download(client, url, target, size=artifact.size, sha256=artifact.sha256,
                                 progress=self.transfer.update)
@@ -333,7 +355,7 @@ class Installer:
         return httpx.Client(follow_redirects=True, timeout=httpx.Timeout(120, connect=20)), True
 
     def model_files(self, capabilities=None, reference: bool = False) -> list[catalog.Artifact]:
-        selected = list(capabilities) if capabilities else ['t2v', 'i2v', 'flf2v']
+        selected = list(capabilities) if capabilities else list(catalog.DEFAULT_CAPABILITIES)
         if reference:
             selected.append('r2v')
         return list(catalog.artifacts_for(selected))
@@ -365,7 +387,9 @@ class Installer:
                         progress(name, base + done, total)
 
                 destination = layout.models / artifact.path
-                if modelscope.verify(layout.weight(artifact), artifact.size, artifact.sha256):
+                existing = layout.weight(artifact)
+                if modelscope.verify(existing, artifact.size, artifact.sha256):
+                    remember_verified_weight(existing, artifact)
                     report(artifact.size, artifact.size)
                     results[artifact.path] = 'reused'
                 else:
@@ -379,10 +403,21 @@ class Installer:
                         routes[name] = SourceRoute(config_root(), name, suffix)
 
                     def transfer(endpoint):
-                        return modelscope.download(client, endpoint + suffix, destination,
-                                                   size=artifact.size, sha256=artifact.sha256, progress=report)
+                        meter = DownloadTransfer(endpoint + suffix, weight=artifact.path)
+
+                        def update(done, size):
+                            meter.update(offset + done, total)
+                            self.transfer = meter
+                            report(done, size)
+
+                        try:
+                            return modelscope.download(client, endpoint + suffix, destination,
+                                                       size=artifact.size, sha256=artifact.sha256, progress=update)
+                        finally:
+                            self.transfer = None
 
                     results[artifact.path] = self._from_source(routes[name], transfer)
+                    remember_verified_weight(destination, artifact)
                 finished += artifact.size
             if progress:
                 progress('', total, total)
@@ -422,6 +457,8 @@ class Installer:
         state = _read_json(self.layout.state)
         ids = {item.id for item in self.capabilities}
         stored = state.get('enabledCapabilities')
+        if stored is None and self.layout.shared:
+            return set()
         if stored is None:
             return {capability for capability in ids
                     if self.capability_ready(capability, ())}
@@ -440,8 +477,10 @@ class Installer:
         layout.ensure()
         enabled = self._enabled_capabilities()
         if framework:
-            if (layout.root / 'runtime').exists():
+            if not layout.shared and (layout.root / 'runtime').exists():
                 shutil.rmtree(layout.root / 'runtime')
+            if layout.shared:
+                enabled.clear()
             layout.runtime_state.unlink(missing_ok=True)
         if models:
             for artifact in self.all_files:
@@ -472,13 +511,16 @@ class Installer:
         if not accept_license:
             raise LocalH3Error('local_h3_license')
         files = self.model_files(capabilities, reference)
-        require_space(*installation_space(self.layout.root, self.layout.models, files, self.runtime_ready(),
-                                          verify=self.verify_space_cache))
+        ready = self.runtime_ready()
+        cached = runtime_space(self.layout.root, ready, self.layout.shared)['cachedBytes']
+        require_space(*installation_space(
+            self.layout.root, self.layout.models, files, ready, verify=True,
+            runtime_cached=cached, runtime_dir=self.layout.shared))
         total = catalog.artifact_bytes(files)
         self.layout.ensure()
         state = _read_json(self.layout.state)
         started = int(time.time())
-        selected = list(capabilities) if capabilities else ['t2v', 'i2v', 'flf2v']
+        selected = list(capabilities) if capabilities else list(catalog.DEFAULT_CAPABILITIES)
         if reference and 'r2v' not in selected:
             selected.append('r2v')
         state.update({'startedAt': started, 'comfyuiVersion': catalog.COMFYUI_VERSION,
@@ -492,11 +534,19 @@ class Installer:
                 progress({'step': step, **extra})
 
         emit('source')
-        version = self.ensure_source()
-        if version != catalog.COMFYUI_VERSION:
-            raise LocalH3Error('local_h3_source', detail=f'ComfyUI {version} != {catalog.COMFYUI_VERSION}')
-        emit('environment')
-        self.ensure_env()
+        runtime = self.layout.runtime
+        runtime.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(runtime / 'prepare.lock')):
+            if not self.runtime_ready():
+                if self.layout.shared and self.layout.portable.exists():
+                    from opendirector.local_h3.supervisor import Supervisor
+                    if Supervisor.pids_in(self.layout.portable) != []:
+                        raise local_error('local_runtime_in_use')
+                version = self.ensure_source()
+                if version != catalog.COMFYUI_VERSION:
+                    raise LocalH3Error('local_h3_source', detail=f'ComfyUI {version} != {catalog.COMFYUI_VERSION}')
+                emit('environment')
+                self.ensure_env()
         emit('weights', total=total, artifact='', downloaded=0, percent=0)
         self.ensure_models(capabilities=capabilities, reference=reference,
                            progress=lambda name, done, total: emit(

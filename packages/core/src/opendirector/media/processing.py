@@ -27,9 +27,9 @@ logger = logging.getLogger(__name__)
 
 # Images ---------------------------------------------------------------------
 
-def open_image(data: bytes) -> Image.Image:
+def open_image(data) -> Image.Image:
     try:
-        image = Image.open(io.BytesIO(data))
+        image = Image.open(data if hasattr(data, 'read') else io.BytesIO(data))
         image.load()
     except (OSError, ValueError, EOFError, Image.DecompressionBombError):
         raise ProjectError('无法读取图片素材。', 422, code='image_decode') from None

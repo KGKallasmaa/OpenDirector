@@ -896,8 +896,10 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
               expected?.node.type,
             );
           validate(classifyImportFile(file).kind);
-          let resource = await workspaceProjection(importDocumentId).importFile(file, signal);
+          const projection = workspaceProjection(importDocumentId);
+          let resource = await projection.importFile(file, signal);
           validate(resource.kind);
+          if (!target) await projection.stageCanvasFile(file, resource, signal);
           if (expected?.node.type === "subject") {
             // Validate the slot before registering, then retain the canonical
             // project resource so a later projection cannot change its identity.
@@ -1040,9 +1042,10 @@ export function useWorkspaceTransfer(rt: WorkspaceRuntime, readOnly: boolean) {
               )
               .join(t("canvas.workspace.list.separator")),
           })}`
-        : t("canvas.workspace.toast.importedAssetsSaved", {
-            count: successes.length,
-          });
+        : t(
+            waitForSave ? "canvas.workspace.toast.importedAssetsSaved" : "canvas.workspace.toast.importedAssets",
+            { count: successes.length },
+          );
       if (waitForSave && !commands.length) throw new Error(importSummary);
       notify(`${importSummary}${linked.issue}`);
       return commands.length > 0;

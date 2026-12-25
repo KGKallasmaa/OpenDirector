@@ -152,6 +152,9 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
       return;
     }
     const projectId = historyRef.current.present.id;
+    if (node.type === "motion") {
+      await motionWriteQueueRef.current.catch(() => undefined);
+    }
     if (
       ["image", "timeline", "stack", "tool", "external", "motion", "character_workshop"].includes(node.type)
     ) {
@@ -365,9 +368,14 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
     opts?: { silent?: boolean },
   ): Promise<boolean> =>
     enqueueMotionWrite(async () => {
-      const nodeSession = editorSession.current;
-      if (!nodeSession || nodeSession.itemId !== nodeId ||
-        nodeSession.projection.client.id !== projectId || historyRef.current.present.id !== projectId) return false;
+      if (readOnly || getEditingState(projectId)?.mode === "preview") return false;
+      if (historyRef.current.present.id !== projectId) return false;
+      const existingSession =
+        editorSession.current &&
+        editorSession.current.itemId === nodeId &&
+        editorSession.current.projection.client.id === projectId
+          ? editorSession.current
+          : null;
       invalidateScheduledAutosave();
       const isBg = Boolean(opts?.silent);
       editorSaving.current = true;
@@ -377,18 +385,25 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
         await saveQueue.current!.wait();
         const current = historyRef.current.present;
         if (current.id !== projectId) return false;
-        if (!current.nodes.some((item) => item.id === nodeId)) return false;
+        const currentNode = current.nodes.find((item) => item.id === nodeId);
+        if (currentNode?.type !== "motion") return false;
+        if (!existingSession && lockedNodeIds(current.nodes).has(nodeId)) return false;
         if (!(await persist(current))) {
           throw new Error(t("canvas.workspace.error.editorDraftSaveFailed"));
         }
         const latestDoc = historyRef.current.present;
         if (latestDoc.id !== projectId) return false;
-        if (!latestDoc.nodes.some((item) => item.id === nodeId)) return false;
+        const latestNode = latestDoc.nodes.find((item) => item.id === nodeId);
+        if (latestNode?.type !== "motion") return false;
+        if (!existingSession && lockedNodeIds(latestDoc.nodes).has(nodeId)) return false;
         const projection = workspaceProjection(projectId);
+        const nodeSession =
+          existingSession ??
+          new CreationEditorSession(client, latestDoc, nodeId, projection.basis);
         try {
           await nodeSession.apply({ motion });
         } catch (error) {
-          if (isBg || !(error instanceof CreationCommandError) ||
+          if (isBg || !existingSession || !(error instanceof CreationCommandError) ||
             !error.receipt.issues.some((issue) => issue.code === "revision_conflict")) throw error;
           await client.refresh();
           const latest = client.snapshot;
@@ -417,7 +432,9 @@ export function useWorkspaceEditor(rt: WorkspaceRuntime, readOnly: boolean) {
           projection.baseline = merged;
           projection.basis = snapshot;
           setHistory((history) => ({ ...history, present: merged }));
-          if (editorSession.current === nodeSession) nodeSession.rebaseBasis(merged, snapshot);
+          if (existingSession && editorSession.current === existingSession) {
+            existingSession.rebaseBasis(merged, snapshot);
+          }
           const updatedNode = merged.nodes.find((item) => item.id === nodeId);
           if (updatedNode && editorOrigin.current?.nodeId === nodeId) {
             editorOrigin.current = captureEditorSource(projectId, updatedNode);

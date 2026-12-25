@@ -10,6 +10,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from filelock import FileLock
 
+from opendirector.workspace_directories import WorkspaceDirectories, ensure_private
 from opendirector.domain.projects import ProjectError, identifier
 from opendirector.domain.providers import bailian
 from opendirector.domain.providers.happywan import validate_connection as validate_happywan_connection
@@ -22,7 +23,7 @@ from opendirector.domain.providers.video_capabilities import check_video_config
 from opendirector.domain.creation.harness_sources import HARNESS_CAPABILITIES, HARNESS_CONFIG_KINDS, HARNESS_REQUESTABLE, capability_fingerprint, codex_accepts_images, harness_config
 from opendirector.infrastructure.local_projects import child, read_json, write_json
 from opendirector.installation import legacy_state_file
-from opendirector.local_h3 import moss
+from opendirector.local_h3 import h3_image, moss
 
 MODEL_KINDS = ("agent", "image", "video", "audio", "vision")
 LOCAL_CAPABILITIES = ("t2v", "i2v", "flf2v", "r2v")
@@ -37,7 +38,8 @@ def _header_text(value):
 def _validate_local_capabilities(item):
     local = item.get('localCapabilities')
     if item['kind'] == 'image' and item['protocol'] == 'comfyui':
-        if item['authMode'] != 'none' or local not in MOSS_CAPABILITIES:
+        allowed = (list(h3_image.CAPABILITIES),) if item['modelId'] == h3_image.MODEL_ID else MOSS_CAPABILITIES
+        if item['authMode'] != 'none' or local not in allowed:
             raise local_error('local_model_managed')
     elif 'localCapabilities' in item and (
             item['protocol'] != 'comfyui' or not isinstance(local, list) or not local
@@ -83,12 +85,10 @@ def _deployment_capabilities(previous, updated, capabilities):
 class ModelConfigs:
     def __init__(self, repository: Path):
         self.repository = repository.resolve()
-        self.directory = self.repository / ".opendirector"
+        self.directory = WorkspaceDirectories(self.repository).state
         if self.directory.is_symlink():
             raise ProjectError("模型配置目录不能是符号链接。", 409)
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if os.name == "posix":
-            self.directory.chmod(0o700)
+        ensure_private(self.directory)
         self.path = child(self.directory, "models.json")
         self.harness_path = self.directory / 'harness-generation.json'
         self.lock = FileLock(self.directory / "models.lock", timeout=15)

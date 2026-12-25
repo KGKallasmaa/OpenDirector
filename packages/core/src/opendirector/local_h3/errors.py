@@ -4,12 +4,14 @@ from __future__ import annotations
 from opendirector.domain.providers.local_models import ERRORS
 
 LOCAL_H3_MESSAGES_ZH = {
+    'local_image_mode': '本地图片模型配置已变化，请复核任务后重试。',
+    'local_image_generation': '本地 ComfyUI 图片生成失败。',
     'local_moss_generation': '本地 MOSS 图片生成失败。',
     'local_moss_output': 'ComfyUI 未返回符合要求的 PNG 图片。',
     'local_moss_mode': 'MOSS 显存配置或加速模式已变化，请复核任务后重试。',
     'local_model_busy': ERRORS['local_model_busy'][0],
     'local_h3_platform': '本地 H3 运行时目前只支持 Windows x64。',
-    'local_h3_space': '磁盘剩余空间不足，需要约 {needed} GB。',
+    'local_h3_space': '磁盘剩余空间不足，需要约 {needed} GiB。',
     'local_h3_license': '安装会下载并运行 ComfyUI（GPL-3.0）与 MiniMax H3 权重，请先确认许可。',
     'local_h3_download': '模型文件下载失败：{path}',
     'local_h3_integrity': '模型文件校验失败：{path}',
@@ -24,12 +26,14 @@ LOCAL_H3_MESSAGES_ZH = {
 }
 
 LOCAL_H3_MESSAGES_EN = {
+    'local_image_mode': 'The local image model configuration changed. Review the task before retrying.',
+    'local_image_generation': 'Local ComfyUI image generation failed.',
     'local_moss_generation': 'Local MOSS image generation failed.',
     'local_moss_output': 'ComfyUI did not return the requested PNG image.',
     'local_moss_mode': 'The MOSS memory profile or acceleration mode changed. Review the task before retrying.',
     'local_model_busy': ERRORS['local_model_busy'][1],
     'local_h3_platform': 'The local H3 runtime only supports Windows x64.',
-    'local_h3_space': 'Not enough free disk space; about {needed} GB is required.',
+    'local_h3_space': 'Not enough free disk space; about {needed} GiB is required.',
     'local_h3_license': 'Installing downloads and runs ComfyUI (GPL-3.0) and the MiniMax H3 weights. Confirm the license first.',
     'local_h3_download': 'Model download failed: {path}',
     'local_h3_integrity': 'Model file verification failed: {path}',

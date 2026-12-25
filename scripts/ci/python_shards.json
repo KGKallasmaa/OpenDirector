@@ -5,6 +5,7 @@
     "core": [],
     "creation": [
       "tests/python/agent/test_assistant_revision.py",
+      "tests/python/agent/test_bench_memory_net_benefit.py",
       "tests/python/agent/test_bench_turn_timing.py",
       "tests/python/agent/test_memory_render.py",
       "tests/python/canvas/test_local_h3.py",
@@ -126,6 +127,7 @@
       "tests/python/creation/test_creation_artifacts.py",
       "tests/python/creation/test_creation_canvas_service.py",
       "tests/python/creation/test_creation_reference_editor.py",
+      "tests/python/creation/test_creation_result_feedback.py",
       "tests/python/docs/test_localization.py",
       "tests/python/media_tools/test_structure_reference.py",
       "tests/python/media_tools/test_tool_native_mask.py",
@@ -133,6 +135,7 @@
       "tests/python/media_tools/test_tool_tasks.py",
       "tests/python/media_tools/test_video_blockout.py",
       "tests/python/motion/test_motion_headless_linux.py",
+      "tests/python/providers/test_comfy_shared.py",
       "tests/python/providers/test_local_runtime_install.py",
       "tests/python/providers/test_self_hosted.py",
       "tests/python/providers/test_speech_transcription.py",

@@ -19,7 +19,7 @@ from .creation.harness_sources import HARNESS_PROTOCOL
 VideoMode = Literal['first_frame', 'reference', 'continuation', 'edit', 'extend']
 H3_KEYFRAMES = 8
 H3_REFERENCE_IMAGE_EDGES = {'min': 256, 'max': 5760}
-H3_IMAGE_PROFILES = frozenset({'minimax-h3-image', 'vllm-omni-minimax-h3-image'})
+H3_IMAGE_PROFILES = frozenset({'minimax-h3-image', 'vllm-omni-minimax-h3-image', 'comfyui-h3-image'})
 
 
 def _adapter_rules(config):
@@ -75,6 +75,15 @@ def _adapter_rules(config):
                      videoModes=['first_frame', 'reference'], frameRoles=['first_frame', 'last_frame'],
                      audioReferenceStandalone=True, aspectRatios=list(RATIOS))
         return rules
+    if config.get('protocol') == opendev_magi.SAND_PROTOCOL:
+        opendev_magi.validate_model(config)
+        rules.update(profile=opendev_magi.SAND_PROFILE, allowedKinds=['text', 'image', 'video', 'audio'],
+                     maxImages=10, maxVideos=5, maxAudios=5, imageBytes=29_999_999,
+                     videoBytes=200_000_000, audioBytes=15_000_000, requestBytes=1_375_000_000,
+                     referenceMediaMinSeconds=2, referenceMediaSeconds=30, audioReferenceStandalone=True,
+                     maxPromptCharacters=opendev_magi.PROMPT_LIMIT, videoModes=['first_frame', 'reference'],
+                     frameRoles=['first_frame', 'last_frame'], aspectRatios=list(RATIOS), generateAudioOptions=[True, False])
+        return rules
     if config.get('protocol') == opendev_magi.PROTOCOL:
         opendev_magi.validate_model(config)
         rules.update(profile=opendev_magi.PROFILE, allowedKinds=['text', 'image'] if config.get('nextLabsToken') else ['text'],
@@ -107,6 +116,9 @@ def _adapter_rules(config):
         rules.update(profile='vllm-omni-moss-image', allowedKinds=['text'], maxImages=0)
         return rules
     if kind == 'image' and config.get('protocol') == 'comfyui':
+        if model == 'MiniMaxAI/MiniMax-H3-Image' and host == '127.0.0.1' and config.get('connectionType') == 'self_hosted':
+            rules.update(profile='comfyui-h3-image')
+            return rules
         if model != 'OpenMOSS-Team/MOSS-Image-SFT' or host != '127.0.0.1' or config.get('connectionType') != 'self_hosted':
             from .providers.local_models import local_error
             raise local_error('local_model_recipe')
