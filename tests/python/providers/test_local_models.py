@@ -1116,6 +1116,42 @@ for _ in range(500):
         assert client.get(url.removesuffix('/actions')).json()['deployment']['state'] == 'failed'
 
 
+def test_h3_install_failure_keeps_readable_status_error_and_normalized_deployment_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'h3'))
+
+    def install(self: Installer, *, accept_license: bool, capabilities: list[str], progress) -> None:
+        raise LocalH3Error('local_h3_space', needed=12)
+
+    monkeypatch.setattr(Installer, 'install', install)
+    with application(tmp_path) as (client, service, _backend):
+        service.device.update(platform='Windows', arch='AMD64', supported=False)
+        engine, recipe = client.app.state.local_engines.resolve('comfyui-h3-lite')
+        response = client.post('/api/local-h3/install', json={'acceptLicense': True})
+        assert response.status_code == 202
+        engine.worker.join(5)
+        readable = '磁盘剩余空间不足，需要约 12 GiB。'
+        assert engine.failure == readable
+        install_status = client.get('/api/local-h3/status').json()['install']
+        assert install_status['running'] is False
+        assert install_status['error'] == readable
+        failed = client.get('/api/local-models/recipes/comfyui-h3-lite').json()['deployment']
+        assert failed['state'] == 'failed'
+        assert failed['errorCode'] == 'local_model_download'
+        engine.failure = None
+
+        def fail_start() -> None:
+            raise OSError('boom')
+
+        monkeypatch.setattr(engine.manager, 'start', fail_start)
+        with pytest.raises(OSError):
+            asyncio.run(engine.execute(recipe, LocalAction(action='start', deployment_id=recipe.id)))
+        started = client.get('/api/local-models/recipes/comfyui-h3-lite').json()['deployment']
+        assert started['state'] == 'failed'
+        assert started['errorCode'] == 'local_model_start'
+
+
 @pytest.mark.parametrize('managed', [True, False])
 def test_legacy_and_shared_comfy_actions_protect_active_jobs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, managed: bool,
