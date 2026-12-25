@@ -1323,9 +1323,10 @@ try {
       let actionMode = "hold";
       const actionGate = Promise.withResolvers();
       let snapshotMode = "baseline";
+      let actionAccepted = false;
       let baselineReads = 0;
       const unrouteSnapshot = await installSnapshotRoute(page, snapshotUrl, async (json) => {
-        if (snapshotMode === "accepted") json.deployments.push(acceptedProgressDeployment);
+        if (snapshotMode === "accepted" && actionAccepted) json.deployments.push(acceptedProgressDeployment);
         else baselineReads++;
         return json;
       });
@@ -1338,6 +1339,7 @@ try {
         }
         if (actionMode === "accept") {
           await route.fulfill({ json: { deployment: errorRecoveryDeployment } });
+          actionAccepted = true;
         }
       });
       const button = await openDeployWizard();
@@ -1394,9 +1396,10 @@ try {
       let actionMode = "hold";
       const actionGate = Promise.withResolvers();
       let snapshotMode = "baseline";
+      let actionAccepted = false;
       let baselineReads = 0;
       const unrouteSnapshot = await installSnapshotRoute(page, snapshotUrl, async (json) => {
-        if (snapshotMode === "accepted") json.deployments.push(acceptedProgressDeployment);
+        if (snapshotMode === "accepted" && actionAccepted) json.deployments.push(acceptedProgressDeployment);
         else baselineReads++;
         return json;
       });
@@ -1404,6 +1407,7 @@ try {
         posts++;
         if (actionMode === "hold") await actionGate.promise;
         await route.fulfill({ json: { deployment: errorRecoveryDeployment } });
+        actionAccepted = true;
       });
       const button = await openDeployWizard();
       await button.click();
@@ -1445,6 +1449,7 @@ try {
       let heldReads = 0;
       let heldActive = 0;
       let snapshotMode = "baseline";
+      let actionAccepted = false;
       const holdGate = Promise.withResolvers();
       const unrouteSnapshot = await installSnapshotRoute(page, snapshotUrl, async (json) => {
         if (holdSnapshots) {
@@ -1455,7 +1460,7 @@ try {
           } finally {
             heldActive--;
           }
-        } else if (snapshotMode === "accepted") {
+        } else if (snapshotMode === "accepted" && actionAccepted) {
           json.deployments.push(acceptedProgressDeployment);
         }
         return json;
@@ -1467,6 +1472,7 @@ try {
           return;
         }
         await route.fulfill({ json: { deployment: errorRecoveryDeployment } });
+        actionAccepted = true;
       });
       const button = await openDeployWizard();
       await button.click();
