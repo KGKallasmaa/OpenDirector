@@ -2,6 +2,7 @@ import asyncio
 import json
 import threading
 import time
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from types import SimpleNamespace
@@ -19,12 +20,12 @@ from opendirector.agent.tools import AgentTools
 from opendirector.application.creation.creation_generation import CreationGeneration
 from opendirector.application.providers.local_engines import ComfyEngine, H3ImageEngine, LocalEngines, MossEngine
 from opendirector.infrastructure.model_configs import ModelConfigs
-from opendirector.local_h3 import catalog, h3_image
+from opendirector.local_h3 import catalog, h3_image, modelscope
 from opendirector.local_h3.client import ComfyUIClient
 from opendirector.local_h3.errors import LocalH3Cancelled, LocalH3Error
 from opendirector.domain.projects import ProjectError
 from opendirector.local_h3.supervisor import Supervisor
-from opendirector.local_h3.installer import Installer, MSVC_LIBRARIES
+from opendirector.local_h3.installer import Installer, MSVC_LIBRARIES, runtime_lock_path
 from opendirector.local_h3.manager import LocalH3Manager
 from opendirector.local_h3.moss_runtime import H3ImageManager, MossManager
 
@@ -220,7 +221,7 @@ def test_shared_runtime_lock_wait_honors_cancel(tmp_path, monkeypatch):
     manager = LocalH3Manager()
     runtime = manager.layout.runtime
     runtime.mkdir(parents=True, exist_ok=True)
-    held = FileLock(str(runtime / 'prepare.lock'))
+    held = FileLock(str(runtime_lock_path(manager.layout)))
     held.acquire()
     source_called = []
     monkeypatch.setattr(Installer, 'ensure_source',
@@ -336,7 +337,7 @@ def test_shared_start_lock_wait_honors_cancel(tmp_path, monkeypatch):
             manager.supervisor.start()
     finally:
         manager.installer.cancel_event = None
-    held = FileLock(str(runtime / 'prepare.lock'))
+    held = FileLock(str(runtime_lock_path(manager.layout)))
     held.acquire()
     cancel = threading.Event()
     result = {}
@@ -450,3 +451,108 @@ def test_removed_and_peer_engines_ignore_peer_shared_runtime_partial(tmp_path, m
     assert partial.is_file() and sidecar.is_file()
     assert downloading.installer.interrupted_progress() is None
     assert asyncio.run(MossEngine(downloading, host).deployment('moss-image-sft-comfyui')) is None
+
+def _shared_managers(tmp_path, monkeypatch):
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_H3_ROOT', str(tmp_path / 'video'))
+    monkeypatch.setenv('HF_HUB_CACHE', str(tmp_path / 'weights'))
+    monkeypatch.setattr(Installer, 'platform_ok', True)
+    owner, peer = LocalH3Manager(), MossManager()
+    assert owner.layout.shared == peer.layout.shared is not None
+    return owner, peer
+
+
+def _shared_runtime_partial(runtime):
+    artifact = catalog.RUNTIME_ARTIFACTS[0]
+    partial = runtime / (artifact.filename + '.part')
+    partial.parent.mkdir(parents=True, exist_ok=True)
+    with partial.open('wb') as stream:
+        stream.truncate(artifact.size)
+    chunk = min(modelscope.CHUNK_BYTES, artifact.size)
+    partial.with_name(partial.name + '.json').write_text(json.dumps({
+        'size': artifact.size, 'sha256': artifact.sha256,
+        'done': [[0, 0, chunk - 1]],
+    }), encoding='utf-8')
+    return artifact, partial
+
+
+def _interrupted_state(manager, frozen, capabilities):
+    manager.layout.ensure()
+    manager.layout.state.write_text(json.dumps({
+        'interrupted': True,
+        'interruptedProgress': frozen,
+        'step': 'source',
+        'enabledCapabilities': capabilities,
+    }), encoding='utf-8')
+
+
+@pytest.mark.parametrize('marker', [None, '{broken', json.dumps({'root': 5}),
+                                    json.dumps({'root': '/elsewhere/shared'})])
+def test_shared_runtime_partial_requires_matching_owner_marker(tmp_path, monkeypatch, marker):
+    owner, peer = _shared_managers(tmp_path, monkeypatch)
+    artifact, partial = _shared_runtime_partial(owner.layout.runtime)
+    if marker is not None:
+        (owner.layout.runtime / 'runtime-owner.json').write_text(marker, encoding='utf-8')
+    frozen_owner = {'step': 'package', 'phase': 'downloading_package', 'artifact': 'owner-frozen.bin',
+                    'completedBytes': 11, 'totalBytes': 22, 'percent': 50}
+    frozen_peer = {'step': 'package', 'phase': 'downloading_package', 'artifact': 'peer-frozen.bin',
+                   'completedBytes': 3, 'totalBytes': 4, 'percent': 75}
+    _interrupted_state(owner, frozen_owner, ['t2v'])
+    _interrupted_state(peer, frozen_peer, ['t2i'])
+    assert owner.installer.interrupted_progress() == frozen_owner
+    assert peer.installer.interrupted_progress() == frozen_peer
+    assert partial.is_file()
+
+
+def test_shared_runtime_owner_write_failure_reports_frozen_snapshot(tmp_path, monkeypatch):
+    owner, peer = _shared_managers(tmp_path, monkeypatch)
+    artifact, partial = _shared_runtime_partial(owner.layout.runtime)
+    marker = owner.layout.runtime / 'runtime-owner.json'
+    marker.write_text(json.dumps({'root': str(owner.layout.root)}), encoding='utf-8')
+    real_write_text = Path.write_text
+
+    def fail_marker(path, data, *args, **kwargs):
+        if path.name == 'runtime-owner.json.tmp':
+            raise OSError('read only')
+        return real_write_text(path, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'write_text', fail_marker)
+    monkeypatch.setattr('opendirector.local_h3.installer.require_space', lambda *args: None)
+    called = []
+
+    def source(self):
+        called.append(1)
+        raise LocalH3Cancelled()
+
+    monkeypatch.setattr(Installer, 'ensure_source', source)
+    with pytest.raises(LocalH3Cancelled):
+        owner.installer.install(accept_license=True, capabilities=['t2v'], cancel=threading.Event())
+    assert called == [1]
+    assert not marker.exists()
+    assert owner.installer._runtime_owner_failed
+    frozen_owner = {'step': 'package', 'phase': 'downloading_package', 'artifact': 'owner-frozen.bin',
+                    'completedBytes': 11, 'totalBytes': 22, 'percent': 50}
+    _interrupted_state(owner, frozen_owner, ['t2v'])
+    assert owner.installer.interrupted_progress() == frozen_owner
+    assert partial.is_file()
+    assert owner.installer.interrupted_progress().get('artifact') != artifact.filename
+
+
+def test_shared_runtime_partial_owner_only_after_reopen_with_both_interrupted(tmp_path, monkeypatch):
+    owner, peer = _shared_managers(tmp_path, monkeypatch)
+    artifact, partial = _shared_runtime_partial(owner.layout.runtime)
+    (owner.layout.runtime / 'runtime-owner.json').write_text(
+        json.dumps({'root': str(owner.layout.root)}), encoding='utf-8')
+    frozen_owner = {'step': 'package', 'phase': 'downloading_package', 'artifact': 'owner-frozen.bin',
+                    'completedBytes': 11, 'totalBytes': 22, 'percent': 50}
+    frozen_peer = {'step': 'package', 'phase': 'downloading_package', 'artifact': 'peer-frozen.bin',
+                   'completedBytes': 3, 'totalBytes': 4, 'percent': 75}
+    _interrupted_state(owner, frozen_owner, ['t2v'])
+    _interrupted_state(peer, frozen_peer, ['t2i'])
+    reopened_owner, reopened_peer = LocalH3Manager(), MossManager()
+    owner_progress = reopened_owner.installer.interrupted_progress()
+    assert owner_progress and owner_progress['artifact'] == artifact.filename
+    assert owner_progress['completedBytes'] > 0
+    assert owner_progress['totalBytes'] == artifact.size
+    assert reopened_peer.installer.interrupted_progress() == frozen_peer
+    assert frozen_owner != frozen_peer and partial.is_file()

@@ -20,7 +20,7 @@ from opendirector import local_hardware
 from opendirector.local_model_paths import huggingface_paths
 from opendirector.local_h3 import hardware
 from opendirector.local_h3.errors import LocalH3Cancelled, LocalH3Error
-from opendirector.local_h3.installer import Installer, Layout
+from opendirector.local_h3.installer import Installer, Layout, runtime_lock_path
 
 logger = logging.getLogger(__name__)
 
@@ -245,24 +245,24 @@ class Supervisor:
         self._check_cancel(cancel)
         if not self.installer.platform_ok:
             raise LocalH3Error('local_h3_platform')
-        if self.layout.shared:
-            if not self.layout.runtime.is_dir():
-                raise LocalH3Error('local_h3_not_installed')
-            lock = FileLock(str(self.layout.runtime / 'prepare.lock'))
-            while True:
-                self._check_cancel(cancel)
-                try:
-                    lock.acquire(timeout=0.05)
-                    break
-                except Timeout:
-                    continue
+        if self.layout.shared and not self.layout.runtime.is_dir():
+            raise LocalH3Error('local_h3_not_installed')
+        if not self.layout.shared and not self.installer.status().installed:
+            raise LocalH3Error('local_h3_not_installed')
+        self.layout.runtime.parent.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(str(runtime_lock_path(self.layout)))
+        while True:
+            self._check_cancel(cancel)
             try:
-                self._check_cancel(cancel)
-                return self._start(timeout, cuda_uuid, vram_args, cancel)
-            finally:
-                lock.release()
-        self._check_cancel(cancel)
-        return self._start(timeout, cuda_uuid, vram_args, cancel)
+                lock.acquire(timeout=0.05)
+                break
+            except Timeout:
+                continue
+        try:
+            self._check_cancel(cancel)
+            return self._start(timeout, cuda_uuid, vram_args, cancel)
+        finally:
+            lock.release()
 
     def _start(self, timeout: float, cuda_uuid: str | None, vram_args: tuple[str, ...] | None,
                cancel: threading.Event | None = None) -> Running:

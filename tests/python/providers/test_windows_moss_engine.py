@@ -119,11 +119,16 @@ def test_moss_lifecycle_with_range_download_and_persisted_modes(tmp_path, monkey
     (tmp_path / 'download-sources.toml').unlink()
     monkeypatch.delenv('HF_HUB_OFFLINE', raising=False)
 
-    async def probe(client, name, endpoint, sample, timeout):
-        assert name == 'huggingface' and endpoint == 'https://hf-mirror.com'
-        return 0.1 if mirror_available else None
+    async def probe(client, url, size, timeout):
+        if url.startswith('https://hf-mirror.com/'):
+            return 500 if mirror_available else None
+        if url.startswith('https://modelscope.cn/'):
+            return 100 if mirror_available else 300
+        if url.startswith('https://huggingface.co/'):
+            return 200
+        return None
 
-    monkeypatch.setattr(local_download_sources, 'endpoint_probe', probe)
+    monkeypatch.setattr(local_download_sources, 'artifact_probe', probe)
     engine = engine_for(tmp_path)
     engines = LocalEngines(engine)
     manager = engine.manager
@@ -164,14 +169,16 @@ def test_moss_lifecycle_with_range_download_and_persisted_modes(tmp_path, monkey
     monkeypatch.setattr(supervisor, 'stop', lambda: bool(process and process.pop()))
     monkeypatch.setattr(supervisor, 'require_stopped', lambda: None)
     requests = []
+    chosen_host = 'hf-mirror.com' if mirror_available else 'modelscope.cn'
 
     def fetch(request):
-        assert request.url.host == ('hf-mirror.com' if mirror_available else 'huggingface.co')
+        assert request.url.host == chosen_host
         if request.headers['range'] == 'bytes=0-0':
             return httpx.Response(206, headers={'content-range': 'bytes 0-0/6'}, content=content[:1])
         progress = engine.progress()
         assert progress['phase'] == 'downloading_weights'
-        if request.url.path.endswith(moss.LORA.filename):
+        if any(request.url.path.endswith(path.rsplit('/', 1)[-1])
+               for path in moss.source_paths(moss.LORA).values()):
             assert (progress['completedBytes'], progress['totalBytes']) == (0, 6)
         else:
             assert progress['totalBytes'] == 6 * (len(files) - 1)
@@ -213,7 +220,7 @@ def test_moss_lifecycle_with_range_download_and_persisted_modes(tmp_path, monkey
         assert command('stop')['state'] == 'stopped'
         assert not MossManager(manager.root).accelerated
         assert command('start', accelerated=True)['state'] == 'ready'
-        assert requests[-1].endswith(moss.LORA.filename)
+        assert 'moss_sft_4step_rank_64_lora' in requests[-1]
         assert MossManager(manager.root).accelerated
         updated, = engine.connections()
         assert updated['id'] == config['id']
@@ -440,7 +447,17 @@ def test_moss_bad_hash_does_not_publish_weights(tmp_path, monkeypatch):
     installer = MossInstaller(tmp_path)
     bad = catalog.Artifact(moss.LORA.path, 3, '0' * 64)
     monkeypatch.setattr(moss, 'LORA', bad)
-    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(206, content=b'bad'))) as client:
+
+    async def probe(client, url, size, timeout):
+        return 0.01
+
+    def serve(request):
+        if request.headers['range'] == 'bytes=0-0':
+            return httpx.Response(206, headers={'content-range': 'bytes 0-0/3'}, content=b'0')
+        return httpx.Response(206, content=b'bad')
+
+    monkeypatch.setattr(local_download_sources, 'artifact_probe', probe)
+    with httpx.Client(transport=httpx.MockTransport(serve)) as client:
         installer._client = client
         with pytest.raises(LocalH3Error) as error:
             installer.ensure_models(capabilities=['accelerated'])
@@ -1199,3 +1216,138 @@ def test_h3_framework_remove_after_cancel_keeps_model_partial_and_clears_runtime
     record = asyncio.run(engine.deployment(recipe.id))
     assert record['state'] == 'cancelled'
     assert record['progress']['artifact'] == catalog.FRAME_MODEL.path
+def test_moss_download_falls_back_to_other_source_after_transfer_failure(tmp_path, monkeypatch):
+    from opendirector.local_h3 import modelscope
+
+    monkeypatch.setenv('OPENDIRECTOR_LOCAL_MODELS_ROOT', str(tmp_path))
+    (tmp_path / 'download-sources.toml').write_text('[policy]\nmode="official-only"', encoding='utf-8')
+    artifact = catalog.Artifact('vae/source-race.bin', 6, hashlib.sha256(b'weight').hexdigest())
+    installer = MossInstaller(tmp_path / 'moss')
+    monkeypatch.setattr(installer, 'model_files', lambda *args: [artifact])
+    monkeypatch.setattr(installer, 'artifact_url', lambda item: moss.url(item))
+
+    async def probe(client, url, size, timeout):
+        return 300 if 'modelscope.cn' in url else 100
+
+    attempts = []
+
+    def transfer(client, url, destination, **kwargs):
+        attempts.append(url)
+        if 'modelscope.cn' in url:
+            raise LocalH3Error('local_h3_download', path=artifact.path)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b'weight')
+        return 'downloaded'
+
+    monkeypatch.setattr(local_download_sources, 'artifact_probe', probe)
+    monkeypatch.setattr(modelscope, 'download', transfer)
+    result = installer.ensure_models()
+    assert result[artifact.path] == 'downloaded'
+    assert len(attempts) == 2
+    assert 'modelscope.cn' in attempts[0]
+    assert attempts[1].startswith('https://huggingface.co/')
+    assert attempts[0] in local_download_sources.read_health(tmp_path / 'source-health.json')[0]
+
+
+def test_comfy_framework_install_and_remove_are_independent_of_model_weights(tmp_path, monkeypatch):
+    import time
+    engine = engine_for(tmp_path)
+    engines = LocalEngines(engine)
+    installer = engine.manager.installer
+    runtime = installer.layout.runtime
+    runtime.mkdir(parents=True, exist_ok=True)
+    ready = runtime / 'portable-ready'
+    calls = []
+
+    def ensure_runtime(progress=None):
+        calls.append('install')
+        ready.write_text('ready', encoding='utf-8')
+        if progress:
+            progress('installed')
+        return catalog.COMFYUI_VERSION
+
+    monkeypatch.setattr(installer, 'runtime_ready', lambda: ready.exists())
+    monkeypatch.setattr(installer, 'ensure_runtime', ensure_runtime)
+    installer.layout.models.mkdir(parents=True, exist_ok=True)
+    sentinel = installer.layout.models / 'keep-weights.bin'
+    sentinel.write_bytes(b'weights')
+    readonly = runtime / 'readonly.bin'
+    readonly.write_bytes(b'runtime')
+    readonly.chmod(0o444)
+
+    before = engines.frameworks()[0]
+    assert before['id'] == 'comfyui-cuda' and before['supported']
+    assert not before['installed']
+    asyncio.run(engines.install_framework('comfyui-cuda'))
+    deadline = time.monotonic() + 5
+    while (engine.runtime_installing or not engines.frameworks()[0]['installed']) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    installed = engines.frameworks()[0]
+    assert installed['installed'] and not installed['installing']
+    assert calls == ['install']
+    asyncio.run(engines.install_framework('comfyui-cuda'))
+    assert calls == ['install']
+
+    after_remove = asyncio.run(engines.remove_framework('comfyui-cuda'))
+    assert not after_remove['installed']
+    assert not runtime.exists()
+    assert sentinel.read_bytes() == b'weights'
+
+
+def test_comfy_framework_remove_is_blocked_while_model_is_deploying(tmp_path, monkeypatch):
+    engine = engine_for(tmp_path)
+    installer = engine.manager.installer
+    runtime = installer.layout.runtime
+    runtime.mkdir(parents=True, exist_ok=True)
+    marker = runtime / 'marker'
+    marker.write_bytes(b'in use')
+    monkeypatch.setattr(installer, 'runtime_ready', lambda: True)
+    engine.worker = SimpleNamespace(is_alive=lambda: True)
+    with pytest.raises(ProjectError) as blocked:
+        asyncio.run(LocalEngines(engine).remove_framework('comfyui-cuda'))
+    assert blocked.value.code == 'local_framework_busy'
+    assert marker.read_bytes() == b'in use'
+
+
+@pytest.mark.parametrize('pids', ([4242], None))
+def test_comfy_framework_remove_rejects_undetected_or_orphaned_processes(tmp_path, monkeypatch, pids):
+    engine = engine_for(tmp_path)
+    installer = engine.manager.installer
+    runtime = installer.layout.runtime
+    runtime.mkdir(parents=True, exist_ok=True)
+    marker = runtime / 'marker'
+    marker.write_bytes(b'in use')
+    monkeypatch.setattr(installer, 'runtime_ready', lambda: True)
+    monkeypatch.setattr(engine.manager.supervisor, 'running', lambda: None)
+    monkeypatch.setattr(engine.manager.supervisor, 'pids_in', lambda path: pids)
+    with pytest.raises(ProjectError) as blocked:
+        asyncio.run(LocalEngines(engine).remove_framework('comfyui-cuda'))
+    assert blocked.value.code == 'local_framework_busy'
+    assert marker.read_bytes() == b'in use'
+
+
+def test_comfy_framework_remove_clears_mixed_legacy_and_shared_runtimes(tmp_path, monkeypatch):
+    from opendirector.application.providers.local_engines import H3ImageEngine
+    from opendirector.local_h3.installer import shared_runtime
+    from opendirector.local_h3.manager import LocalH3Manager
+    from opendirector.local_h3.moss_runtime import H3ImageManager
+
+    monkeypatch.delenv('OPENDIRECTOR_LOCAL_H3_ROOT', raising=False)
+    legacy = tmp_path / 'local-h3' / 'runtime'
+    (legacy / f'portable-{catalog.COMFYUI_VERSION}').mkdir(parents=True)
+    managers = [LocalH3Manager(), MossManager(), H3ImageManager()]
+    h3, moss, image = managers
+    assert h3.layout.runtime == legacy
+    assert moss.layout.runtime == image.layout.runtime == shared_runtime()
+    for manager, runtime in ((h3, legacy), (moss, shared_runtime()), (image, shared_runtime())):
+        runtime.mkdir(parents=True, exist_ok=True)
+        (runtime / 'marker').write_text('runtime', encoding='utf-8')
+        monkeypatch.setattr(manager.installer, 'runtime_ready',
+                            lambda runtime=runtime: (runtime / 'marker').exists())
+    host = SimpleNamespace(device={'platform': 'Windows', 'arch': 'AMD64'},
+                           configs=ModelConfigs(tmp_path), busy=lambda _: False)
+    engines = LocalEngines(ComfyEngine(h3, host), MossEngine(moss, host), H3ImageEngine(image, host))
+    assert engines.frameworks()[0]['installed'] is True
+    result = asyncio.run(engines.remove_framework('comfyui-cuda'))
+    assert result['installed'] is False
+    assert not legacy.exists() and not shared_runtime().exists()

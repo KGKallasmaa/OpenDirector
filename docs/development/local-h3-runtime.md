@@ -25,6 +25,27 @@ H3 checks `OPENDIRECTOR_LOCAL_H3_ROOT`, the saved installer location, and
 the project data subfolder `.opendirector/local-inference/local-h3`. Downloads are resumable and verified against the
 pinned SHA-256 before a file is promoted out of its `.part` name.
 
+MOSS-Image downloads race Hugging Face (and its configured mirror) against
+ModelScope for each artifact using a real Range sample. The faster reachable
+source wins; a failed transfer is recorded in the source health cache and the
+next source resumes the same `.part` file. ModelScope serves the same pinned
+SHA-256 bytes from `Comfy-Org/MOSS-Image` and the archived lvladikov LoRA path.
+
+## Inference engines
+
+The **Local models → Engines** view manages each engine independently of model
+weights. On the current platform a supported engine can be downloaded or
+deleted without deploying a model. Deleting removes only the runtime directory;
+model weights, model records, and private data stay in place. Installation is
+blocked while a model using that engine is running, deploying, or active, and
+deletion cannot overlap a runtime download.
+
+Model deployment checks the matching engine first. A ready runtime is reused
+without downloading it again; a missing or deleted runtime is prepared
+automatically before weights are downloaded. `GET /api/local-models` exposes
+`frameworks`, and the actions are `POST /api/local-models/frameworks/{id}/install`
+and `POST /api/local-models/frameworks/{id}/remove`.
+
 ## Requirements
 
 - Windows x64 with an NVIDIA GPU. 8 GB of VRAM runs the lite tier through
@@ -68,8 +89,8 @@ HTTP endpoints used by the UI:
 - `POST /api/local-h3/start`, `POST /api/local-h3/stop`
 - `POST /api/local-h3/connection`
 
-`POST /api/local-h3/stop` also cancels an in-progress installation: it signals the
-shared download cancel event, terminates the active installer subprocess, and
+`POST /api/local-h3/stop` also cancels an in-progress installation: it signals that
+deployment's download cancel event, terminates the active installer subprocess, and
 waits for the worker to exit. Downloaded chunks, `.part` files and their sidecars
 stay on disk for resume; verified files and other deployments are untouched.
 Stopping during active generation requests still returns `local_model_busy`.
@@ -181,7 +202,7 @@ stay while another enabled capability still needs them (t2v/i2v/flf2v share the
 fl2va diffusion model); uninstalling the last capability that needs a file
 deletes it, while the common text encoder and VAEs remain for future installs.
 
-Removing a deployment stops its service and clears its enabled capabilities. Shared engines stay installed. Per-deployment removal leaves shared runtime partial downloads in place, and interrupted shared partial progress is reported only by the deployment that owned that download. A legacy private runtime is removed with its deployment. Weight deletion is optional.
+Removing a deployment stops its service and clears its enabled capabilities. Shared engines stay installed. Per-deployment removal leaves shared runtime partial downloads in place, and interrupted shared partial progress is reported only by the deployment named in a verifiable `runtime-owner.json` marker under the shared runtime. Without a matching marker, a deployment reports only its frozen cancelled snapshot or an unknown state, never another deployment's growing shared bytes. A legacy private runtime is removed with its deployment. Weight deletion is optional.
 
 ## Port conflicts
 

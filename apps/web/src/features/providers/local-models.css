@@ -545,10 +545,20 @@
   color: var(--settings-muted);
   font-size: 12px;
 }
+.cw-engine-list article > p {
+  margin: 0 0 8px;
+}
+.cw-engine-list small {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--settings-muted);
+  font-size: 11px;
+}
 .cw-engine-list span[data-supported="true"] {
   color: light-dark(#187160,#77c8b6);
 }
 .cw-engine-list ul {
+  flex: 1;
   margin: 4px 0 18px;
   padding: 8px 0 0;
   border-top: 1px solid var(--settings-border);
@@ -559,7 +569,14 @@
 }
 .cw-engine-list button {
   align-self: start;
-  margin-top: auto;
+}
+.cw-engine-list .cw-local-actions {
+  gap: 8px;
+  padding-top: 0;
+  border-top: 0;
+}
+.cw-engine-list .cw-local-operation {
+  margin-bottom: 10px;
 }
 .cw-local-grid[data-list="true"] {
   grid-template-columns: minmax(0,1fr);

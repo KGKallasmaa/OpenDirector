@@ -239,4 +239,11 @@ export const localModels = {
   "localLogs.previous": "上次执行失败",
   "localLogs.device": "设备",
   "localLogs.new": "新增 {count} 行",
+  "localModels.frameworkDownload": "下载",
+  "localModels.frameworkDelete": "删除",
+  "localModels.frameworkInstalledHint": "已安装的模型可直接部署，无需重复下载。",
+  "localModels.frameworkNotInstalledHint": "安装任一支持的模型时自动下载，也可在此单独下载。",
+  "localModels.frameworkUnavailableHint": "仅可在对应平台的兼容设备上安装和使用。",
+  "localModels.frameworkInUse": "推理环境正在被模型使用，请先停止相关模型。",
+  "localModels.error.frameworkBusy": "推理环境正被模型使用或部署，请先停止相关模型并等待部署完成后再试。",
 } as const;
