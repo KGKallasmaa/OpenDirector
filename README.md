@@ -122,6 +122,7 @@ The demo shows Chat and Canvas, model connections, and local MP4 export.
 ## What you can do
 
 - Use the built-in assistant or an external agent to create in Chat or Canvas.
+- Attach a DOCX, XLSX or CSV in Chat and choose **Place original on canvas** to copy readable text and tables into an editable node. Only visible worksheets and saved formula values are included. Split tables over 12,000 cells (including padding and headers) before placing them. This action never sends a message or runs a model. Until placement succeeds or the server rejects it, the current tab keeps the extracted text and placement details in session storage for retries.
 - Generate text, images, audio, and video with the models you connect. Reuse assets as references and compare versions in the generation history. Image presets store settings you want to use again.
 - Edit images, video, and audio. Create declarative motion graphics in Motion Studio.
 - Arrange clips and captions on the timeline and export an MP4 locally.

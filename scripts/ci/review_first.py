@@ -1,5 +1,6 @@
 """Authorize a review-first retry; dispatch only from a trusted workflow."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -67,12 +68,15 @@ def eligible_runs(repo, pr, prefix, *, read=api):
         run_id = artifact['workflow_run']['id']
         run = read(f'repos/{repo}/actions/runs/{run_id}')
         if (workflow_path(run) == WORKFLOW and run.get('event') == 'pull_request'
-                and run.get('head_sha') == head):
+                and run.get('head_sha') == head and run.get('head_branch') == pr['head']['ref']
+                and (run.get('head_repository') or {}).get('id') == pr['head']['repo']['id']):
             yield run
 
 
 def live_candidate(pr, head, merge_sha):
     return (pilot(pr) and pr.get('state') == 'open' and not pr.get('draft')
+            and type((pr['head'].get('repo') or {}).get('id')) is int
+            and pr['head']['repo']['id'] > 0
             and SHA.fullmatch(head or '') is not None
             and SHA.fullmatch(merge_sha or '') is not None
             and pr['head']['sha'] == head and pr.get('merge_commit_sha') == merge_sha)
@@ -132,29 +136,60 @@ def admit(event, repo, merge_sha, run_id, attempt, *, read=api):
     return False, 'no successful previous static job'
 
 
-def dispatch_target(event, repo, *, read=api):
-    """Revalidate live PR and select only its untouched static-only Release run."""
+def source_key(pr):
+    source = pr['head']['repo']['id']
+    return hashlib.sha256(json.dumps([source, pr['head']['ref'], pr['head']['sha']]).encode('utf-8')).hexdigest()
+
+
+def dispatch_candidates(event, repo, *, read=api):
     signal = event['workflow_run']
     head = signal.get('head_sha', '')
-    if ((workflow_path(signal), signal.get('event')) not in {
-            (SIGNAL, 'pull_request_review'), (WORKFLOW, 'pull_request')}
-            or not SHA.fullmatch(head)):
-        return None, 'not a pilot wake'
+    kind = (workflow_path(signal), signal.get('event'))
+    if (kind not in {(SIGNAL, 'pull_request_review'), (WORKFLOW, 'pull_request')}
+            or not SHA.fullmatch(head or '')):
+        return [], 'not a pilot wake'
     head_repo = signal.get('head_repository') or {}
     owner = (head_repo.get('owner') or {}).get('login')
     branch = signal.get('head_branch')
-    if not owner or not branch or not isinstance(head_repo.get('id'), int):
-        return None, 'missing source repository or branch identity'
-    query = quote(f'{owner}:{branch}', safe='')
-    matches = [
-        pr for pr in pages(f'repos/{repo}/pulls?state=open&base=main&head={query}', read=read)
-        if live_candidate(pr, head, pr.get('merge_commit_sha'))
-        and pr['head']['ref'] == signal.get('head_branch')
-        and (pr['head'].get('repo') or {}).get('id') == head_repo.get('id')
-    ]
+    source = head_repo.get('id')
+    upstream = (event.get('repository') or {}).get('id')
+    if (not owner or not isinstance(branch, str) or not branch.casefold().startswith(PREFIX)
+            or type(source) is not int or source <= 0 or type(upstream) is not int or upstream <= 0):
+        return [], 'missing source repository or branch identity'
+
+    use_live_sources = kind == (SIGNAL, 'pull_request_review') and source == upstream
+    path = f'repos/{repo}/pulls?state=open&base=main'
+    if not use_live_sources:
+        path += f'&head={quote(f"{owner}:{branch}", safe="")}'
+    matches = []
+    for pr in pages(path, read=read):
+        actual_source = (pr['head'].get('repo') or {}).get('id')
+        if (live_candidate(pr, head, pr.get('merge_commit_sha'))
+                and pr['head']['ref'] == branch
+                and type(actual_source) is int and actual_source > 0
+                and (use_live_sources or actual_source == source)):
+            matches.append(pr)
+    if len(matches) > 256:
+        return [], 'too many matching pilot PRs; no admission'
+    return matches, 'resolved live pilot candidates' if matches else 'no current pilot PR'
+
+
+def identity_matrix(event, repo, *, read=api):
+    matches, reason = dispatch_candidates(event, repo, read=read)
+    return [{'number': pr['number'], 'key': source_key(pr)} for pr in matches], reason
+
+
+def dispatch_target(event, repo, *, number=None, key=None, read=api):
+    """Revalidate one live PR and select only its untouched static-only Release run."""
+    matches, reason = dispatch_candidates(event, repo, read=read)
+    if not matches:
+        return None, reason
+    if number is not None or key is not None:
+        matches = [pr for pr in matches if pr['number'] == number and source_key(pr) == key]
     if len(matches) != 1:
-        return None, 'no unique current pilot PR'
+        return None, 'no unique current pilot PR for this identity'
     pr = matches[0]
+    head = pr['head']['sha']
     if not review_authorized(repo, pr, read=read):
         return None, 'waiting for eligible current PRECHECK PASS'
     if any(eligible_runs(repo, pr, 'started', read=read)):
@@ -180,19 +215,27 @@ def dispatch_target(event, repo, *, read=api):
         if len(matching) != 1 or matching[0].get('conclusion') != 'skipped':
             return None, 'original run is not a static-only attempt'
     current = read(f'repos/{repo}/pulls/{pr["number"]}')
-    if not live_candidate(current, head, pr['merge_commit_sha']):
+    if not live_candidate(current, head, pr['merge_commit_sha']) or source_key(current) != source_key(pr):
         return None, 'candidate changed before retry'
     return int(run['id']), 'review and static-only original run verified'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['admit', 'dispatch'])
+    parser.add_argument('mode', choices=['admit', 'identify', 'dispatch'])
     mode = parser.parse_args().mode
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
     repo = os.environ['GITHUB_REPOSITORY']
+    if mode == 'identify':
+        matrix, reason = identity_matrix(event, repo)
+        print(reason)
+        with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
+            output.write(f"ready={str(bool(matrix)).lower()}\n")
+            output.write(f"matrix={json.dumps({'include': matrix}, separators=(',', ':'))}\n")
+        return
     if mode == 'dispatch':
-        run_id, reason = dispatch_target(event, repo)
+        run_id, reason = dispatch_target(event, repo, number=int(os.environ['REVIEW_FIRST_PR']),
+                                         key=os.environ['REVIEW_FIRST_KEY'])
         print(reason)
         if run_id:
             subprocess.run(['gh', 'api', '--method', 'POST',
